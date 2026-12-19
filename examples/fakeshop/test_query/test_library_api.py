@@ -66,6 +66,7 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     batched_pk_lookup,
+    captured_sql,
     is_json_list,
     is_json_object,
     json_at,
@@ -81,6 +82,9 @@ from graphql_client import (
     saved_pk,
     select_tables_after_last_delete,
     statement_shapes_after_last_delete,
+    statement_table,
+    table_reads,
+    tables_named,
 )
 from graphql_client import assert_graphql_data as _assert_graphql_data
 from graphql_client import assert_graphql_success as _assert_graphql_success
@@ -625,9 +629,12 @@ def test_library_evaluated_root_with_its_own_join_runs_one_statement() -> None:
     assert response_json(response) == {
         "data": {"cards": [{"barcode": "CARD-1", "patron": {"name": "Ada"}}]},
     }
-    library_sql = _library_sql(captured)
-    assert len(library_sql) == 1, library_sql
-    assert 'JOIN "library_patron"' in library_sql[0], library_sql
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 0,
+    }, sql
+    assert 'JOIN "library_patron"' in _sql_from_table(captured, "library_membershipcard")[0], sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -874,7 +881,12 @@ def test_library_optimizer_hints_are_observable_over_http() -> None:
         },
     }
     # Two loan rows, two queries: the root read plus ONE batched book fetch.
-    assert len(captured_prefetch) == 2
+    prefetch_sql = captured_sql(captured_prefetch)
+    assert table_reads(prefetch_sql, "library_loan", "library_book") == {
+        "library_loan": 1,
+        "library_book": 1,
+    }, prefetch_sql
+    assert tables_named(prefetch_sql, "library_patron") == [], prefetch_sql
     assert "JOIN" not in captured_prefetch[0]["sql"]
     assert "library_loan" in captured_prefetch[0]["sql"]
     # The forced prefetch needs the FK column, so the root projection keeps it.
@@ -907,7 +919,12 @@ def test_library_optimizer_hints_are_observable_over_http() -> None:
     }
     # SKIP opts out of relation planning, so patron loads are lazy: one
     # root query plus one lookup per Loan row seeded above.
-    assert len(captured_skip) == 3
+    skip_sql = captured_sql(captured_skip)
+    assert table_reads(skip_sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": 2,
+    }, skip_sql
+    assert tables_named(skip_sql, "library_book") == [], skip_sql
     assert "JOIN" not in captured_skip[0]["sql"]
     assert "library_loan" in captured_skip[0]["sql"]
     # One patron query PER ROW, never a single batched prefetch: an unplanned
@@ -1107,6 +1124,11 @@ def test_library_prefetch_object_book_hint_is_scoped_by_book_type_get_queryset(
 _NO_ROWS: list[JSONObject] = []
 
 
+#: The tables a loan-note document reads: the loans, the book the nested shapes hang
+#: off, and the patron a cascade's subqueries name inside the loan statements.
+_LOAN_NOTE_TABLES = ("library_loan", "library_book", "library_patron")
+
+
 def _seed_loan_note_graph() -> dict[str, int]:
     """Seed the library graph plus a note-less loan on a second book, ``Dune``.
 
@@ -1297,7 +1319,7 @@ def test_library_loan_get_queryset_calls_a_project_queryset_method(
     """
     pks = _seed_loan_note_graph()
 
-    def _post(*, hook: bool) -> tuple[JSONObject, int, list[str]]:
+    def _post(*, hook: bool) -> tuple[JSONObject, dict[str, int], list[str]]:
         with override_settings(
             **flags,
             FAKESHOP_TEST_LOAN_QUERYSET_METHOD_HOOK=hook,
@@ -1309,14 +1331,15 @@ def test_library_loan_get_queryset_calls_a_project_queryset_method(
                 response = _post_graphql(filled)
         assert response.status_code == 200
         loan_sql = _sql_from_table(captured, "library_loan")
-        return response_json(response), len(captured), loan_sql
+        reads = table_reads(captured_sql(captured), *_LOAN_NOTE_TABLES)
+        return response_json(response), reads, loan_sql
 
-    payload, queries, loan_sql = _post(hook=False)
-    hooked_payload, hooked_queries, hooked_loan_sql = _post(hook=True)
+    payload, reads, loan_sql = _post(hook=False)
+    hooked_payload, hooked_reads, hooked_loan_sql = _post(hook=True)
 
     assert payload == {"data": expected}
     assert hooked_payload == {"data": expected_with_hook}
-    assert hooked_queries == queries
+    assert hooked_reads == reads
     assert len(loan_sql) == loan_statements, loan_sql
     assert len(hooked_loan_sql) == loan_statements, hooked_loan_sql
     assert all('"note"' not in sql.partition(" WHERE ")[2] for sql in loan_sql), loan_sql
@@ -1468,25 +1491,34 @@ def test_library_loan_get_queryset_returning_an_annotation_a_clone_fetched_is_se
     """
     pks = _seed_loan_note_graph()
 
-    def _post(*, hook: bool) -> tuple[JSONObject, int, list[str]]:
+    def _post(*, hook: bool) -> tuple[JSONObject, list[str], list[str]]:
         with override_settings(**flags, FAKESHOP_TEST_LOAN_FETCHED_ANNOTATION_HOOK=hook):
             project_schema_override()
             filled = _loan_note_document(document, pks)
             with CaptureQueriesContext(connection) as captured:
                 response = _post_graphql(filled)
         assert response.status_code == 200
-        return response_json(response), len(captured), _sql_from_table(captured, "library_loan")
+        loan_sql = _sql_from_table(captured, "library_loan")
+        return response_json(response), captured_sql(captured), loan_sql
 
-    payload, queries, loan_sql = _post(hook=False)
-    hooked_payload, hooked_queries, hooked_loan_sql = _post(hook=True)
+    payload, sql, loan_sql = _post(hook=False)
+    hooked_payload, hooked_sql, hooked_loan_sql = _post(hook=True)
 
     assert payload == {"data": expected}
     assert hooked_payload == {"data": expected}
     assert len(loan_sql) == loan_statements, loan_sql
     assert len(hooked_loan_sql) == loan_statements + hook_calls, hooked_loan_sql
     assert all("COUNT(" in sql for sql in hooked_loan_sql), hooked_loan_sql
-    assert queries == statements
-    assert hooked_queries == statements + hook_calls
+    assert table_reads(sql, *_LOAN_NOTE_TABLES) == {
+        "library_loan": loan_statements,
+        "library_book": statements - loan_statements,
+        "library_patron": 0,
+    }, sql
+    assert table_reads(hooked_sql, *_LOAN_NOTE_TABLES) == {
+        "library_loan": loan_statements + hook_calls,
+        "library_book": statements - loan_statements,
+        "library_patron": 0,
+    }, hooked_sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1529,7 +1561,11 @@ async def test_async_library_loan_get_queryset_returning_an_annotation_a_clone_f
     assert payload == {"data": expected}
     assert len(loan_sql) == loan_statements + hook_calls, loan_sql
     assert all("COUNT(" in sql for sql in loan_sql), loan_sql
-    assert len(all_sql) == statements + hook_calls, all_sql
+    assert table_reads(all_sql, *_LOAN_NOTE_TABLES) == {
+        "library_loan": loan_statements + hook_calls,
+        "library_book": statements - loan_statements,
+        "library_patron": 0,
+    }, all_sql
 
 
 def _seed_loan_patron_graph() -> None:
@@ -1684,7 +1720,12 @@ def test_library_loan_get_queryset_fetch_mode_reaches_the_sealed_rows(
     assert response_json(response) == {"data": expected}
     patron_sql = _sql_from_table(captured, "library_patron")
     assert len(patron_sql) == patron_statements, patron_sql
-    assert len(captured) == statements + patron_statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_LOAN_NOTE_TABLES) == {
+        "library_loan": 1,
+        "library_book": statements - 1,
+        "library_patron": patron_statements,
+    }, sql
 
 
 @_REQUIRES_FETCH_MODES
@@ -1740,7 +1781,12 @@ def test_library_loan_get_queryset_fetch_raise_blocks_the_sealed_rows_lazy_load(
     assert type(exc_info[1]).__name__ == "FieldFetchBlocked"
     assert str(exc_info[1]) == "Fetching of Loan.patron blocked."
     assert _sql_from_table(captured, "library_patron") == []
-    assert len(captured) == statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_LOAN_NOTE_TABLES) == {
+        "library_loan": 1,
+        "library_book": statements - 1,
+        "library_patron": 0,
+    }, sql
 
 
 def _loan_nodes_document(positions: tuple[int, ...]) -> str:
@@ -1804,7 +1850,12 @@ def test_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
     patron_sql = _sql_from_table(captured, "library_patron")
     patron_statements = 1 if fetch_mode == "FETCH_PEERS" else fetch_one_statements
     assert len(patron_sql) == patron_statements, patron_sql
-    assert len(captured) == 1 + patron_statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": patron_statements,
+    }, sql
+    assert tables_named(sql, "library_book") == [], sql
 
 
 @_REQUIRES_FETCH_MODES
@@ -1882,7 +1933,12 @@ def test_library_loan_nodes_refetch_fetch_raise_blocks_every_position(
         assert type(exc_info[1]).__name__ == "FieldFetchBlocked"
         assert str(exc_info[1]) == "Fetching of Loan.patron blocked."
     assert _sql_from_table(captured, "library_patron") == []
-    assert len(captured) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": 0,
+    }, sql
+    assert tables_named(sql, "library_book") == [], sql
 
 
 @pytest.mark.django_db
@@ -1915,9 +1971,13 @@ def test_library_consumer_loans_prefetch_carrying_an_annotation_is_served(
             ],
         },
     }
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_loan") == {
+        "library_book": 1,
+        "library_loan": 1,
+    }, sql
+    assert tables_named(sql, "library_patron") == [], sql
     loan_sql = _sql_from_table(captured, "library_loan")
-    assert len(loan_sql) == 1, loan_sql
     assert '"weight"' in loan_sql[0], loan_sql
 
 
@@ -2021,6 +2081,12 @@ def test_sliced_book_hook_on_nested_connection_is_refused_at_resolve_time(
 def _library_sql(captured: CaptureQueriesContext) -> list[str]:
     """Return only the library-table SQL of a capture, dropping session traffic."""
     return [entry["sql"] for entry in captured.captured_queries if "library_" in entry["sql"]]
+
+
+#: The per-table statements of a genre list with one nested ``booksConnection`` page: the
+#: genres, then one window over every genre's books, the M2M through table joined into it
+#: rather than read on its own.
+_GENRE_BOOKS_READS = {"library_genre": 1, "library_book": 1, "library_book_genres": 0}
 
 
 def _sql_from_table(captured: CaptureQueriesContext, table: str) -> list[str]:
@@ -2248,7 +2314,11 @@ def test_library_relation_override_shapes_http_response_data() -> None:
     # ``order_by("-code")`` re-query would never consume) runs.
     # The observable baseline is root query + one override manager query
     # per Branch row - and nothing else.
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_branch", "library_shelf") == {
+        "library_branch": 1,
+        "library_shelf": 2,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -2260,7 +2330,7 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
     URL routing + view + schema execution + JSON serialization + optimizer
     cooperation through the real Django + Strawberry HTTP stack.
 
-    Query count derivation (spec-020 Decision 4 - exact ``assertNumQueries(N)``):
+    Per-table count derivation (spec-020 Decision 4 - exact counts, here per table):
       * 1 SELECT for the ``Branch`` root queryset (the ``DjangoListField``
         default resolver returns ``Branch._default_manager.all()``).
       * 0 SELECTs for a ``shelves`` prefetch: the consumer override on
@@ -2275,10 +2345,10 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
         ``test_library_relation_override_shapes_http_response_data`` above
         for the same nested-selection shape.
 
-    Total: 1 + 0 + 2 = 3 queries. If a later change adds ``order_by`` to
-    the new field, removes the consumer override on ``BranchType.shelves`` (or
-    opts it back into planning with an ``OptimizerHint``), or changes the
-    seeded branch count, recompute N accordingly.
+    Per table: one ``library_branch`` read and two ``library_shelf`` reads. If a
+    later change adds ``order_by`` to the new field, removes the consumer override on
+    ``BranchType.shelves`` (or opts it back into planning with an ``OptimizerHint``),
+    or changes the seeded branch count, recompute the counts accordingly.
     """
     _seed_branch_with_two_shelves("ListField West")
     _seed_branch_with_two_shelves("ListField East")
@@ -2305,7 +2375,11 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
     assert set(branches_by_name) == {"ListField West", "ListField East"}
     for branch in branches_by_name.values():
         assert {json_at(shelf, "code") for shelf in json_list(branch, "shelves")} == {"A-1", "B-2"}
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_branch", "library_shelf") == {
+        "library_branch": 1,
+        "library_shelf": 2,
+    }, sql
     assert "library_branch" in captured[0]["sql"]
     # The two per-branch consumer-override queries; no prefetch query precedes
     # them (the relation is consumer-owned, so unplanned).
@@ -3059,6 +3133,27 @@ def test_library_declared_model_choice_filter_takes_its_to_field_name_value_over
     _assert_invalid_choice(query, {"name": "Vault"}, "home_branch_named")
 
 
+#: The table each list root of a branch model-choice row reads its rows from.
+_CHOICE_ROOT_TABLES = {
+    "allLibraryBooks": "library_book",
+    "allLibraryBranches": "library_branch",
+    "allLibraryGenres": "library_genre",
+    "allLibraryShelves": "library_shelf",
+}
+
+
+def _choice_filter_reads(root: str, *, rows: bool) -> dict[str, int]:
+    """The per-table statements a branch model-choice filter on ``root`` runs.
+
+    The form's lookup reads ``library_branch`` once; an accepted value then reads the
+    root's rows, a refused one nothing more.
+    """
+    reads = {"library_branch": 1}
+    table = _CHOICE_ROOT_TABLES[root]
+    reads[table] = reads.get(table, 0) + int(rows)
+    return reads
+
+
 class _NamedHomeBranchesRow(NamedTuple):
     """One spelling of a branch-name model-choice filter and the labels it answers.
 
@@ -3187,10 +3282,14 @@ def test_library_declared_model_multiple_choice_filter_takes_its_to_field_name_v
             {case.root: [{case.label: label} for label in case.expected]},
             variables={"names": ["North", "South"]},
         )
-    assert len(captured) == 2, captured.captured_queries
+    sql = captured_sql(captured)
+    accepted = _choice_filter_reads(case.root, rows=True)
+    assert table_reads(sql, *accepted) == accepted, sql
     with CaptureQueriesContext(connection) as captured:
         _assert_invalid_choice(query, {"names": ["North", "Vault"]}, case.form_key)
-    assert len(captured) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    refused = _choice_filter_reads(case.root, rows=False)
+    assert table_reads(sql, *refused) == refused, sql
 
 
 @pytest.mark.django_db
@@ -3257,10 +3356,14 @@ def test_library_declared_model_choice_filter_over_the_pk_alias_with_a_callable_
             {case.root: [{case.label: label} for label in case.expected]},
             variables={"pks": [north.pk, south.pk]},
         )
-    assert len(captured) == 2, captured.captured_queries
+    sql = captured_sql(captured)
+    accepted = _choice_filter_reads(case.root, rows=True)
+    assert table_reads(sql, *accepted) == accepted, sql
     with CaptureQueriesContext(connection) as captured:
         _assert_invalid_choice(query, {"pks": [north.pk, restricted.pk]}, case.form_key)
-    assert len(captured) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    refused = _choice_filter_reads(case.root, rows=False)
+    assert table_reads(sql, *refused) == refused, sql
 
 
 @pytest.mark.django_db
@@ -4483,10 +4586,14 @@ _HOUSE_ROOTS = {
     ),
 }
 
-#: The statements each root issues over the three seeded houses, whatever its filter
-#: matches (``test_library_house_roots_issue_the_same_statements_under_a_pk_slot_filter``
+#: The statements each root issues per table over the three seeded houses, whatever its
+#: filter matches (``test_library_house_roots_issue_the_same_statements_under_a_pk_slot_filter``
 #: pins the same counts under a filter that compares a primary key).
-_HOUSE_ROOT_QUERIES = {"publishers": 1, "printings": 1, "window": 4}
+_HOUSE_ROOT_READS = {
+    "publishers": {"library_publisher": 1, "library_printing": 0, "library_edition": 0},
+    "printings": {"library_publisher": 0, "library_printing": 1, "library_edition": 0},
+    "window": {"library_publisher": 1, "library_printing": 3, "library_edition": 0},
+}
 
 #: Every GlobalID filter shape that reaches ``PublisherType``: its own id, an own-id
 #: leaf through a hop (flat and nested), a forward key, a ``to_field`` key stored by
@@ -4640,7 +4747,9 @@ def test_library_globalid_filter_into_a_custom_node_id_compares_the_house_code(
         data = _assert_graphql_success(_house_document(house_shape, global_id))
     expected = sorted(set(_HOUSE_RUN_SIZES) - set(matched)) if house_shape.negated else matched
     assert _house_names(house_shape.root, data) == expected
-    assert len(captured.captured_queries) == _HOUSE_ROOT_QUERIES[house_shape.root]
+    sql = captured_sql(captured)
+    reads = _HOUSE_ROOT_READS[house_shape.root]
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -4665,7 +4774,9 @@ def test_library_globalid_filter_matches_a_house_code_the_column_validator_refus
     matched = ["Orbit"]
     expected = sorted(set(_HOUSE_RUN_SIZES) - set(matched)) if house_shape.negated else matched
     assert _house_names(house_shape.root, data) == expected
-    assert len(captured.captured_queries) == _HOUSE_ROOT_QUERIES[house_shape.root]
+    sql = captured_sql(captured)
+    reads = _HOUSE_ROOT_READS[house_shape.root]
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -4718,7 +4829,11 @@ def test_library_globalid_filter_into_a_custom_node_id_refuses_an_uncoercible_co
         f"value{suffix}"
     )
     # The window's publishers are read before their nested filter rejects the id.
-    assert len(captured.captured_queries) == (1 if house_shape.root == "window" else 0)
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_publisher") == {
+        "library_publisher": int(house_shape.root == "window"),
+    }, sql
+    assert tables_named(sql, "library_printing", "library_edition") == [], sql
 
 
 @pytest.mark.django_db
@@ -4753,7 +4868,9 @@ def test_library_house_roots_issue_the_same_statements_under_a_pk_slot_filter(
     with CaptureQueriesContext(connection) as captured:
         data = _assert_graphql_success(document)
     assert _house_names(root, data) == ["Gollancz"]
-    assert len(captured.captured_queries) == _HOUSE_ROOT_QUERIES[root]
+    sql = captured_sql(captured)
+    reads = _HOUSE_ROOT_READS[root]
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -4780,8 +4897,12 @@ def test_library_pk_slot_globalid_relation_key_compares_the_stored_key_column() 
     assert json_list(data, "allLibraryGenres") == []
     assert json_list(genre_data, "allLibraryGenres") == [{"name": "SciFi"}]
     # Identifier quoting of subquery aliases varies across Django releases.
-    statements = [query["sql"].replace('"', "") for query in captured.captured_queries]
-    assert len(statements) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_genre", "library_book") == {
+        "library_genre": 2,
+        "library_book": 0,
+    }, sql
+    statements = [statement.replace('"', "") for statement in sql]
     assert "FROM library_book U0" in statements[0]
     assert "U0.id IN (1)" in statements[0]
     assert f"WHERE library_genre.id = {pk_of(genre)}" in statements[1]
@@ -4943,7 +5064,11 @@ def test_library_series_filter_compares_its_annotated_handle_on_its_own_rows(
         data = _assert_graphql_success(document)
     edges = json_list(data, "allLibrarySeriesConnection", "edges")
     assert [json_str(edge, "node", "title") for edge in edges] == titles
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_series", "library_printing") == {
+        "library_series": 1,
+        "library_printing": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -5021,7 +5146,11 @@ def test_library_series_hop_compares_the_handle_on_the_rows_its_type_reads(
         )
     edges = json_list(data, "allLibraryPrintingsConnection", "edges")
     assert [json_int(edge, "node", "runSize") for edge in edges] == run_sizes
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_printing", "library_series") == {
+        "library_printing": 1,
+        "library_series": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -5061,7 +5190,8 @@ def test_library_series_hop_handle_is_gated_as_its_nested_spelling(
     assert json_str(payload, "errors", 0, "message") == (
         f"Not authorized to use {gate} on {gate_owner.__name__}."
     )
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_printing", "library_series") == [], sql
 
 
 #: Where a printing's ``series`` key is read beside its ``inSeriesId`` twin: under a ``not``
@@ -5081,9 +5211,13 @@ def _series_key_document(arm: str, spelling: str, global_id: str) -> str:
 @pytest.mark.django_db
 @pytest.mark.parametrize("spelling", ["series", "inSeriesId"])
 @pytest.mark.parametrize(
-    ("arm", "data", "statements"),
+    ("arm", "data", "reads"),
     [
-        ("not", {"allLibraryPrintingsConnection": {"edges": [{"node": {"runSize": 200}}]}}, 1),
+        (
+            "not",
+            {"allLibraryPrintingsConnection": {"edges": [{"node": {"runSize": 200}}]}},
+            {"library_printing": 1, "library_publisher": 0, "library_series": 0},
+        ),
         (
             "window",
             {
@@ -5098,7 +5232,7 @@ def _series_key_document(arm: str, spelling: str, global_id: str) -> str:
                     ],
                 },
             },
-            2,
+            {"library_printing": 1, "library_publisher": 1, "library_series": 0},
         ),
     ],
 )
@@ -5106,7 +5240,7 @@ def test_library_series_key_compares_the_handle_as_its_hop_twin_does(
     spelling: str,
     arm: str,
     data: JSONObject,
-    statements: int,
+    reads: dict[str, int],
 ) -> None:
     """A printing's ``series`` key compares the handle on the rows ``SeriesType`` reads.
 
@@ -5120,7 +5254,8 @@ def test_library_series_key_compares_the_handle_as_its_hop_twin_does(
             _series_key_document(arm, spelling, emitted["Night Shade"]),
         )
     assert answer == data
-    assert len(captured.captured_queries) == statements
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -5150,7 +5285,8 @@ def test_library_series_key_refuses_another_types_id_as_its_hop_twin_does(
     assert json_str(payload, "errors", 0, "message") == (
         f"GlobalID type mismatch: filter expects library.series but received library.publisher{suffix}"
     )
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_printing", "library_series", "library_publisher") == [], sql
 
 
 @pytest.mark.django_db
@@ -5168,8 +5304,12 @@ def test_library_series_key_runs_the_statement_its_hop_twin_runs() -> None:
             _ = _assert_graphql_success(
                 "query { " + _HOUSE_ROOTS["printings"].replace("FILTER", argument) + " }",
             )
-        assert len(captured.captured_queries) == 1
-        statements.append(captured.captured_queries[0]["sql"])
+        sql = captured_sql(captured)
+        assert table_reads(sql, "library_printing", "library_series") == {
+            "library_printing": 1,
+            "library_series": 0,
+        }, sql
+        statements.append(_sql_from_table(captured, "library_printing")[0])
     assert statements[0] == statements[1]
     assert "SER-Night Shade" in statements[0]
 
@@ -5282,7 +5422,12 @@ def test_library_books_filter_preserves_optimizer_cooperation() -> None:
     # ``prefetch_related("genres")`` SELECT. The filter clause itself
     # adds no additional queries - the count survives ``.filter(...)``
     # per spec-027.
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_shelf", "library_genre") == {
+        "library_book": 1,
+        "library_shelf": 1,
+        "library_genre": 1,
+    }, sql
     joined_sql = "\n".join(query["sql"] for query in captured)
     assert "library_book" in joined_sql
     assert "library_shelf" in joined_sql
@@ -5362,7 +5507,11 @@ def test_library_branches_shelves_queryset_bounds_a_distinct_model_choice_leaf_o
         )
 
     # The form field's choice check, then the one branch read.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_branch", "library_shelf") == {
+        "library_branch": 2,
+        "library_shelf": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -9294,7 +9443,12 @@ def test_library_books_order_preserves_optimizer_cooperation() -> None:
     # Optimizer cooperation: ``.order_by(...)`` does NOT add to the
     # query count; the plan stays at root SELECT + shelf JOIN +
     # genres prefetch.
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_shelf", "library_genre") == {
+        "library_book": 1,
+        "library_shelf": 1,
+        "library_genre": 1,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -13032,8 +13186,11 @@ def test_node_hidden_and_missing_issue_equal_queries_live() -> None:
     assert "errors" not in missing_payload, missing_payload
     assert hidden_payload["data"] == {"node": None}
     assert missing_payload["data"] == {"node": None}
-    assert len(hidden_captured.captured_queries) == len(missing_captured.captured_queries)
-    assert len(hidden_captured.captured_queries) == 1
+    hidden_sql = captured_sql(hidden_captured)
+    missing_sql = captured_sql(missing_captured)
+    hidden_reads = table_reads(hidden_sql, "library_book", "library_shelf")
+    assert hidden_reads == {"library_book": 1, "library_shelf": 0}, hidden_sql
+    assert table_reads(missing_sql, *hidden_reads) == hidden_reads, missing_sql
 
 
 @pytest.mark.django_db
@@ -13536,7 +13693,8 @@ def test_genre_books_connection_has_next_page_served_count_free_via_probe() -> N
     assert json_at(conn, "pageInfo", "hasNextPage") is True
 
     # 2 queries, not 2 + N: the nested connection is windowed in one prefetch.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_row_number" in window_sql
     assert "_dst_total_count" not in window_sql
@@ -13599,7 +13757,8 @@ def test_genre_books_connection_probe_short_page_reports_no_next_page() -> None:
         "Circe",
     ]
     assert json_at(conn, "pageInfo", "hasNextPage") is False
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -13655,7 +13814,8 @@ def test_genre_books_connection_probe_childless_and_populated_parents() -> None:
     assert json_at(by_name["Empty"], "edges") == []
     assert json_at(by_name["Empty"], "pageInfo", "hasNextPage") is False
     # Still one root query + one windowed prefetch, count-free, for BOTH parents.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -13843,7 +14003,12 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
         assert json_at(row, "b", "pageInfo", "hasNextPage") is False
 
     # 3 queries: root genres + ONE batched window per alias (never 1 + parents x aliases).
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_genre", "library_book", "library_book_genres") == {
+        "library_genre": 1,
+        "library_book": 2,
+        "library_book_genres": 0,
+    }, sql
     window_sqls = [entry["sql"] for entry in captured.captured_queries[1:]]
     for window_sql in window_sqls:
         assert "_dst_row_number" in window_sql
@@ -14257,7 +14422,8 @@ def test_genre_books_connection_before_without_page_argument_serves_one_capped_p
         "startCursor": _array_cursor(page[0]),
         "endCursor": _array_cursor(page[-1]),
     }
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     assert "_dst_row_number" in captured[1]["sql"]
     explicit, _ = _genre_books_connection(f"first: {_DEFAULT_PAGE_CAP}, {arguments}", selection)
     assert conn == explicit
@@ -14289,7 +14455,8 @@ def test_genre_books_connection_last_zero_serves_the_first_zero_window(*, after:
             "endCursor": None,
         },
     }
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_row_number" in window_sql
     first_zero, first_zero_captured = _genre_books_connection(f"{cursor}first: 0", selection)
@@ -14353,7 +14520,8 @@ def test_genre_books_connection_cursor_near_sys_maxsize_is_the_planned_past_end_
         },
     }
     assert conn == ordinary
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     assert "_dst_row_number" in captured[1]["sql"]
 
 
@@ -14375,7 +14543,8 @@ def test_genre_books_connection_last_with_empty_cursor_is_the_planned_tail(curso
 
     assert [json_at(edge, "node", "title") for edge in json_list(conn, "edges")] == ["d", "e"]
     assert conn["pageInfo"] == {"hasNextPage": False, "hasPreviousPage": True}
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     assert "_dst_row_number" in captured[1]["sql"]
     tail, _ = _genre_books_connection("last: 2", selection)
     assert conn == tail
@@ -14415,7 +14584,8 @@ def test_genre_books_connection_offset_page_probe_composes_marker_count_free() -
     ]
     assert json_at(conn, "pageInfo", "hasNextPage") is True
     assert json_at(conn, "pageInfo", "hasPreviousPage") is True
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -14431,7 +14601,8 @@ def test_genre_books_connection_offset_page_probe_composes_marker_count_free() -
         "Echo",
     ]
     assert json_at(boundary, "pageInfo", "hasNextPage") is False
-    assert len(boundary_captured) == 2
+    boundary_sql = captured_sql(boundary_captured)
+    assert table_reads(boundary_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, boundary_sql
     assert "_dst_total_count" not in boundary_captured[1]["sql"]
 
 
@@ -14453,7 +14624,9 @@ def test_genre_books_connection_offset_page_edges_only_served_count_free() -> No
         "Binti",
         "Circe",
     ]
-    assert len(captured) == 2  # no per-parent fallback.
+    # no per-parent fallback.
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -14477,7 +14650,8 @@ def test_genre_books_connection_offset_overshoot_served_count_free_no_fallback()
     )
     assert has_next["edges"] == []
     assert json_at(has_next, "pageInfo", "hasNextPage") is False
-    assert len(has_next_captured) == 2
+    has_next_sql = captured_sql(has_next_captured)
+    assert table_reads(has_next_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, has_next_sql
     assert "_dst_total_count" not in has_next_captured[1]["sql"]
 
     edges_only, edges_captured = _genre_books_connection(
@@ -14485,7 +14659,9 @@ def test_genre_books_connection_offset_overshoot_served_count_free_no_fallback()
         "edges { node { title } }",
     )
     assert edges_only["edges"] == []
-    assert len(edges_captured) == 2  # Edges-only: served, not per-parent fallback.
+    # Edges-only: served, not per-parent fallback.
+    edges_sql = captured_sql(edges_captured)
+    assert table_reads(edges_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, edges_sql
     assert "_dst_total_count" not in edges_captured[1]["sql"]
 
 
@@ -14504,7 +14680,9 @@ def test_genre_books_connection_unbounded_overshoot_served_count_free_no_fallbac
     )
     assert conn["edges"] == []
     assert json_at(conn, "pageInfo", "hasNextPage") is False
-    assert len(captured) == 2  # NO per-parent fallback.
+    # NO per-parent fallback.
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -14525,7 +14703,8 @@ def test_genre_books_connection_empty_partition_on_page_two_served_count_free() 
     )
     assert conn["edges"] == []
     assert json_at(conn, "pageInfo", "hasNextPage") is False
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     assert "_dst_total_count" not in captured[1]["sql"]
 
 
@@ -14549,7 +14728,8 @@ def test_genre_books_connection_last_page_has_next_page_constant_false_count_fre
     ]
     assert json_at(conn, "pageInfo", "hasNextPage") is False
     assert json_at(conn, "pageInfo", "hasPreviousPage") is True
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -14574,7 +14754,8 @@ def test_genre_books_connection_unbounded_edges_and_has_next_page_count_free() -
         "Circe",
     ]
     assert json_at(conn, "pageInfo", "hasNextPage") is False
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
     assert "COUNT(" not in window_sql.upper()
@@ -15194,14 +15375,14 @@ query {
 def test_nested_books_connection_fixed_query_count() -> None:
     """The two-level genres->books window costs the same for 3 vs 10 parents.
 
-    The literal N+1 disproof: the captured query count for the nested
-    ``booksConnection`` window is INDEPENDENT of the number of parent genres
+    The literal N+1 disproof: the captured per-table statements for the nested
+    ``booksConnection`` window are INDEPENDENT of the number of parent genres
     (the spec-033 live fixed-query-count pin). The window is one prefetch over
     all parents, not one query per parent. ``totalCount`` is not selected -
     ``BookType`` has no ``Meta.connection`` opt-in, so the field does not exist.
     """
 
-    def _run(genre_count: int) -> tuple[int, JSONObject]:
+    def _run(genre_count: int) -> tuple[dict[str, int], JSONObject]:
         shelf = _seed_shelf()
         for index in range(genre_count):
             # Per-genre unique titles keep the (shelf, title) unique
@@ -15217,9 +15398,9 @@ def test_nested_books_connection_fixed_query_count() -> None:
         assert response.status_code == 200
         payload = response_json(response)
         assert "errors" not in payload, payload
-        return len(captured), payload
+        return table_reads(captured_sql(captured), *_GENRE_BOOKS_READS), payload
 
-    three_count, three_payload = _run(3)
+    three_reads, three_payload = _run(3)
 
     # Wire assertion: every parent genre returns its OWN windowed page of 2
     # books with hasNextPage True (3 books seeded per genre), proving the
@@ -15241,15 +15422,14 @@ def test_nested_books_connection_fixed_query_count() -> None:
     models.Shelf.objects.all().delete()
     models.Branch.objects.all().delete()
 
-    ten_count, ten_payload = _run(10)
+    ten_reads, ten_payload = _run(10)
     assert len(json_list(ten_payload, "data", "allLibraryGenresConnection", "edges")) == 10
 
-    # The load-bearing pin: equal query count across the two parent counts -
-    # the per-parent independence that disproves N+1. The absolute count is a
+    # The load-bearing pin: equal per-table statements across the two parent counts -
+    # the per-parent independence that disproves N+1. The absolute counts are a
     # small fixed N pinned empirically (one root genres-connection query + one
-    # windowed ``booksConnection`` prefetch query), NOT 1 + parent_count.
-    assert three_count == ten_count
-    assert three_count == 2
+    # windowed ``booksConnection`` prefetch query), NOT 1 + parent_count book reads.
+    assert three_reads == ten_reads == _GENRE_BOOKS_READS
 
 
 @pytest.mark.django_db
@@ -15313,7 +15493,8 @@ def test_nested_books_connection_has_next_page_without_edges() -> None:
         assert json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage") is True
     # One root genres-connection query + one windowed prefetch; no per-parent COUNT
     # and no per-parent fallback despite ``edges`` being absent.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     # The probe shape: the window is count-free (the sentinel
     # answers ``hasNextPage``), so it carries no ``_dst_total_count`` / COUNT.
     window_sql = captured[1]["sql"]
@@ -15368,7 +15549,8 @@ def test_nested_total_count_without_edges() -> None:
     for book in books:
         assert json_at(book, "genresConnection", "totalCount") == 4  # all four genres, no edges
     # Root books list + one windowed genres prefetch; no per-book COUNT.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
 
 
 @pytest.mark.django_db
@@ -15429,7 +15611,13 @@ def test_nested_total_count_no_per_parent_count() -> None:
 
     # Selecting nested ``totalCount`` adds ZERO queries - the window already
     # carries ``_dst_total_count``.
-    assert len(with_captured) == len(without_captured)
+    with_sql = captured_sql(with_captured)
+    without_sql = captured_sql(without_captured)
+    with_reads = table_reads(with_sql, *_GENRE_BOOKS_READS)
+    assert with_reads == table_reads(without_sql, *_GENRE_BOOKS_READS), (with_sql, without_sql)
+    assert with_reads == {"library_genre": 1, "library_book": 1, "library_book_genres": 0}, (
+        with_sql
+    )
 
     # The ``totalCount`` value is the full genre count per book (4), distinct
     # from the page size (first: 2) - and identical across every parent book.
@@ -15455,9 +15643,9 @@ def test_nested_window_respects_book_visibility() -> None:
     the window. The plain selection IS window-planned, so this test pins the
     windowed-visibility branch. Two assertions enforce that:
 
-    1. the captured query count is an ABSOLUTE 2 (one root genres-connection
-       query + one windowed prefetch) at the seeded 2 genres - a per-parent
-       fallback pays ~1 query per genre and cannot land at 2. One cardinality,
+    1. the captured statements are ABSOLUTE per table (one root ``library_genre``
+       read + one windowed ``library_book`` prefetch) at the seeded 2 genres - a
+       per-parent fallback pays ~1 book read per genre and cannot land at 1. One cardinality,
        so the count is what distinguishes the paths here, not a comparison
        across cardinalities; the two-cardinality form of the property lives at
        ``test_library_api.py::test_nested_books_connection_fixed_query_count``. And
@@ -15544,7 +15732,8 @@ def test_nested_window_respects_book_visibility() -> None:
     # (Decision 5 fast path), not the per-parent fallback: 1 root query + 1
     # window prefetch over the 2 seeded genres. A per-parent fallback would emit
     # ~1 query per genre, failing this pin.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
 
     # Staff: the same windowed selection includes every repair book (visibility
     # bypass), in the same deterministic pk-terminal order after the visible set.
@@ -15606,7 +15795,7 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
     per-parent fallback.
     """
 
-    def _run(genre_count: int) -> tuple[int, JSONObject]:
+    def _run(genre_count: int) -> tuple[dict[str, int], JSONObject]:
         shelf = _seed_shelf()
         for index in range(genre_count):
             # >2 books per genre so ``first: 2`` leaves a meaningful hasNextPage
@@ -15622,9 +15811,9 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
         assert response.status_code == 200
         payload = response_json(response)
         assert "errors" not in payload, payload
-        return len(captured), payload
+        return table_reads(captured_sql(captured), *_GENRE_BOOKS_READS), payload
 
-    two_count, two_payload = _run(2)
+    two_reads, two_payload = _run(2)
     genres = json_list(two_payload, "data", "allLibraryGenres")
     assert len(genres) == 2
     for index, genre in enumerate(genres):
@@ -15649,13 +15838,16 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
     models.Shelf.objects.all().delete()
     models.Branch.objects.all().delete()
 
-    four_count, four_payload = _run(4)
+    four_reads, four_payload = _run(4)
     assert len(json_list(four_payload, "data", "allLibraryGenres")) == 4
-    # The coexistence + N+1-disproof pin: equal count across parent counts, and a
-    # small fixed N - root genres query + the "books" list prefetch + the windowed
-    # "_dst_books_connection" prefetch.
-    assert two_count == four_count
-    assert two_count == 3
+    # The coexistence + N+1-disproof pin: equal per-table statements across parent
+    # counts, and a small fixed N - root genres query + the "books" list prefetch +
+    # the windowed "_dst_books_connection" prefetch.
+    assert (
+        two_reads
+        == four_reads
+        == {"library_genre": 1, "library_book": 2, "library_book_genres": 0}
+    )
 
 
 @pytest.mark.django_db
@@ -15862,7 +16054,7 @@ def test_nested_connection_window_reads_page_arguments_by_python_name(
 
     assert _titles_by_genre(default_payload) == titles
     assert _titles_by_genre(payload) == titles
-    assert len(default_sql) == 2, default_sql
+    assert table_reads(default_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, default_sql
     assert sql == default_sql
 
 
@@ -15882,7 +16074,8 @@ def test_nested_connection_plan_cache_keys_a_renamed_page_variable(converter: st
 
     assert _titles_by_genre(one_payload) == {"Alpha": ["a1"], "Beta": ["b1"]}
     assert _titles_by_genre(two_payload) == {"Alpha": ["a1", "a2"], "Beta": ["b1", "b2"]}
-    assert len(one_sql) == len(two_sql) == 2, (one_sql, two_sql)
+    assert table_reads(one_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, one_sql
+    assert table_reads(two_sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, two_sql
     assert one_sql[0] == two_sql[0]
     assert one_sql[1] != two_sql[1]
 
@@ -16032,8 +16225,12 @@ def test_connection_vocabulary_renamed_by_the_name_converter_plans_what_the_defa
     assert _respelled_keys(payload, {spelled: name for name, spelled in wire.items()}) == (
         default_payload
     )
-    default_sql = [query["sql"] for query in default_captured.captured_queries]
-    assert len(default_sql) == 5, default_sql
+    default_sql = captured_sql(default_captured)
+    assert table_reads(default_sql, *_GENRE_BOOKS_READS) == {
+        "library_genre": 3,
+        "library_book": 2,
+        "library_book_genres": 0,
+    }, default_sql
     assert [query["sql"] for query in captured.captured_queries] == default_sql
 
 
@@ -16524,12 +16721,12 @@ def test_nested_empty_parent_serves_zero_total_count_no_fallback_live() -> None:
     (``tests/test_relay_connection.py``): the README's live-HTTP-first rule
     requires a fakeshop-expressible coverage line to be earned here, and a book
     with zero genres expresses it. The no-fallback claim is held the same way
-    the sibling fixed-query-count pins hold theirs - the captured count is
-    INDEPENDENT of the number of empty parents (a per-parent fallback would
-    scale with it).
+    the sibling fixed-query-count pins hold theirs - the captured per-table
+    statements are INDEPENDENT of the number of empty parents (a per-parent
+    fallback would scale with them).
     """
 
-    def _run(book_count: int) -> tuple[int, JSONObject]:
+    def _run(book_count: int) -> tuple[dict[str, int], JSONObject]:
         shelf = _seed_shelf()
         # Each book carries ZERO genres: the genuinely-empty window shape.
         for index in range(book_count):
@@ -16539,9 +16736,9 @@ def test_nested_empty_parent_serves_zero_total_count_no_fallback_live() -> None:
         assert response.status_code == 200
         payload = response_json(response)
         assert "errors" not in payload, payload
-        return len(captured), payload
+        return table_reads(captured_sql(captured), *_GENRE_BOOKS_READS), payload
 
-    three_count, three_payload = _run(3)
+    three_reads, three_payload = _run(3)
     three_books = json_list(three_payload, "data", "allLibraryBooks")
     assert len(three_books) == 3
     for book in three_books:
@@ -16555,13 +16752,13 @@ def test_nested_empty_parent_serves_zero_total_count_no_fallback_live() -> None:
     models.Shelf.objects.all().delete()
     models.Branch.objects.all().delete()
 
-    eight_count, eight_payload = _run(8)
+    eight_reads, eight_payload = _run(8)
     assert len(json_list(eight_payload, "data", "allLibraryBooks")) == 8
 
-    # The load-bearing pin: equal query count across 3 vs 8 empty parents -
+    # The load-bearing pin: equal per-table statements across 3 vs 8 empty parents -
     # the genuinely-empty parents are served from the single window prefetch,
-    # never a per-parent fallback (which would make the count scale).
-    assert three_count == eight_count
+    # never a per-parent fallback (which would make the genre reads scale).
+    assert three_reads == eight_reads
 
 
 # ---------------------------------------------------------------------------
@@ -17031,7 +17228,12 @@ def test_consumer_descendant_prefetch_stays_flat_over_http() -> None:
     )
     # Flat: genres + books prefetch + loans prefetch. An N+1 collision would
     # have raised or issued one loans query per book.
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_genre", "library_loan") == {
+        "library_book": 1,
+        "library_genre": 1,
+        "library_loan": 1,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -17059,7 +17261,12 @@ def test_consumer_exact_plus_descendant_prefetch_stays_flat_over_http() -> None:
     _assert_genre_book_loan_shape(
         json_list(data, "allLibraryGenresConsumerExactPlusDescendantPrefetch"),
     )
-    assert len(captured) == 3
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_genre", "library_loan") == {
+        "library_book": 1,
+        "library_genre": 1,
+        "library_loan": 1,
+    }, sql
 
 
 # ---------------------------------------------------------------------------
@@ -18932,18 +19139,25 @@ _PRINTING_WRITES = {
     ),
 }
 
-#: Statements a refused ``Printing`` write runs besides its ``Edition`` lookups: two
-#: savepoints opened, the inner one rolled back, both released, plus the update's locate and
-#: its probe that the located row still exists.
-_PRINTING_WRITE_FRAME_QUERIES = {"create": 5, "update": 7}
+#: The ``table_reads`` key of the statements naming no table: a write's transaction frame
+#: of savepoints opened, rolled back and released.
+_TRANSACTION_FRAME = ""
 
 
-def _printing_write_frame(operation: str) -> int:
-    """The statements a refused ``Printing`` write runs besides its ``Edition`` lookups.
+def _printing_write_reads(operation: str, edition_reads: int) -> dict[str, int]:
+    """The per-table statements a refused ``Printing`` write runs.
 
-    ``_PRINTING_WRITE_FRAME_QUERIES``, plus the update's post-lock re-read of its located row.
+    Its frame of two savepoints opened, the inner one rolled back, both released; the
+    update's locate of its printing, its probe that the located row still exists and the
+    post-lock re-read of it; and ``edition_reads`` lookups. Nothing is written.
     """
-    return _PRINTING_WRITE_FRAME_QUERIES[operation] + post_lock_rereads(int(operation == "update"))
+    located = 2 + post_lock_rereads(1) if operation == "update" else 0
+    return {
+        _TRANSACTION_FRAME: 5,
+        "library_printing": located,
+        "library_edition": edition_reads,
+        "library_printing_bound_with": 0,
+    }
 
 
 def _post_printing_write(
@@ -19035,7 +19249,8 @@ def test_unencodable_text_in_a_text_keyed_relation_id_is_field_error_over_http(
     # Every lookup before the refused id finds its edition, so each adds its post-lock re-read.
     edition_reads = lookups_before[flavor] + post_lock_rereads(lookups_before[flavor])
     assert _edition_lookups(sql) == edition_reads
-    assert len(sql) == _printing_write_frame(operation) + edition_reads
+    reads = _printing_write_reads(operation, edition_reads)
+    assert table_reads(sql, *reads) == reads, sql
     assert list(models.Printing.objects.values_list("pk", "edition_id", "run_size")) == [
         (printing.pk, edition.pk, 1),
     ]
@@ -19104,7 +19319,8 @@ def test_unknown_well_formed_text_keyed_relation_id_is_relation_error_over_http(
     }
     edition_reads = lookups[flavor] + post_lock_rereads(lookups_finding_a_row)
     assert _edition_lookups(sql) == edition_reads
-    assert len(sql) == _printing_write_frame(operation) + edition_reads
+    reads = _printing_write_reads(operation, edition_reads)
+    assert table_reads(sql, *reads) == reads, sql
 
 
 #: The ``Edition`` write -> (field, data variable type or ``None`` for a delete). Every
@@ -19116,9 +19332,14 @@ _EDITION_LOCATING_WRITES = {
     "serializer-update": ("updateEditionViaSerializer", "EditionImprintSerializerPartialInput"),
 }
 
-#: Statements every ``Edition`` write refused before its locate runs: two savepoints
-#: opened, the inner one rolled back, both released.
-_EDITION_WRITE_FRAME_QUERIES = 5
+
+def _edition_write_reads(edition_reads: int) -> dict[str, int]:
+    """The per-table statements an ``Edition`` write that writes nothing runs.
+
+    Its frame of two savepoints opened, the inner one rolled back, both released, and
+    ``edition_reads`` locates.
+    """
+    return {_TRANSACTION_FRAME: 5, "library_edition": edition_reads, "library_printing": 0}
 
 
 def _post_edition_locating_write(write: str, lookup_id: str) -> tuple[JSONObject, list[str]]:
@@ -19170,7 +19391,8 @@ def test_unencodable_text_in_a_text_keyed_lookup_id_is_field_error_over_http(
         ],
     }
     assert _edition_lookups(sql) == 0
-    assert len(sql) == _EDITION_WRITE_FRAME_QUERIES
+    reads = _edition_write_reads(0)
+    assert table_reads(sql, *reads) == reads, sql
     assert list(models.Edition.objects.values_list("isbn_13", "imprint")) == [
         ("9780000000001", "Kept"),
     ]
@@ -19201,7 +19423,8 @@ def test_unknown_well_formed_text_keyed_lookup_id_is_not_found_over_http(write: 
         ],
     }
     assert _edition_lookups(sql) == 1
-    assert len(sql) == _EDITION_WRITE_FRAME_QUERIES + 1
+    reads = _edition_write_reads(1)
+    assert table_reads(sql, *reads) == reads, sql
 
 
 #: A storable non-ASCII ISBN key (an astral character, sent as a valid surrogate pair).
@@ -19210,12 +19433,13 @@ _NON_ASCII_ISBN = "978\U0001f600"
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("flavor", "statements"),
-    [("model", 11), ("form", 13), ("serializer", 14)],
+    ("flavor", "frame", "edition_reads"),
+    [("model", 4, 4), ("form", 4, 6), ("serializer", 6, 5)],
 )
 def test_non_ascii_text_keyed_relation_ids_are_written_over_http(
     flavor: str,
-    statements: int,
+    frame: int,
+    edition_reads: int,
 ) -> None:
     """A storable non-ASCII ISBN names its edition as the FK and as an M2M member on create.
 
@@ -19237,27 +19461,23 @@ def test_non_ascii_text_keyed_relation_ids_are_written_over_http(
     created = models.Printing.objects.exclude(pk=printing.pk).get()
     assert created.edition_id == edition.pk
     assert list(created.bound_with.values_list("pk", flat=True)) == [_NON_ASCII_ISBN]
-    assert len(sql) == statements + post_lock_rereads(2)
+    # The printing's insert and one printing read; the one member row's insert.
+    reads = {
+        _TRANSACTION_FRAME: frame,
+        "library_edition": edition_reads + post_lock_rereads(2),
+        "library_printing": 2,
+        "library_printing_bound_with": 1,
+    }
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("write", "statements"),
-    [
-        ("model-update", 9),
-        ("model-delete", 9),
-        ("form-update", 9),
-        ("serializer-update", 9),
-    ],
-)
-def test_non_ascii_text_keyed_lookup_id_locates_its_row_over_http(
-    write: str,
-    statements: int,
-) -> None:
-    """A storable non-ASCII ISBN ``id`` locates its ``Edition`` for update and delete.
+@pytest.mark.parametrize("write", ["model-update", "form-update", "serializer-update"])
+def test_non_ascii_text_keyed_lookup_id_locates_its_row_for_update_over_http(write: str) -> None:
+    """A storable non-ASCII ISBN ``id`` locates the ``Edition`` every update flavor writes.
 
     The lookup ``id`` is refused only for unencodable text: a valid non-ASCII key
-    passes the preflight and the write lands on the row it names, which its post-lock
+    passes the preflight and the update lands on the row it names, which its post-lock
     re-read confirms.
     """
     publisher = models.Publisher.objects.create(name="SurrogatePress", house_code="SP")
@@ -19265,15 +19485,48 @@ def test_non_ascii_text_keyed_lookup_id_locates_its_row_over_http(
 
     result, sql = _post_edition_locating_write(write, _NON_ASCII_ISBN)
 
+    assert result == {
+        "result": {"isbn13": _NON_ASCII_ISBN, "imprint": "Surrogate Imprint"},
+        "errors": [],
+    }
+    assert list(models.Edition.objects.values_list("isbn_13", "imprint")) == [
+        (_NON_ASCII_ISBN, "Surrogate Imprint"),
+    ]
+    # The frame of three savepoints opened and released; the locate, its update and
+    # the read back of the written row.
+    reads = {
+        _TRANSACTION_FRAME: 6,
+        "library_edition": 3 + post_lock_rereads(1),
+        "library_printing": 0,
+        "library_printing_bound_with": 0,
+    }
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+def test_non_ascii_text_keyed_lookup_id_locates_its_row_for_delete_over_http() -> None:
+    """A storable non-ASCII ISBN ``id`` locates the ``Edition`` the model delete removes.
+
+    The delete lands on the row the id names, which its post-lock re-read confirms, and
+    the delete collector clears the row's ``bound_with`` memberships beside it.
+    """
+    publisher = models.Publisher.objects.create(name="SurrogatePress", house_code="SP")
+    models.Edition.objects.create(isbn_13=_NON_ASCII_ISBN, publisher=publisher, imprint="Kept")
+
+    result, sql = _post_edition_locating_write("model-delete", _NON_ASCII_ISBN)
+
     assert result["errors"] == []
-    if write == "model-delete":
-        assert not models.Edition.objects.exists()
-    else:
-        assert result["result"] == {"isbn13": _NON_ASCII_ISBN, "imprint": "Surrogate Imprint"}
-        assert list(models.Edition.objects.values_list("isbn_13", "imprint")) == [
-            (_NON_ASCII_ISBN, "Surrogate Imprint"),
-        ]
-    assert len(sql) == statements + post_lock_rereads(1)
+    assert not models.Edition.objects.exists()
+    # The frame of two savepoints opened and released; two edition reads and the
+    # delete; the collector's read of the printings keyed to it; the collected
+    # membership delete.
+    reads = {
+        _TRANSACTION_FRAME: 4,
+        "library_edition": 3 + post_lock_rereads(1),
+        "library_printing": 1,
+        "library_printing_bound_with": 1,
+    }
+    assert table_reads(sql, *reads) == reads, sql
 
 
 #: The error every write flavor answers for an embedded NUL in a text leaf: Django's own
@@ -19378,7 +19631,8 @@ def test_nul_in_a_text_keyed_relation_id_is_the_relation_error_over_http(
     # Every lookup before the refused id finds its edition, so each adds its post-lock re-read.
     edition_reads = lookups_before[flavor] + post_lock_rereads(lookups_before[flavor])
     assert _edition_lookups(sql) == edition_reads
-    assert len(sql) == _printing_write_frame(operation) + edition_reads
+    reads = _printing_write_reads(operation, edition_reads)
+    assert table_reads(sql, *reads) == reads, sql
     assert list(models.Printing.objects.values_list("pk", "edition_id", "run_size")) == [
         (printing.pk, edition.pk, 1),
     ]
@@ -19413,7 +19667,8 @@ def test_nul_in_a_text_keyed_lookup_id_is_not_found_over_http(write: str, lookup
         ],
     }
     assert _edition_lookups(sql) == 0
-    assert len(sql) == _EDITION_WRITE_FRAME_QUERIES
+    reads = _edition_write_reads(0)
+    assert table_reads(sql, *reads) == reads, sql
     assert list(models.Edition.objects.values_list("isbn_13", "imprint")) == [
         ("9780000000001", "Kept"),
     ]
@@ -20055,24 +20310,25 @@ def test_serializer_hook_member_key_answers_like_its_plain_twin_over_http(
     plain keyword (``tenant`` to the serializer constructor, ``topic`` as injected data,
     ``stamp`` to ``serializer.save()``). A member is a string to Python's ``**`` and to DRF,
     so the framework reads it as its exact text: both mutations answer the same envelope with
-    the same stamped ``topic``, in the same number of queries, and both rows are written.
+    the same stamped ``topic``, in the same statements table by table, and both rows are
+    written.
     """
     branch = models.Branch.objects.create(name="MemberKeyBranch", city="Boston")
 
-    def _create(field: str, code: str) -> tuple[dict[str, object], int]:
+    def _create(field: str, code: str) -> tuple[dict[str, object], list[str]]:
         with CaptureQueriesContext(connection) as captured:
             data = _assert_graphql_success(
                 f"mutation {{ {field}(data: {{ "
                 f'code: "{code}", branchId: {branch.pk} '
                 "}) { result { code topic } errors { field messages } } }",
             )
-        return json_object(data, field), len(captured)
+        return json_object(data, field), [statement_table(sql) for sql in captured_sql(captured)]
 
-    plain, plain_queries = _create(plain_field, "PlainKeyShelf")
-    member, member_queries = _create(member_field, "MemberKeyShelf")
+    plain, plain_tables = _create(plain_field, "PlainKeyShelf")
+    member, member_tables = _create(member_field, "MemberKeyShelf")
     assert plain == {"result": {"code": "PlainKeyShelf", "topic": topic}, "errors": []}
     assert member == {"result": {"code": "MemberKeyShelf", "topic": topic}, "errors": []}
-    assert member_queries == plain_queries
+    assert member_tables == plain_tables
     assert set(models.Shelf.objects.filter(branch=branch).values_list("code", "topic")) == {
         ("PlainKeyShelf", topic),
         ("MemberKeyShelf", topic),
@@ -22583,7 +22839,8 @@ def test_nested_books_connection_overlap_single_through_join() -> None:
         assert json_at(books_conn, "pageInfo", "hasNextPage") is True
 
     # Root genres-connection query + ONE windowed prefetch (never per-parent).
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     prefetch_sql = captured[1]["sql"]
     # The tripwire: the through table is joined exactly once - the window's
     # partition join, REUSED by the prefetch's parent predicate.
@@ -22647,7 +22904,8 @@ def test_nested_genres_connection_overlap_single_through_join() -> None:
         assert json_at(genres_conn, "pageInfo", "hasNextPage") is True
 
     # Root books-list query + ONE windowed prefetch.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     prefetch_sql = captured[1]["sql"]
     assert prefetch_sql.count('JOIN "library_book_genres"') == 1
 
@@ -22706,7 +22964,8 @@ def test_nested_cheap_page_window_omits_total_count_annotation() -> None:
 
     # Two queries (root + one window), and the window SQL carries the row
     # number but NOT the count aggregate.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_row_number" in window_sql
     assert "_dst_total_count" not in window_sql
@@ -22765,7 +23024,8 @@ def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(args: str) -
         assert json_at(books_conn, "pageInfo", "hasPreviousPage") is overshot
 
     # Root genres-connection + ONE window query - never 2 + parent_count.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
 
 
 @pytest.mark.django_db
@@ -22801,7 +23061,11 @@ def test_library_card_projection_survives_select_related_relation() -> None:
     }
     # The consumer's projection is widened to the selection and the join's
     # connector, so the planned JOIN survives and the page is one query.
-    assert len(captured) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 0,
+    }, sql
     assert "library_patron" in captured[0]["sql"]
 
 
@@ -22834,7 +23098,11 @@ def test_library_card_deferred_projection_survives_select_related() -> None:
             ],
         },
     }
-    assert len(captured) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 0,
+    }, sql
     assert "library_patron" in captured[0]["sql"]
 
 
@@ -23153,7 +23421,10 @@ def test_library_child_hook_projection_unions_with_the_selection(
         "Part 1",
         "Part 2",
     ]
-    assert len(statements) == 2, statements
+    assert table_reads(statements, "library_shelf", "library_book") == {
+        "library_shelf": 1,
+        "library_book": 1,
+    }, statements
     [book_sql] = [sql for sql in statements if 'FROM "library_book"' in sql]
     for column in ("subtitle", *hook_columns):
         assert f'"library_book"."{column}"' in book_sql, book_sql
@@ -23184,7 +23455,11 @@ def test_library_child_hook_prefetch_meets_the_planned_prefetch() -> None:
         {"title": "Volume 1", "loans": [{"note": "loan 1"}]},
         {"title": "Volume 2", "loans": [{"note": "loan 2"}]},
     ]
-    assert len(statements) == 3, statements
+    assert table_reads(statements, "library_shelf", "library_book", "library_loan") == {
+        "library_shelf": 1,
+        "library_book": 1,
+        "library_loan": 1,
+    }, statements
 
 
 def _seed_hooked_holder_graph() -> None:
@@ -23205,42 +23480,42 @@ def _books_only_title() -> strawberry.Schema:
     (
         "document",
         "build",
-        "statements",
+        "reads",
         "read_column",
     ),
     [
         pytest.param(
             "{ onlyGenres { name } }",
             _hooked_holder_schema,
-            1,
+            {"library_genre": 1},
             '"library_genre"."name"',
             id="root-resolver-only",
         ),
         pytest.param(
             "{ deferredGenres { name } }",
             _hooked_holder_schema,
-            1,
+            {"library_genre": 1},
             '"library_genre"."name"',
             id="root-resolver-defer",
         ),
         pytest.param(
             "{ shelves { code books { subtitle } } }",
             _books_only_title,
-            2,
+            {"library_shelf": 1, "library_book": 1},
             '"library_book"."subtitle"',
             id="child-hook",
         ),
         pytest.param(
             "{ shelves { code booksConnection(first: 10) { edges { node { subtitle } } } } }",
             _books_only_title,
-            2,
+            {"library_shelf": 1, "library_book": 1},
             '"library_book"."subtitle"',
             id="nested-connection",
         ),
         pytest.param(
             "{ shelves { code booksConnection(first: 10) { pageInfo { hasNextPage } } } }",
             _books_only_title,
-            2,
+            {"library_shelf": 1, "library_book": 1},
             '"library_book"."shelf_id"',
             id="scalar-only-window",
         ),
@@ -23250,7 +23525,7 @@ def test_library_consumer_projection_runs_the_same_statements_under_either_opera
     operation: str,
     document: str,
     build: Callable[[], strawberry.Schema],
-    statements: int,
+    reads: dict[str, int],
     read_column: str,
 ) -> None:
     """A consumer ``.only()`` / ``.defer()`` is widened to the selection under a mutation too.
@@ -23260,14 +23535,14 @@ def test_library_consumer_projection_runs_the_same_statements_under_either_opera
     ``Mutation`` type serves the same selection as the ``Query`` type, and both
     operations load every selected column (and every attach connector) with the
     consumer's in the planned statements. A column left deferred would load once
-    per row, so the statement count is the proof.
+    per row, so the per-table statement count is the proof.
     """
     _seed_hooked_holder_graph()
 
     payload, sql = _post_hooked_holder(f"{operation} {document}", build)
 
     assert payload.get("data"), payload
-    assert len(sql) == statements, sql
+    assert table_reads(sql, *reads) == reads, sql
     assert read_column in sql[-1], sql[-1]
 
 
@@ -23303,7 +23578,10 @@ def test_library_child_reading_no_column_keeps_the_attach_connector(
 
     _payload, sql = _post_hooked_holder(f"{operation} {document}", build)
 
-    assert len(sql) == 2, sql
+    assert table_reads(sql, "library_shelf", "library_book") == {
+        "library_shelf": 1,
+        "library_book": 1,
+    }, sql
     assert '"library_book"."shelf_id"' in sql[-1], sql[-1]
     assert ('"library_book"."subtitle"' in sql[-1]) is whole_row, sql[-1]
 
@@ -23333,7 +23611,10 @@ def test_library_unprojected_queryset_projects_only_under_a_query(
         _hooked_holder_schema,
     )
 
-    assert len(sql) == 1, sql
+    assert table_reads(sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": 0,
+    }, sql
     assert 'JOIN "library_patron"' in sql[0], sql[0]
     for column in ('"library_loan"."book_id"', '"library_patron"."email"'):
         assert (column in sql[0]) is full_row, sql[0]
@@ -23359,7 +23640,10 @@ def test_library_root_projection_keeps_the_planned_join_under_raise(operation: s
     assert [
         json_str(loan, "patron", "name") for loan in json_list(payload, "data", "projectedLoans")
     ] == ["Ada"] * 4
-    assert len(sql) == 1, sql
+    assert table_reads(sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": 0,
+    }, sql
     assert 'JOIN "library_patron"' in sql[0], sql[0]
 
 
@@ -23462,7 +23746,11 @@ def test_library_consumer_prefetch_leaves_the_relation_under_it_strictness_visib
         ("Volume 1", ["Ada"]),
         ("Volume 2", ["Ada"]),
     ]
-    assert len(planned_sql) == 2, planned_sql
+    assert table_reads(planned_sql, "library_book", "library_loan", "library_patron") == {
+        "library_book": 1,
+        "library_loan": 1,
+        "library_patron": 0,
+    }, planned_sql
 
 
 @pytest.mark.django_db
@@ -23488,7 +23776,9 @@ def test_library_typename_only_selection_is_clean_under_armed_strictness(
     assert payload["data"] == {
         "genres": [{"__typename": "HolderHookedGenreType"}] * models.Genre.objects.count(),
     }
-    assert len(sql) == 1, sql
+    assert table_reads(sql, "library_genre") == {
+        "library_genre": 1,
+    }, sql
     assert [record.message for record in caplog.records] == []
 
 
@@ -23514,7 +23804,11 @@ def test_library_nested_planned_relations_are_silent_under_raise() -> None:
         {"title": "Volume 1", "loans": [{"note": "loan 1"}]},
         {"title": "Volume 2", "loans": [{"note": "loan 2"}]},
     ]
-    assert len(sql) == 3, sql
+    assert table_reads(sql, "library_shelf", "library_book", "library_loan") == {
+        "library_shelf": 1,
+        "library_book": 1,
+        "library_loan": 1,
+    }, sql
 
 
 def _patron_cards_schema(*, joined: bool) -> strawberry.Schema:
@@ -23569,9 +23863,12 @@ def test_strictness_raise_accepts_a_reverse_one_to_one_the_resolver_already_join
             ],
         },
     }
-    library_sql = _library_sql(captured)
-    assert len(library_sql) == 1, library_sql
-    assert 'JOIN "library_membershipcard"' in library_sql[0], library_sql
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_patron", "library_membershipcard") == {
+        "library_patron": 1,
+        "library_membershipcard": 0,
+    }, sql
+    assert 'JOIN "library_membershipcard"' in _sql_from_table(captured, "library_patron")[0], sql
 
 
 @pytest.mark.django_db
@@ -23649,7 +23946,10 @@ def test_library_root_hook_defer_stops_deferring_what_the_selection_reads_under_
     )
 
     assert len(json_list(payload, "data", "books")) == 4, payload
-    assert len(sql) == 1, sql
+    assert table_reads(sql, "library_book", "library_shelf") == {
+        "library_book": 1,
+        "library_shelf": 0,
+    }, sql
     assert '"library_book"."shelf_id"' in sql[0], sql[0]
     for column in loaded:
         assert column in sql[0], sql[0]
@@ -24074,26 +24374,118 @@ _OWNED_JOIN_DOCUMENTS = {
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("shape", "mode", "statements"),
+    (
+        "shape",
+        "mode",
+        "reads",
+        "reference_reads",
+        "absent",
+    ),
     [
-        pytest.param("fk", "filter", 2, id="fk-filter"),
-        pytest.param("fk", "annotate", 2, id="fk-annotate"),
-        pytest.param("fk", "only", 4, id="fk-only"),
-        pytest.param("o2o", "filter", 2, id="o2o-filter"),
-        pytest.param("o2o", "annotate", 2, id="o2o-annotate"),
-        pytest.param("o2o", "only", 4, id="o2o-only"),
-        pytest.param("fk_null", "filter", 2, id="fk-null-filter"),
-        pytest.param("fk_null", "annotate", 2, id="fk-null-annotate"),
-        pytest.param("fk_null", "only", 4, id="fk-null-only"),
-        pytest.param("nested", "filter", 3, id="nested-filter"),
-        pytest.param("nested", "annotate", 3, id="nested-annotate"),
-        pytest.param("nested", "only", 5, id="nested-only"),
+        pytest.param(
+            "fk",
+            "filter",
+            {"library_loan": 1, "library_patron": 1},
+            {"library_loan": 1, "library_patron": 1},
+            ["Bob"],
+            id="fk-filter",
+        ),
+        pytest.param(
+            "fk",
+            "annotate",
+            {"library_loan": 1, "library_patron": 1},
+            {"library_loan": 1, "library_patron": 1},
+            ['"shout": null'],
+            id="fk-annotate",
+        ),
+        pytest.param(
+            "fk",
+            "only",
+            {"library_loan": 1, "library_patron": 3},
+            {"library_loan": 1, "library_patron": 3},
+            [],
+            id="fk-only",
+        ),
+        pytest.param(
+            "o2o",
+            "filter",
+            {"library_membershipcard": 1, "library_patron": 1},
+            {"library_membershipcard": 1, "library_patron": 1},
+            ["Bob"],
+            id="o2o-filter",
+        ),
+        pytest.param(
+            "o2o",
+            "annotate",
+            {"library_membershipcard": 1, "library_patron": 1},
+            {"library_membershipcard": 1, "library_patron": 1},
+            ['"shout": null'],
+            id="o2o-annotate",
+        ),
+        pytest.param(
+            "o2o",
+            "only",
+            {"library_membershipcard": 1, "library_patron": 3},
+            {"library_membershipcard": 1, "library_patron": 3},
+            [],
+            id="o2o-only",
+        ),
+        pytest.param(
+            "fk_null",
+            "filter",
+            {"library_edition": 1, "library_publisher": 1},
+            {"library_edition": 1, "library_publisher": 1},
+            ["PB"],
+            id="fk-null-filter",
+        ),
+        pytest.param(
+            "fk_null",
+            "annotate",
+            {"library_edition": 1, "library_publisher": 1},
+            {"library_edition": 1, "library_publisher": 1},
+            ['"shout": null'],
+            id="fk-null-annotate",
+        ),
+        pytest.param(
+            "fk_null",
+            "only",
+            {"library_edition": 1, "library_publisher": 3},
+            {"library_edition": 1, "library_publisher": 3},
+            [],
+            id="fk-null-only",
+        ),
+        pytest.param(
+            "nested",
+            "filter",
+            {"library_loan": 1, "library_patron": 2},
+            {"library_loan": 2, "library_patron": 3},
+            [],
+            id="nested-filter",
+        ),
+        pytest.param(
+            "nested",
+            "annotate",
+            {"library_loan": 1, "library_patron": 2},
+            {"library_loan": 2, "library_patron": 3},
+            ['"shout": null'],
+            id="nested-annotate",
+        ),
+        pytest.param(
+            "nested",
+            "only",
+            {"library_loan": 1, "library_patron": 4},
+            {"library_loan": 2, "library_patron": 5},
+            [],
+            id="nested-only",
+        ),
     ],
 )
 def test_library_consumer_prefetch_owns_a_forward_relation_the_optimizer_would_join(
     shape: str,
     mode: str,
-    statements: int,
+    reads: dict[str, int],
+    reference_reads: dict[str, int],
+    absent: list[str],
 ) -> None:
     """A hook's ``Prefetch(queryset=...)`` on a forward relation supplies its rows, not a JOIN.
 
@@ -24105,7 +24497,9 @@ def test_library_consumer_prefetch_owns_a_forward_relation_the_optimizer_would_j
     schema gives without the optimizer: the excluded row is absent (a non-null
     relation fails at that row, a nullable one is null), ``shout`` carries the
     annotation, and the queryset is never widened, so a column its ``.only()``
-    defers loads per row exactly as it does without the optimizer.
+    defers loads per row exactly as it does without the optimizer. ``absent`` holds
+    the text the answer must not carry: the excluded row's name at a flat path, a
+    null ``shout`` under the annotation.
     """
     _seed_owned_join_graph()
     document = _OWNED_JOIN_DOCUMENTS[shape]
@@ -24117,14 +24511,9 @@ def test_library_consumer_prefetch_owns_a_forward_relation_the_optimizer_would_j
     )
 
     assert payload == reference, (payload, reference)
-    assert len(sql) == statements, sql
-    if mode == "only" and shape != "nested":
-        assert len(sql) == len(reference_sql), (sql, reference_sql)
-    if mode == "annotate":
-        assert '"shout": null' not in json.dumps(payload), payload
-    if mode == "filter" and shape != "nested":
-        hidden = "PB" if shape == "fk_null" else "Bob"
-        assert hidden not in json.dumps(payload), payload
+    assert table_reads(sql, *reads) == reads, sql
+    assert table_reads(reference_sql, *reference_reads) == reference_reads, reference_sql
+    assert [text for text in absent if text in json.dumps(payload)] == [], payload
 
 
 @pytest.mark.django_db
@@ -24155,18 +24544,19 @@ def test_library_consumer_prefetch_owns_an_fk_id_the_optimizer_would_elide() -> 
     assert [json_at(error, "path") for error in json_list(payload, "errors")] == [
         ["allLoans", 1, "patron"],
     ]
-    assert len(sql) == len(reference_sql) == 2, sql
+    reads = {"library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
+    assert table_reads(reference_sql, *reads) == reads, reference_sql
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("mode", "statements", "reference_statements"),
-    [pytest.param("filter", 3, 3, id="filter"), pytest.param("annotate", 3, 4, id="annotate")],
+    ("mode", "reference_card_reads"),
+    [pytest.param("filter", 1, id="filter"), pytest.param("annotate", 2, id="annotate")],
 )
 def test_library_consumer_prefetch_reroots_the_joins_beneath_its_path(
     mode: str,
-    statements: int,
-    reference_statements: int,
+    reference_card_reads: int,
 ) -> None:
     """A JOIN the plan extends through an owned path becomes a prefetch over the consumer's rows.
 
@@ -24192,8 +24582,10 @@ def test_library_consumer_prefetch_reroots_the_joins_beneath_its_path(
     reference, reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
     assert payload == reference, (payload, reference)
-    assert len(sql) == statements, sql
-    assert len(reference_sql) == reference_statements, reference_sql
+    reads = {"library_loan": 1, "library_patron": 1, "library_membershipcard": 1}
+    assert table_reads(sql, *reads) == reads, sql
+    reference_reads = {**reads, "library_membershipcard": reference_card_reads}
+    assert table_reads(reference_sql, *reference_reads) == reference_reads, reference_sql
     assert not any("JOIN" in statement for statement in sql), sql
 
 
@@ -24233,17 +24625,17 @@ def test_library_consumer_prefetch_keeps_an_elision_beneath_its_path_loud(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("lookup", "statements"),
+    ("lookup", "patron_reads"),
     [
-        pytest.param("string", 1, id="string"),
-        pytest.param("bare-prefetch", 1, id="bare-prefetch"),
-        pytest.param("to-attr", 2, id="to-attr"),
-        pytest.param("consumer-join", 1, id="consumer-join"),
+        pytest.param("string", 0, id="string"),
+        pytest.param("bare-prefetch", 0, id="bare-prefetch"),
+        pytest.param("to-attr", 1, id="to-attr"),
+        pytest.param("consumer-join", 0, id="consumer-join"),
     ],
 )
 def test_library_consumer_lookup_without_rows_of_its_own_keeps_the_join(
     lookup: str,
-    statements: int,
+    patron_reads: int,
 ) -> None:
     """Only a ``Prefetch`` carrying a queryset, on the relation itself, owns a joined path.
 
@@ -24277,7 +24669,8 @@ def test_library_consumer_lookup_without_rows_of_its_own_keeps_the_join(
         {"note": "la", "patron": {"name": "Ada", "card": {"barcode": "CARD-A"}}},
         {"note": "lb", "patron": {"name": "Bob", "card": {"barcode": "CARD-B"}}},
     ]
-    assert len(sql) == statements, sql
+    reads = {"library_loan": 1, "library_patron": patron_reads, "library_membershipcard": 0}
+    assert table_reads(sql, *reads) == reads, sql
     assert 'JOIN "library_membershipcard"' in sql[0], sql[0]
 
 
@@ -24408,6 +24801,15 @@ _SEALED_RELATION_TABLES = {
     "o2o_rev": '"library_membershipcard"',
 }
 
+#: Each sealed shape's page, per table: one root read and one sealed related batch.
+_SEALED_RELATION_READS = {
+    "rfk": {"library_book": 1, "library_loan": 1},
+    "m2m": {"library_book": 1, "library_genre": 1},
+    "fk": {"library_loan": 1, "library_book": 1},
+    "o2o_fwd": {"library_membershipcard": 1, "library_patron": 1},
+    "o2o_rev": {"library_patron": 1, "library_membershipcard": 1},
+}
+
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("parents", [1, 3, 10])
@@ -24438,7 +24840,8 @@ def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_through_its_ho
     )
 
     assert payload == reference, (payload, reference)
-    assert len(sql) == 2, sql
+    reads = _SEALED_RELATION_READS[shape]
+    assert table_reads(sql, *reads) == reads, sql
     [related_sql] = [
         statement
         for statement in sql
@@ -24480,7 +24883,8 @@ def test_library_carried_prefetch_lookup_serves_its_target_on_the_parent_alias(
             ],
         },
     }
-    assert len(sql) == 2, sql
+    reads = {"library_book": 1, "library_loan": 1}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 async def _post_owned_async(
@@ -24542,7 +24946,8 @@ async def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_on_async
 
     assert payload == reference, (payload, reference)
     assert "hidden" not in json.dumps(payload), payload
-    assert len([statement for statement in sql if statement.startswith("SELECT")]) == 2, sql
+    reads = _SEALED_RELATION_READS[shape]
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -24574,7 +24979,8 @@ def test_library_sealed_consumer_prefetch_leaves_the_planned_nested_work_strictn
 
     assert payload == reference, (payload, reference)
     assert len(warnings) == 3, [record.message for record in caplog.records]
-    assert len(sql) == 5, sql
+    reads = {"library_book": 1, "library_loan": 1, "library_patron": 3}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 _PATRON_ROUTES = (
@@ -24917,7 +25323,8 @@ def test_library_consumer_prefetch_beneath_a_hooked_path_reads_it_through_the_ho
 
     assert payload == reference, (payload, reference)
     assert "hidden" not in json.dumps(payload), payload
-    assert len(sql) == 3, sql
+    reads = {"library_book": 1, "library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -24946,7 +25353,8 @@ def test_library_consumer_to_attr_prefetch_onto_a_hooked_target_stays_beside_the
 
     assert "hidden" not in json.dumps(payload), payload
     assert len(json_list(payload, "data", "allBooks")) == parents, payload
-    assert len(sql) == 3, sql
+    reads = {"library_book": 1, "library_loan": 2}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 def _hinted_loans_schema(resolver: str, *, optimizer: bool) -> strawberry.Schema:
@@ -25018,17 +25426,9 @@ def _hinted_loans_schema(resolver: str, *, optimizer: bool) -> strawberry.Schema
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("resolver", "statements"),
-    [
-        pytest.param("generated", 2, id="generated"),
-        pytest.param("assigned", 2, id="assigned"),
-        pytest.param("assigned-to-attr", 2, id="assigned-to-attr"),
-    ],
-)
+@pytest.mark.parametrize("resolver", ["generated", "assigned", "assigned-to-attr"])
 def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_generated_resolver(
     resolver: str,
-    statements: int,
 ) -> None:
     """A hook's ``Prefetch`` winning over a hinted one is sealed only where the package reads it.
 
@@ -25051,7 +25451,8 @@ def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_gen
 
     assert payload == reference, (payload, reference)
     assert ("hidden" in json.dumps(payload)) is (resolver != "generated"), payload
-    assert len(sql) == statements, sql
+    reads = {"library_book": 1, "library_loan": 1}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -25089,7 +25490,9 @@ def test_library_consumer_prefetch_seals_only_a_seed_over_the_target_model(
     assert [json_str(note, "branch", "name") for note in json_list(payload, "data", field)] == [
         f"Proxy {index}" for index in range(notes)
     ]
-    assert len(_library_sql(captured)) == 2 + per_note * notes, _library_sql(captured)
+    sql = captured_sql(captured)
+    reads = {"library_branchnote": 1, "library_branch": 1 + per_note * notes}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 def _hinted_proxy_branch_schema(*, optimizer: bool) -> strawberry.Schema:
@@ -25171,7 +25574,8 @@ def test_library_hinted_proxy_seed_on_a_hooked_proxy_target_resolves() -> None:
     assert [
         json_str(note, "branch", "name") for note in json_list(payload, "data", "allNotes")
     ] == ["Proxy 0", "Proxy 1"], payload
-    assert len(sql) == 2, sql
+    reads = {"library_branchnote": 1, "library_branch": 1}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 _UPDATE_HOLDER_SHELF = (
@@ -25233,9 +25637,10 @@ def test_library_mutation_refetch_widens_the_child_hook_projection(
     ]
     sql = [entry["sql"] for entry in captured.captured_queries]
     # Savepoints + locate + uniqueness check + UPDATE + the re-fetch's shelf and book
-    # statements: the same eleven with or without the hook, plus the locate's re-read
-    # where the backend takes row locks.
-    assert len(sql) == 11 + post_lock_rereads(1), sql
+    # statements, table by table the same with or without the hook, plus the locate's
+    # re-read where the backend takes row locks.
+    reads = {_TRANSACTION_FRAME: 6, "library_shelf": 4 + post_lock_rereads(1), "library_book": 1}
+    assert table_reads(sql, *reads) == reads, sql
     [book_sql] = [statement for statement in sql if 'FROM "library_book"' in statement]
     assert '"library_book"."subtitle"' in book_sql, book_sql
 
@@ -25309,6 +25714,7 @@ def _holder_prefetching_content_objects(deferred: tuple[str, ...]) -> strawberry
         "expected",
         "link_fields",
         "link_columns",
+        "reads",
     ),
     [
         pytest.param(
@@ -25323,6 +25729,7 @@ def _holder_prefetching_content_objects(deferred: tuple[str, ...]) -> strawberry
             },
             ("patron",),
             ("patron_id",),
+            {"library_loan": 1, "library_patron": 1},
             id="forward-key",
         ),
         pytest.param(
@@ -25332,6 +25739,7 @@ def _holder_prefetching_content_objects(deferred: tuple[str, ...]) -> strawberry
             {"tags": [{"tag": f"tag-{index}"} for index in range(3)]},
             ("content_type", "object_id"),
             ("content_type_id", "object_id"),
+            {"library_taggeditem": 1, "library_branch": 1},
             id="generic-foreign-key",
         ),
     ],
@@ -25343,6 +25751,7 @@ def test_library_consumer_prefetch_keeps_its_link_columns(
     expected: JSONObject,
     link_fields: tuple[str, ...],
     link_columns: tuple[str, ...],
+    reads: dict[str, int],
     projection: str,
 ) -> None:
     """A consumer ``prefetch_related`` keeps the link columns its attach reads.
@@ -25361,7 +25770,7 @@ def test_library_consumer_prefetch_keeps_its_link_columns(
     payload, sql = _post_hooked_holder(document, lambda: build(deferred))
 
     assert payload["data"] == expected
-    assert len(sql) == 2, sql
+    assert table_reads(sql, *reads) == reads, sql
     for column in link_columns:
         assert column in sql[0], sql[0]
 
@@ -25381,7 +25790,8 @@ def test_library_consumer_prefetch_keeps_unrelated_deferrals() -> None:
     assert payload["data"] == {
         "loans": [{"note": "first checkout"}, *({"note": f"loan {index}"} for index in range(3))],
     }
-    assert len(sql) == 2, sql
+    reads = {"library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
     projection = sql[0].split(" FROM ", 1)[0]
     assert '"library_loan"."patron_id"' in projection
     assert '"library_loan"."book_id"' not in projection
@@ -25408,7 +25818,11 @@ def test_library_skip_relation_keeps_its_link_column_beside_a_sibling_scalar() -
         {"note": "loan 1", "patron": {"name": "Ada"}},
         {"note": "loan 2", "patron": {"name": "Ada"}},
     ]
-    assert len(captured) == 5, [entry["sql"] for entry in captured.captured_queries]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_loan", "library_patron") == {
+        "library_loan": 1,
+        "library_patron": 4,
+    }, sql
     assert "patron_id" in captured[0]["sql"]
     assert "library_patron" not in captured[0]["sql"]
 
@@ -25434,7 +25848,11 @@ def test_library_typename_only_reverse_one_to_one_join_projects_its_key() -> Non
             ],
         },
     }
-    assert len(captured) == 1, [entry["sql"] for entry in captured.captured_queries]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_patron", "library_membershipcard") == {
+        "library_patron": 1,
+        "library_membershipcard": 0,
+    }, sql
     assert '"library_membershipcard"."id"' in captured[0]["sql"]
 
 
@@ -25518,7 +25936,7 @@ def _seed_favoring_profiles() -> None:
         "document",
         "leaf",
         "leaves",
-        "statements",
+        "reads",
         "link_column",
     ),
     [
@@ -25526,7 +25944,7 @@ def _seed_favoring_profiles() -> None:
             "{ genres { id favoringProfiles { postalCode } } }",
             "postalCode",
             ["02101", "02139"],
-            3,
+            {"library_genre": 1, "library_patronprofile": 2},
             '"library_genre"."name"',
             id="skip-list-non-pk-link",
         ),
@@ -25534,7 +25952,7 @@ def _seed_favoring_profiles() -> None:
             "{ genres { id favoringProfilesConnection { edges { node { postalCode } } } } }",
             "postalCode",
             ["02101", "02139"],
-            3,
+            {"library_genre": 1, "library_patronprofile": 2},
             '"library_genre"."name"',
             id="skip-connection-non-pk-link",
         ),
@@ -25542,7 +25960,7 @@ def _seed_favoring_profiles() -> None:
             "{ loans { note book { title } } }",
             "title",
             ["Kindred"],
-            2,
+            {"library_loan": 1, "library_book": 1},
             '"library_loan"."book_id"',
             id="consumer-assigned-forward-key",
         ),
@@ -25552,7 +25970,7 @@ def test_library_unplanned_relations_keep_their_link_columns(
     document: str,
     leaf: str,
     leaves: list[str],
-    statements: int,
+    reads: dict[str, int],
     link_column: str,
 ) -> None:
     """A relation the optimizer does not plan still finds its link column loaded.
@@ -25580,7 +25998,8 @@ def test_library_unplanned_relations_keep_their_link_columns(
         assert isinstance(value, str), match
         found.append(value)
     assert sorted(found) == leaves
-    assert len(captured) == statements, [entry["sql"] for entry in captured.captured_queries]
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
     assert link_column in captured[0]["sql"]
 
 
@@ -25615,34 +26034,35 @@ async def test_library_skip_non_pk_link_resolves_on_async() -> None:
 
 
 #: A consumer ``select_related`` the selection reads none (or only the first hop) of:
-#: query, expected rows, a non-key column of the joined row, and the request's query count.
+#: query, expected rows, a non-key column of the joined row, and the request's statements
+#: per table (the joined tables read inside the root statement, never on their own).
 _UNREAD_CONSUMER_JOINS = [
     pytest.param(
         "{ allLibraryPrefetchedBooks { title } }",
         {"allLibraryPrefetchedBooks": [{"title": "Kindred"}]},
         '"library_shelf"."code"',
-        2,
+        {"library_book": 1, "library_genre": 1, "library_shelf": 0},
         id="forward-fk",
     ),
     pytest.param(
         "{ allLibraryCardedPatrons { name } }",
         {"allLibraryCardedPatrons": [{"name": "Ada"}, {"name": "Grace"}]},
         '"library_membershipcard"."barcode"',
-        1,
+        {"library_patron": 1, "library_membershipcard": 0},
         id="reverse-one-to-one",
     ),
     pytest.param(
         "{ allLibraryPublishedPrintings { runSize edition { imprint } } }",
         {"allLibraryPublishedPrintings": [{"runSize": 500, "edition": {"imprint": "Beacon"}}]},
         '"library_publisher"."name"',
-        1,
+        {"library_printing": 1, "library_edition": 0, "library_publisher": 0},
         id="second-hop",
     ),
     pytest.param(
         "{ allLibraryPatronLoans { note patron { name } } }",
         {"allLibraryPatronLoans": [{"note": "first checkout", "patron": {"name": "Ada"}}]},
         '"library_patron"."name"',
-        1,
+        {"library_loan": 1, "library_patron": 0},
         id="skip-hinted-relation",
     ),
 ]
@@ -25654,7 +26074,7 @@ _UNREAD_CONSUMER_JOINS = [
         "query",
         "data",
         "joined_column",
-        "query_count",
+        "reads",
     ),
     _UNREAD_CONSUMER_JOINS,
 )
@@ -25662,7 +26082,7 @@ def test_library_consumer_join_survives_the_optimizers_projection(
     query: str,
     data: JSONObject,
     joined_column: str,
-    query_count: int,
+    reads: dict[str, int],
 ) -> None:
     """A consumer JOIN the selection never reads keeps its row: the ``.only()`` loads the connector.
 
@@ -25685,7 +26105,8 @@ def test_library_consumer_join_survives_the_optimizers_projection(
 
     assert response.status_code == 200
     assert response_json(response) == {"data": data}
-    assert len(captured) == query_count
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
     assert joined_column in captured[0]["sql"]
 
 
@@ -25731,7 +26152,11 @@ def test_id_only_fk_selection_serves_row_when_target_refuses_pk_only_stub() -> N
         },
     }
     assert stub_attempts == [patron.pk]
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 1,
+    }, sql
     assert "library_patron" not in captured[0]["sql"]
     assert "library_patron" in captured[1]["sql"]
 
@@ -25778,7 +26203,8 @@ def test_nested_connection_last_zero_serves_the_first_zero_page() -> None:
             "pageInfo": {"hasNextPage": True, "hasPreviousPage": False},
         }
     # Root genres connection + ONE window query - never one per genre.
-    assert len(captured) == 2
+    sql = captured_sql(captured)
+    assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     assert "_dst_row_number" in captured[1]["sql"]
     assert payload == response_json(_post_graphql(query % "first"))
 
@@ -28055,7 +28481,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
         "data",
         "expected",
         "stored",
-        "statements",
+        "reads",
     ),
     [
         pytest.param(
@@ -28063,7 +28489,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"city": ["south", "east"]},
             {"result": {"name": "Picks", "city": "south,east"}, "errors": []},
             ("Picks", "south,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="unsplit-provided",
         ),
         pytest.param(
@@ -28071,7 +28497,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"city": ["south", "east"]},
             {"result": {"name": "Picks", "city": "south,east"}, "errors": []},
             ("Picks", "south,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="split-provided",
         ),
         pytest.param(
@@ -28079,7 +28505,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"name": "Renamed"},
             {"result": {"name": "Renamed", "city": "north,east"}, "errors": []},
             ("Renamed", "north,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="split-omitted",
         ),
         pytest.param(
@@ -28090,7 +28516,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
                 "errors": [{"field": "city", "messages": ["Enter a list of values."]}],
             },
             ("Picks", "north,east"),
-            8,
+            {_TRANSACTION_FRAME: 5, "library_branch": 3},
             id="unsplit-omitted",
         ),
         pytest.param(
@@ -28098,7 +28524,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"city": ["south", "east"]},
             {"result": {"name": "Picks", "city": "south,east"}, "errors": []},
             ("Picks", "south,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="query-dict-provided",
         ),
         pytest.param(
@@ -28106,7 +28532,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"name": "Renamed"},
             {"result": {"name": "Renamed", "city": "north,east"}, "errors": []},
             ("Renamed", "north,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="query-dict-omitted",
         ),
         pytest.param(
@@ -28114,7 +28540,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"city": ["south", "east"]},
             {"result": {"name": "Picks", "city": "south,east"}, "errors": []},
             ("Picks", "south,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="prefixed-provided",
         ),
         pytest.param(
@@ -28122,7 +28548,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
             {"name": "Renamed"},
             {"result": {"name": "Renamed", "city": "north,east"}, "errors": []},
             ("Renamed", "north,east"),
-            10,
+            {_TRANSACTION_FRAME: 6, "library_branch": 4},
             id="prefixed-omitted",
         ),
     ],
@@ -28133,7 +28559,7 @@ def test_branch_city_picks_update_cleans_an_omitted_city_from_the_form_initial_o
     data: dict[str, object],
     expected: JSONObject,
     stored: tuple[str, str],
-    statements: int,
+    reads: dict[str, int],
 ) -> None:
     """An omitted ``city`` cleans the form's initial: kept when the form splits it, else refused.
 
@@ -28162,8 +28588,9 @@ def test_branch_city_picks_update_cleans_an_omitted_city_from_the_form_initial_o
             )
     assert json_at(payload, mutation) == expected
     assert list(models.Branch.objects.values_list("name", "city")) == [stored]
-    sql = [query["sql"] for query in captured.captured_queries]
-    assert len(sql) == statements + post_lock_rereads(1), sql
+    sql = captured_sql(captured)
+    locked_reads = {**reads, "library_branch": reads["library_branch"] + post_lock_rereads(1)}
+    assert table_reads(sql, *locked_reads) == locked_reads, sql
     updates = [statement for statement in sql if statement.lstrip().upper().startswith("UPDATE")]
     assert len(updates) == (expected["result"] is not None)
 
@@ -28251,9 +28678,9 @@ def test_relay_edition_id_under_printing_reads_the_stored_key_without_a_join(
     payload = response_json(response)
     assert "errors" not in payload, payload
     assert sorted(json_list(payload, "data", "printings"), key=str) == sorted(expected, key=str)
-    sql = [query["sql"] for query in captured.captured_queries]
-    assert len(sql) == 1, sql
-    assert "library_edition" not in sql[0], sql
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_printing") == {"library_printing": 1}, sql
+    assert tables_named(sql, "library_edition") == [], sql
 
 
 def _relay_listed_profile_key_schema() -> strawberry.Schema:
@@ -28340,9 +28767,9 @@ def test_relay_profile_id_under_annotation_reads_the_stored_key_when_the_key_is_
     payload = response_json(response)
     assert "errors" not in payload, payload
     assert sorted(json_list(payload, "data", "annotations"), key=str) == sorted(expected, key=str)
-    sql = [query["sql"] for query in captured.captured_queries]
-    assert len(sql) == 1, sql
-    assert "library_patronprofile" not in sql[0], sql
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_annotation") == {"library_annotation": 1}, sql
+    assert tables_named(sql, "library_patronprofile") == [], sql
 
 
 @pytest.mark.django_db

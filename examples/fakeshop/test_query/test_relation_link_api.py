@@ -30,7 +30,13 @@ import strawberry
 from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, assert_graphql_success
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    assert_graphql_success,
+    captured_sql,
+    statement_counts,
+)
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
@@ -78,12 +84,19 @@ def _post(schema: DjangoSchema, query: str) -> JSONObject:
 
 
 def _link_statements(captured: CaptureQueriesContext) -> list[str]:
-    """Count statements over the synthetic link graph, excluding middleware queries."""
+    """The statements over the synthetic link graph, excluding middleware queries."""
     return [
-        query["sql"]
-        for query in captured.captured_queries
-        if '"products_lnk' in query["sql"] or "`products_lnk" in query["sql"]
+        sql for sql in captured_sql(captured) if '"products_lnk' in sql or "`products_lnk" in sql
     ]
+
+
+#: The child table each one-column relation or root reads.
+_CHILD_TABLES = {
+    "columnChildren": "products_lnkcolumnchild",
+    "slugChildren": "products_lnkslugchild",
+    "columnChildrenConnection": "products_lnkcolumnchild",
+    "slugChildrenConnection": "products_lnkslugchild",
+}
 
 
 @pytest.fixture
@@ -157,14 +170,14 @@ def _schema(*, optimizer: bool, parent_hook: bool) -> DjangoSchema:
     return DjangoSchema(query=query_cls, config=strawberry_config(), extensions=extensions)
 
 
-def _run(query: str, *, parent_hook: bool = False) -> tuple["_WireData", int]:
-    """Execute ``query`` optimized; return its data and query count after the oracle agrees."""
+def _run(query: str, *, parent_hook: bool = False) -> tuple["_WireData", dict[str, int]]:
+    """Execute ``query`` optimized; return its data and per-table reads after the oracle agrees."""
     expected = _post(_schema(optimizer=False, parent_hook=parent_hook), query)
     schema = _schema(optimizer=True, parent_hook=parent_hook)
     with CaptureQueriesContext(connection) as ctx:
         data = _post(schema, query)
     assert data == expected
-    return require(data, is_object_dict), len(_link_statements(ctx))
+    return require(data, is_object_dict), statement_counts(_link_statements(ctx))
 
 
 #: One decoded GraphQL wire object; each member is narrowed where a test reads it.
@@ -207,7 +220,7 @@ def test_two_column_link_list_prefetch_loads_every_carrier() -> None:
     """
     data, queries = _run("{ parents { label pairChildren { name } } }")
     assert _names(_list_at(data, "parents"), "pairChildren") == _EXPECTED_ROWS
-    assert queries == 2
+    assert queries == {"products_lnkparent": 1, "products_lnkpairchild": 1}
 
 
 _LINK_CONNECTION_ROOT_ROWS: list[tuple[str, Callable[[_WireData], list[object]]]] = [
@@ -244,7 +257,7 @@ def test_two_column_link_connection_resolves_per_parent(
     """
     data, queries = _run(query)
     assert _edge_names(rows_of(data), "pairChildrenConnection") == _EXPECTED_PAGE
-    assert queries == 1 + 3
+    assert queries == {"products_lnkparent": 1, "products_lnkpairchild": 3}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -266,7 +279,7 @@ def test_one_column_link_list_prefetch_is_batched(relation: str, query: str) -> 
     """
     data, queries = _run(query)
     assert _names(_list_at(data, "parents"), relation) == _EXPECTED_ROWS
-    assert queries == 2
+    assert queries == {"products_lnkparent": 1, _CHILD_TABLES[relation]: 1}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -293,7 +306,7 @@ def test_one_column_link_connection_is_one_window(relation: str, query: str) -> 
     """
     data, queries = _run(query)
     assert _edge_names(_list_at(data, "parents"), relation) == _EXPECTED_PAGE
-    assert queries == 2
+    assert queries == {"products_lnkparent": 1, _CHILD_TABLES[relation]: 1}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -317,7 +330,7 @@ def test_forward_link_prefetch_loads_the_child_carrier(root: str) -> None:
         "pa",
         "pb",
     ]
-    assert queries == 2
+    assert queries == {_CHILD_TABLES[root]: 1, "products_lnkparent": 1}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -349,7 +362,7 @@ def test_conflicting_alias_connection_loads_the_parent_link_columns() -> None:
         _at(edge, "node", "name")
         for edge in _list_at(first_child, "b", "slugChildrenConnection", "edges")
     ] == ["a1", "a2"]
-    assert queries == 1 + 4 * 2
+    assert queries == {"products_lnkslugchild": 1 + 4 * 2}
 
 
 def _leaf(node: object) -> str:
@@ -412,7 +425,7 @@ def test_m2m_through_to_field_link_loads_the_source_key(row: str) -> None:
     query, expected_rows = _M2M_ROWS[row]
     data, queries = _run(query)
     assert _m2m_rows(data) == expected_rows
-    assert queries == 2
+    assert queries == {"products_lnkparent": 1, "products_lnktag": 1}
 
 
 def _pair_parent_schema(*, optimizer: bool, route: str) -> DjangoSchema:
@@ -484,7 +497,10 @@ def test_consumer_authored_two_column_forward_link_prefetch_loads_every_target(
         ("a3", "pa"),
         ("b1", "pb"),
     ]
-    assert len(_link_statements(ctx)) == 2
+    assert statement_counts(_link_statements(ctx)) == {
+        "products_lnkpairchild": 1,
+        "products_lnkparent": 1,
+    }
 
 
 def _generated_pair_schema(
@@ -594,7 +610,10 @@ _PAIR_PARENTS = [
 )
 @pytest.mark.parametrize(
     ("parent_hook", "queries"),
-    [(False, 1), (True, 2)],
+    [
+        (False, {"products_lnkpairchild": 1}),
+        (True, {"products_lnkpairchild": 1, "products_lnkparent": 1}),
+    ],
     ids=["select_related", "prefetch"],
 )
 @pytest.mark.usefixtures("link_tables")
@@ -602,7 +621,7 @@ def test_generated_two_column_forward_link_resolves_every_parent(
     query: str,
     *,
     parent_hook: bool,
-    queries: int,
+    queries: dict[str, int],
 ) -> None:
     """The generated forward field over a two-column link joins on both columns.
 
@@ -615,7 +634,7 @@ def test_generated_two_column_forward_link_resolves_every_parent(
     assert [
         (_at(row, "name"), _at(row, "parent", "label")) for row in _pair_rows(data)
     ] == _PAIR_PARENTS
-    assert len(sql) == queries
+    assert statement_counts(sql) == queries
 
 
 @pytest.mark.django_db(transaction=True)
@@ -633,7 +652,7 @@ def test_generated_two_column_forward_link_id_selection_joins_the_parent() -> No
         (_at(row, "name"), int(relay.from_base64(require(_at(row, "parent", "id"), is_str))[1]))
         for row in _list_at(data, "pairs")
     ] == [(name, parent_ids[label]) for name, label in _PAIR_PARENTS]
-    assert len(sql) == 1
+    assert statement_counts(sql) == {"products_lnkpairchild": 1}
     assert 'JOIN "products_lnkparent"' in sql[0]
 
 
@@ -667,20 +686,23 @@ def test_generated_two_column_forward_link_round_trips_through_the_reverse_side(
         if not is_list(related):
             expected = expected[:2]
         assert [_leaf(node) for node in _related_nodes(related)] == expected
-    assert len(sql) == queries
+    assert statement_counts(sql) == {"products_lnkpairchild": queries}
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("parent_hook", "queries"),
-    [(False, 1), (True, 2)],
+    [
+        (False, {"products_lnkoptionalpairchild": 1}),
+        (True, {"products_lnkoptionalpairchild": 1, "products_lnkparent": 1}),
+    ],
     ids=["select_related", "prefetch"],
 )
 @pytest.mark.usefixtures("link_tables")
 def test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_null(
     *,
     parent_hook: bool,
-    queries: int,
+    queries: dict[str, int],
 ) -> None:
     """A ``null=True`` link over nullable carriers is null wherever no parent matches.
 
@@ -702,7 +724,7 @@ def test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_n
         ("o3", None),
         ("o4", None),
     ]
-    assert len(sql) == queries
+    assert statement_counts(sql) == queries
     if not parent_hook:
         assert 'LEFT OUTER JOIN "products_lnkparent"' in sql[0]
 
@@ -781,7 +803,7 @@ def test_unregistered_two_column_relation_filters_test_null_carriers_without_joi
         ],
     }, payload
     statements = _link_statements(captured)
-    assert len(statements) == 2, statements
+    assert statement_counts(statements) == {"products_lnkoptionalpairchild": 2}, statements
     assert all(" JOIN " not in statement.upper() for statement in statements), statements
     assert all('"products_lnkparent"' not in statement for statement in statements), statements
 
@@ -841,6 +863,13 @@ _SECOND_PARENT_ROWS: dict[str, tuple[str, list[list[str]]]] = {
     "reverse_m2m_list": ("{ rows { name tags { name } } }", [["t1", "t2"], ["t1"], []]),
     "hook_prefetch": ("{ rows { name } }", [[], [], []]),
 }
+#: The table each second-parent row's one batched query reads.
+_SECOND_PARENT_BATCH = {
+    "reverse_fk_list": "products_lnkrightnote",
+    "reverse_fk_connection": "products_lnkrightnote",
+    "reverse_m2m_list": "products_lnkrighttag",
+    "hook_prefetch": "products_lnkrightnote",
+}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -864,4 +893,6 @@ def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
     assert [_at(child, "name") for child in _list_at(data, "rows")] == ["a", "b", "c"]
     assert _second_parent_rows(data) == expected_rows
     statements = _link_statements(captured)
-    assert len(statements) == 2, statements
+    assert statement_counts(statements) == {"products_lnkboth": 1, _SECOND_PARENT_BATCH[row]: 1}, (
+        statements
+    )

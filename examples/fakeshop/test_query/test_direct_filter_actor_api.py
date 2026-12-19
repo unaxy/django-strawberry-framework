@@ -44,12 +44,14 @@ from django_filters.filterset import BaseFilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterView
 from graphql_client import (
+    captured_sql,
     graphql_payload,
     json_list,
     json_loads,
     json_object,
     json_str,
     read_attr,
+    table_reads,
 )
 from rest_framework import generics
 from rest_framework.authentication import BaseAuthentication, SessionAuthentication
@@ -1147,7 +1149,15 @@ def test_a_model_choice_null_label_reads_its_null_value_as_the_visible_relations
 
     assert _head_answer(response, "code") == expected
     assert names == expected
-    # One statement for the rows, one more validating any branch name the leaf is sent
-    # (never one for the null value alone), two more reading a staff session's user.
-    statements = 1 + (row.names != ("null",)) + 2 * (viewer == "staff")
-    assert (len(raw), len(served)) == (statements, statements)
+    # One shelf statement for the rows, one branch statement validating any branch name the
+    # leaf is sent (never one for the null value alone), a session and a user read for staff.
+    reads = {
+        "library_shelf": 1,
+        "library_branch": int(row.names != ("null",)),
+        "django_session": int(viewer == "staff"),
+        "auth_user": int(viewer == "staff"),
+    }
+    raw_sql = captured_sql(raw)
+    served_sql = captured_sql(served)
+    assert table_reads(raw_sql, *reads) == reads, raw_sql
+    assert table_reads(served_sql, *reads) == reads, served_sql

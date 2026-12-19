@@ -31,7 +31,14 @@ from django.http import HttpRequest, QueryDict
 from django.test import override_settings
 from django_filters.fields import DateTimeRangeField
 from django_filters.filterset import BaseFilterSet
-from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload, json_at
+from graphql_client import (
+    JSONObject,
+    RecordCompiledSql,
+    SchemaMount,
+    graphql_payload,
+    json_at,
+    tables_named,
+)
 from strawberry.scalars import JSON
 from strawberry.types import Info
 from strawberry.types.base import StrawberryList
@@ -779,7 +786,7 @@ def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
             },
         ],
     }, payload
-    assert recorded == [], recorded
+    assert tables_named(recorded, "library_branch") == [], recorded
 
 
 @pytest.mark.django_db

@@ -72,6 +72,7 @@ from graphql_client import (
     read_attr,
     response_json,
     schema_view,
+    table_reads,
 )
 from strawberry import relay
 from strawberry.extensions import MaskErrors, SchemaExtension
@@ -488,24 +489,15 @@ def test_optimizer_composition_shows_the_two_query_prefetch_shape(
     assert res.data is not None
     assert expected
     assert res.data == {"allItems": {"edges": expected}}
-    select_statements = [
-        json_str(row, "sql").lower() for row in _rows(_debug(res), "sql") if row["isSelect"]
-    ]
-    assert len(select_statements) == 2, select_statements
+    reported = [json_str(row, "sql") for row in _rows(_debug(res), "sql") if row["isSelect"]]
+    assert table_reads(reported, "products_item", "products_category") == {
+        "products_item": 1,
+        "products_category": 1,
+    }, reported
+    select_statements = [statement.lower() for statement in reported]
     item_slices = [
         s for s in select_statements if s.partition(" from ")[2].startswith('"products_item" ')
     ]
-    assert len(item_slices) == 1, select_statements
-    assert (
-        len(
-            [
-                s
-                for s in select_statements
-                if s.partition(" from ")[2].startswith('"products_category" ')
-            ],
-        )
-        == 1
-    )
     assert not any(
         'from "products_item"' in s and "products_category" in s and ("join" in s)
         for s in select_statements

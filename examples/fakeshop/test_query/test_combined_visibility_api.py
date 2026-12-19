@@ -42,6 +42,7 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     is_json_list,
     is_json_object,
@@ -54,6 +55,8 @@ from graphql_client import (
     post_graphql,
     read_attr,
     response_json,
+    statement_table,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 from strawberry.extensions import SchemaExtension
@@ -740,10 +743,15 @@ def test_nested_connection_windows_the_combined_rows_in_one_prefetch(
         data = _data(_NESTED_CONNECTION)
 
     assert _nested_pages(data) == _expected_nested_pages(shape)
-    library_sql = [q["sql"] for q in captured.captured_queries if "library_" in q["sql"]]
-    assert len(library_sql) == 2, library_sql
-    assert "_dst_row_number" in library_sql[1]
-    assert "COUNT(" not in library_sql[1].upper()
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_genre", "library_book", "library_book_genres") == {
+        "library_genre": 1,
+        "library_book": 1,
+        "library_book_genres": 0,
+    }, sql
+    [window] = [statement for statement in sql if statement_table(statement) == "library_book"]
+    assert "_dst_row_number" in window
+    assert "COUNT(" not in window.upper()
 
 
 @_OPTIMIZER

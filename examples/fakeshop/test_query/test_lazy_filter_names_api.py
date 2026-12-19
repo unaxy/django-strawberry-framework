@@ -31,7 +31,13 @@ from apps.library import models as library_models
 from apps.scalars import models as scalars_models
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from graphql_client import assert_graphql_success, json_list, json_str
+from graphql_client import (
+    assert_graphql_success,
+    captured_sql,
+    json_list,
+    json_str,
+    table_reads,
+)
 
 _SPECIMENS = """
 query ($filter: ScalarSpecimenFilterInputType) {
@@ -88,12 +94,19 @@ def _answered(
     query: str,
     root: str,
     filter_input: dict[str, object],
+    tables: tuple[str, ...],
     key: str = "label",
 ) -> list[str]:
-    """``key`` of every ``root`` row ``filter_input`` answers, after asserting one statement ran."""
+    """``key`` of every ``root`` row ``filter_input`` answers, after asserting one statement ran.
+
+    ``tables`` opens with the root's table, then the tables the filter walks: the root's
+    statement is the one statement, and no walked table is read by a statement of its own.
+    """
     with CaptureQueriesContext(connection) as captured:
         data = assert_graphql_success(query, variables={"filter": filter_input})
-    assert len(captured.captured_queries) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    expected = dict.fromkeys(tables, 0) | {tables[0]: 1}
+    assert table_reads(sql, *tables) == expected, sql
     return [json_str(row, key) for row in json_list(data, root)]
 
 
@@ -114,7 +127,8 @@ def test_a_lazily_named_multiple_choice_leaf_walked_across_a_branch_answers_its_
     """
     _ = _tagged_specimens()
     filter_input: dict[str, object] = {"tagLabelAmong": {"exact": labels}}
-    assert _answered(_SPECIMENS, "allScalarSpecimens", filter_input) == expected
+    tables = ("scalars_scalarspecimen", "scalars_scalarspecimentag")
+    assert _answered(_SPECIMENS, "allScalarSpecimens", filter_input, tables) == expected
 
 
 def _partnered() -> None:
@@ -154,7 +168,13 @@ def test_a_lazily_spelled_multiple_choice_leaf_two_hops_out_answers_its_text(
     ``field_name="partner__tag__label"`` and ``lookup_expr="icontains"`` hide it.
     """
     _partnered()
-    assert _answered(_NULLABLE_SPECIMENS, "allNullableScalarSpecimens", filter_input) == expected
+    tables = (
+        "scalars_nullablescalarspecimen",
+        "scalars_scalarspecimen",
+        "scalars_scalarspecimentag",
+    )
+    answered = _answered(_NULLABLE_SPECIMENS, "allNullableScalarSpecimens", filter_input, tables)
+    assert answered == expected
 
 
 @pytest.mark.django_db
@@ -180,7 +200,9 @@ def test_a_lazily_named_range_filter_serves_and_compares_its_column(
     ):
         _ = scalars_models.NullableScalarSpecimen.objects.create(label=label, score=score)
     filter_input: dict[str, object] = {"scoreWindow": {"exact": bounds}}
-    assert _answered(_NULLABLE_SPECIMENS, "allNullableScalarSpecimens", filter_input) == expected
+    tables = ("scalars_nullablescalarspecimen",)
+    answered = _answered(_NULLABLE_SPECIMENS, "allNullableScalarSpecimens", filter_input, tables)
+    assert answered == expected
 
 
 @pytest.mark.django_db
@@ -204,7 +226,9 @@ def test_a_lazily_named_leaf_walked_onto_a_to_many_target_column_answers_its_tex
             branch=branch,
         )
     filter_input: dict[str, object] = {"shelfCodes": {"exact": codes}}
-    assert sorted(_answered(_BRANCHES, "allLibraryBranches", filter_input, "name")) == expected
+    tables = ("library_branch", "library_shelf")
+    answered = _answered(_BRANCHES, "allLibraryBranches", filter_input, tables, "name")
+    assert sorted(answered) == expected
 
 
 _BOOKS = """
@@ -246,4 +270,6 @@ def test_a_flat_copy_of_a_lazily_named_leaf_answers_its_text(
     for title, code in (("east-a", "A1"), ("east-b", "B1"), ("west", "C1")):
         _ = library_models.Book.objects.create(title=title, shelf=shelves[code])
     filter_input: dict[str, object] = {"shelfBranchShelfCodes": {"exact": codes}}
-    assert sorted(_answered(_BOOKS, "allLibraryBooks", filter_input, "title")) == expected
+    tables = ("library_book", "library_shelf", "library_branch")
+    answered = _answered(_BOOKS, "allLibraryBooks", filter_input, tables, "title")
+    assert sorted(answered) == expected

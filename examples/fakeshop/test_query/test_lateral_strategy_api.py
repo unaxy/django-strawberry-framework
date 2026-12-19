@@ -16,7 +16,7 @@ from django.db.models import F, Model, QuerySet
 from django.db.models.expressions import Combinable
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount
+from graphql_client import JSONObject, SchemaMount, captured_sql, statement_table
 from strategy_schemas import build_strategy_schema, make_django_type
 from strawberry.relay.utils import to_base64
 from strawberry.test.client import Response
@@ -56,6 +56,18 @@ def _build_strategy_schema(
 
 
 _MOUNT = SchemaMount(__name__, "graphql-lateral/")
+
+#: The two statements of a shelf root paging its books: the root, then the book window.
+_SHELF_BOOKS = ("library_shelf", "library_book")
+#: The two statements of a periodical root paging its issues.
+_PERIODICAL_ISSUES = ("library_periodical", "library_issue")
+
+
+def _statement_tables(captured: CaptureQueriesContext) -> list[str]:
+    """Each captured statement's own table, in order: every statement zipped to its table."""
+    return [statement_table(sql) for sql in captured_sql(captured)]
+
+
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -199,12 +211,15 @@ def _canonical(data: dict[str, object] | None) -> dict[str, list[object]]:
 def _assert_parity(
     query: str,
     *,
-    queries: int = 2,
+    tables: tuple[str, ...] = _SHELF_BOOKS,
     expect_lateral: bool = True,
     count_free: bool = False,
     schemas: tuple[strawberry.Schema, strawberry.Schema] | None = None,
 ) -> tuple[JSONObject | None, list[dict[str, str]]]:
     """Execute under both strategies; pin identical data and the lateral cost.
+
+    The lateral run's cost is ``tables``: each statement's own table, in order, so every
+    statement is accounted for by the table it reads.
 
     Returns ``(data, captured)`` - the (parity-asserted) response data plus
     the lateral run's ``CaptureQueriesContext`` - so tests that layer extra
@@ -233,8 +248,8 @@ def _assert_parity(
         lateral = _post(lateral_schema, query)
     assert lateral.errors is None, lateral.errors
     assert _canonical(lateral.data) == _canonical(windowed.data)
+    assert _statement_tables(captured) == list(tables), captured_sql(captured)
     statements = _application_selects(captured)
-    assert len(statements) == queries, statements
     executed_sql = " ".join(entry["sql"] for entry in captured)
     if expect_lateral:
         assert "CROSS JOIN LATERAL" in executed_sql
@@ -348,8 +363,8 @@ def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
         assert [
             json_at(edge, "node", "title") for edge in json_list(shelf, "booksConnection", "edges")
         ] == ["book-0", "book-1"]
+    assert _statement_tables(captured) == list(_SHELF_BOOKS), captured_sql(captured)
     statements = _application_selects(captured)
-    assert len(statements) == 2
     assert "CROSS JOIN LATERAL" in statements[1]["sql"]
     assert router.reads == 2
 
@@ -441,7 +456,7 @@ def test_reverse_m2m_parity_joins_the_through_table_once() -> None:
     """
     _seed_library()
     query = f"{{ genres {{ id booksConnection(first: 2) {{ {_FULL_PAGE} }} }} }}"
-    data, captured = _assert_parity(query)
+    data, captured = _assert_parity(query, tables=("library_genre", "library_book"))
     lateral_sql = captured[1]["sql"]
     # The duplicate-join tripwire, lateral edition: each lateral branch joins
     # the through table to the child exactly once - a second join would
@@ -464,7 +479,7 @@ def test_depth_two_lateral_under_lateral_parity() -> None:
         "loansConnection(first: 1) { edges { node { note } } totalCount } "
         "} } } } }"
     )
-    _assert_parity(query, queries=3)
+    _assert_parity(query, tables=(*_SHELF_BOOKS, "library_loan"))
 
 
 def test_depth_two_forward_m2m_parity() -> None:
@@ -475,7 +490,7 @@ def test_depth_two_forward_m2m_parity() -> None:
         "genresConnection(first: 2) { edges { node { name } } totalCount } "
         "} } } } }"
     )
-    _assert_parity(query, queries=3)
+    _assert_parity(query, tables=(*_SHELF_BOOKS, "library_genre"))
 
 
 def test_divergent_alias_parity_one_lateral_per_response_key() -> None:
@@ -495,7 +510,11 @@ def test_divergent_alias_parity_one_lateral_per_response_key() -> None:
         f"b: booksConnection(first: 9) {{ {_NEXT_PAGE_PROBE} }} "
         "} }"
     )
-    data, captured = _assert_parity(query, queries=3, count_free=True)
+    data, captured = _assert_parity(
+        query,
+        tables=(*_SHELF_BOOKS, "library_book"),
+        count_free=True,
+    )
     executed_sql = " ".join(entry["sql"] for entry in captured)
     assert "COUNT(" not in executed_sql.upper()
     assert data is not None
@@ -524,7 +543,7 @@ def test_divergent_alias_total_count_sibling_keeps_count_on_both_laterals() -> N
         f"b: booksConnection(first: 9) {{ {_FULL_PAGE} }} "
         "} }"
     )
-    data, captured = _assert_parity(query, queries=3)
+    data, captured = _assert_parity(query, tables=(*_SHELF_BOOKS, "library_book"))
     # EACH lateral window query carries the count annotation (union rule, per
     # window) - asserted per captured query, not on the concatenated SQL,
     # because one counted lateral alone emits the token twice (inner alias +
@@ -918,8 +937,8 @@ def _assert_keyset_parity(
         lateral = _post(lateral_schema, query)
     assert lateral.errors is None, lateral.errors
     assert _canonical(lateral.data) == _canonical(windowed.data)
+    assert _statement_tables(captured) == list(_PERIODICAL_ISSUES), captured_sql(captured)
     statements = _application_selects(captured)
-    assert len(statements) == 2, statements
     executed_sql = " ".join(entry["sql"] for entry in captured)
     if expect_lateral:
         assert "CROSS JOIN LATERAL" in executed_sql
@@ -1195,11 +1214,17 @@ def test_hook_ordered_window_pages_in_branch_with_parity(
     hook_shape = _HOOK_SHAPES[shape]
     _seed_hook_ordered_rows(hook_shape)
     schemas = _hook_ordered_schemas(hook_shape, hook_order, reverse=reverse, keyset=keyset)
-    first, first_captured = _assert_parity(_hook_page(hook_shape, "first: 2"), schemas=schemas)
+    tables = (hook_shape.parent._meta.db_table, hook_shape.child._meta.db_table)
+    first, first_captured = _assert_parity(
+        _hook_page(hook_shape, "first: 2"),
+        tables=tables,
+        schemas=schemas,
+    )
     cursor = json_at(_connection_of_a(first, hook_shape), "pageInfo", "endCursor")
     assert isinstance(cursor, str)
     second, second_captured = _assert_parity(
         _hook_page(hook_shape, f'first: 2, after: "{cursor}"'),
+        tables=tables,
         schemas=schemas,
     )
     labels = tuple(

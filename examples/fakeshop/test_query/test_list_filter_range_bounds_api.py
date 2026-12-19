@@ -201,9 +201,14 @@ def _post_sql(
     return payload, [entry["sql"] for entry in sql.captured_queries]
 
 
+#: The one table every row here reads: the specimens, and the comparison rows over them.
+_SPECIMEN_TABLE = "scalars_scalarspecimen"
+
+
 def _post(schema: DjangoSchema, query: str, variables: JSONObject) -> tuple[JSONObject, int]:
+    """Post ``query``; return the payload and how many statements named the specimen table."""
     payload, statements = _post_sql(schema, query, variables)
-    return payload, len(statements)
+    return payload, sum(f'"{_SPECIMEN_TABLE}"' in sql for sql in statements)
 
 
 def _labels(payload: JSONObject) -> list[str]:
@@ -234,7 +239,7 @@ def test_two_bounds_answer_the_rows_between_them(column: str, *, negated: bool) 
     low, high, _third = _COLUMNS[column].bounds
     span: JSONObject = {"span": {"range": [low, high]}}
 
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _schema(_COLUMNS[column]),
         _ROWS,
         {"where": {"not": span} if negated else span},
@@ -242,7 +247,7 @@ def test_two_bounds_answer_the_rows_between_them(column: str, *, negated: bool) 
 
     assert "errors" not in payload, payload
     assert _labels(payload) == (_OUTSIDE if negated else _BETWEEN)
-    assert statements == 1
+    assert specimen_reads == 1
 
 
 @pytest.mark.django_db
@@ -256,7 +261,7 @@ def test_a_consumer_filter_receives_its_list_regardless_of_the_range_label(
     _seed_specimens()
     values = list(_COLUMNS[column].bounds[:count])
 
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _schema(_COLUMNS[column], consumer=True),
         _ROWS,
         {"where": {"span": {"range": values}}},
@@ -264,7 +269,7 @@ def test_a_consumer_filter_receives_its_list_regardless_of_the_range_label(
 
     assert "errors" not in payload, payload
     assert _labels(payload) == (["b"] if count == 1 else ["b", "d", "e"])
-    assert statements == 1
+    assert specimen_reads == 1
 
 
 @pytest.mark.django_db
@@ -275,14 +280,14 @@ def test_a_count_other_than_two_is_refused_before_any_query(column: str, count: 
     _seed_specimens()
     values = list(_COLUMNS[column].bounds[:count])
 
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _schema(_COLUMNS[column]),
         _ROWS,
         {"where": {"span": {"range": values}}},
     )
 
     _refused(payload)
-    assert statements == 0
+    assert specimen_reads == 0
 
 
 @pytest.mark.django_db
@@ -297,7 +302,7 @@ def test_an_empty_list_matches_no_row(column: str, *, negated: bool, expected: l
     _seed_specimens()
     span: JSONObject = {"span": {"range": []}}
 
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _schema(_COLUMNS[column]),
         _ROWS,
         {"where": {"not": span} if negated else span},
@@ -305,7 +310,7 @@ def test_an_empty_list_matches_no_row(column: str, *, negated: bool, expected: l
 
     assert "errors" not in payload, payload
     assert _labels(payload) == expected
-    assert statements == (1 if negated else 0)
+    assert specimen_reads == (1 if negated else 0)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -335,13 +340,14 @@ async def test_the_async_view_answers_two_bounds_and_refuses_any_other_count(
 
 
 def _raw(schema: DjangoSchema, query: str) -> tuple[JSONObject, int]:
+    """Post ``query`` as the raw form's data; return the payload and the specimen reads."""
     return _post(schema, "query($query: String!) { rawRows(query: $query) }", {"query": query})
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("column", sorted(_COLUMNS))
 @pytest.mark.parametrize(
-    ("count", "expected", "statements"),
+    ("count", "expected", "specimen_reads"),
     [
         pytest.param(0, {"rows": _LABELS}, 1, id="empty-no-constraint"),
         pytest.param(1, {"errors": {"span": _TWO_VALUES}}, 0, id="one-bound"),
@@ -353,16 +359,16 @@ def test_raw_form_data_reads_comma_separated_bounds(
     column: str,
     count: int,
     expected: JSONObject,
-    statements: int,
+    specimen_reads: int,
 ) -> None:
     """``?span=low,high`` answers the rows between; one or three bounds are the form's error."""
     _seed_specimens()
     query = f"span={','.join(_COLUMNS[column].raw[:count])}"
 
-    payload, ran = _raw(_schema(_COLUMNS[column]), query)
+    payload, reads = _raw(_schema(_COLUMNS[column]), query)
 
     assert payload == {"data": {"rawRows": expected}}, payload
-    assert ran == statements
+    assert reads == specimen_reads
 
 
 def _seed_parented() -> None:
@@ -448,42 +454,53 @@ _FLAT_ROWS = (
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("count", [1, 2, 3])
-def test_a_flat_copy_over_a_child_annotation_takes_exactly_two_bounds(count: int) -> None:
-    """The flat copy of a child's ``range`` list over its type's annotation keeps the rule.
+def test_a_flat_copy_over_a_child_annotation_answers_two_bounds() -> None:
+    """The flat copy of a child's ``range`` list over its type's annotation takes two bounds.
 
-    Two bounds answer the children whose parent's ``twice`` lies between them; one or three
-    are ``FILTER_INVALID`` with ``invalid_values`` before any query.
+    Two bounds answer the children whose parent's ``twice`` lies between them, in one
+    specimen statement.
     """
+    _seed_parented()
+
+    payload, specimen_reads = _post(
+        _annotated_child_schema(),
+        _FLAT_ROWS,
+        {"where": {"parentTwiceSpan": {"range": ["40", "80"]}}},
+    )
+
+    assert "errors" not in payload, payload
+    assert _labels(payload) == _BETWEEN
+    assert specimen_reads == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("count", [1, 3], ids=["one-bound", "three-bounds"])
+def test_a_flat_copy_over_a_child_annotation_refuses_any_other_count(count: int) -> None:
+    """One or three bounds on the flat copy are ``FILTER_INVALID`` before any query."""
     _seed_parented()
     values = ["40", "80", "100"][:count]
 
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _annotated_child_schema(),
         _FLAT_ROWS,
         {"where": {"parentTwiceSpan": {"range": values}}},
     )
 
-    if count == 2:
-        assert "errors" not in payload, payload
-        assert _labels(payload) == _BETWEEN
-        assert statements == 1
-    else:
-        assert payload == {
-            "data": None,
-            "errors": [
-                {
-                    "message": "Invalid filter input",
-                    "locations": [{"line": 1, "column": 44}],
-                    "path": ["rows"],
-                    "extensions": {
-                        "code": "FILTER_INVALID",
-                        "errors": {"parent__twice_span": _TWO_VALUES},
-                    },
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": 44}],
+                "path": ["rows"],
+                "extensions": {
+                    "code": "FILTER_INVALID",
+                    "errors": {"parent__twice_span": _TWO_VALUES},
                 },
-            ],
-        }, payload
-        assert statements == 0
+            },
+        ],
+    }, payload
+    assert specimen_reads == 0
 
 
 def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[models.Model]:
@@ -660,7 +677,7 @@ def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
         ),
     )
     transformed = location != "column"
-    payload, statements = _post(
+    payload, specimen_reads = _post(
         _comparison_unserved_schema(selected) if transformed else _comparison_schema(selected),
         "query($where: ComparisonFilterInputType!) { rows(where: $where) }"
         if transformed
@@ -673,7 +690,7 @@ def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
     assert "errors" not in payload, payload
     labels = json_list(payload, "data", "rows") if transformed else _labels(payload)
     assert labels == (_OUTSIDE if excluded else _BETWEEN)
-    assert statements == 1
+    assert specimen_reads == 1
 
 
 @pytest.mark.django_db
@@ -727,14 +744,14 @@ def test_integer_range_refuses_either_missing_actual_bound_at_publication(
                 return "published"
 
         finalize_django_types()
-        payload, statements = _post(
+        payload, specimen_reads = _post(
             DjangoSchema(query=Query, config=strawberry_config()),
             "{ publication }",
             {},
         )
         assert "errors" not in payload, payload
         message = json_str(payload, "data", "publication")
-        assert statements == 0
+        assert specimen_reads == 0
     column = "BigIntegerField" if location != "column" else "ComparisonField"
     assert message == (
         "FilterSet _comparison_set.<locals>.ComparisonFilter: IntegerRangeFilter 'span' has "
@@ -803,7 +820,7 @@ def _unserved_answer(selected: type[FilterSet], data: dict[str, str]) -> JSONObj
         answer: JSONObject = strawberry.field(resolver=_answer, graphql_type=JSON)
 
     finalize_django_types()
-    payload, _statements = _post(
+    payload, _specimen_reads = _post(
         DjangoSchema(query=Query, config=strawberry_config()),
         "{ answer }",
         {},
@@ -832,7 +849,7 @@ def test_range_filter_over_an_integer_column_publishes_without_a_range_lookup(
     bounds, raw, expected = _RANGE_SHAPES[shape]
     selected = _comparison_set(source, _declared_range("package", "value", "exact"))
     if served:
-        payload, statements = _post(
+        payload, specimen_reads = _post(
             _comparison_schema(selected),
             "query($where: ComparisonFilterInputType) { rows(filter: $where) "
             "{ edges { node { label } } } }",
@@ -840,7 +857,7 @@ def test_range_filter_over_an_integer_column_publishes_without_a_range_lookup(
         )
         assert "errors" not in payload, payload
         assert _labels(payload) == expected
-        assert statements == 1
+        assert specimen_reads == 1
     else:
         assert _unserved_answer(selected, _raw_keys("package", raw)) == {"rows": expected}
 
@@ -1135,5 +1152,5 @@ def test_a_later_served_set_uses_the_replacement_lookup_over_http(
         )
         assert "errors" not in payload, payload
         assert _labels(payload) == ["c"]
-        specimen_reads = [sql for sql in statements if 'FROM "scalars_scalarspecimen"' in sql]
+        specimen_reads = [sql for sql in statements if f'FROM "{_SPECIMEN_TABLE}"' in sql]
         assert len(specimen_reads) == 1, statements

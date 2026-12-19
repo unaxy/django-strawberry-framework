@@ -30,7 +30,14 @@ from django.db import connection
 from django.db import models as db_models
 from django.test.utils import CaptureQueriesContext
 from drf_serializers import ModelSerializerBase
-from graphql_client import JSONObject, SchemaMount, json_at, response_json
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    captured_sql,
+    json_at,
+    response_json,
+    statement_counts,
+)
 from strategy_schemas import make_django_type
 from strawberry import relay
 from typing_extensions import override
@@ -553,9 +560,10 @@ def _seed() -> None:
     _ = StampedRow.objects.create(stamp=STAMP, name="stored-stamp")
 
 
-#: ``(mutation, arguments, id kind, refused field, exact sync queries, stored column, its stored
-#: values)``; ``{id}`` in ``arguments`` is the spelled id as a GraphQL literal.
-WriteSite = tuple[str, str, str, str, int, str, list[object]]
+#: ``(mutation, arguments, id kind, refused field, the sync route's statements per table, stored
+#: column, its stored values)``; ``{id}`` in ``arguments`` is the spelled id as a GraphQL
+#: literal. Each statement counts under its own table, a transaction statement under its verb.
+WriteSite = tuple[str, str, str, str, dict[str, int], str, list[object]]
 
 #: The values a deleted row's key column holds afterwards.
 _NO_ROW: list[object] = []
@@ -570,7 +578,13 @@ EXACT_SITES = [
             _UPDATE,
             "tag",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_tag": 3,
+            },
             "CaseTag.name",
             ["changed"],
         ),
@@ -582,7 +596,13 @@ EXACT_SITES = [
             _UPDATE,
             "slug",
             "id",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_slug": 4,
+            },
             "CaseSlug.name",
             ["changed"],
         ),
@@ -594,7 +614,15 @@ EXACT_SITES = [
             _DELETE,
             "tag",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 1,
+                "exact_id_holder_tags": 1,
+                "exact_id_tag": 3,
+            },
             "CaseTag.code",
             _NO_ROW,
         ),
@@ -606,7 +634,15 @@ EXACT_SITES = [
             _DELETE,
             "slug",
             "id",
-            11,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_holder_slugs": 1,
+                "exact_id_slug": 4,
+            },
             "CaseSlug.code",
             _NO_ROW,
         ),
@@ -618,7 +654,13 @@ EXACT_SITES = [
             _UPDATE,
             "tag",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_tag": 3,
+            },
             "CaseTag.name",
             ["changed"],
         ),
@@ -630,7 +672,13 @@ EXACT_SITES = [
             _UPDATE,
             "slug",
             "id",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_slug": 4,
+            },
             "CaseSlug.name",
             ["changed"],
         ),
@@ -642,7 +690,13 @@ EXACT_SITES = [
             _UPDATE,
             "tag",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_tag": 3,
+            },
             "CaseTag.name",
             ["changed"],
         ),
@@ -654,7 +708,13 @@ EXACT_SITES = [
             _UPDATE,
             "slug",
             "id",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_slug": 4,
+            },
             "CaseSlug.name",
             ["changed"],
         ),
@@ -666,7 +726,15 @@ EXACT_SITES = [
             'data: {{name: "made", tagId: {id}}}',
             "tag",
             "tagId",
-            11,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_slug": 1,
+                "exact_id_tag": 4,
+            },
             "CaseHolder.tag_id",
             [STORED],
         ),
@@ -678,7 +746,15 @@ EXACT_SITES = [
             'data: {{name: "made", slugId: {id}}}',
             "slug",
             "slugId",
-            12,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_slug": 5,
+                "exact_id_tag": 1,
+            },
             "CaseHolder.slug_id",
             [STORED],
         ),
@@ -690,7 +766,15 @@ EXACT_SITES = [
             'data: {{name: "made", slugpkId: {id}}}',
             "slug",
             "slugpkId",
-            12,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_slug": 5,
+                "exact_id_tag": 1,
+            },
             "CaseHolder.slugpk_id",
             [1],
         ),
@@ -702,7 +786,16 @@ EXACT_SITES = [
             'data: {{name: "made", tags: [{id}]}}',
             "tag",
             "tags",
-            11,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_holder_tags": 1,
+                "exact_id_slug": 1,
+                "exact_id_tag": 3,
+            },
             "tags.casetag_id",
             [STORED],
         ),
@@ -714,7 +807,16 @@ EXACT_SITES = [
             'data: {{name: "made", slugs: [{id}]}}',
             "slug",
             "slugs",
-            12,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_holder": 2,
+                "exact_id_holder_slugs": 1,
+                "exact_id_slug": 4,
+                "exact_id_tag": 1,
+            },
             "slugs.caseslug_id",
             [1],
         ),
@@ -726,7 +828,14 @@ EXACT_SITES = [
             'data: {{name: "made", tagId: {id}}}',
             "tag",
             "tagId",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_holder": 2,
+                "exact_id_tag": 2,
+            },
             "CaseHolder.tag_id",
             [STORED],
         ),
@@ -738,7 +847,14 @@ EXACT_SITES = [
             'data: {{name: "made", slugpkId: {id}}}',
             "slug",
             "slugpkId",
-            11,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_holder": 2,
+                "exact_id_slug": 3,
+            },
             "CaseHolder.slugpk_id",
             [1],
         ),
@@ -750,7 +866,13 @@ EXACT_SITES = [
             _UPDATE,
             "raw",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_raw_tag": 3,
+            },
             "RawCaseTag.name",
             ["changed"],
         ),
@@ -762,7 +884,15 @@ EXACT_SITES = [
             _DELETE,
             "raw",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_raw_holder": 1,
+                "exact_id_raw_holder_tags": 1,
+                "exact_id_raw_tag": 3,
+            },
             "RawCaseTag.code",
             _NO_ROW,
         ),
@@ -774,7 +904,13 @@ EXACT_SITES = [
             _UPDATE,
             "raw",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_raw_tag": 3,
+            },
             "RawCaseTag.name",
             ["changed"],
         ),
@@ -786,7 +922,13 @@ EXACT_SITES = [
             _UPDATE,
             "raw",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_raw_tag": 3,
+            },
             "RawCaseTag.name",
             ["changed"],
         ),
@@ -798,7 +940,14 @@ EXACT_SITES = [
             'data: {{name: "made", tagId: {id}}}',
             "raw",
             "tagId",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_raw_holder": 2,
+                "exact_id_raw_tag": 4,
+            },
             "RawCaseHolder.tag_id",
             [STORED],
         ),
@@ -810,7 +959,15 @@ EXACT_SITES = [
             'data: {{name: "made", tags: [{id}]}}',
             "raw",
             "tags",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_raw_holder": 2,
+                "exact_id_raw_holder_tags": 1,
+                "exact_id_raw_tag": 3,
+            },
             "raw tags.rawcasetag_id",
             [STORED],
         ),
@@ -822,7 +979,14 @@ EXACT_SITES = [
             'data: {{name: "made", tagId: {id}}}',
             "raw",
             "tagId",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_raw_holder": 2,
+                "exact_id_raw_tag": 2,
+            },
             "RawCaseHolder.tag_id",
             [STORED],
         ),
@@ -938,8 +1102,8 @@ def _write(
     mutation: str,
     arguments: str,
     literal: str,
-) -> tuple[JSONObject, int | None]:
-    """Run one write; return its payload and, on the sync route, its query count."""
+) -> tuple[JSONObject, dict[str, int] | None]:
+    """Run one write; return its payload and, on the sync route, its statements per table."""
     schema = _MOUNT.schema
     assert schema is not None
     selection = "result" if "Raw" in mutation else "node"
@@ -951,7 +1115,20 @@ def _write(
         return async_to_sync(_post_async)(schema, document), None
     with CaptureQueriesContext(connection) as queries:
         payload = _MOUNT.payload(schema, document)
-    return payload, len(queries.captured_queries)
+    return payload, statement_counts(captured_sql(queries))
+
+
+def _refused_statements(kind: str) -> dict[str, int]:
+    """A refused write's statements: one lookup on the id's own table, in a rolled-back savepoint."""
+    table = {"tag": CaseTag, "slug": CaseSlug, "raw": RawCaseTag}[kind]._meta.db_table
+    return {
+        "BEGIN": 1,
+        "SAVEPOINT": 1,
+        table: 1,
+        "ROLLBACK": 1,
+        "RELEASE": 1,
+        "COMMIT": 1,
+    }
 
 
 def _refusal(mutation: str, field: str) -> JSONObject:
@@ -1003,7 +1180,7 @@ def test_a_collation_only_id_names_no_row_at_a_write_site(
         payload, queries = _write(executor, mutation, arguments, _literal(id_types, kind, spelled))
         assert payload == _refusal(mutation, field)
         assert _tables() == before
-        assert queries == (None if executor == "async" else 6)
+        assert queries == (None if executor == "async" else _refused_statements(kind))
 
     _served(check)
 
@@ -1046,7 +1223,7 @@ def test_a_collation_only_relation_id_stays_refused_by_the_set_decode(
         )
         assert payload == _refusal(mutation, field)
         assert _tables() == before
-        assert queries == (None if executor == "async" else 6)
+        assert queries == (None if executor == "async" else _refused_statements(kind))
 
     _served(check)
 
@@ -1092,7 +1269,13 @@ OFFSET_SITES = [
             _UPDATE,
             "stamp",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_stamped_row": 3,
+            },
             "StampedRow.name",
             ["changed"],
         ),
@@ -1104,7 +1287,14 @@ OFFSET_SITES = [
             _DELETE,
             "stamp",
             "id",
-            8,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_stamped_holder": 1,
+                "exact_id_stamped_row": 3,
+            },
             "StampedRow.stamp",
             _NO_ROW,
         ),
@@ -1116,7 +1306,13 @@ OFFSET_SITES = [
             _UPDATE,
             "stamp",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_stamped_row": 3,
+            },
             "StampedRow.name",
             ["changed"],
         ),
@@ -1128,7 +1324,13 @@ OFFSET_SITES = [
             _UPDATE,
             "stamp",
             "id",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_stamped_row": 3,
+            },
             "StampedRow.name",
             ["changed"],
         ),
@@ -1140,7 +1342,14 @@ OFFSET_SITES = [
             'data: {{name: "made", stampedId: {id}}}',
             "stamp",
             "stampedId",
-            9,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 1,
+                "SAVEPOINT": 1,
+                "exact_id_stamped_holder": 2,
+                "exact_id_stamped_row": 3,
+            },
             "StampedHolder.stamped_id",
             [STAMP],
         ),
@@ -1152,7 +1361,14 @@ OFFSET_SITES = [
             'data: {{name: "made", stampedId: {id}}}',
             "stamp",
             "stampedId",
-            10,
+            {
+                "BEGIN": 1,
+                "COMMIT": 1,
+                "RELEASE": 2,
+                "SAVEPOINT": 2,
+                "exact_id_stamped_holder": 2,
+                "exact_id_stamped_row": 2,
+            },
             "StampedHolder.stamped_id",
             [STAMP],
         ),

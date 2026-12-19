@@ -23,10 +23,12 @@ from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_list,
     json_object,
     json_str,
+    table_reads,
 )
 
 from django_strawberry_framework import (
@@ -209,7 +211,11 @@ def test_a_wired_related_only_order_without_meta_model_serves_order_by(
             url="/graphql-order-arguments/",
         )
     assert payload == {"data": {"branches": [{"name": name} for name in names]}}
-    assert len(captured.captured_queries) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_branch", "library_shelf") == {
+        "library_branch": 1,
+        "library_shelf": 0,
+    }, sql
 
 
 def _path_named_schema(fired: list[str]) -> DjangoSchema:

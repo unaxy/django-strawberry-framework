@@ -112,6 +112,7 @@ from graphql_client import (
     middleware_without_debug_toolbar,
     read_attr,
     saved_pk,
+    statement_table,
 )
 from graphql_client import assert_graphql_success as _graphql_data
 from strategy_schemas import make_django_type
@@ -1005,7 +1006,11 @@ def test_debug_extension_captures_shard_b_alias_rows() -> None:
             for table in ("library_book", "library_shelf", "library_branch")
         )
     ]
-    assert len(relevant) == 3, relevant
+    assert sorted(statement_table(json_str(row, "sql")) for row in relevant) == [
+        "library_book",
+        "library_branch",
+        "library_shelf",
+    ], relevant
     for row in relevant:
         assert json_str(row, "alias") == "shard_b"
         assert json_str(row, "vendor") == connections["shard_b"].vendor

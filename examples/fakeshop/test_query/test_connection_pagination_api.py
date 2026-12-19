@@ -158,6 +158,7 @@ from graphql_client import (
     JSONObject,
     SchemaMount,
     assert_graphql_success,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
@@ -165,6 +166,8 @@ from graphql_client import (
     json_str,
     middleware_without_debug_toolbar,
     response_json,
+    table_reads,
+    tables_named,
 )
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
@@ -1993,9 +1996,9 @@ def test_malformed_offset_cursor_on_a_planned_nested_window_is_the_nested_fields
             "booksConnection",
         ],
     ], payload
-    statements = [query["sql"] for query in queries.captured_queries]
-    assert len(statements) == 1, statements
-    assert '"library_genre"' in statements[0], statements
+    statements = captured_sql(queries)
+    assert table_reads(statements, "library_genre") == {"library_genre": 1}, statements
+    assert tables_named(statements, "library_book", "library_book_genres") == [], statements
 
 
 #: A nested connection under a root connection, one row per cursor fork: the
@@ -2243,8 +2246,10 @@ def test_offset_cursor_near_sys_maxsize_serves_the_past_the_end_page(
     assert past_end["edges"] == []
     assert past_end["pageInfo"] == _PAST_END_PAGE_INFO
     assert past_end == ordinary
-    assert len(past_end_queries.captured_queries) == 1, past_end_queries.captured_queries
-    assert len(ordinary_queries.captured_queries) == 1, ordinary_queries.captured_queries
+    past_end_sql = captured_sql(past_end_queries)
+    ordinary_sql = captured_sql(ordinary_queries)
+    assert table_reads(past_end_sql, "library_genre") == {"library_genre": 1}, past_end_sql
+    assert table_reads(ordinary_sql, "library_genre") == {"library_genre": 1}, ordinary_sql
 
 
 @pytest.mark.django_db
@@ -2345,9 +2350,11 @@ def test_nested_per_parent_offset_cursor_near_sys_maxsize_serves_the_past_the_en
         {"name": name, "booksConnection": {"edges": [], "pageInfo": _PAST_END_PAGE_INFO}}
         for name in ("Alpha", "Bravo")
     ]
-    book_reads = [q for q in queries.captured_queries if '"library_book"' in q["sql"]]
-    assert len(book_reads) == 2, book_reads
-    assert len(queries.captured_queries) == 3, queries.captured_queries
+    statements = captured_sql(queries)
+    assert table_reads(statements, "library_genre", "library_book") == {
+        "library_genre": 1,
+        "library_book": 2,
+    }, statements
 
 
 #: The unbounded-cap mount, serving its schema for the request in flight.
@@ -2421,7 +2428,8 @@ def test_page_bound_of_sys_maxsize_serves_every_row(field: str, after: str | Non
             "endCursor": cursors[-1],
         },
     }
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    statements = captured_sql(queries)
+    assert table_reads(statements, "library_genre") == {"library_genre": 1}, statements
 
 
 _MINTED_PAGE_QUERY = (
@@ -2681,10 +2689,8 @@ def test_a_nested_connection_row_that_fails_to_hydrate_is_masked(source: str) ->
     with CaptureQueriesContext(connection) as captured:
         control = request()
     _assert_served(control, "g00", "Dune", "g01", "Emma")
-    book_sql = [
-        entry["sql"] for entry in captured.captured_queries if "library_book" in entry["sql"]
-    ]
-    assert len(book_sql) == book_statements, book_sql
+    statements = captured_sql(captured)
+    assert table_reads(statements, "library_book") == {"library_book": book_statements}, statements
     with pytest.MonkeyPatch.context() as monkeypatch:
         _fail_hydrating(monkeypatch, library_models.Book, "title")
         payload = request()

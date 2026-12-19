@@ -25,12 +25,15 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     batched_pk_lookup,
+    captured_sql,
     json_at,
     json_list,
     json_object,
     json_str,
     middleware_without_debug_toolbar,
     response_json,
+    statement_table,
+    table_reads,
 )
 from graphql_client import assert_graphql_data as _assert_graphql_data
 from graphql_client import assert_graphql_success as _assert_graphql_success
@@ -56,6 +59,15 @@ _TIME_VALUE = datetime.time(12, 34, 56)
 _DATETIME_VALUE = datetime.datetime(2026, 5, 27, 12, 34, 56, tzinfo=datetime.timezone.utc)
 _DECIMAL_VALUE = Decimal("12345.6789")
 _BIGINT_STRING_REJECTION_REASON = "BigInt requires a plain ASCII decimal integer string"
+_SPECIMEN = models.ScalarSpecimen._meta.db_table
+_NULLABLE = models.NullableScalarSpecimen._meta.db_table
+_TAG = models.ScalarSpecimenTag._meta.db_table
+
+
+def _own_statements(statements: list[str], table: str) -> list[str]:
+    """Return the statements whose own (top-level) table is ``table``, in order."""
+    return [sql for sql in statements if statement_table(sql) == table]
+
 
 # GraphQL-encoded ``exact:`` arguments. Each id is one malformed spelling the
 # live bool / float literal row does not cover; ``parse_value`` refuses them
@@ -1197,8 +1209,9 @@ def test_scalars_optimizer_fk_id_elision_for_self_fk_in_http_query() -> None:
     # 1 query: SELECT scalars_scalarspecimen ... (no JOIN). Without the
     # elision the ``parent { id }`` selection would either JOIN or issue
     # a follow-up SELECT per non-null child row.
-    assert len(captured) == 1, [q["sql"] for q in captured]
-    sql = captured[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN) == {_SPECIMEN: 1}, statements
+    [sql] = _own_statements(statements, _SPECIMEN)
     assert "JOIN" not in sql.upper(), sql
     # And ``parent_id`` must be in the projection (Django needs it to
     # synthesize the stub the resolver returns).
@@ -1268,15 +1281,18 @@ def test_scalars_optimizer_fk_id_elision_query_count_is_flat_across_row_counts()
     # Absolute counts, taken from a real run: ONE SELECT at both
     # cardinalities. Equality alone would also hold for two equally-bad
     # plans, so both the absolute value and the flatness are pinned.
-    assert len(small_captured) == 1, [q["sql"] for q in small_captured]
-    assert len(large_captured) == 1, [q["sql"] for q in large_captured]
-    assert len(large_captured) == len(small_captured)
+    small_sql = captured_sql(small_captured)
+    large_sql = captured_sql(large_captured)
+    assert table_reads(small_sql, _SPECIMEN) == {_SPECIMEN: 1}, small_sql
+    assert table_reads(large_sql, _SPECIMEN) == {_SPECIMEN: 1}, large_sql
     # The single query carries the FK column and no JOIN - the projected
     # column is what keeps the stub builder off the lazy-load path.
-    for captured in (small_captured, large_captured):
-        sql = captured[0]["sql"]
-        assert "parent_id" in sql, sql
-        assert "JOIN" not in sql.upper(), sql
+    [small_statement] = _own_statements(small_sql, _SPECIMEN)
+    [large_statement] = _own_statements(large_sql, _SPECIMEN)
+    assert "parent_id" in small_statement, small_statement
+    assert "JOIN" not in small_statement.upper(), small_statement
+    assert "parent_id" in large_statement, large_statement
+    assert "JOIN" not in large_statement.upper(), large_statement
 
 
 @pytest.mark.django_db
@@ -1315,8 +1331,9 @@ def test_scalars_optimizer_no_fk_id_elision_when_extra_scalar_selected_in_http_q
     # joined row, not the fk-id-only stub.
     assert json_at(rows, "child", "parent") == {"id": root.pk, "label": "root"}
     # Still 1 query - but via JOIN, not via the elision shortcut.
-    assert len(captured) == 1, [q["sql"] for q in captured]
-    sql = captured[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN) == {_SPECIMEN: 1}, statements
+    [sql] = _own_statements(statements, _SPECIMEN)
     assert "JOIN" in sql.upper(), sql
 
 
@@ -1348,8 +1365,9 @@ def test_scalars_optimizer_no_fk_id_elision_when_typename_selected_in_http_query
     rows = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     assert json_at(rows, "root", "parent") is None
     assert json_at(rows, "child", "parent") == {"id": root.pk, "__typename": "ScalarSpecimenType"}
-    assert len(captured) == 1, [q["sql"] for q in captured]
-    sql = captured[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN) == {_SPECIMEN: 1}, statements
+    [sql] = _own_statements(statements, _SPECIMEN)
     assert "JOIN" in sql.upper(), sql
 
 
@@ -1390,8 +1408,9 @@ def test_scalars_optimizer_fk_id_elision_for_each_alias_in_http_query() -> None:
     assert json_at(rows, "child", "first") == {"id": root.pk}
     assert json_at(rows, "child", "second") == {"id": root.pk}
     # 1 query, no JOIN.
-    assert len(captured) == 1, [q["sql"] for q in captured]
-    sql = captured[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN) == {_SPECIMEN: 1}, statements
+    [sql] = _own_statements(statements, _SPECIMEN)
     assert "JOIN" not in sql.upper(), sql
     assert "parent_id" in sql, sql
     # Sanity: the row we asserted on is the one we created.
@@ -1436,9 +1455,12 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_root_in_http_q
     assert json_at(specimens, "child", "parent") == {"id": root.pk}
     assert json_at(nullable, "linked", "partner") == {"label": "root"}
 
-    assert len(captured) == 2, [q["sql"] for q in captured]
-    specimen_sql = captured[0]["sql"]
-    nullable_sql = captured[1]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN, _NULLABLE) == {_SPECIMEN: 1, _NULLABLE: 1}, (
+        statements
+    )
+    [specimen_sql] = _own_statements(statements, _SPECIMEN)
+    [nullable_sql] = _own_statements(statements, _NULLABLE)
     assert "JOIN" not in specimen_sql.upper(), specimen_sql
     assert "parent_id" in specimen_sql, specimen_sql
     assert "JOIN" in nullable_sql.upper(), nullable_sql
@@ -1492,9 +1514,9 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_nested_branch_
     assert json_at(specimens, "leaf", "children") == []
     assert json_at(specimens, "leaf", "parent") == {"label": "mid", "parent": {"label": "grand"}}
 
-    assert len(captured) == 2, [q["sql"] for q in captured]
-    root_sql = captured[0]["sql"]
-    children_sql = captured[1]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, _SPECIMEN) == {_SPECIMEN: 2}, statements
+    root_sql, children_sql = _own_statements(statements, _SPECIMEN)
     assert root_sql.upper().count("JOIN") == 2, root_sql
     assert "JOIN" not in children_sql.upper(), children_sql
     assert "parent_id" in children_sql, children_sql
@@ -1758,7 +1780,7 @@ def _seed_tagged_specimens() -> None:
 
 
 #: Plain ``def`` scalar roots returning a lazy ``QuerySet`` (or the bare ``Manager``), as
-#: (document, response, statements). The tag relation's type declares ``get_queryset``,
+#: (document, response, statements per table). The tag relation's type declares ``get_queryset``,
 #: so the optimizer plans it as a ``Prefetch`` and the first request builds the plan; the
 #: filter and order arguments run the root's ``apply_sync`` calls on the resolver's thread.
 _PLAIN_SCALAR_ROOT_CASES = [
@@ -1771,19 +1793,19 @@ _PLAIN_SCALAR_ROOT_CASES = [
                 {"label": "gamma", "tag": {"label": "red"}},
             ],
         },
-        2,
+        {_SPECIMEN: 1, _TAG: 1},
         id="queryset-planned-prefetch",
     ),
     pytest.param(
         '{ allScalarSpecimens(filter: { tag: { label: { exact: "red" } } }) { label } }',
         {"allScalarSpecimens": [{"label": "alpha"}, {"label": "gamma"}]},
-        1,
+        {_SPECIMEN: 1, _TAG: 0},
         id="queryset-related-filter",
     ),
     pytest.param(
         "{ allScalarSpecimens(orderBy: [{ label: DESC }]) { label } }",
         {"allScalarSpecimens": [{"label": "gamma"}, {"label": "beta"}, {"label": "alpha"}]},
-        1,
+        {_SPECIMEN: 1, _TAG: 0},
         id="queryset-order",
     ),
     pytest.param(
@@ -1795,7 +1817,7 @@ _PLAIN_SCALAR_ROOT_CASES = [
                 {"label": "gamma", "tag": {"label": "red"}},
             ],
         },
-        2,
+        {_SPECIMEN: 1, _TAG: 1},
         id="manager-planned-prefetch",
     ),
 ]
@@ -1807,7 +1829,7 @@ async def test_async_plain_scalar_root_answers_as_the_sync_view(
     record_compiled_sql: RecordCompiledSql,
     document: str,
     expected: JSONObject,
-    statements: int,
+    statements: dict[str, int],
 ) -> None:
     """A plain ``def`` root's lazy queryset answers on the async view as on the sync one.
 
@@ -1831,5 +1853,5 @@ async def test_async_plain_scalar_root_answers_as_the_sync_view(
     assert result.response.status_code == 200
     assert response_json(result.response) == {"data": expected}
     assert sync_payload == {"data": expected}
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, _SPECIMEN, _TAG) == statements, recorded
     assert async_sql == recorded

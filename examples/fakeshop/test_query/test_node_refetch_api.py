@@ -71,11 +71,14 @@ from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     json_at,
     json_list,
     json_object,
     json_str,
     response_json,
+    table_reads,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -2701,15 +2704,24 @@ def _row_ids(type_cls: type[DjangoType], model: type[Model]) -> dict[str, str]:
     }
 
 
+#: The tables a refetch over the products node types can read.
+_REFETCH_TABLES = (Category._meta.db_table, Item._meta.db_table, Property._meta.db_table)
+
+
+def _one_statement_on(model: type[Model]) -> dict[str, int]:
+    """One statement on ``model``'s table, none on another refetchable table."""
+    return dict.fromkeys(_REFETCH_TABLES, 0) | {model._meta.db_table: 1}
+
+
 def _counted_post(
     schema: strawberry.Schema,
     query: str,
     variables: Mapping[str, object],
-) -> tuple[JSONObject, int]:
-    """``_post`` plus the number of statements the request ran."""
+) -> tuple[JSONObject, list[str]]:
+    """``_post`` plus the statements the request ran."""
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, query, variables=variables)
-    return payload, len(captured.captured_queries)
+    return payload, captured_sql(captured)
 
 
 async def _refetch(
@@ -2717,8 +2729,8 @@ async def _refetch(
     schema: strawberry.Schema,
     field: str,
     gid: str,
-) -> tuple[JSONObject, int | None]:
-    """Refetch ``gid`` through ``node`` or a one-id ``nodes``; statements are counted sync only."""
+) -> tuple[JSONObject, list[str] | None]:
+    """Refetch ``gid`` through ``node`` or a one-id ``nodes``; statements are captured sync only."""
     document, variables = (
         (_ONE_NODE, {"id": gid}) if field == "node" else (_ONE_NODES, {"ids": [gid]})
     )
@@ -2744,14 +2756,16 @@ async def _assert_refused_and_held(
         payload, statements = await _refetch(executor, schema, field, gid)
         expected = _unreturnable_refusal(slot, field, 20 if field == "node" else 24)
         assert payload == {"data": refused_data, "errors": [expected]}, (row, payload)
-        assert statements in {None, 0}, (row, statements)
+        assert statements is None or tables_named(statements, *_REFETCH_TABLES) == [], row
     assert calls == []
     held_type, held_model = held
     held_ids = await sync_to_async(_row_ids)(held_type, held_model)
     payload, statements = await _refetch(executor, schema, field, held_ids["visible"])
     answer: JSONObject = {"__typename": held_type.__name__}
     assert payload == {"data": {"node": answer} if field == "node" else {"nodes": [answer]}}
-    assert statements in {None, 1}, statements
+    assert statements is None or table_reads(statements, *_REFETCH_TABLES) == _one_statement_on(
+        held_model,
+    ), statements
     assert calls == [held_type.__name__]
 
 
@@ -2836,8 +2850,7 @@ def _refetch_document(field: str, gid: str) -> tuple[str, dict[str, object]]:
 def test_node_annotated_with_one_type_refuses_another_published_types_id(field: str) -> None:
     """A bare field annotated ``CatNode`` refuses an ``ItemNode`` model-label id, every row.
 
-    A ``CatNode`` id refetches at the statement count the ``relay.Node`` field spends on
-    it, and its hidden row is null.
+    Its hidden ``CatNode`` row is null, read in one category statement.
     """
     services.seed_data(1)
     calls: list[str] = []
@@ -2852,19 +2865,32 @@ def test_node_annotated_with_one_type_refuses_another_published_types_id(field: 
         held=(cat, Category),
         calls=calls,
     )
-    interface = _schema_with(
-        field,
-        _annotated(field, relay.Node),
-        _bare(field),
-        extra_types=[cat, item],
-    )
     cat_ids = _row_ids(cat, Category)
-    for schema in (one_type, interface):
-        _, statements = _counted_post(schema, *_refetch_document(field, cat_ids["visible"]))
-        assert statements == 1
     hidden, statements = _counted_post(one_type, *_refetch_document(field, cat_ids["hidden"]))
     assert hidden == {"data": {"node": None} if field == "node" else {"nodes": [None]}}, hidden
-    assert statements == 1
+    assert table_reads(statements, *_REFETCH_TABLES) == _one_statement_on(Category), statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("annotation", ["CatNode", "relay.Node"])
+@pytest.mark.parametrize("field", ["node", "nodes"])
+def test_an_annotated_field_refetches_its_types_id_as_the_relay_node_field_does(
+    field: str,
+    annotation: str,
+) -> None:
+    """A ``CatNode`` id refetches in one category statement, annotated ``CatNode`` or ``relay.Node``."""
+    services.seed_data(1)
+    calls: list[str] = []
+    cat = _hiding_type("CatNode", Category, calls)
+    item = _hiding_type("ItemNode", Item, calls)
+    annotations = {"CatNode": (cat, [item]), "relay.Node": (relay.Node, [cat, item])}
+    held, extra_types = annotations[annotation]
+    schema = _schema_with(field, _annotated(field, held), _bare(field), extra_types=extra_types)
+    visible = _row_ids(cat, Category)["visible"]
+    payload, statements = _counted_post(schema, *_refetch_document(field, visible))
+    answer: JSONObject = {"__typename": "CatNode"}
+    assert payload == {"data": {"node": answer} if field == "node" else {"nodes": [answer]}}
+    assert table_reads(statements, *_REFETCH_TABLES) == _one_statement_on(Category), statements
 
 
 @pytest.mark.django_db
@@ -3063,9 +3089,9 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
     """Under a plain ``strawberry.Schema`` a typed field annotated ``ItemNode`` answers only refusals.
 
     ``DjangoSchema`` refuses ``DjangoNodeField(CatNode)`` annotated ``ItemNode`` at
-    construction; ``strawberry.Schema`` builds it. Each ``CatNode`` row is then
-    ``GLOBALID_INVALID`` with no statement or hook, and an ``ItemNode`` id is the typed
-    mismatch; a ``nodes`` batch holding both fails the whole field at the target's id.
+    construction; ``strawberry.Schema`` builds it. An ``ItemNode`` id is then the typed
+    mismatch, with no statement or hook; a ``nodes`` batch holding a ``CatNode`` id beside
+    it fails the whole field at the target's id.
     """
     services.seed_data(1)
     calls: list[str] = []
@@ -3077,13 +3103,6 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
     column = 20 if field == "node" else 24
     refused_data: object = {"node": None} if field == "node" else None
     cat_ids = _row_ids(cat, Category)
-    for row, gid in cat_ids.items():
-        payload, statements = _counted_post(schema, *_refetch_document(field, gid))
-        assert payload == {
-            "data": refused_data,
-            "errors": [_unreturnable_refusal("products.category", field, column)],
-        }, (row, payload)
-        assert statements == 0
     item_id = _row_ids(item, Item)["visible"]
     payload, statements = _counted_post(schema, *_refetch_document(field, item_id))
     assert payload == {
@@ -3096,13 +3115,44 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
             },
         ],
     }, payload
-    assert statements == 0
+    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
     if field == "nodes":
         batch = _post(schema, _ONE_NODES, variables={"ids": [cat_ids["visible"], item_id]})
         assert batch == {
             "data": None,
             "errors": [_unreturnable_refusal("products.category", "nodes", 24)],
         }, batch
+    assert calls == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("row", ["visible", "hidden", "missing"])
+@pytest.mark.parametrize("field", ["node", "nodes"])
+def test_strawberry_schema_typed_field_refuses_each_of_its_targets_ids_before_any_statement(
+    field: str,
+    row: str,
+) -> None:
+    """Annotated ``ItemNode``, ``DjangoNodeField(CatNode)`` refuses each ``CatNode`` row's id.
+
+    Under a plain ``strawberry.Schema`` (``DjangoSchema`` refuses the field at
+    construction) a visible, hidden or missing ``CatNode`` row is ``GLOBALID_INVALID``
+    with no statement and no hook.
+    """
+    services.seed_data(1)
+    calls: list[str] = []
+    cat = _hiding_type("CatNode", Category, calls)
+    item = _hiding_type("ItemNode", Item, calls)
+    query = _typed_query(field, _annotated(field, item), cat)
+    finalize_django_types()
+    schema = strawberry.Schema(query=query, config=strawberry_config(), types=[cat])
+    gid = _row_ids(cat, Category)[row]
+    payload, statements = _counted_post(schema, *_refetch_document(field, gid))
+    column = 20 if field == "node" else 24
+    assert payload == {
+        "data": {"node": None} if field == "node" else None,
+        "errors": [_unreturnable_refusal("products.category", field, column)],
+    }, payload
+    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
     assert calls == []
 
 
@@ -3130,12 +3180,12 @@ def test_an_uncoercible_literal_outside_the_annotation_is_refused_not_null(field
         "data": refused_data,
         "errors": [_unreturnable_refusal("products.item", field, column)],
     }, refused
-    assert statements == 0
+    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
     assert calls == []
     held, statements = _counted_post(
         schema,
         *_refetch_document(field, str(relay.GlobalID("products.category", "abc"))),
     )
     assert held == {"data": {"node": None} if field == "node" else {"nodes": [None]}}, held
-    assert statements == 0
+    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
     assert calls == ["CatNode"]

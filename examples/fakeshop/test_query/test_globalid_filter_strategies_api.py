@@ -83,12 +83,16 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
     json_object,
     json_str,
     response_json,
+    statement_table,
+    table_reads,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -3509,11 +3513,31 @@ _REFUSED_KEYED = [
 ]
 
 
-def _keyed_answer(world: _Reentry, global_id: str, driver: str) -> tuple[list[int] | str, int]:
-    """``_reentry_answer`` and the number of statements the request ran."""
+#: The tables a keyed request can read: ``Book`` and every model a keyed path walks.
+_KEYED_TABLES = (
+    models.Book._meta.db_table,
+    models.Shelf._meta.db_table,
+    models.Genre._meta.db_table,
+    models.Loan._meta.db_table,
+)
+
+
+def _keyed_answer(
+    world: _Reentry,
+    global_id: str,
+    driver: str,
+) -> tuple[list[int] | str, list[str]]:
+    """``_reentry_answer`` and the statements the request ran."""
     with CaptureQueriesContext(connection) as captured:
         answer = _reentry_answer(world, global_id, driver)
-    return answer, len(captured.captured_queries)
+    return answer, captured_sql(captured)
+
+
+def _one_root_statement(world: _Reentry) -> dict[str, int]:
+    """One statement on the walking set's own table, none on another keyed table."""
+    model = world.filterset._meta.model
+    assert model is not None
+    return dict.fromkeys(_KEYED_TABLES, 0) | {model._meta.db_table: 1}
 
 
 @pytest.mark.django_db
@@ -3532,7 +3556,9 @@ def test_a_reentry_leaf_refuses_an_id_an_annotation_holds_over_rows_another_type
     """
     world = _keyed_leaf(_library(), shape)
 
-    assert _keyed_answer(world, world.accepted, driver) == (_KEYED_REFUSAL, 0)
+    answer, sql = _keyed_answer(world, world.accepted, driver)
+    assert answer == _KEYED_REFUSAL, answer
+    assert tables_named(sql, *_KEYED_TABLES) == [], sql
 
 
 @pytest.mark.django_db
@@ -3579,7 +3605,9 @@ def test_a_leaf_compares_an_id_an_annotation_holds_over_rows_its_type_scopes(
     """
     world = _keyed_leaf(_library(), shape)
 
-    assert _keyed_answer(world, world.accepted, driver) == (world.expected, 1)
+    answer, sql = _keyed_answer(world, world.accepted, driver)
+    assert answer == world.expected, answer
+    assert table_reads(sql, *_KEYED_TABLES) == _one_root_statement(world), sql
 
 
 @pytest.mark.django_db
@@ -3591,7 +3619,9 @@ def test_a_leaf_over_rows_an_annotation_id_type_scopes_refuses_another_types_id(
     """An id of another type is a type mismatch, on the key as on its leaf ending on the key."""
     world = _keyed_leaf(_library(), shape)
 
-    assert _keyed_answer(world, world.refused, driver) == (world.refusal, 0)
+    answer, sql = _keyed_answer(world, world.refused, driver)
+    assert answer == world.refusal, answer
+    assert tables_named(sql, *_KEYED_TABLES) == [], sql
 
 
 _ASYNC_KEYED = ["owned-relation-key", "owned-unbound-hop", "foreign-reverse-foreign-key-key"]
@@ -4035,11 +4065,24 @@ def _alias_world(
 
 
 class _Said(NamedTuple):
-    """What one request answers: the rows' keys or an error's message, its code, its statements."""
+    """What one request answers: the rows' keys or an error's message, its code, its statements.
+
+    ``statements`` names each library statement's own table, in the order they ran.
+    """
 
     answer: list[int] | str
     code: object
-    statements: int
+    statements: tuple[str, ...]
+
+
+def _tables_since(recorded: list[str], before: int) -> tuple[str, ...]:
+    """Each statement's own table, of those ``recorded`` gained past its first ``before``."""
+    return tuple(statement_table(sql) for sql in recorded[before:])
+
+
+def _one_on(shape: "_AliasShape") -> tuple[str, ...]:
+    """The statements of a request reading ``shape``'s rows once: one on its model's table."""
+    return (shape.model._meta.db_table,)
 
 
 #: Every driver a served world answers through; an unserved world has no connection.
@@ -4061,7 +4104,7 @@ def _alias_said(
     """What ``driver`` answers for ``value`` sent to ``world``'s ``leaf``.
 
     A list value (or ``None`` for a listed leaf) is sent to the ``in`` lookup, any other
-    to ``exact``; ``recorded`` is the statement recorder the count is read from.
+    to ``exact``; ``recorded`` is the statement recorder the statements are read from.
     """
     listed = isinstance(world.filterset.base_filters[leaf], GlobalIDMultipleChoiceFilter)
     lookup = "in" if listed else "exact"
@@ -4074,8 +4117,8 @@ def _alias_said(
             )
         except GraphQLError as exc:
             code = None if exc.extensions is None else exc.extensions.get("code")
-            return _Said(exc.message, code, len(recorded) - before)
-        return _Said(found, None, len(recorded) - before)
+            return _Said(exc.message, code, _tables_since(recorded, before))
+        return _Said(found, None, _tables_since(recorded, before))
     if driver == "live":
         literal = _wire_literal((leaf, lookup), value) if value is not None else None
         literal = literal or f"{{{leaf}: {{{lookup}: null}}}}"
@@ -4094,7 +4137,7 @@ def _alias_said(
             else _post(world.schema, document, {"where": where})
         )
         path = (field,)
-    statements = len(recorded) - before
+    statements = _tables_since(recorded, before)
     if payload.get("errors"):
         extensions = json_object(payload, "errors", 0).get("extensions")
         return _Said(
@@ -4116,14 +4159,14 @@ def _alias_said(
 class _AliasValue(NamedTuple):
     """A value sent to the alias and to its twin, and what both answer for it.
 
-    ``twin_statements``, when given, is the twin's own statement count where its route
-    runs a different number of statements to the same answer.
+    ``twin_statements``, when given, is the twin's own statements where its route runs
+    different statements to the same answer.
     """
 
     name: str
     value: str | list[str] | None
     expected: _Said
-    twin_statements: int | None = None
+    twin_statements: tuple[str, ...] | None = None
 
 
 def _sent(type_name: str, row: Model | str, *, listed: bool) -> str | list[str]:
@@ -4233,23 +4276,27 @@ def test_a_global_id_filter_over_a_filtered_relation_alias_answers_as_over_its_r
         _AliasValue(
             "own",
             _sent(accepted, own, listed=listed),
-            _Said(_joined_pks(shape, own), None, 1),
+            _Said(_joined_pks(shape, own), None, _one_on(shape)),
         ),
         _AliasValue(
             "wrong-type",
             _sent(wrong, own, listed=listed),
-            _Said(_mismatch(accepted, wrong, listed=listed), None, 0),
+            _Said(_mismatch(accepted, wrong, listed=listed), None, ()),
         ),
         _AliasValue(
             "other-spelling",
             _sent(other, own, listed=listed),
-            _Said(_mismatch(accepted, other, listed=listed), None, 0),
+            _Said(_mismatch(accepted, other, listed=listed), None, ()),
         ),
-        _AliasValue("null", None, _Said(_every_pk(shape), None, 1)),
+        _AliasValue("null", None, _Said(_every_pk(shape), None, _one_on(shape))),
     ]
     if scoped:
         values.append(
-            _AliasValue("hidden", _sent(accepted, hidden, listed=listed), _Said([], None, 1)),
+            _AliasValue(
+                "hidden",
+                _sent(accepted, hidden, listed=listed),
+                _Said([], None, _one_on(shape)),
+            ),
         )
     if listed:
         # ``[]`` matches no row: a hop the target type scopes is read first, unless the
@@ -4260,8 +4307,10 @@ def test_a_global_id_filter_over_a_filtered_relation_alias_answers_as_over_its_r
             _AliasValue(
                 "empty",
                 [],
-                _Said([], None, int(walks)),
-                1 if scoped and form == "bare" and shape_name == "alias-over-alias" else None,
+                _Said([], None, _one_on(shape) if walks else ()),
+                _one_on(shape)
+                if scoped and form == "bare" and shape_name == "alias-over-alias"
+                else None,
             ),
         )
 
@@ -4352,7 +4401,7 @@ def test_an_encode_only_or_non_relay_target_through_a_filtered_relation_alias_is
 
     for (name, driver), answer in said.items():
         assert answer == twin.get((name, driver), twin[name, "apply-sync"]), (name, driver)
-        assert (answer.code, answer.statements) == ("GLOBALID_UNVALIDATABLE", 0), answer
+        assert (answer.code, answer.statements) == ("GLOBALID_UNVALIDATABLE", ()), answer
 
 
 def _junk_key_refusal(target: type[Model], *, typed: bool) -> tuple[str, str]:
@@ -4434,13 +4483,13 @@ def test_a_global_id_over_an_alias_answers_as_over_its_relation_in_every_placeme
     junk, refusal = _junk_key_refusal(shape.target, typed=typed)
     label, wrong = shape.target._meta.label_lower, shape.model._meta.label_lower
     values = [
-        _AliasValue("junk-key", junk, _Said(refusal, "GLOBALID_INVALID", 0)),
+        _AliasValue("junk-key", junk, _Said(refusal, "GLOBALID_INVALID", ())),
         _AliasValue(
             "wrong-type",
             _gid(wrong, own),
-            _Said(_mismatch(label, wrong, listed=False), None, 0)
+            _Said(_mismatch(label, wrong, listed=False), None, ())
             if typed
-            else _Said(_joined_pks(shape, own), None, 1),
+            else _Said(_joined_pks(shape, own), None, _one_on(shape)),
         ),
     ]
 
@@ -4490,16 +4539,16 @@ def test_an_annotation_held_id_through_a_filtered_relation_alias_compares_on_the
         _AliasValue(
             "own",
             _sent(label, handle, listed=listed),
-            _Said(_joined_pks(shape, own), None, 1),
+            _Said(_joined_pks(shape, own), None, _one_on(shape)),
         ),
         _AliasValue(
             "wrong-type",
             _sent(wrong, handle, listed=listed),
-            _Said(_mismatch(label, wrong, listed=listed), None, 0),
+            _Said(_mismatch(label, wrong, listed=listed), None, ()),
         ),
     ]
     if listed:
-        values.append(_AliasValue("empty", [], _Said([], None, 1)))
+        values.append(_AliasValue("empty", [], _Said([], None, _one_on(shape))))
 
     _assert_alias_answers_as_its_twin(world, values, record_compiled_sql("library_"))
 
@@ -4520,11 +4569,13 @@ _CONDITIONED_SHAPES: dict[str, tuple[_AliasShape, str]] = {
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("driver", _ALIAS_DRIVERS)
 @pytest.mark.parametrize("form", ["bare", "id", "pk"])
 @pytest.mark.parametrize("shape_name", sorted(_CONDITIONED_SHAPES))
 def test_a_global_id_over_a_conditioned_alias_compares_its_id_column_through_the_alias(
     shape_name: str,
     form: str,
+    driver: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A ``NodeID`` column is compared past the alias, under the alias's own condition.
@@ -4563,9 +4614,10 @@ def test_a_global_id_over_a_conditioned_alias_compares_its_id_column_through_the
     assert expected != over_relation
     value = _gid(shape.target._meta.label_lower, node_id)
 
-    for driver in _ALIAS_DRIVERS:
-        assert _alias_said(world, "alias", value, driver, recorded) == (expected, None, 1), driver
-        assert _alias_said(world, "twin", value, driver, recorded) == (over_relation, None, 1)
+    said = _alias_said(world, "alias", value, driver, recorded)
+    assert said == (expected, None, _one_on(shape)), said
+    twin = _alias_said(world, "twin", value, driver, recorded)
+    assert twin == (over_relation, None, _one_on(shape)), twin
 
 
 class _NodeIdGlobalIDFilter(GlobalIDFilter):
@@ -4626,7 +4678,7 @@ def test_a_consumer_decoder_over_a_filtered_relation_alias_reads_its_own_value(
         _AliasValue(
             name,
             _gid(type_name, own),
-            _Said(_joined_pks(shape, own), None, 1),
+            _Said(_joined_pks(shape, own), None, _one_on(shape)),
         )
         for name, type_name in (
             ("own", shape.target._meta.label_lower),
@@ -4722,16 +4774,10 @@ def _branch_ids(schema: DjangoSchema, selection: str) -> tuple[list[str], list[s
     return ids, [query["sql"] for query in captured.captured_queries]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("shape", ["callable", "custom", "model"])
-def test_an_id_only_relation_answers_the_id_the_joined_row_answers(shape: str) -> None:
-    """A type-name slot consumer code computes keeps the join an id-only selection would elide.
+def _id_only_branch_ids(shape: str) -> tuple[list[str], list[str]]:
+    """Seed a shelf per branch; return the id-only ``branch { id }`` ids and their SQL.
 
-    A ``callable`` ``Meta.globalid_strategy`` and a ``resolve_typename`` override read the
-    branch ``name``, which the key-only row FK-id elision builds does not carry, so
-    ``branch { id }`` joins ``library_branch`` and answers the id ``branch { id name }`` and
-    the unoptimized schema answer; the ``model`` strategy reads no column and still elides,
-    in one statement.
+    The ids are first checked against ``branch { id name }`` and the unoptimized schema.
     """
     _branches()
     for branch in models.Branch.objects.order_by("pk"):
@@ -4740,14 +4786,42 @@ def test_an_id_only_relation_answers_the_id_the_joined_row_answers(shape: str) -
     id_only, statements = _branch_ids(optimized, "id")
     joined, _ = _branch_ids(optimized, "id name")
     unoptimized, _ = _branch_ids(_shelf_branch_schema(shape, optimized=False), "id")
-
     assert id_only == joined == unoptimized
+    return id_only, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["callable", "custom"])
+def test_an_id_only_relation_answers_the_id_the_joined_row_answers(shape: str) -> None:
+    """A type-name slot consumer code computes keeps the join an id-only selection would elide.
+
+    A ``callable`` ``Meta.globalid_strategy`` and a ``resolve_typename`` override read the
+    branch ``name``, which the key-only row FK-id elision builds does not carry, so
+    ``branch { id }`` joins ``library_branch`` into the one shelf statement and answers the
+    id ``branch { id name }`` and the unoptimized schema answer.
+    """
+    id_only, sql = _id_only_branch_ids(shape)
+
     slots = [relay.GlobalID.from_id(value).type_name for value in id_only]
-    expected = ["library.branch"] * 2 if shape == "model" else ["branch_Target", "branch_Sibling"]
-    assert slots == expected
-    assert ("library_branch" in statements[0]) is (shape != "model"), statements
-    if shape == "model":
-        assert len(statements) == 1, statements
+    assert slots == ["branch_Target", "branch_Sibling"]
+    assert table_reads(sql, "library_shelf") == {"library_shelf": 1}, sql
+    [shelf_sql] = [statement for statement in sql if statement_table(statement) == "library_shelf"]
+    assert '"library_branch"' in shelf_sql, sql
+
+
+@pytest.mark.django_db
+def test_the_model_strategy_elides_an_id_only_relation_in_one_statement() -> None:
+    """The ``model`` strategy reads no branch column, so ``branch { id }`` is FK-id elided.
+
+    One shelf statement answers the id ``branch { id name }`` and the unoptimized schema
+    answer, and no statement names ``library_branch``.
+    """
+    id_only, sql = _id_only_branch_ids("model")
+
+    slots = [relay.GlobalID.from_id(value).type_name for value in id_only]
+    assert slots == ["library.branch", "library.branch"]
+    assert table_reads(sql, "library_shelf") == {"library_shelf": 1}, sql
+    assert tables_named(sql, "library_branch") == [], sql
 
 
 def _shelf_branch_answer(schema: DjangoSchema) -> tuple[JSONObject, list[str]]:

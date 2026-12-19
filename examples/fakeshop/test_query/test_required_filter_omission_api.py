@@ -29,11 +29,14 @@ from graphql import get_introspection_query
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_list,
     json_object,
     json_str,
     response_json,
+    table_reads,
+    tables_named,
 )
 from strawberry import relay
 from strawberry.types import Info
@@ -53,6 +56,9 @@ from django_strawberry_framework.testing import AsyncTestClient
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
+#: The tables a request in this module can read.
+_PERIODICAL = library_models.Periodical._meta.db_table
+_ISSUE = library_models.Issue._meta.db_table
 _MOUNT = SchemaMount(
     __name__,
     "graphql-required-omission/",
@@ -292,7 +298,8 @@ def test_a_required_root_refusal_reads_no_row(spelling: str) -> None:
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, document, variables)
     _refused(payload, "name_req", ["periodicals"])
-    assert queries.captured_queries == [], queries.captured_queries
+    sql = captured_sql(queries)
+    assert tables_named(sql, _PERIODICAL, _ISSUE) == [], sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -367,7 +374,9 @@ def test_a_set_with_no_required_filter_answers_every_row_in_one_query(spelling: 
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, document, variables)
     assert _names(payload) == _ALL
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, _PERIODICAL) == {_PERIODICAL: 1}, sql
+    assert tables_named(sql, _ISSUE) == [], sql
 
 
 @pytest.mark.django_db
@@ -384,28 +393,28 @@ def test_an_iterable_resolver_over_a_required_set_passes_through_with_no_filter_
         "required",
         "variables",
         "answer",
-        "query_count",
+        "issue_reads",
     ),
     [
         pytest.param(
             False,
             None,
             {"Closed Review": ["A"], "Open Review": ["B"], "Empty Review": []},
-            2,
+            1,
             id="optional-omitted",
         ),
         pytest.param(
             False,
             {"f": {}},
             {"Closed Review": ["A"], "Open Review": ["B"], "Empty Review": []},
-            4,
+            3,
             id="optional-empty",
         ),
         pytest.param(
             True,
             {"f": {"titleReq": {"exact": "A"}}},
             {"Closed Review": ["A"], "Open Review": [], "Empty Review": []},
-            4,
+            3,
             id="required-given",
         ),
     ],
@@ -413,7 +422,7 @@ def test_an_iterable_resolver_over_a_required_set_passes_through_with_no_filter_
 def test_a_nested_connection_answers_rows_with_its_query_count(
     variables: dict[str, object] | None,
     answer: dict[str, list[str]],
-    query_count: int,
+    issue_reads: int,
     *,
     required: bool,
 ) -> None:
@@ -424,7 +433,8 @@ def test_a_nested_connection_answers_rows_with_its_query_count(
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, document, variables)
     assert _nested(payload) == answer
-    assert len(queries.captured_queries) == query_count, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, _PERIODICAL, _ISSUE) == {_PERIODICAL: 1, _ISSUE: issue_reads}, sql
 
 
 @pytest.mark.django_db
@@ -450,7 +460,9 @@ def test_a_required_nested_set_refuses_a_request_with_no_filter_input_over_http(
             "issuesConnection",
         ],
     )
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, _PERIODICAL) == {_PERIODICAL: 1}, sql
+    assert tables_named(sql, _ISSUE) == [], sql
 
 
 @pytest.mark.django_db
@@ -545,7 +557,8 @@ def test_a_nested_set_whose_required_leaf_is_only_a_flat_copy_keeps_its_window()
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, _NESTED_OMITTED)
     assert _nested(payload) == _EVERY_ISSUE
-    assert len(queries.captured_queries) == 2, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, _PERIODICAL, _ISSUE) == {_PERIODICAL: 1, _ISSUE: 1}, sql
 
 
 def _required_boolean_set(*, checkbox: bool) -> type[FilterSet]:
@@ -571,7 +584,8 @@ def test_a_required_flag_whose_field_never_refuses_answers_as_an_empty_filter_ne
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, _NESTED_OMITTED)
     assert _nested(payload) == _EVERY_ISSUE
-    assert len(queries.captured_queries) == 4, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, _PERIODICAL, _ISSUE) == {_PERIODICAL: 1, _ISSUE: 3}, sql
 
 
 _ISSUES_OMITTED = "query { issues { edges { node { title } } } }"

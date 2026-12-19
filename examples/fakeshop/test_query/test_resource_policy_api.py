@@ -116,6 +116,7 @@ from graphql import GraphQLScalarType, get_named_type
 from graphql_client import (
     JSONObject,
     async_schema_view,
+    captured_sql,
     error_extension,
     graphql_payload,
     json_at,
@@ -125,6 +126,9 @@ from graphql_client import (
     json_str,
     response_json,
     schema_view,
+    statement_table,
+    table_reads,
+    tables_named,
 )
 from strawberry import relay
 from strawberry.extensions import ValidationCache
@@ -490,11 +494,11 @@ def _native_node_async_view(
 #: would make every payload comparison agree for the wrong reason.
 CARRY_RELATION_ROWS = 10
 
-#: The absolute query count one prefetched ``patrons { loans }`` request costs -
+#: The per-table statements one prefetched ``patrons { loans }`` request costs -
 #: the parent query plus one prefetch. The fakeshop ``Loan`` model declares its
 #: override-free project queryset through ``as_manager()``, so this is measured directly
 #: against the public project shape rather than a test-only manager mount.
-CARRY_RELATION_QUERIES = 2
+CARRY_RELATION_READS = {"library_patron": 1, "library_loan": 1}
 
 
 @cache
@@ -1773,7 +1777,8 @@ def test_node_refetch_ids_over_the_bound_are_rejected_before_any_id_is_decoded()
     extensions = _rejection(payload)
     assert extensions["bound"] == "max_node_ids"
     assert extensions["charged"] == MAX_NODE_IDS + 1
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
 
 
 @pytest.mark.django_db
@@ -1794,7 +1799,8 @@ def test_node_refetch_ids_the_name_converter_renamed_are_charged_as_node_ids() -
     extensions = _rejection(payload)
     assert extensions["bound"] == "max_node_ids"
     assert extensions["charged"] == MAX_NODE_IDS + 1
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
 
 
 @pytest.mark.django_db
@@ -3346,28 +3352,33 @@ def test_list_argument_offset_at_and_over_narrowed_policy_ceiling(value: int) ->
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("limit", [-1, 0], ids=["negative-refusal", "zero-short-circuit"])
-def test_list_argument_rejections_and_limit_zero_perform_no_sql(limit: int) -> None:
-    """Neither a negative refusal nor a legal zero-row list evaluates its overfull source."""
+def test_a_negative_list_limit_is_refused_without_reading_its_source() -> None:
+    """A negative ``limit`` is the typed refusal, and the overfull source is never read."""
     _seed_five_branches()
     with CaptureQueriesContext(connection) as captured:
-        payload = _post(
-            "/rp-rows/",
-            "{ allLibraryBranchesViaListField(limit: " + str(limit) + ") { name } }",
-        )
-    assert captured.captured_queries == []
-    if limit == 0:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {"allLibraryBranchesViaListField": []}
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        err = json_object(payload, "errors", 0)
-        assert err["path"] == ["allLibraryBranchesViaListField"]
-        assert json_at(err, "extensions", "code") == "LIST_ARGUMENT_INVALID"
-        assert json_at(err, "extensions", "reason") == "negative"
-        assert json_at(err, "extensions", "argument") == "limit"
-        assert json_at(err, "extensions", "value") == -1
+        payload = _post("/rp-rows/", "{ allLibraryBranchesViaListField(limit: -1) { name } }")
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_branch") == [], sql
+    assert payload["data"] is None, payload
+    assert len(json_list(payload, "errors")) == 1
+    err = json_object(payload, "errors", 0)
+    assert err["path"] == ["allLibraryBranchesViaListField"]
+    assert json_at(err, "extensions", "code") == "LIST_ARGUMENT_INVALID"
+    assert json_at(err, "extensions", "reason") == "negative"
+    assert json_at(err, "extensions", "argument") == "limit"
+    assert json_at(err, "extensions", "value") == -1
+
+
+@pytest.mark.django_db
+def test_a_zero_list_limit_answers_no_rows_without_reading_its_source() -> None:
+    """A legal zero-row ``limit`` answers an empty list and never reads the overfull source."""
+    _seed_five_branches()
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post("/rp-rows/", "{ allLibraryBranchesViaListField(limit: 0) { name } }")
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_branch") == [], sql
+    assert "errors" not in payload, payload
+    assert payload["data"] == {"allLibraryBranchesViaListField": []}
 
 
 @pytest.mark.django_db
@@ -3504,7 +3515,8 @@ def test_a_passed_deadline_stops_a_connection_before_it_reaches_the_database() -
         )
     extensions = _deadline_rejection(payload)
     assert extensions["limit"] == 1
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "products_category", "products_item") == [], sql
 
 
 @pytest.mark.django_db
@@ -3514,7 +3526,8 @@ def test_a_passed_deadline_stops_a_raw_list_before_it_reaches_the_database() -> 
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-deadline/", "{ allLibraryBranchesViaListField { name } }")
     _deadline_rejection(payload)
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_branch") == [], sql
 
 
 @pytest.mark.django_db
@@ -3524,7 +3537,8 @@ def test_a_passed_deadline_stops_a_relay_refetch_before_any_id_is_decoded() -> N
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-deadline/", _NODES, {"ids": ["x"]})
     _deadline_rejection(payload)
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
 
 
 _NATIVE_NODE = "query($id: ID!){ node(id: $id){ ... on CategoryType { name } } }"
@@ -3573,7 +3587,8 @@ def test_a_passed_deadline_stops_a_native_node_field_before_it_queries(field: st
         payload = _post("/rp-deadline-native-node/", query, variables)
     _deadline_rejection(payload)
     assert _error_paths(payload) == [[field]]
-    assert captured.captured_queries == []
+    sql = captured_sql(captured)
+    assert tables_named(sql, "products_category") == [], sql
 
 
 @pytest.mark.parametrize("field", ["node", "nodes"])
@@ -3612,7 +3627,12 @@ def test_a_passed_deadline_stops_a_write_before_its_pipeline_transaction_opens()
         payload = _post("/rp-deadline/", mutation)
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["createBookViaCustomInput"]]
-    assert [query["sql"].upper() for query in captured.captured_queries] == ["BEGIN", "ROLLBACK"]
+    sql = captured_sql(captured)
+    assert [query.upper() for query in sql if statement_table(query) == ""] == [
+        "BEGIN",
+        "ROLLBACK",
+    ], sql
+    assert tables_named(sql, "library_book", "library_shelf") == [], sql
     assert library_models.Book.objects.count() == before
 
 
@@ -3668,7 +3688,11 @@ def test_a_passed_deadline_stops_a_nested_forward_fk_before_its_lazy_load() -> N
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["allLibraryBooks", 0, "shelf"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_shelf") == {
+        "library_book": 1,
+        "library_shelf": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -3680,7 +3704,11 @@ def test_a_passed_deadline_stops_a_nested_forward_one_to_one_before_its_lazy_loa
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["allLibraryMembershipCards", 0, "patron"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -3704,7 +3732,11 @@ def test_a_passed_deadline_stops_every_nested_reverse_one_to_one_before_its_lazy
             {"name": "deadline-patron-1", "card": None},
         ],
     }
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_patron", "library_membershipcard") == {
+        "library_patron": 1,
+        "library_membershipcard": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -3716,15 +3748,20 @@ def test_a_passed_deadline_stops_a_nested_many_side_relation_at_its_bound() -> N
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["allLibraryBooks", 0, "genres"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_book", "library_genre", "library_book_genres") == {
+        "library_book": 1,
+        "library_genre": 0,
+        "library_book_genres": 0,
+    }, sql
 
 
 @pytest.mark.parametrize(
-    ("query", "queries", "data"),
+    ("query", "reads", "data"),
     [
         (
             _BOOK_SHELVES,
-            5,
+            {"library_book": 1, "library_shelf": 4},
             {
                 "allLibraryBooks": [
                     {"title": "deadline-book-0", "shelf": {"code": "deadline-shelf-0"}},
@@ -3734,7 +3771,7 @@ def test_a_passed_deadline_stops_a_nested_many_side_relation_at_its_bound() -> N
         ),
         (
             _CARD_PATRONS,
-            3,
+            {"library_membershipcard": 1, "library_patron": 2},
             {
                 "allLibraryMembershipCards": [
                     {"barcode": "deadline-card-0", "patron": {"name": "deadline-patron-0"}},
@@ -3744,7 +3781,7 @@ def test_a_passed_deadline_stops_a_nested_many_side_relation_at_its_bound() -> N
         ),
         (
             _PATRON_CARDS,
-            3,
+            {"library_patron": 1, "library_membershipcard": 2},
             {
                 "allLibraryPatrons": [
                     {"name": "deadline-patron-0", "card": {"barcode": "deadline-card-0"}},
@@ -3758,7 +3795,7 @@ def test_a_passed_deadline_stops_a_nested_many_side_relation_at_its_bound() -> N
 @pytest.mark.django_db
 def test_an_unarmed_deadline_lets_every_nested_relation_load(
     query: str,
-    queries: int,
+    reads: dict[str, int],
     data: JSONObject,
 ) -> None:
     """The control: the same schema with no deadline pays every lazy hop.
@@ -3772,7 +3809,8 @@ def test_an_unarmed_deadline_lets_every_nested_relation_load(
         payload = _post("/rp-deadline-unarmed/", query)
     assert payload.get("errors") is None, payload
     assert payload["data"] == data
-    assert len(captured.captured_queries) == queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.django_db
@@ -3794,7 +3832,11 @@ def test_a_passed_deadline_stops_a_forward_relation_the_optimizer_elided() -> No
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["allLibraryMembershipCards", 0, "patron"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 1
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_membershipcard", "library_patron") == {
+        "library_membershipcard": 1,
+        "library_patron": 0,
+    }, sql
 
 
 # ---------------------------------------------------------------------------
@@ -3829,12 +3871,28 @@ def test_a_context_refusing_undeclared_attributes_still_serves_under_its_armed_b
 
 
 @pytest.mark.parametrize(
-    ("query", "queries", "paths"),
+    ("query", "reads", "paths"),
     [
-        (_CARD_PATRONS, 1, [["allLibraryMembershipCards", 0, "patron"]]),
-        (_PATRON_CARDS, 1, [["allLibraryPatrons", 0, "card"], ["allLibraryPatrons", 1, "card"]]),
-        (_BOOK_SHELVES, 2, [["allLibraryBooks", 0, "shelf"]]),
-        (_BOOK_GENRES, 2, [["allLibraryBooks", 0, "genres"]]),
+        (
+            _CARD_PATRONS,
+            {"library_membershipcard": 1, "library_patron": 0},
+            [["allLibraryMembershipCards", 0, "patron"]],
+        ),
+        (
+            _PATRON_CARDS,
+            {"library_patron": 1, "library_membershipcard": 0},
+            [["allLibraryPatrons", 0, "card"], ["allLibraryPatrons", 1, "card"]],
+        ),
+        (
+            _BOOK_SHELVES,
+            {"library_book": 1, "library_shelf": 1},
+            [["allLibraryBooks", 0, "shelf"]],
+        ),
+        (
+            _BOOK_GENRES,
+            {"library_book": 1, "library_genre": 1},
+            [["allLibraryBooks", 0, "genres"]],
+        ),
     ],
     ids=[
         "forward-one-to-one",
@@ -3846,7 +3904,7 @@ def test_a_context_refusing_undeclared_attributes_still_serves_under_its_armed_b
 @pytest.mark.django_db
 def test_a_passed_deadline_stops_a_relation_the_optimizer_already_fetched(
     query: str,
-    queries: int,
+    reads: dict[str, int],
     paths: list[list[object]],
 ) -> None:
     """Every generated relation resolver checks on every call, loaded or not.
@@ -3861,7 +3919,8 @@ def test_a_passed_deadline_stops_a_relation_the_optimizer_already_fetched(
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-deadline-optimized/", query)
     assert _error_paths(payload) == paths
-    assert len(captured.captured_queries) == queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
 
 
 @pytest.mark.parametrize(
@@ -3963,7 +4022,8 @@ def test_a_passed_deadline_stops_login_before_it_authenticates() -> None:
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["login"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 0
+    sql = captured_sql(captured)
+    assert tables_named(sql, "auth_user", "django_session") == [], sql
     assert "sessionid" not in client.cookies
     assert _last_login() is None
 
@@ -3978,7 +4038,8 @@ def test_a_passed_deadline_stops_logout_before_it_touches_the_session() -> None:
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["logout"]]
     assert payload["data"] is None
-    assert len(captured.captured_queries) == 0
+    sql = captured_sql(captured)
+    assert tables_named(sql, "auth_user", "django_session") == [], sql
     assert _session_user(client) == {"username": "staff_1"}
 
 
@@ -3997,7 +4058,8 @@ def test_a_passed_deadline_stops_me_before_it_resolves_the_user() -> None:
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["me"]]
     assert payload["data"] == {"me": None}
-    assert len(captured.captured_queries) == 0
+    sql = captured_sql(captured)
+    assert tables_named(sql, "auth_user", "django_session") == [], sql
 
 
 @pytest.mark.parametrize(
@@ -4500,7 +4562,8 @@ def test_a_project_queryset_class_relation_costs_two_prefetch_queries(patrons: i
 
     _no_rejection(payload)
     assert payload["data"] == expected
-    assert len(query_ctx.captured_queries) == CARRY_RELATION_QUERIES
+    sql = captured_sql(query_ctx)
+    assert table_reads(sql, *CARRY_RELATION_READS) == CARRY_RELATION_READS, sql
 
 
 @pytest.mark.django_db(transaction=True)

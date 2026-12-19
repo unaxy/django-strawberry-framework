@@ -92,6 +92,7 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     json_at,
     json_bool,
     json_list,
@@ -99,6 +100,8 @@ from graphql_client import (
     json_str,
     read_attr,
     response_json,
+    statement_table,
+    table_reads,
 )
 from graphql_client import assert_graphql_success as _assert_graphql_success
 from graphql_client import graphql_payload as _graphql_payload
@@ -1666,6 +1669,15 @@ def _parent_table(shape: str) -> str:
     return _HOOK_SHAPES[shape][1]._meta.db_table
 
 
+#: One ``fk``-shape root ``children`` page: one issue statement, none of the periodical's own.
+_ONE_ISSUE_PAGE = {"library_issue": 1, "library_periodical": 0}
+
+
+def _issue_page_reads(captured: CaptureQueriesContext) -> dict[str, int]:
+    """The per-table statement counts of one ``fk``-shape root ``children`` page."""
+    return table_reads(captured_sql(captured), *_ONE_ISSUE_PAGE)
+
+
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("shape", ["fk", "m2m"])
@@ -2250,7 +2262,10 @@ def test_reversed_hook_root_pages_forward_every_row_once(hook: str) -> None:
         json_at(first, "pageInfo", "hasNextPage"),
         json_at(second, "pageInfo", "hasNextPage"),
     ] == [True, False]
-    assert [len(first_captured), len(second_captured)] == [1, 1]
+    assert [_issue_page_reads(first_captured), _issue_page_reads(second_captured)] == [
+        _ONE_ISSUE_PAGE,
+        _ONE_ISSUE_PAGE,
+    ]
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2270,7 +2285,10 @@ def test_reversed_hook_root_pages_backward_every_row_once(hook: str) -> None:
         json_at(tail, "pageInfo", "hasPreviousPage"),
         json_at(head, "pageInfo", "hasPreviousPage"),
     ] == [True, False]
-    assert [len(tail_captured), len(head_captured)] == [1, 1]
+    assert [_issue_page_reads(tail_captured), _issue_page_reads(head_captured)] == [
+        _ONE_ISSUE_PAGE,
+        _ONE_ISSUE_PAGE,
+    ]
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2572,7 +2590,10 @@ def test_extra_hook_root_pages_forward_every_row_once(
     expected = _EXTRA_ROOT_ORDERS[spelling][reverse].split()
     assert [_issue_labels(first), _issue_labels(second)] == [expected[:2], expected[2:]]
     assert _root_flags(first, second) == [[False, True], [True, False]]
-    assert [len(first_captured), len(second_captured)] == [1, 1]
+    assert [_issue_page_reads(first_captured), _issue_page_reads(second_captured)] == [
+        _ONE_ISSUE_PAGE,
+        _ONE_ISSUE_PAGE,
+    ]
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2594,7 +2615,10 @@ def test_extra_hook_root_pages_backward_every_row_once(
     expected = _EXTRA_ROOT_ORDERS[spelling][reverse].split()
     assert [_issue_labels(head), _issue_labels(tail)] == [expected[:2], expected[2:]]
     assert _root_flags(head, tail) == [[False, True], [True, False]]
-    assert [len(tail_captured), len(head_captured)] == [1, 1]
+    assert [_issue_page_reads(tail_captured), _issue_page_reads(head_captured)] == [
+        _ONE_ISSUE_PAGE,
+        _ONE_ISSUE_PAGE,
+    ]
 
 
 def _random_then_issue_pk_order_sql(pk_ordering: str) -> str:
@@ -2645,8 +2669,11 @@ def test_random_extra_hook_order_keeps_the_pk_tiebreaker_at_the_root(
         "A3",
         "B1",
     ]
-    assert len(captured) == 1, captured.captured_queries
-    assert order in captured[0]["sql"], captured[0]["sql"]
+    assert _issue_page_reads(captured) == _ONE_ISSUE_PAGE, captured.captured_queries
+    [issue_sql] = [
+        sql for sql in captured_sql(captured) if statement_table(sql) == "library_issue"
+    ]
+    assert order in issue_sql, issue_sql
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2967,8 +2994,13 @@ def test_reversed_random_hook_order_serves_every_row_under_a_descending_tiebreak
         "L3",
         "L4",
     ]
-    assert len(captured) == 1, captured.captured_queries
-    sql = captured[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(statements, "library_readinglist") == {"library_readinglist": 1}, statements
+    [sql] = [
+        statement
+        for statement in statements
+        if statement_table(statement) == "library_readinglist"
+    ]
     # SQLite compiles Django's random order as ``RAND()``, PostgreSQL as ``RANDOM()``.
     assert ["RAND" in sql, '"library_readinglist"."id" DESC' in sql] == [True, True], sql
 

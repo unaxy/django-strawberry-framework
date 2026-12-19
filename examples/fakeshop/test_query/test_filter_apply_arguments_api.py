@@ -49,6 +49,7 @@ from apps.library.filters import _validate_email_must_have_at_sign
 from apps.products.services import create_users
 from apps.scalars import models as scalar_models
 from asgiref.sync import sync_to_async
+from django.apps import apps as django_apps
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import connection
@@ -95,6 +96,8 @@ from graphql_client import (
     json_at,
     json_object,
     response_json,
+    table_reads,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from typing_extensions import override
@@ -133,6 +136,10 @@ _MOUNT = SchemaMount(
     async_route="graphql-apply-arguments-async/",
 )
 urlpatterns = _MOUNT.urlpatterns
+
+#: The tables a ``NullableScalarSpecimen`` root filtering through its ``ScalarSpecimen`` partner
+#: reads: the root's, then the partner target's.
+_SPECIMEN_TABLES = ("scalars_nullablescalarspecimen", "scalars_scalarspecimen")
 
 
 async def _async_post(
@@ -1431,7 +1438,7 @@ def test_scoped_integer_expression_uses_its_actual_source_for_bind_and_range(
                 },
             },
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     assert calls == ["default"]
 
 
@@ -2420,7 +2427,10 @@ def test_a_name_past_a_hop_is_the_hop_rows_annotation_when_the_handed_rows_annot
     recorded = record_compiled_sql()
     payload = _post(schema, where, transport=transport, selection="label")
     assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    assert len(recorded) == 1, recorded
+    assert table_reads(recorded, *_SPECIMEN_TABLES) == {
+        "scalars_nullablescalarspecimen": 1,
+        "scalars_scalarspecimen": 0,
+    }, recorded
 
 
 def _doubling_target(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
@@ -2507,7 +2517,10 @@ def test_a_self_relation_hop_reads_its_types_annotation_beside_the_rows_own(
     recorded = record_compiled_sql()
     payload = _post(schema, where, transport=transport, selection="label")
     assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert len(recorded) == 1, recorded
+    assert table_reads(recorded, *_SPECIMEN_TABLES) == {
+        "scalars_nullablescalarspecimen": 0,
+        "scalars_scalarspecimen": 1,
+    }, recorded
 
 
 def _keyed_target(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
@@ -2565,7 +2578,7 @@ def test_a_member_past_a_hop_is_cleaned_as_the_hop_column_not_the_rows_own_colum
             "errors": {"a_among": [{"message": "Enter a number.", "code": "invalid"}]},
         },
     )
-    assert recorded == [], recorded
+    assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     accepted = _post(
         schema,
         {"a_among": {"in_": [str(saved_pk(parent))]}},
@@ -2642,7 +2655,7 @@ def test_child_annotation_bind_ask_reads_the_actual_terminal_rows(
             },
         },
     )
-    assert recorded == [], recorded
+    assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     if customized:
         assert _CustomizedAnnotationCriteriaSet.constructor_calls == ["default"]
         assert _CustomizedAnnotationCriteriaSet.inner_installations == (
@@ -2703,7 +2716,7 @@ def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_ask_the_b
                 },
             },
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
         assert calls == []
         return
     if connection.features.has_native_duration_field:
@@ -2724,7 +2737,7 @@ def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_ask_the_b
                 },
             },
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     assert calls == ["default"]
 
 
@@ -3370,7 +3383,7 @@ def test_raw_invalid_form_skips_only_uncached_bind_source_and_keeps_partial_qs(
             errors = require_instance(instance.errors, ErrorDict).get_json_data()
             valid = instance.is_valid()
             before_qs = list(calls)
-            before_sql = list(recorded)
+            before_sql = tables_named(recorded, *_SPECIMEN_TABLES)
             return {
                 "errors": errors,
                 "valid": valid,
@@ -4323,7 +4336,7 @@ def test_projected_child_to_undeclared_annotation_asks_final_source(
                 },
             },
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     assert calls == ["default"]
     if projected:
         assert ProjectedChildSet.constructor_calls == ["default"]
@@ -4951,7 +4964,7 @@ def test_clean_created_complete_annotation_binds_after_the_whole_actual_form(
                 },
             },
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, *_SPECIMEN_TABLES) == [], recorded
     else:
         labels = [] if scenario == "huge" else [label]
         assert payload == {"data": {"rows": [{"label": value} for value in labels]}}, payload
@@ -5033,7 +5046,7 @@ def test_raw_clean_created_complete_annotation_uses_one_form_and_source(
             errors = require_instance(instance.errors, ErrorDict).get_json_data()
             valid = instance.is_valid()
             before_qs = list(events)
-            before_sql = list(recorded)
+            before_sql = tables_named(recorded, *_SPECIMEN_TABLES)
             return {
                 "errors": errors,
                 "valid": valid,
@@ -8082,7 +8095,7 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
         annotated=selected.alias if placement == "handed-queryset" else None,
     )
     client = _alias_client(transport, viewer)
-    recorded = record_compiled_sql("library_")
+    recorded = record_compiled_sql()
     payload = _post(
         schema,
         {"leaf": _alias_value(selected.value, world)},
@@ -8092,7 +8105,12 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
     )
     expected = selected.staff if viewer == "staff" else selected.anonymous
     assert payload == {"data": {"rows": [{column: row} for row in expected]}}, payload
-    assert len(recorded) == 1, recorded
+    library_tables = [
+        model._meta.db_table
+        for model in django_apps.get_app_config("library").get_models(include_auto_created=True)
+    ]
+    reads = dict.fromkeys(library_tables, 0) | {selected.model._meta.db_table: 1}
+    assert table_reads(recorded, *library_tables) == reads, recorded
 
 
 @pytest.mark.django_db(transaction=True)
@@ -8978,7 +8996,7 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
 
     def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
         del cls, info
-        assert recorded == [], recorded
+        assert tables_named(recorded, "library_shelf", "library_branch") == [], recorded
         events.append("hook")
         return rows.annotate(
             lag=django_models.Case(
@@ -9038,7 +9056,7 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
             "Invalid filter input",
             extensions={"code": "FILTER_INVALID", "errors": errors},
         )
-        assert recorded == [], recorded
+        assert tables_named(recorded, "library_shelf", "library_branch") == [], recorded
     else:
         if scenario == "native-invalid":
             codes = ["pick", "pick", "other"]
@@ -9047,7 +9065,10 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
         else:
             codes = [] if scenario == "huge" else ["pick"]
         assert payload == {"data": {"rows": [{"code": code} for code in codes]}}, payload
-        assert len(recorded) == 1, recorded
+        assert table_reads(recorded, "library_shelf", "library_branch") == {
+            "library_shelf": 1,
+            "library_branch": 0,
+        }, recorded
     assert len(forms_built) == 1
     form = forms_built[0]
     assert "lag" not in form.fields
@@ -9395,7 +9416,10 @@ def test_a_head_value_clean_supplies_runs_as_declared_whether_or_not_its_field_r
         selection="code",
     )
     assert payload == {"data": {"rows": [{"code": "pick-hidden"}]}}, payload
-    assert len(recorded) == 1, recorded
+    assert table_reads(recorded, "library_shelf", "library_branch") == {
+        "library_shelf": 1,
+        "library_branch": 0,
+    }, recorded
     assert hooks == []
 
 

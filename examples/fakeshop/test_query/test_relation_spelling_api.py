@@ -26,6 +26,7 @@ from graphql_client import (
     assert_graphql_success,
     json_object,
     response_json,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 
@@ -54,8 +55,30 @@ pytestmark = [
 
 
 _MOUNT = SchemaMount(__name__, "graphql-spelling/", async_route="graphql-spelling-async/")
-#: The prefix every spelling model's table shares: the statements a request counts.
-_SPELLING_TABLES = "products_sp"
+#: The prefix every spelling model's table shares: the statements a request records.
+_SPELLING_PREFIX = "products_sp"
+#: Every spelling table a request can read, through table included.
+_SPELLING_TABLES = (
+    SpParent._meta.db_table,
+    SpCard._meta.db_table,
+    SpBadge._meta.db_table,
+    SpGenre._meta.db_table,
+    SpCard.genres.through._meta.db_table,
+)
+#: The reads of a request, per spelling table.
+_Reads = dict[str, int]
+
+
+def _reads(**tables: int) -> _Reads:
+    """Statements per spelling table: ``tables`` by model name, every other spelling table 0."""
+    reads = dict.fromkeys(_SPELLING_TABLES, 0)
+    for name, count in tables.items():
+        reads[f"products_{name}"] = count
+    return reads
+
+
+#: The root query and one statement on the cards, nothing else.
+_PARENT_AND_CARD = _reads(spparent=1, spcard=1)
 urlpatterns = _MOUNT.urlpatterns
 
 #: A ``get_queryset`` hook body, bound as a classmethod on the type it narrows.
@@ -126,12 +149,12 @@ def _run_sync(
     optimizer: bool,
     parent_hook: _Hook | None = None,
     card_hook: _Hook | None = None,
-) -> tuple[object, int]:
+) -> tuple[object, _Reads]:
     schema = _schema(optimizer=optimizer, parent_hook=parent_hook, card_hook=card_hook)
     with _MOUNT.serving(schema):
-        recorded = record_compiled_sql(_SPELLING_TABLES)
+        recorded = record_compiled_sql(_SPELLING_PREFIX)
         data = assert_graphql_success(query, url="/graphql-spelling/")
-    return data, len(recorded)
+    return data, table_reads(recorded, *_SPELLING_TABLES)
 
 
 async def _run_async(
@@ -141,17 +164,20 @@ async def _run_async(
     optimizer: bool,
     parent_hook: _Hook | None = None,
     card_hook: _Hook | None = None,
-) -> tuple[object, int]:
+) -> tuple[object, _Reads]:
     schema = await sync_to_async(_schema)(
         optimizer=optimizer,
         parent_hook=parent_hook,
         card_hook=card_hook,
     )
     with _MOUNT.serving(schema):
-        recorded = record_compiled_sql(_SPELLING_TABLES)
+        recorded = record_compiled_sql(_SPELLING_PREFIX)
         result = await AsyncTestClient(path="/graphql-spelling-async/").query(query)
     assert result.response.status_code == 200
-    return json_object(response_json(result.response), "data"), len(recorded)
+    return json_object(response_json(result.response), "data"), table_reads(
+        recorded,
+        *_SPELLING_TABLES,
+    )
 
 
 def _prefetch_card_without_b(
@@ -224,7 +250,7 @@ def test_consumer_prefetch_by_accessor_owns_the_query_name_join(
         optimizer=False,
         parent_hook=_prefetch_card_without_b,
     )
-    assert expected == (_CARDS_WITHOUT_B, 2)
+    assert expected == (_CARDS_WITHOUT_B, _PARENT_AND_CARD)
     optimized = _run_sync(
         _CARDS_QUERY,
         record_compiled_sql,
@@ -244,7 +270,7 @@ async def test_consumer_prefetch_by_accessor_owns_the_query_name_join_async(
         optimizer=False,
         parent_hook=_prefetch_card_without_b,
     )
-    assert expected == (_CARDS_WITHOUT_B, 2)
+    assert expected == (_CARDS_WITHOUT_B, _PARENT_AND_CARD)
     optimized = await _run_async(
         _CARDS_QUERY,
         record_compiled_sql,
@@ -273,7 +299,7 @@ def test_consumer_prefetch_owns_the_join_when_both_names_coincide(
                 {"code": "P-C", "badge": None},
             ],
         },
-        2,
+        _reads(spparent=1, spbadge=1),
     )
     optimized = _run_sync(
         query,
@@ -310,8 +336,8 @@ def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch(
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
     )
-    assert optimized == (_CARDS_WITHOUT_B, 2)
-    assert expected[1] == 3
+    assert optimized == (_CARDS_WITHOUT_B, _PARENT_AND_CARD)
+    assert expected[1] == _reads(spparent=1, spcard=2)
 
 
 async def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch_async(
@@ -333,8 +359,8 @@ async def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch_async(
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
     )
-    assert optimized == (_CARDS_WITHOUT_B, 2)
-    assert expected[1] == 3
+    assert optimized == (_CARDS_WITHOUT_B, _PARENT_AND_CARD)
+    assert expected[1] == _reads(spparent=1, spcard=2)
 
 
 def test_prefetch_beneath_the_query_name_join_is_looked_up_through_the_accessor(
@@ -358,7 +384,7 @@ def test_prefetch_beneath_the_query_name_join_is_looked_up_through_the_accessor(
         ],
     }
     optimized = _run_sync(query, record_compiled_sql, optimizer=True)
-    assert optimized == (expected[0], 2)
+    assert optimized == (expected[0], _reads(spparent=1, spgenre=1))
 
 
 def test_window_beneath_the_query_name_join_is_looked_up_through_the_accessor(
@@ -380,5 +406,5 @@ def test_window_beneath_the_query_name_join_is_looked_up_through_the_accessor(
         ],
     }
     optimized = _run_sync(query, record_compiled_sql, optimizer=True)
-    assert optimized == (expected[0], 2)
-    assert expected[1] > optimized[1]
+    assert optimized == (expected[0], _reads(spparent=1, spgenre=1))
+    assert expected[1]["products_spgenre"] > optimized[1]["products_spgenre"]

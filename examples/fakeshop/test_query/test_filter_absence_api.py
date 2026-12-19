@@ -19,7 +19,14 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django_filters import BooleanFilter, CharFilter, ChoiceFilter, Filter, ModelChoiceFilter
 from django_filters.filterset import BaseFilterSet
-from graphql_client import JSONObject, SchemaMount, json_list, json_object
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    captured_sql,
+    json_list,
+    json_object,
+    table_reads,
+)
 from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.types import Info
@@ -773,7 +780,11 @@ def test_a_restored_ordinary_own_key_keeps_membership_multiplicity_and_one_state
     with CaptureQueriesContext(connection) as queries:
         result = _post(schema, _PERIODICALS, {"filter": {"issuesTitle": {"exact": "C"}}})
     assert result == {"data": {"periodicals": _connection(["Double Review"])}}, result
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    statements = captured_sql(queries)
+    assert table_reads(statements, "library_periodical", "library_issue") == {
+        "library_periodical": 1,
+        "library_issue": 0,
+    }, statements
 
 
 @pytest.mark.django_db

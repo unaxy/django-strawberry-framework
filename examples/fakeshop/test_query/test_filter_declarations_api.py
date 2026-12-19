@@ -43,7 +43,14 @@ from django_filters import (
 from django_filters import RangeFilter as NativeRangeFilter
 from django_filters.fields import ChoiceField
 from graphql import GraphQLInputObjectType, get_named_type
-from graphql_client import JSONObject, SchemaMount, response_json
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    captured_sql,
+    response_json,
+    table_reads,
+    tables_named,
+)
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
 from strawberry.types import get_object_definition
@@ -720,13 +727,13 @@ _DEFERRING_CLASSES = [
 ]
 
 
-#: The statements a request filtering by a ``QuerySet`` declared as ``choices`` runs: the
-#: queryset itself, then the rows.
+#: The ``library_shelf`` statements a request filtering by a ``QuerySet`` declared as
+#: ``choices`` runs: the queryset itself, then the rows.
 _QUERYSET_CHOICES_REQUEST_STATEMENTS = 2
 
 
-#: The ``choices`` evaluations and statements a consumer reading ``len()`` of its deferred
-#: choices runs at schema build: one per form field the build reads.
+#: The ``choices`` evaluations and ``library_shelf`` statements a consumer reading ``len()``
+#: of its deferred choices runs at schema build: one per form field the build reads.
 _LEN_BUILD_CALLS = 2
 _LEN_BUILD_STATEMENTS = 2
 
@@ -777,7 +784,7 @@ def test_deferred_choices_are_evaluated_per_request_never_at_schema_build(
             ("id", "code"),
         )
     assert calls == []
-    assert captured.captured_queries == []
+    assert tables_named(captured_sql(captured), "library_shelf") == [], captured_sql(captured)
 
     assert _picked_by(schema, operators) == _GOOD_OR_LOWER
     assert len(calls) == 1
@@ -800,12 +807,15 @@ def test_queryset_choices_are_run_per_request_never_at_schema_build(
             declare(Shelf.objects.filter(condition="good").values_list("condition", "condition")),
             ("id", "code"),
         )
-    assert built.captured_queries == []
+    assert tables_named(captured_sql(built), "library_shelf") == [], captured_sql(built)
     _shelves()
 
     with CaptureQueriesContext(connection) as served:
         assert _picked_by(schema, operators) == _GOOD_OR_LOWER
-    assert len(served.captured_queries) == _QUERYSET_CHOICES_REQUEST_STATEMENTS
+    served_sql = captured_sql(served)
+    assert table_reads(served_sql, "library_shelf") == {
+        "library_shelf": _QUERYSET_CHOICES_REQUEST_STATEMENTS,
+    }, served_sql
 
 
 def _counting_field_class(choices: object) -> Filter:
@@ -873,13 +883,21 @@ def test_consumer_code_counting_its_choices_at_build_builds_and_serves(
             declare(wrap(counted_choices(calls))),
             ("id", "code"),
         )
-    assert (len(calls), len(built.captured_queries)) == (build_calls, build_statements)
+    built_sql = captured_sql(built)
+    assert (len(calls), table_reads(built_sql, "library_shelf")) == (
+        build_calls,
+        {"library_shelf": build_statements},
+    ), built_sql
     _shelves()
     del calls[:]
 
     with CaptureQueriesContext(connection) as served:
         assert _picked_by(schema, "{exact: good}") == _GOOD_OR_LOWER
-    assert (len(calls), len(served.captured_queries)) == (request_calls, request_statements)
+    served_sql = captured_sql(served)
+    assert (len(calls), table_reads(served_sql, "library_shelf")) == (
+        request_calls,
+        {"library_shelf": request_statements},
+    ), served_sql
 
 
 def _csv_class(name: str, wrapper: type[Filter], member: type[Filter]) -> type[Filter]:

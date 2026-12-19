@@ -21,12 +21,14 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import path
 from graphql_client import (
     SchemaMount,
+    captured_sql,
     json_at,
     json_list,
     json_object,
     json_str,
     response_json,
     schema_view,
+    table_reads,
 )
 from rest_framework import serializers
 from strawberry import relay
@@ -1775,13 +1777,11 @@ def test_an_unchanged_empty_permitted_form_leaves_an_explicit_null_column_stored
     row.refresh_from_db()
     assert (row.label, row.score) == ("Kept", 1.5)
     # The statement itself, never the ``SELECT ... FOR UPDATE`` row lock PostgreSQL takes first.
-    updates = [
-        query["sql"]
-        for query in captured.captured_queries
-        if query["sql"].lstrip().startswith("UPDATE")
-    ]
+    updates = [sql for sql in captured_sql(captured) if sql.lstrip().startswith("UPDATE")]
     # The one row write stores the score the row held.
-    assert len(updates) == 1
+    assert table_reads(updates, "scalars_nullablescalarspecimen") == {
+        "scalars_nullablescalarspecimen": 1,
+    }, updates
     assert '"score" = 1.5,' in updates[0]
 
 

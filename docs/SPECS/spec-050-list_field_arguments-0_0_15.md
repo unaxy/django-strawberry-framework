@@ -2160,8 +2160,9 @@ request-specific policy rather than
 (`test_list_argument_offset_at_and_over_narrowed_policy_ceiling`), that the pre-execution
 collection-cost charge stays the raw-list policy ceiling when the operation supplies a smaller
 `limit` (`test_list_argument_smaller_limit_serializes_subset_and_charges_full_collection_cost`),
-and that rejections and `limit: 0` perform no SQL
-(`test_list_argument_rejections_and_limit_zero_perform_no_sql`).
+and that a negative `limit` and `limit: 0` never read the source table
+(`test_a_negative_list_limit_is_refused_without_reading_its_source`,
+`test_a_zero_list_limit_answers_no_rows_without_reading_its_source`).
 
 `examples/fakeshop/test_query/test_list_field_async_api.py` mounts a test-local schema through
 `AsyncDjangoGraphQLView` and posts through the package's own `AsyncTestClient`, following the

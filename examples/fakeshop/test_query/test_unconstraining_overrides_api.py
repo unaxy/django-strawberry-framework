@@ -34,11 +34,13 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
     json_object,
     response_json,
+    table_reads,
 )
 from strawberry.scalars import JSON
 from typing_extensions import override
@@ -196,6 +198,23 @@ _SHAPES: dict[str, _Shape] = {
     ),
 }
 _WALKS = ("unwalked", "related-filter", "hiding")
+#: Every table the module's rows live in; a request reads only its root's as a statement.
+_WORLD_TABLES = (
+    "library_branch",
+    "library_shelf",
+    "library_shelflabel",
+    "library_genre",
+    "library_book",
+    "library_book_genres",
+    "library_patron",
+    "library_patronprofile",
+    "library_annotation",
+)
+
+
+def _root_only(model: type[Model]) -> dict[str, int]:
+    """``table_reads`` over ``_WORLD_TABLES`` for one statement on ``model``'s table alone."""
+    return {table: int(table == model._meta.db_table) for table in _WORLD_TABLES}
 
 
 def _world() -> None:
@@ -415,7 +434,8 @@ def test_an_override_keeping_every_row_it_was_given_keeps_every_parent(
         names = _names(schema, shape, _where(value))
     assert names == list(shape.rows)
     assert _calls(shape, walk, value) == _CALLS
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 @pytest.mark.django_db
@@ -441,7 +461,8 @@ def test_an_excluding_override_keeping_every_row_it_was_given_keeps_every_parent
         names = _names(schema, shape, _where(value))
     assert names == list(shape.rows)
     assert _calls(shape, walk, value) == _CALLS
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -469,7 +490,7 @@ def test_an_async_override_keeping_every_row_it_was_given_keeps_every_parent(
     statements = record_compiled_sql()
     assert _names(schema, shape, _where(value), transport="async") == list(shape.rows)
     assert _calls(shape, walk, value) == _CALLS
-    assert len(statements) == 1, statements
+    assert table_reads(statements, *_WORLD_TABLES) == _root_only(shape.model), statements
 
 
 @pytest.mark.django_db
@@ -495,7 +516,8 @@ def test_a_logical_arm_holding_only_an_override_keeping_every_row_is_the_identit
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, where)
     assert names == ([shape.named] if arm == "or" else list(shape.rows))
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -520,7 +542,7 @@ def test_an_async_logical_arm_holding_only_an_override_keeping_every_row_is_the_
     statements = record_compiled_sql()
     names = _names(schema, shape, where, transport="async")
     assert names == ([shape.named] if arm == "or" else list(shape.rows))
-    assert len(statements) == 1, statements
+    assert table_reads(statements, *_WORLD_TABLES) == _root_only(shape.model), statements
 
 
 @pytest.mark.django_db
@@ -548,7 +570,8 @@ def test_a_key_override_answering_with_distinct_rows_collapses_a_repeated_parent
         names = _names(schema, shape, _where(value))
     assert names == list(shape.rows)
     assert _calls(shape, walk, value) == _CALLS
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 #: The ``method=`` calls of ``_AnyByMethod``, one value each.
@@ -606,7 +629,8 @@ def test_a_method_answering_with_every_row_it_was_given_constrains_nothing(
         names = _names(schema, shape, where)
     assert _METHOD_CALLS == ["any"]
     assert names == ([shape.named] if arm == "or" else list(shape.rows))
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 @pytest.mark.django_db
@@ -632,7 +656,8 @@ def test_an_override_dropping_the_resolvers_own_join_keeps_every_parent(
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, request)
     assert sorted(names) == sorted(shape.rows)
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
 
 
 class _JoinByMethod(FilterSet):
@@ -664,15 +689,7 @@ class _JoinByMethod(FilterSet):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("arm", ["or", "not"])
-@pytest.mark.parametrize(
-    "value",
-    [
-        "shelf",
-        "shelf__branch",
-        "all",
-        "open-book",
-    ],
-)
+@pytest.mark.parametrize("value", ["shelf", "shelf__branch", "all"])
 def test_a_method_joining_only_for_select_related_is_the_identity_whatever_it_joins(
     value: str,
     arm: str,
@@ -682,8 +699,7 @@ def test_a_method_joining_only_for_select_related_is_the_identity_whatever_it_jo
     The resolver orders across ``shelf`` (an inner join); the ``method=`` reselects through
     ``shelf`` or ``shelf__branch``, whose join the pk projection drops either way, so both
     compose as ``Q()``, as ``qs.all()`` does: ``not: {choose}`` keeps every book and
-    ``or: [{choose}, real]`` is the real arm. A method keeping one book restricts: ``not``
-    keeps the other book through the SQL membership, ``or`` both.
+    ``or: [{choose}, real]`` is the real arm.
     """
     _world()
     shape = _SHAPES["forward-key"]
@@ -695,13 +711,33 @@ def test_a_method_joining_only_for_select_related_is_the_identity_whatever_it_jo
     )
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, where)
-    if value == "open-book":
-        expected = ["open-book", "secret-book"] if arm == "or" else ["secret-book"]
-        assert " IN (SELECT " in queries.captured_queries[0]["sql"]
-    else:
-        expected = ["secret-book"] if arm == "or" else ["open-book", "secret-book"]
-    assert names == expected
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    assert names == (["secret-book"] if arm == "or" else ["open-book", "secret-book"])
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("arm", ["or", "not"])
+def test_a_method_keeping_one_book_restricts_through_the_sql_membership(arm: str) -> None:
+    """A ``method=`` keeping one book restricts: ``not`` keeps the other book, ``or`` both.
+
+    The method's rows are a real constraint, so the arm composes through a ``pk IN (SELECT
+    ...)`` membership inside the one root statement.
+    """
+    _world()
+    shape = _SHAPES["forward-key"]
+    schema = _schema(_JoinByMethod, shape, across="shelf__code")
+    where: JSONObject = (
+        {"or_": [{"choose": "open-book"}, {"named": "secret-book"}]}
+        if arm == "or"
+        else {"not_": {"choose": "open-book"}}
+    )
+    with CaptureQueriesContext(connection) as queries:
+        names = _names(schema, shape, where)
+    assert names == (["open-book", "secret-book"] if arm == "or" else ["secret-book"])
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
+    assert " IN (SELECT " in sql[0], sql
 
 
 def _joined_label_shape() -> _Shape:
@@ -756,5 +792,6 @@ def test_a_public_alias_over_a_composite_relation_keeps_native_membership(
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, {"probe": "reference"})
     assert names == ["reference-label"]
-    assert len(queries) == 1
-    assert 'INNER JOIN "library_shelf"' in queries[0]["sql"]
+    sql = captured_sql(queries)
+    assert table_reads(sql, *_WORLD_TABLES) == _root_only(models.ShelfLabel), sql
+    assert 'INNER JOIN "library_shelf"' in sql[0]

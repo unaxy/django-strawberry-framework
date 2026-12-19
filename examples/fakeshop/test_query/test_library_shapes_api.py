@@ -127,6 +127,7 @@ from graphql_client import (
     JSONObject,
     SchemaMount,
     assert_graphql_success,
+    captured_sql,
     graphql_payload,
     is_json_list,
     is_json_object,
@@ -137,6 +138,8 @@ from graphql_client import (
     json_str,
     middleware_without_debug_toolbar,
     read_attr,
+    statement_table,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 from strawberry.relay.utils import to_base64
@@ -253,26 +256,44 @@ def test_patron_profile_relay_id_is_built_from_the_relation_primary_key_column()
 #: scalar, a forward key and a ``<word>_<digit>`` forward key under the editions
 #: list, a printing's forward key under the printings page, and a forward key
 #: under a prefetched reverse key.
+def _publishing_reads(
+    *,
+    publisher: int = 0,
+    edition: int = 0,
+    printing: int = 0,
+) -> dict[str, int]:
+    """``table_reads`` over the publishing tables: the statements each table is the root of."""
+    return {
+        "library_publisher": publisher,
+        "library_edition": edition,
+        "library_printing": printing,
+    }
+
+
 _PUBLISHER_ID_POSITIONS = {
     "root-page": (
         "{ allLibraryPublishersConnection { edges { node { id } } } }",
-        1,
+        _publishing_reads(publisher=1),
         ["HOUSE-G", "HOUSE-O"],
     ),
     "root-page-with-name": (
         "{ allLibraryPublishersConnection { edges { node { id name } } } }",
-        1,
+        _publishing_reads(publisher=1),
         ["HOUSE-G", "HOUSE-O"],
     ),
     "edition-publisher": (
         "{ allLibraryEditions { publisher { id } } }",
-        1,
+        _publishing_reads(edition=1),
         ["HOUSE-G", "HOUSE-O"],
     ),
-    "edition-publisher2": ("{ allLibraryEditions { publisher2 { id } } }", 1, ["HOUSE-O"]),
+    "edition-publisher2": (
+        "{ allLibraryEditions { publisher2 { id } } }",
+        _publishing_reads(edition=1),
+        ["HOUSE-O"],
+    ),
     "printing-publisher2": (
         "{ allLibraryPrintingsConnection { edges { node { publisher2 { id } } } } }",
-        1,
+        _publishing_reads(printing=1),
         [
             "HOUSE-G",
             "HOUSE-G",
@@ -283,7 +304,7 @@ _PUBLISHER_ID_POSITIONS = {
     ),
     "edition-printings-publisher2": (
         "{ allLibraryEditions { printings { publisher2 { id } } } }",
-        2,
+        _publishing_reads(edition=1, printing=1),
         [
             "HOUSE-G",
             "HOUSE-G",
@@ -325,14 +346,15 @@ def test_publisher_relay_id_reads_its_node_id_column_in_the_statement_that_loads
     a join, a prefetched child - and no edge refetches it. ``name`` is loaded
     only where the document selects it.
     """
-    document, statements, house_codes = _PUBLISHER_ID_POSITIONS[position]
+    document, reads, house_codes = _PUBLISHER_ID_POSITIONS[position]
     _seed_publishing_graph()
 
     with CaptureQueriesContext(connection) as captured:
         data = assert_graphql_success(document)
 
     assert sorted(_publisher_node_ids(data)) == house_codes, data
-    assert len(captured.captured_queries) == statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
     publisher_sql = _sql_touching(captured, "library_publisher")
     assert publisher_sql, captured.captured_queries
     assert all('."house_code"' in sql for sql in publisher_sql), publisher_sql
@@ -362,7 +384,7 @@ def test_publisher_relay_id_renamed_by_the_name_converter_reads_its_node_id_colu
     in the statement that reads the publisher row. Each document selects ``name`` beside
     the id, so that statement projects only the columns the walker plans.
     """
-    document, statements, house_codes = _PUBLISHER_ID_POSITIONS[position]
+    document, reads, house_codes = _PUBLISHER_ID_POSITIONS[position]
     renamed = re.sub(r"\{ id( name)? \}", "{ identity name }", document)
     assert renamed != document, document
     _seed_publishing_graph()
@@ -373,7 +395,8 @@ def test_publisher_relay_id_renamed_by_the_name_converter_reads_its_node_id_colu
 
     assert "errors" not in payload, payload
     assert sorted(_publisher_node_ids(payload["data"], "identity")) == house_codes, payload
-    assert len(captured.captured_queries) == statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, *reads) == reads, sql
     publisher_sql = _sql_touching(captured, "library_publisher")
     assert publisher_sql, captured.captured_queries
     assert all('."house_code"' in sql for sql in publisher_sql), publisher_sql
@@ -441,8 +464,12 @@ def test_series_relay_id_read_from_its_annotation_loads_no_further_column() -> N
         "SER-Classics",
         "SER-Masterworks",
     ], edges
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_series", "library_printing") == {
+        "library_series": 1,
+        "library_printing": 0,
+    }, sql
     (series_sql,) = _sql_from_table(captured, "library_series")
-    assert len(captured.captured_queries) == 1, captured.captured_queries
     assert series_sql.count('"library_series"."title"') == 1, series_sql
 
 
@@ -827,7 +854,11 @@ def test_distributor_published_names_differing_by_case_each_project_their_own_co
     assert sorted(json_str(row, selected) for row in json_list(payload, "data", root)) == sorted(
         getattr(distributor, selected) for distributor in distributors
     ), payload
-    assert len(captured.captured_queries) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_distributor", "library_consignment") == {
+        "library_distributor": 1,
+        "library_consignment": 0,
+    }, sql
     (distributor_sql,) = _sql_from_table(captured, "library_distributor")
     projected, other = _DISTRIBUTOR_NAME_COLUMNS[selected]
     assert projected in distributor_sql, distributor_sql
@@ -1529,8 +1560,10 @@ def test_relation_name_book_order_pages_genre_books_connection_like_the_pipeline
     optimized, optimized_sql = _genre_books_pages(window)
     unoptimized, _ = _genre_books_pages(window, schema=_unoptimized_library_schema())
 
-    assert len(optimized_sql) == 2, optimized_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in optimized_sql] == [False, True], optimized_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in optimized_sql] == [
+        ("library_genre", False),
+        ("library_book", True),
+    ], optimized_sql
     assert optimized == unoptimized
 
 
@@ -1656,8 +1689,10 @@ def test_extra_book_order_pages_genre_books_connection_like_the_pipeline(
     optimized, optimized_sql = _genre_books_pages(window)
     unoptimized, _ = _genre_books_pages(window, schema=_unoptimized_library_schema())
 
-    assert len(optimized_sql) == 2, optimized_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in optimized_sql] == [False, True], optimized_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in optimized_sql] == [
+        ("library_genre", False),
+        ("library_book", True),
+    ], optimized_sql
     assert optimized == unoptimized
     rows = _SHUFFLED_BOOKS_SLICES[window]
     assert {
@@ -1857,11 +1892,20 @@ def test_one_to_one_key_name_order_is_made_total_and_pages_like_the_pipeline(
         for edge in json_list(root, "data", "children", "edges")
     ] == rows
     order_by = f"ORDER BY {compiled}"
-    assert [order_by in entry["sql"] for entry in captured.captured_queries] == [True]
-    assert len(planned_sql) == 2, planned_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in planned_sql] == [False, True], planned_sql
+    root_sql = captured_sql(captured)
+    assert [(statement_table(sql), order_by in sql) for sql in root_sql] == [
+        ("library_patronprofile", True),
+    ], root_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in planned_sql] == [
+        ("library_genre", False),
+        ("library_patronprofile", True),
+    ], planned_sql
     assert order_by in planned_sql[1], planned_sql
-    assert [order_by in sql for sql in served_sql[1:]] == [True, True], served_sql
+    assert [(statement_table(sql), order_by in sql) for sql in served_sql] == [
+        ("library_genre", False),
+        ("library_patronprofile", True),
+        ("library_patronprofile", True),
+    ], served_sql
     assert planned == served
 
 
@@ -1969,8 +2013,10 @@ def test_nullable_relation_name_reached_through_a_relation_order_pages_like_the_
     planned, planned_sql = _printings_pages(window)
     served, _ = _printings_pages(window, schema=_unoptimized_library_schema())
 
-    assert len(planned_sql) == 2, planned_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in planned_sql] == [False, True], planned_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in planned_sql] == [
+        ("library_publisher", False),
+        ("library_printing", True),
+    ], planned_sql
     assert "LEFT OUTER JOIN" in planned_sql[1], planned_sql
     assert planned == served
 
@@ -2012,8 +2058,10 @@ def test_to_many_relation_name_book_order_pages_genre_books_connection_like_the_
     planned, planned_sql = _genre_books_pages(window)
     served, _ = _genre_books_pages(window, schema=_unoptimized_library_schema())
 
-    assert len(planned_sql) == 2, planned_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in planned_sql] == [False, True], planned_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in planned_sql] == [
+        ("library_genre", False),
+        ("library_book", True),
+    ], planned_sql
     assert planned == served
 
 
@@ -2080,8 +2128,10 @@ def test_multi_column_relation_name_label_order_pages_like_the_pipeline(
     planned, planned_sql = _held_pages(optimized, "shelfLabelsConnection", window, "text")
     served, _ = _held_pages(unoptimized, "shelfLabelsConnection", window, "text")
 
-    assert len(planned_sql) == 2, planned_sql
-    assert ["ROW_NUMBER" in sql.upper() for sql in planned_sql] == [False, True], planned_sql
+    assert [(statement_table(sql), "ROW_NUMBER" in sql.upper()) for sql in planned_sql] == [
+        ("library_branch", False),
+        ("library_shelflabel", True),
+    ], planned_sql
     assert planned == served
 
 

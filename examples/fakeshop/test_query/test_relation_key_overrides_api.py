@@ -62,11 +62,13 @@ from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
     json_object,
     response_json,
+    table_reads,
 )
 from strategy_schemas import build_strategy_schema, make_django_type
 from strawberry import relay
@@ -228,7 +230,7 @@ _FAVORITE_GENRE = _Key(
 
 @dataclass(frozen=True)
 class _Case:
-    """A declared override, its form value, the rows each walk answers and the statements run."""
+    """A declared override, its form value, the rows each walk answers and each table's statements."""
 
     key: _Key
     declare: Callable[[], Filter]
@@ -236,7 +238,7 @@ class _Case:
     visible: Sequence[str]
     hiding: Sequence[str]
     received: tuple[str, str, str] | None
-    queries: int
+    reads: Mapping[str, int]
 
 
 def _pks(model: type[Model], field: str, *names: str) -> list[str]:
@@ -259,7 +261,7 @@ _CASES: dict[str, _Case] = {
         ["alpha", "beta"],
         ["alpha"],
         ("shelves", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_shelf": 1},
     ),
     "reverse-fk-super": _Case(
         _SHELVES,
@@ -268,7 +270,7 @@ _CASES: dict[str, _Case] = {
         ["alpha", "beta"],
         ["alpha"],
         ("shelves", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_shelf": 1},
     ),
     "reverse-fk-exclude": _Case(
         _SHELVES,
@@ -281,7 +283,7 @@ _CASES: dict[str, _Case] = {
         ["delta", "gamma"],
         ["beta", "delta", "gamma"],
         ("shelves", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_shelf": 1},
     ),
     "reverse-fk-conjoined": _Case(
         _SHELVES,
@@ -294,7 +296,7 @@ _CASES: dict[str, _Case] = {
         ["delta"],
         [],
         ("shelves", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_shelf": 1},
     ),
     "reverse-fk-lazy-field-name": _Case(
         _SHELVES,
@@ -306,7 +308,7 @@ _CASES: dict[str, _Case] = {
         ["alpha", "beta"],
         ["alpha"],
         ("shelves", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_shelf": 1},
     ),
     "reverse-fk-global-id": _Case(
         _SHELVES,
@@ -315,7 +317,7 @@ _CASES: dict[str, _Case] = {
         ["beta"],
         [],
         ("shelves", "str", "Branch"),
-        1,
+        {"library_branch": 1, "library_shelf": 0},
     ),
     "m2m-super": _Case(
         _GENRES,
@@ -324,7 +326,7 @@ _CASES: dict[str, _Case] = {
         ["mixed-book", "open-book", "secret-book"],
         ["mixed-book", "open-book"],
         ("genres", "list", "Book"),
-        2,
+        {"library_book": 1, "library_genre": 1},
     ),
     "m2m-conjoined": _Case(
         _GENRES,
@@ -333,7 +335,7 @@ _CASES: dict[str, _Case] = {
         ["mixed-book"],
         [],
         ("genres", "list", "Book"),
-        2,
+        {"library_book": 1, "library_genre": 1},
     ),
     "two-hop-to-many-pk-reader": _Case(
         _SHELVES,
@@ -342,7 +344,7 @@ _CASES: dict[str, _Case] = {
         ["alpha", "beta"],
         ["alpha"],
         ("shelves__books", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_book": 1},
     ),
     "two-hop-to-many-conjoined": _Case(
         _SHELVES,
@@ -355,7 +357,7 @@ _CASES: dict[str, _Case] = {
         ["delta"],
         [],
         ("shelves__books", "list", "Branch"),
-        2,
+        {"library_branch": 1, "library_book": 1},
     ),
     "two-hop-to-one-pk-reader": _Case(
         _SHELF_BRANCH,
@@ -364,7 +366,7 @@ _CASES: dict[str, _Case] = {
         ["mixed-book", "open-book", "secret-book"],
         ["mixed-book", "open-book"],
         ("shelf__branch", "list", "Book"),
-        2,
+        {"library_book": 1, "library_branch": 1},
     ),
     "two-hop-to-one-shipped": _Case(
         _SHELF_BRANCH,
@@ -376,7 +378,7 @@ _CASES: dict[str, _Case] = {
         ["mixed-book", "open-book", "secret-book"],
         ["mixed-book", "open-book"],
         None,
-        2,
+        {"library_book": 1, "library_branch": 1},
     ),
     "two-hop-to-one-single-choice": _Case(
         _SHELF_BRANCH,
@@ -385,7 +387,7 @@ _CASES: dict[str, _Case] = {
         ["secret-book"],
         [],
         ("shelf__branch", "Branch", "Book"),
-        2,
+        {"library_book": 1, "library_branch": 1},
     ),
     "two-hop-to-field-raw-text": _Case(
         _FAVORITE_GENRE,
@@ -394,7 +396,7 @@ _CASES: dict[str, _Case] = {
         ["bob"],
         [],
         ("profile__favorite_genre", "str", "Patron"),
-        1,
+        {"library_patron": 1, "library_genre": 0},
     ),
     "two-hop-to-field-lazy-lookup": _Case(
         _FAVORITE_GENRE,
@@ -406,7 +408,7 @@ _CASES: dict[str, _Case] = {
         ["ann"],
         ["ann"],
         ("profile__favorite_genre", "str", "Patron"),
-        1,
+        {"library_patron": 1, "library_genre": 0},
     ),
 }
 
@@ -576,7 +578,8 @@ def test_a_key_override_runs_once_as_declared_and_matches_only_visible_named_row
     expected = case.hiding if walk == "hiding" else case.visible
     assert payload == _rows(expected), payload
     assert _received(case) == _CALLS
-    assert len(queries.captured_queries) == case.queries, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, *case.reads) == case.reads, sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -701,7 +704,12 @@ def test_a_key_override_on_a_related_filter_child_runs_as_its_child_declares_it(
     assert [received] == _CALLS
     # A named value's choices are read while the form cleans; an empty one's default row is
     # read when the override runs. Then the root query.
-    assert len(queries.captured_queries) == 2, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, "library_book", "library_branch", "library_shelf") == {
+        "library_book": 1,
+        "library_branch": 1,
+        "library_shelf": 0,
+    }, sql
 
 
 class _DefaultChoice(ModelChoiceFilter):
@@ -935,9 +943,9 @@ class _Unnamed:
     value), as unwalked over the visible related rows; ``received`` / ``walked_received`` are
     the calls it records unwalked and walked (walked, its ``field_name`` is the alias of its
     relation, ``<relation>_visible``). A request runs one statement per call when the
-    override reads its default row (``reads``), ``cleans`` for its form's choices, and the
-    root query unless the leaf raises; ``statements`` pins the unwalked, walked and
-    hiding counts of an override answering no row by an empty queryset.
+    override reads its default row (``reads``) and ``cleans`` for its form's choices, each on
+    the table ``_UNNAMED_READ_TABLE`` names, and one root statement on the key's model
+    unless the leaf raises or, ``runs_root=False``, answers no row by an empty queryset.
     """
 
     key: _Key
@@ -950,7 +958,7 @@ class _Unnamed:
     walked_received: tuple[str, str, str]
     reads: int = 1
     cleans: int = 0
-    statements: tuple[int, int, int] | None = None
+    runs_root: bool = True
 
 
 _SHELF = (models.Shelf, "code", "open")
@@ -1111,7 +1119,7 @@ _UNNAMED: dict[str, _Unnamed] = {
         ("shelves", "str", "Branch"),
         ("shelves_visible", "str", "Branch"),
         reads=0,
-        statements=(0, 0, 0),
+        runs_root=False,
     ),
     "mistyped-id-a-tolerant-override-reads": _Unnamed(
         _SHELVES,
@@ -1123,7 +1131,7 @@ _UNNAMED: dict[str, _Unnamed] = {
         ("shelves", "str", "Branch"),
         ("shelves_visible", "str", "Branch"),
         reads=0,
-        statements=(0, 0, 0),
+        runs_root=False,
     ),
     "text-the-key-column-refuses": _Unnamed(
         _SHELVES,
@@ -1503,8 +1511,53 @@ _UNNAMED: dict[str, _Unnamed] = {
 }
 
 
+#: The table each ``_UNNAMED`` override's default-row and choice reads run on; one it never
+#: reads (no default row, no form choices) names its relation's target, read zero times.
+_UNNAMED_READ_TABLE: dict[str, str] = {
+    "single-null-visible": "library_shelf",
+    "single-null-hidden": "library_shelf",
+    "multi-empty-visible": "library_shelf",
+    "multi-empty-hidden": "library_shelf",
+    "multi-absent-visible": "library_shelf",
+    "multi-absent-hidden": "library_shelf",
+    "m2m-empty-visible": "library_genre",
+    "m2m-empty-hidden": "library_genre",
+    "instances-of-another-model": "library_book",
+    "raw-pk-the-global-id-refuses": "library_shelf",
+    "hidden-raw-pk-the-global-id-refuses": "library_shelf",
+    "malformed-id-a-tolerant-override-reads": "library_shelf",
+    "mistyped-id-a-tolerant-override-reads": "library_shelf",
+    "text-the-key-column-refuses": "library_shelf",
+    "instances-default-visible": "library_shelf",
+    "instances-default-hidden": "library_shelf",
+    "lazy-field-name-pk-in-default-hidden": "library_shelf",
+    "queryset-default-hidden": "library_shelf",
+    "instance-default-hidden": "library_shelf",
+    "pk-in-default-hidden": "library_shelf",
+    "hidden-text-the-key-column-refuses": "library_shelf",
+    "exclude-instances-default-hidden": "library_shelf",
+    "conjoined-instances-default-hidden-member": "library_shelf",
+    "m2m-instances-default-hidden": "library_genre",
+    "two-hop-instances-default-hidden": "library_book",
+    "global-id-default-hidden": "library_shelf",
+    "empty-the-override-skips-by-a-new-queryset": "library_shelf",
+    "crossing-lookup-pk-default-hidden": "library_book",
+    "crossing-lookup-instances-default-visible": "library_book",
+    "crossing-lookup-instances-default-hidden": "library_book",
+    "m2m-no-related-row-when-empty": "library_genre",
+    "forward-then-m2m-no-related-row-when-empty": "library_branch",
+    "proxy-then-to-many-no-related-row-when-empty": "library_shelf",
+    "forward-then-m2m-no-related-row-when-absent": "library_branch",
+    "forward-then-m2m-instances-default-hidden": "library_branch",
+    "forward-then-m2m-pk-in-default-hidden": "library_branch",
+    "reverse-fk-no-related-row-when-empty": "library_shelf",
+    "a-relation-its-own-python-names-reads-every-row": "library_shelf",
+    "a-key-of-another-model": "library_book",
+}
+
+
 def _unnamed_case(shape: _Unnamed) -> _Case:
-    return _Case(shape.key, shape.declare, shape.value, [], [], None, 0)
+    return _Case(shape.key, shape.declare, shape.value, [], [], None, {})
 
 
 def _answer(payload: JSONObject) -> Sequence[str] | str:
@@ -1553,11 +1606,12 @@ def test_a_key_override_whose_value_names_no_row_runs_over_the_visible_related_r
     absent = value is _ABSENT or (value is None and not direct)
     received = shape.received if walk == "unwalked" else shape.walked_received
     assert [received] * (2 if absent and walk != "unwalked" else 1) == _CALLS
-    root = 0 if isinstance(answer[walk], str) else 1
-    expected = shape.reads * len(_CALLS) + shape.cleans + root
-    if shape.statements is not None:
-        expected = shape.statements[["unwalked", "related-filter", "hiding"].index(walk)]
-    assert len(queries.captured_queries) == expected, queries.captured_queries
+    root_table, read_table = shape.key.model._meta.db_table, _UNNAMED_READ_TABLE[name]
+    sql = captured_sql(queries)
+    assert table_reads(sql, root_table, read_table) == {
+        root_table: int(shape.runs_root and not isinstance(answer[walk], str)),
+        read_table: shape.reads * len(_CALLS) + shape.cleans,
+    }, sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1664,7 +1718,11 @@ def test_a_global_id_default_compares_an_off_key_node_id_through_the_visible_rel
     assert _answer(payload) == ([] if walk == "hiding" else ["beta"]), payload
     received = "shelves" if walk == "unwalked" else "shelves_visible"
     assert [(received, "str", "Branch")] == _CALLS
-    assert len(queries.captured_queries) == 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(sql, "library_branch", "library_shelf") == {
+        "library_branch": 1,
+        "library_shelf": 0,
+    }, sql
 
 
 #: ``scope -> rows`` a declared hop over two relations (``Branch`` through its shelves to
@@ -1739,19 +1797,31 @@ def test_a_key_override_default_through_a_declared_hop_over_two_relations_reads_
     aliases = ["genres_visible", "genres_visible_2"] if arm else ["genres_visible"]
     assert [(alias, "QuerySet", "Branch") for alias in aliases] == _CALLS
     # Each call reads its default rows; then the root query.
-    assert len(queries.captured_queries) == len(aliases) + 1, queries.captured_queries
+    sql = captured_sql(queries)
+    assert table_reads(
+        sql,
+        "library_genre",
+        "library_branch",
+        "library_shelf",
+        "library_book",
+    ) == {
+        "library_genre": len(aliases),
+        "library_branch": 1,
+        "library_shelf": 0,
+        "library_book": 0,
+    }, sql
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("walk", ["unwalked", "hiding"])
-def test_a_key_override_default_pages_counts_and_orders_its_visible_parents(walk: str) -> None:
-    """A connection over the parents the override's default keeps counts and pages only them.
+#: The parents the override's default keeps, in ``name DESC`` page order, per walk.
+_PAGED_PARENTS = {"unwalked": ["delta", "beta", "alpha"], "hiding": ["beta", "alpha"]}
+_PAGED_DOCUMENT = (
+    "query { rows(filter: {probe: {exact: []}}, orderBy: [{name: DESC}], first: 1%s) "
+    "{ totalCount edges { cursor node { name } } pageInfo { hasNextPage } } }"
+)
 
-    The default names the open shelves and two secret ones; walked under a type hiding the
-    secret shelves, the delta branch, reaching only a secret one, drops out of the count, the
-    order and each page.
-    """
-    _world()
+
+def _paged_parents_schema(walk: str) -> DjangoSchema:
+    """A connection over branches whose override default names open and secret shelves."""
 
     class Shelves(FilterSet):
         probe = _InstanceDefaults(
@@ -1796,35 +1866,68 @@ def test_a_key_override_default_pages_counts_and_orders_its_visible_parents(walk
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=Query,
         config=strawberry_config(),
         extensions=[lambda: optimizer],
     )
-    expected = ["delta", "beta", "alpha"] if walk == "unwalked" else ["beta", "alpha"]
+
+
+def _after_page(schema: DjangoSchema, index: int) -> str:
+    """The ``after:`` argument of page ``index``: the cursor the page before it served."""
     after = ""
-    for index, name in enumerate(expected):
-        document = (
-            "query { rows(filter: {probe: {exact: []}}, orderBy: [{name: DESC}], "
-            f"first: 1{after}) "
-            "{ totalCount edges { cursor node { name } } pageInfo { hasNextPage } } }"
-        )
-        _CALLS.clear()
-        with (
-            _MOUNT.serving(schema),
-            CaptureQueriesContext(connection) as queries,
-        ):
-            payload = graphql_payload(document, url="/graphql-key-overrides/")
-        page = json_object(json_at(payload, "data", "rows"))
-        assert json_at(page, "totalCount") == len(expected), payload
-        edge = json_object(json_at(page, "edges", 0))
-        assert json_at(edge, "node", "name") == name, payload
-        assert json_at(page, "pageInfo", "hasNextPage") == (index < len(expected) - 1), payload
-        received = "shelves" if walk == "unwalked" else "shelves_visible"
-        assert [(received, "QuerySet", "Branch")] == _CALLS
-        # The default rows, the count and the page.
-        assert len(queries.captured_queries) == 3, queries.captured_queries
-        after = f', after: "{json_at(edge, "cursor")}"'
+    with _MOUNT.serving(schema):
+        for _ in range(index):
+            payload = graphql_payload(_PAGED_DOCUMENT % after, url="/graphql-key-overrides/")
+            after = f', after: "{json_at(payload, "data", "rows", "edges", 0, "cursor")}"'
+    return after
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("walk", "index"),
+    [(walk, index) for walk, names in _PAGED_PARENTS.items() for index in range(len(names))],
+    ids=[
+        "unwalked-page-1",
+        "unwalked-page-2",
+        "unwalked-page-3",
+        "hiding-page-1",
+        "hiding-page-2",
+    ],
+)
+def test_a_key_override_default_pages_counts_and_orders_its_visible_parents(
+    walk: str,
+    index: int,
+) -> None:
+    """A connection over the parents the override's default keeps counts and pages only them.
+
+    The default names the open shelves and two secret ones; walked under a type hiding the
+    secret shelves, the delta branch, reaching only a secret one, drops out of the count, the
+    order and each page.
+    """
+    _world()
+    schema = _paged_parents_schema(walk)
+    expected = _PAGED_PARENTS[walk]
+    after = _after_page(schema, index)
+    _CALLS.clear()
+    with (
+        _MOUNT.serving(schema),
+        CaptureQueriesContext(connection) as queries,
+    ):
+        payload = graphql_payload(_PAGED_DOCUMENT % after, url="/graphql-key-overrides/")
+    page = json_object(json_at(payload, "data", "rows"))
+    assert json_at(page, "totalCount") == len(expected), payload
+    edge = json_object(json_at(page, "edges", 0))
+    assert json_at(edge, "node", "name") == expected[index], payload
+    assert json_at(page, "pageInfo", "hasNextPage") == (index < len(expected) - 1), payload
+    received = "shelves" if walk == "unwalked" else "shelves_visible"
+    assert [(received, "QuerySet", "Branch")] == _CALLS
+    # The default rows, then the count and the page.
+    sql = captured_sql(queries)
+    assert table_reads(sql, "library_shelf", "library_branch") == {
+        "library_shelf": 1,
+        "library_branch": 2,
+    }, sql
 
 
 #: ``first hop -> (model, label, field_name, target, rows walked under a type hiding the
@@ -2946,7 +3049,9 @@ def test_a_connection_across_a_through_model_whose_keys_split_levels_pages_under
     ):
         payload = graphql_payload(document, url="/graphql-key-overrides/")
     assert payload == windowed == expected, payload
-    assert len(queries.captured_queries) == 2, queries.captured_queries
+    sql = captured_sql(queries)
+    root_table, endpoint_table = root._meta.db_table, endpoint._meta.db_table
+    assert table_reads(sql, root_table, endpoint_table) == {root_table: 1, endpoint_table: 1}, sql
     lateral = connection.vendor == "postgresql" and shape == "one-level"
     executed = " ".join(query["sql"] for query in queries.captured_queries)
     assert executed.count("CROSS JOIN LATERAL") == int(lateral), executed

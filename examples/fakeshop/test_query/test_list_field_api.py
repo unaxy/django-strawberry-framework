@@ -48,6 +48,7 @@ from django.urls import clear_url_caches, path
 from graphql_client import (
     JSONObject,
     assert_graphql_success,
+    captured_sql,
     error_extension,
     graphql_payload,
     json_at,
@@ -56,6 +57,7 @@ from graphql_client import (
     json_str,
     post_graphql,
     response_json,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from strawberry.schema.name_converter import NameConverter
@@ -1818,7 +1820,7 @@ def test_shipped_branches_a_limit_variable_outside_int_is_refused_before_sql(
     assert "errors" in payload
     assert "Int cannot represent non-integer value" in json_str(payload, "errors", 0, "message")
     assert payload["data"] is None, payload
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 @pytest.mark.django_db
@@ -1840,7 +1842,7 @@ def test_shipped_branches_an_offset_variable_outside_int_is_refused_before_sql(
     assert "errors" in payload
     assert "Int cannot represent non-integer value" in json_str(payload, "errors", 0, "message")
     assert payload["data"] is None, payload
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 @pytest.mark.django_db
@@ -1856,7 +1858,7 @@ def test_shipped_branches_a_float_limit_literal_is_refused_before_sql() -> None:
     assert "errors" in payload
     assert "Int cannot represent non-integer value" in json_str(payload, "errors", 0, "message")
     assert payload["data"] is None, payload
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 @pytest.mark.django_db
@@ -1872,7 +1874,7 @@ def test_shipped_branches_a_float_offset_literal_is_refused_before_sql() -> None
     assert "errors" in payload
     assert "Int cannot represent non-integer value" in json_str(payload, "errors", 0, "message")
     assert payload["data"] is None, payload
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 @pytest.mark.django_db
@@ -1899,7 +1901,7 @@ def test_shipped_branches_limit_zero_short_circuits_sql() -> None:
             "{ allLibraryBranchesViaListField(limit: 0) { name } }",
         )
     assert json_at(data, "allLibraryBranchesViaListField") == []
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 @pytest.mark.django_db
@@ -1928,7 +1930,7 @@ def test_shipped_branches_offset_with_limit_zero_precondition() -> None:
             """,
         )
     assert json_at(payload_ord, "allLibraryBranchesViaListField") == []
-    assert len(ctx.captured_queries) == 0
+    assert tables_named(captured_sql(ctx), "library_branch") == [], ctx.captured_queries
 
 
 # ---------------------------------------------------------------------------

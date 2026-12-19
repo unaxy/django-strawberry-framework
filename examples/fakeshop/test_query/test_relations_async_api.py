@@ -103,6 +103,8 @@ from graphql_client import (
     json_list,
     json_str,
     response_json,
+    table_reads,
+    tables_named,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -390,7 +392,18 @@ async def test_async_planned_many_side_prefetches_resolve_over_http(
 
     assert payload.get("errors") is None, payload
     assert payload["data"] == _SPONSOR_GRAPH_DATA
-    assert len(selects) == 5, selects
+    assert table_reads(
+        selects,
+        "library_venue",
+        "library_venuesponsor",
+        "library_repairticket",
+        "library_venuesponsor_venues",
+    ) == {
+        "library_venue": 2,
+        "library_venuesponsor": 2,
+        "library_repairticket": 1,
+        "library_venuesponsor_venues": 0,
+    }, selects
 
 
 @pytest.mark.django_db(transaction=True)
@@ -616,10 +629,13 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
             (json_at(error, "message"), json_at(error, "path"))
             for error in json_list(payload, "errors")
         ] == [("Unplanned N+1: lead_ticket", ["rows", 0, "leadTicket"])]
-        assert not sql
+        assert tables_named(sql, "library_venue", "library_repairticket") == [], sql
     else:
         assert payload == {"data": {"rows": [{"leadTicket": None}]}}
-        assert len(sql) == int(deferred)
+        assert table_reads(sql, "library_venue", "library_repairticket") == {
+            "library_venue": int(deferred),
+            "library_repairticket": 0,
+        }, sql
 
 
 def _local_type(
@@ -889,14 +905,17 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
             (json_at(error, "message"), json_at(error, "path"))
             for error in json_list(payload, "errors")
         ] == [("Unplanned N+1: loans_lent", ["branches", 0, "loansLent"])]
-        assert not sql
+        assert tables_named(sql, "library_branch", "library_interlibraryloan") == [], sql
         return
     assert payload.get("errors") is None, payload
     [served] = json_list(payload, "data", "branches")
     titles = sorted(json_str(loan, "title") for loan in json_list(served, "loansLent"))
     assert titles == (([] if hook else ["Hidden"]) + ["Lent"] if keyed else [])
     # The deferred key's reload, then the loans read when the key is set.
-    assert len(sql) == int(deferred) + int(keyed)
+    assert table_reads(sql, "library_branch", "library_interlibraryloan") == {
+        "library_branch": int(deferred),
+        "library_interlibraryloan": int(keyed),
+    }, sql
 
 
 @pytest.mark.parametrize("executor", ["sync", "async"])

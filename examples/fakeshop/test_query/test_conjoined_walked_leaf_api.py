@@ -34,11 +34,13 @@ from django_filters import BooleanFilter, Filter, ModelMultipleChoiceFilter, Mul
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
     json_object,
     response_json,
+    statement_counts,
 )
 from strategy_schemas import make_django_type
 from strawberry.scalars import JSON
@@ -412,8 +414,8 @@ def _post(
     where: JSONObject,
     *,
     typed: bool = True,
-) -> tuple[list[str], int]:
-    """The sorted labels of the parents ``where`` keeps, and the statements the request ran."""
+) -> tuple[list[str], dict[str, int]]:
+    """The sorted labels of the parents ``where`` keeps, and the request's statements per table."""
     selection = f"label: {_LABELS[parent]}"
     query = (
         f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
@@ -439,7 +441,7 @@ def _post(
         else json_list(json_at(payload, "data", "rows"))
     )
     labels = sorted(str(json_at(json_object(row), "label")) for row in rows)
-    return labels, len(queries.captured_queries)
+    return labels, statement_counts(captured_sql(queries))
 
 
 def _walk_nodes(shape: _Shape, walk: str) -> dict[type[Model], bool]:
@@ -466,12 +468,18 @@ def _walk_filters(shape: _Shape, walk: str) -> dict[str, object]:
     return {"hop": RelatedFilter(child, field_name=shape.first)}
 
 
-#: The statements one request runs: the parents' select, after a model-choice form's
-#: read of the chosen rows.
-_STATEMENTS = {"model": 2, "choice": 1}
+#: The value sets every shape answers, one row each.
+_ANSWER_CASES = list(_branch_answers(*_SHELF_VALUES))
+
+
+def _expected_reads(shape: _Shape, kind: str) -> dict[str, int]:
+    """The statements one request runs per table: the parents', after a model form's targets."""
+    parents = {shape.parent._meta.db_table: 1}
+    return parents | {shape.target._meta.db_table: 1} if kind == "model" else parents
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("case", _ANSWER_CASES)
 @pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
 @pytest.mark.parametrize("kind", ["model", "choice"])
 @pytest.mark.parametrize("name", list(_SHAPES))
@@ -479,6 +487,7 @@ def test_a_walked_conjoined_leaf_keeps_a_parent_reaching_a_visible_row_for_each_
     name: str,
     kind: str,
     walk: str,
+    case: str,
 ) -> None:
     """Each value is met by some visible related row; ``exclude`` drops a parent any value meets."""
     _world()
@@ -493,21 +502,18 @@ def test_a_walked_conjoined_leaf_keeps_a_parent_reaching_a_visible_row_for_each_
     # applies it to the value sent.
     typed = kind == "model" or not shape.key
     schema, _types = _schema(shape.parent, filters, _walk_nodes(shape, walk), typed=typed)
-    answered: dict[str, tuple[list[str], int]] = {}
-    expected: dict[str, tuple[list[str], int]] = {}
-    for case, answer in shape.answers.items():
-        leaf = {"excluded": "probe_out", "unconjoined": "probe_any"}.get(
-            case.partition("-")[0],
-            "probe",
-        )
-        value = shape.wire(kind, answer.labels)
-        where: JSONObject = (
-            published_where(schema, (leaf, "exact"), value) if typed else {leaf: value}
-        )
-        answered[case] = _post(schema, shape.parent, where, typed=typed)
-        rows = answer.visible if walk == "hiding" and answer.visible is not None else answer.every
-        expected[case] = (list(rows), _STATEMENTS[kind])
-    assert answered == expected
+    answer = shape.answers[case]
+    leaf = {"excluded": "probe_out", "unconjoined": "probe_any"}.get(
+        case.partition("-")[0],
+        "probe",
+    )
+    value = shape.wire(kind, answer.labels)
+    where: JSONObject = published_where(schema, (leaf, "exact"), value) if typed else {leaf: value}
+    rows = answer.visible if walk == "hiding" and answer.visible is not None else answer.every
+    assert _post(schema, shape.parent, where, typed=typed) == (
+        list(rows),
+        _expected_reads(shape, kind),
+    )
 
 
 @pytest.mark.django_db
@@ -543,7 +549,7 @@ def test_a_walked_required_conjoined_leaf_asks_is_noop_once_of_the_whole_value(
     )
     # A value constraining something runs the statements one constraining nothing runs: the
     # default ``is_noop`` counts the choices for the whole value, never for each value.
-    assert every_statements == 3, every_statements
+    assert every_statements == {"library_branch": 1, "library_shelf": 2}, every_statements
     assert (
         every_rows,
         _post(schema, shape.parent, published_where(schema, ("probe", "exact"), two)),

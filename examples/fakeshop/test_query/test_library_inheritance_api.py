@@ -100,6 +100,7 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     assert_graphql_success,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
@@ -110,6 +111,7 @@ from graphql_client import (
     select_tables_after_last_delete,
     statement_shapes,
     statement_shapes_after_last_delete,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -212,9 +214,13 @@ def test_lending_desk_projects_inherited_columns_through_the_parent_link_join() 
         {"name": "South Desk", "windowCount": 3},
         {"name": "Lobby Kiosk", "windowCount": 0},
     ], data
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_lendingdesk", "library_venue", "library_selfservedesk") == {
+        "library_lendingdesk": 1,
+        "library_venue": 0,
+        "library_selfservedesk": 0,
+    }, sql
     desk_sql = _sql_from_table(captured, "library_lendingdesk")
-    assert len(desk_sql) == 1, captured.captured_queries
-    assert len(captured.captured_queries) == 1, captured.captured_queries
     assert 'INNER JOIN "library_venue"' in desk_sql[0], desk_sql[0]
     projection = _select_list(desk_sql[0])
     assert '"library_venue"."name"' in projection, projection
@@ -241,8 +247,14 @@ def test_self_serve_desk_reads_both_parent_tables_in_one_statement() -> None:
     assert data["allLibrarySelfServeDesks"] == [
         {"name": "Lobby Kiosk", "windowCount": 0, "kioskCode": "K-1"},
     ], data
-    assert len(captured.captured_queries) == 1, captured.captured_queries
-    sql = captured.captured_queries[0]["sql"]
+    statements = captured_sql(captured)
+    assert table_reads(
+        statements,
+        "library_selfservedesk",
+        "library_lendingdesk",
+        "library_venue",
+    ) == {"library_selfservedesk": 1, "library_lendingdesk": 0, "library_venue": 0}, statements
+    sql = statements[0]
     assert 'INNER JOIN "library_lendingdesk"' in sql, sql
     assert 'INNER JOIN "library_venue"' in sql, sql
     projection = _select_list(sql)
@@ -367,11 +379,21 @@ def test_venue_reverse_relations_without_related_name_resolve_through_default_ac
             "venuesponsor": [{"name": "Acme"}],
         },
     ], data
-    assert len(captured.captured_queries) == 4, captured.captured_queries
-    assert len(_sql_from_table(captured, "library_venue")) == 1, captured.captured_queries
-    assert len(_sql_from_table(captured, "library_repairticket")) == 1, captured.captured_queries
-    assert len(_sql_from_table(captured, "library_venuebadge")) == 1, captured.captured_queries
-    assert len(_sql_from_table(captured, "library_venuesponsor")) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(
+        sql,
+        "library_venue",
+        "library_repairticket",
+        "library_venuebadge",
+        "library_venuesponsor",
+        "library_venuesponsor_venues",
+    ) == {
+        "library_venue": 1,
+        "library_repairticket": 1,
+        "library_venuebadge": 1,
+        "library_venuesponsor": 1,
+        "library_venuesponsor_venues": 0,
+    }, sql
 
 
 def _seed_withdrawn_badge_and_sponsor() -> None:
@@ -481,8 +503,12 @@ def test_nullable_lead_ticket_cycle_cascades_one_way() -> None:
         {"name": "Depot", "leadTicket": None},
     ], data
     # The root venues, their lead tickets, and the tickets' venues: one statement each.
-    assert len(captured.captured_queries) == 3, captured.captured_queries
-    root_sql = captured.captured_queries[0]["sql"]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_venue", "library_repairticket") == {
+        "library_venue": 2,
+        "library_repairticket": 1,
+    }, sql
+    root_sql = sql[0]
     assert _select_list(root_sql).endswith('"library_venue"."lead_ticket_id"'), root_sql
     assert '"library_venue"."lead_ticket_id" IS NULL' in root_sql, root_sql
 
@@ -673,8 +699,8 @@ def _signage_rows(*codes: str) -> JSONObject:
 @pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize("hook", ["identity", "passthrough"])
 @pytest.mark.parametrize(
-    ("where", "statements"),
-    [('{branch: {name: {exact: "Outpost"}}}', 1), ('{branchName: {exact: "Outpost"}}', 1)],
+    "where",
+    ['{branch: {name: {exact: "Outpost"}}}', '{branchName: {exact: "Outpost"}}'],
     ids=["nested", "flat"],
 )
 def test_signage_filter_through_the_declared_branch_hop_reads_every_branch(
@@ -682,7 +708,6 @@ def test_signage_filter_through_the_declared_branch_hop_reads_every_branch(
     mode: str,
     hook: str,
     where: str,
-    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A declared ``RelatedFilter`` hop seeds every branch, not the proxy manager's rows.
@@ -720,22 +745,24 @@ def test_signage_filter_through_the_declared_branch_hop_reads_every_branch(
     )
 
     assert payload == _signage_rows("S-OUTPOST"), payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, "library_branchsignage", "library_branch") == {
+        "library_branchsignage": 1,
+        "library_branch": 0,
+    }, recorded
 
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize(
-    ("where", "statements"),
-    [('{branchName: {exact: "Outpost"}}', 1), ("{branch: {exact: OUTPOST}}", 1)],
+    "where",
+    ['{branchName: {exact: "Outpost"}}', "{branch: {exact: OUTPOST}}"],
     ids=["path", "key"],
 )
 def test_signage_filter_across_an_undeclared_hooked_branch_hop_reads_every_branch(
     *,
     mode: str,
     where: str,
-    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """An undeclared hop into a hooked branch type runs the hook over every branch.
@@ -767,15 +794,18 @@ def test_signage_filter_across_an_undeclared_hooked_branch_hop_reads_every_branc
     payload = _branch_reads(schema, document.replace("OUTPOST", str(outpost)), mode)
 
     assert payload == _signage_rows("S-OUTPOST"), payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, "library_branchsignage", "library_branch") == {
+        "library_branchsignage": 1,
+        "library_branch": 0,
+    }, recorded
 
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize(
-    ("term", "order_by", "statements"),
-    [("declared", "{branch: {name: DESC}}", 1), ("undeclared", "{branchName: DESC}", 1)],
+    ("term", "order_by"),
+    [("declared", "{branch: {name: DESC}}"), ("undeclared", "{branchName: DESC}")],
     ids=["declared", "undeclared"],
 )
 def test_signage_order_by_a_hooked_branch_hop_reads_every_branch(
@@ -783,7 +813,6 @@ def test_signage_order_by_a_hooked_branch_hop_reads_every_branch(
     mode: str,
     term: str,
     order_by: str,
-    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A related ordering into a hooked branch type sorts by every branch's name.
@@ -817,22 +846,24 @@ def test_signage_order_by_a_hooked_branch_hop_reads_every_branch(
     )
 
     assert payload == _signage_rows("S-OUTPOST", "S-MAIN"), payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, "library_branchsignage", "library_branch") == {
+        "library_branchsignage": 1,
+        "library_branch": 0,
+    }, recorded
 
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize(
-    ("document", "statements"),
-    [("{ rows { edges { node { code } } } }", 1), ("{ listed { code } }", 1)],
+    "document",
+    ["{ rows { edges { node { code } } } }", "{ listed { code } }"],
     ids=["connection", "list"],
 )
 def test_signage_cascade_over_an_identity_branch_type_reads_every_branch(
     *,
     mode: str,
     document: str,
-    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The cascade composes a registered identity branch type over every branch.
@@ -856,22 +887,25 @@ def test_signage_cascade_over_an_identity_branch_type_reads_every_branch(
     )
     assert "errors" not in payload, payload
     assert sorted(map(str, rows)) == ["S-MAIN", "S-OUTPOST"], payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, "library_branchsignage", "library_branch") == {
+        "library_branchsignage": 1,
+        "library_branch": 0,
+    }, recorded
 
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", _MODES)
 @pytest.mark.parametrize(
-    ("optimizer", "statements"),
-    [(True, 2), (False, 5)],
+    ("optimizer", "branch_reads"),
+    [(True, 1), (False, 4)],
     ids=["optimized", "unoptimized"],
 )
 def test_signage_branch_through_a_hooked_branch_type_resolves_every_branch(
     *,
     mode: str,
     optimizer: bool,
-    statements: int,
+    branch_reads: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A sign's non-null ``branch`` resolves a branch only the proxy manager hides.
@@ -902,7 +936,10 @@ def test_signage_branch_through_a_hooked_branch_type_resolves_every_branch(
             },
         },
     }, payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, "library_branchsignage", "library_branch") == {
+        "library_branchsignage": 1,
+        "library_branch": branch_reads,
+    }, recorded
 
 
 class _OverriddenText(CharFilter):
@@ -1047,7 +1084,6 @@ def _ticket_rows(*codes: str) -> JSONObject:
         "key",
         "value",
         "codes",
-        "statements",
     ),
     [
         (
@@ -1055,35 +1091,30 @@ def _ticket_rows(*codes: str) -> JSONObject:
             "faults",
             "[{fault}]",
             ("t-ss",),
-            1,
         ),
         (
             models.SelfServeDesk,
             "kioskCode",
             '"kc"',
             ("t-ss",),
-            1,
         ),
         (
             models.SelfServeDesk,
             "windowCount",
             "3",
             ("t-ss", "t-ss2"),
-            1,
         ),
         (
             models.SelfServeDesk,
             "name",
             '"ss"',
             ("t-ss",),
-            1,
         ),
         (
             models.LendingDesk,
             "selfservedesk",
             "{kiosk}",
             ("t-ss",),
-            1,
         ),
     ],
     ids=[
@@ -1100,7 +1131,6 @@ def test_ticket_keys_into_a_desk_set_read_the_desk_rows(
     key: str,
     value: str,
     codes: tuple[str, ...],
-    statements: int,
     spelling: str,
     overridden: bool,
     record_compiled_sql: RecordCompiledSql,
@@ -1136,7 +1166,18 @@ def test_ticket_keys_into_a_desk_set_read_the_desk_rows(
     )
 
     assert payload == _ticket_rows(*codes), payload
-    assert len(recorded) == statements, recorded
+    assert table_reads(
+        recorded,
+        "library_repairticket",
+        "library_venue",
+        "library_lendingdesk",
+        "library_selfservedesk",
+    ) == {
+        "library_repairticket": 1,
+        "library_venue": 0,
+        "library_lendingdesk": 0,
+        "library_selfservedesk": 0,
+    }, recorded
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -1489,8 +1530,8 @@ def test_shelf_labels_keep_a_label_naming_no_shelf_and_sort_it_as_missing(direct
 @pytest.mark.django_db
 @pytest.mark.parametrize("direction", _DIRECTIONS)
 @pytest.mark.parametrize(
-    ("staff", "missing", "statements"),
-    [(True, ["central-zz"], 3), (False, ["annex-s9", "central-zz"], 1)],
+    ("staff", "missing"),
+    [(True, ["central-zz"]), (False, ["annex-s9", "central-zz"])],
     ids=["staff", "anonymous"],
 )
 def test_shelf_labels_keep_a_label_naming_no_shelf_under_a_term_past_the_relation(
@@ -1498,7 +1539,6 @@ def test_shelf_labels_keep_a_label_naming_no_shelf_under_a_term_past_the_relatio
     direction: str,
     staff: bool,
     missing: list[str],
-    statements: int,
 ) -> None:
     """``shelfRow: { code: ... }`` keeps the label naming no shelf and sorts it as missing.
 
@@ -1541,9 +1581,20 @@ def test_shelf_labels_keep_a_label_naming_no_shelf_under_a_term_past_the_relatio
         [text for text in present if text not in missing],
         *missing,
     ), texts
-    assert len(captured.captured_queries) == statements, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(
+        sql,
+        "library_shelflabel",
+        "library_shelf",
+        "django_session",
+        "auth_user",
+    ) == {
+        "library_shelflabel": 1,
+        "library_shelf": 0,
+        "django_session": int(staff),
+        "auth_user": int(staff),
+    }, sql
     label_sql = _sql_from_table(captured, "library_shelflabel")
-    assert len(label_sql) == 1, label_sql
     assert "JOIN" not in label_sql[0], label_sql[0]
 
 
@@ -1581,9 +1632,14 @@ def test_branches_order_by_label_shelves_aggregate_each_carrier_behind_the_label
         ["Central", "Annex"],
         "Vault",
     ), data
-    assert len(captured.captured_queries) == 1, captured.captured_queries
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_branch", "library_shelflabel", "library_shelf") == {
+        "library_branch": 1,
+        "library_shelflabel": 0,
+        "library_shelf": 0,
+    }, sql
     # Django 6 quotes the subquery alias (``"U0"``); 5.2 does not.
-    branch_sql = captured.captured_queries[0]["sql"].replace('"U0"', "U0")
+    branch_sql = sql[0].replace('"U0"', "U0")
     correlation = (
         'U0."branch_id" = ("library_shelflabel"."branch_id") '
         'AND U0."code" = ("library_shelflabel"."shelf_code")'

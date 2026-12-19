@@ -34,11 +34,14 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     json_at,
     json_list,
     post_graphql,
     response_json,
     saved_pk,
+    statement_table,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 
@@ -408,7 +411,7 @@ def _planned_child_rows(item: Item, entry: Entry) -> JSONObject:
 
 #: The hook JOINs ``category``, which neither selection reads: the root ``items``
 #: list, and the planned ``item`` child under ``entries``. Each row is the query,
-#: the expected data, and the index of the statement that carries the JOIN.
+#: the expected data, and the entry statements beside the one item statement.
 _UNREAD_HOOK_JOINS = [
     pytest.param("{ items { name } }", _root_rows, 0, id="root"),
     pytest.param(
@@ -420,13 +423,13 @@ _UNREAD_HOOK_JOINS = [
 ]
 
 
-@pytest.mark.parametrize(("query", "expected", "statement"), _UNREAD_HOOK_JOINS)
+@pytest.mark.parametrize(("query", "expected", "entry_reads"), _UNREAD_HOOK_JOINS)
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
 def test_hook_join_the_selection_never_reads_survives_the_projection(
     query: str,
     expected: Callable[[Item, Entry], JSONObject],
-    statement: int,
+    entry_reads: int,
 ) -> None:
     """The hook's JOIN stays: the ``.only()`` loads the ``category`` connector, one statement per level."""
     services.seed_data(1)
@@ -436,8 +439,14 @@ def test_hook_join_the_selection_never_reads_survives_the_projection(
         payload = _post(_holder_schema(saved_pk(item.pk), saved_pk(entry.pk)), query)
 
     assert payload == {"data": expected(item, entry)}
-    assert len(captured) == statement + 1
-    assert "products_category" in captured[statement]["sql"]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "products_item", "products_entry", "products_category") == {
+        "products_item": 1,
+        "products_entry": entry_reads,
+        "products_category": 0,
+    }, sql
+    [item_sql] = [statement for statement in sql if statement_table(statement) == "products_item"]
+    assert '"products_category"' in item_sql, sql
 
 
 def _hooked_entries_schema(item_pk: int) -> strawberry.Schema:
@@ -507,8 +516,16 @@ def test_hook_join_survives_a_scalar_only_connection_window() -> None:
             ],
         },
     }
-    assert len(captured) == 2
-    assert "products_property" in captured[1]["sql"]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "products_item", "products_entry", "products_property") == {
+        "products_item": 1,
+        "products_entry": 1,
+        "products_property": 0,
+    }, sql
+    [entry_sql] = [
+        statement for statement in sql if statement_table(statement) == "products_entry"
+    ]
+    assert '"products_property"' in entry_sql, sql
 
 
 def _unread_hook_join_rows() -> tuple[strawberry.Schema, Item, Entry]:

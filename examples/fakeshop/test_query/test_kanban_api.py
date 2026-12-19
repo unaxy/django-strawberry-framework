@@ -44,6 +44,7 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
@@ -52,6 +53,7 @@ from graphql_client import (
     middleware_without_debug_toolbar,
     post_graphql,
     response_json,
+    table_reads,
 )
 from graphql_client import assert_graphql_data as _assert_graphql_data
 from graphql_client import assert_graphql_success as _graphql_data
@@ -276,34 +278,56 @@ def test_filter_cards_by_status_key_via_related_filter() -> None:
     )
 
 
+#: ``Card``'s table, then the tables a card filter or a planned card relation walks: a
+#: card request reads the card table once and none of these in a statement of its own.
+_CARD_TABLES = (
+    "kanban_card",
+    "kanban_status",
+    "kanban_upstream",
+    "kanban_cardreference",
+    "kanban_cardreferencekind",
+)
+_ONE_CARD_STATEMENT = dict.fromkeys(_CARD_TABLES, 0) | {"kanban_card": 1}
+
+
+#: ``(case, flat spelling, nested spelling, titles)``: each flat relation key and the
+#: nested branch it copies, with the cards both answer.
+_FLAT_AND_NESTED_CARD_FILTERS = [
+    (
+        "one-hop",
+        'statusKey: { exact: "done" }',
+        'status: { key: { exact: "done" } }',
+        ["Filtering subsystem"],
+    ),
+    (
+        "two-hop",
+        'outgoingReferencesKindKey: { exact: "dependency" }',
+        'outgoingReferences: { kind: { key: { exact: "dependency" } } }',
+        ["DjangoConnectionField"],
+    ),
+    (
+        "or-arms",
+        'or: [{ statusKey: { exact: "wip" } }, { parityKey: { exact: "graphene_django" } }]',
+        (
+            'or: [{ status: { key: { exact: "wip" } } }, '
+            '{ parity: { key: { exact: "graphene_django" } } }]'
+        ),
+        ["Filtering subsystem"],
+    ),
+]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("flat", "nested", "titles"),
+    ("where", "titles"),
     [
-        (
-            'statusKey: { exact: "done" }',
-            'status: { key: { exact: "done" } }',
-            ["Filtering subsystem"],
-        ),
-        (
-            'outgoingReferencesKindKey: { exact: "dependency" }',
-            'outgoingReferences: { kind: { key: { exact: "dependency" } } }',
-            ["DjangoConnectionField"],
-        ),
-        (
-            'or: [{ statusKey: { exact: "wip" } }, { parityKey: { exact: "graphene_django" } }]',
-            (
-                'or: [{ status: { key: { exact: "wip" } } }, '
-                '{ parity: { key: { exact: "graphene_django" } } }]'
-            ),
-            ["Filtering subsystem"],
-        ),
+        pytest.param(where, titles, id=f"{case}-{spelling}")
+        for case, flat, nested, titles in _FLAT_AND_NESTED_CARD_FILTERS
+        for spelling, where in (("flat", flat), ("nested", nested))
     ],
-    ids=["one-hop", "two-hop", "or-arms"],
 )
 def test_a_flat_relation_filter_answers_as_its_nested_branch_in_one_query(
-    flat: str,
-    nested: str,
+    where: str,
     titles: list[str],
 ) -> None:
     """A flat relation key on ``allCards(filter:)`` matches the cards its nested branch matches.
@@ -312,12 +336,11 @@ def test_a_flat_relation_filter_answers_as_its_nested_branch_in_one_query(
     own filters and the flat ones it names, and either spelling answers in one query.
     """
     _seed_board()
-    expected = {"allCards": [{"title": title} for title in titles]}
-    for spelling in (flat, nested):
-        with CaptureQueriesContext(connection) as ctx:
-            data = _graphql_data("query { allCards(filter: { " + spelling + " }) { title } }")
-        assert data == expected
-        assert len(ctx.captured_queries) == 1
+    with CaptureQueriesContext(connection) as ctx:
+        data = _graphql_data("query { allCards(filter: { " + where + " }) { title } }")
+    assert data == {"allCards": [{"title": title} for title in titles]}
+    sql = captured_sql(ctx)
+    assert table_reads(sql, *_CARD_TABLES) == _ONE_CARD_STATEMENT, sql
 
 
 @pytest.mark.django_db
@@ -1415,8 +1438,8 @@ async def test_async_decisions_connection_refuses_an_unbindable_temporal_filter(
 
 
 #: ``allCards``, a plain ``def`` root whose resolver calls ``CardFilter.apply_sync`` /
-#: ``CardOrder.apply_sync`` and returns the lazy queryset, as (document, response,
-#: statements): bare with a planned forward relation, with a related filter, and ordered.
+#: ``CardOrder.apply_sync`` and returns the lazy queryset, as (document, response): bare
+#: with a planned forward relation, with a related filter, and ordered.
 _PLAIN_CARD_ROOT_CASES = [
     pytest.param(
         "{ allCards { number status { key } } }",
@@ -1426,31 +1449,27 @@ _PLAIN_CARD_ROOT_CASES = [
                 {"number": 24, "status": {"key": "todo"}},
             ],
         },
-        1,
         id="planned-relation",
     ),
     pytest.param(
         '{ allCards(filter: { status: { key: { exact: "done" } } }) { number title } }',
         {"allCards": [{"number": 21, "title": "Filtering subsystem"}]},
-        1,
         id="related-filter",
     ),
     pytest.param(
         "{ allCards(orderBy: [{ number: DESC }]) { number } }",
         {"allCards": [{"number": 24}, {"number": 21}]},
-        1,
         id="order",
     ),
 ]
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("document", "expected", "statements"), _PLAIN_CARD_ROOT_CASES)
+@pytest.mark.parametrize(("document", "expected"), _PLAIN_CARD_ROOT_CASES)
 async def test_async_all_cards_answers_as_the_sync_view(
     record_compiled_sql: RecordCompiledSql,
     document: str,
     expected: JSONObject,
-    statements: int,
 ) -> None:
     """``allCards`` answers on the async view as on the sync one, statement for statement.
 
@@ -1473,7 +1492,7 @@ async def test_async_all_cards_answers_as_the_sync_view(
     assert result.response.status_code == 200
     assert response_json(result.response) == {"data": expected}
     assert sync_payload == {"data": expected}
-    assert len(recorded) == statements, recorded
+    assert table_reads(recorded, *_CARD_TABLES) == _ONE_CARD_STATEMENT, recorded
     assert async_sql == recorded
 
 

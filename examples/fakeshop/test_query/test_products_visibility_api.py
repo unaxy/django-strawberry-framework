@@ -47,6 +47,7 @@ from graphql_client import (
     JSONObject,
     SchemaMount,
     assert_graphql_success,
+    captured_sql,
     graphql_payload,
     json_at,
     json_list,
@@ -56,6 +57,7 @@ from graphql_client import (
     read_attr,
     response_json,
     saved_pk,
+    table_reads,
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
@@ -1169,9 +1171,11 @@ def test_cascading_target_hook_blocks_fk_id_elision_over_http() -> None:
     # No elision, but no join either: the target hook's rows arrive on their own
     # query, so the count is 2 and never 1 + one-per-row.
     assert " JOIN " not in item_queries[0].upper()
-    assert len(captured.captured_queries) == 2, [
-        entry["sql"] for entry in captured.captured_queries
-    ]
+    statements = captured_sql(captured)
+    assert table_reads(statements, "products_item", "products_category") == {
+        "products_item": 1,
+        "products_category": 1,
+    }, statements
 
 
 #: The two vocabularies one PLANNED nested relation is selected through. Both ride

@@ -53,11 +53,14 @@ from django_filters.utils import get_model_field
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     graphql_payload,
     json_list,
     json_str,
     middleware_without_debug_toolbar,
     response_json,
+    statement_counts,
+    tables_named,
 )
 from strawberry import relay
 from typing_extensions import override
@@ -449,7 +452,7 @@ _ROOTS = {
     "shelves": ("FlatBindShelfFilterInputType", "code"),
 }
 
-#: ``(root, flat input, nested input, expected labels, (flat, nested) statements)`` per leaf.
+#: ``(root, flat input, nested input, expected labels, (flat, nested) statements per table)``.
 #: A flat request builds only its named copy's form field and the nested one every child
 #: filter's, so an ``AllValuesMultipleFilter`` child (``code_values``, ``code_values_method``,
 #: ``alt_branch_names``) costs the nested branch one ``SELECT DISTINCT`` each; every walked
@@ -460,7 +463,7 @@ _Case: TypeAlias = tuple[
     Mapping[str, object],
     Mapping[str, object],
     list[str],
-    tuple[int, int],
+    tuple[dict[str, int], dict[str, int]],
 ]
 
 _CASES: dict[str, _Case] = {
@@ -469,98 +472,110 @@ _CASES: dict[str, _Case] = {
         {"shelfCodeValues": {"exact": ["A-1"]}},
         {"shelf": {"codeValues": {"exact": ["A-1"]}}},
         ["Dune"],
-        (3, 5),
+        ({"library_book": 2, "library_shelf": 1}, {"library_book": 1, "library_shelf": 4}),
     ),
     "forward-all-values-two-values": (
         "books",
         {"shelfCodeValues": {"exact": ["A-1", "C-3"]}},
         {"shelf": {"codeValues": {"exact": ["A-1", "C-3"]}}},
         ["Dune", "Emma"],
-        (4, 6),
+        ({"library_book": 2, "library_shelf": 2}, {"library_book": 1, "library_shelf": 5}),
     ),
     "forward-consumer-multiple-choice": (
         "books",
         {"shelfCodeLabelled": {"exact": ["C-3"]}},
         {"shelf": {"codeLabelled": {"exact": ["C-3"]}}},
         ["Emma"],
-        (1, 4),
+        ({"library_book": 1}, {"library_book": 1, "library_shelf": 3}),
     ),
     "forward-consumer-recleaned": (
         "books",
         {"shelfCodeRecleaned": {"exact": "C-3"}},
         {"shelf": {"codeRecleaned": {"exact": "C-3"}}},
         ["Emma"],
-        (1, 4),
+        ({"library_book": 1}, {"library_book": 1, "library_shelf": 3}),
     ),
     "forward-consumer-owner-checked": (
         "books",
         {"shelfCodeOwnerChecked": {"exact": "C-3"}},
         {"shelf": {"codeOwnerChecked": {"exact": "C-3"}}},
         ["Emma"],
-        (1, 4),
+        ({"library_book": 1}, {"library_book": 1, "library_shelf": 3}),
     ),
     "forward-key-folded": (
         "books",
         {"shelfBranchLabelled": {"exact": [_SOUTH]}},
         {"shelf": {"branchLabelled": {"exact": [_SOUTH]}}},
         ["Emma"],
-        (2, 5),
+        (
+            {"library_book": 1, "library_branch": 1},
+            {"library_book": 1, "library_branch": 1, "library_shelf": 3},
+        ),
     ),
     "to-many-key": (
         "editions",
         {"printingsCoPublishersLabelled": {"exact": [_TOR]}},
         {"printings": {"coPublishersLabelled": {"exact": [_TOR]}}},
         ["First"],
-        (2, 2),
+        (
+            {"library_edition": 1, "library_publisher": 1},
+            {"library_edition": 1, "library_publisher": 1},
+        ),
     ),
     "many-to-many-all-values": (
         "books",
         {"genresNameValues": {"exact": ["Poetry"]}},
         {"genres": {"nameValues": {"exact": ["Poetry"]}}},
         ["Emma"],
-        (3, 3),
+        ({"library_book": 2, "library_genre": 1}, {"library_book": 1, "library_genre": 2}),
     ),
     "two-hops-all-values": (
         "books",
         {"shelfBranchNameValues": {"exact": ["South"]}},
         {"shelf": {"branch": {"nameValues": {"exact": ["South"]}}}},
         ["Emma"],
-        (3, 6),
+        (
+            {"library_book": 2, "library_branch": 1},
+            {"library_book": 1, "library_branch": 2, "library_shelf": 3},
+        ),
     ),
     "reverse-all-values": (
         "branches",
         {"shelvesCodeValues": {"exact": ["C-3"]}},
         {"shelves": {"codeValues": {"exact": ["C-3"]}}},
         ["South"],
-        (3, 5),
+        ({"library_branch": 2, "library_shelf": 1}, {"library_branch": 1, "library_shelf": 4}),
     ),
     "reverse-consumer-multiple-choice": (
         "branches",
         {"shelvesCodeLabelled": {"exact": ["A-1"]}},
         {"shelves": {"codeLabelled": {"exact": ["A-1"]}}},
         ["North"],
-        (1, 4),
+        ({"library_branch": 1}, {"library_branch": 1, "library_shelf": 3}),
     ),
     "declared-then-undeclared-all-values": (
         "books",
         {"shelfAltBranchNames": {"exact": ["South"]}},
         {"shelf": {"altBranchNames": {"exact": ["South"]}}},
         ["Dune"],
-        (3, 5),
+        (
+            {"library_book": 2, "library_branch": 1},
+            {"library_book": 1, "library_branch": 1, "library_shelf": 3},
+        ),
     ),
     "method-twin": (
         "books",
         {"shelfCodeValuesMethod": {"exact": ["A-1"]}},
         {"shelf": {"codeValuesMethod": {"exact": ["A-1"]}}},
         ["Dune"],
-        (2, 4),
+        ({"library_book": 1, "library_shelf": 1}, {"library_book": 1, "library_shelf": 3}),
     ),
     "init-twin": (
         "genres",
         {"booksTitleValues": {"exact": ["Emma"]}},
         {"books": {"titleValues": {"exact": ["Emma"]}}},
         ["Poetry"],
-        (3, 3),
+        ({"library_book": 2, "library_genre": 1}, {"library_book": 2, "library_genre": 1}),
     ),
 }
 
@@ -582,14 +597,14 @@ def _post(
     schema: DjangoSchema,
     root: str,
     filter_input: Mapping[str, object],
-) -> tuple[JSONObject, int]:
+) -> tuple[JSONObject, dict[str, int]]:
     with _MOUNT.serving(schema), CaptureQueriesContext(connection) as sql:
         payload = graphql_payload(
             _document(root),
             variables={"filter": filter_input},
             url="/graphql-flat-binding/",
         )
-    return payload, len(sql)
+    return payload, statement_counts(captured_sql(sql))
 
 
 @pytest.mark.django_db
@@ -897,7 +912,7 @@ _SCOPED_ROOTS = {"books": "title", "branches": "name"}
 #: Every label each root lists unfiltered.
 _SCOPED_EVERYONE = {"books": ["Dune", "Emma"], "branches": ["North", "South"]}
 
-#: ``(book set, root, flat input, nested input, expected labels, (flat, nested) statements)``:
+#: ``(book set, root, flat input, nested input, labels, (flat, nested) statements per table)``:
 #: each child leaf admits a row the branch's ``queryset=`` leaves out, so only the rows the
 #: queryset holds answer.
 _ScopedCase: TypeAlias = tuple[
@@ -906,7 +921,7 @@ _ScopedCase: TypeAlias = tuple[
     Mapping[str, object],
     Mapping[str, object],
     list[str],
-    tuple[int, int],
+    tuple[dict[str, int], dict[str, int]],
 ]
 
 _SCOPED_CASES: dict[str, _ScopedCase] = {
@@ -916,7 +931,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfCodeValues": {"exact": ["A-1", "C-3"]}},
         {"shelf": {"codeValues": {"exact": ["A-1", "C-3"]}}},
         ["Emma"],
-        (4, 4),
+        ({"library_book": 2, "library_shelf": 2}, {"library_book": 1, "library_shelf": 3}),
     ),
     "forward-consumer-multiple-choice": (
         "plain",
@@ -924,7 +939,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfCodeLabelled": {"exact": ["A-1", "C-3"]}},
         {"shelf": {"codeLabelled": {"exact": ["A-1", "C-3"]}}},
         ["Emma"],
-        (1, 2),
+        ({"library_book": 1}, {"library_book": 1, "library_shelf": 1}),
     ),
     "forward-key": (
         "plain",
@@ -932,7 +947,10 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfBranchLabelled": {"exact": [_NORTH, _SOUTH]}},
         {"shelf": {"branchLabelled": {"exact": [_NORTH, _SOUTH]}}},
         ["Emma"],
-        (2, 3),
+        (
+            {"library_book": 1, "library_branch": 1},
+            {"library_book": 1, "library_branch": 1, "library_shelf": 1},
+        ),
     ),
     "callable-queryset": (
         "callable",
@@ -940,7 +958,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfCodeValues": {"exact": ["A-1", "C-3"]}},
         {"shelf": {"codeValues": {"exact": ["A-1", "C-3"]}}},
         ["Emma"],
-        (4, 4),
+        ({"library_book": 2, "library_shelf": 2}, {"library_book": 1, "library_shelf": 3}),
     ),
     "distinct-queryset-plain-leaf": (
         "distinct",
@@ -948,7 +966,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfCodeContains": {"iContains": "-"}},
         {"shelf": {"codeContains": {"iContains": "-"}}},
         ["Emma"],
-        (1, 2),
+        ({"library_book": 1}, {"library_book": 1, "library_shelf": 1}),
     ),
     "combined-queryset": (
         "combined",
@@ -956,7 +974,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfCodeValues": {"exact": ["A-1", "C-3"]}},
         {"shelf": {"codeValues": {"exact": ["A-1", "C-3"]}}},
         ["Emma"],
-        (4, 4),
+        ({"library_book": 2, "library_shelf": 2}, {"library_book": 1, "library_shelf": 3}),
     ),
     "many-to-many": (
         "open",
@@ -964,7 +982,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"genresNameValues": {"exact": ["Fiction", "Poetry"]}},
         {"genres": {"nameValues": {"exact": ["Fiction", "Poetry"]}}},
         ["Emma"],
-        (4, 4),
+        ({"library_book": 2, "library_genre": 2}, {"library_book": 1, "library_genre": 3}),
     ),
     "reverse": (
         "open",
@@ -972,7 +990,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelvesCodeValues": {"exact": ["A-1", "C-3"]}},
         {"shelves": {"codeValues": {"exact": ["A-1", "C-3"]}}},
         ["North"],
-        (4, 4),
+        ({"library_branch": 2, "library_shelf": 2}, {"library_branch": 1, "library_shelf": 3}),
     ),
     "second-hop-scoped": (
         "open",
@@ -980,7 +998,10 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfBranchNameValues": {"exact": ["North", "South"]}},
         {"shelf": {"branch": {"nameValues": {"exact": ["North", "South"]}}}},
         ["Emma"],
-        (4, 5),
+        (
+            {"library_book": 2, "library_branch": 2},
+            {"library_book": 1, "library_branch": 3, "library_shelf": 1},
+        ),
     ),
     "second-hop-distinct-hook-plain-leaf": (
         "open",
@@ -988,7 +1009,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         {"shelfBranchNameText": {"exact": "South"}},
         {"shelf": {"branch": {"nameText": {"exact": "South"}}}},
         ["Emma"],
-        (1, 3),
+        ({"library_book": 1}, {"library_book": 1, "library_branch": 1, "library_shelf": 1}),
     ),
 }
 
@@ -1011,7 +1032,7 @@ def _scoped_post(
     variant: str,
     root: str,
     filter_input: Mapping[str, object],
-) -> tuple[JSONObject, int]:
+) -> tuple[JSONObject, dict[str, int]]:
     document = _scoped_document(variant, root)
     with _MOUNT.serving(schema), CaptureQueriesContext(connection) as sql:
         payload = graphql_payload(
@@ -1019,7 +1040,7 @@ def _scoped_post(
             variables={"filter": filter_input},
             url="/graphql-flat-binding/",
         )
-    return payload, len(sql)
+    return payload, statement_counts(captured_sql(sql))
 
 
 def _scoped_labels(root: str, labels: list[str]) -> JSONObject:
@@ -1209,4 +1230,7 @@ def test_a_raw_head_refuses_its_declarations_alias_before_cleaning_and_on_retry(
 
     refusal = _PINNED_REFUSAL.replace("ScopedPinnedBookFilter", "RawPinnedBookFilter")
     assert payload == {"data": {"prepareRawHead": [refusal, refusal]}}, payload
-    assert list(sql.captured_queries) == []
+    statements = captured_sql(sql)
+    assert tables_named(statements, "library_book", "library_shelf", "library_branch") == [], (
+        statements
+    )

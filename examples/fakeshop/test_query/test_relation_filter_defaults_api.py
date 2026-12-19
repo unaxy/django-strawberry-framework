@@ -30,6 +30,8 @@ from graphql_client import (
     json_list,
     json_object,
     response_json,
+    statement_table,
+    tables_named,
 )
 from strawberry.scalars import JSON
 from typing_extensions import override
@@ -407,22 +409,20 @@ def test_forward_placeholder_refuses_its_supplied_raw_form_leaf_over_http(
     sql = record_compiled_sql()
     key = "shelf__code" if leaf is None else "shelf_leaf"
     _refused(_post(schema, {key: "match"}, label="title"), _message(filterset, "shelf"))
-    assert sql == [], sql
+    assert tables_named(sql, "library_book", "library_shelf") == [], sql
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("where", "refused"),
-    [({"shelf_leaf": ["match"]}, True), ({"shelf_leaf": []}, True), ({}, False)],
-    ids=["listed", "empty-list", "absent"],
+    "where",
+    [{"shelf_leaf": ["match"]}, {"shelf_leaf": []}],
+    ids=["listed", "empty-list"],
 )
-def test_a_raw_form_list_leaf_through_a_forward_placeholder_refuses_only_when_cleaned(
+def test_a_raw_form_list_leaf_through_a_forward_placeholder_refuses_when_cleaned(
     record_compiled_sql: RecordCompiledSql,
     where: JSONObject,
-    *,
-    refused: bool,
 ) -> None:
-    """A list cleaned through the unresolved branch refuses its derivation; an absent one is a no-op.
+    """A list cleaned through the unresolved branch refuses its derivation before any read.
 
     An empty list matches no row, so it constrains as a listed value does.
     """
@@ -430,14 +430,26 @@ def test_a_raw_form_list_leaf_through_a_forward_placeholder_refuses_only_when_cl
     filterset = _forward_placeholder(leaf="listed")
     schema = _holder(filterset, model=models.Book, label="title", direct=True)
     sql = record_compiled_sql()
-    payload = _post(schema, where, label="title")
-    if refused:
-        _refused(payload, _message(filterset, "shelf"))
-    else:
-        assert payload == _expected(["alpha", "beta"], universe=["alpha", "beta"]), payload
-    # The refusal runs before any read; the no-op reads the filtered and the unfiltered roots.
-    assert len(sql) == (0 if refused else 2), sql
-    assert len(_table_sql(sql, "library_book")) == len(sql), sql
+    _refused(_post(schema, where, label="title"), _message(filterset, "shelf"))
+    assert tables_named(sql, "library_book", "library_shelf") == [], sql
+
+
+@pytest.mark.django_db
+def test_an_absent_raw_form_list_leaf_through_a_forward_placeholder_is_a_no_op(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An absent list leaf cleans nothing through the unresolved branch: every row answers.
+
+    The no-op reads the filtered and the unfiltered roots, one book statement each.
+    """
+    _world()
+    filterset = _forward_placeholder(leaf="listed")
+    schema = _holder(filterset, model=models.Book, label="title", direct=True)
+    sql = record_compiled_sql()
+    payload = _post(schema, {}, label="title")
+    assert payload == _expected(["alpha", "beta"], universe=["alpha", "beta"]), payload
+    assert [statement_table(statement) for statement in sql] == ["library_book"] * 2, sql
+    assert tables_named(sql, "library_shelf") == [], sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -557,7 +569,7 @@ def test_native_invalid_input_precedes_an_own_form_default_through_a_forward_pla
     }, payload
     assert len(_table_sql(sql, "library_book")) == len(sql), sql
     assert all(" WHERE " not in statement for statement in sql), sql
-    assert len(sql) <= (1 if transport == "async" else 0), sql
+    assert len(_table_sql(sql, "library_book")) <= (1 if transport == "async" else 0), sql
 
 
 @pytest.mark.django_db

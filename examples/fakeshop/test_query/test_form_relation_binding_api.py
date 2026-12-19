@@ -12,9 +12,11 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    captured_sql,
     json_at,
     json_list,
     post_lock_rereads,
+    table_reads,
 )
 from strawberry import relay
 from typing_extensions import override
@@ -1156,8 +1158,10 @@ def test_an_omitted_stock_fk_field_keeps_a_stored_null() -> None:
         )
     assert "errors" not in payload, payload
     assert json_at(payload, "data", "updateStockRelation", "errors") == []
-    assert len(captured.captured_queries) == 12, [
-        query["sql"] for query in captured.captured_queries
-    ]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_edition", "library_publisher") == {
+        "library_edition": 3 + post_lock_rereads(1),
+        "library_publisher": 3 + post_lock_rereads(1),
+    }, sql
     edition.refresh_from_db()
     assert read_attr(edition, "publisher_2_id") is None

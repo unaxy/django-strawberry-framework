@@ -53,11 +53,14 @@ from graphql import GraphQLResolveInfo
 from graphql_client import (
     JSONObject,
     async_schema_view,
+    captured_sql,
     json_list,
     json_object,
     post_graphql,
     response_json,
     schema_view,
+    table_reads,
+    tables_named,
 )
 from strawberry.extensions import SchemaExtension
 from typing_extensions import override
@@ -244,7 +247,12 @@ def test_a_passed_deadline_stops_a_nested_forward_single_before_its_lazy_load() 
             post_graphql("{ handItems { name category { name } } }", url="/rd-hand-deadline/"),
         )
     _deadline_rejection(payload)
-    assert len(captured.captured_queries) == 1, [q["sql"] for q in captured.captured_queries]
+    sql = captured_sql(captured)
+    # The item type's visibility names the category table inside the item statement.
+    assert table_reads(sql, "products_item", "products_category") == {
+        "products_item": 1,
+        "products_category": 0,
+    }, sql
 
 
 @pytest.mark.django_db
@@ -257,7 +265,9 @@ def test_a_passed_deadline_stops_a_nested_reverse_o2o_before_its_lazy_load() -> 
             post_graphql("{ handVenues { name venuebadge { code } } }", url="/rd-hand-deadline/"),
         )
     _deadline_rejection(payload)
-    assert len(captured.captured_queries) == 1, [q["sql"] for q in captured.captured_queries]
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_venue") == {"library_venue": 1}, sql
+    assert tables_named(sql, "library_venuebadge") == [], sql
 
 
 @pytest.mark.django_db(transaction=True)

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     import strawberry
     from django.http import HttpRequest, HttpResponseBase
     from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
+    from django.test.utils import CaptureQueriesContext
 
 #: A parsed GraphQL JSON object (response envelope, ``data``, or variables). Its members are
 #: ``object``: read a nested member through :func:`json_at` / :func:`json_object` /
@@ -213,6 +214,74 @@ class RecordCompiledSql(Protocol):
     def __call__(self, table: str = "", /) -> list[str]:
         """Start recording; every statement when ``table`` is empty."""
         ...
+
+
+#: A top-level token of a statement: a quoted literal (skipped), a parenthesis, or the
+#: quoted table a ``FROM`` / ``INTO`` / ``UPDATE`` names.
+_STATEMENT_TABLE_TOKEN = re.compile(r"'(?:[^']|'')*'|[()]|\b(?:FROM|INTO|UPDATE)\s+\"([^\"]+)\"")
+
+
+def captured_sql(captured: CaptureQueriesContext) -> list[str]:
+    """Return the SQL of every statement a ``CaptureQueriesContext`` captured, in order."""
+    return [entry["sql"] for entry in captured.captured_queries]
+
+
+def statement_table(sql: str) -> str:
+    """Return the table a statement reads or writes at its top level, unquoted.
+
+    ``SELECT ... FROM "t" INNER JOIN "u" ...`` and ``DELETE FROM "t"`` read as ``t``,
+    ``INSERT INTO "t"`` and ``UPDATE "t"`` as ``t``: the first table named at the shallowest
+    parenthesis depth, so a subquery or ``EXISTS`` table is not the statement's own while
+    ``SELECT COUNT(*) FROM (SELECT ... FROM "t") subquery`` still reads as ``t``. ``""``
+    for a statement naming none (``SAVEPOINT``, ``RELEASE``).
+    """
+    depth = 0
+    found = ""
+    found_depth = -1
+    for match in _STATEMENT_TABLE_TOKEN.finditer(sql):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif match.group(1) is not None and (found_depth < 0 or depth < found_depth):
+            found, found_depth = match.group(1), depth
+    return found
+
+
+def table_reads(sqls: Iterable[str], *tables: str) -> dict[str, int]:
+    """Count, for each of ``tables``, the statements whose top-level table it is.
+
+    The per-table form of a statement count (test manual "Anatomy of a live test"): a
+    row asserts ``table_reads(sql, "a", "b") == {"a": 1, "b": 2}``, never ``len(sql)``.
+    """
+    roots = [statement_table(sql) for sql in sqls]
+    return {table: roots.count(table) for table in tables}
+
+
+def statement_counts(sqls: Iterable[str]) -> dict[str, int]:
+    """Count every statement under its own table, or under its verb when it names none.
+
+    The every-statement form: a row asserting the whole mapping pins each table's reads
+    and writes and that no other table was the subject of a statement (``SAVEPOINT`` /
+    ``RELEASE`` statements count under their verb, so a write's transaction frame stays
+    pinned too).
+    """
+    counts: dict[str, int] = {}
+    for sql in sqls:
+        key = statement_table(sql) or sql.split()[0]
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def tables_named(sqls: Iterable[str], *tables: str) -> list[str]:
+    """Return those of ``tables`` some statement names anywhere, a join or subquery included.
+
+    The "nothing else ran" form: a row asserts ``tables_named(sql, "a", "b") == []`` for
+    each table in play the request must not read.
+    """
+    statements = list(sqls)
+    return [table for table in tables if any(f'"{table}"' in sql for sql in statements)]
 
 
 def statement_shapes(sqls: Sequence[str]) -> list[str]:
