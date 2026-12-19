@@ -7031,8 +7031,7 @@ class FilterSet(
 
         A cached owner can be used immediately. Otherwise the caller awaits
         outside this worker and resumes this same instance and form; a sync caller
-        (``resolve``) acquires the owners here and binds its postclean ones too, a
-        suppressed one installing no disabled initial parser before that bind.
+        (``resolve``) acquires the owners here and binds its postclean ones too.
         """
         _ = self._preflight_form()
         fields = self._missing_comparison_fields(self.form)
@@ -7049,8 +7048,6 @@ class FilterSet(
             self._refresh_materialized_form_comparisons()
             _ = self._native_form()
             return (), True
-        if resolve and self._suppress_new_bind_hooks:
-            names = ()
         bind_hops = self._finish_known_annotation_validation(names, defer_bind=not resolve)
         return bind_hops, not bind_hops
 

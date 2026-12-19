@@ -9381,3 +9381,122 @@ def test_a_raw_logical_domain_suppresses_new_owners_once_an_earlier_arm_has_fini
     )
     payload = _post(schema, {"or": arms}, transport="sync", selection="label")
     assert calls == owner_calls, payload
+
+
+_INVALID_SIBLING_ANSWER: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": "Invalid filter input",
+            "locations": [{"line": 1, "column": 24}],
+            "path": ["rows"],
+            "extensions": {
+                "code": "FILTER_INVALID",
+                "errors": {
+                    "or_2__amount": [
+                        {
+                            "message": "Ensure this value is less than or equal to 1e+50.",
+                            "code": "max_value",
+                        },
+                    ],
+                },
+            },
+        },
+    ],
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("rebuilt", [False, True], ids=["reused", "rebuilt"])
+@pytest.mark.parametrize(
+    ("where", "answer"),
+    [
+        pytest.param(
+            {"label": "of-child", "or": [{"label": "of-child"}, {"label": "other"}, _BAD]},
+            _INVALID_SIBLING_ANSWER,
+            id="invalid-sibling",
+        ),
+        pytest.param(
+            {"amount": "1e51", "lag_initial": "1 00:00:00", "or": [{"label": "of-child"}]},
+            {"data": {"rows": [{"label": "of-child"}]}},
+            id="invalid-root",
+        ),
+    ],
+)
+def test_a_raw_arm_rebuilt_under_a_native_error_cleans_its_disabled_initial(
+    *,
+    rebuilt: bool,
+    where: JSONObject,
+    answer: JSONObject,
+) -> None:
+    """A raw arm a consumer ``__init__`` rebuilds cleans a disabled initial as the annotation.
+
+    A native error, the root's or a later sibling's, suppresses new bind-only owners on every
+    arm. The arm the ``.qs`` read builds again over its constrained rows, because its
+    ``__init__`` replaced the queryset handed to it, still cleans the disabled initial list
+    as the cached owner's duration annotation, as the reused arm does: the invalid sibling
+    answers its ``FILTER_INVALID``, an invalid root applies only the leaves that cleaned, and
+    the owner's hook runs once.
+    """
+    kept = cleaned_specimen("kept", kept=True)
+    child = cleaned_specimen("child", kept=True)
+    child.parent = kept
+    child.occurred_at = kept.occurred_at + datetime.timedelta(days=1)
+    child.save(update_fields=["parent", "occurred_at"])
+    scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
+    scalar_models.NullableScalarSpecimen.objects.create(label="other", partner=kept)
+    calls: list[str] = []
+
+    class InitialForm(Form):
+        def __init__(
+            self,
+            data: dict[str, object] | QueryDict | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            if "label" in self.data:
+                field = self.fields["lag_initial"]
+                field.disabled = True
+                field.initial = ["1 00:00:00"]
+
+    class Criteria(FilterSet):
+        lag_initial = ListFilter(field_name="partner__lag", lookup_expr="in")
+        label = CharFilter(field_name="label")
+        amount = NumberFilter(field_name="signed_big", lookup_expr="gt")
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = []
+            form = InitialForm
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data, queryset, request=request, prefix=prefix)
+            if rebuilt:
+                self.queryset = self.queryset.all()
+
+    target = make_django_type(
+        "RebuiltArmDisabledInitialTarget",
+        scalar_models.ScalarSpecimen,
+        ("label",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_annotating_hook(calls))},
+    )
+    schema = _schema(
+        Criteria,
+        scalar_models.NullableScalarSpecimen,
+        transport="sync",
+        fields=("label",),
+        targets=(target,),
+        direct=True,
+    )
+    payload = _post(schema, where, transport="sync", selection="label")
+    assert payload == answer, payload
+    assert calls == ["default"]
