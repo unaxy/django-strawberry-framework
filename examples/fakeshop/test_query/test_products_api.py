@@ -7720,6 +7720,52 @@ def test_soft_delete_override_returning_none_deletes_through_the_mutation_over_h
 
 
 @pytest.mark.django_db
+def test_soft_delete_of_an_item_deleted_after_authorization_is_conflict_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+    delete_after_authorization: DeleteAfterAuthorization,
+) -> None:
+    """A soft-delete ``deleteItem`` whose row is deleted after authorization is ``conflict``.
+
+    The ``delete()`` override reports no count, so only the snapshot re-fetch can tell
+    the located row is gone (``django_strawberry_framework/mutations/resolvers.py::
+    _delete_write_step``): the payload carries the ``conflict`` envelope with a null
+    ``node``, the override never runs (its ``save()`` would re-``INSERT`` the vanished
+    row), and the transaction rolls back with the row and its cascaded entries stored
+    as before. ``test_soft_delete_override_returning_none_deletes_through_the_mutation_over_http``
+    is the present-row control, answered as a success.
+    """
+    create_users(1)
+    seed_data(1)
+    item = models.Item.objects.earliest("pk")
+    before = _stored_item(item.pk)
+    assert before[1] > 0
+    client = _login_with_perm("staff_1", "delete_item")
+    soft_deleted: list[int | None] = []
+
+    def _soft_delete(self: models.Item, using: str | None = None, **_kwargs: object) -> None:
+        soft_deleted.append(self.pk)
+        self.is_private = True
+        self.save(using=using)
+
+    monkeypatch.setattr(models.Item, "delete", _soft_delete)
+    delete_after_authorization(
+        products_schema.DeleteItem,
+        lambda: models.Item._base_manager.filter(pk=item.pk).delete(),
+    )
+
+    response = _post_graphql(
+        "mutation($id: ID!) { deleteItem(id: $id) { node { name } errors { field messages codes } } }",
+        client=client,
+        variables={"id": _global_id("products.item", item.pk)},
+    )
+
+    payload = response_json(response)
+    assert payload == {"data": {"deleteItem": {"node": None, "errors": CONFLICT_ERRORS}}}
+    assert soft_deleted == []
+    assert _stored_item(item.pk) == before
+
+
+@pytest.mark.django_db
 def test_visibility_hook_switching_aliases_fails_closed_over_http(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

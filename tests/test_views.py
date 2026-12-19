@@ -1,10 +1,9 @@
 """Package-tier contracts for the package's Django GraphQL views.
 
-These tests cover the view contracts in spec-046 Decision 13, including
-subscription frames on a dedicated schema. Project middleware, ``ALLOWED_HOSTS``,
-CSRF, security headers, cache policy, exact routing and per-mount IDE / GET
-controls are exercised over fakeshop's real
-``/graphql/`` in ``examples/fakeshop/test_query/test_transport_api.py``.
+These tests cover the view contracts in spec-046 Decision 13. Project middleware,
+``ALLOWED_HOSTS``, CSRF, security headers, cache policy, exact routing and per-mount
+IDE / GET controls are exercised over fakeshop's real ``/graphql/`` in
+``examples/fakeshop/test_query/test_transport_api.py``.
 
 What stays here:
 
@@ -39,8 +38,13 @@ What stays here:
   ``json.JSONDecodeError``'s ``__cause__``, the untouched ``UnicodeDecodeError``
   subclass, and a consumer ``decode_json`` that delegates to upstream through
   ``super()`` still getting the translation;
-- error masking on HTTP subscription frames (``multipart-subscription`` and
-  ``graphql-sse``) using a local subscription schema. Fakeshop has no subscription app.
+- two request-scope rows of ``GraphQLRequestBodyBoundaryMiddleware`` whose shape no
+  request through Django's handler produces, each docstring naming why.
+
+Error masking on HTTP subscription frames (``multipart-subscription`` and
+``graphql-sse``) is live in ``examples/fakeshop/test_query/test_error_policy_api.py``;
+the boundary request's scope and its restoration around a nested dispatch are live in
+``examples/fakeshop/test_query/test_transport_chain_api.py``.
 
 The schema is module-local and ORM-free: none of these contracts touches the
 database, so no ``django_db`` marker and no registry mutation.
@@ -61,7 +65,7 @@ import logging
 import sys
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Coroutine, Generator
+from collections.abc import Callable, Coroutine, Generator
 from io import BytesIO
 from typing import NoReturn, TypeAlias
 from unittest import mock
@@ -84,7 +88,6 @@ from django.http import (
     HttpResponseBase,
     HttpResponseForbidden,
     RawPostDataException,
-    StreamingHttpResponse,
     UnreadablePostError,
 )
 from django.middleware.csrf import CsrfViewMiddleware
@@ -99,7 +102,6 @@ from django.utils.functional import SimpleLazyObject
 from django.views import View
 from strawberry.django.views import AsyncGraphQLView, GraphQLView
 from strawberry.http.base import BaseView
-from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
 from typing_extensions import override
 
 import django_strawberry_framework
@@ -114,7 +116,6 @@ from django_strawberry_framework._boundary_ordering import (
     _boundary_middleware_request,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
-from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.middleware.request_body import (
     GraphQLRequestBodyBoundaryMiddleware,
@@ -416,74 +417,6 @@ async def test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_ause
     assert len(evaluating_threads) == 1
     assert evaluating_threads[0] != loop_thread
     assert auser_awaits == []
-
-
-#: The string an HTTP-streamed subscription event must not carry.
-_STREAMED_SENSITIVE = "streamed internal secret /srv/private/tenant-9.key"
-
-
-@strawberry.type
-class _StreamedEvent:
-    """One subscription event whose only field raises a plain exception."""
-
-    @strawberry.field
-    def boom(self) -> str | None:
-        """Raise the sensitive string, nullable so the event still arrives."""
-        raise ValueError(_STREAMED_SENSITIVE)
-
-
-@strawberry.type
-class _StreamedSubscription:
-    """The subscription root of the HTTP streaming rows."""
-
-    @strawberry.subscription
-    async def leaky(self) -> AsyncIterator[_StreamedEvent]:
-        """Emit one failing event."""
-        yield _StreamedEvent()
-
-
-@pytest.mark.parametrize(
-    ("protocol", "accept"),
-    [
-        pytest.param(
-            MULTIPART_SUBSCRIPTION_PROTOCOL,
-            'multipart/mixed;subscriptionSpec="1.0"',
-            id="multipart",
-        ),
-        pytest.param(GRAPHQL_SSE_PROTOCOL, "text/event-stream", id="sse"),
-    ],
-)
-async def test_an_http_streamed_subscription_event_carries_the_policy_message(
-    protocol: str,
-    accept: str,
-) -> None:
-    """An HTTP-streamed subscription frame is masked before the transport renders it.
-
-    ``subscription_protocols`` turns on Strawberry's HTTP stream transports, which
-    iterate ``schema.stream`` and render every frame themselves, so the error
-    policy's ``on_stream_result`` is the one seam a frame the stream yields passes through.
-    """
-    view = AsyncDjangoGraphQLView.as_view(
-        schema=django_strawberry_framework.DjangoSchema(
-            query=Query,
-            subscription=_StreamedSubscription,
-        ),
-        subscription_protocols=(protocol,),
-    )
-    request = AsyncRequestFactory().get(
-        "/graphql/",
-        {"query": "subscription { leaky { boom } }"},
-        headers={"Accept": accept},
-    )
-    request.user = AnonymousUser()
-
-    response = await view(request)
-
-    assert isinstance(response, StreamingHttpResponse)
-    body = b"".join([chunk async for chunk in response])
-    assert _STREAMED_SENSITIVE.encode() not in body
-    assert DEFAULT_ERROR_POLICY.message.encode() in body
-    assert DEFAULT_ERROR_POLICY.correlation_extension_key.encode() in body
 
 
 def test_module_exports_exactly_the_two_view_classes_and_stays_off_the_package_root() -> None:
@@ -2559,36 +2492,16 @@ def test_the_first_boundary_entry_is_the_one_the_ordering_is_measured_against() 
         assert GraphQLRequestBodyBoundaryMiddleware(_plain_view) is not None
 
 
-@pytest.mark.parametrize("raises", [False, True], ids=["response", "exception"])
-def test_nested_boundary_restores_the_enclosing_request(*, raises: bool) -> None:
-    response = HttpResponse()
-    caller = threading.get_ident()
-
-    def inner(request: HttpRequest) -> HttpResponse:
-        assert threading.get_ident() == caller
-        assert _boundary_middleware_request.get() is request
-        if raises:
-            raise RuntimeError("inner call failed")
-        return response
-
-    nested = GraphQLRequestBodyBoundaryMiddleware(inner)
-
-    def outer(request: HttpRequest) -> HttpResponse:
-        inner_request = RequestFactory().get("/inner/")
-        if raises:
-            with pytest.raises(RuntimeError, match="inner call failed"):
-                nested(inner_request)
-        else:
-            assert nested(inner_request) is response
-        assert _boundary_middleware_request.get() is request
-        return response
-
-    middleware = GraphQLRequestBodyBoundaryMiddleware(outer)
-    assert middleware(RequestFactory().get("/outer/")) is response
-    assert _boundary_middleware_request.get() is None
-
-
 async def test_sync_boundary_returns_an_awaitable_outside_the_request_scope() -> None:
+    """A sync boundary hands back a downstream awaitable unchanged, its scope already closed.
+
+    Not rung 3 or higher: Django's handler adapts every middleware to its chain's mode
+    and ``BaseHandler.check_response`` refuses a coroutine a sync view returns before
+    any middleware sees it, so no request gives a sync boundary an awaitable. The live
+    sibling for the scope a request sees is
+    ``examples/fakeshop/test_query/test_transport_chain_api.py::test_graphql_resolver_sees_the_current_boundary_request``.
+    """
+
     async def finish() -> HttpResponse:
         assert _boundary_middleware_request.get() is None
         return HttpResponse()
@@ -2604,6 +2517,16 @@ async def test_sync_boundary_returns_an_awaitable_outside_the_request_scope() ->
 
 
 async def test_cancelled_nested_boundary_restores_the_enclosing_request() -> None:
+    """A nested async boundary cancelled in its caller's task restores the enclosing request.
+
+    Not rung 3 or higher: a request sees cancellation only as the server cancelling its
+    whole task on a client disconnect, so the cancelled boundary is the outermost one;
+    a nested dispatch cancelled on its own runs as another task holding a copy of the
+    context, where restoring the outer request is unobservable. The live sibling, a
+    nested dispatch that answers or raises, is
+    ``examples/fakeshop/test_query/test_transport_chain_api.py::test_a_nested_dispatch_restores_the_enclosing_boundary_request``.
+    """
+
     async def inner(request: HttpRequest) -> NoReturn:
         await asyncio.sleep(0)
         assert _boundary_middleware_request.get() is request

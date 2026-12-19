@@ -11,7 +11,8 @@ global_id_for; alternate spellings and uncoercible literals are deliberate input
 Two NodeID limits are pinned as they answer: the id emitted for a blank NodeID column value
 is refused ``GLOBALID_INVALID`` like any empty node id, and a NodeID naming a model property
 is emitted while the default refetch's filter on that name raises Django's ``FieldError``,
-answered as the unexpected-error message.
+answered as the unexpected-error message. A NodeID value two rows share names the same
+row, the later by pk, for ``node(id:)`` and for an update by that id.
 
 The unconstrained decimal and datetime primary keys have no shipped equivalent.
 Their function-local models use real temporary tables and native HTTP requests.
@@ -83,6 +84,8 @@ from strawberry.types.cast import get_strawberry_type_cast
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoMutation,
+    DjangoMutationField,
     DjangoNodeField,
     DjangoNodesField,
     DjangoSchema,
@@ -682,6 +685,102 @@ def test_the_id_emitted_for_a_blank_custom_node_id_is_refused_as_an_empty_node_i
     assert payload["data"] == {"node": None}
     error = json_object(json_list(payload, "errors")[0])
     assert json_object(error, "extensions") == {"code": "GLOBALID_INVALID"}
+
+
+def _shared_key_schema() -> tuple[DjangoSchema, type[DjangoType]]:
+    """Serve ``node`` and ``updateItem`` over an ``Item`` type keyed by its non-unique name."""
+
+    class ItemNode(DjangoType):
+        name: relay.NodeID[str]
+
+        class Meta:
+            model = Item
+            fields = ("id", "name", "description")
+            interfaces = (relay.Node,)
+
+    class UpdateItem(DjangoMutation):
+        class Meta:
+            model = Item
+            operation = "update"
+            fields = ("description",)
+            permission_classes = []
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+
+    @strawberry.type
+    class Mutation:
+        update_item = DjangoMutationField(UpdateItem)
+
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=Query,
+        mutation=Mutation,
+        config=strawberry_config(),
+        types=[ItemNode],
+    )
+    return schema, ItemNode
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("key", "read", "stored"),
+    [
+        ("dup", "second-row", ["first-row", "written", "only-row"]),
+        ("uniq", "only-row", ["first-row", "second-row", "written"]),
+    ],
+    ids=["shared-key", "unique-key"],
+)
+def test_a_node_id_value_names_the_same_row_for_reads_and_writes(
+    key: str,
+    read: str,
+    stored: list[str],
+) -> None:
+    """``node(id:)`` and an update by the same NodeID value read and write one row.
+
+    Two rows hold ``dup`` in the non-unique ``name`` column the type keys by. Both
+    lookups order an unordered queryset by pk (``types/relay.py::_node_lookup_order``)
+    and take the last matching row (``types/relay.py::_order_nodes`` for the read,
+    ``relay.py::_resolve_real_pks_batched`` for the write's id), so the read answers
+    the later row and the write changes only that row. A value one row holds names
+    that row on both paths.
+    """
+    services.seed_data(1)
+    first, second, only = Item.objects.order_by("pk")[:3]
+    for row, name, description in (
+        (first, "dup", "first-row"),
+        (second, "dup", "second-row"),
+        (only, "uniq", "only-row"),
+    ):
+        _ = Item.objects.filter(pk=row.pk).update(name=name, description=description)
+    schema, node_type = _shared_key_schema()
+    gid = global_id_for(node_type, key)
+
+    refetched = _post(
+        schema,
+        "query ($id: ID!) { node(id: $id) { ... on ItemNode { description } } }",
+        variables={"id": gid},
+    )
+    written = _post(
+        schema,
+        'mutation ($id: ID!) { updateItem(id: $id, data: { description: "written" }) '
+        "{ node { id description } errors { field } } }",
+        variables={"id": gid},
+    )
+
+    assert refetched == {"data": {"node": {"description": read}}}
+    assert written == {
+        "data": {"updateItem": {"node": {"id": gid, "description": "written"}, "errors": []}},
+    }
+    assert (
+        list(
+            Item.objects.filter(pk__in=[first.pk, second.pk, only.pk])
+            .order_by("pk")
+            .values_list("description", flat=True),
+        )
+        == stored
+    )
 
 
 @pytest.mark.django_db

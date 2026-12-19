@@ -2,7 +2,9 @@
 
 The sync and async GraphQL clients read ordinary JSON responses. The streaming
 tests use Django's ``AsyncClient`` to read ``graphql-sse`` events and distinguish
-a masked first frame from a stream ending without a further error entry.
+a masked first frame from a stream ending without a further error entry. A
+subscription's event frame is read the same way over ``graphql-sse`` and
+``multipart-subscription``, masked under the policy and unmasked when opted out.
 
 The cases cover three error classifications (spec-048 Decision 8):
 
@@ -48,7 +50,15 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Generator,
+    Iterator,
+    Mapping,
+)
 from functools import cache
 from logging import LogRecord
 from typing import TYPE_CHECKING, TypeAlias
@@ -61,8 +71,8 @@ from apps.products.services import create_users, seed_data
 from config import schema as config_schema
 from django.conf import settings
 from django.contrib.auth.models import Permission, User
-from django.http.response import HttpResponseBase
-from django.test import Client
+from django.http.response import HttpResponseBase, StreamingHttpResponse
+from django.test import AsyncClient, Client
 from django.test import override_settings as _override_settings
 from django.urls import include, path
 from graphql import GraphQLError
@@ -84,7 +94,7 @@ from graphql_client import (
 )
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
-from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL
+from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import (
@@ -427,6 +437,54 @@ STREAM_HOOK_MOUNT = "/ep-hook-sse/"
 STREAM_HOOK_OFF_MOUNT = "/ep-hook-sse-off/"
 
 
+@strawberry.type
+class _StreamedEvent:
+    """One subscription event whose only field raises a plain exception."""
+
+    @strawberry.field
+    def boom(self) -> str | None:
+        """Raise the sensitive string, nullable so the event still arrives."""
+        raise ValueError(_SENSITIVE)
+
+
+@strawberry.type
+class _StreamedSubscription:
+    """A subscription root emitting one failing event."""
+
+    @strawberry.subscription
+    async def leaky(self) -> AsyncIterator[_StreamedEvent]:
+        """Emit one failing event."""
+        yield _StreamedEvent()
+
+
+#: Each HTTP stream transport: its protocol and the ``Accept`` header selecting it.
+SUBSCRIPTION_TRANSPORTS = {
+    "multipart": (MULTIPART_SUBSCRIPTION_PROTOCOL, 'multipart/mixed;subscriptionSpec="1.0"'),
+    "sse": (GRAPHQL_SSE_PROTOCOL, "text/event-stream"),
+}
+
+
+def _subscription_view(
+    transport: str,
+    **schema_kwargs: Unpack[_ProbeSchemaOptions],
+) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
+    """The async view streaming ``_StreamedSubscription`` over one HTTP transport."""
+    return async_schema_view(
+        lambda: DjangoSchema(
+            query=_probe_query_type(),
+            subscription=_StreamedSubscription,
+            config=strawberry_config(),
+            **schema_kwargs,
+        ),
+        subscription_protocols=(SUBSCRIPTION_TRANSPORTS[transport][0],),
+    )
+
+
+def _subscription_mount(transport: str, *, policy: bool) -> str:
+    """The mount streaming the subscription over ``transport``, policy on or opted out."""
+    return f"/ep-subscription-{transport}{'' if policy else '-off'}/"
+
+
 #: The four spellings Strawberry accepts for an extension entry. A class and a
 #: fresh entry resolve to a new extension per operation; an instance and a
 #: factory returning a singleton resolve to ONE object every operation shares,
@@ -639,6 +697,16 @@ urlpatterns = [
         _probe_async_view(extensions=[_HookFailure], error_policy={"enabled": False}),
     ),
     path(STREAM_HOOK_MOUNT.lstrip("/"), _probe_stream_view(extensions=[_HookFailure])),
+    *(
+        path(
+            _subscription_mount(transport, policy=policy).lstrip("/"),
+            _subscription_view(transport)
+            if policy
+            else _subscription_view(transport, error_policy={"enabled": False}),
+        )
+        for transport in SUBSCRIPTION_TRANSPORTS
+        for policy in (True, False)
+    ),
     path(
         STREAM_HOOK_OFF_MOUNT.lstrip("/"),
         _probe_stream_view(extensions=[_HookFailure], error_policy={"enabled": False}),
@@ -1508,6 +1576,81 @@ def test_a_pass_through_policy_leaves_a_streamed_hook_failure_unconverted(
     assert str(raised) == _SENSITIVE
     assert _SENSITIVE not in body, body
     assert sse_next_payloads(body) == [], body
+
+
+async def _drain_subscription(transport: str, mount: str, received: bytearray) -> None:
+    """Keep every chunk the subscription stream sends over ``transport``."""
+    response = await AsyncClient().get(
+        mount,
+        {"query": "subscription { leaky { boom } }"},
+        headers={"Accept": SUBSCRIPTION_TRANSPORTS[transport][1]},
+    )
+    assert response.status_code == 200, response
+    assert isinstance(response, StreamingHttpResponse), response
+    async for chunk in response:
+        received.extend(chunk)
+
+
+def _subscription_payloads(transport: str, body: str) -> list[JSONObject]:
+    """The JSON payload of every event frame in a streamed subscription body."""
+    if transport == "sse":
+        return sse_next_payloads(body)
+    payloads: list[JSONObject] = []
+    for part in body.split("\r\n--graphql"):
+        _headers, separator, data = part.partition("\r\n\r\n")
+        frame = json_object(json_loads(data)) if separator else {}
+        if "payload" in frame:
+            payloads.append(json_object(frame, "payload"))
+    return payloads
+
+
+@pytest.mark.parametrize("transport", list(SUBSCRIPTION_TRANSPORTS))
+def test_a_streamed_subscription_event_carries_the_policy_message(transport: str) -> None:
+    """Each event frame of an HTTP-streamed subscription is masked before the transport renders it.
+
+    ``subscription_protocols`` turns on Strawberry's HTTP stream transports, which
+    iterate ``schema.stream`` and render every frame themselves, so the policy's
+    ``on_stream_result`` (``django_strawberry_framework/extensions/error_policy.py::
+    DjangoErrorPolicyExtension.on_stream_result``) is the one seam the event's
+    resolver error passes through: the frame keeps its ``data`` and ``path`` and
+    carries the policy message and a correlation id instead of the exception text.
+    """
+    received = bytearray()
+    asyncio.run(
+        _drain_subscription(transport, _subscription_mount(transport, policy=True), received),
+    )
+    body = received.decode()
+
+    assert _SENSITIVE not in body, body
+    payloads = _subscription_payloads(transport, body)
+    assert len(payloads) == 1, body
+    assert payloads[0]["data"] == {"leaky": {"boom": None}}, payloads
+    assert _masked_error(payloads[0])["path"] == ["leaky", "boom"]
+
+
+@pytest.mark.parametrize("transport", list(SUBSCRIPTION_TRANSPORTS))
+def test_an_opted_out_policy_leaves_a_streamed_subscription_event_unmasked(
+    transport: str,
+) -> None:
+    """With ``error_policy={"enabled": False}`` the event frame carries the exception text."""
+    received = bytearray()
+    asyncio.run(
+        _drain_subscription(transport, _subscription_mount(transport, policy=False), received),
+    )
+
+    payloads = _subscription_payloads(transport, received.decode())
+    assert payloads == [
+        {
+            "data": {"leaky": {"boom": None}},
+            "errors": [
+                {
+                    "message": _SENSITIVE,
+                    "locations": [{"line": 1, "column": 24}],
+                    "path": ["leaky", "boom"],
+                },
+            ],
+        },
+    ], payloads
 
 
 def _login_with_add_item(username: str = "staff_1") -> Client:

@@ -1164,9 +1164,11 @@ surface has one live home, so the rows live there:
   opt-out each leave a pre-frame exception to propagate without a new event.
 
 **HTTP subscription frames.**
-`tests/test_views.py::test_an_http_streamed_subscription_event_carries_the_policy_message`
+`examples/fakeshop/test_query/test_error_policy_api.py::test_a_streamed_subscription_event_carries_the_policy_message`
 checks the policy message on a failing event over both `multipart-subscription` and
-`graphql-sse` using a dedicated subscription schema.
+`graphql-sse` on a subscription mount beside fakeshop, and
+`test_an_opted_out_policy_leaves_a_streamed_subscription_event_unmasked` the exception
+text the same frame carries under the opt-out.
 
 **Consumer tier — `tests/test_routers.py`.** On both WebSocket protocols, a failing
 operation setup before the first frame produces one masked error with a correlation id

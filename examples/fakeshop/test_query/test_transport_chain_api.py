@@ -1,7 +1,8 @@
 """Live HTTP tests for configured middleware policies and GraphQL callback fallbacks.
 
 They also pin that a resolver's context request is the boundary middleware's current request
-while the operation runs, and that the middleware clears it afterwards.
+while the operation runs, that a request the resolver dispatches in-process leaves it current
+whether that request answers or raises, and that the middleware clears it afterwards.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import contextlib
 import functools
 import json
 from collections.abc import Awaitable, Callable, Coroutine, Generator
-from typing import IO
+from typing import IO, NoReturn
 
 import pytest
 import strawberry
@@ -44,11 +45,48 @@ _POLICY_CALLS: list[str] = []
 _UPLOAD_CALLS: list[str] = []
 
 
+def _nested_answer(request: HttpRequest) -> HttpResponse:
+    """Answer whether the boundary's current request is this nested one."""
+    scoped = _boundary_middleware_request.get() is request
+    return HttpResponse("answered in its own scope" if scoped else "answered unscoped")
+
+
+def _nested_raise(_request: HttpRequest) -> NoReturn:
+    """Fail the nested dispatch."""
+    raise RuntimeError("nested dispatch failed")
+
+
+#: Each nested in-process dispatch, by the route it is mounted at.
+_NESTED_ROUTES = {"answer": _nested_answer, "raise": _nested_raise}
+
+
+@strawberry.type
+class _NestedDispatch:
+    inner: str
+    outer_request_current: bool
+
+
 @strawberry.type
 class _Query:
     @strawberry.field
     def ping(self) -> str:
         return "pong"
+
+    @strawberry.field
+    def nested_dispatch(
+        self,
+        info: strawberry.Info[StrawberryDjangoContext, object],
+        outcome: str,
+    ) -> _NestedDispatch:
+        """Run an in-process request through the configured chain, then read the current one."""
+        try:
+            inner = Client().get(f"/graphql-chain/nested-{outcome}/").content.decode()
+        except RuntimeError as error:
+            inner = f"raised: {error}"
+        return _NestedDispatch(
+            inner=inner,
+            outer_request_current=_boundary_middleware_request.get() is info.context.request,
+        )
 
     @strawberry.field
     def request_is_current(self, info: strawberry.Info[StrawberryDjangoContext, object]) -> bool:
@@ -240,6 +278,10 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
             path(f"graphql-chain/marked-{route}/", callback)
             for route, callback in _MARKED_ROUTES.items()
         ),
+        *(
+            path(f"graphql-chain/nested-{route}/", callback)
+            for route, callback in _NESTED_ROUTES.items()
+        ),
         *_MOUNT.urlpatterns,
     ]
     _POLICY_CALLS.clear()
@@ -342,6 +384,41 @@ async def test_graphql_resolver_sees_the_current_boundary_request(*, is_async: b
         else:
             response = Client().get(url, query)
     assert response.json() == {"data": {"requestIsCurrent": True}}
+    assert _boundary_middleware_request.get() is None
+
+
+@pytest.mark.parametrize(
+    ("outcome", "inner"),
+    [("answer", "answered in its own scope"), ("raise", "raised: nested dispatch failed")],
+    ids=["response", "exception"],
+)
+def test_a_nested_dispatch_restores_the_enclosing_boundary_request(
+    outcome: str,
+    inner: str,
+) -> None:
+    """A request dispatched in-process from a resolver leaves the outer request current.
+
+    The resolver sends a second request through the configured chain on its own thread,
+    so the boundary scopes the nested request inside the outer one and, when the nested
+    call returns or raises, restores the outer request rather than clearing it
+    (``django_strawberry_framework/middleware/request_body.py::_request_scope``).
+    ``DEBUG_PROPAGATE_EXCEPTIONS`` lets the nested view's exception leave Django's
+    handler through the boundary instead of being converted to a 500 below it.
+    """
+    with (
+        _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]),
+        override_settings(DEBUG_PROPAGATE_EXCEPTIONS=True),
+    ):
+        # The nested request's exception signal reaches every listening client.
+        response = Client(raise_request_exception=False).get(
+            _path(is_async=False, shape="marked"),
+            {
+                "query": f'{{ nestedDispatch(outcome: "{outcome}") {{ inner outerRequestCurrent }} }}',
+            },
+        )
+    assert response.json() == {
+        "data": {"nestedDispatch": {"inner": inner, "outerRequestCurrent": True}},
+    }
     assert _boundary_middleware_request.get() is None
 
 
