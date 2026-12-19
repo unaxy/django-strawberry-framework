@@ -2132,7 +2132,12 @@ The pipeline steps:
    `pre_save` / `post_save` receivers, whatever order it was connected in,
    `django_strawberry_framework/utils/write_values.py::refused_save`), left out of a generated `required=False`
    field or sent `null` through a declared `allow_null=True` field, is that column's
-   field-keyed `null` error, as in the model and `ModelForm` flavors:
+   field-keyed `null` error when its own `get_db_prep_save` sends that `None` as `NULL`
+   (`django_strawberry_framework/utils/write_values.py::unstorable_columns`;
+   django-extensions' `JSONField`, which sends `"null"`, is never named) and the save's
+   `NOT NULL` `IntegrityError` is that column's refusal
+   (`django_strawberry_framework/utils/write_values.py::refused_as_prepared`), as in the
+   model and `ModelForm` flavors:
    `django_strawberry_framework/rest_framework/resolvers.py::_attempted_row_integrity_errors`); `serializer.save()` runs `create()` / `update()` and handles M2M
    assignment internally (DRF's `ModelSerializer.save()` writes the instance + its
    relations). Three guards bracket the write, in order:
@@ -2919,7 +2924,9 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   shared `utils/errors.py::integrity_error_field_errors` leaf — never a top-level
   `GraphQLError`. One the database raises over a `blank=True, null=False` column with no
   default (a generated `required=False` field left out, a declared `allow_null=True`
-  field sent `null`) is that column's field-keyed `null` error instead, read from the
+  field sent `null`, and whose own preparation sends that `None` as `NULL`; a column
+  whose preparation sends a value for it, as django-extensions' `JSONField` sends
+  `"null"`, is never named) is that column's field-keyed `null` error instead, read from the
   backing-model row (the model's own, a proxy's or a multi-table child's) the write
   witness saw attempted on the request's own thread whose save raised the caught
   exception; a `create()` / `update()` that raises without saving a backing-model row,
@@ -3379,7 +3386,11 @@ same transport, different app.
     a refused save of a class outside the model's family (live:
     [`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]),
     or a `None` column outside the refused save's `update_fields` stays the `"__all__"`
-    envelope; the row read is the one whose save raised, found by the call that sent its
+    envelope, and so does a column whose preparation fills its `None` (a
+    `get_db_prep_save` filler, django-extensions' `JSONField`'s `"null"`) when another
+    column refuses the row, live
+    (`test_save_time_written_value_api.py::test_another_columns_refusal_never_names_the_filled_column`,
+    `test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`); the row read is the one whose save raised, found by the call that sent its
     `pre_save` under a receiver-wrapping integration too:
     `tests/utils/test_write_values.py::test_a_refused_save_is_found_under_a_receiver_wrapping_integration`);
     **the value-preserving save** — `serializer.save()` is called **exactly once** (a

@@ -255,6 +255,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_required_filter_omission_api.py",
     "examples/fakeshop/test_query/test_resource_policy_api.py",
     "examples/fakeshop/test_query/test_save_time_refused_row_api.py",
+    "examples/fakeshop/test_query/test_save_time_written_value_api.py",
     "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py",
     "examples/fakeshop/test_query/test_scalars_api.py",
     "examples/fakeshop/test_query/test_scalars_filter_api.py",

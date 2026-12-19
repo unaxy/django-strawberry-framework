@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 270 to do.
+Progress: 0 done, 271 to do.
 
 ## From dry-0_0_15_3
 
@@ -1319,6 +1319,12 @@ Progress: 0 done, 270 to do.
   `get_queryset`, so a parent the hook hides answers `null` instead of being served from the manager's parent
   instance, as `DjangoListField` / `DjangoConnectionField` `resolver=` already answered; under `OptimizerHint.SKIP`
   that relation costs one query per row, and a consumer `prefetch_related` of it runs
+- [ ] 1048. CHANGELOG entry for item 1047: a save-time `null` error is named only when the save's own exception is the
+  refusal of an empty value the row sent (the database's `NOT NULL`, or a column's own preparation refusing a `""`), and
+  every empty column of that row is then named. A column whose own preparation sends a value for `None`
+  (django-extensions' `JSONField` sends `"null"`) is never named. On a `ModelForm`, another column's own `ValueError`,
+  `ValidationError` or `DataError` raised inside the save propagates or maps as raised instead of naming an empty
+  column. A `ValidationError` your `save()` raises over the row's own `IntegrityError` keeps that column's error.
 
 ## From dry-upstream-0_0_15
 

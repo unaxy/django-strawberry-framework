@@ -25,8 +25,8 @@ from apps.library.models import Genre
 from apps.scalars.models import NullableScalarSpecimen
 from django.apps.registry import Apps
 from django.core.validators import MinValueValidator
+from django.db import DataError, IntegrityError, connection, models, transaction
 from django.db import Error as DjangoDatabaseError
-from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Model
 from django.db.models.expressions import Combinable
 from django.dispatch import Signal
@@ -63,6 +63,7 @@ from django_strawberry_framework.utils.write_values import (
     decode_visible_relation_ids,
     decoded_into,
     raw_choice_value,
+    refused_as_prepared,
     refused_save,
     relation_into,
     unstorable_text_error,
@@ -1317,7 +1318,7 @@ def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_fram
         error = exc
     assert refusal is not None
     attempted: list[AttemptedSave] = [(row, frozenset({"name"}), _innermost_frame(refusal))]
-    expected = (row, frozenset({"name"})) if paired else None
+    expected = (row, frozenset({"name"}), refusal) if paired else None
     assert refused_save(attempted, error) == expected
 
 
@@ -1414,7 +1415,7 @@ def test_refused_save_reads_the_innermost_save_on_the_traceback() -> None:
         (outer_row, None, outer_frame),
         (inner_row, None, inner_frame),
     ]
-    assert refused_save(attempted, error) == (inner_row, None)
+    assert refused_save(attempted, error) == (inner_row, None, error)
     frames.clear()
 
 
@@ -1462,4 +1463,36 @@ def test_a_refused_save_is_found_under_a_receiver_wrapping_integration(
     with attempted_saves(Genre) as attempted:
         with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
             row.save()
-        assert refused_save(attempted, excinfo.value) == (row, None)
+        assert refused_save(attempted, excinfo.value) == (row, None, excinfo.value)
+
+
+class _UnchangedBlankField(models.IntegerField[object, object]):
+    """A column whose preparation sends ``""`` unchanged, as an ``ArrayField``'s does."""
+
+    @override
+    def get_db_prep_save(self, value: object, connection: object) -> object:
+        del connection
+        return value
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [
+        pytest.param(DataError("malformed array literal"), True, id="data-error"),
+        pytest.param(IntegrityError("NOT NULL constraint failed"), False, id="integrity-error"),
+    ],
+)
+def test_a_blank_its_column_sends_unchanged_is_refused_only_by_a_data_error(
+    error: BaseException,
+    *,
+    refused: bool,
+) -> None:
+    """A ``""`` the column's preparation sends as is reaches the database unchanged.
+
+    PostgreSQL refuses it on an ``ArrayField`` with a ``DataError`` (malformed array
+    literal), the column's own refusal; any other database error is not. The fakeshop
+    models carry no ``ArrayField``, so no live query reaches the rule on SQLite.
+    """
+    column = _UnchangedBlankField()
+    with write_pipeline("default", lock=False):
+        assert refused_as_prepared(column, "", error) is refused

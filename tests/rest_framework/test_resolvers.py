@@ -1504,7 +1504,11 @@ def test_save_time_diagnosis_never_loads_a_deferred_column_the_save_left_out() -
         [(row, update_fields, _sender)] = witness.attempted
         assert row is loaded
         # The refused save pairs, so the diagnosis below reaches the column walk.
-        assert refused_save(witness.attempted, excinfo.value) == (loaded, update_fields)
+        assert refused_save(witness.attempted, excinfo.value) == (
+            loaded,
+            update_fields,
+            excinfo.value,
+        )
         assert update_fields is not None
         assert "name" in update_fields
         assert "description" not in update_fields

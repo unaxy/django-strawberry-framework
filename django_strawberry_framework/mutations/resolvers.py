@@ -1315,7 +1315,7 @@ def _model_write_step(
         if instance is None:
             with attempted_saves(type(target)) as attempted:
                 # A failed INSERT names each omitted ``blank=True, null=False`` column it
-                # left null. Only a refusal of ``target``'s own save is read, so a failure
+                # sent as ``NULL``. Only a refusal of ``target``'s own save is read, so a failure
                 # a consumer ``save()`` raises from another write (another row, an M2M row,
                 # raw SQL), or after swallowing a refused save of ``target``, is never read
                 # as ``target``'s column.

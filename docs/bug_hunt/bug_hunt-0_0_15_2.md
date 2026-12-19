@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 615 done, 85 to do. The CHANGELOG entries filed here moved to
+Progress: 616 done, 84 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4170,6 +4170,28 @@ Progress: 615 done, 85 to do. The CHANGELOG entries filed here moved to
 - [x] 1044. fixed: the `django_strawberry_framework/optimizer/lateral_fetch.py::LateralWindowSpec` docstring says
   `select_fields` holds the field of each `select_columns` entry and that its `get_col` builds the column expression
   Django's converter chain reads; the AST is identical with docstrings stripped. No CHANGELOG entry (docstring only)
+- [x] 1047. fixed: a save-time `null` is named only when the refused save's own exception is the refusal of an empty
+  value the row sent, and then every empty column of that row is named. `utils/write_values.py::unstorable_columns`
+  takes the row's declared empty columns (a `None` its own `get_db_prep_save` sends as `NULL` to a `null=False` column,
+  plus the `ModelForm`'s `""` rules) and names them only when `utils/write_values.py::refused_as_prepared` holds for
+  one: the `NOT NULL` `IntegrityError`, or that column's own preparation refusal of a `""` (same class and arguments; a
+  `DataError` for a `""` sent unchanged). So django-extensions' `JSONField`, which sends `"null"` for `None`, is never
+  named on any flavor, and on the `ModelForm` another column's own `ValueError`, `ValidationError` or `DataError` raised
+  inside the save (Django's `AutoField`, `DecimalField`, `BooleanField` refusing a value a consumer `save()` assigned)
+  propagates or maps as raised instead of naming an empty column. `utils/write_values.py::refused_save` now also returns
+  the exception the save call itself raised, so a `ValidationError` a consumer `save()` raises `from` the row's
+  `IntegrityError` (or in its handler) keeps the column's `null` (spec-038 Edge). The one broad except moved from
+  `forms/resolvers.py::_blank_type_errors` to `utils/write_values.py::column_verdict`, totals unchanged. Not a defect,
+  stated as limits: a `pre_save` that fills without writing back (no real code does; Django's custom-field docs require
+  the write-back), a database-trigger fill, a column's own preparation raising an `IntegrityError`, a refusal message
+  that differs per call. Grid: 302 of 438 cells correct (main 231), no regressions; part (1)'s feasible shape is the
+  `get_db_prep_save` fill, part (2) was 20 + 10 cells. Pinned by
+  `examples/fakeshop/test_query/test_save_time_written_value_api.py` (45 rows, 2 `pg`),
+  `tests/forms/test_resolvers.py::test_modelform_another_columns_same_type_refusal_never_names_an_empty_column`,
+  `tests/utils/test_write_values.py::test_a_blank_its_column_sends_unchanged_is_refused_only_by_a_data_error` and the
+  `refused_save` return pins; the row gate, the per-column mutant, the `IntegrityError` gate, the class and argument
+  checks and a narrowed `column_verdict` each fail their rows. README, spec-036, spec-038, spec-039, GLOSSARY. Not run:
+  Postgres, the full suite, coverage. CHANGELOG 1048
 
 ## To do: found along the way
 
@@ -4211,20 +4233,6 @@ reference only: main has been refactored since.
   `tests/extensions/test_operation_state.py`, `tests/test_schema.py`), while spec-029 Decision 3 asks for one optimizer
   per construction site and the governance row refuses only the bare class and the constructing lambda. Add an
   exception clause to the Decision, or align those modules (and gate the per-site half)?
-- [ ] 1047. Two save-time diagnoses still name a `null` column the database never refused, against spec-038's
-  "Write-time unstorable `null=False` column" rule (any other `ValueError` propagates, any other `IntegrityError` is the
-  `"__all__"` envelope). (1) A column a consumer field's `pre_save` or `get_db_prep_save` fills is named `null` when
-  another column's `NULL` refuses the `INSERT`: the model create, the ModelForm and the serializer answer `itemId`
-  `null` ("A hold needs an item.") where the envelope is due, 6 rows. (2) A ModelForm create or update whose other
-  column's own preparation raises a `ValueError` before the `INSERT` answers the same `itemId` `null` instead of
-  propagating the `ValueError`, 2 rows. Found 2026-12-19 running the unlanded i969 test file
-  (`examples/fakeshop/test_query/test_save_time_written_value_api.py` from `pending/i969/fix.patch` in
-  `.work/evidence/build-v0-0-15-pending/`) against main `04d3db77`: 8 failed, 101 passed; failing ids
-  `::test_another_columns_refusal_never_names_the_filled_column[{model,modelform,serializer}-create-{prep,pre-save-returns}]`
-  and `::test_another_columns_own_exception_never_names_a_null_column[modelform-{create,update}]`. The i969 patch's
-  `utils/write_values.py::unstorable_columns` and `forms/resolvers.py::_is_refused_blank` changes target both, but its
-  proofs mark three of those boundaries weakly pinned and its `refused_save` needs item 970's correction, so it is a
-  starting point, not a fix.
 - [ ] 935. Decide: how should a `SerializerMutation` publish and bind a consumer-declared DRF
   `serializers.JSONField(binary=True)`? Today `rest_framework/serializer_converter.py` types every `JSONField` `JSON`
   (never reading `binary`) and hands the decoded GraphQL value to the serializer, whose `to_internal_value` with

@@ -18,8 +18,12 @@ runs at decode time:
   store-into-dest vocabulary the write-flavor walks share;
 - ``decode_provided_fields`` - the kind-routed walk over a bound write input;
 - ``unstorable_columns`` - the save-time diagnosis of an attempted row: the
-  declared columns holding a value the column cannot store (``None`` on a
-  ``null=False`` column), read from the in-memory instance after a failed save;
+  declared columns holding an empty value the column cannot store (``None`` its own
+  preparation sends as ``NULL`` to a ``null=False`` column), named only when the
+  refused save's own exception is one of those columns' own refusal, read from the
+  in-memory instance after a failed save;
+- ``refused_as_prepared`` - whether a caught exception is a column's own refusal of a
+  value, asked of the column's save-time preparation (``column_verdict``);
 - ``saves_rows_of`` - whether a ``pre_save`` / ``post_save`` sender saves rows of a
   model (the model, a proxy of it or a multi-table child), the one predicate every
   save recorder filters by;
@@ -30,7 +34,8 @@ runs at decode time:
 - ``refused_save`` - the one rule every flavor reads that record by: the innermost
   recorded save the caught exception (or the refusal it was raised from, or re-raised
   by that refusal's handler) propagated out of, never out of one of its ``pre_save`` /
-  ``post_save`` receivers, the row that diagnosis reads and the columns its save wrote.
+  ``post_save`` receivers, the row that diagnosis reads, the columns its save wrote and
+  the exception that save itself raised.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ from operator import attrgetter
 from traceback import walk_tb
 from typing import TYPE_CHECKING
 
+from django.db import DataError, IntegrityError, connections
 from django.db import Error as DatabaseError
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.signals import post_save, pre_save
@@ -77,7 +83,8 @@ from .querysets import (
     related_visibility_queryset_or_default,
     visible_related_object,
 )
-from .typing import _FieldAny, strawberry_schema_from_info
+from .typing import _FieldAny, object_result, strawberry_schema_from_info
+from .write_transaction import pinned_write_alias
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Container, Generator, Iterable, Mapping
@@ -630,22 +637,35 @@ def decode_provided_fields(
 def unstorable_columns(
     instance: models.Model,
     names: Container[str],
+    error: BaseException,
     *,
     also: Callable[[_FieldAny, object], bool] | None = None,
     update_fields: Container[str] | None = None,
 ) -> list[_FieldAny]:
-    """Return the declared columns of ``instance`` holding a value the column cannot store.
+    """Return the declared columns of ``instance`` holding an empty value the save could not store.
 
     Walks the concrete, editable, non-primary-key columns whose field name is in
-    ``names`` (the columns the write flavor's input declares) and names each one holding
-    ``None`` on a ``null=False`` column, plus each one ``also(field, value)`` accepts, in
-    the model's column order. A ``blank=True`` column skips ``Model.clean_fields`` on an
-    empty value ("the developer is responsible for making sure they have a valid
-    value"), so an omitted or ``null`` value with no default reaches the database's
-    ``NOT NULL`` refusal as an ``IntegrityError`` naming no field. The caller runs this
-    AFTER that failed save, never before it, so a consumer ``save()`` that fills the
-    value in still writes (django-trac 13776 / 20205); the exception is the trigger and
-    this reading the diagnosis.
+    ``names`` (the columns the write flavor's input declares) and takes each one holding
+    ``None`` its own ``get_db_prep_save`` sends as ``NULL`` to a ``null=False`` column, plus
+    each one ``also(field, value)`` accepts, in the model's column order. The row's empty
+    columns are named only when ``error``, the refused save's own exception
+    (``refused_save``), is the own refusal of at least one of them as the column sent its
+    value (``refused_as_prepared``: the ``NOT NULL`` ``IntegrityError`` for a ``NULL``, the
+    column's own preparation refusal for a ``""``); then every one is named, since the
+    database or the first preparation stops at one column and the others would fail in
+    turn. A ``blank=True`` column
+    skips ``Model.clean_fields`` on an empty value ("the developer is responsible for
+    making sure they have a valid value"), so an omitted or ``null`` value with no default
+    reaches the database's ``NOT NULL`` refusal as an ``IntegrityError`` naming no field.
+    The caller runs this AFTER that failed save, never before it, so a consumer ``save()``
+    that fills the value in still writes (django-trac 13776 / 20205); the exception is the
+    trigger and this reading the diagnosis. A column whose preparation sends a value for
+    ``None`` (django-extensions' ``JSONField`` sends the JSON text ``"null"``) is never
+    named, and no column is when the save itself raised anything no empty column's own
+    refusal explains: another column's own exception, raised before the database ran the
+    ``INSERT`` / ``UPDATE``, propagates or maps as raised. An exception consumer code raises over the
+    save's own ``IntegrityError`` (a ``ValidationError`` ``from`` it) is judged by that
+    ``IntegrityError``.
 
     ``update_fields`` is the refused save's own ``update_fields`` (``None`` for a save of
     every column): only a column it names counts, by field name or ``attname`` the way
@@ -655,9 +675,15 @@ def unstorable_columns(
     Reads only the in-memory ``instance`` the save was attempted on, never the
     database, so it is safe on a connection the ``IntegrityError`` left unusable. Each
     column's ``attname`` is read, so a foreign key with no related row reads ``None``
-    instead of raising.
+    instead of raising. The attribute is what Django's own ``pre_save`` sends, and what a
+    filling ``pre_save`` sends once it writes the value back, as Django's custom-field
+    documentation requires; a ``pre_save`` that returns a value without writing it back
+    is read as the ``None`` it leaves, and a database trigger that fills the column is
+    not seen. A column's own preparation that raises an ``IntegrityError`` itself cannot
+    be told from the database's refusal, so a ``None`` column beside it is named.
     """
     columns: list[_FieldAny] = []
+    refused = False
     for field in instance._meta.concrete_fields:
         if field.name not in names or not field.editable or field.primary_key:
             continue
@@ -668,9 +694,59 @@ def unstorable_columns(
         ):
             continue
         value = read_attr(instance, field.attname)
-        if (value is None and not field.null) or (also is not None and also(field, value)):
+        if (value is None and not field.null and _prepared(field, value) == (None, None)) or (
+            also is not None and also(field, value)
+        ):
             columns.append(field)
-    return columns
+            refused = refused or refused_as_prepared(field, value, error)
+    return columns if refused else []
+
+
+def column_verdict(call: Callable[[], object]) -> tuple[object, Exception | None]:
+    """Return ``call()``'s result and ``None``, or ``None`` and the exception it raised.
+
+    The save-time diagnosis asks a column's own code (``get_db_prep_save``, ``to_python``)
+    what it does with a value after the save failed; what it raises is that verdict,
+    never an error of the diagnosis, and the save's own exception is the one that
+    propagates.
+    """
+    try:
+        return call(), None
+    except Exception as exc:  # noqa: BLE001 - the column's verdict, never raised here
+        return None, exc
+
+
+def _prepared(field: _FieldAny, value: object) -> tuple[object, Exception | None]:
+    """Return what ``field``'s ``get_db_prep_save`` sends for ``value``, or what it raises.
+
+    Asked on the write pipeline's pinned connection (the seam
+    ``utils/errors.py::unstorable_temporal`` asks before a save): Django runs it for every
+    column before the database sees the row, and it is pure for Django's own fields, so
+    asking again after the failure reproduces what the save sent, with no query.
+    """
+    connection = connections[pinned_write_alias()]
+    return column_verdict(lambda: object_result(field.get_db_prep_save, value, connection))
+
+
+def refused_as_prepared(field: _FieldAny, value: object, error: BaseException) -> bool:
+    """Whether ``error`` is ``field``'s own refusal of ``value`` as the save prepared it.
+
+    Asks the column's own ``Field.get_db_prep_save`` (``_prepared``). ``error`` is the
+    column's refusal when the preparation raises an
+    exception of ``error``'s class and arguments (an integer column's ``ValueError`` for
+    ``""``, a decimal or date column's ``ValidationError``), when it sends ``NULL`` to a
+    ``null=False`` column and ``error`` is an ``IntegrityError`` (the ``NOT NULL``
+    refusal), and when it sends ``""`` unchanged and ``error`` is a ``DataError``
+    (PostgreSQL's malformed array literal). Another column's exception, and a value the
+    preparation turns into a storable one, are not; nor is a refusal whose message
+    differs from one call to the next.
+    """
+    sent, refusal = _prepared(field, value)
+    if refusal is not None:
+        return type(error) is type(refusal) and error.args == refusal.args
+    if sent is None:
+        return not field.null and isinstance(error, IntegrityError)
+    return value == "" and sent == "" and isinstance(error, DataError)
 
 
 # The code of the dispatch every ``pre_save`` / ``post_save`` receiver runs under: the
@@ -779,8 +855,8 @@ _DJANGO_CAUSELESS_REFUSALS = (ProtectedError, RestrictedError)
 def refused_save(
     attempted: list[AttemptedSave],
     error: BaseException,
-) -> tuple[models.Model, frozenset[str] | None] | None:
-    """Return the row and ``update_fields`` of the recorded save ``error`` came out of.
+) -> tuple[models.Model, frozenset[str] | None, BaseException] | None:
+    """Return the row, ``update_fields`` and exception of the recorded save ``error`` came from.
 
     ``attempted`` is an ``attempted_saves`` record and ``error`` the exception a write
     flavor caught around the save. The refused save is the innermost recorded save whose
@@ -821,18 +897,22 @@ def refused_save(
     ``_save_table``), and is not counted, whatever order the receivers were connected in
     (one connected at startup runs before the record's own ``post_save`` receiver). A save
     such a receiver runs that the database refuses keeps its own write frame.
+
+    The exception returned is the one the refused save call raised: the first exception
+    on the walk whose traceback holds the save's sending frame, so a translation consumer
+    code raised over the save's refusal (a ``ValidationError`` ``from`` its
+    ``IntegrityError``, or raised in its handler) returns that ``IntegrityError``, and a
+    Django database error returns itself, never the driver error it was raised from.
     """
-    frames: set[FrameType] = set()
+    frames: dict[FrameType, BaseException] = {}
     read: set[int] = set()
     cause: BaseException | None = error
     while cause is not None and id(cause) not in read:
         read.add(id(cause))
         chain = [frame for frame, _ in walk_tb(cause.__traceback__)]
-        frames.update(
-            frame
-            for frame, below in zip(chain, [*chain[1:], None], strict=False)
-            if below is None or below.f_code is not _SIGNAL_SEND_CODE
-        )
+        for frame, below in zip(chain, [*chain[1:], None], strict=False):
+            if below is None or below.f_code is not _SIGNAL_SEND_CODE:
+                _ = frames.setdefault(frame, cause)
         raised_in = chain[-1] if chain else None
         context = cause.__context__
         if (
@@ -851,12 +931,12 @@ def refused_save(
             cause = cause.__cause__
     for instance, update_fields, sender in reversed(attempted):
         if sender in frames:
-            return instance, update_fields
+            return instance, update_fields, frames[sender]
     return None
 
 
 def refused_null_errors(
-    refused: tuple[models.Model, frozenset[str] | None] | None,
+    refused: tuple[models.Model, frozenset[str] | None, BaseException] | None,
     error_key_map: ErrorKeyMap,
     *,
     row: models.Model | None = None,
@@ -864,12 +944,13 @@ def refused_null_errors(
     """Map ``refused`` (``refused_save``; with ``row``, only that row's save) to its null columns.
 
     Each ``unstorable_columns`` column of the refused row, read in memory after the failed
-    save (no query runs on the failed connection), answers ``null_field_error`` under its
-    ``error_key_map`` input name; none, or no such refusal, is the ``"__all__"`` envelope.
+    save (no query runs on the failed connection) and judged against the exception that
+    save raised, answers ``null_field_error`` under its ``error_key_map`` input name; none,
+    or no such refusal, is the ``"__all__"`` envelope.
     """
     if refused is None or (row is not None and refused[0] is not row):
         return integrity_error_field_errors()
-    columns = unstorable_columns(refused[0], error_key_map, update_fields=refused[1])
+    columns = unstorable_columns(refused[0], error_key_map, refused[2], update_fields=refused[1])
     if not columns:
         return integrity_error_field_errors()
     return [null_field_error(error_key_map[column.name][0], column) for column in columns]

@@ -151,6 +151,7 @@ if TYPE_CHECKING:
     from typing import TypeVar
 
     from django.contrib.postgres.fields import ArrayField
+    from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models.expressions import Combinable
     from django.forms.utils import _FilesT
 
@@ -2364,6 +2365,69 @@ def test_modelform_optional_field_over_required_column_cleaned_to_empty_string_i
         assert res.errors is None, res.errors
         assert payload == {"result": None, "errors": [_NULL_PICK_ERROR]}
         assert list(model_class.objects.values_list("pick", flat=True)) == stored
+
+
+class _TypeErrorPrepIntegerField(models.IntegerField[object, object]):
+    """An integer column whose ``get_db_prep_save`` refuses ``""`` with a ``TypeError``."""
+
+    @override
+    def get_db_prep_save(self, value: object, connection: BaseDatabaseWrapper) -> object:
+        if value == "":
+            raise TypeError("no integer in an empty string")
+        return object_result(super().get_db_prep_save, value, connection)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("pick_refusal", ["value-error", "type-error"])
+def test_modelform_another_columns_same_type_refusal_never_names_an_empty_column(
+    pick_refusal: str,
+    mode: str,
+) -> None:
+    """Another column's ``ValueError`` before ``pick``'s own ``""`` refusal names no column.
+
+    The model's ``save()`` sets ``count``, prepared before ``pick``, to text its integer
+    column refuses with a ``ValueError``, while the consumer form's optional ``pick``
+    cleaned to ``""``, which its column would refuse with a ``ValueError`` of other
+    arguments, or a ``TypeError``. The save raised ``count``'s, so ``pick`` is not named:
+    that ``ValueError`` propagates as raised, never ``pick``'s own verdict, and nothing is
+    written.
+    """
+
+    class CountedPickRow(models.Model):
+        count: _Int = models.IntegerField(default=0)
+        pick: models.IntegerField[object, object] = (
+            _TypeErrorPrepIntegerField() if pick_refusal == "type-error" else models.IntegerField()
+        )
+        note: _Text = models.TextField(blank=True)
+
+        class Meta:
+            app_label = "products"
+            managed = False
+
+        @override
+        def save(self, *args: object, **kwargs: object) -> None:
+            vars(self)["count"] = "not-a-count"
+            call_forwarded(super().save, args, kwargs)
+
+    model_class = CountedPickRow
+    with model_tables(model_class):
+        schema, create_input, _ = _form_class_schema(
+            _optional_pick_form(model_class, "typed-choice"),
+            model_class,
+            type_fields=("id", "note"),
+        )
+        query = (
+            f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
+            "result{ id } errors{ field messages codes } } }"
+        )
+        res = _execute_in_mode(schema, query, {"d": {"pick": None}}, mode=mode)
+        assert res.errors is not None
+        assert [type(error.original_error) for error in res.errors] == [ValueError]
+        assert [error.message for error in res.errors] == [
+            "Field 'count' expected a number but got 'not-a-count'.",
+        ]
+        assert not model_class._base_manager.exists()
 
 
 @pytest.mark.django_db(transaction=True)

@@ -1341,7 +1341,8 @@ def _attempted_row_integrity_errors(
     empty value, so a ``ModelSerializer`` field DRF generates ``required=False`` over it,
     left out, and a declared ``allow_null=True`` field sent ``null`` both reach the
     database's ``NOT NULL`` refusal as an ``IntegrityError`` naming no field. Each such
-    input column the row holds ``None`` on answers the model flavor's ``null_field_error``
+    input column the row holds ``None`` on, and whose preparation sends it as ``NULL``,
+    answers the model flavor's ``null_field_error``
     (``utils/write_values.py::refused_null_errors``), named through the save-time key map
     (``utils/errors.py::save_time_error_key_map``). Only a column the refused save writes
     counts: a save with ``update_fields`` (a consumer ``save()`` narrowing its write, or a

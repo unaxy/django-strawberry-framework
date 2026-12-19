@@ -382,7 +382,10 @@ package-internal; Slice 4 is the live consumer surface.
     `ModelForm` save also mapping a `null=False` column the form cleaned
     to a value it cannot store (`None`, or `""` on a column that stores no empty string: a non-text choice column, an `ArrayField`) onto that
     column's field-keyed `null` error, and a `""` consumer code sets on a `null=True`
-    column onto the column's own `to_python` refusal (code `invalid`) where it raises one;
+    column onto the column's own `to_python` refusal (code `invalid`) where it raises one,
+    every such column of the row named only when the refused save's own exception is one
+    of them refusing its value as its preparation sends it (another column's own
+    exception raised inside the save propagates or maps as raised);
     **re-fetch**
     the saved object by pk + optimizer-plan (the `ModelForm` flavor); **return** the
     `<Name>Payload` (`node` / `result` for the `ModelForm`, the pinned `ok` + `errors`
@@ -2066,7 +2069,21 @@ whose own docstring pins it and which every write flavor rides.
    column's own `to_python("")` raises a `ValidationError`, and is that error, keyed and
    pathed like the `null` error: Django's code `invalid` and message with its `params`
    applied (`django_strawberry_framework/forms/resolvers.py::_blank_type_errors`), so a custom
-   or translated message is sent as is. The check reads only the in-memory instance, so no query runs on a
+   or translated message is sent as is. A `None` counts only when its `get_db_prep_save`
+   sends it as `NULL`, so a column whose preparation sends a value for it
+   (django-extensions' `JSONField` sends `"null"`) is never named. The row's empty
+   columns are named only when the refused save's own exception (the one its save call
+   raised, `refused_save` returns it, so an `IntegrityError` consumer code raised a
+   `ValidationError` over keeps it) is the refusal of one of them as its preparation
+   sends it (`django_strawberry_framework/utils/write_values.py::refused_as_prepared`): a
+   `NULL` under an `IntegrityError`, a `""` its preparation refuses with that
+   exception's class and arguments, or sends unchanged under a `DataError`; then every
+   one of them is named, since the save stopped at the first. Another column's own
+   `ValueError` / `ValidationError` / `DataError` raised inside the save names none: that
+   exception propagates or maps as raised. A `pre_save` that fills the
+   value without writing it back, and a database trigger that fills it, are read as the
+   `None` the instance holds, and a column's own preparation raising an `IntegrityError`
+   cannot be told from the database's refusal. The check reads only the in-memory instance, so no query runs on a
    connection the `IntegrityError` / `DataError` left unusable. When no column explains the
    exception (a model `save()` narrowed by `update_fields` away from the column, one
    that raised before saving the instance, one writing the row through a path that sends
@@ -2671,14 +2688,22 @@ Rationale companion: [Decision 14][rationale-d14].
   single-value form field over a non-text column or an `ArrayField`, to `""`, which only
   `save()` or the database (`NOT NULL`, PostgreSQL's malformed array literal) refuses; the
   failure returns the null-object envelope keyed by that column with code `null`,
-  nothing written. A consumer `save()` that fills the value in writes; any other
+  nothing written. A consumer `save()` that fills the value in writes, and a column whose
+  own preparation sends a value for `None` (django-extensions' `JSONField` sends `"null"`)
+  is never named; any other
   `ValueError` or `DataError` out of `save()` propagates and any other `IntegrityError` is the
-  `"__all__"` envelope, among them a refused save whose `update_fields` leaves the `None`
+  `"__all__"` envelope, among them another column's own preparation refusal raised inside
+  the save whatever empty value the row holds (an `AutoField` key's `ValueError`
+  propagates, a `DecimalField`'s or `BooleanField`'s `ValidationError` maps as raised;
+  when the save's own exception is one empty column's refusal, every empty column of the
+  row is named; a column whose own refusal message differs from one call to the next is
+  not recognized as the save's, and neither is a column's own preparation raising an
+  `IntegrityError` told from the database's, which names a `None` column beside it), a refused save whose `update_fields` leaves the `None`
   column out, and a failure another write raises after consumer code swallowed a refused
   save of the instance (another model's `ValueError` then propagates as raised); an
   exception consumer code raises over the instance's own refusal (`from` it, or without
-  `from` / `from None` in the handler, or a database error from a helper or a class
-  `__exit__`) keeps that column's `null` error, while a non-database exception a helper
+  `from` / `from None` in the handler, a `ValidationError` included, or a database error
+  from a helper or a class `__exit__`) keeps that column's `null` error, while a non-database exception a helper
   raises over it without `from`, a fallback write refused through a helper, a delete
   the collector refuses (`ProtectedError`, `RestrictedError`) and a failure the
   instance's own `pre_save` / `post_save` receiver raises, whatever order it was
@@ -3143,7 +3168,23 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`tests/forms/test_resolvers.py::test_modelform_blank_array_cleaned_to_empty_string_is_field_keyed_null_error`);
     a model `save()` filling the value in (`""` or `None`) writes; a consumer `save()`
     `ValueError`, or a `DataError` PostgreSQL raises for it, with no such column
-    propagates; a model `save()` narrowing an update's `update_fields` away from a `None`
+    propagates; a consumer `save()` setting another column a value its own preparation
+    refuses while `item` / `occurredOn` holds `None` or `score` holds `""` answers as
+    raised (an `AutoField` key's `ValueError` top-level, a `DecimalField`'s or
+    `BooleanField`'s `ValidationError` the `"__all__"` error, a `signed_big` PostgreSQL
+    refuses with a `DataError` top-level), while `score`'s own `""` names it, create and
+    update, sync and async
+    (`test_save_time_written_value_api.py::test_another_columns_own_refusal_never_names_an_empty_column`,
+    `test_save_time_written_value_api.py::test_another_columns_data_error_never_names_a_null_column`);
+    django-extensions' `JSONField` preparation sending `"null"` for an explicit `null` is
+    never named (`item` alone is, or the row is written)
+    (`test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`);
+    a `ValidationError` the `save()` raises over the instance's refusal, `from` it or
+    `from None` in its handler, keeps `item`'s `null`
+    (`test_save_time_written_value_api.py::test_a_validation_error_raised_over_the_rows_refusal_answers_its_null`);
+    a row holding two empty columns, `score`'s `""` beside `occurredOn`'s `None` or
+    `price`'s `""`, names both when the save stopped at `score`, sync and async
+    (`test_save_time_written_value_api.py::test_every_empty_column_is_named_when_one_of_them_refused_the_save`); a model `save()` narrowing an update's `update_fields` away from a `None`
     column answers the `"__all__"` `constraint` envelope for the other column it refuses
     (`tests/forms/test_resolvers.py::test_modelform_save_time_null_skips_a_column_outside_update_fields`),
     one naming the cleared foreign key by field name or `attname` keeps its `null` error,
@@ -3601,7 +3642,9 @@ The completion contract.
    `ValidationError`), and
    a `ModelForm` save refused over a `null=False` column cleaned to a value
    it cannot store (`None`, or `""` on a column that stores no empty string: a non-text choice column, an `ArrayField`) returns that column's
-   field-keyed `null` error, as does, before the save, an explicit `null` its own form
+   field-keyed `null` error, every such column of the row, when the refused save's own
+   exception is one of them refusing its value as its preparation sends it (another
+   column's own exception raised inside the save propagates or maps as raised), as does, before the save, an explicit `null` its own form
    field cleaned to a value such a `null=False` column stores (`False`, `""`), while the
    same cleaning on a `null=True` column (a text column's `""` kept, a numeric, temporal
    or UUID column's `""` and a consumer `ModelChoiceField`'s row over a foreign key

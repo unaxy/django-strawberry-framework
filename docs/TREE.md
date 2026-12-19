@@ -857,6 +857,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_required_filter_omission_api.py  # A served set with a ``required`` own filter refuses a request that supplies no filter input.
 ├── test_resource_policy_api.py   # Live ``/graphql/`` execution-resource-policy acceptance tests.
 ├── test_save_time_refused_row_api.py  # Live HTTP: a save-time failure names a column only of the save that raised it.
+├── test_save_time_written_value_api.py  # Live HTTP: a save-time failure names a column only for the value its save sent and had refused.
 ├── test_scalar_predicate_binding_api.py  # Native scalar predicates preserve Django's transformed, duration and backend binding semantics.
 ├── test_scalars_api.py           # Live GraphQL HTTP tests for scalar wire formats, filtering, relations, and optimizer behavior.
 ├── test_scalars_filter_api.py    # Live GraphQL HTTP tests for scalar filtering, ordering, and related-queryset behavior.
