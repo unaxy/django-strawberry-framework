@@ -15,6 +15,7 @@ resolved filter instances, not from a parallel map).
 from __future__ import annotations
 
 import copy
+import itertools
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -4243,7 +4244,8 @@ class FilterSet(
         self._probed_arms = arms
         rows = self.queryset
         self._suppress_new_bind_hooks = self._native_form_is_invalid(form)
-        self._build_logic_arms_native(arms, rows, stop_on_error=False)
+        for arm in self._build_logic_arms_native(arms, rows, stop_on_error=False):
+            _ = arm._stage_known_annotation_validation(native_only=True, resolve=True)
         self._settle_sibling_bind_hooks(arms)
         self._prepare_postclean_binding_sync(form)
         return True
@@ -6585,20 +6587,22 @@ class FilterSet(
         flat_hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
         aliases: Mapping[str, str] = _NO_ALIASES,
     ) -> dict[int, dict[str, models.QuerySet[models.Model]]]:
-        """Pre-walk logical branches and derive each branch's visibility map.
+        """Pre-walk the input and its logical branches and derive each one's visibility map.
 
         Returns a map keyed by ``id(child_input)`` -- the same Python object
         identity ``_q_for_branch`` will later receive from
         ``filter_queryset`` (preserved by ``_normalize_input``, which
-        copies the child dicts verbatim into ``self.data``). ``apply_async``
+        copies the child dicts verbatim into ``self.data``) -- whose
+        ``id(input_value)`` entry is the input's own branches' map, the one
+        ``_apply_common_prelude`` constrains the set's rows by. ``apply_async``
         calls this BEFORE the top-level ``.qs`` read; ``_q_for_branch``
         consults the stash via the sibling instance's
         ``_nested_qs_by_branch_id`` and skips the sync derive that would
         otherwise raise ``SyncMisuseError`` mid-``.qs`` when a nested
         branch's target ``get_queryset`` is async-only.
 
-        The arms are ``_iter_logic_arms``'s, the walk ``apply_sync``'s pre-pass
-        reads, so both colors
+        The input comes first, then the arms ``_iter_logic_arms`` yields, the walk
+        ``apply_sync``'s pre-pass reads, so both colors
         derive the same arms in the same order, deeper nesting
         (``or: [{or: [...]}]``) included, under the same ``_MAX_LOGIC_DEPTH``
         cap ``filter_queryset`` enforces, surfacing its typed
@@ -6607,19 +6611,18 @@ class FilterSet(
         ``flat_hop_visibility`` is the request-wide hop map: each arm's nested
         branches read and fill it (``_await_declared_hop_rows``), so a declaration
         several arms hold is awaited once, and it also receives the awaited target
-        visibility of every hop a flat leaf of each arm the form data names walks
+        visibility of every hop a flat leaf of each level the form data names walks
         (``_derive_flat_hop_visibility_async``), so this one walk of the
-        logical arms pre-derives both kinds of relational scoping.
+        input pre-derives both kinds of relational scoping.
 
         Each arm is derived under its own ``_branch_path`` (the arm segment
         ``filter_queryset`` composes), so a branch inside an arm, whose form runs
         here, answers the error key the sync pipeline answers.
         """
         result: dict[int, dict[str, models.QuerySet[models.Model]]] = {}
-        for child_input, arm_path, depth in cls._iter_logic_arms(
-            input_value,
-            _depth=_depth,
-            _branch_path=_branch_path,
+        for child_input, arm_path, depth in itertools.chain(
+            ((input_value, _branch_path, _depth),),
+            cls._iter_logic_arms(input_value, _depth=_depth, _branch_path=_branch_path),
         ):
             result[id(child_input)] = await cls._derive_related_visibility_querysets_async(
                 child_input,
@@ -8300,34 +8303,31 @@ class FilterSet(
         for instance in all_sets:
             instance._suppress_new_bind_hooks = native_errors
 
-    def _probe_logic_arms(self, arms: dict[str, _ProbedArm]) -> tuple[RelationHop, ...]:
-        """Finalize each prebuilt logical sibling and probe its absent leaves.
+    def _probe_logic_arms(self, arms: Mapping[str, _ProbedArm]) -> Iterator[FilterSet]:
+        """Yield each prebuilt logical sibling for its caller to finalize and probe.
 
         Walks this set's logical keys as ``filter_queryset`` does (the same
         depth cap, the same arm paths), reusing the siblings built and native-cleaned
-        by ``_build_logic_arms_native`` before the input-wide bind-only gate. It
-        finalizes each form's available bind asks and asks its absent
-        walking leaves (``_probe_absent_relation_leaves``) and recurses into its
-        own arms. Each sibling lands in ``arms`` under its path, beside the input
-        it was built from (``_ProbedArm``), for the ``.qs`` read to reuse, so a
-        consumer ``__init__`` and form ``clean`` run once per arm on either
-        color. The ``.qs`` read builds an arm over the rows its parent's flat
-        leaves left, which it cannot know before it runs, so
+        by ``_build_logic_arms_native`` before the input-wide bind-only gate. Its
+        caller, in its own color, finalizes each yielded form's available bind asks
+        and asks its absent walking leaves (``_probe_absent_relation_leaves``)
+        before the walk descends into its own arms. Each sibling lands in ``arms``
+        under its path, beside the input it was built from (``_ProbedArm``), for
+        the ``.qs`` read to reuse, so a consumer ``__init__`` and form ``clean`` run
+        once per arm on either color. The ``.qs`` read builds an arm over the rows
+        its parent's flat leaves left, which it cannot know before it runs, so
         ``_build_logic_arms_native`` builds it over the rows the root set was built
         over: the rows an absent leaf of the arm is asked over (``_absent_leaf_applies``), as the
         root's own are. It runs before the ``.qs`` read, so a ``qs`` /
         ``filter_queryset`` override that never composes the logical keys still
-        has every arm built, validated and probed. Returns the hops of every arm
-        leaf that constrains, which ``apply_async`` awaits before the ``.qs`` read.
+        has every arm built, validated and probed; ``apply_async`` awaits the hops
+        of every arm leaf that constrains before the ``.qs`` read.
         """
-        hops: list[RelationHop] = []
         for _op, path, _child_input in self._own_arms():
             arm = arms[path].instance
             arm._absent_leaf_verdicts = self._absent_leaf_verdicts
-            _ = arm._finish_known_annotation_validation((), defer_bind=False)
-            hops.extend(arm._probe_absent_relation_leaves())
-            hops.extend(arm._probe_logic_arms(arms))
-        return tuple(hops)
+            yield arm
+            yield from arm._probe_logic_arms(arms)
 
     def _new_logic_arm(
         self,
@@ -8370,64 +8370,31 @@ class FilterSet(
         rows: models.QuerySet[models.Model],
         *,
         stop_on_error: bool = True,
-    ) -> None:
-        """Clean all logical forms before any new complete-field bind owner runs.
+        fold: bool = True,
+    ) -> Iterator[FilterSet]:
+        """Build every logical form before any new complete-field bind owner runs.
 
+        Yields each arm once built, before its own arms; the caller stages its form in its
+        own color (parser owners acquired in place, or awaited outside the worker) before
+        the walk resumes and reads that form's verdict. With ``fold`` (the sync staging)
         ``invalid`` holds whether any form cleaned so far failed its own validation; once an
         arm's build returns with it set, each arm its set builds after suppresses its new
         bind-only owners.
         """
         invalid = False
 
-        def build(owner: FilterSet) -> None:
+        def build(owner: FilterSet) -> Iterator[FilterSet]:
             nonlocal invalid
             if stop_on_error:
                 owner._validate_native_errors()
-            invalid = invalid or owner._native_form_is_invalid(owner.form)
+            invalid = fold and (invalid or owner._native_form_is_invalid(owner.form))
             for _op, path, child_input in owner._own_arms():
                 arm = owner._new_logic_arm(child_input, path, rows, arms)
-                _ = arm._stage_known_annotation_validation(native_only=True, resolve=True)
-                build(arm)
+                yield arm
+                yield from build(arm)
                 owner._suppress_new_bind_hooks |= invalid
 
-        build(self)
-
-    async def _build_logic_arms_native_async(
-        self,
-        arms: dict[str, _ProbedArm],
-        rows: models.QuerySet[models.Model],
-    ) -> None:
-        """Await missing parser owners, then clean every arm on its one form."""
-        await sync_to_async(self._validate_native_errors)()
-        for _op, path, child_input in self._own_arms():
-
-            def stage_arm(
-                child_input: object,
-                path: str,
-            ) -> tuple[FilterSet, tuple[RelationHop, ...], bool]:
-                arm = self._new_logic_arm(child_input, path, rows, arms)
-                needed, ready = arm._stage_known_annotation_validation(native_only=True)
-                return arm, needed, ready
-
-            arm, needed, ready = await sync_to_async(partial(stage_arm, child_input, path))()
-            await arm._await_annotations_ready(needed, ready=ready, native_only=True)
-            await arm._build_logic_arms_native_async(arms, rows)
-
-    async def _probe_logic_arms_async(
-        self,
-        arms: dict[str, _ProbedArm],
-    ) -> tuple[RelationHop, ...]:
-        """Finalize prebuilt logical siblings, awaiting postclean bind owners once."""
-        hops: list[RelationHop] = []
-        for _op, path, _child_input in self._own_arms():
-            arm = arms[path].instance
-            arm._absent_leaf_verdicts = self._absent_leaf_verdicts
-            needed, ready = await sync_to_async(arm._stage_known_annotation_validation)()
-            await arm._await_annotations_ready(needed, ready=ready)
-            absent = await sync_to_async(arm._probe_absent_relation_leaves)()
-            hops.extend(absent)
-            hops.extend(await arm._probe_logic_arms_async(arms))
-        return tuple(hops)
+        return build(self)
 
     def _apply_relation_leaf(
         self,
@@ -9343,16 +9310,8 @@ class FilterSet(
         """
         cls._assert_logic_depth(_depth)
         hop_visibility = {} if _hop_visibility is None else _hop_visibility
-        child_qs_by_branch = cls._derive_related_visibility_querysets_sync(
-            input_value,
-            info,
-            hop_visibility=hop_visibility,
-            parent_db=queryset.db,
-            _depth=_depth,
-            _branch_path=_branch_path,
-        )
-        # Every arm ``_iter_logic_arms`` yields gets its related branches derived under its
-        # own arm path, in tree order, reading and filling the request-wide ``hop_visibility``.
+        # The root input, then every arm ``_iter_logic_arms`` yields, gets its related branches
+        # derived under its own path, in tree order, reading and filling ``hop_visibility``.
         nested_qs_by_branch_id = {
             id(child_input): cls._derive_related_visibility_querysets_sync(
                 child_input,
@@ -9362,17 +9321,16 @@ class FilterSet(
                 _depth=depth,
                 _branch_path=arm_path,
             )
-            for child_input, arm_path, depth in cls._iter_logic_arms(
-                input_value,
-                _depth=_depth,
-                _branch_path=_branch_path,
+            for child_input, arm_path, depth in itertools.chain(
+                ((input_value, _branch_path, _depth),),
+                cls._iter_logic_arms(input_value, _depth=_depth, _branch_path=_branch_path),
             )
         }
         data, request, constrained, form_bindings = cls._apply_common_prelude(
             input_value,
             queryset,
             info,
-            child_qs_by_branch,
+            nested_qs_by_branch_id[id(input_value)],
             hop_visibility,
         )
         filterset_instance = cls._build_stashed_instance(
@@ -9390,11 +9348,14 @@ class FilterSet(
         _ = filterset_instance._stage_known_annotation_validation(native_only=True, resolve=True)
         arms: dict[str, _ProbedArm] = {}
         filterset_instance._probed_arms = arms
-        filterset_instance._build_logic_arms_native(arms, constrained)
+        for arm in filterset_instance._build_logic_arms_native(arms, constrained):
+            _ = arm._stage_known_annotation_validation(native_only=True, resolve=True)
         filterset_instance._settle_sibling_bind_hooks(arms)
         _ = filterset_instance._finish_known_annotation_validation((), defer_bind=False)
         _ = filterset_instance._probe_absent_relation_leaves()
-        _ = filterset_instance._probe_logic_arms(arms)
+        for arm in filterset_instance._probe_logic_arms(arms):
+            _ = arm._finish_known_annotation_validation((), defer_bind=False)
+            _ = arm._probe_absent_relation_leaves()
         return filterset_instance.qs
 
     @classmethod
@@ -9412,13 +9373,16 @@ class FilterSet(
         """Apply the filters to the resolver's queryset from an async entry point.
 
         Steps:
-            1. Await the top-level ``_derive_related_visibility_querysets_async``
-               so every active ``RelatedFilter`` branch's target
-               ``get_queryset`` runs on the async path, into the request-wide
-               hop map every later step reads (``_await_declared_hop_rows``).
-            2. Await, via ``_derive_flat_hop_visibility_async``, ordinary
-               resolved declared hops a top-level flat relation leaf names,
-               into the request-wide hop map. A leaf whose path starts at a
+            1. Pre-walk the input and every ``and`` / ``or`` / ``not`` arm via
+               ``_collect_nested_visibility_querysets_async``, so every active
+               ``RelatedFilter`` branch's target ``get_queryset`` runs on the async
+               path, into the request-wide hop map every later step reads
+               (``_await_declared_hop_rows``), before the sync ``.qs`` read fans
+               into ``_q_for_branch``; without it, ``_q_for_branch``'s sync derive
+               (or a flat leaf's first-use derive) would raise ``SyncMisuseError``
+               mid-``.qs``. The same walk awaits, via
+               ``_derive_flat_hop_visibility_async``, ordinary resolved declared
+               hops each level's flat relation leaves name. A leaf whose path starts at a
                ``FilteredRelation`` alias of ``queryset`` (``_query_aliases``)
                awaits the alias hop and each relation it crosses; an alias only
                a ``filter_queryset`` override adds is not on ``queryset``, so its
@@ -9426,20 +9390,12 @@ class FilterSet(
                ``get_queryset`` is async-only raises ``SyncMisuseError``. These
                hops await on ``queryset.db``: a constructor re-pointing
                ``self.queryset`` at another alias meets that same refusal.
-            3. Pre-walk every ``and`` / ``or`` / ``not`` arm via
-               ``_collect_nested_visibility_querysets_async`` so nested
-               branches whose target type's ``get_queryset`` is async-only
-               get their visibility maps awaited BEFORE the sync ``.qs``
-               read fans into ``_q_for_branch``, and each arm's flat-leaf hops
-               land in the same hop map. Without this step,
-               ``_q_for_branch``'s sync derive (or a flat leaf's first-use
-               derive) would raise ``SyncMisuseError`` mid-``.qs``.
-            4. Inside a ``sync_to_async`` worker, normalize the
+            2. Inside a ``sync_to_async`` worker, normalize the
                input and apply the related constraints via
                ``_apply_common_prelude`` (shared with ``apply_sync``), which
                calls a callable ``RelatedFilter`` ``queryset=``: consumer code
                that may read the ORM.
-            5. Build the root, run its permission pass when requested and inspect its actual
+            3. Build the root, run its permission pass when requested and inspect its actual
                form for a missing automatic parser. Await that parser's source
                outside the worker when needed, then finish its one native clean.
                Build and native-clean every logical sibling the same way before
@@ -9451,7 +9407,7 @@ class FilterSet(
                then probe absent walking leaves. Await their needed hops and
                read ``.qs`` in a worker using the captured siblings and verdicts.
                A nested ``RelatedFilter`` child runs its own async pipeline;
-               ordinary resolved hops remain preawaited in step 2 or 3. All
+               ordinary resolved hops remain preawaited in step 1. All
                constructor, gate, form and ORM work stays in sync workers.
 
         ``run_permissions`` defaults to ``True`` for consumer entry points;
@@ -9461,27 +9417,10 @@ class FilterSet(
 
         ``_depth`` bounds related recursion, and the parent ``queryset.db`` alias
         pins each child to that database. Those values, ``_branch_path`` and
-        ``_hop_visibility`` thread through the top-level derivations and the arm
-        pre-walk as in ``apply_sync``.
+        ``_hop_visibility`` thread through the pre-walk as in ``apply_sync``.
         """
         cls._assert_logic_depth(_depth)
         flat_hop_visibility = {} if _hop_visibility is None else _hop_visibility
-        aliases = _query_aliases(queryset.query)
-        child_qs_by_branch = await cls._derive_related_visibility_querysets_async(
-            input_value,
-            info,
-            hop_visibility=flat_hop_visibility,
-            parent_db=queryset.db,
-            _depth=_depth,
-            _branch_path=_branch_path,
-        )
-        await cls._derive_flat_hop_visibility_async(
-            input_value,
-            info,
-            flat_hop_visibility,
-            parent_db=queryset.db,
-            aliases=aliases,
-        )
         nested_qs_by_branch_id = await cls._collect_nested_visibility_querysets_async(
             input_value,
             info,
@@ -9489,7 +9428,7 @@ class FilterSet(
             _depth=_depth,
             _branch_path=_branch_path,
             flat_hop_visibility=flat_hop_visibility,
-            aliases=aliases,
+            aliases=_query_aliases(queryset.query),
         )
 
         def constrained_stage() -> tuple[Self, models.QuerySet[_M], tuple[RelationHop, ...], bool]:
@@ -9497,7 +9436,7 @@ class FilterSet(
                 input_value,
                 queryset,
                 info,
-                child_qs_by_branch,
+                nested_qs_by_branch_id[id(input_value)],
                 flat_hop_visibility,
             )
             instance = cls._build_stashed_instance(
@@ -9519,7 +9458,12 @@ class FilterSet(
         await filterset_instance._await_annotations_ready(needed, ready=ready, native_only=True)
         arms: dict[str, _ProbedArm] = {}
         filterset_instance._probed_arms = arms
-        await filterset_instance._build_logic_arms_native_async(arms, constrained)
+        staged = filterset_instance._build_logic_arms_native(arms, constrained, fold=False)
+        while (arm := await sync_to_async(lambda: next(staged, None))()) is not None:
+            needed, ready = await sync_to_async(
+                partial(arm._stage_known_annotation_validation, native_only=True),
+            )()
+            await arm._await_annotations_ready(needed, ready=ready, native_only=True)
 
         def prepare_bind_phase() -> tuple[tuple[RelationHop, ...], bool]:
             filterset_instance._settle_sibling_bind_hooks(arms)
@@ -9527,9 +9471,11 @@ class FilterSet(
 
         needed, ready = await sync_to_async(prepare_bind_phase)()
         await filterset_instance._await_annotations_ready(needed, ready=ready)
-        root_absent = await sync_to_async(filterset_instance._probe_absent_relation_leaves)()
-        arm_absent = await filterset_instance._probe_logic_arms_async(arms)
-        absent_hops = (*root_absent, *arm_absent)
+        absent_hops = [*await sync_to_async(filterset_instance._probe_absent_relation_leaves)()]
+        for arm in filterset_instance._probe_logic_arms(arms):
+            needed, ready = await sync_to_async(arm._stage_known_annotation_validation)()
+            await arm._await_annotations_ready(needed, ready=ready)
+            absent_hops.extend(await sync_to_async(arm._probe_absent_relation_leaves)())
         await cls._await_hop_visibility_async(
             absent_hops,
             info,

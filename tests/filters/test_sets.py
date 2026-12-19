@@ -10187,9 +10187,9 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
 
     Unit-level pin on the new helper -- given an ``or_`` input shape with
     one inner branch carrying an active ``RelatedFilter``, the helper
-    returns a map whose only key is ``id`` of that nested child dict, and
-    whose value carries the ``shelves`` queryset derived via the async
-    path.
+    returns a map keyed by ``id`` of the input itself and of that nested
+    child dict, whose child value carries the ``shelves`` queryset derived
+    via the async path.
     """
 
     class ShelfType(DjangoType):
@@ -10200,14 +10200,16 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
     BranchFilter = _branch_filter(_shelf_filter())
 
     inner = {"shelves": {"code": "A"}}
+    outer = {"or_": [inner]}
     result = asyncio.run(
         BranchFilter._collect_nested_visibility_querysets_async(
-            {"or_": [inner]},
+            outer,
             _make_info(),
             flat_hop_visibility={},
         ),
     )
-    assert id(inner) in result
+    assert result.keys() == {id(outer), id(inner)}
+    assert result[id(outer)] == {}
     assert "shelves" in result[id(inner)]
     assert result[id(inner)]["shelves"].model is library_models.Shelf
     assert registry.get(library_models.Shelf) is ShelfType
@@ -10279,10 +10281,10 @@ def test_lookups_for_field_returns_concrete_lookups_and_excludes_transforms(kind
 
 
 def test_collect_nested_visibility_querysets_async_returns_empty_for_none_input() -> None:
-    """``_collect_nested_visibility_querysets_async(None, ...)`` returns ``{}``.
+    """``_collect_nested_visibility_querysets_async(None, ...)`` maps the input to ``{}``.
 
-    An inactive input has no logical branches, so the apply_async pre-pass over a
-    branch with no nested logical input derives nothing.
+    An inactive input has no related or logical branches, so the apply_async pre-pass
+    over a branch with no nested logical input derives an empty map for the input alone.
     """
 
     class BranchFilter(FilterSet):
@@ -10297,15 +10299,15 @@ def test_collect_nested_visibility_querysets_async_returns_empty_for_none_input(
             flat_hop_visibility={},
         ),
     )
-    assert result == {}
+    assert result == {id(None): {}}
 
 
 def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> None:
     """A ``None`` child inside a logical branch is skipped without a derive.
 
-    ``{"or": [None]}`` yields a single ``None`` child; the child loop's
+    ``{"or_": [None]}`` yields a single ``None`` child; the child loop's
     ``if child_input is None or child_input is UNSET: continue`` skips it, so
-    no visibility derive runs and the result stays empty.
+    no visibility derive runs and the result holds the input's empty map alone.
     """
 
     class BranchFilter(FilterSet):
@@ -10313,14 +10315,15 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
+    logic_input = {"or_": [None]}
     result = asyncio.run(
         BranchFilter._collect_nested_visibility_querysets_async(
-            {"or": [None]},
+            logic_input,
             _make_info(),
             flat_hop_visibility={},
         ),
     )
-    assert result == {}
+    assert result == {id(logic_input): {}}
 
 
 @pytest.mark.parametrize(
@@ -10328,9 +10331,9 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
     list(
         zip(
             [
-                {"or": {"shelves": {"code": {"exact": "A"}}}},
-                {"and": ["bad_scalar"]},
-                {"not": [{"shelves": {"code": {"exact": "A"}}}]},
+                {"or_": {"shelves": {"code": {"exact": "A"}}}},
+                {"and_": ["bad_scalar"]},
+                {"not_": [{"shelves": {"code": {"exact": "A"}}}]},
             ],
             [
                 "takes a list of filter inputs",
