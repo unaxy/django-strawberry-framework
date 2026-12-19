@@ -647,12 +647,13 @@ async def test_a_walked_flat_copy_answers_its_nested_twins_rows_async(
 ) -> None:
     """Under the async view (``apply_async``) the flat leaf and its nested twin answer the rows."""
     root, flat, nested, expected, _statements = _CASES[case]
+    spellings = {"flat": flat, "nested": nested}
     await sync_to_async(_world)()
     schema = _schema()
     with _MOUNT.serving(schema):
         result = await AsyncTestClient().query(
             _document(root),
-            variables={"filter": flat if spelling == "flat" else nested},
+            variables={"filter": spellings[spelling]},
             assert_no_errors=False,
             url="/graphql-flat-binding-async/",
         )

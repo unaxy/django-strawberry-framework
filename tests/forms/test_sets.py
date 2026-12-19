@@ -1695,17 +1695,12 @@ def test_excluded_choice_field_admitting_no_column_value_still_binds() -> None:
     assert slots == {"title"}
 
 
-def _book_status_mutations(
-    basis_choices: tuple[str, ...],
-    *,
-    include_status: bool,
-) -> tuple[type[DjangoType], list[type[DjangoModelFormMutation]]]:
+def _book_status_mutations(basis_choices: tuple[str, ...]) -> list[type[DjangoModelFormMutation]]:
     """Declare one ``Book`` update mutation per ``basis_choices`` entry over one ``ModelForm``.
 
     Each mutation's ``get_form_fields`` hook returns ``circulation_status`` as a
     ``ChoiceField`` over the column's own choices (``"full"``) or over a ``retired``
-    choice the column never lists (``"disjoint"``); ``include_status`` keeps the field in
-    ``Meta.fields`` or narrows it out.
+    choice the column never lists (``"disjoint"``).
     """
 
     class BookStatusType(DjangoType):
@@ -1718,8 +1713,6 @@ def _book_status_mutations(
         class Meta:
             model = library_models.Book
             fields = ("title", "circulation_status")
-
-    selected = ("title", "circulation_status") if include_status else ("title",)
 
     class UpdateBookStatusBase(DjangoModelFormMutation):
         choice_mode: ClassVar[str]
@@ -1746,13 +1739,18 @@ def _book_status_mutations(
                 "Meta": type(
                     "Meta",
                     (),
-                    {"form_class": BookStatusForm, "operation": "update", "fields": selected},
+                    {
+                        "form_class": BookStatusForm,
+                        "operation": "update",
+                        "fields": ("title", "circulation_status"),
+                    },
                 ),
             },
         )
         for index, mode in enumerate(basis_choices)
     ]
-    return BookStatusType, mutations
+    _ = BookStatusType
+    return mutations
 
 
 @pytest.mark.parametrize(
@@ -1768,10 +1766,10 @@ def test_an_emitted_choice_field_admitting_no_column_value_fails_finalize_cold_o
     The shape cache keys a build on its basis content, so a sibling whose hook returns the
     column's own choices first must not let the disjoint basis reuse its accepted input.
     ``finalize_django_types()`` raises before any schema or view exists, so no request
-    expresses the refusal; a form narrowing the choice column served over HTTP is
-    ``examples/fakeshop/test_query/test_library_api.py::test_update_book_at_repair_desk_publishes_only_the_form_choices_over_http``.
+    expresses the refusal; the bases that bind, published as one input over HTTP, are
+    ``examples/fakeshop/test_query/test_form_construction_api.py::test_update_mutations_whose_choice_bases_bind_share_one_published_input``.
     """
-    _ = _book_status_mutations(basis_choices, include_status=True)
+    _ = _book_status_mutations(basis_choices)
 
     with pytest.raises(
         ConfigurationError,
@@ -1781,40 +1779,6 @@ def test_an_emitted_choice_field_admitting_no_column_value_fails_finalize_cold_o
         ),
     ):
         finalize_django_types()
-
-
-@pytest.mark.parametrize(
-    ("basis_choices", "include_status", "slots"),
-    [
-        (("full", "full"), True, {"title", "circulation_status"}),
-        (("full", "disjoint"), False, {"title"}),
-    ],
-    ids=["same-full-basis", "disjoint-excluded"],
-)
-def test_choice_bases_that_bind_share_one_input(
-    basis_choices: tuple[str, ...],
-    *,
-    include_status: bool,
-    slots: set[str],
-) -> None:
-    """Two hooks whose choice bases bind share one generated input.
-
-    One shared full basis binds both siblings to one input; a disjoint basis narrowed out of
-    ``Meta.fields`` never reaches the build, so both still bind to the one input without the
-    field.
-    """
-    book_status_type, (first, second) = _book_status_mutations(
-        basis_choices,
-        include_status=include_status,
-    )
-
-    finalize_django_types()
-
-    assert registry.get(library_models.Book) is book_status_type
-    assert first._input_class is not None
-    assert second._input_class is first._input_class
-    fields = get_object_definition(first._input_class, strict=True).fields
-    assert {field.python_name for field in fields} == slots
 
 
 class _BookGenreStatusForm(forms.ModelForm[library_models.Book]):

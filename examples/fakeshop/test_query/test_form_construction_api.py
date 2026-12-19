@@ -226,6 +226,118 @@ def test_same_named_form_and_serializer_inputs_whose_fields_agree_share_one_inpu
     assert _published_name_descriptions(roots[root]) == expected
 
 
+def _book_status_root(basis_choices: tuple[str, str], *, include_status: bool) -> type:
+    """A mutation root over two ``Book`` updates sharing one ``ModelForm``, one per basis.
+
+    Each mutation's ``get_form_fields`` hook returns ``circulation_status`` as a
+    ``ChoiceField`` over the column's own choices (``"full"``) or over a ``retired`` choice
+    the column never lists (``"disjoint"``); ``include_status`` keeps the field in
+    ``Meta.fields`` or narrows it out.
+    """
+
+    class BookStatusType(DjangoType):
+        class Meta:
+            model = library_models.Book
+            fields = ("id", "title", "circulation_status")
+            primary = True
+
+    class BookStatusForm(forms.ModelForm[library_models.Book]):
+        class Meta:
+            model = library_models.Book
+            fields = ("title", "circulation_status")
+
+    selected = ("title", "circulation_status") if include_status else ("title",)
+    choices = {
+        "full": library_models.Book.CirculationStatus.choices,
+        "disjoint": [("retired", "Retired")],
+    }
+
+    class UpdateBookStatusBase(DjangoModelFormMutation):
+        choice_mode: ClassVar[str]
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            return {
+                "title": forms.CharField(),
+                "circulation_status": forms.ChoiceField(choices=choices[cls.choice_mode]),
+            }
+
+    meta = type(
+        "Meta",
+        (),
+        {"form_class": BookStatusForm, "operation": "update", "fields": selected},
+    )
+    first = type(
+        "FirstUpdateBookStatus",
+        (UpdateBookStatusBase,),
+        {"choice_mode": basis_choices[0], "Meta": meta},
+    )
+    sibling = type(
+        "SiblingUpdateBookStatus",
+        (UpdateBookStatusBase,),
+        {"choice_mode": basis_choices[1], "Meta": meta},
+    )
+    _ = BookStatusType
+
+    @strawberry.type
+    class Mutation:
+        first_update = DjangoMutationField(first)
+        sibling_update = DjangoMutationField(sibling)
+
+    return Mutation
+
+
+@pytest.mark.parametrize(
+    ("basis_choices", "include_status", "slots"),
+    [
+        pytest.param(("full", "full"), True, ["title", "circulationStatus"], id="same-full-basis"),
+        pytest.param(("full", "disjoint"), False, ["title"], id="disjoint-excluded"),
+    ],
+)
+def test_update_mutations_whose_choice_bases_bind_share_one_published_input(
+    basis_choices: tuple[str, str],
+    *,
+    include_status: bool,
+    slots: list[str],
+) -> None:
+    """Two updates whose ``get_form_fields`` choice bases bind publish one ``data`` input.
+
+    One shared full basis binds both mutations to one input carrying ``circulationStatus``;
+    a disjoint basis narrowed out of ``Meta.fields`` never reaches the build, so both still
+    take the one input, without the field.
+    """
+    mutation = _book_status_root(basis_choices, include_status=include_status)
+    finalize_django_types()
+
+    payload = _post(
+        _schema(mutation),
+        """
+        {
+          __schema {
+            mutationType {
+              fields { name args { name type { ofType { name inputFields { name } } } } }
+            }
+          }
+        }
+        """,
+    )
+
+    assert "errors" not in payload, payload
+    published = {
+        json_str(field, "name"): json_object(
+            next(arg for arg in json_list(field, "args") if json_at(arg, "name") == "data"),
+            "type",
+            "ofType",
+        )
+        for field in json_list(payload, "data", "__schema", "mutationType", "fields")
+    }
+    assert sorted(published) == ["firstUpdate", "siblingUpdate"], payload
+    assert published["siblingUpdate"] == published["firstUpdate"], payload
+    fields = json_list(published["firstUpdate"], "inputFields")
+    assert [json_str(field, "name") for field in fields] == slots, payload
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("provided", "expected"),

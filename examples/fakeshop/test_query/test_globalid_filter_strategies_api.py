@@ -2016,30 +2016,64 @@ def test_a_consumer_predicate_translating_its_choice_filters_its_walked_to_many_
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
-def test_a_consumer_predicate_on_a_globalid_multiple_choice_filter_publishes_any_lookup(
-    *,
-    served: bool,
-) -> None:
-    """Off its ``in`` arm the consumer's predicate names the lookup: one Django lacks publishes.
+def test_a_served_globalid_predicate_filters_under_a_lookup_django_lacks() -> None:
+    """Off its ``in`` arm the consumer's predicate names the lookup: one Django lacks serves.
 
-    Its ``lookup_expr`` is never handed to Django by shipped code building the predicate,
-    so the set publishes, served at schema build or unbound at its first construction.
+    Shipped code building the predicate never hands its ``lookup_expr`` (``bogus``) to
+    Django, so the served set publishes it as the input key and a request sending ids under
+    it answers the predicate's rows: the shift at the branch sent.
     """
-    leaf = _BranchKeyPredicate(field_name="desk__branch", lookup_expr="bogus")
-    if served:
-        _schema, filterset, _branch_type = _shift_schema(leaf)
-    else:
+    branches = _branch_shifts()
+    schema, _filterset, branch_type = _shift_schema(
+        _BranchKeyPredicate(field_name="desk__branch", lookup_expr="bogus"),
+    )
+    value = global_id_for(branch_type, branches["Sibling"])
 
-        class UnservedKeySet(FilterSet):
-            held = leaf
+    payload = _post(
+        schema,
+        f"{{ shifts(filter: {{ held: {{ bogus: {json.dumps([value])} }} }}) "
+        "{ edges { node { name } } } }",
+    )
 
-            class Meta:
-                model = models.DeskShift
-                fields = []
+    assert payload == {"data": {"shifts": {"edges": [{"node": {"name": "shift-Sibling"}}]}}}, (
+        payload
+    )
 
-        filterset = UnservedKeySet
-    assert list(filterset.get_filters()) == ["held"]
+
+@pytest.mark.django_db
+def test_an_unserved_globalid_predicate_filters_under_a_lookup_django_lacks() -> None:
+    """Applied by a set no type serves, the predicate under a lookup Django lacks answers too.
+
+    The set publishes at its first use, in the request applying it, and the predicate it runs
+    keeps the shift at the branch sent.
+    """
+    branches = _branch_shifts()
+    _schema, _served, branch_type = _shift_schema(CharFilter(field_name="name"))
+
+    class UnservedKeySet(FilterSet):
+        held = _BranchKeyPredicate(field_name="desk__branch", lookup_expr="bogus")
+
+        class Meta:
+            model = models.DeskShift
+            fields = []
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def shifts(self, info: Info[object, object], where: JSON) -> list[str]:
+            del self
+            rows = UnservedKeySet.apply_sync(where, models.DeskShift.objects.order_by("pk"), info)
+            return [require_instance(row, models.DeskShift).name for row in rows]
+
+    value = global_id_for(branch_type, branches["Sibling"])
+
+    payload = _post(
+        DjangoSchema(query=Query, config=strawberry_config()),
+        "query($where: JSON!) { shifts(where: $where) }",
+        {"where": {"held": [value]}},
+    )
+
+    assert payload == {"data": {"shifts": ["shift-Sibling"]}}, payload
 
 
 class _NamedObjectCharFilter(CharFilter):

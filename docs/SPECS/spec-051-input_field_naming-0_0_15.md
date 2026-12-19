@@ -344,19 +344,19 @@ Package tier (lines no real query reaches):
 - `tests/types/test_definition_order.py::test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alike`
 - `tests/types/test_definition_order.py::test_custom_name_converter_collision_raises_at_schema_build`
 - `tests/types/test_definition_order.py::test_camel_case_field_pair_is_two_fields_without_auto_camel_case`
-- `tests/utils/test_inputs.py::test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes`
-- `tests/utils/test_inputs.py::test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes`
-- `tests/utils/test_inputs.py::test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved`
-- `tests/utils/test_inputs.py::test_operator_bag_lookups_the_converter_names_alike_name_the_lookup_list`
-- `tests/utils/test_inputs.py::test_a_flat_copy_the_converter_names_like_a_declared_filter_names_its_relatedfilter`
-- `tests/utils/test_inputs.py::test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list`
-- `tests/utils/test_inputs.py::test_filter_members_the_default_converter_names_alike_refuse_the_schema`
-- `tests/utils/test_inputs.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path`
-- `tests/utils/test_inputs.py::test_override_constructed_members_name_the_actual_get_filters_remedy`
-- `tests/utils/test_inputs.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
-- `tests/utils/test_inputs.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
-- `tests/utils/test_inputs.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
-- `tests/utils/test_inputs.py::test_a_declared_operator_bag_lookup_names_its_declaration`
+- `tests/filters/test_inputs.py::test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes`
+- `tests/filters/test_inputs.py::test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes`
+- `tests/filters/test_inputs.py::test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved`
+- `tests/filters/test_inputs.py::test_operator_bag_lookups_the_converter_names_alike_name_the_lookup_list`
+- `tests/filters/test_inputs.py::test_a_flat_copy_the_converter_names_like_a_declared_filter_names_its_relatedfilter`
+- `tests/filters/test_inputs.py::test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list`
+- `tests/filters/test_inputs.py::test_filter_members_the_default_converter_names_alike_refuse_the_schema`
+- `tests/filters/test_inputs.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path`
+- `tests/filters/test_inputs.py::test_override_constructed_members_name_the_actual_get_filters_remedy`
+- `tests/filters/test_inputs.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
+- `tests/filters/test_inputs.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
+- `tests/filters/test_inputs.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
+- `tests/filters/test_inputs.py::test_a_declared_operator_bag_lookup_names_its_declaration`
 
 ## Doc updates
 

@@ -566,20 +566,13 @@ def test_a_hook_memoizes_on_the_context_on_either_path(
     assert seen == list(range(len(seen)))
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("shape", sorted(_HOOK_SHAPES))
-def test_a_set_built_without_a_request_hands_its_hooks_no_info(
-    monkeypatch: pytest.MonkeyPatch,
-    shape: str,
-) -> None:
-    """With no ``request=`` there is no actor to read: each hook receives ``None``.
-
-    A logical arm's nested branch then has no request to apply its child set with, which the
-    shared request read refuses.
-    """
-    create_users(1)
-    _ = _world()
-    seen: list[object] = []
+def _no_info_hook(
+    seen: list[object],
+) -> Callable[
+    [type[library_schema.ShelfType], QuerySet[models.Shelf], object],
+    QuerySet[models.Shelf],
+]:
+    """A ``ShelfType.get_queryset`` recording the ``info`` it receives and hiding ``secret``."""
 
     def hook(
         _cls: type[library_schema.ShelfType],
@@ -589,15 +582,50 @@ def test_a_set_built_without_a_request_hands_its_hooks_no_info(
         seen.append(info)
         return queryset.exclude(topic="secret")
 
-    monkeypatch.setattr(library_schema.ShelfType, "get_queryset", classmethod(hook))
-    client = _client("staff")
-    route = "consumer-books-without-request"
+    return hook
 
-    if shape == "walked-key":
-        assert _post_consumer(client, route, _HOOK_SHAPES[shape]) == []
-    else:
-        with pytest.raises(ConfigurationError, match=r"requires `info\.context`"):
-            _ = _post_consumer(client, route, _HOOK_SHAPES[shape])
+
+@pytest.mark.django_db
+def test_a_walked_key_built_without_a_request_hands_its_hook_no_info(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no ``request=`` there is no actor to read: the walked key's hook receives ``None``.
+
+    The hook still scopes the walk, so the ``secret`` shelf's book is not answered.
+    """
+    create_users(1)
+    _ = _world()
+    seen: list[object] = []
+    monkeypatch.setattr(library_schema.ShelfType, "get_queryset", classmethod(_no_info_hook(seen)))
+    client = _client("staff")
+
+    rows = _post_consumer(client, "consumer-books-without-request", _HOOK_SHAPES["walked-key"])
+
+    assert rows == []
+    assert seen == [None]
+
+
+@pytest.mark.django_db
+def test_a_nested_branch_in_an_arm_built_without_a_request_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no ``request=`` a logical arm's nested branch has no request to apply its child set.
+
+    The hook receives ``None``, and the shared request read refuses the branch while the
+    consumer's view builds the set.
+    """
+    create_users(1)
+    _ = _world()
+    seen: list[object] = []
+    monkeypatch.setattr(library_schema.ShelfType, "get_queryset", classmethod(_no_info_hook(seen)))
+    client = _client("staff")
+
+    with pytest.raises(ConfigurationError, match=r"requires `info\.context`"):
+        _ = _post_consumer(
+            client,
+            "consumer-books-without-request",
+            _HOOK_SHAPES["nested-branch-in-an-or-arm"],
+        )
     assert seen == [None]
 
 

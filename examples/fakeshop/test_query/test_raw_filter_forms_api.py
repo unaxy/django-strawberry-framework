@@ -3628,10 +3628,14 @@ def test_a_raw_set_declaring_a_refused_filter_is_refused_at_its_first_constructi
     """
     create_users(1)
     client = _raw_set_client("anonymous")
-    for _ in range(2):
-        with pytest.raises(ConfigurationError) as refused:
-            _ = _raw_set_ids(client, driver, name, {})
-        assert str(refused.value).startswith(_REFUSED_SETS[name])
+
+    with pytest.raises(ConfigurationError) as first:
+        _ = _raw_set_ids(client, driver, name, {})
+    with pytest.raises(ConfigurationError) as again:
+        _ = _raw_set_ids(client, driver, name, {})
+
+    assert str(first.value).startswith(_REFUSED_SETS[name]), first.value
+    assert str(again.value) == str(first.value), again.value
     assert _RAW_SETS[name]._expansion_snapshot() is None
 
 
@@ -3876,11 +3880,14 @@ def test_a_raw_set_filtering_past_a_generic_key_over_unannotated_rows_is_refused
     every = rows_of[model]
 
     assert _raw_set_ids(client, driver, name, {}) == list(every.values())
-    for _ in range(2):
-        with pytest.raises(ConfigurationError) as refused:
-            _ = _raw_set_ids(client, driver, name, query)
-        assert str(refused.value) == f"{subject}{_UNANNOTATED_REMEDY}"
-        assert type(refused.value.__cause__) is FieldError, refused.value.__cause__
+    with pytest.raises(ConfigurationError) as first:
+        _ = _raw_set_ids(client, driver, name, query)
+    with pytest.raises(ConfigurationError) as again:
+        _ = _raw_set_ids(client, driver, name, query)
+    assert str(first.value) == f"{subject}{_UNANNOTATED_REMEDY}", first.value
+    assert type(first.value.__cause__) is FieldError, first.value.__cause__
+    assert str(again.value) == f"{subject}{_UNANNOTATED_REMEDY}", again.value
+    assert type(again.value.__cause__) is FieldError, again.value.__cause__
     filterset = _RAW_SETS[name](data=query, queryset=_raw_set_rows(name))
     assert filterset.is_valid(), filterset.errors
     with pytest.raises(ConfigurationError):
@@ -3949,37 +3956,55 @@ _ROUTE_PAST_LEAVES: dict[str, tuple[str, str, str]] = {
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("annotated", [True, False], ids=["annotated", "plain"])
 @pytest.mark.parametrize("leaf", sorted(_ROUTE_PAST_LEAVES))
 @pytest.mark.parametrize("driver", _RAW_DRIVERS)
 def test_a_raw_route_past_a_generic_key_reads_the_target_types_annotation(
     driver: str,
     leaf: str,
-    *,
-    annotated: bool,
 ) -> None:
     """A flat key reaching a child's filter past the key reads the desk type's annotation.
 
     The child's copy filters the desks the branch restriction reads, the rows the desk type
     answers: where its ``get_queryset`` annotates the path, the branch whose desk's object
-    the value names; where it annotates none, the refusal naming the child's filter and the
-    route reaching it.
+    the value names.
     """
     create_users(1)
     world = _tagged_world()
-    _register_desk_type(annotated=annotated)
+    _register_desk_type(annotated=True)
+    client = _raw_set_client("anonymous")
+    name = "route-past-a-generic-key"
+    _kind, _path, branch = _ROUTE_PAST_LEAVES[leaf]
+    value = {"held": branch, "held_id": str(world.branches[branch])}[leaf]
+
+    assert _raw_set_ids(client, driver, name, {}) == list(world.branches.values())
+    assert _raw_set_ids(client, driver, name, {f"circulation_desks__{leaf}": value}) == [
+        world.branches[branch],
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("leaf", sorted(_ROUTE_PAST_LEAVES))
+@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+def test_a_raw_route_past_a_generic_key_the_target_type_leaves_unannotated_is_refused(
+    driver: str,
+    leaf: str,
+) -> None:
+    """Where the desk type's ``get_queryset`` annotates no name of the path, the route is refused.
+
+    A request sending no value answers every branch; one sending a value is refused naming
+    the child's filter and the route reaching it, with the annotation as the remedy.
+    """
+    create_users(1)
+    world = _tagged_world()
+    _register_desk_type(annotated=False)
     client = _raw_set_client("anonymous")
     name = "route-past-a-generic-key"
     kind, path, branch = _ROUTE_PAST_LEAVES[leaf]
-    value = branch if leaf == "held" else str(world.branches[branch])
-    query = {f"circulation_desks__{leaf}": value}
+    value = {"held": branch, "held_id": str(world.branches[branch])}[leaf]
 
     assert _raw_set_ids(client, driver, name, {}) == list(world.branches.values())
-    if annotated:
-        assert _raw_set_ids(client, driver, name, query) == [world.branches[branch]]
-        return
     with pytest.raises(ConfigurationError) as refused:
-        _ = _raw_set_ids(client, driver, name, query)
+        _ = _raw_set_ids(client, driver, name, {f"circulation_desks__{leaf}": value})
     subject = _ROUTE_SUBJECT.format(name=leaf, kind=kind, path=path)
     assert str(refused.value) == f"{subject}{_UNANNOTATED_REMEDY}", refused.value
 

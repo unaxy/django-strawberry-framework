@@ -102,14 +102,12 @@ from django.db.models import (
     CharField,
     F,
     ForeignKey,
-    IntegerField,
     Lookup,
     Model,
     QuerySet,
     TextChoices,
     TextField,
     Transform,
-    Value,
 )
 from django.db.models import Field as ModelFieldClass
 from django.db.models.expressions import Combinable
@@ -5895,18 +5893,17 @@ def test_a_consumer_predicate_on_a_globalid_in_lookup_is_still_judged(
 
 @pytest.mark.parametrize("kind", [ListFilter, ArrayFilter], ids=["list", "array"])
 @pytest.mark.parametrize("lookup_expr", ["held", "held__in"])
-def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_at_construction_and_get_filters(
+def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_by_get_filters(
     kind: type[ListFilter | ArrayFilter],
     lookup_expr: str,
 ) -> None:
-    """``lookup_expr="held"`` past ``shelf`` is refused though the rows annotate ``shelf__held``.
+    """``lookup_expr="held"`` past ``shelf`` is refused by ``get_filters()`` on the class.
 
-    A ``lookup_expr`` is asked of where the ``field_name`` path ends, the ``shelf`` key, on a
-    fresh query, so the queryset's annotation of the whole argument is not read: the set's
-    first construction and ``get_filters()`` on the class raise the refusal, and the declared
-    filter keeps its spelling. Both run with no request in flight.
+    A ``lookup_expr`` is asked of where the ``field_name`` path ends, the ``shelf`` key, so
+    the class read refuses it with no queryset and no request in flight, and the declared
+    filter keeps its spelling.
     ``examples/fakeshop/test_query/test_crossing_lookup_filters_api.py::test_a_lookup_expr_naming_a_queryset_annotation_is_refused_on_the_request_building_its_set``
-    pins the request building the set; its sibling
+    pins the request building the set over rows annotating ``shelf__held``; its sibling
     ``examples/fakeshop/test_query/test_crossing_lookup_filters_api.py::test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names``
     serves the ``field_name`` spelling.
     """
@@ -5918,7 +5915,6 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_at_construction_a
             model = Book
             fields = ()
 
-    rows = Book.objects.annotate(shelf__held=Value(7, output_field=IntegerField()))
     message = (
         f"FilterSet {Parent.__qualname__}: {kind.__name__} 'held' has field_name 'shelf' and "
         f"lookup_expr {lookup_expr!r}, but Django resolves no transform or lookup 'held' on "
@@ -5929,12 +5925,9 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_at_construction_a
         "(Field.register_lookup in AppConfig.ready), or read the value in `method=`."
     )
 
-    with pytest.raises(ConfigurationError) as first:
-        Parent(data={"held": ["7"]}, queryset=rows)
-    assert str(first.value) == message
-    with pytest.raises(ConfigurationError) as again:
+    with pytest.raises(ConfigurationError) as refused:
         Parent.get_filters()
-    assert str(again.value) == message
+    assert str(refused.value) == message
     assert Parent.base_filters["held"].field_name == "shelf"
     assert Parent.base_filters["held"].lookup_expr == lookup_expr
 
