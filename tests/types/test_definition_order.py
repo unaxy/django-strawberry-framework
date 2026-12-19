@@ -131,18 +131,18 @@ class SecondIdChild(RenamedKeyRoot, KeyRoot):
 class NonKeyId(_KeyUnmanaged):
     """A scalar column named ``id`` beside a different primary key."""
 
-    code: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField(
+    code: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
         primary_key=True,
     )
-    id: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
+    id: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
 
 
 class CompositeId(_KeyUnmanaged):
     """A column named ``id`` participating in a composite primary key."""
 
     pk = models.CompositePrimaryKey("id", "code")
-    id: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
-    code: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
+    id: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+    code: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
 
 
 class RelationIdKeyed(_KeyUnmanaged):
