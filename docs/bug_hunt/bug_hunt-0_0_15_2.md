@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 615 done, 84 to do. The CHANGELOG entries filed here moved to
+Progress: 615 done, 85 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3274,6 +3274,9 @@ Progress: 615 done, 84 to do. The CHANGELOG entries filed here moved to
   receiver rows, a strict pairing fails the 6 never-raised-cause rows. README, spec-036, spec-038, spec-039. Not run:
   coverage, the 3.10 floor, Postgres. The unlanded `refs/work/fix-i969-save-r2/save-1` holds the same rule with the
   strict pairing and needs the same correction. Filed 981; CHANGELOG 980
+  Reviewed 2026-12-18 (review record `review-4b8de6a8d.json` in `.work/evidence/build-v0-0-15-pending/`): the i969 work
+  was not integrated, since its strict pairing fails the never-raised-cause rows and main has this item's rule; its pins
+  are gone and its patch is `pending/i969/fix.patch`. The rows of its test file main still fails are item 1047.
 - [x] 971. fixed: a `DjangoModelFormMutation` over a nullable foreign key stores `NULL` for an explicit `null`, or a
   create's omission of a column with no default, where the form field's own cleaning turns `null` into a saved row
   (an integer-keyed target raised a top-level `ValidationError`, a `to_field` target and a OneToOne stored the
@@ -4208,6 +4211,20 @@ reference only: main has been refactored since.
   `tests/extensions/test_operation_state.py`, `tests/test_schema.py`), while spec-029 Decision 3 asks for one optimizer
   per construction site and the governance row refuses only the bare class and the constructing lambda. Add an
   exception clause to the Decision, or align those modules (and gate the per-site half)?
+- [ ] 1047. Two save-time diagnoses still name a `null` column the database never refused, against spec-038's
+  "Write-time unstorable `null=False` column" rule (any other `ValueError` propagates, any other `IntegrityError` is the
+  `"__all__"` envelope). (1) A column a consumer field's `pre_save` or `get_db_prep_save` fills is named `null` when
+  another column's `NULL` refuses the `INSERT`: the model create, the ModelForm and the serializer answer `itemId`
+  `null` ("A hold needs an item.") where the envelope is due, 6 rows. (2) A ModelForm create or update whose other
+  column's own preparation raises a `ValueError` before the `INSERT` answers the same `itemId` `null` instead of
+  propagating the `ValueError`, 2 rows. Found 2026-12-19 running the unlanded i969 test file
+  (`examples/fakeshop/test_query/test_save_time_written_value_api.py` from `pending/i969/fix.patch` in
+  `.work/evidence/build-v0-0-15-pending/`) against main `04d3db77`: 8 failed, 101 passed; failing ids
+  `::test_another_columns_refusal_never_names_the_filled_column[{model,modelform,serializer}-create-{prep,pre-save-returns}]`
+  and `::test_another_columns_own_exception_never_names_a_null_column[modelform-{create,update}]`. The i969 patch's
+  `utils/write_values.py::unstorable_columns` and `forms/resolvers.py::_is_refused_blank` changes target both, but its
+  proofs mark three of those boundaries weakly pinned and its `refused_save` needs item 970's correction, so it is a
+  starting point, not a fix.
 - [ ] 935. Decide: how should a `SerializerMutation` publish and bind a consumer-declared DRF
   `serializers.JSONField(binary=True)`? Today `rest_framework/serializer_converter.py` types every `JSONField` `JSON`
   (never reading `binary`) and hands the decoded GraphQL value to the serializer, whose `to_internal_value` with
@@ -4321,6 +4338,10 @@ reference only: main has been refactored since.
   the overridden relation-key rule, not over the visible join as a forward `RelatedFilter` head's override does
   (`_head_null_view`): 90 grid cells off the oracle (844's evidence), while a to-many declared override now joins the
   head rule.
+  Reviewed 2026-12-18, not integrated: the routed design (`fix-i799-isnull` save-1; its pins are gone, the patch is
+  `pending/i799/fix.patch` in `.work/evidence/build-v0-0-15-pending/`, review record `review-4b8de6a8d.json` there)
+  breaks existing filter overrides, against the "nothing breaks" choice above. Checked 2026-12-19: none of its 18 new
+  functions is on main. Still the maintainer's decision.
 - [ ] 800. Decide: a class-level `filter` override on a many-to-many key a flat leaf walks, where Django gives the
   through key onto the source no reverse name of its own (an auto-created self-referential many-to-many read forward,
   symmetrical or not; an explicit through whose two keys onto the model share `related_name="+"`), still runs on the
@@ -4740,6 +4761,12 @@ reference only: main has been refactored since.
   `tests/filters/test_base.py::test_resolve_globalid_target_walks_a_relation_primary_key`. Grids: 30200 MTI cells
   (5076 move under (a), all consumer flat leaves), 9058 one-to-one and plain cells (1152 move, 0 plain). Found
   verifying 860
+  Reviewed 2026-12-18, not integrated: the option (a) prototype (`spike-i874-pk-tail` save-1; its pins are gone, the
+  patch is `pending/i874/fix.patch` in `.work/evidence/build-v0-0-15-pending/`, review record `review-4b8de6a8d.json`
+  there) changes the documented reading of a relation primary key. Checked 2026-12-19: main still walks it as the
+  relation (`filters/base.py::_resolve_globalid_target`,
+  `tests/filters/test_base.py::test_resolve_globalid_target_walks_a_relation_primary_key`, GLOSSARY `FilterSet`); the
+  prototype's `_names_own_key` is not on main. Still the maintainer's decision.
 - [ ] 884. Decide: under a schema that publishes only a secondary over a model (its primary unpublished), a
   model-label id (`products.category:<pk>`, which a model-strategy secondary itself emits) is refused by `node` /
   `nodes` as `GLOBALID_INVALID` (757; before, the engine's abstract-type error). Should a model-label id instead route
