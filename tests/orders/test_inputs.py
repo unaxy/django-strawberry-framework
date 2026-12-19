@@ -917,46 +917,31 @@ class _StubInputWithExtraAttr:
     unmapped_extra_attr: Ordering | None = None
 
 
-@pytest.mark.parametrize(
-    ("value", "key"),
-    [
-        (_StubInputWithExtraAttr(unmapped_extra_attr=Ordering.ASC), "unmapped_extra_attr"),
-        ({"unmapped_extra_attr": Ordering.ASC}, "unmapped_extra_attr"),
-        ({"shelfCode": Ordering.ASC}, "shelfCode"),
-        ({"shelf__code": Ordering.ASC}, "shelf__code"),
-    ],
-    ids=[
-        "dataclass-attr",
-        "dict-key",
-        "graphql-name",
-        "django-path",
-    ],
-)
-def test_normalize_input_value_refuses_a_key_no_order_field_declares(
-    value: object,
-    key: str,
-) -> None:
-    """A supplied key that names no order input field is refused, not dropped.
+def test_normalize_input_value_refuses_a_dataclass_attribute_no_order_field_declares() -> None:
+    """A dataclass input's attribute that names no order input field is refused, not dropped.
 
-    The input names are the generated input's Python names (``shelf_code``), so the
-    GraphQL name and the Django path of a declared member name no field either.
+    Rung 5, not live: a request's JSON criteria decode to a ``dict``, and only Python builds
+    a dataclass carrying an attribute the generated input never declares. The ``dict`` keys,
+    including a declared path member's GraphQL name and Django path, are refused over HTTP in
+    ``examples/fakeshop/test_query/test_order_apply_arguments_api.py``
+    (``test_assembled_json_criteria_that_order_nothing_are_refused``).
     """
     clear_order_input_namespace()
 
     class _OrderWithSpecificFields(OrderSet):
         class Meta:
             model = Book
-            fields = ["title", "shelf__code"]
+            fields = ["title"]
 
     with pytest.raises(ConfigurationError) as refused:
-        normalize_input_value(_OrderWithSpecificFields, value)
+        normalize_input_value(
+            _OrderWithSpecificFields,
+            _StubInputWithExtraAttr(unmapped_extra_attr=Ordering.ASC),
+        )
     assert str(refused.value) == (
-        f"OrderSet {_OrderWithSpecificFields.__qualname__}: {key!r} is not an order input field; "
-        "it would apply nothing."
+        f"OrderSet {_OrderWithSpecificFields.__qualname__}: 'unmapped_extra_attr' is not an "
+        "order input field; it would apply nothing."
     )
-    assert normalize_input_value(_OrderWithSpecificFields, {"shelf_code": Ordering.ASC}) == [
-        ("shelf__code", Ordering.ASC),
-    ]
 
 
 def test_normalize_input_value_builds_field_specs_for_model_free_orderset() -> None:

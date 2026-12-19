@@ -26,7 +26,10 @@ Row groups, in the order a request meets them:
   over a TINY document carrying a LARGE variable payload, which is the shape
   document limits cannot see, including the two shapes only a real request
   builds: one variable spliced into two fields (the same Python object twice)
-  and a nested value whose depth no bracket in the document reflects;
+  and a nested value whose depth no bracket in the document reflects; an input
+  object given for a list argument is charged the one-item list GraphQL coerces
+  it to, as an input node and a level of value depth, through nested list types
+  on a module-local field;
 - every value validation converts that no field argument of the selected
   operation carries - directive arguments at every location a directive
   rides, each directive's value charged when one node carries two, variable
@@ -631,6 +634,47 @@ def _authority_schema() -> DjangoSchema:
 _authority_view = schema_view(_authority_schema)
 
 
+@strawberry.input(name="PairInput")
+class _PairInput:
+    """One input-object item of a nested list argument."""
+
+    a: str | None = None
+
+
+@strawberry.type
+class _NestedPairsQuery:
+    """A field whose argument nests a list of input objects inside a list."""
+
+    @strawberry.field
+    def nested_pairs(
+        self,
+        p: list[list[_PairInput | None] | None] | None = None,
+    ) -> list[list[str]]:
+        return [[item.a or "" for item in row or [] if item] for row in p or []]
+
+
+@cache
+def _nested_pairs_schema(depth: int) -> DjangoSchema:
+    """The ``_NestedPairsQuery`` schema narrowing ``max_value_depth`` to ``depth``."""
+    return DjangoSchema(
+        query=_NestedPairsQuery,
+        config=strawberry_config(),
+        resource_policy={"max_value_depth": depth},
+    )
+
+
+#: The ``max_input_nodes`` and ``max_value_depth`` bounds the coerced-object rows read a
+#: value's exact charge between: admitted at its charge, refused one below it.
+_COERCED_NODE_BOUNDS = (
+    4,
+    5,
+    6,
+    9,
+    10,
+)
+_COERCED_DEPTH_BOUNDS = (2, 3, 4)
+
+
 @cache
 def _entry_rows_schema() -> DjangoSchema:
     """Schema whose narrow bound is declared by an ENTRY rather than by ``resource_policy=``."""
@@ -1085,6 +1129,18 @@ urlpatterns = [
     path("rp-values-renamed/", _renamed_probe_view(**_VALUE_BOUNDS)),
     path("rp-values-legacy-global-id/", _legacy_global_id_nodes_view),
     path("rp-value-depth/", _probe_view(max_value_depth=MAX_VALUE_DEPTH)),
+    *(
+        path(f"rp-input-nodes-{bound}/", _probe_view(max_input_nodes=bound))
+        for bound in _COERCED_NODE_BOUNDS
+    ),
+    *(
+        path(f"rp-value-depth-{bound}/", _probe_view(max_value_depth=bound))
+        for bound in _COERCED_DEPTH_BOUNDS
+    ),
+    *(
+        path(f"rp-nested-pairs-{bound}/", schema_view(partial(_nested_pairs_schema, bound)))
+        for bound in _COERCED_DEPTH_BOUNDS
+    ),
     path("rp-deadline/", _probe_view(execution_deadline_seconds=DEADLINE_SECONDS)),
     path("rp-deadline-unarmed/", _probe_view()),
     path(
@@ -2410,6 +2466,132 @@ def test_total_input_nodes_are_bounded_across_several_arguments() -> None:
     query = "{ allLibraryGenres(filter: { or: [%s] }) { name } }" % branches
     extensions = _rejection(_post("/rp-values/", query))
     assert extensions["bound"] == "max_input_nodes"
+
+
+def _charged_exactly(
+    mount: str,
+    bound: str,
+    charge: int,
+    query: str,
+    variables: Mapping[str, object] | None = None,
+) -> JSONObject:
+    """Assert ``query`` is refused on ``bound`` one below ``charge`` and admitted at it.
+
+    ``mount`` is formatted with the bound each request runs under. The refusal names the
+    bound and charges ``charge``; the admitted envelope is returned for the row to read.
+    """
+    extensions = _rejection(_post(mount % (charge - 1), query, variables))
+    assert extensions["bound"] == bound
+    assert extensions["charged"] == charge
+    admitted = _post(mount % charge, query, variables)
+    _no_rejection(admitted)
+    return admitted
+
+
+#: A filter whose ``and`` list is given one input object, which GraphQL coerces to a
+#: one-item list: five input nodes (the filter, the list, its item, ``name``, ``"x"``) and
+#: four levels of value depth.
+_COERCED_AND = {"and": {"name": {"exact": "x"}}}
+_COERCED_AND_LITERAL = '{and: {name: {exact: "x"}}}'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("query", "variables"),
+    [
+        (_GENRE_FILTER, {"f": _COERCED_AND}),
+        (
+            "query G($f: GenreFilterInputType = %s) { allLibraryGenres(filter: $f) { name } }"
+            % _COERCED_AND_LITERAL,
+            None,
+        ),
+        ("{ allLibraryGenres(filter: %s) { name } }" % _COERCED_AND_LITERAL, None),
+        (
+            "query G($x: String) { allLibraryGenres(filter: {and: {name: {exact: $x}}}) { name } }",
+            {"x": "x"},
+        ),
+    ],
+    ids=[
+        "variable",
+        "variable-default",
+        "inline-literal",
+        "spliced-variable",
+    ],
+)
+def test_an_object_coerced_to_a_list_is_charged_the_list_as_an_input_node(
+    query: str,
+    variables: Mapping[str, object] | None,
+) -> None:
+    """An input object given for a list argument charges the one-item list it is coerced to.
+
+    Whichever place the request carries it from, the value costs what the explicit
+    one-item list costs, one node more than the object alone.
+    """
+    library_models.Genre.objects.create(name="Fantasy")
+    admitted = _charged_exactly("/rp-input-nodes-%d/", "max_input_nodes", 5, query, variables)
+    assert admitted == {"data": {"allLibraryGenres": []}}
+
+
+@pytest.mark.django_db
+def test_an_object_coerced_to_a_list_keeps_every_repeated_literal_field() -> None:
+    """Wrapping a coerced literal object charges each field it repeats before validation."""
+    query = '{ allLibraryGenres(filter: {and: {name: {exact: "a" exact: "b"}}}) { name } }'
+    admitted = _charged_exactly("/rp-input-nodes-%d/", "max_input_nodes", 6, query)
+    messages = [json_str(error, "message") for error in json_list(admitted, "errors")]
+    assert messages == ["There can be only one input field named 'exact'."]
+
+
+@pytest.mark.django_db
+def test_an_object_coerced_to_a_list_is_charged_at_every_reference() -> None:
+    """One variable object coerced at two use sites charges two coerced value trees."""
+    query = (
+        "query G($f: GenreFilterInputType) { a: allLibraryGenres(filter: $f) { name } "
+        "b: allLibraryGenres(filter: $f) { name } }"
+    )
+    admitted = _charged_exactly(
+        "/rp-input-nodes-%d/",
+        "max_input_nodes",
+        10,
+        query,
+        {"f": _COERCED_AND},
+    )
+    assert admitted == {"data": {"a": [], "b": []}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("value", "depth"),
+    [(_COERCED_AND, 4), ({"and": {}}, 3)],
+    ids=["filled-item", "empty-item"],
+)
+def test_an_object_coerced_to_a_list_is_charged_the_list_as_a_depth_level(
+    value: dict[str, object],
+    depth: int,
+) -> None:
+    """The coerced one-item list is a level of value depth between the field and its object.
+
+    An empty object item is a level of its own below that list.
+    """
+    admitted = _charged_exactly(
+        "/rp-value-depth-%d/",
+        "max_value_depth",
+        depth,
+        _GENRE_FILTER,
+        {"f": value},
+    )
+    assert admitted == {"data": {"allLibraryGenres": []}}
+
+
+def test_an_object_coerced_through_nested_list_types_charges_every_list_level() -> None:
+    """An object given for a list of lists is coerced to two lists, each a level of depth."""
+    admitted = _charged_exactly(
+        "/rp-nested-pairs-%d/",
+        "max_value_depth",
+        3,
+        "query P($p: [[PairInput]]) { nestedPairs(p: $p) }",
+        {"p": {"a": "x"}},
+    )
+    assert admitted == {"data": {"nestedPairs": [["x"]]}}
 
 
 # ---------------------------------------------------------------------------

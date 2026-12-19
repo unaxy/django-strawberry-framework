@@ -9,6 +9,8 @@ does a ``RelatedOrder`` whose attribute name is its multi-hop relation path: its
 input field orders by its target set's terms and fires that set's gates. Criteria a resolver
 assembles from an ordinary JSON argument are refused before any row is read when a key names
 no order input field, or when a related branch is given a direction instead of its own input.
+The keys are the order input's Python names: a declared ``shelves__code`` member is named
+``shelves_code``, and its GraphQL name ``shelvesCode`` and its Django path name no field.
 """
 
 import pytest
@@ -310,7 +312,7 @@ def _criteria_schema() -> DjangoSchema:
 
         class Meta:
             model = models.Branch
-            fields = ["name"]
+            fields = ["name", "shelves__code"]
 
     class CriteriaBranchOutput(DjangoType):
         class Meta:
@@ -361,22 +363,44 @@ def test_assembled_json_criteria_naming_an_order_field_order_the_rows() -> None:
 
 
 @pytest.mark.django_db
+def test_assembled_json_criteria_naming_a_path_members_input_name_order_the_rows() -> None:
+    """A declared ``shelves__code`` member is keyed by its input name ``shelves_code``.
+
+    ``Beta``'s shelf code sorts before ``Alpha``'s, so the rows reverse the name order.
+    """
+    for name, code in (("Alpha", "Z-1"), ("Beta", "A-1")):
+        branch = models.Branch.objects.create(name=name)
+        models.Shelf.objects.create(code=code, topic="Fiction", branch=branch)
+    assert _post_criteria({"shelves_code": "ASC"}) == {
+        "data": {"rows": [{"name": "Beta"}, {"name": "Alpha"}]},
+    }
+
+
+def _not_an_order_field(key: str) -> str:
+    return (
+        f"OrderSet _criteria_schema.<locals>.CriteriaBranchOrder: {key!r} is not an "
+        "order input field; it would apply nothing."
+    )
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     ("by", "message"),
     [
-        (
-            {"nmae": "DESC"},
-            (
-                "OrderSet _criteria_schema.<locals>.CriteriaBranchOrder: 'nmae' is not an "
-                "order input field; it would apply nothing."
-            ),
-        ),
+        ({"nmae": "DESC"}, _not_an_order_field("nmae")),
+        ({"shelvesCode": "ASC"}, _not_an_order_field("shelvesCode")),
+        ({"shelves__code": "ASC"}, _not_an_order_field("shelves__code")),
         (
             {"shelves": "ASC"},
             "Order input must be a dict or dataclass value, or a list of them; received Ordering.",
         ),
     ],
-    ids=["unknown-key", "direction-for-a-branch"],
+    ids=[
+        "unknown-key",
+        "graphql-name",
+        "django-path",
+        "direction-for-a-branch",
+    ],
 )
 def test_assembled_json_criteria_that_order_nothing_are_refused(
     by: JSONObject,

@@ -7,7 +7,11 @@ declaration, whether the set declares that model or no model at all, and one who
 ``field_name`` names a column is refused naming the path. A target bound to a
 multi-table-inheritance parent or child of the reached model, keyed by the same column,
 scopes the hop: a related row its type hides from the anonymous actor orders its parent
-as a missing one, and staff sees it.
+as a missing one, and staff sees it. An explicit empty ``field_name`` is refused at apply
+naming the path, and an omitted one orders through the relation the declaration is named
+for. A wired set's hop whose target set is keyed on a multi-table-inheritance descendant
+of the reached model builds and orders through a relation only that descendant declares,
+continuing the hop down the parent links.
 """
 
 import pytest
@@ -25,6 +29,7 @@ from strawberry.types import Info
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoListField,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
@@ -385,3 +390,175 @@ def test_a_direct_order_through_an_mti_relative_hides_the_rows_its_type_hides(
         assert _post(schema, query, client) == {
             "data": {field: [{key: value} for value in expected]},
         }
+
+
+def _descendant_target_schema(*, wire_middle: bool) -> DjangoSchema:
+    """Serve tickets ordered through a ``venue`` hop whose target set is keyed on ``SelfServeDesk``.
+
+    ``MiddleOrder.leaf`` declares ``faults``, a relation ``SelfServeDesk`` carries and the
+    reached ``Venue`` does not; ``wire_middle`` binds ``MiddleOrder`` to a type of its own.
+    """
+
+    class LeafOrder(OrderSet):
+        class Meta:
+            model = models.KioskFault
+            fields = ["note"]
+
+    class MiddleOrder(OrderSet):
+        leaf = RelatedOrder(LeafOrder, field_name="faults")
+
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ["kiosk_code"]
+
+    class OwnerOrder(OrderSet):
+        mid = RelatedOrder(MiddleOrder, field_name="venue")
+
+        class Meta:
+            model = models.RepairTicket
+            fields = ["code"]
+
+    class OwnerType(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+            orderset_class = OwnerOrder
+
+    types: list[type[DjangoType]] = []
+    if wire_middle:
+
+        class MiddleType(DjangoType):
+            class Meta:
+                model = models.SelfServeDesk
+                fields = ("kiosk_code",)
+                orderset_class = MiddleOrder
+
+        types.append(MiddleType)
+
+    @strawberry.type
+    class Query:
+        tickets: list[OwnerType] = DjangoListField(OwnerType)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=types, config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("wire_middle", [False, True], ids=["middle-unwired", "middle-wired"])
+def test_a_relation_only_a_descendant_target_declares_orders_through_the_parent_links(
+    *,
+    wire_middle: bool,
+) -> None:
+    """A term through a descendant target's own relation continues ``venue`` down the parent links.
+
+    The schema builds although ``Venue`` lacks ``faults``, and the term orders each ticket
+    by its desk's earliest fault note: ``early`` (``a``), ``late`` (``b``, ``z``), and the
+    ticket on a venue that is no desk last.
+    """
+    late = models.SelfServeDesk.objects.create(name="late", kiosk_code="k1")
+    early = models.SelfServeDesk.objects.create(name="early", kiosk_code="k2")
+    plain = models.Venue.objects.create(name="plain")
+    for kiosk, note in ((late, "b"), (late, "z"), (early, "a")):
+        _ = models.KioskFault.objects.create(kiosk=kiosk, note=note)
+    for code, venue in (("plain", plain), ("late", late), ("early", early)):
+        _ = models.RepairTicket.objects.create(code=code, venue=venue)
+    payload = _post(
+        _descendant_target_schema(wire_middle=wire_middle),
+        "{ tickets(orderBy: [{ mid: { leaf: { note: ASC_NULLS_LAST } } }]) { code } }",
+    )
+    assert payload == {
+        "data": {"tickets": [{"code": "early"}, {"code": "late"}, {"code": "plain"}]},
+    }
+
+
+def _declaration_name_schema() -> DjangoSchema:
+    """Serve books ordered through ``shelf`` by sets no type is wired to.
+
+    ``EmptyNameOrder.shelf`` spells ``field_name=""``; ``DeclaredNameOrder.shelf`` omits it.
+    """
+
+    class ShelfCodeOrder(OrderSet):
+        class Meta:
+            model = models.Shelf
+            fields = ["code"]
+
+    class EmptyNameOrder(OrderSet):
+        shelf = RelatedOrder(ShelfCodeOrder, field_name="")
+
+        class Meta:
+            model = models.Book
+            fields = ["title"]
+
+    class DeclaredNameOrder(OrderSet):
+        shelf = RelatedOrder(ShelfCodeOrder)
+
+        class Meta:
+            model = models.Book
+            fields = ["title"]
+
+    class BookOutput(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+
+    @strawberry.type
+    class Query:
+        def _empty_name(self, info: strawberry.Info[object, object]) -> QuerySet[models.Book]:
+            return EmptyNameOrder.apply_sync(
+                [{"shelf": {"code": Ordering.ASC}}],
+                models.Book.objects.all(),
+                info,
+            )
+
+        def _declared_name(self, info: strawberry.Info[object, object]) -> QuerySet[models.Book]:
+            return DeclaredNameOrder.apply_sync(
+                [{"shelf": {"code": Ordering.ASC}}],
+                models.Book.objects.all(),
+                info,
+            )
+
+        empty_name: QuerySet[models.Book] = strawberry.field(
+            resolver=_empty_name,
+            graphql_type=list[BookOutput],
+        )
+        declared_name: QuerySet[models.Book] = strawberry.field(
+            resolver=_declared_name,
+            graphql_type=list[BookOutput],
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+def _seed_shelved_books() -> None:
+    """``Alpha`` on shelf ``B-2`` and ``Zulu`` on ``A-1``: shelf order reverses title order."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    for code, title in (("B-2", "Alpha"), ("A-1", "Zulu")):
+        shelf = models.Shelf.objects.create(code=code, topic="Fiction", branch=branch)
+        _ = models.Book.objects.create(title=title, shelf=shelf)
+
+
+@pytest.mark.django_db
+def test_a_direct_order_whose_field_name_is_empty_is_refused_before_any_query() -> None:
+    """An explicit empty ``field_name`` is refused at apply, never read as the declaration name."""
+    _seed_shelved_books()
+    schema = _declaration_name_schema()
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ emptyName { title } }")
+    assert payload["data"] is None
+    expected = (
+        "OrderSet _declaration_name_schema.<locals>.EmptyNameOrder received invalid order path "
+        "'__code' for model Book: Cannot classify path '__code' on model library.Book: segment '' "
+        "is not a traversable model-field relation."
+    )
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [expected]
+    assert not [query for query in captured.captured_queries if "library_book" in query["sql"]]
+
+
+@pytest.mark.django_db
+def test_a_direct_order_whose_field_name_is_omitted_orders_by_the_declaration_name() -> None:
+    """An omitted ``field_name`` orders through the relation the declaration is named for."""
+    _seed_shelved_books()
+    assert _post(_declaration_name_schema(), "{ declaredName { title } }") == {
+        "data": {"declaredName": [{"title": "Zulu"}, {"title": "Alpha"}]},
+    }

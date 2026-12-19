@@ -20,9 +20,10 @@ Covers:
 - An import path naming a factory is refused again on a finalize retry with
   nothing repaired, and finalizes once the declaration is repaired.
 - The subpass-2.5 audit reads a target keyed on a multi-table-inheritance descendant
-  of the reached model as a term through it does: a declaration only the descendant
-  carries builds and orders through the parent links, one the reached model carries
-  builds, and one neither carries is refused naming the reached model.
+  of the reached model as a term through it does: a declaration the reached model
+  carries builds, and one neither carries is refused naming the reached model. One only
+  the descendant carries builds and orders through the parent links over HTTP
+  (``test_order_target_scope_api.py``).
 - A ``RelatedOrder`` ``field_name`` spelled as a ``(str, Enum)`` member names the
   relation its value spells, at finalize and at apply.
 - Materialization writes input classes to ``orders.inputs.__dict__``;
@@ -1525,58 +1526,6 @@ def test_a_declaration_two_sets_down_is_audited_from_the_model_the_outer_relatio
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
     assert str(exc_info.value) == expected
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("wire_middle", [False, True], ids=["middle-unwired", "middle-wired"])
-def test_a_relation_only_a_descendant_target_declares_finalizes_and_orders_through_the_parent_links(
-    *,
-    wire_middle: bool,
-) -> None:
-    """A target keyed on an MTI descendant of the reached model is audited on that descendant too.
-
-    ``OwnerOrder.mid`` reaches ``Venue``; its target ``MiddleOrder`` is keyed on
-    ``SelfServeDesk``, whose ``faults`` relation ``Venue`` lacks. A term through it
-    continues ``venue`` down the parent links to ``SelfServeDesk`` (spec-028 Decision 8),
-    so the build accepts the declaration and the term orders by the descendant's rows.
-    """
-    leaf = _order_set("LeafOrder", KioskFault, ["note"])
-    middle = _order_set(
-        "MiddleOrder",
-        SelfServeDesk,
-        ["kiosk_code"],
-        leaf=RelatedOrder(leaf, field_name="faults"),
-    )
-    owner = _order_set(
-        "OwnerOrder",
-        RepairTicket,
-        ["code"],
-        mid=RelatedOrder(middle, field_name="venue"),
-    )
-    _ = _serving_type(RepairTicket, "OwnerType", owner)
-    if wire_middle:
-        _ = _serving_type(SelfServeDesk, "MiddleType", middle)
-    finalize_django_types()
-
-    late = SelfServeDesk.objects.create(name="late", kiosk_code="k1")
-    early = SelfServeDesk.objects.create(name="early", kiosk_code="k2")
-    plain = Venue.objects.create(name="plain")
-    KioskFault.objects.create(kiosk=late, note="b")
-    KioskFault.objects.create(kiosk=late, note="z")
-    KioskFault.objects.create(kiosk=early, note="a")
-    RepairTicket.objects.create(code="late", venue=late)
-    RepairTicket.objects.create(code="early", venue=early)
-    RepairTicket.objects.create(code="plain", venue=plain)
-    request = HttpRequest()
-    request.user = AnonymousUser()
-    info = SimpleNamespace(context=SimpleNamespace(request=request))
-
-    ordered = owner.apply_sync(
-        [{"mid": {"leaf": {"note": Ordering.ASC_NULLS_LAST}}}],
-        RepairTicket.objects.order_by("code"),
-        info,
-    )
-    assert [ticket.code for ticket in ordered] == ["early", "late", "plain"]
 
 
 @pytest.mark.parametrize(
