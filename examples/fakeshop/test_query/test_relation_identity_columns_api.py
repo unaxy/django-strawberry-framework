@@ -37,8 +37,6 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.filters.base import (
     RelationPkMultipleFilter,
-    _lookup_operand,
-    _model_lookup_operand,
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
@@ -691,6 +689,13 @@ _HIDDEN = object()
         ),
         pytest.param(
             _HttpDecimalHopKey,
+            [Decimal("NaN"), Decimal("1.50")],
+            True,
+            ["beta", "gamma"],
+            id="decimal-not-nan-beside-visible",
+        ),
+        pytest.param(
+            _HttpDecimalHopKey,
             [Decimal("Infinity"), Decimal("1.50")],
             False,
             ["alpha"],
@@ -1196,8 +1201,6 @@ def test_a_transform_whose_output_is_a_relation_compares_that_relations_key(
             editor.delete_model(_HttpNumberedRow)
         del vars(number)["instance_lookups"]["genre_key"]
         del vars(number)["instance_lookups"]["keep_number"]
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
 
 
 @pytest.mark.django_db

@@ -63,7 +63,7 @@ import functools
 import sys
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, NoReturn
 
@@ -161,8 +161,6 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters.base import (
     IntegerRangeFilter,
-    _lookup_operand,
-    _model_lookup_operand,
 )
 from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import (
@@ -4137,20 +4135,6 @@ class _NotEqual(Lookup):
         lhs, lhs_params = self.process_lhs(compiler, connection)
         rhs, rhs_params = self.process_rhs(compiler, connection)
         return f"{lhs} <> {rhs}", (*lhs_params, *rhs_params)
-
-
-@pytest.fixture(autouse=True)
-def _fresh_lookup_operands() -> Iterator[None]:
-    """Drop the filter operands resolved while a test's lookup registration was live.
-
-    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
-    entry written under a registration would outlive it into the next test on the worker.
-    """
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
-    yield
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
 
 
 def _specimen_set(

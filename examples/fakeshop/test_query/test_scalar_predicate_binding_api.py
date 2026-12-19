@@ -83,7 +83,6 @@ from tests._cleaned_filter_sets import (
     DivisibleBy,
     cleaned_specimen,
     priced_filter_class,
-    registered_lookup,
 )
 from tests._idioms import model_tables, saved_pk
 
@@ -921,7 +920,7 @@ def test_a_project_lookup_over_an_integer_annotation_receives_the_number_as_sent
         row = cleaned_specimen(label, kept=False)
         row.unsigned_big = stored
         row.save(update_fields=["unsigned_big"])
-    with registered_lookup(django_models.IntegerField, DivisibleBy):
+    with register_lookup(django_models.IntegerField, DivisibleBy):
 
         class DivisibleOutput(DjangoType):
             class Meta:

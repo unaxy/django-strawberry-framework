@@ -10,13 +10,11 @@ from typing import TYPE_CHECKING
 import django_filters
 from apps.scalars import models as scalar_models
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models import Field, Lookup
+from django.db.models import Field, Lookup, Transform
 from django.db.models.sql.compiler import SQLCompiler
-from django.test.utils import register_lookup
 from typing_extensions import override
 
 from django_strawberry_framework.filters import FilterSet, ListFilter, RangeFilter
-from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 
 if TYPE_CHECKING:
     from django.db.models.sql.compiler import _AsSqlType
@@ -106,22 +104,18 @@ def priced_filter_class() -> type[FilterSet]:
 
 
 @contextlib.contextmanager
-def registered_lookup(
-    field_class: type[Field[object, object]],
-    lookup: type[Lookup],
+def instance_lookup(
+    field: Field[object, object],
+    lookup: type[Lookup] | type[Transform],
+    lookup_name: str | None,
 ) -> Generator[None]:
-    """Register ``lookup`` on ``field_class`` while open, then drop the operands it resolved.
-
-    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
-    entry written under the registration would outlive it into the next test on the
-    worker.
-    """
+    """Register ``lookup`` on the ``field`` instance alone (``Field.register_lookup``) while open."""
+    name = lookup_name or lookup.lookup_name
+    _ = field.register_instance_lookup(lookup, name)
     try:
-        with register_lookup(field_class, lookup):
-            yield
+        yield
     finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
+        del vars(field)["instance_lookups"][name]
 
 
 class DivisibleBy(Lookup):

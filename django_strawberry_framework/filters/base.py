@@ -554,7 +554,7 @@ def _model_unresolved_query(
     """Return the query of the queryset a per-request filter's ``FilterSet`` was handed.
 
     ``operand`` is the model's answer (``_filterset_lookup_operand``), which reads every
-    path a fresh ``Query`` of the model resolves, cached per key; only a path it answers no
+    path a fresh ``Query`` of the model resolves; only a path it answers no
     field for (a queryset annotation or alias, a ``FilteredRelation`` alias and the columns
     past it) is read over the queryset the filter's ``FilterSet`` was handed, or over
     ``query`` when given: the query of the queryset a bound filter is applied to, which
@@ -762,18 +762,15 @@ class _LookupOperand(NamedTuple):
         return cls(field, issubclass(lookup, models.lookups.IsNull), lookup, node_types)
 
 
-@cache
 def _lookup_operand(column: ConcreteField, lookup_expr: str) -> _LookupOperand | None:
     """Return the output field of the transforms ``lookup_expr`` applies to ``column``, and its lookup.
 
     The walk is ``utils/relations.py::lookup_operand``, from the column Django's query
     builds for ``column`` (``Field.cached_col``), so each transform and lookup is the one
     the filter's predicate resolves; the lookup is named by its class's ``lookup_name``, as
-    ``django_filters.utils.resolve_field`` names it. The answer is kept per ``(column,
-    lookup_expr)``, both fixed when the FilterSet is defined: every key is kept, a set
-    bounded by the columns and lookups the defined FilterSets name. No entry is
-    invalidated: Django registers lookups and transforms at startup, before any FilterSet
-    resolves one. ``None`` when the walk refuses the expression (a name that is no
+    ``django_filters.utils.resolve_field`` names it. Resolve it each time so a later FilterSet
+    sees any class or field-instance registration made before it builds.
+    ``None`` when the walk refuses the expression (a name that is no
     transform or lookup of the column, as a relation hop is not) or the database
     expression cannot resolve an output (Django's ``FieldError``).
 
@@ -985,7 +982,6 @@ def _filterset_lookup_operand(
     return _model_lookup_operand(model, *_filterset_walked_lookup(filterset, filter_instance))
 
 
-@cache
 def _model_lookup_operand(
     model: type[models.Model],
     field_path: str,
@@ -993,11 +989,10 @@ def _model_lookup_operand(
 ) -> _LookupOperand:
     """Return ``_filterset_lookup_operand``'s answer for ``field_path`` and ``lookup_expr`` on ``model``.
 
-    The answer depends on the three keys alone (a fresh ``Query`` holds no annotation),
-    each fixed when the FilterSet is defined, so it is kept for every key, a set bounded
-    by the declared and generated filters: the per-request filter reads it on every form
-    build. A path naming no field is split as ``Query.build_filter`` splits it. A field's
-    walk refusing the lookup is no null test: Django registers ``isnull`` on ``Field``.
+    The model path is stable, but the lookup and transform classes come from
+    Django's current registry. A path naming no field is split as
+    ``Query.build_filter`` splits it. A field that refuses the lookup cannot be
+    applying a null test because Django registers ``isnull`` on ``Field``.
     """
     column = _model_resolved_field(model, field_path).field
     if column is None:

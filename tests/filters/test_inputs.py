@@ -117,8 +117,6 @@ from django_strawberry_framework.filters import inputs as inputs_mod
 from django_strawberry_framework.filters.base import (
     RelationPkFilter,
     RelationPkMultipleFilter,
-    _lookup_operand,
-    _model_lookup_operand,
     copied_filter,
     defers_choices,
 )
@@ -572,35 +570,27 @@ def test_a_consumer_lookup_registered_as_isnull_takes_its_own_operand() -> None:
     """
     cleaned_specimen("kept", kept=True)
     cleaned_specimen("dropped", kept=False)
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
-    try:
-        with register_lookup(models.IntegerField, _YearAtLeast):
+    with register_lookup(models.IntegerField, _YearAtLeast):
 
-            class ShadowedNullFilter(FilterSet):
-                since = NumberFilter(field_name="occurred_at", lookup_expr="year__isnull")
+        class ShadowedNullFilter(FilterSet):
+            since = NumberFilter(field_name="occurred_at", lookup_expr="year__isnull")
 
-                class Meta:
-                    model = scalar_models.ScalarSpecimen
-                    fields = []
+            class Meta:
+                model = scalar_models.ScalarSpecimen
+                fields = []
 
-            annotations = {
-                attr: ann for attr, ann, _kwargs in _build_input_fields(ShadowedNullFilter)
-            }
-            (lookup,) = dataclasses.fields(_class_arg(annotations["since"]))
-            django_rows = scalar_models.ScalarSpecimen.objects.filter(
-                occurred_at__year__isnull=2021,
-            )
-            expected = list(django_rows.values_list("label", flat=True))
-            rows = ShadowedNullFilter.apply_sync(
-                {"since": {"year_is_null": 2021}},
-                scalar_models.ScalarSpecimen.objects.all(),
-                make_info(context=SimpleNamespace(request=HttpRequest())),
-            )
-            labels = list(rows.values_list("label", flat=True))
-    finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
+        annotations = {attr: ann for attr, ann, _kwargs in _build_input_fields(ShadowedNullFilter)}
+        (lookup,) = dataclasses.fields(_class_arg(annotations["since"]))
+        django_rows = scalar_models.ScalarSpecimen.objects.filter(
+            occurred_at__year__isnull=2021,
+        )
+        expected = list(django_rows.values_list("label", flat=True))
+        rows = ShadowedNullFilter.apply_sync(
+            {"since": {"year_is_null": 2021}},
+            scalar_models.ScalarSpecimen.objects.all(),
+            make_info(context=SimpleNamespace(request=HttpRequest())),
+        )
+        labels = list(rows.values_list("label", flat=True))
     assert lookup.type == "int | None"
     assert labels == expected == ["kept"]
 
@@ -8039,16 +8029,10 @@ class _EvenExact(Exact):
 
 def test_a_lookup_preparing_in_consumer_code_is_not_asked() -> None:
     """A lookup whose ``get_prep_lookup`` is the consumer's own bounds which values pass."""
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
-    try:
-        with register_lookup(models.IntegerField, _EvenExact):
-            assert _build_input_fields(
-                _payload_set(
-                    NumberFilter(field_name="number", lookup_expr="even"),
-                    model=library_models.Issue,
-                ),
-            )
-    finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
+    with register_lookup(models.IntegerField, _EvenExact):
+        assert _build_input_fields(
+            _payload_set(
+                NumberFilter(field_name="number", lookup_expr="even"),
+                model=library_models.Issue,
+            ),
+        )

@@ -86,6 +86,7 @@ from django.db.models.functions import Upper
 from django.forms.utils import ErrorDict
 from django.http import HttpRequest, HttpResponseBase, JsonResponse, QueryDict
 from django.test import Client, override_settings
+from django.test.utils import register_lookup
 from django.urls import path
 from django.utils.translation import gettext_lazy
 from django_filters import CharFilter
@@ -139,7 +140,6 @@ from tests._cleaned_filter_sets import (
     PackageCleanedScalarSet,
     PlainCleanedScalarSet,
     cleaned_specimen,
-    registered_lookup,
 )
 from tests._idioms import model_tables, respelled_filter, saved_pk
 
@@ -1201,7 +1201,7 @@ def test_a_project_lookup_receives_the_number_its_form_cleaned(
         row.unsigned_big = stored
         row.save(update_fields=["unsigned_big"])
     base = {"package": FilterSet, "django-filter": django_filters.FilterSet}[parent]
-    with registered_lookup(IntegerField, DivisibleBy):
+    with register_lookup(IntegerField, DivisibleBy):
         declared = type(
             "DivisibleBySet",
             (base,),

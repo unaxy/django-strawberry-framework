@@ -74,11 +74,11 @@ from django_strawberry_framework.filters import (
     GlobalIDFilter,
     ListFilter,
 )
-from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.views import DjangoGraphQLView
+from tests._cleaned_filter_sets import instance_lookup
 from tests._idioms import ModelSerializerBase
 
 #: One past the largest value a signed 64-bit column stores.
@@ -637,36 +637,6 @@ def test_node_id_over_a_generated_column_refetches_its_row_over_http() -> None:
     assert json_at(past, "data") == {"node": None}
 
 
-@contextlib.contextmanager
-def _instance_lookup(
-    field: django_models.Field[object, object],
-    lookup: type[Lookup] | type[Transform],
-    lookup_name: str | None,
-) -> Generator[None]:
-    """Register ``lookup`` on the ``field`` instance alone (``Field.register_lookup``) while open."""
-    name = lookup_name or lookup.lookup_name
-    _ = field.register_instance_lookup(lookup, name)
-    try:
-        yield
-    finally:
-        del vars(field)["instance_lookups"][name]
-        _clear_operand_caches()
-
-
-@contextlib.contextmanager
-def _class_lookup(
-    field_class: type[django_models.Field[object, object]],
-    lookup: type[Lookup] | type[Transform],
-    lookup_name: str,
-) -> Generator[None]:
-    """Register ``lookup`` as ``lookup_name`` on ``field_class`` (``register_lookup``) while open."""
-    try:
-        with register_lookup(field_class, lookup, lookup_name=lookup_name):
-            yield
-    finally:
-        _clear_operand_caches()
-
-
 @pytest.fixture
 def _chr_takes_a_bigint(db: None) -> None:
     """Give PostgreSQL a ``chr(bigint)`` for ``Chr`` over the ``BigIntegerField`` column.
@@ -681,16 +651,6 @@ def _chr_takes_a_bigint(db: None) -> None:
                 "CREATE FUNCTION chr(bigint) RETURNS text LANGUAGE sql IMMUTABLE"
                 " AS 'SELECT pg_catalog.chr($1::integer)'",
             )
-
-
-def _clear_operand_caches() -> None:
-    """Drop the filter operands resolved while a test's lookup registration was live.
-
-    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
-    entry written under a registration would outlive it into the next test on the worker.
-    """
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
 
 
 @contextlib.contextmanager
@@ -720,7 +680,7 @@ def _output_lookup_schema(
     }
     with contextlib.ExitStack() as registrations:
         for owner in owners:
-            registrations.enter_context(_instance_lookup(instances[owner], lookup, lookup_name))
+            registrations.enter_context(instance_lookup(instances[owner], lookup, lookup_name))
         lookups: object = lookup_expr if lookup_expr == "__all__" else [lookup_expr]
         meta = type("Meta", (), {"model": models.Shelf, "fields": {"code_length": lookups}})
         lookup_filter = type(
@@ -851,7 +811,9 @@ def test_all_lookups_on_a_generated_column_read_the_registry_its_query_resolves_
 
     with contextlib.ExitStack() as stack:
         if registration == "late-class":
-            stack.enter_context(_class_lookup(django_models.BigIntegerField, Exact, "same"))
+            stack.enter_context(
+                register_lookup(django_models.BigIntegerField, Exact, lookup_name="same"),
+            )
             owners: tuple[str, ...] = ()
         else:
             owners = ("output",)
@@ -869,7 +831,9 @@ def _replace_contains(registration: str, lookup: type[Lookup]) -> contextlib.Exi
     """
     stack = contextlib.ExitStack()
     if registration == "late-class":
-        stack.enter_context(_class_lookup(django_models.BigIntegerField, lookup, "contains"))
+        stack.enter_context(
+            register_lookup(django_models.BigIntegerField, lookup, lookup_name="contains"),
+        )
     return stack
 
 
@@ -1069,7 +1033,7 @@ def test_consumer_override_on_a_generated_leaf_across_a_to_many_keeps_its_distin
             }
 
     with (
-        _class_lookup(django_models.BigIntegerField, Chr, "endswith"),
+        register_lookup(django_models.BigIntegerField, Chr, lookup_name="endswith"),
         _rows_schema(models.Branch, NonDistinctBranchFilter, ("id", "name")),
     ):
         payload = _holder_payload(

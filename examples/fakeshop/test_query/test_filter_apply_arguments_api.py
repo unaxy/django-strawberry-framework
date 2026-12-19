@@ -106,7 +106,6 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
-from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
@@ -8457,14 +8456,8 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
 @pytest.fixture
 def branch_abs_lookup() -> Iterator[None]:
     """Register Django's native transform on the key for this test's schema lifetime only."""
-    _lookup_operand.cache_clear()
-    _model_lookup_operand.cache_clear()
-    try:
-        with register_lookup(django_models.BigIntegerField, Abs):
-            yield
-    finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
+    with register_lookup(django_models.BigIntegerField, Abs):
+        yield
 
 
 def _branch_names_as_abs(rows: QuerySet[Model]) -> QuerySet[Model]:

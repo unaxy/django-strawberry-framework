@@ -42,10 +42,10 @@ from django.core.exceptions import FieldError
 from django.db import connection, models
 from django.db.models import F, FilteredRelation, Model, Q, QuerySet, Transform
 from django.db.models.expressions import Combinable
-from django.db.models.lookups import Lookup
+from django.db.models.lookups import IntegerFieldExact, IsNull, Lookup
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
-from django.test.utils import CaptureQueriesContext, isolate_apps
+from django.test.utils import CaptureQueriesContext, isolate_apps, register_lookup
 from django_filters import Filter
 from django_filters import RangeFilter as DjangoRangeFilter
 from graphql_client import (
@@ -80,7 +80,12 @@ from django_strawberry_framework.filters import (
     RelatedFilter,
 )
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.utils._narrowing import require_instance
+from django_strawberry_framework.utils._narrowing import (
+    is_concrete_field,
+    require,
+    require_instance,
+)
+from tests._cleaned_filter_sets import instance_lookup
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(
@@ -1059,3 +1064,66 @@ def test_range_filter_over_a_multi_column_relation_is_refused_at_publication() -
         "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the value "
         "in `method=`."
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("on_instance", [False, True], ids=["class", "instance"])
+def test_a_later_served_set_uses_the_replacement_lookup_over_http(
+    *,
+    on_instance: bool,
+) -> None:
+    """Replacing a null test with an exact lookup must publish an integer for the next set."""
+    _seed_specimens()
+    field = require(scalars.ScalarSpecimen._meta.get_field("signed_big"), is_concrete_field)
+    registration = (
+        instance_lookup(field, IsNull, "restorable")
+        if on_instance
+        else register_lookup(models.BigIntegerField, IsNull, lookup_name="restorable")
+    )
+    with registration:
+
+        class FirstRegistrationFilter(FilterSet):
+            class Meta:
+                model = scalars.ScalarSpecimen
+                fields = {"signed_big": ["restorable"]}
+
+        bound = FirstRegistrationFilter(
+            data={"signed_big__restorable": "true"},
+            queryset=scalars.ScalarSpecimen.objects.all(),
+        )
+        assert bound.is_valid(), bound.errors
+        assert not bound.qs.exists()
+        if on_instance:
+            _ = field.register_instance_lookup(IntegerFieldExact, "restorable")
+        else:
+            _ = models.BigIntegerField.register_lookup(IntegerFieldExact, "restorable")
+        native = scalars.ScalarSpecimen.objects.filter(
+            signed_big__restorable=30,
+        ).query.where.children[0]
+        assert type(native) is IntegerFieldExact
+
+        class LaterRegistrationFilter(FirstRegistrationFilter):
+            pass
+
+        class RegistrationNode(DjangoType):
+            class Meta:
+                model = scalars.ScalarSpecimen
+                fields = ("id", "label")
+                interfaces = (relay.Node,)
+                filterset_class = LaterRegistrationFilter
+
+        @strawberry.type
+        class Query:
+            rows: DjangoConnection[RegistrationNode] = DjangoConnectionField(RegistrationNode)
+
+        finalize_django_types()
+        schema = DjangoSchema(query=Query, config=strawberry_config())
+        payload, statements = _post(
+            schema,
+            "query($where: LaterRegistrationFilterInputType) { "
+            "rows(filter: $where) { edges { node { label } } } }",
+            {"where": {"signedBig": {"restorable": 30}}},
+        )
+        assert "errors" not in payload, payload
+        assert _labels(payload) == ["c"]
+        assert statements == 1
