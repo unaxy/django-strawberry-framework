@@ -704,18 +704,16 @@ def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
 @pytest.mark.django_db
 @pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
 @pytest.mark.parametrize("missing", ["gte", "lte"])
-@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
 @isolate_apps("apps.scalars")
-def test_integer_range_refuses_either_missing_actual_bound_at_publication(
+def test_integer_range_refuses_either_missing_actual_bound_at_first_construction(
     location: str,
     missing: str,
-    *,
-    served: bool,
 ) -> None:
     """A field answering ``range`` but not ``gte`` (or ``lte``) is refused when its set publishes.
 
-    The filter would apply the missing lookup on every request; the refusal names it, when
-    the schema serving the set builds and at an unserved set's first construction.
+    The filter would apply the missing lookup on every request; the refusal names it at an
+    unserved set's first construction, in the request building the set, before any
+    specimen statement.
     """
     _seed_specimens()
     source = _comparison_model(frozenset({missing}), transformed=location != "column")
@@ -733,33 +731,27 @@ def test_integer_range_refuses_either_missing_actual_bound_at_publication(
         source,
         _comparison_range(source, field_name, lookup_expr),
     )
-    if served:
-        # A refused schema cannot serve a request: this is its startup boundary.
-        with pytest.raises(ConfigurationError) as error:
-            _comparison_schema(selected)
-        message = str(error.value)
-    else:
 
-        @strawberry.type
-        class Query:
-            @strawberry.field
-            def publication(self) -> str:
-                del self
-                try:
-                    selected(data={"span": "20,40"}, queryset=source._default_manager.all())
-                except ConfigurationError as error:
-                    return str(error)
-                return "published"
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def publication(self) -> str:
+            del self
+            try:
+                selected(data={"span": "20,40"}, queryset=source._default_manager.all())
+            except ConfigurationError as error:
+                return str(error)
+            return "published"
 
-        finalize_django_types()
-        payload, specimen_reads = _post(
-            DjangoSchema(query=Query, config=strawberry_config()),
-            "{ publication }",
-            {},
-        )
-        assert "errors" not in payload, payload
-        message = json_str(payload, "data", "publication")
-        assert specimen_reads == 0
+    finalize_django_types()
+    payload, specimen_reads = _post(
+        DjangoSchema(query=Query, config=strawberry_config()),
+        "{ publication }",
+        {},
+    )
+    assert "errors" not in payload, payload
+    message = json_str(payload, "data", "publication")
+    assert specimen_reads == 0
     column = "BigIntegerField" if location != "column" else "ComparisonField"
     assert message == (
         "FilterSet _comparison_set.<locals>.ComparisonFilter: IntegerRangeFilter 'span' has "
@@ -881,7 +873,6 @@ def test_an_unserved_range_filter_over_an_integer_column_answers_without_a_range
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
 @pytest.mark.parametrize(
     (
         "kind",
@@ -925,18 +916,16 @@ def test_an_unserved_range_filter_over_an_integer_column_answers_without_a_range
     ],
 )
 @isolate_apps("apps.scalars")
-def test_range_filter_missing_a_lookup_it_reads_is_refused_at_publication(
+def test_range_filter_missing_a_lookup_it_reads_is_refused_at_first_construction(
     kind: str,
     refused: str,
     location: str,
     final: str,
-    *,
-    served: bool,
 ) -> None:
     """A range filter over a field missing a lookup it reads is refused when its set publishes.
 
-    The refusal names the lookup, never Django's raw ``FieldError``, when the schema serving
-    the set builds and at an unserved set's first construction. A lookup it reads is one its
+    The refusal names the lookup, never Django's raw ``FieldError``, at an unserved set's
+    first construction, in the request building the set. A lookup it reads is one its
     ``filter`` applies (``gte``, ``lte``, and ``range`` where two bounds compare as a range,
     a transform's output included) or its declared one: the package's ``RangeFilter`` walks
     it on every request to keep the transforms ahead of it, and django-filter's publishes it
@@ -950,12 +939,7 @@ def test_range_filter_missing_a_lookup_it_reads_is_refused_at_publication(
     with pytest.raises(FieldError, match=refused):
         _ = list(source._default_manager.filter(**{f"{compared}__{refused}": [20, 40]}))
     selected = _comparison_set(source, _declared_range(kind, field_name, lookup_expr))
-    if served:
-        with pytest.raises(ConfigurationError) as error:
-            _comparison_schema(selected)
-        message = str(error.value)
-    else:
-        message = json_str(_unserved_answer(selected, {}), "refused")
+    message = json_str(_unserved_answer(selected, {}), "refused")
     column = "BigIntegerField" if transformed else "ComparisonField"
     assert message == (
         "FilterSet _comparison_set.<locals>.ComparisonFilter: RangeFilter 'span' has "
@@ -969,23 +953,20 @@ def test_range_filter_missing_a_lookup_it_reads_is_refused_at_publication(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
-def test_a_django_filter_range_declaring_a_misspelled_lookup_is_refused(*, served: bool) -> None:
+def test_a_django_filter_range_declaring_a_misspelled_lookup_is_refused_at_first_construction() -> (
+    None
+):
     """django-filter's ``RangeFilter`` declaring a lookup no field registers is refused naming it.
 
     Its input publishes the declared ``lookup_expr`` as the key and types the bounds through
-    it, so ``excat`` past ``occurred_on__year`` is refused, served and unserved.
+    it, so ``excat`` past ``occurred_on__year`` is refused at an unserved set's first
+    construction, in the request building the set.
     """
     _seed_specimens()
     meta = type("Meta", (), {"model": scalars.ScalarSpecimen, "fields": ()})
     span = DjangoRangeFilter(field_name="occurred_on__year", lookup_expr="excat")
     selected = type("ComparisonFilter", (FilterSet,), {"span": span, "Meta": meta})
-    if served:
-        with pytest.raises(ConfigurationError) as error:
-            _comparison_schema(selected)
-        message = str(error.value)
-    else:
-        message = json_str(_unserved_answer(selected, {}), "refused")
+    message = json_str(_unserved_answer(selected, {}), "refused")
     assert message == (
         "FilterSet ComparisonFilter: RangeFilter 'span' has field_name 'occurred_on__year' and "
         "lookup_expr 'excat', but Django resolves no transform or lookup 'excat' on "

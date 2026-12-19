@@ -21,8 +21,8 @@ declared hop crosses and its ``RelatedFilter(queryset=...)``, and under a connec
 count, order and pages; a relation the override's own Python names reads every row, its own
 scoping. Each request reaches the leaf over HTTP through ``FilterSet.apply_sync`` /
 ``apply_async`` or the set's own form. A many-to-many whose through model reaches an endpoint
-by a ``ForeignObject`` is refused where a type, a generated key, a branch or a mutation input
-over it is declared and where a walk under a hiding target correlates a value naming a row;
+by a ``ForeignObject`` is refused where a walk under a hiding target correlates a value naming
+a row;
 that walk's view joins a one-column ``ForeignObject`` key and refuses one of several columns.
 One whose key onto the walk's source is declared on a multi-table-inheritance ancestor of the
 model declaring the key onto the target is refused only where a walk under a hiding target
@@ -77,7 +77,6 @@ from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
-    DjangoMutation,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -2277,8 +2276,8 @@ def _through_path_models(
     ``one-level`` declares both on the grandparent; ``proxy`` reaches a plain through table
     through a proxy model; ``multicolumn`` and ``composite-through`` (a
     ``CompositePrimaryKey`` through) link each endpoint by a two-column ``ForeignObject``;
-    ``repeated-remote`` and ``repeated-local`` link the target by a ``ForeignObject``
-    repeating a target or a carrier column; ``one-column-<side>`` links the ``<side>`` by a
+    ``repeated-remote`` links the target by a ``ForeignObject`` repeating a target column;
+    ``one-column-<side>`` links the ``<side>`` by a
     one-column ``ForeignObject``; ``siblings`` declares each key on its own concrete parent of
     the through model.
     """
@@ -2338,15 +2337,14 @@ def _through_path_models(
                 "target_a",
                 "target_b",
             )
-    elif shape.startswith("repeated-"):
+    elif shape == "repeated-remote":
         attrs["source"] = foreign_key("source")
         attrs["first"] = db_models.IntegerField()
         attrs["second"] = db_models.IntegerField()
-        remote = shape == "repeated-remote"
         attrs["target"] = db_models.ForeignObject(
             endpoints["target"],
-            from_fields=("first", "second") if remote else ("first", "first"),
-            to_fields=("id", "id") if remote else ("key_a", "key_b"),
+            from_fields=("first", "second"),
+            to_fields=("id", "id"),
             related_name="target_links",
             on_delete=db_models.CASCADE,
         )
@@ -2519,77 +2517,6 @@ def _through_path_root(
     if direction == "forward":
         return source, target, "targets"
     return target, source, "sources"
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("shape", "direction", "surface"),
-    [
-        *(
-            pytest.param(shape, direction, surface, id=f"{shape}-{direction}-{surface}")
-            for shape in ("multicolumn", "composite-through")
-            for direction in ("forward", "reverse")
-            for surface in ("generated", "type")
-        ),
-        pytest.param("multicolumn", "forward", "mutation", id="multicolumn-forward-mutation"),
-        pytest.param("repeated-remote", "forward", "type", id="repeated-remote-forward-type"),
-        pytest.param("repeated-local", "forward", "type", id="repeated-local-forward-type"),
-        *(
-            pytest.param(shape, direction, surface, id=f"{shape}-{direction}-{surface}")
-            for shape in ("one-column-target", "one-column-source")
-            for direction, surface in (
-                ("forward", "type"),
-                ("reverse", "generated"),
-                ("forward", "related"),
-                ("forward", "mutation"),
-            )
-        ),
-        pytest.param("multicolumn", "reverse", "related", id="multicolumn-reverse-related"),
-    ],
-)
-def test_a_through_key_that_is_no_foreign_key_is_refused_where_the_relation_is_declared(
-    through_path_tables: tuple[type[Model], type[Model], type[Model]],
-    shape: str,
-    direction: str,
-    surface: str,
-) -> None:
-    """A ``ForeignObject`` through key: no generated key, type, branch or mutation input builds."""
-    source, target, _link = through_path_tables
-    root, endpoint, relation = _through_path_root(source, target, direction)
-    _through_path_node(endpoint)
-    key = _refused_key(shape, direction)
-
-    def declare() -> None:
-        if surface == "generated":
-            _ = _through_path_filters(root, endpoint, relation, surface)
-        elif surface == "related":
-            _ = _through_path_filters(root, endpoint, relation, surface).get_filters()
-        elif surface == "type":
-            meta = type("Meta", (), {"model": root, "fields": ("name", relation)})
-            _ = type("ThroughPathRootRows", (DjangoType,), {"Meta": meta})
-        else:
-            _through_path_node(root, hides=False)
-            meta = type(
-                "Meta",
-                (),
-                {
-                    "model": root,
-                    "operation": "create",
-                    "fields": (
-                        "name",
-                        "key_a",
-                        "key_b",
-                        relation,
-                    ),
-                    "permission_classes": [],
-                },
-            )
-            _ = type("CreateThroughPathRoot", (DjangoMutation,), {"Meta": meta})
-            finalize_django_types()
-
-    with pytest.raises(ConfigurationError) as raised:
-        declare()
-    assert str(raised.value) == _through_key_refusal(root, relation, key)
 
 
 @pytest.mark.django_db(transaction=True)

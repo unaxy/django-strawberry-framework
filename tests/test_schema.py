@@ -30,6 +30,7 @@ from graphql.execution import Executor
 from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.executor import CollectedErrors
 from graphql.pyutils import Path
+from rest_framework import serializers
 from strawberry import relay
 from strawberry.exceptions import DuplicatedTypeName
 from strawberry.extensions.base_extension import SchemaExtension
@@ -45,6 +46,7 @@ from typing_extensions import override
 from django_strawberry_framework import (
     DjangoConnection,
     DjangoConnectionField,
+    DjangoFormMutation,
     DjangoModelFormMutation,
     DjangoMutation,
     DjangoMutationField,
@@ -1084,6 +1086,79 @@ def test_django_schema_names_the_declarations_behind_a_generated_name_clash(
         f"Generated GraphQL type {name!r} is claimed with different fields {sources}; a "
         f"schema serves one input type per name, so it cannot serve both. {cause} Rename "
         "one so its generated type name is unique."
+    )
+    assert isinstance(raised.value.__cause__, DuplicatedTypeName)
+
+
+def _described_shared_inputs(*, serializer_first: bool) -> tuple[_ClashSide, _ClashSide]:
+    """A form and a serializer both named ``Shared`` whose ``name`` fields differ by description.
+
+    The serializer's ``help_text`` describes its ``name``; the form's carries none.
+    """
+    query = _write_roots()
+
+    class Shared(forms.Form):
+        name = forms.CharField()
+
+    class LibrarySerializers:
+        class Shared(ModelSerializerBase[Branch]):
+            name = serializers.CharField(help_text="The library branch name.")
+
+            class Meta:
+                model = Branch
+                fields = ("name",)
+
+    class Submit(DjangoFormMutation):
+        class Meta:
+            form_class = Shared
+
+    class Save(SerializerMutation):
+        class Meta:
+            serializer_class = LibrarySerializers.Shared
+            operation = "create"
+
+    form_side = _ClashSide(query, {"submit": DjangoMutationField(Submit)})
+    serializer_side = _ClashSide(query, {"save": DjangoMutationField(Save)})
+    if serializer_first:
+        return serializer_side, form_side
+    return form_side, serializer_side
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.parametrize(
+    ("serializer_first", "first", "second"),
+    [(False, "Submit", "Save"), (True, "Save", "Submit")],
+    ids=["form-first", "serializer-first"],
+)
+def test_a_form_and_a_serializer_input_named_alike_with_differing_descriptions_are_refused(
+    *,
+    serializer_first: bool,
+    first: str,
+    second: str,
+) -> None:
+    """Same-named form and serializer inputs whose fields differ cannot share one schema.
+
+    Both generate ``SharedInput``; the serializer's ``help_text`` gives its ``name`` field
+    a description the form's lacks, so ``DjangoSchema(...)`` refuses the pair in either
+    order, naming both mutations. The refusal is raised while the schema is built, before
+    any view can serve a request, so no request expresses it; the agreeing pair sharing
+    one input over HTTP is
+    ``examples/fakeshop/test_query/test_form_construction_api.py::test_same_named_form_and_serializer_inputs_whose_fields_agree_share_one_input``.
+    """
+    sides = _described_shared_inputs(serializer_first=serializer_first)
+    finalize_django_types()
+    query, mutation = _roots(*sides)
+
+    with pytest.raises(ConfigurationError) as raised:
+        DjangoSchema(query=query, mutation=mutation, config=strawberry_config())
+
+    assert str(raised.value) == (
+        "Generated GraphQL type 'SharedInput' is claimed with different fields by the input "
+        f"of {_LOCALS.format('_described_shared_inputs', first)} and by the input of "
+        f"{_LOCALS.format('_described_shared_inputs', second)}; a schema serves one input "
+        "type per name, so it cannot serve both. Both are root inputs, each named from its "
+        "declaration's name (a set, model, form or serializer class) plus a suffix, and the "
+        "two derivations meet. Rename one so its generated type name is unique."
     )
     assert isinstance(raised.value.__cause__, DuplicatedTypeName)
 

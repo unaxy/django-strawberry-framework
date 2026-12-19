@@ -36,8 +36,10 @@ could expose them: ``CamelCollide`` (``foo_bar`` beside ``fooBar``) pins the
 graphql-name arm and the ``category`` FK beside a ``category_id`` M2M pins the
 input-attr arm of
 ``django_strawberry_framework/mutations/inputs.py::build_mutation_input``'s
-collision guard. The ``field_2`` / ``field2`` wire names and narrowed input types, and
-a forward one-to-one to a Relay-Node primary, are published by holder schemas in
+collision guard, and ``DigitBoundary`` (``field_2`` beside ``field2``) pins the default
+converter's ``DjangoSchema`` refusal of a model mutation's input. The ``field_2`` /
+``field2`` wire names and narrowed input types under ``auto_camel_case=False``, and a
+forward one-to-one to a Relay-Node primary, are published by holder schemas in
 ``examples/fakeshop/test_query/test_input_shapes_api.py``.
 """
 
@@ -60,6 +62,7 @@ from django.db import models
 from django.db.models import Value
 from django.db.models.fields import AutoFieldMixin
 from rest_framework import serializers
+from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types.base import (
     StrawberryList,
@@ -68,7 +71,14 @@ from strawberry.types.base import (
 )
 
 import django_strawberry_framework
-from django_strawberry_framework import DjangoSchema, DjangoType, strawberry_config
+from django_strawberry_framework import (
+    DjangoMutation,
+    DjangoMutationField,
+    DjangoSchema,
+    DjangoType,
+    finalize_django_types,
+    strawberry_config,
+)
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.inputs import (
     FORM,
@@ -116,6 +126,7 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
 )
 from tests._idioms import (
+    PingQuery,
     concrete_field,
     field_map,
     inner_type,
@@ -1207,6 +1218,59 @@ def test_generated_write_input_pair_is_refused_only_where_the_schema_names_it_al
     sdl = str(_schema_taking(input_cls, strawberry_config(auto_camel_case=False)))
     assert "foo_bar: Int!" in sdl
     assert "fooBar: Int!" in sdl
+
+
+def test_digit_boundary_columns_the_default_converter_names_alike_refuse_the_schema() -> None:
+    """``field_2`` and ``field2`` both publish ``field2`` by default, so the build refuses them.
+
+    Generated input fields carry no ``name=``; the schema's ``NameConverter`` names
+    each, and Strawberry would keep one of two fields it names alike and drop the
+    other, so ``django_strawberry_framework/schema.py::_refuse_field_name_collisions``
+    names the type, both fields and the columns to rename or narrow out. The refusal
+    is raised by ``DjangoSchema(...)``, before any view can serve a request, so no
+    request expresses it; the same columns published and written under
+    ``auto_camel_case=False`` are
+    ``examples/fakeshop/test_query/test_input_shapes_api.py::test_digit_boundary_columns_publish_and_write_both_without_auto_camel_case_over_http``.
+    """
+
+    class DigitBoundary(models.Model):
+        field_2: _Int = models.IntegerField()
+        field2: _Int = models.IntegerField()
+
+        class Meta:
+            app_label = _unique_app_label()
+
+    class DigitBoundaryNode(DjangoType):
+        class Meta:
+            model = DigitBoundary
+            fields = ("id",)
+            interfaces = (relay.Node,)
+
+    class CreateDigitBoundary(DjangoMutation):
+        class Meta:
+            model = DigitBoundary
+            operation = "create"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_digit_boundary = DjangoMutationField(CreateDigitBoundary)
+
+    del DigitBoundaryNode
+    finalize_django_types()
+
+    with pytest.raises(ConfigurationError) as exc:
+        _ = DjangoSchema(query=PingQuery, mutation=Mutation, config=strawberry_config())
+
+    assert str(exc.value).startswith(
+        "DigitBoundaryInput: fields 'field_2' and 'field2' both publish the GraphQL field "
+        "name 'field2'",
+    )
+    assert str(exc.value).endswith(
+        "DjangoMutation create input for DigitBoundary generates them from model fields "
+        "'field_2' and 'field2'. Declare one on Meta.input_class with a different explicit "
+        "name=, or drop one via Meta.fields / Meta.exclude.",
+    )
 
 
 def test_a_python_keyword_column_is_refused_naming_the_column() -> None:

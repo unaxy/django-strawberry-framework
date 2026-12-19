@@ -142,6 +142,23 @@ urlpatterns = _MOUNT.urlpatterns
 #: reads: the root's, then the partner target's.
 _SPECIMEN_TABLES = ("scalars_nullablescalarspecimen", "scalars_scalarspecimen")
 
+#: Rows whose verdict holds where the backend stores a duration natively (PostgreSQL's
+#: ``interval``): a member past the integer-microsecond range still binds and matches nothing.
+_NATIVE_DURATIONS = pytest.mark.skipif(
+    not connection.features.has_native_duration_field,
+    reason="the backend stores a duration as integer microseconds",
+)
+
+#: Rows whose verdict holds where the backend stores a duration as integer microseconds
+#: (SQLite): a member past that range cannot bind and is refused before any read.
+_INTEGER_DURATIONS = pytest.mark.skipif(
+    connection.features.has_native_duration_field,
+    reason="the backend stores a duration natively",
+)
+
+#: The ``FILTER_INVALID`` entry a duration member the database cannot bind answers.
+_UNBINDABLE = {"message": "Enter a value the database can represent.", "code": "invalid"}
+
 
 async def _async_post(
     document: str,
@@ -277,13 +294,13 @@ def _schema(
     )
 
 
-def _refused(
-    payload: JSONObject,
+def _refusal(
     message: str,
     *,
     root: str = "rows",
     extensions: JSONObject | None = None,
-) -> None:
+) -> JSONObject:
+    """The envelope ``_post`` answers when ``root`` is refused with ``message``."""
     error: JSONObject = {
         "message": message,
         "locations": [{"line": 1, "column": 24}],
@@ -291,7 +308,31 @@ def _refused(
     }
     if extensions is not None:
         error["extensions"] = extensions
-    assert payload == {"data": None, "errors": [error]}, payload
+    return {"data": None, "errors": [error]}
+
+
+def _refused(
+    payload: JSONObject,
+    message: str,
+    *,
+    root: str = "rows",
+    extensions: JSONObject | None = None,
+) -> None:
+    expected = _refusal(message, root=root, extensions=extensions)
+    assert payload == expected, payload
+
+
+def _filter_invalid(errors: JSONObject) -> JSONObject:
+    """The ``FILTER_INVALID`` envelope ``_post`` answers for the form ``errors``."""
+    return _refusal(
+        "Invalid filter input",
+        extensions={"code": "FILTER_INVALID", "errors": errors},
+    )
+
+
+def _labels(*labels: str) -> JSONObject:
+    """The envelope ``_post`` answers for rows carrying ``labels``, in order."""
+    return {"data": {"rows": [{"label": label} for label in labels]}}
 
 
 def _generated_raw_filter() -> tuple[type[Model], type[FilterSet]]:
@@ -2589,19 +2630,46 @@ def test_a_member_past_a_hop_is_cleaned_as_the_hop_column_not_the_rows_own_colum
     assert accepted == {"data": {"rows": [{"label": "child"}]}}, accepted
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("spelling", ["flat", "nested", "logical"])
-@pytest.mark.parametrize("lookup", ["member", "range"])
-@pytest.mark.parametrize("customized", [False, True], ids=["plain", "projected-consumer"])
-def test_child_annotation_bind_ask_reads_the_actual_terminal_rows(
+def _flat_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
+    return {f"{branch}__{name}": value}
+
+
+def _nested_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
+    return {branch: {name: value}}
+
+
+def _logical_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
+    return {"or_": [{f"{branch}__{name}": value}]}
+
+
+#: The three spellings a criterion through a branch takes, each with what its ``FILTER_INVALID``
+#: key carries ahead of ``<branch>__<name>``.
+_BRANCH_SPELLINGS = [
+    pytest.param(_flat_leaf, "", id="flat"),
+    pytest.param(_nested_leaf, "", id="nested"),
+    pytest.param(_logical_leaf, "or_0__", id="logical"),
+]
+
+#: The same three spellings where no refusal key is read.
+_BRANCH_WHERE_SPELLINGS = [
+    pytest.param(_flat_leaf, id="flat"),
+    pytest.param(_nested_leaf, id="nested"),
+    pytest.param(_logical_leaf, id="logical"),
+]
+
+_HUGE_DURATION = "999999999 00:00:00"
+
+
+def _child_annotation_bind_ask(
+    filterset: type[FilterSet],
+    where: JSONObject,
     transport: str,
-    spelling: str,
-    lookup: str,
     record_compiled_sql: RecordCompiledSql,
-    *,
-    customized: bool,
-) -> None:
+) -> tuple[JSONObject, list[str]]:
+    """Post ``where`` through ``filterset`` over a partner whose type annotates its rows.
+
+    Returns the payload and every statement compiled for the post.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -2616,65 +2684,174 @@ def test_child_annotation_bind_ask_reads_the_actual_terminal_rows(
         namespace_extra={"get_queryset": classmethod(_annotating_target)},
     )
     schema = _schema(
-        _CustomizedPartnerAnnotationCriteriaSet if customized else _PartnerAnnotationCriteriaSet,
+        filterset,
         scalar_models.NullableScalarSpecimen,
         transport=transport,
         fields=("label",),
         targets=(target,),
     )
-    huge = "999999999 00:00:00"
-    name = "lag_among" if lookup == "member" else "lag_span"
-    value: JSONObject = (
-        {"in_": [huge] if customized else ["1 00:00:00", huge]}
-        if lookup == "member"
-        else {"start": "1 00:00:00", "end": huge}
-    )
-    leaf: JSONObject = {name: value} if spelling == "nested" else {f"partner__{name}": value}
-    where: JSONObject = {"partner": leaf} if spelling == "nested" else leaf
-    if spelling == "logical":
-        where = {"or_": [leaf]}
     _CustomizedAnnotationCriteriaSet.constructor_calls.clear()
     _CustomizedAnnotationCriteriaSet.inner_installations.clear()
     _CustomizedAnnotationCriteriaSet.outer_installations.clear()
     recorded = record_compiled_sql()
     payload = _post(schema, where, transport=transport, selection="label")
-    if connection.features.has_native_duration_field:
-        native_labels = [] if customized and lookup == "member" else ["of-child"]
-        assert payload == {"data": {"rows": [{"label": label} for label in native_labels]}}, (
-            payload
-        )
-        return
-    _refused(
-        payload,
-        "Invalid filter input",
-        extensions={
-            "code": "FILTER_INVALID",
-            "errors": {
-                f"{'or_0__' if spelling == 'logical' else ''}partner__{name}": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
-        },
-    )
-    assert tables_named(recorded, *app_tables()) == [], recorded
-    if customized:
-        assert _CustomizedAnnotationCriteriaSet.constructor_calls == ["default"]
-        assert _CustomizedAnnotationCriteriaSet.inner_installations == (
-            ["default"] if spelling == "nested" else []
-        )
-        assert _CustomizedAnnotationCriteriaSet.outer_installations == (
-            [] if spelling == "nested" else ["default"]
-        )
+    return payload, recorded
 
 
+@_NATIVE_DURATIONS
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("member", ["999999999 00:00:00", "not-a-duration"])
-def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_ask_the_bind(
+@pytest.mark.parametrize("spell", _BRANCH_WHERE_SPELLINGS)
+@pytest.mark.parametrize(
+    (
+        "filterset",
+        "name",
+        "value",
+        "expected",
+    ),
+    [
+        pytest.param(
+            _PartnerAnnotationCriteriaSet,
+            "lag_among",
+            {"in_": ["1 00:00:00", _HUGE_DURATION]},
+            _labels("of-child"),
+            id="plain-member",
+        ),
+        pytest.param(
+            _PartnerAnnotationCriteriaSet,
+            "lag_span",
+            {"start": "1 00:00:00", "end": _HUGE_DURATION},
+            _labels("of-child"),
+            id="plain-range",
+        ),
+        pytest.param(
+            _CustomizedPartnerAnnotationCriteriaSet,
+            "lag_among",
+            {"in_": [_HUGE_DURATION]},
+            _labels(),
+            id="projected-consumer-member",
+        ),
+        pytest.param(
+            _CustomizedPartnerAnnotationCriteriaSet,
+            "lag_span",
+            {"start": "1 00:00:00", "end": _HUGE_DURATION},
+            _labels("of-child"),
+            id="projected-consumer-range",
+        ),
+    ],
+)
+def test_child_annotation_bind_ask_reads_the_actual_terminal_rows_where_durations_bind(
     transport: str,
-    member: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    filterset: type[FilterSet],
+    name: str,
+    value: JSONObject,
+    expected: JSONObject,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
+    """A huge member binds natively, so the terminal rows the partner annotates answer it."""
+    payload, _ = _child_annotation_bind_ask(
+        filterset,
+        spell("partner", name, value),
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == expected, payload
+
+
+@_INTEGER_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(("spell", "key_prefix"), _BRANCH_SPELLINGS)
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("lag_among", {"in_": ["1 00:00:00", _HUGE_DURATION]}, id="member"),
+        pytest.param("lag_span", {"start": "1 00:00:00", "end": _HUGE_DURATION}, id="range"),
+    ],
+)
+def test_child_annotation_bind_ask_refuses_an_unbindable_member_before_any_read(
+    transport: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    key_prefix: str,
+    name: str,
+    value: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A member past the integer-microsecond range is ``FILTER_INVALID`` before any row read."""
+    payload, recorded = _child_annotation_bind_ask(
+        _PartnerAnnotationCriteriaSet,
+        spell("partner", name, value),
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == _filter_invalid({f"{key_prefix}partner__{name}": [_UNBINDABLE]}), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+
+
+@_INTEGER_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    (
+        "spell",
+        "key_prefix",
+        "inner",
+        "outer",
+    ),
+    [
+        pytest.param(_flat_leaf, "", [], ["default"], id="flat"),
+        pytest.param(_nested_leaf, "", ["default"], [], id="nested"),
+        pytest.param(_logical_leaf, "or_0__", [], ["default"], id="logical"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        pytest.param("lag_among", {"in_": [_HUGE_DURATION]}, id="member"),
+        pytest.param("lag_span", {"start": "1 00:00:00", "end": _HUGE_DURATION}, id="range"),
+    ],
+)
+def test_projected_consumer_child_annotation_refuses_an_unbindable_member_from_one_set(
+    transport: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    key_prefix: str,
+    inner: list[str],
+    outer: list[str],
+    name: str,
+    value: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The projected consumer child set is built once and installs its context where it reads.
+
+    A nested branch installs it inside the child's own set; a flat or logical copy installs it
+    around the parent's, and neither reads a row before the unbindable member is refused.
+    """
+    payload, recorded = _child_annotation_bind_ask(
+        _CustomizedPartnerAnnotationCriteriaSet,
+        spell("partner", name, value),
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == _filter_invalid({f"{key_prefix}partner__{name}": [_UNBINDABLE]}), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+    assert _CustomizedAnnotationCriteriaSet.constructor_calls == ["default"]
+    assert _CustomizedAnnotationCriteriaSet.inner_installations == inner
+    assert _CustomizedAnnotationCriteriaSet.outer_installations == outer
+
+
+def _undeclared_scoped_target_bind_ask(
+    member: str,
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str], list[str]]:
+    """Post ``lag_among: {in_: [member]}`` over a scoped target annotating in its hook.
+
+    Returns the payload, every statement compiled for the post and the hook's calls.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -2706,39 +2883,63 @@ def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_ask_the_b
         transport=transport,
         selection="label",
     )
-    if member == "not-a-duration":
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}],
-                },
-            },
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
-        assert calls == []
-        return
-    if connection.features.has_native_duration_field:
-        assert payload == {"data": {"rows": []}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "lag_among": [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
-            },
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
+    return payload, recorded, calls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_undeclared_scoped_target_annotation_refuses_a_malformed_member_before_its_hook(
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A member that is no duration is refused before the target's hook or any read runs."""
+    payload, recorded, calls = _undeclared_scoped_target_bind_ask(
+        "not-a-duration",
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == _filter_invalid(
+        {"lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}]},
+    ), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+    assert calls == []
+
+
+@_NATIVE_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_undeclared_scoped_target_annotation_uses_its_visible_query_where_durations_bind(
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A huge member binds natively after the hook answers the visible query, matching nothing."""
+    payload, _, calls = _undeclared_scoped_target_bind_ask(
+        _HUGE_DURATION,
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == _labels(), payload
+    assert calls == ["default"]
+
+
+@_INTEGER_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_refuse_the_bind(
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The hook's visible query asks the bind, and the unbindable member is refused unread."""
+    payload, recorded, calls = _undeclared_scoped_target_bind_ask(
+        _HUGE_DURATION,
+        transport,
+        record_compiled_sql,
+    )
+
+    assert payload == _filter_invalid({"lag_among": [_UNBINDABLE]}), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
     assert calls == ["default"]
 
 
@@ -3064,97 +3265,159 @@ def test_valid_complete_value_reports_sync_misuse_after_actual_form_clean() -> N
         "errors",
         "valid",
         "labels",
+        "preclean_calls",
         "disabled_initial",
     ),
     [
         pytest.param(
             "p-lag_among=999999999+00%3A00%3A00&p-label=of-child",
-            {
-                "lag_among": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
+            {"lag_among": [_UNBINDABLE]},
             False,
             ["of-child"],
+            ["default"],
             False,
-            id="refused-member-keeps-valid-sibling",
+            id="huge-member-refused-keeps-valid-sibling",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "p-lag_among=999999999+00%3A00%3A00&p-label=of-child",
+            {},
+            True,
+            [],
+            ["default"],
+            False,
+            id="huge-member-binds-natively",
+            marks=_NATIVE_DURATIONS,
         ),
         pytest.param(
             "p-lag_among=1+00%3A00%3A00&p-label=of-child",
             {},
             True,
             ["of-child"],
+            ["default"],
             False,
             id="valid-member",
         ),
         pytest.param(
             "p-lag_list=999999999+00%3A00%3A00&p-label=of-child",
-            {
-                "lag_list": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
+            {"lag_list": [_UNBINDABLE]},
             False,
             ["of-child"],
+            ["default"],
             False,
-            id="refused-package-list-keeps-valid-sibling",
+            id="huge-package-list-refused-keeps-valid-sibling",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "p-lag_list=999999999+00%3A00%3A00&p-label=of-child",
+            {},
+            True,
+            [],
+            ["default"],
+            False,
+            id="huge-package-list-binds-natively",
+            marks=_NATIVE_DURATIONS,
         ),
         pytest.param(
             "p-lag_list=1+00%3A00%3A00&p-label=of-child",
             {},
             True,
             ["of-child"],
+            ["default"],
             False,
             id="valid-package-list-uses-actual-duration-cleaner",
         ),
         pytest.param(
             "p-lag_span_0=999999999+00%3A00%3A00&p-lag_span_1=999999999+00%3A00%3A00&p-label=of-child",
-            {
-                "lag_span": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
+            {"lag_span": [_UNBINDABLE]},
             False,
             ["of-child"],
+            ["default"],
             False,
-            id="refused-range-keeps-valid-sibling",
+            id="huge-range-refused-keeps-valid-sibling",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "p-lag_span_0=999999999+00%3A00%3A00&p-lag_span_1=999999999+00%3A00%3A00&p-label=of-child",
+            {},
+            True,
+            [],
+            ["default"],
+            False,
+            id="huge-range-binds-natively",
+            marks=_NATIVE_DURATIONS,
         ),
         pytest.param(
             "p-lag_span_0=1+00%3A00%3A00&p-lag_span_1=1+00%3A00%3A00&p-label=of-child",
             {},
             True,
             ["of-child"],
+            ["default"],
             False,
             id="valid-range-uses-actual-duration-cleaner",
         ),
-        pytest.param("p-label=other", {}, True, ["other"], False, id="inactive-annotation"),
+        pytest.param(
+            "p-label=other",
+            {},
+            True,
+            ["other"],
+            [],
+            False,
+            id="inactive-annotation",
+        ),
         pytest.param(
             "p-lag_among=&p-label=other",
             {},
             True,
             ["other"],
+            [],
             False,
             id="empty-raw-member",
         ),
-        pytest.param("__null__", {}, True, ["other"], False, id="raw-null-member"),
-        pytest.param("__unbound__", {}, False, ["of-child", "other"], False, id="unbound"),
+        pytest.param(
+            "__null__",
+            {},
+            True,
+            ["other"],
+            [],
+            False,
+            id="raw-null-member",
+        ),
+        pytest.param(
+            "__unbound__",
+            {},
+            False,
+            ["of-child", "other"],
+            [],
+            False,
+            id="unbound",
+        ),
         pytest.param(
             "p-lag_among_csv=999999999+00%3A00%3A00&p-label=of-child",
-            {
-                "lag_among": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
+            {"lag_among": [_UNBINDABLE]},
             False,
             ["of-child"],
+            ["default"],
             False,
-            id="actual-alternate-widget-key-refused",
+            id="actual-alternate-widget-key-huge-refused-keeps-valid-sibling",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "p-lag_among_csv=999999999+00%3A00%3A00&p-label=of-child",
+            {},
+            True,
+            [],
+            ["default"],
+            False,
+            id="actual-alternate-widget-key-huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
         ),
         pytest.param(
             "p-lag_among_csv=1+00%3A00%3A00&p-label=of-child",
             {},
             True,
             ["of-child"],
+            ["default"],
             False,
             id="actual-alternate-widget-key-valid",
         ),
@@ -3163,6 +3426,7 @@ def test_valid_complete_value_reports_sync_misuse_after_actual_form_clean() -> N
             {},
             True,
             ["other"],
+            [],
             False,
             id="actual-alternate-widget-key-empty",
         ),
@@ -3171,20 +3435,29 @@ def test_valid_complete_value_reports_sync_misuse_after_actual_form_clean() -> N
             {},
             True,
             ["other"],
+            [],
             False,
             id="actual-alternate-widget-key-absent",
         ),
         pytest.param(
             "p-label=of-child",
-            {
-                "lag_among": [
-                    {"message": "Enter a value the database can represent.", "code": "invalid"},
-                ],
-            },
+            {"lag_among": [_UNBINDABLE]},
             False,
             ["of-child"],
+            ["default"],
             True,
-            id="disabled-initial-annotation",
+            id="disabled-initial-annotation-refused-keeps-valid-sibling",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "p-label=of-child",
+            {},
+            True,
+            [],
+            ["default"],
+            True,
+            id="disabled-initial-annotation-binds-natively",
+            marks=_NATIVE_DURATIONS,
         ),
     ],
 )
@@ -3192,6 +3465,7 @@ def test_raw_scoped_annotation_form_asks_before_bare_qs(
     query: str,
     errors: dict[str, object],
     labels: list[str],
+    preclean_calls: list[str],
     *,
     valid: bool,
     disabled_initial: bool,
@@ -3303,23 +3577,6 @@ def test_raw_scoped_annotation_form_asks_before_bare_qs(
             variables={"query": query},
             url="/graphql-apply-arguments/",
         )
-    if connection.features.has_native_duration_field:
-        errors = {}
-        valid = query != "__unbound__"
-        labels = [] if "999999999" in query or disabled_initial else labels
-    preclean_calls = (
-        []
-        if query
-        in {
-            "p-label=other",
-            "p-lag_among=&p-label=other",
-            "p-lag_among_csv=&p-label=other",
-            "__null__",
-            "__unbound__",
-            "__custom_absent__",
-        }
-        else ["default"]
-    )
     assert payload == {
         "data": {
             "answer": {
@@ -3333,10 +3590,42 @@ def test_raw_scoped_annotation_form_asks_before_bare_qs(
     assert calls == preclean_calls
 
 
+_BAD_NUMBER = {"bad_number": [{"message": "Enter a number.", "code": "invalid"}]}
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("cached_owner", [False, True], ids=["uncached", "parser-sibling-cached"])
+@pytest.mark.parametrize(
+    (
+        "cached_owner",
+        "errors",
+        "labels",
+        "owner_calls",
+    ),
+    [
+        pytest.param(False, _BAD_NUMBER, ["of-child"], [], id="uncached"),
+        pytest.param(
+            True,
+            {**_BAD_NUMBER, "lag_among": [_UNBINDABLE]},
+            ["of-child"],
+            ["default"],
+            id="parser-sibling-cached-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            True,
+            _BAD_NUMBER,
+            [],
+            ["default"],
+            id="parser-sibling-cached-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+    ],
+)
 def test_raw_invalid_form_skips_only_uncached_bind_source_and_keeps_partial_qs(
     record_compiled_sql: RecordCompiledSql,
+    errors: JSONObject,
+    labels: list[str],
+    owner_calls: list[str],
     *,
     cached_owner: bool,
 ) -> None:
@@ -3408,35 +3697,33 @@ def test_raw_invalid_form_skips_only_uncached_bind_source_and_keeps_partial_qs(
     )
     with _MOUNT.serving(schema):
         payload = graphql_payload("query { answer }", url="/graphql-apply-arguments/")
-    errors: JSONObject = {"bad_number": [{"message": "Enter a number.", "code": "invalid"}]}
-    if cached_owner and not connection.features.has_native_duration_field:
-        errors["lag_among"] = [
-            {"message": "Enter a value the database can represent.", "code": "invalid"},
-        ]
-    expected_calls = ["default"] if cached_owner else []
-    expected_labels = (
-        []
-        if cached_owner and connection.features.has_native_duration_field
-        else [
-            "of-child",
-        ]
-    )
     assert payload == {
         "data": {
             "answer": {
                 "errors": errors,
                 "valid": False,
-                "before_qs": expected_calls,
+                "before_qs": owner_calls,
                 "before_sql": [],
-                "labels": expected_labels,
-                "after_qs": expected_calls,
+                "labels": labels,
+                "after_qs": owner_calls,
             },
         },
     }, payload
 
 
 @pytest.mark.django_db(transaction=True)
-def test_complete_disabled_initial_binds_after_form_clean() -> None:
+@pytest.mark.parametrize(
+    "expected",
+    [
+        pytest.param(
+            _filter_invalid({"lag_among": [_UNBINDABLE]}),
+            id="refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(_labels(), id="binds-natively", marks=_NATIVE_DURATIONS),
+    ],
+)
+def test_complete_disabled_initial_binds_after_form_clean(expected: JSONObject) -> None:
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -3497,50 +3784,143 @@ def test_complete_disabled_initial_binds_after_form_clean() -> None:
         transport="sync",
         selection="label",
     )
-    if connection.features.has_native_duration_field:
-        assert payload == {"data": {"rows": []}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "lag_among": [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
-            },
-        )
+    assert payload == expected, payload
     assert events == ["gate", "form.clean", "hook"]
+
+
+#: The order a disabled initial's annotation owner runs in when its form cleans first.
+_OWNER_AFTER_CLEAN = ["gate", "form.clean", "hook"]
+
+#: The order when the package's own list or range field prepares the owner before cleaning.
+_OWNER_BEFORE_CLEAN = ["gate", "hook", "form.clean"]
+
+
+def _lag_initial_refused(message: str, code: str = "invalid") -> JSONObject:
+    return _filter_invalid({"lag_initial": [{"message": message, "code": code}]})
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("family", "member", "expected"),
+    (
+        "family",
+        "member",
+        "expected",
+        "events_expected",
+    ),
     [
-        pytest.param("native", "1 00:00:00", "row", id="native-valid"),
-        pytest.param("native", "999999999 00:00:00", "bind", id="native-huge"),
-        pytest.param("list", "1 00:00:00", "row", id="package-list-valid-string"),
-        pytest.param("list", "junk", "parse", id="package-list-malformed"),
-        pytest.param("list", "999999999 00:00:00", "bind", id="package-list-huge"),
-        pytest.param("range", "1 00:00:00", "row", id="package-range-valid-string"),
-        pytest.param("range", "junk", "parse", id="package-range-malformed"),
-        pytest.param("range", "999999999 00:00:00", "bind", id="package-range-huge"),
-        pytest.param("list-policy", "1 00:00:00", "policy", id="declaring-list-policy"),
-        pytest.param("range-policy", "1 00:00:00", "policy", id="declaring-range-policy"),
-        pytest.param("native-denied", "1 00:00:00", "denied", id="denied-zero-hook"),
+        pytest.param(
+            "native",
+            "1 00:00:00",
+            _labels("of-child"),
+            _OWNER_AFTER_CLEAN,
+            id="native-valid",
+        ),
+        pytest.param(
+            "native",
+            "999999999 00:00:00",
+            _filter_invalid({"lag_initial": [_UNBINDABLE]}),
+            _OWNER_AFTER_CLEAN,
+            id="native-huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "native",
+            "999999999 00:00:00",
+            _labels(),
+            _OWNER_AFTER_CLEAN,
+            id="native-huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param(
+            "list",
+            "1 00:00:00",
+            _labels("of-child"),
+            _OWNER_BEFORE_CLEAN,
+            id="package-list-valid-string",
+        ),
+        pytest.param(
+            "list",
+            "junk",
+            _lag_initial_refused("Enter a valid duration."),
+            _OWNER_BEFORE_CLEAN,
+            id="package-list-malformed",
+        ),
+        pytest.param(
+            "list",
+            "999999999 00:00:00",
+            _filter_invalid({"lag_initial": [_UNBINDABLE]}),
+            _OWNER_BEFORE_CLEAN,
+            id="package-list-huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "list",
+            "999999999 00:00:00",
+            _labels(),
+            _OWNER_BEFORE_CLEAN,
+            id="package-list-huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param(
+            "range",
+            "1 00:00:00",
+            _labels("of-child"),
+            _OWNER_BEFORE_CLEAN,
+            id="package-range-valid-string",
+        ),
+        pytest.param(
+            "range",
+            "junk",
+            _lag_initial_refused("Enter a valid duration."),
+            _OWNER_BEFORE_CLEAN,
+            id="package-range-malformed",
+        ),
+        pytest.param(
+            "range",
+            "999999999 00:00:00",
+            _filter_invalid({"lag_initial": [_UNBINDABLE]}),
+            _OWNER_BEFORE_CLEAN,
+            id="package-range-huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "range",
+            "999999999 00:00:00",
+            _labels(),
+            _OWNER_BEFORE_CLEAN,
+            id="package-range-huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param(
+            "list-policy",
+            "1 00:00:00",
+            _lag_initial_refused("One day is reserved.", "reserved"),
+            _OWNER_BEFORE_CLEAN,
+            id="declaring-list-policy",
+        ),
+        pytest.param(
+            "range-policy",
+            "1 00:00:00",
+            _lag_initial_refused("One day is reserved.", "reserved"),
+            _OWNER_BEFORE_CLEAN,
+            id="declaring-range-policy",
+        ),
+        pytest.param(
+            "native-denied",
+            "1 00:00:00",
+            _refusal("denied-initial"),
+            ["gate"],
+            id="denied-zero-hook",
+        ),
     ],
 )
 def test_disabled_initial_uses_actual_owner_and_cleaner_on_both_colors(
     transport: str,
     family: str,
     member: str,
-    expected: str,
+    expected: JSONObject,
+    events_expected: list[str],
 ) -> None:
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
@@ -3552,6 +3932,7 @@ def test_disabled_initial_uses_actual_owner_and_cleaner_on_both_colors(
     is_range = family.startswith("range")
     is_native = family.startswith("native")
     policy = family.endswith("policy")
+    denied = family.endswith("denied")
 
     class InitialForm(Form):
         def __init__(
@@ -3605,7 +3986,7 @@ def test_disabled_initial_uses_actual_owner_and_cleaner_on_both_colors(
         def check_label_permission(self, request: object) -> None:
             del request
             events.append("gate")
-            if expected == "denied":
+            if denied:
                 raise GraphQLError("denied-initial")
 
     annotated_sync = _annotating_hook(events, "hook")
@@ -3635,51 +4016,68 @@ def test_disabled_initial_uses_actual_owner_and_cleaner_on_both_colors(
         transport=transport,
         selection="label",
     )
-    if expected == "denied":
-        _refused(payload, "denied-initial")
-        assert events == ["gate"]
-        return
-    if expected == "bind" and connection.features.has_native_duration_field:
-        assert payload == {"data": {"rows": []}}, payload
-    elif expected == "row":
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    else:
-        message, code = {
-            "bind": ("Enter a value the database can represent.", "invalid"),
-            "parse": ("Enter a valid duration.", "invalid"),
-            "policy": ("One day is reserved.", "reserved"),
-        }[expected]
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {"lag_initial": [{"message": message, "code": code}]},
-            },
-        )
-    assert events == (
-        ["gate", "form.clean", "hook"] if is_native else ["gate", "hook", "form.clean"]
-    )
+    assert payload == expected, payload
+    assert events == events_expected
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize("family", ["list", "range"])
 @pytest.mark.parametrize(
-    ("scenario", "preinspect"),
+    (
+        "scenario",
+        "member",
+        "expected",
+        "preinspect",
+    ),
     [
-        ("valid", False),
-        ("valid", True),
-        ("malformed", False),
-        ("huge", False),
-        ("policy", False),
-        ("owned", True),
+        pytest.param("valid", "1 00:00:00", _labels("of-child"), False, id="valid"),
+        pytest.param("valid", "1 00:00:00", _labels("of-child"), True, id="valid-preinspected"),
+        pytest.param(
+            "malformed",
+            "junk",
+            _lag_initial_refused("Enter a valid duration."),
+            False,
+            id="malformed",
+        ),
+        pytest.param(
+            "huge",
+            "999999999 00:00:00",
+            _filter_invalid({"lag_initial": [_UNBINDABLE]}),
+            False,
+            id="huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "huge",
+            "999999999 00:00:00",
+            _labels(),
+            False,
+            id="huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param(
+            "policy",
+            "1 00:00:00",
+            _lag_initial_refused("One day is reserved.", "reserved"),
+            False,
+            id="policy",
+        ),
+        pytest.param(
+            "owned",
+            "1 00:00:00",
+            _lag_initial_refused("One day is reserved.", "reserved"),
+            True,
+            id="owned-preinspected",
+        ),
     ],
 )
 def test_cached_declared_child_enriches_own_disabled_initial_field(
     transport: str,
     family: str,
     scenario: str,
+    member: str,
+    expected: JSONObject,
     *,
     preinspect: bool,
 ) -> None:
@@ -3690,13 +4088,6 @@ def test_cached_declared_child_enriches_own_disabled_initial_field(
     child.save(update_fields=["parent", "occurred_at"])
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     events: list[str] = []
-    member = (
-        "junk"
-        if scenario == "malformed"
-        else "999999999 00:00:00"
-        if scenario == "huge"
-        else "1 00:00:00"
-    )
 
     class InitialForm(Form):
         def __init__(
@@ -3787,34 +4178,38 @@ def test_cached_declared_child_enriches_own_disabled_initial_field(
         transport=transport,
         selection="label",
     )
-    if scenario == "valid":
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    elif scenario == "huge" and connection.features.has_native_duration_field:
-        assert payload == {"data": {"rows": []}}, payload
-    else:
-        message, code = {
-            "malformed": ("Enter a valid duration.", "invalid"),
-            "huge": ("Enter a value the database can represent.", "invalid"),
-            "policy": ("One day is reserved.", "reserved"),
-            "owned": ("One day is reserved.", "reserved"),
-        }[scenario]
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {"lag_initial": [{"message": message, "code": code}]},
-            },
-        )
+    assert payload == expected, payload
     assert events == ["hook", "form.clean"]
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("family", ["list", "range"])
-@pytest.mark.parametrize("member", ["1 00:00:00", "999999999 00:00:00"])
+@pytest.mark.parametrize(
+    ("member", "answer"),
+    [
+        pytest.param(
+            "1 00:00:00",
+            {"errors": {}, "valid": True, "labels": ["of-child"]},
+            id="one-day",
+        ),
+        pytest.param(
+            "999999999 00:00:00",
+            {"errors": {"lag_initial": [_UNBINDABLE]}, "valid": False, "labels": ["of-child"]},
+            id="huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "999999999 00:00:00",
+            {"errors": {}, "valid": True, "labels": []},
+            id="huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+    ],
+)
 def test_raw_cached_declared_sibling_enriches_own_initial_before_clean(
     family: str,
     member: str,
+    answer: JSONObject,
 ) -> None:
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
@@ -3897,26 +4292,7 @@ def test_raw_cached_declared_sibling_enriches_own_initial_before_clean(
     )
     with _MOUNT.serving(schema):
         payload = graphql_payload("query { answer }", url="/graphql-apply-arguments/")
-    huge = member.startswith("999999999")
-    bind_error = huge and not connection.features.has_native_duration_field
-    expected_errors: JSONObject = (
-        {
-            "lag_initial": [
-                {"message": "Enter a value the database can represent.", "code": "invalid"},
-            ],
-        }
-        if bind_error
-        else {}
-    )
-    assert payload == {
-        "data": {
-            "answer": {
-                "errors": expected_errors,
-                "valid": not bind_error,
-                "labels": [] if huge and not bind_error else ["of-child"],
-            },
-        },
-    }, payload
+    assert payload == {"data": {"answer": answer}}, payload
     assert calls == ["hook"]
 
 
@@ -4222,21 +4598,18 @@ def test_async_nested_child_awaits_its_disabled_initial_before_clean() -> None:
     assert events == ["hook", "form.clean", "gate"]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("spelling", ["flat", "nested", "logical"])
-@pytest.mark.parametrize("projected", [False, True], ids=["plain", "constructor-projected"])
-@pytest.mark.parametrize("lookup", ["member", "package-list", "range"])
-@pytest.mark.parametrize("member", ["1 00:00:00", "999999999 00:00:00"])
-def test_projected_child_to_undeclared_annotation_asks_final_source(
+def _projected_child_bind_ask(
     transport: str,
-    spelling: str,
-    lookup: str,
-    member: str,
+    where: JSONObject,
     record_compiled_sql: RecordCompiledSql,
     *,
     projected: bool,
-) -> None:
+) -> tuple[JSONObject, list[str], list[str], list[str]]:
+    """Post ``where`` through a ``siblings`` branch whose child set names an undeclared annotation.
+
+    Returns the payload, every statement compiled for the post, the target hook's calls and the
+    projected child set's constructor calls.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -4297,50 +4670,120 @@ def test_projected_child_to_undeclared_annotation_asks_final_source(
         fields=("label",),
         targets=(target,),
     )
-    name = (
-        "lag_span"
-        if lookup == "range"
-        else "lag_list"
-        if lookup == "package-list"
-        else "lag_among"
-    )
-    key = f"siblings__{name}"
-    value: JSONObject = (
-        {"in_": ["1 00:00:00", member]}
-        if lookup != "range"
-        else {"start": "1 00:00:00", "end": member}
-    )
-    leaf: JSONObject = {key: value}
-    where: JSONObject = leaf
-    if spelling == "nested":
-        where = {"siblings": {name: value}}
-    elif spelling == "logical":
-        where = {"or_": [leaf]}
-    ProjectedChildSet.constructor_calls.clear()
     recorded = record_compiled_sql()
     payload = _post(schema, where, transport=transport, selection="label")
-    if member == "1 00:00:00" or connection.features.has_native_duration_field:
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    f"{'or_0__' if spelling == 'logical' else ''}{key}": [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
-            },
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
+    return payload, recorded, calls, ProjectedChildSet.constructor_calls
+
+
+#: Whether the ``siblings`` child set projects its rows in its constructor, with the constructor
+#: calls that answers: none for the plain set, one on the default alias for the projected one.
+_SIBLING_CHILD_SETS = [
+    pytest.param(False, [], id="plain"),
+    pytest.param(True, ["default"], id="constructor-projected"),
+]
+
+
+#: The member, package list and range criteria over ``partner__lag`` whose bounds are one day.
+_ONE_DAY_SIBLING_LOOKUPS = [
+    pytest.param("lag_among", {"in_": ["1 00:00:00", "1 00:00:00"]}, id="member"),
+    pytest.param("lag_list", {"in_": ["1 00:00:00", "1 00:00:00"]}, id="package-list"),
+    pytest.param("lag_span", {"start": "1 00:00:00", "end": "1 00:00:00"}, id="range"),
+]
+
+#: The same criteria with a bound past the integer-microsecond range.
+_HUGE_SIBLING_LOOKUPS = [
+    pytest.param("lag_among", {"in_": ["1 00:00:00", _HUGE_DURATION]}, id="member"),
+    pytest.param("lag_list", {"in_": ["1 00:00:00", _HUGE_DURATION]}, id="package-list"),
+    pytest.param("lag_span", {"start": "1 00:00:00", "end": _HUGE_DURATION}, id="range"),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("spell", _BRANCH_WHERE_SPELLINGS)
+@pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
+@pytest.mark.parametrize(("name", "value"), _ONE_DAY_SIBLING_LOOKUPS)
+def test_projected_child_to_undeclared_annotation_asks_final_source(
+    transport: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    constructed: list[str],
+    name: str,
+    value: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    projected: bool,
+) -> None:
+    """A one-day member is asked over the final source the child set projects, once."""
+    payload, _, calls, constructor_calls = _projected_child_bind_ask(
+        transport,
+        spell("siblings", name, value),
+        record_compiled_sql,
+        projected=projected,
+    )
+
+    assert payload == _labels("of-child"), payload
     assert calls == ["default"]
-    if projected:
-        assert ProjectedChildSet.constructor_calls == ["default"]
+    assert constructor_calls == constructed
+
+
+@_NATIVE_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("spell", _BRANCH_WHERE_SPELLINGS)
+@pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
+@pytest.mark.parametrize(("name", "value"), _HUGE_SIBLING_LOOKUPS)
+def test_projected_child_to_undeclared_annotation_binds_a_huge_member_natively(
+    transport: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    constructed: list[str],
+    name: str,
+    value: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    projected: bool,
+) -> None:
+    """A huge member binds natively over the final source, so the one-day row still answers."""
+    payload, _, calls, constructor_calls = _projected_child_bind_ask(
+        transport,
+        spell("siblings", name, value),
+        record_compiled_sql,
+        projected=projected,
+    )
+
+    assert payload == _labels("of-child"), payload
+    assert calls == ["default"]
+    assert constructor_calls == constructed
+
+
+@_INTEGER_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(("spell", "key_prefix"), _BRANCH_SPELLINGS)
+@pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
+@pytest.mark.parametrize(("name", "value"), _HUGE_SIBLING_LOOKUPS)
+def test_projected_child_to_undeclared_annotation_refuses_a_huge_member_before_any_read(
+    transport: str,
+    spell: Callable[[str, str, JSONObject], JSONObject],
+    key_prefix: str,
+    constructed: list[str],
+    name: str,
+    value: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    projected: bool,
+) -> None:
+    """The final source asks the bind, and the unbindable member is refused before any read."""
+    payload, recorded, calls, constructor_calls = _projected_child_bind_ask(
+        transport,
+        spell("siblings", name, value),
+        record_compiled_sql,
+        projected=projected,
+    )
+
+    assert payload == _filter_invalid({f"{key_prefix}siblings__{name}": [_UNBINDABLE]}), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+    assert calls == ["default"]
+    assert constructor_calls == constructed
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4850,25 +5293,17 @@ def test_whole_consumer_invalid_value_precedes_unresolved_annotation_owner() -> 
     assert calls == []
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("insertion", ["clean", "post-super"])
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        "valid",
-        "huge",
-        "inactive",
-        "removed",
-        "repaired",
-    ],
-)
-def test_clean_created_complete_annotation_binds_after_the_whole_actual_form(
+def _clean_created_complete_annotation(
     transport: str,
     insertion: str,
     scenario: str,
+    where: JSONObject,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
+) -> tuple[JSONObject, list[str], list[str]]:
+    """Post ``where`` through a set whose form adds ``lag_among`` at ``insertion``.
+
+    Returns the payload, every statement compiled for the post and the logged events.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -4937,52 +5372,161 @@ def test_clean_created_complete_annotation_binds_after_the_whole_actual_form(
         targets=(target,),
     )
     recorded = record_compiled_sql()
-    label = "other" if scenario == "inactive" else "of-child"
-    where: dict[str, object] = {"label": {"exact": label}}
-    if scenario in {"removed", "repaired"}:
-        where["lag_among"] = {
-            "in_": ["1 00:00:00" if scenario == "removed" else "2 00:00:00"],
-        }
     payload = _post(
         schema,
         where,
         transport=transport,
         selection="label",
     )
-    if scenario == "huge" and not connection.features.has_native_duration_field:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "lag_among": [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
-            },
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
-    else:
-        labels = [] if scenario == "huge" else [label]
-        assert payload == {"data": {"rows": [{"label": value} for value in labels]}}, payload
+    return payload, recorded, events
+
+
+#: Where the consumer form adds its value, with the events that insertion logs itself.
+_DEFAULT_INSERTIONS = [
+    pytest.param("clean", [], id="clean"),
+    pytest.param("post-super", ["post.super"], id="post-super"),
+]
+
+_OF_CHILD: JSONObject = {"label": {"exact": "of-child"}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(("insertion", "insertion_events"), _DEFAULT_INSERTIONS)
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "where",
+        "expected",
+        "owner_events",
+    ),
+    [
+        pytest.param("valid", _OF_CHILD, _labels("of-child"), ["hook"], id="valid"),
+        pytest.param(
+            "huge",
+            _OF_CHILD,
+            _labels(),
+            ["hook"],
+            id="huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param(
+            "inactive",
+            {"label": {"exact": "other"}},
+            _labels("other"),
+            [],
+            id="inactive",
+        ),
+        pytest.param(
+            "removed",
+            {**_OF_CHILD, "lag_among": {"in_": ["1 00:00:00"]}},
+            _labels("of-child"),
+            [],
+            id="removed",
+        ),
+        pytest.param(
+            "repaired",
+            {**_OF_CHILD, "lag_among": {"in_": ["2 00:00:00"]}},
+            _labels("of-child"),
+            ["hook"],
+            id="repaired",
+        ),
+    ],
+)
+def test_clean_created_complete_annotation_binds_after_the_whole_actual_form(
+    transport: str,
+    insertion: str,
+    insertion_events: list[str],
+    scenario: str,
+    where: JSONObject,
+    expected: JSONObject,
+    owner_events: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A value the form adds acquires its annotation owner only after the whole form cleans."""
+    payload, _, events = _clean_created_complete_annotation(
+        transport,
+        insertion,
+        scenario,
+        where,
+        record_compiled_sql,
+    )
+
+    assert payload == expected, payload
     assert events == [
         "gate",
         "form.clean",
-        *(["post.super"] if insertion == "post-super" else []),
-        *([] if scenario in {"inactive", "removed"} else ["hook"]),
+        *insertion_events,
+        *owner_events,
+    ]
+
+
+@_INTEGER_DURATIONS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(("insertion", "insertion_events"), _DEFAULT_INSERTIONS)
+def test_clean_created_complete_annotation_refuses_an_unbindable_added_member_unread(
+    transport: str,
+    insertion: str,
+    insertion_events: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A huge member the form adds is refused after its owner prepares, before any row read."""
+    payload, recorded, events = _clean_created_complete_annotation(
+        transport,
+        insertion,
+        "huge",
+        _OF_CHILD,
+        record_compiled_sql,
+    )
+
+    assert payload == _filter_invalid({"lag_among": [_UNBINDABLE]}), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+    assert events == [
+        "gate",
+        "form.clean",
+        *insertion_events,
+        "hook",
     ]
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("insertion", ["clean", "post-super"])
-@pytest.mark.parametrize("scenario", ["valid", "huge", "inactive"])
+@pytest.mark.parametrize(("insertion", "insertion_events"), _DEFAULT_INSERTIONS)
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "errors",
+        "labels",
+        "owner_events",
+    ),
+    [
+        pytest.param("valid", {}, ["of-child"], ["hook"], id="valid"),
+        pytest.param(
+            "huge",
+            {"lag_among": [_UNBINDABLE]},
+            ["of-child"],
+            ["hook"],
+            id="huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "huge",
+            {},
+            [],
+            ["hook"],
+            id="huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param("inactive", {}, ["other"], [], id="inactive"),
+    ],
+)
 def test_raw_clean_created_complete_annotation_uses_one_form_and_source(
     insertion: str,
+    insertion_events: list[str],
     scenario: str,
+    errors: JSONObject,
+    labels: list[str],
+    owner_events: list[str],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     kept = cleaned_specimen("kept", kept=True)
@@ -5071,26 +5615,15 @@ def test_raw_clean_created_complete_annotation_uses_one_form_and_source(
     )
     with _MOUNT.serving(schema):
         payload = graphql_payload("query { answer }", url="/graphql-apply-arguments/")
-    label = "other" if scenario == "inactive" else "of-child"
-    errors: JSONObject = {}
-    if scenario == "huge" and not connection.features.has_native_duration_field:
-        errors["lag_among"] = [
-            {"message": "Enter a value the database can represent.", "code": "invalid"},
-        ]
-    expected_events = [
-        "form.clean",
-        *(["post.super"] if insertion == "post-super" else []),
-        *([] if scenario == "inactive" else ["hook"]),
-    ]
-    expected_labels = [label] if scenario != "huge" or errors else []
+    expected_events = ["form.clean", *insertion_events, *owner_events]
     assert payload == {
         "data": {
             "answer": {
                 "errors": errors,
-                "valid": not errors,
+                "valid": errors == {},
                 "before_qs": expected_events,
                 "before_sql": [],
-                "labels": expected_labels,
+                "labels": labels,
                 "after_qs": expected_events,
             },
         },
@@ -8860,35 +9393,25 @@ def test_clean_created_year_without_form_field_keeps_native_filter_and_error_pol
     assert form.is_valid() is not refused
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("transport", "plain"),
-    [
-        ("raw", False),
-        ("sync", False),
-        ("async", False),
-        ("sync", True),
-        ("async", True),
-    ],
-)
-@pytest.mark.parametrize("insertion", ["clean", "post-super"])
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        "valid",
-        "huge",
-        "native-invalid",
-        "noop",
-    ],
-)
-def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
-    transport: str,
-    insertion: str,
-    scenario: str,
-    record_compiled_sql: RecordCompiledSql,
-    *,
-    plain: bool,
-) -> None:
+class _PostcleanWorld(NamedTuple):
+    """A clean-created ``lag`` value whose form field the consumer form removed."""
+
+    kept: models.Branch
+    derived: list[datetime.timedelta]
+    form: type[Form]
+    criterion: Callable[[], Filter]
+    events: list[str]
+    forms_built: list[Form]
+
+
+def _postclean_world(insertion: str, scenario: str) -> _PostcleanWorld:
+    """Seed shelves on a ``kept`` and an ``other`` branch; build the form and the criterion.
+
+    The form drops its ``lag`` field and adds the derived value at ``insertion``; a
+    ``native-invalid`` scenario adds an ordinary ``code`` error, a ``noop`` one declares the
+    criterion as a choice filter that filters nothing, and ``huge`` derives a value past the
+    integer-microsecond range.
+    """
     branch = models.Branch.objects.create(name="kept")
     other = models.Branch.objects.create(name="other")
     models.Shelf.objects.create(branch=branch, code="pick")
@@ -8896,7 +9419,6 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
     models.Shelf.objects.create(branch=branch, code="other")
     events: list[str] = []
     forms_built: list[Form] = []
-    recorded = record_compiled_sql()
     days = 999999999 if scenario == "huge" else 1
     derived = [datetime.timedelta(days=days)]
 
@@ -8931,61 +9453,153 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
     class DurationMembers(BaseInFilter, DurationFilter):
         pass
 
-    class NoopDurationChoices(MultipleChoiceFilter):
-        always_filter = False
-
-    def criterion() -> DurationMembers | NoopDurationChoices:
+    def criterion() -> Filter:
         if scenario == "noop":
-            return NoopDurationChoices(
+            return _NoopDurationChoices(
                 field_name="branch__lag",
                 choices=[(derived[0], "one day")],
                 required=True,
             )
         return DurationMembers(field_name="branch__lag", lookup_expr="in")
 
+    return _PostcleanWorld(branch, derived, DerivedForm, criterion, events, forms_built)
+
+
+class _NoopDurationChoices(MultipleChoiceFilter):
+    always_filter = False
+
+
+def _native_postclean_criteria(
+    insertion: str,
+    scenario: str,
+) -> tuple[NativeFilterSet, list[datetime.timedelta]]:
+    """django-filter's own set over the world, the rows annotated with each branch's ``lag``."""
+    world = _postclean_world(insertion, scenario)
+
     class NativeCriteria(NativeFilterSet):
-        lag = criterion()
+        lag = world.criterion()
         code = CharFilter(field_name="code")
 
         class Meta:
             model = models.Shelf
             fields = []
-            form = DerivedForm
+            form = world.form
 
     annotated = models.Shelf.objects.order_by("pk").annotate(
         branch__lag=django_models.Case(
             django_models.When(
-                branch=branch,
+                branch=world.kept,
                 then=django_models.Value(datetime.timedelta(days=1)),
             ),
             default=django_models.Value(datetime.timedelta(days=2)),
             output_field=django_models.DurationField(),
         ),
     )
-    native = NativeCriteria(data={"code": "pick"}, queryset=annotated)
-    assert native.is_valid() is (scenario != "native-invalid")
-    assert native.form.cleaned_data["lag"] == derived
-    native_filter = native.filters["lag"]
-    if scenario == "noop":
-        assert require_instance(native_filter, NoopDurationChoices).is_noop(
-            native.queryset,
-            derived,
-        )
-        assert list(native.qs.values_list("branch_id", flat=True)) == [branch.pk, other.pk]
-    elif scenario == "valid":
-        assert list(native.qs.values_list("branch_id", flat=True)) == [branch.pk]
-    forms_built.clear()
-    events.clear()
-    recorded.clear()
+    return NativeCriteria(data={"code": "pick"}, queryset=annotated), world.derived
+
+
+_INSERTIONS = ["clean", "post-super"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+@pytest.mark.parametrize(
+    ("scenario", "valid", "days"),
+    [
+        pytest.param("valid", True, 1, id="valid"),
+        pytest.param("huge", True, 999999999, id="huge"),
+        pytest.param("native-invalid", False, 1, id="native-invalid"),
+        pytest.param("noop", True, 1, id="noop"),
+    ],
+)
+def test_django_filter_keeps_a_clean_created_value_without_its_form_field(
+    insertion: str,
+    scenario: str,
+    days: int,
+    *,
+    valid: bool,
+) -> None:
+    """django-filter's own form keeps the value the consumer's clean creates for a dropped field.
+
+    The oracle the package's post-clean owner is held to: the value stays in ``cleaned_data``
+    whether or not another field's error invalidates the form.
+    """
+    native, _ = _native_postclean_criteria(insertion, scenario)
+
+    assert native.is_valid() is valid
+    assert native.form.cleaned_data["lag"] == [datetime.timedelta(days=days)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+@pytest.mark.parametrize(
+    ("scenario", "branches"),
+    [
+        pytest.param("valid", ["kept"], id="valid"),
+        pytest.param("noop", ["kept", "other"], id="noop"),
+    ],
+)
+def test_django_filter_applies_a_clean_created_value_without_its_form_field(
+    insertion: str,
+    scenario: str,
+    branches: list[str],
+) -> None:
+    """django-filter filters by the created value, and a no-op choice filter leaves every row."""
+    native, _ = _native_postclean_criteria(insertion, scenario)
+
+    assert list(native.qs.values_list("branch__name", flat=True)) == branches
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+def test_django_filter_reads_the_created_choice_value_as_a_noop(insertion: str) -> None:
+    """The ``always_filter = False`` choice filter reads its one created choice as a no-op."""
+    native, derived = _native_postclean_criteria(insertion, "noop")
+    native_filter = require_instance(native.filters["lag"], _NoopDurationChoices)
+
+    assert native_filter.is_noop(native.queryset, derived)
+
+
+#: The set's colour (``raw`` a ``FilterSet(data=...)`` built in the resolver) and whether its
+#: ``form`` property is a consumer's own cached build.
+_POSTCLEAN_SURFACES = [
+    pytest.param("raw", False, id="raw"),
+    pytest.param("sync", False, id="sync"),
+    pytest.param("async", False, id="async"),
+    pytest.param("sync", True, id="sync-consumer-form"),
+    pytest.param("async", True, id="async-consumer-form"),
+]
+
+#: The served surfaces alone: those that answer a form error as ``FILTER_INVALID``.
+_SERVED_POSTCLEAN_SURFACES = _POSTCLEAN_SURFACES[1:]
+
+#: What ``cleaned_data.get("lag", ...)`` answers once a bind error drops the value.
+_NO_LAG = "<absent>"
+
+
+def _postclean_owner(
+    transport: str,
+    insertion: str,
+    scenario: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    plain: bool,
+) -> tuple[JSONObject, list[str], _PostcleanWorld]:
+    """Post ``code: "pick"`` over the world, the branch type's hook annotating ``lag``.
+
+    Returns the payload, every statement compiled from the hook's set-up on and the world.
+    """
+    world = _postclean_world(insertion, scenario)
+    recorded = record_compiled_sql()
 
     class Criteria(FilterSet):
-        lag = criterion()
+        lag = world.criterion()
         code = CharFilter(field_name="code")
 
         class Meta:
             model = models.Shelf
             fields = []
-            form = DerivedForm
+            form = world.form
 
     class PlainCriteria(Criteria):
         @property
@@ -8998,11 +9612,11 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
     def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
         del cls, info
         assert tables_named(recorded, *app_tables()) == [], recorded
-        events.append("hook")
+        world.events.append("hook")
         return rows.annotate(
             lag=django_models.Case(
                 django_models.When(
-                    pk=branch.pk,
+                    pk=world.kept.pk,
                     then=django_models.Value(datetime.timedelta(days=1)),
                 ),
                 default=django_models.Value(datetime.timedelta(days=2)),
@@ -9044,46 +9658,190 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
         transport="sync" if transport == "raw" else transport,
         selection="code",
     )
-    errors: JSONObject = {}
-    if scenario == "huge" and not connection.features.has_native_duration_field:
-        errors["__all__"] = [
-            {"message": "Enter a value the database can represent.", "code": "invalid"},
-        ]
-    elif scenario == "native-invalid":
-        errors["code"] = [{"message": "ordinary refusal", "code": "ordinary"}]
-    if errors and transport != "raw":
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={"code": "FILTER_INVALID", "errors": errors},
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
-    else:
-        if scenario == "native-invalid":
-            codes = ["pick", "pick", "other"]
-        elif scenario == "noop" or errors:
-            codes = ["pick", "pick"]
-        else:
-            codes = [] if scenario == "huge" else ["pick"]
-        assert payload == {"data": {"rows": [{"code": code} for code in codes]}}, payload
-        assert table_reads(recorded, "library_shelf", "library_branch") == {
-            "library_shelf": 1,
-            "library_branch": 0,
-        }, recorded
-    assert len(forms_built) == 1
-    form = forms_built[0]
+    return payload, recorded, world
+
+
+def _codes(*codes: str) -> JSONObject:
+    return {"data": {"rows": [{"code": code} for code in codes]}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("transport", "plain"), _POSTCLEAN_SURFACES)
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "expected",
+        "days",
+        "owner_events",
+    ),
+    [
+        pytest.param("valid", _codes("pick"), 1, ["hook"], id="valid"),
+        pytest.param(
+            "huge",
+            _codes(),
+            999999999,
+            ["hook"],
+            id="huge-binds-natively",
+            marks=_NATIVE_DURATIONS,
+        ),
+        pytest.param("noop", _codes("pick", "pick"), 1, [], id="noop"),
+    ],
+)
+def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
+    transport: str,
+    insertion: str,
+    scenario: str,
+    expected: JSONObject,
+    days: int,
+    owner_events: list[str],
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    plain: bool,
+) -> None:
+    """One form, cleaned once, hands its created value to one owner after ``full_clean``.
+
+    The shelf rows are read in one statement after the hook; a no-op choice filter never asks
+    the owner.
+    """
+    payload, recorded, world = _postclean_owner(
+        transport,
+        insertion,
+        scenario,
+        record_compiled_sql,
+        plain=plain,
+    )
+
+    assert payload == expected, payload
+    assert table_reads(recorded, "library_shelf", "library_branch") == {
+        "library_shelf": 1,
+        "library_branch": 0,
+    }, recorded
+    assert len(world.forms_built) == 1
+    form = world.forms_built[0]
+    assert "lag" not in form.fields
+    assert form.errors.get_json_data() == {}
+    assert form.cleaned_data["lag"] == [datetime.timedelta(days=days)]
+    assert world.events == ["clean", "post.super", *owner_events]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "expected",
+        "errors",
+        "lag",
+        "owner_events",
+    ),
+    [
+        pytest.param(
+            "huge",
+            _codes("pick", "pick"),
+            {"__all__": [_UNBINDABLE]},
+            _NO_LAG,
+            ["hook"],
+            id="huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "native-invalid",
+            _codes("pick", "pick", "other"),
+            {"code": [{"message": "ordinary refusal", "code": "ordinary"}]},
+            [datetime.timedelta(days=1)],
+            [],
+            id="native-invalid",
+        ),
+    ],
+)
+def test_a_raw_postclean_form_error_leaves_the_rows_django_filter_leaves(
+    insertion: str,
+    scenario: str,
+    expected: JSONObject,
+    errors: JSONObject,
+    lag: object,
+    owner_events: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A raw set's ``.qs`` filters by the valid fields alone once its one form holds an error."""
+    payload, recorded, world = _postclean_owner(
+        "raw",
+        insertion,
+        scenario,
+        record_compiled_sql,
+        plain=False,
+    )
+
+    assert payload == expected, payload
+    assert table_reads(recorded, "library_shelf", "library_branch") == {
+        "library_shelf": 1,
+        "library_branch": 0,
+    }, recorded
+    assert len(world.forms_built) == 1
+    form = world.forms_built[0]
     assert "lag" not in form.fields
     assert form.errors.get_json_data() == errors
-    assert (
-        ("lag" not in form.cleaned_data)
-        if "__all__" in errors
-        else form.cleaned_data["lag"] == derived
+    assert form.cleaned_data.get("lag", _NO_LAG) == lag
+    assert world.events == ["clean", "post.super", *owner_events]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("transport", "plain"), _SERVED_POSTCLEAN_SURFACES)
+@pytest.mark.parametrize("insertion", _INSERTIONS)
+@pytest.mark.parametrize(
+    (
+        "scenario",
+        "errors",
+        "lag",
+        "owner_events",
+    ),
+    [
+        pytest.param(
+            "huge",
+            {"__all__": [_UNBINDABLE]},
+            _NO_LAG,
+            ["hook"],
+            id="huge-refused",
+            marks=_INTEGER_DURATIONS,
+        ),
+        pytest.param(
+            "native-invalid",
+            {"code": [{"message": "ordinary refusal", "code": "ordinary"}]},
+            [datetime.timedelta(days=1)],
+            [],
+            id="native-invalid",
+        ),
+    ],
+)
+def test_a_served_postclean_form_error_is_refused_before_any_read(
+    transport: str,
+    insertion: str,
+    scenario: str,
+    errors: JSONObject,
+    lag: object,
+    owner_events: list[str],
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    plain: bool,
+) -> None:
+    """A served set answers its one form's error as ``FILTER_INVALID`` and reads no table."""
+    payload, recorded, world = _postclean_owner(
+        transport,
+        insertion,
+        scenario,
+        record_compiled_sql,
+        plain=plain,
     )
-    assert events == [
-        "clean",
-        "post.super",
-        *([] if scenario in {"native-invalid", "noop"} else ["hook"]),
-    ]
+
+    assert payload == _filter_invalid(errors), payload
+    assert tables_named(recorded, *app_tables()) == [], recorded
+    assert len(world.forms_built) == 1
+    form = world.forms_built[0]
+    assert "lag" not in form.fields
+    assert form.errors.get_json_data() == errors
+    assert form.cleaned_data.get("lag", _NO_LAG) == lag
+    assert world.events == ["clean", "post.super", *owner_events]
 
 
 def _derived_key_form(

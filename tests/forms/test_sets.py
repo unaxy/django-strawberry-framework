@@ -14,7 +14,9 @@ Covers ``django_strawberry_framework/forms/sets.py``:
   (``forms/inputs.py::_form_basis_content_identity``): shared-hook siblings /
 distinct hook functions / a default-vs-custom identical basis all dedupe onto
 one input class, a stateful hook's requiredness or choice-narrowing drift stays
-LOUD at the materialize ledger, and two distinct same-named form classes still collide;
+LOUD at the materialize ledger, a hook choice basis admitting no column value is refused
+at finalize with a cold or a warm cache, and two distinct same-named form classes still
+collide;
 - declaration registration (the plain flavor in the disjoint plain-form registry,
   abstract bases nowhere, post-finalize rejected);
 - the phase-2.5 bind - both paths (the ``DjangoMutation``-ride for the
@@ -1691,6 +1693,128 @@ def test_excluded_choice_field_admitting_no_column_value_still_binds() -> None:
         for field in get_object_definition(RetitleBook._input_class, strict=True).fields
     }
     assert slots == {"title"}
+
+
+def _book_status_mutations(
+    basis_choices: tuple[str, ...],
+    *,
+    include_status: bool,
+) -> tuple[type[DjangoType], list[type[DjangoModelFormMutation]]]:
+    """Declare one ``Book`` update mutation per ``basis_choices`` entry over one ``ModelForm``.
+
+    Each mutation's ``get_form_fields`` hook returns ``circulation_status`` as a
+    ``ChoiceField`` over the column's own choices (``"full"``) or over a ``retired``
+    choice the column never lists (``"disjoint"``); ``include_status`` keeps the field in
+    ``Meta.fields`` or narrows it out.
+    """
+
+    class BookStatusType(DjangoType):
+        class Meta:
+            model = library_models.Book
+            fields = ("id", "title", "circulation_status")
+            primary = True
+
+    class BookStatusForm(forms.ModelForm[library_models.Book]):
+        class Meta:
+            model = library_models.Book
+            fields = ("title", "circulation_status")
+
+    selected = ("title", "circulation_status") if include_status else ("title",)
+
+    class UpdateBookStatusBase(DjangoModelFormMutation):
+        choice_mode: ClassVar[str]
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            choices = (
+                library_models.Book.CirculationStatus.choices
+                if cls.choice_mode == "full"
+                else [("retired", "Retired")]
+            )
+            return {
+                "title": forms.CharField(),
+                "circulation_status": forms.ChoiceField(choices=choices),
+            }
+
+    mutations: list[type[DjangoModelFormMutation]] = [
+        type(
+            f"UpdateBookStatus{index}",
+            (UpdateBookStatusBase,),
+            {
+                "choice_mode": mode,
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"form_class": BookStatusForm, "operation": "update", "fields": selected},
+                ),
+            },
+        )
+        for index, mode in enumerate(basis_choices)
+    ]
+    return BookStatusType, mutations
+
+
+@pytest.mark.parametrize(
+    "basis_choices",
+    [("disjoint",), ("full", "disjoint")],
+    ids=["disjoint-cold", "disjoint-after-full"],
+)
+def test_an_emitted_choice_field_admitting_no_column_value_fails_finalize_cold_or_warm(
+    basis_choices: tuple[str, ...],
+) -> None:
+    """A disjoint choice basis fails for an emitted field whether or not the cache is warm.
+
+    The shape cache keys a build on its basis content, so a sibling whose hook returns the
+    column's own choices first must not let the disjoint basis reuse its accepted input.
+    ``finalize_django_types()`` raises before any schema or view exists, so no request
+    expresses the refusal; a form narrowing the choice column served over HTTP is
+    ``examples/fakeshop/test_query/test_library_api.py::test_update_book_at_repair_desk_publishes_only_the_form_choices_over_http``.
+    """
+    _ = _book_status_mutations(basis_choices, include_status=True)
+
+    with pytest.raises(
+        ConfigurationError,
+        match=(
+            r"field 'circulation_status' admits none of the non-empty values.*"
+            r"Book\.circulation_status"
+        ),
+    ):
+        finalize_django_types()
+
+
+@pytest.mark.parametrize(
+    ("basis_choices", "include_status", "slots"),
+    [
+        (("full", "full"), True, {"title", "circulation_status"}),
+        (("full", "disjoint"), False, {"title"}),
+    ],
+    ids=["same-full-basis", "disjoint-excluded"],
+)
+def test_choice_bases_that_bind_share_one_input(
+    basis_choices: tuple[str, ...],
+    *,
+    include_status: bool,
+    slots: set[str],
+) -> None:
+    """Two hooks whose choice bases bind share one generated input.
+
+    One shared full basis binds both siblings to one input; a disjoint basis narrowed out of
+    ``Meta.fields`` never reaches the build, so both still bind to the one input without the
+    field.
+    """
+    book_status_type, (first, second) = _book_status_mutations(
+        basis_choices,
+        include_status=include_status,
+    )
+
+    finalize_django_types()
+
+    assert registry.get(library_models.Book) is book_status_type
+    assert first._input_class is not None
+    assert second._input_class is first._input_class
+    fields = get_object_definition(first._input_class, strict=True).fields
+    assert {field.python_name for field in fields} == slots
 
 
 class _BookGenreStatusForm(forms.ModelForm[library_models.Book]):

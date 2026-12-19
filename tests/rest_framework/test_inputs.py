@@ -32,9 +32,9 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import MISSING, replace
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NewType, NoReturn
 
 import pytest
 import strawberry
@@ -50,11 +50,12 @@ from strawberry.types.enum import StrawberryEnumDefinition
 from typing_extensions import override
 
 import django_strawberry_framework as dsf
-from django_strawberry_framework import DjangoType, SerializerMutation
+from django_strawberry_framework import DjangoType, SerializerMutation, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.inputs import CREATE, PARTIAL
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework import inputs as serializer_inputs
+from django_strawberry_framework.rest_framework import serializer_converter
 from django_strawberry_framework.rest_framework.accessors import base_fields, bound_fields
 from django_strawberry_framework.rest_framework.inputs import (
     SERIALIZER_INPUTS_MODULE_PATH,
@@ -82,6 +83,8 @@ from django_strawberry_framework.rest_framework.serializer_converter import (
     _SERIALIZER_CHOICE_ENUMS,
     NESTED_MULTI,
     NESTED_SINGLE,
+    SerializerFieldConversion,
+    register_serializer_field_converter,
 )
 from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types.converters import convert_choices_to_enum
@@ -799,6 +802,97 @@ def test_distinct_descriptors_colliding_on_one_name_raise() -> None:
     materialize_serializer_input_class("CollidingInput", cre_a)
     with pytest.raises(ConfigurationError, match="SerializerMutation"):
         materialize_serializer_input_class("CollidingInput", cre_b)
+
+
+@pytest.fixture
+def _restore_serializer_converters() -> Iterator[None]:
+    """Restore the serializer-field converter registry a test's registrations extend."""
+    snapshot = dict(serializer_converter._SERIALIZER_FIELD_CONVERTERS)
+    yield
+    serializer_converter._SERIALIZER_FIELD_CONVERTERS.clear()
+    serializer_converter._SERIALIZER_FIELD_CONVERTERS.update(snapshot)
+
+
+def _code_annotation() -> object:
+    """A new ``NewType`` annotation per call, every one printing as ``Code``."""
+    return NewType("Code", str)
+
+
+@pytest.mark.usefixtures("_restore_serializer_converters")
+def test_narrowed_inputs_over_annotations_printing_alike_refuse_the_bind() -> None:
+    """Two narrowed inputs whose distinct annotations print alike cannot share one name.
+
+    Each mutation's ``code`` converts to its own ``NewType("Code", str)``: the two are
+    distinct, so the second input may not reuse the first, yet their printed names agree,
+    so the descriptor-derived names meet and ``finalize_django_types()`` refuses the pair.
+    The refusal is raised before any schema or view exists, so no request expresses it;
+    the shapes that bind and publish over HTTP are
+    ``examples/fakeshop/test_query/test_serializer_runtime_api.py::test_a_serializer_hook_reuses_the_first_input_only_for_the_same_annotation_over_http``.
+    """
+    first_code = _code_annotation()
+    second_code = _code_annotation()
+    assert first_code is not second_code
+    assert repr(first_code) == repr(second_code)
+
+    class FirstField(serializers.CharField):
+        pass
+
+    class SecondField(serializers.CharField):
+        pass
+
+    def first_converter(field: DRFField) -> SerializerFieldConversion:
+        return SerializerFieldConversion(annotation=first_code, required=field.required)
+
+    def second_converter(field: DRFField) -> SerializerFieldConversion:
+        return SerializerFieldConversion(annotation=second_code, required=field.required)
+
+    register_serializer_field_converter(FirstField, first_converter)
+    register_serializer_field_converter(SecondField, second_converter)
+
+    class CodeGenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+    class CodeSerializer(ModelSerializerBase[Genre]):
+        code = FirstField()
+
+        class Meta:
+            model = Genre
+            fields = ("name", "code")
+
+    class FirstMutation(SerializerMutation):
+        class Meta:
+            serializer_class = CodeSerializer
+            operation = "create"
+            fields = ("name", "code")
+            permission_classes = []
+
+    class SecondMutation(SerializerMutation):
+        @classmethod
+        @override
+        def get_serializer_for_schema(cls) -> dict[str, DRFField]:
+            class HookSerializer(ModelSerializerBase[Genre]):
+                code = SecondField()
+
+                class Meta:
+                    model = Genre
+                    fields = ("name", "code")
+
+            return dict(bound_fields(HookSerializer()))
+
+        class Meta:
+            serializer_class = CodeSerializer
+            operation = "create"
+            fields = ("name", "code")
+            permission_classes = []
+
+    _ = (CodeGenreType, FirstMutation, SecondMutation)
+    with pytest.raises(
+        ConfigurationError,
+        match="is materialized by two distinct SerializerMutation input classes",
+    ):
+        finalize_django_types()
 
 
 def test_dedupe_serializer_input_shape_is_sole_cache_protocol() -> None:

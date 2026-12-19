@@ -143,7 +143,6 @@
 "examples/fakeshop/test_query/test_converter_outputs_api.py::_choice_model.ChoiceCarrier" = { DJ001 = 1 }
 "examples/fakeshop/test_query/test_filter_absence_api.py::_absence_schema" = { N806 = 1 }
 "examples/fakeshop/test_query/test_filter_apply_arguments_api.py::test_nested_logic_and_real_related_hops_share_the_same_depth_budget" = { PLC0415 = 2 }
-"examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path.PathNamingFilter" = { N815 = 1 }
 "examples/fakeshop/test_query/test_filter_widget_binding_api.py::test_a_split_widget_leaves_disabled_and_explicit_physical_values_in_control" = { PLC0415 = 1 }
 "examples/fakeshop/test_query/test_library_api.py::_colliding_leaf_holder_schema.Query._shelves" = { A002 = 1 }
 "examples/fakeshop/test_query/test_library_api.py::_multiple_choice_holder_schema.Query._shelves" = { A002 = 1 }

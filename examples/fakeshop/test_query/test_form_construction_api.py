@@ -45,7 +45,6 @@ from django_strawberry_framework import (
     SerializerMutation,
     finalize_django_types,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
@@ -87,9 +86,16 @@ def _schema(mutation: type) -> DjangoSchema:
 _post = _MOUNT.payload
 
 
-@pytest.mark.parametrize("description", [None, "The library branch name."])
-def test_cross_family_generated_input_description_collision(description: str | None) -> None:
-    """Same-named form and serializer inputs can share a schema when their fields agree."""
+_BRANCH_NAME_DESCRIPTION = "The library branch name."
+
+
+def _shared_input_roots(description: str | None) -> dict[str, type]:
+    """Mutation roots over a form and a serializer both named ``Shared``, each alone and both.
+
+    The serializer's ``name`` carries ``description`` as its ``help_text``; the form's carries
+    none, so the two generated ``SharedInput`` classes agree only when ``description`` is
+    ``None``.
+    """
 
     class BranchType(DjangoType):
         class Meta:
@@ -136,51 +142,88 @@ def test_cross_family_generated_input_description_collision(description: str | N
         save = DjangoMutationField(Save)
         submit = DjangoMutationField(Submit)
 
-    def published_descriptions(root: type) -> dict[str, object]:
-        payload = _post(
-            _schema(root),
-            """
-            {
-              __schema {
-                mutationType {
-                  fields {
-                    name
-                    args {
-                      name
-                      type { ofType { name inputFields { name description } } }
-                    }
-                  }
+    finalize_django_types()
+    return {
+        "form-only": FormOnly,
+        "serializer-only": SerializerOnly,
+        "form-first": FormFirst,
+        "serializer-first": SerializerFirst,
+    }
+
+
+def _published_name_descriptions(root: type) -> dict[str, object]:
+    """Each mutation's ``data`` input ``name`` field description, read by introspection.
+
+    Asserts every ``data`` argument is the one ``SharedInput`` with the one ``name`` field.
+    """
+    payload = _post(
+        _schema(root),
+        """
+        {
+          __schema {
+            mutationType {
+              fields {
+                name
+                args {
+                  name
+                  type { ofType { name inputFields { name description } } }
                 }
               }
             }
-            """,
-        )
-        result: dict[str, object] = {}
-        for field in json_list(payload, "data", "__schema", "mutationType", "fields"):
-            argument = next(
-                arg for arg in json_list(field, "args") if json_at(arg, "name") == "data"
-            )
-            input_type = json_object(argument, "type", "ofType")
-            assert input_type["name"] == "SharedInput"
-            (name_field,) = json_list(input_type, "inputFields")
-            assert json_at(name_field, "name") == "name"
-            result[json_str(field, "name")] = json_at(name_field, "description")
-        return result
+          }
+        }
+        """,
+    )
+    result: dict[str, object] = {}
+    for field in json_list(payload, "data", "__schema", "mutationType", "fields"):
+        argument = next(arg for arg in json_list(field, "args") if json_at(arg, "name") == "data")
+        input_type = json_object(argument, "type", "ofType")
+        assert input_type["name"] == "SharedInput"
+        (name_field,) = json_list(input_type, "inputFields")
+        assert json_at(name_field, "name") == "name"
+        result[json_str(field, "name")] = json_at(name_field, "description")
+    return result
 
-    finalize_django_types()
-    assert published_descriptions(FormOnly) == {"submit": None}
-    assert published_descriptions(SerializerOnly) == {"save": description}
-    for root in (FormFirst, SerializerFirst):
-        if description is None:
-            assert published_descriptions(root) == {"submit": None, "save": None}
-        else:
-            with pytest.raises(
-                ConfigurationError,
-                match=r"Generated GraphQL type 'SharedInput'",
-            ) as exc:
-                _schema(root)
-            assert ".Submit" in str(exc.value)
-            assert ".Save" in str(exc.value)
+
+@pytest.mark.parametrize(
+    ("root", "description", "expected"),
+    [
+        pytest.param("form-only", None, {"submit": None}, id="form-only"),
+        pytest.param(
+            "form-only",
+            _BRANCH_NAME_DESCRIPTION,
+            {"submit": None},
+            id="form-only-beside-a-described-serializer",
+        ),
+        pytest.param("serializer-only", None, {"save": None}, id="serializer-only"),
+        pytest.param(
+            "serializer-only",
+            _BRANCH_NAME_DESCRIPTION,
+            {"save": _BRANCH_NAME_DESCRIPTION},
+            id="serializer-only-described",
+        ),
+        pytest.param("form-first", None, {"submit": None, "save": None}, id="form-first"),
+        pytest.param(
+            "serializer-first",
+            None,
+            {"submit": None, "save": None},
+            id="serializer-first",
+        ),
+    ],
+)
+def test_same_named_form_and_serializer_inputs_whose_fields_agree_share_one_input(
+    root: str,
+    description: str | None,
+    expected: dict[str, object],
+) -> None:
+    """Same-named form and serializer inputs share one ``SharedInput`` when their fields agree.
+
+    Each mount alone publishes its own field's description; a mount serving both, in either
+    order, publishes the one input both mutations take when neither field is described.
+    """
+    roots = _shared_input_roots(description)
+
+    assert _published_name_descriptions(roots[root]) == expected
 
 
 @pytest.mark.django_db
@@ -1783,100 +1826,3 @@ def test_an_unchanged_empty_permitted_form_leaves_an_explicit_null_column_stored
         "scalars_nullablescalarspecimen": 1,
     }, updates
     assert '"score" = 1.5,' in updates[0]
-
-
-@pytest.mark.parametrize(
-    ("basis_choices", "include_status", "refused"),
-    [
-        pytest.param(("full", "full"), True, False, id="same-full-basis"),
-        pytest.param(("disjoint",), True, True, id="disjoint-cold"),
-        pytest.param(("full", "disjoint"), True, True, id="disjoint-after-full"),
-        pytest.param(("full", "disjoint"), False, False, id="disjoint-excluded"),
-    ],
-)
-def test_form_choice_cache_keeps_its_declaration_refusal(
-    basis_choices: tuple[str, ...],
-    *,
-    include_status: bool,
-    refused: bool,
-) -> None:
-    """A disjoint choice basis fails for an emitted field with a warm or cold cache."""
-
-    class BookStatusType(DjangoType):
-        class Meta:
-            model = library_models.Book
-            fields = ("id", "title", "circulation_status")
-            primary = True
-
-    class BookStatusForm(forms.ModelForm[library_models.Book]):
-        class Meta:
-            model = library_models.Book
-            fields = ("title", "circulation_status")
-
-    selected = ("title", "circulation_status") if include_status else ("title",)
-
-    class UpdateBookStatusBase(DjangoModelFormMutation):
-        choice_mode: ClassVar[str]
-
-        @classmethod
-        @override
-        def get_form_fields(cls) -> dict[str, forms.Field]:
-            choices = (
-                library_models.Book.CirculationStatus.choices
-                if cls.choice_mode == "full"
-                else [("retired", "Retired")]
-            )
-            return {
-                "title": forms.CharField(),
-                "circulation_status": forms.ChoiceField(choices=choices),
-            }
-
-    class FirstUpdateBookStatus(UpdateBookStatusBase):
-        choice_mode = basis_choices[0]
-
-        class Meta:
-            form_class = BookStatusForm
-            operation = "update"
-            fields = selected
-
-    second: type[DjangoModelFormMutation] | None = None
-    if len(basis_choices) == 2:
-
-        class SecondUpdateBookStatus(UpdateBookStatusBase):
-            choice_mode = basis_choices[1]
-
-            class Meta:
-                form_class = BookStatusForm
-                operation = "update"
-                fields = selected
-
-        second = SecondUpdateBookStatus
-
-    if refused:
-        with pytest.raises(
-            ConfigurationError,
-            match=(
-                r"field 'circulation_status' admits none of the non-empty values.*"
-                r"Book\.circulation_status"
-            ),
-        ):
-            finalize_django_types()
-        return
-
-    finalize_django_types()
-    assert registry.get(library_models.Book) is BookStatusType
-    assert second is not None
-
-    @strawberry.type
-    class Mutation:
-        first = DjangoMutationField(FirstUpdateBookStatus)
-        sibling = DjangoMutationField(second)
-
-    sdl = _schema(Mutation).as_str()
-    assert "first(" in sdl
-    assert "sibling(" in sdl
-    assert sdl.count("input BookStatusForm") == 1
-    _, _, definition = sdl.partition("input BookStatusForm")
-    suffix, fields = definition.split(" {", 1)
-    assert sdl.count(f"data: BookStatusForm{suffix}!") == 2
-    assert ("circulationStatus:" in fields.split("}", 1)[0]) is include_status

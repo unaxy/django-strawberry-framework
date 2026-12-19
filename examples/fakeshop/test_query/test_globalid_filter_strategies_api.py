@@ -4,15 +4,13 @@ These native Relay types use real Meta strategies and emit identifiers over HTTP
 The JSON consumer applies its associated FilterSet; a typed GlobalID consumer uses
 its bound public filter primitive to preserve Strawberry's already-decoded value.
 A GlobalID filter into a model no type exposes compares the node id on the relation's
-key, through a ``GenericRelation`` too; one on a ``GenericForeignKey`` is refused when
-its set publishes its filters, served or applied unbound, unless a ``method`` filters it.
-So is a model-choice filter on one, whatever its ``queryset``, unless a ``method`` or a
-``filter`` override of its own filters it; through a ``GenericRelation`` it keeps the
-tagged rows, and on a name only the type's queryset holds (a ``FilteredRelation`` alias,
-a text annotation) it serves rows. So is any other filter running shipped code on one (a
-column-typed, choice or null-test filter, a ``RelatedFilter`` child's naming the child),
-while a ``method`` or a ``filter`` override of its own answers rows unserved and, served,
-is refused by the input build no scalar types. A shipped filter whose path continues past
+key, through a ``GenericRelation`` too; one on a ``GenericForeignKey`` is refused at an
+unbound set's first use unless a ``method`` filters it. So is a model-choice filter on
+one unless a ``method`` or a ``filter`` override of its own filters it; through a
+``GenericRelation`` it keeps the tagged rows, and on a name only the type's queryset
+holds (a ``FilteredRelation`` alias, a text annotation) it serves rows. So is a
+column-typed filter on one, while a ``method`` or a ``filter`` override of its own
+answers rows unserved. A shipped filter whose path continues past
 one (``content_object__name``) filters by a ``get_queryset`` annotation of the path and,
 over rows annotating none, is refused per request naming the key, while a ``method``, a
 ``filter`` override or a consumer ``get_filter_predicate`` over such a path answers rows
@@ -49,9 +47,7 @@ from typing import ClassVar, NamedTuple, TypeVar
 import pytest
 import strawberry
 from apps.library import models
-from apps.library.filters import ModelChoiceInFilter
 from asgiref.sync import sync_to_async
-from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldError
 from django.db import connection
@@ -69,9 +65,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Concat
 from django.test.utils import CaptureQueriesContext
 from django_filters import (
-    BooleanFilter,
     CharFilter,
-    ChoiceFilter,
     Filter,
     ModelChoiceFilter,
     ModelMultipleChoiceFilter,
@@ -411,23 +405,6 @@ def test_a_globalid_filter_into_a_model_no_type_exposes_compares_the_node_id_alo
 _GlobalIDFilterClass = type[GlobalIDFilter | GlobalIDMultipleChoiceFilter]
 
 
-class _SuperGlobalIDFilter(GlobalIDFilter):
-    """A consumer ``filter`` override that still compares the node id through ``super()``."""
-
-    @override
-    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
-        return super().filter(qs, value)
-
-
-class _OwnGlobalIDMultipleChoiceFilter(GlobalIDMultipleChoiceFilter):
-    """A consumer ``filter`` override that filters nothing, never calling ``super()``."""
-
-    @override
-    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
-        del value
-        return qs
-
-
 def _tagged_object_filter(filter_class: _GlobalIDFilterClass) -> type[FilterSet]:
     """A set filtering ``TaggedItem`` rows by a GlobalID of its ``GenericForeignKey``."""
 
@@ -478,30 +455,6 @@ def _generic_foreign_key_refusal(filter_class: _GlobalIDFilterClass) -> str:
         "'tagged' has field_name 'content_object', which names TaggedItem.content_object, a "
         "GenericForeignKey: Django filters no queryset through it"
     )
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "filter_class",
-    [
-        GlobalIDFilter,
-        GlobalIDMultipleChoiceFilter,
-        _SuperGlobalIDFilter,
-        _OwnGlobalIDMultipleChoiceFilter,
-    ],
-)
-def test_a_globalid_filter_on_a_generic_foreign_key_is_refused_when_the_schema_builds(
-    filter_class: _GlobalIDFilterClass,
-) -> None:
-    """A ``GenericForeignKey`` stores no related row's identity a node id could be compared on.
-
-    Django filters no queryset through one, so a GlobalID filter declared on it would
-    answer every request with the ``FieldError`` its query raises. Serving the set
-    refuses the declaration naming the set, the filter and the field.
-    """
-    with pytest.raises(ConfigurationError) as exc_info:
-        _ = _tagged_item_schema(_tagged_object_filter(filter_class), served=True)
-    assert str(exc_info.value).startswith(_generic_foreign_key_refusal(filter_class)), exc_info
 
 
 @pytest.mark.django_db
@@ -797,45 +750,10 @@ class _ContentObjectChoicePredicate(ModelMultipleChoiceFilter):
     functools.update_wrapper(get_filter_predicate, MultipleChoiceFilter.get_filter_predicate)
 
 
-class _ReusedNativeChoiceFilter(ModelChoiceFilter):
-    """Assigning the identical native callable keeps the native comparison."""
-
-    filter = ModelChoiceFilter.filter
-
-
-class _InheritedNativeChoiceFilter(_ReusedNativeChoiceFilter):
-    """An inherited native comparison also remains subject to the generic-key refusal."""
-
-
-def _model_choice_set(
-    model: type[Model],
-    leaf: Filter | None,
-    queryset: object = None,
-    lookup: str = "exact",
-) -> type[FilterSet]:
-    """A set on ``model`` declaring ``leaf`` as ``chosen``, or selecting a model choice.
-
-    With no ``leaf``, ``Meta.filter_overrides`` selects a ``ModelChoiceFilter`` over
-    ``queryset`` (every branch for ``None``; a callable returning them is passed uncalled)
-    for the ``GenericForeignKey`` ``Meta.fields`` names with ``lookup``: for ``in``,
-    django-filter generates its CSV wrapper around the selected class.
-    """
-    meta: dict[str, object] = {"model": model, "fields": []}
-    attrs: dict[str, object] = {}
-    if leaf is None:
-        chosen_rows = _branch_rows() if queryset is None else queryset
-
-        def extra(_field: object) -> dict[str, object]:
-            return {"queryset": chosen_rows}
-
-        meta["fields"] = {"content_object": [lookup]}
-        meta["filter_overrides"] = {
-            GenericForeignKey: {"filter_class": ModelChoiceFilter, "extra": extra},
-        }
-    else:
-        attrs["chosen"] = leaf
-    attrs["Meta"] = type("Meta", (), meta)
-    filterset = type("ModelChoiceGenericSet", (FilterSet,), attrs)
+def _model_choice_set(model: type[Model], leaf: Filter) -> type[FilterSet]:
+    """A set on ``model`` declaring ``leaf`` as ``chosen``."""
+    meta = type("Meta", (), {"model": model, "fields": []})
+    filterset = type("ModelChoiceGenericSet", (FilterSet,), {"chosen": leaf, "Meta": meta})
     assert issubclass(filterset, FilterSet)
     return filterset
 
@@ -874,19 +792,14 @@ class _GenericChoice(NamedTuple):
     """A model-choice shape on a ``GenericForeignKey`` and the words its refusal names."""
 
     model: type[Model]
-    #: Builds the declared leaf; ``None`` selects one through ``Meta.filter_overrides``.
-    leaf: Callable[[], Filter] | None
+    #: Builds the declared leaf.
+    leaf: Callable[[], Filter]
     #: The refused filter's class, published name and ``field_name``.
     kind: str
     name: str
     field_name: str
     #: The ``GenericForeignKey`` the path ends on.
     relation: str
-    #: The ``queryset`` a ``Meta.filter_overrides`` selection is handed (``None``: every
-    #: branch).
-    queryset: object = None
-    #: The lookup ``Meta.fields`` names for a ``Meta.filter_overrides`` selection.
-    lookup: str = "exact"
 
 
 _GENERIC_CHOICES: dict[str, _GenericChoice] = {
@@ -898,22 +811,6 @@ _GENERIC_CHOICES: dict[str, _GenericChoice] = {
         "content_object",
         "TaggedItem.content_object",
     ),
-    "reused-native-model-choice": _GenericChoice(
-        models.TaggedItem,
-        lambda: _ReusedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
-        "_ReusedNativeChoiceFilter",
-        "chosen",
-        "content_object",
-        "TaggedItem.content_object",
-    ),
-    "inherited-native-model-choice": _GenericChoice(
-        models.TaggedItem,
-        lambda: _InheritedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
-        "_InheritedNativeChoiceFilter",
-        "chosen",
-        "content_object",
-        "TaggedItem.content_object",
-    ),
     "model-multiple-choice": _GenericChoice(
         models.TaggedItem,
         lambda: ModelMultipleChoiceFilter(field_name="content_object", queryset=_branch_rows()),
@@ -921,63 +818,6 @@ _GENERIC_CHOICES: dict[str, _GenericChoice] = {
         "chosen",
         "content_object",
         "TaggedItem.content_object",
-    ),
-    "model-choice-past-a-forward-key": _GenericChoice(
-        models.DeskShift,
-        lambda: ModelChoiceFilter(field_name="desk__content_object", queryset=_branch_rows()),
-        "ModelChoiceFilter",
-        "chosen",
-        "desk__content_object",
-        "CirculationDesk.content_object",
-    ),
-    "model-multiple-choice-past-a-reverse-relation": _GenericChoice(
-        models.Branch,
-        lambda: ModelMultipleChoiceFilter(
-            field_name="circulation_desks__content_object",
-            queryset=_branch_rows(),
-        ),
-        "ModelMultipleChoiceFilter",
-        "chosen",
-        "circulation_desks__content_object",
-        "CirculationDesk.content_object",
-    ),
-    "declared-csv-model-choice": _GenericChoice(
-        models.TaggedItem,
-        lambda: ModelChoiceInFilter(
-            field_name="content_object",
-            lookup_expr="in",
-            queryset=_branch_rows(),
-        ),
-        "ModelChoiceInFilter",
-        "chosen",
-        "content_object",
-        "TaggedItem.content_object",
-    ),
-    "filter-overrides-model-choice": _GenericChoice(
-        models.TaggedItem,
-        None,
-        "ModelChoiceFilter",
-        "content_object",
-        "content_object",
-        "TaggedItem.content_object",
-    ),
-    "filter-overrides-generated-csv-model-choice": _GenericChoice(
-        models.TaggedItem,
-        None,
-        "ModelChoiceInFilter",
-        "content_object__in",
-        "content_object",
-        "TaggedItem.content_object",
-        lookup="in",
-    ),
-    "callable-queryset-model-choice": _GenericChoice(
-        models.TaggedItem,
-        None,
-        "ModelChoiceFilter",
-        "content_object",
-        "content_object",
-        "TaggedItem.content_object",
-        _branch_rows,
     ),
 }
 
@@ -994,28 +834,6 @@ def _generic_choice_refusal(shape: _GenericChoice) -> str:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("name", sorted(_GENERIC_CHOICES))
-def test_a_model_choice_filter_on_a_generic_foreign_key_is_refused_when_the_schema_builds(
-    name: str,
-) -> None:
-    """A model-choice filter compares the row it looks up on its path, which a GFK cannot hold.
-
-    Whatever its ``queryset`` (a model's rows, a callable returning them), past a forward
-    key or a reverse relation, as django-filter's CSV wrapper or a ``Meta.filter_overrides``
-    selection, it would answer every request with the ``FieldError`` Django's query raises:
-    serving the set refuses it in the GlobalID filter's words.
-    """
-    shape = _GENERIC_CHOICES[name]
-    leaf = None if shape.leaf is None else shape.leaf()
-    filterset = _model_choice_set(shape.model, leaf, shape.queryset, shape.lookup)
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        _ = _served_schema(filterset)
-
-    assert str(exc_info.value) == _generic_choice_refusal(shape), exc_info
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("name", ["model-choice", "model-multiple-choice"])
 def test_an_unserved_model_choice_filter_on_a_generic_foreign_key_is_refused_at_first_use(
     caplog: pytest.LogCaptureFixture,
     name: str,
@@ -1026,7 +844,6 @@ def test_an_unserved_model_choice_filter_on_a_generic_foreign_key_is_refused_at_
     ``ConfigurationError``, never a ``FieldError`` from the query.
     """
     shape = _GENERIC_CHOICES[name]
-    assert shape.leaf is not None
     branch = models.Branch.objects.create(name="Target", city="Boston")
     _ = models.TaggedItem.objects.create(content_object=branch, tag="t")
     schema = _tagged_item_schema(_model_choice_set(shape.model, shape.leaf()), served=False)
@@ -1326,27 +1143,6 @@ def test_an_unserved_column_filter_on_a_generic_foreign_key_filters_through_cons
     assert _node_pks(payload, "tags") == tags[1:], payload
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("name", sorted(_CONSUMER_GENERIC_COLUMNS))
-def test_a_served_column_filter_on_a_generic_foreign_key_is_refused_by_its_input_build(
-    name: str,
-) -> None:
-    """Served, consumer code still needs an input its value travels in: none types it.
-
-    The set publishes the leaf (its own code filters it), and the input build refuses it,
-    since no scalar types a ``GenericForeignKey``.
-    """
-    with pytest.raises(ConfigurationError) as exc_info:
-        _ = _tagged_item_schema(
-            _column_generic_set(_CONSUMER_GENERIC_COLUMNS[name]()),
-            served=True,
-        )
-
-    kind = "NumberFilter" if name == "number-method" else "_ObjectIdNumberFilter"
-    expected = _COLUMN_GENERIC_SUBJECT.format(kind=kind)
-    assert str(exc_info.value).startswith(expected), exc_info
-
-
 #: Each column-typed leaf past the ``GenericForeignKey`` consumer code filters.
 _CONSUMER_PAST_GENERIC_COLUMNS: dict[str, Callable[[], Filter]] = {
     "number-method": lambda: NumberFilter(field_name="content_object__id", method="by_object"),
@@ -1385,73 +1181,6 @@ def test_a_column_filter_past_a_generic_foreign_key_filters_through_consumer_cod
     )
 
     assert _node_pks(payload, "tags") == tags[1:], payload
-
-
-def _desk_route_parent() -> type[FilterSet]:
-    """A ``Branch`` set reaching a desk set's ``CharFilter`` on its ``GenericForeignKey``."""
-
-    class DeskGenericChild(FilterSet):
-        held = CharFilter(field_name="content_object")
-
-        class Meta:
-            model = models.CirculationDesk
-            fields = []
-
-    class DeskRouteParent(FilterSet):
-        circulation_desks = RelatedFilter(DeskGenericChild, field_name="circulation_desks")
-
-        class Meta:
-            model = models.Branch
-            fields = []
-
-    return DeskRouteParent
-
-
-#: Each shipped leaf ending on a ``GenericForeignKey`` a served set publishes, and the
-#: words its refusal starts with.
-_SERVED_GENERIC_COLUMNS: dict[str, tuple[Callable[[], type[FilterSet]], str]] = {
-    "choice": (
-        lambda: _column_generic_set(
-            ChoiceFilter(choices=[("a", "a")], field_name="content_object"),
-        ),
-        _COLUMN_GENERIC_SUBJECT.format(kind="ChoiceFilter"),
-    ),
-    "null-test": (
-        lambda: _column_generic_set(
-            BooleanFilter(field_name="content_object", lookup_expr="isnull"),
-        ),
-        _COLUMN_GENERIC_SUBJECT.format(kind="BooleanFilter"),
-    ),
-    "related-filter-route": (
-        _desk_route_parent,
-        (
-            "DeskGenericChild: CharFilter on 'content_object' reads "
-            "CirculationDesk.content_object, a GenericForeignKey: Django filters no queryset "
-            "through it, so no input can carry its value"
-        ),
-    ),
-}
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("name", sorted(_SERVED_GENERIC_COLUMNS))
-def test_a_shipped_filter_on_a_generic_foreign_key_is_refused_when_the_schema_builds(
-    name: str,
-) -> None:
-    """Whatever its class or lookup, a shipped leaf on a ``GenericForeignKey`` is refused.
-
-    Django filters no queryset through one, so a choice filter or a null test there would
-    answer every request with Django's ``FieldError``: the set refuses it when it
-    publishes, naming the set that declares it (a ``RelatedFilter`` child's leaf names the
-    child, with no route).
-    """
-    build, expected = _SERVED_GENERIC_COLUMNS[name]
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        _ = _served_schema(build())
-
-    assert str(exc_info.value).startswith(expected), exc_info
-    assert "(reached through" not in str(exc_info.value), exc_info
 
 
 @pytest.mark.django_db
@@ -1724,8 +1453,14 @@ class _TagPredicate(MultipleChoiceFilter):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
-@pytest.mark.parametrize("field_name", ["content_object", "content_object__name"])
+@pytest.mark.parametrize(
+    ("field_name", "served"),
+    [
+        pytest.param("content_object", False, id="on-the-key-unserved"),
+        pytest.param("content_object__name", True, id="past-the-key-served"),
+        pytest.param("content_object__name", False, id="past-the-key-unserved"),
+    ],
+)
 def test_a_consumer_predicate_on_or_past_a_generic_foreign_key_filters(
     field_name: str,
     *,
@@ -1734,18 +1469,10 @@ def test_a_consumer_predicate_on_or_past_a_generic_foreign_key_filters(
     """A ``MultipleChoiceFilter`` whose ``get_filter_predicate`` is the consumer's: rows.
 
     The predicate, path included, is the consumer's, so its path is not judged when the set
-    publishes or applies, and the set keeps the tags whose ``tag`` is the value sent. Served
-    on the key itself, its input finds no scalar, as a ``filter`` override's does: the input
-    build refuses it.
+    publishes or applies, and the set keeps the tags whose ``tag`` is the value sent.
     """
     _sibling, tags = _tagged_branches()
     leaf = _TagPredicate(field_name=field_name, choices=[("target", "t"), ("sibling", "s")])
-    if served and field_name == "content_object":
-        with pytest.raises(ConfigurationError) as exc_info:
-            _ = _tagged_item_schema(_column_generic_set(leaf), served=served)
-        expected = _COLUMN_GENERIC_SUBJECT.format(kind="_TagPredicate")
-        assert str(exc_info.value).startswith(expected), exc_info
-        return
     schema = _tagged_item_schema(_column_generic_set(leaf), served=served)
 
     payload = _post(
@@ -2313,50 +2040,6 @@ def test_a_consumer_predicate_on_a_globalid_multiple_choice_filter_publishes_any
 
         filterset = UnservedKeySet
     assert list(filterset.get_filters()) == ["held"]
-
-
-#: A GlobalID filter's ``in`` arm a consumer predicate never reaches, refused by the
-#: shipped-only lookup gate: (the model, its ``field_name``, the refusal's start).
-_GLOBALID_IN_UNRESOLVABLE: dict[str, tuple[type[Model], str, str]] = {
-    "tagged-item-slug": (
-        models.TaggedItem,
-        "tag__bogus",
-        (
-            "has field_name 'tag__bogus' and lookup_expr 'in', but Django resolves no transform "
-            "or lookup 'bogus'"
-        ),
-    ),
-    "shift-text": (
-        models.DeskShift,
-        "name__bogus",
-        (
-            "has field_name 'name__bogus' and lookup_expr 'in', but Django resolves no transform "
-            "or lookup 'bogus'"
-        ),
-    ),
-}
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("name", sorted(_GLOBALID_IN_UNRESOLVABLE))
-def test_a_consumer_predicate_on_a_globalid_in_lookup_is_still_judged(name: str) -> None:
-    """The ``in`` arm applies the decoded ids in the package's own predicate: still judged.
-
-    A consumer ``get_filter_predicate`` is never called there, so a path Django resolves
-    on no queryset is refused when the set publishes, as for the shipped filter.
-    """
-    target, field_name, expected = _GLOBALID_IN_UNRESOLVABLE[name]
-
-    class InPredicateSet(FilterSet):
-        held = _BranchKeyPredicate(field_name=field_name, lookup_expr="in")
-
-        class Meta:
-            model = target
-            fields = []
-
-    with pytest.raises(ConfigurationError) as refused:
-        _ = InPredicateSet.get_filters()
-    assert expected in str(refused.value), refused.value
 
 
 class _NamedObjectCharFilter(CharFilter):
@@ -4362,10 +4045,9 @@ def test_an_encode_only_or_non_relay_target_through_a_filtered_relation_alias_is
 ) -> None:
     """The schema build cannot see the alias: a request refuses its target as the twin's.
 
-    A wired set over the relation itself is refused when the schema builds for a
-    ``callable`` target, and is refused per request for a non-Relay one; the alias builds,
-    and every well-formed id answers ``GLOBALID_UNVALIDATABLE`` before any statement, as
-    the twin does (applied unserved, for the ``callable`` target).
+    A wired set over the relation itself is refused per request for a non-Relay target; the
+    alias builds, and every well-formed id answers ``GLOBALID_UNVALIDATABLE`` before any
+    statement, as the twin does (applied unserved, for a ``callable`` target).
     """
     rows = _library()
     shape = _ALIAS_SHAPES[shape_name]
@@ -4390,9 +4072,6 @@ def test_an_encode_only_or_non_relay_target_through_a_filtered_relation_alias_is
         )
     }
     recorded = record_compiled_sql("library_")
-    if target == "callable":
-        with pytest.raises(ConfigurationError, match="AliasTarget"):
-            _ = _alias_world(shape, leaf(f"{shape.relation}{suffix}"), targets)
     twin = _alias_answers(
         _alias_world(
             shape,

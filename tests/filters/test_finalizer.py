@@ -62,15 +62,17 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, NoReturn
+from typing import TYPE_CHECKING, ClassVar, NoReturn, TypeVar
 
 import django_filters
 import pytest
 import strawberry
 from apps.kanban.models import Actor, Card, CardItem, CardPathLink
+from apps.library.filters import ModelChoiceInFilter
 from apps.library.models import (
     Book,
     Branch,
+    DeskShift,
     Edition,
     Genre,
     KioskFault,
@@ -90,6 +92,7 @@ from apps.library.models import (
 )
 from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
 from django import forms
+from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import caches
 from django.core.exceptions import FieldError
@@ -99,14 +102,17 @@ from django.db.models import (
     CharField,
     F,
     ForeignKey,
+    IntegerField,
     Lookup,
     Model,
     QuerySet,
     TextChoices,
     TextField,
     Transform,
+    Value,
 )
 from django.db.models import Field as ModelFieldClass
+from django.db.models.expressions import Combinable
 from django.db.models.functions import Abs
 from django.http import HttpRequest, QueryDict
 from django.test import override_settings
@@ -148,6 +154,7 @@ from django_strawberry_framework.filters import (
     FilterInput,
     FilterSet,
     GlobalIDFilter,
+    GlobalIDMultipleChoiceFilter,
     ListFilter,
     RangeFilter,
     RelatedFilter,
@@ -4699,6 +4706,242 @@ def test_a_relation_lookup_does_not_inherit_its_target_keys_transform() -> None:
     assert isinstance(exc_info.value.__cause__, LookupValidationError)
 
 
+def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[Model]:
+    """Return a model over the specimen table whose integer field refuses ``refused``.
+
+    ``transformed`` keeps ``value`` a plain ``BigIntegerField`` carrying a ``magnitude``
+    transform whose output is the refusing field; otherwise ``value`` is that field. Call it
+    under ``isolate_apps("apps.scalars")``.
+    """
+
+    class ComparisonField(BigIntegerField[float | int | str | Combinable, int]):
+        @override
+        def get_lookup(self, lookup_name: str) -> type[Lookup] | None:
+            return None if lookup_name in refused else super().get_lookup(lookup_name)
+
+    class Magnitude(Transform):
+        lookup_name = "magnitude"
+        function = "ABS"
+
+        def __init__(self, expression: object) -> None:
+            super().__init__(expression, output_field=ComparisonField())
+
+    column = (
+        BigIntegerField[float | int | str | Combinable, int](db_column="signed_big")
+        if transformed
+        else ComparisonField(db_column="signed_big")
+    )
+    if transformed:
+        column.register_lookup(Magnitude)
+
+    class ComparisonRow(Model):
+        label: TextField[str | Combinable, str] = TextField()
+        value: BigIntegerField[float | int | str | Combinable, int] = column
+
+        class Meta:
+            app_label = "scalars"
+            db_table = ScalarSpecimen._meta.db_table
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return self.label
+
+    return ComparisonRow
+
+
+def _comparison_path(location: str, final: str) -> tuple[str, str]:
+    """Return the ``field_name`` and ``lookup_expr`` spelling ``final`` at ``location``."""
+    if location == "field-transform":
+        return "value__magnitude", final
+    if location == "lookup-transform":
+        return "value", "magnitude__" + final
+    return "value", final
+
+
+def _comparison_set(source: type[Model], leaf: Filter) -> type[FilterSet]:
+    """Return a set over ``source`` declaring ``leaf`` as ``span``."""
+    meta = type("Meta", (), {"model": source, "fields": ()})
+    filterset_cls = type("ComparisonFilter", (FilterSet,), {"span": leaf, "Meta": meta})
+    assert issubclass(filterset_cls, FilterSet)
+    return filterset_cls
+
+
+def _missing_range_lookup_refusal(
+    kind: str,
+    field_name: str,
+    lookup_expr: str,
+    missing: str,
+    field: str,
+) -> str:
+    """The refusal of a range leaf reading ``missing``, which ``field`` does not register."""
+    return (
+        f"FilterSet ComparisonFilter: {kind} 'span' has field_name {field_name!r} and "
+        f"lookup_expr {lookup_expr!r}, but Django resolves no transform or lookup {missing!r} "
+        f"on {field}, so every request naming the filter would be refused. Spell the "
+        "transforms and lookup the field registers (a column's lookups belong in lookup_expr, "
+        "not field_name), register a project lookup at startup (Field.register_lookup in "
+        "AppConfig.ready), or read the value in `method=`."
+    )
+
+
+@pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
+@pytest.mark.parametrize("missing", ["gte", "lte"])
+@isolate_apps("apps.scalars")
+def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
+    location: str,
+    missing: str,
+) -> None:
+    """A field answering ``range`` but not ``gte`` (or ``lte``) refuses the integer range.
+
+    ``FilterSet.filter_for_lookup`` routes an integer ``range`` to ``IntegerRangeFilter``,
+    which applies the pair on every request, so its served set is refused naming the missing
+    lookup while the schema is built, before any request exists, so no request can express
+    it.
+    ``examples/fakeshop/test_query/test_list_filter_range_bounds_api.py::test_integer_range_refuses_either_missing_actual_bound_at_first_construction``
+    pins an unserved set's first construction on a request, and
+    ``examples/fakeshop/test_query/test_list_filter_range_bounds_api.py::test_integer_range_publishes_its_actual_pair_without_a_range_lookup``
+    the accepted field.
+    """
+    transformed = location != "column"
+    source = _comparison_model(frozenset({missing}), transformed=transformed)
+    field_name, lookup_expr = _comparison_path(location, "range")
+    compared = "value__magnitude" if transformed else "value"
+    with pytest.raises(FieldError, match=missing):
+        source._default_manager.filter(**{compared + "__gte": 20, compared + "__lte": 40})
+    filter_class, options = FilterSet.filter_for_lookup(source._meta.get_field("value"), "range")
+    assert filter_class is IntegerRangeFilter
+    assert options == {}
+    selected = _comparison_set(
+        source,
+        IntegerRangeFilter(field_name=field_name, lookup_expr=lookup_expr),
+    )
+
+    with pytest.raises(ConfigurationError) as error:
+        _build_at_root(selected)
+
+    column = "BigIntegerField" if transformed else "ComparisonField"
+    assert str(error.value) == _missing_range_lookup_refusal(
+        "IntegerRangeFilter",
+        field_name,
+        lookup_expr,
+        missing,
+        f"ComparisonRow.value ({column})",
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "kind",
+        "refused",
+        "location",
+        "final",
+    ),
+    [
+        pytest.param("package", "gte", "column", "exact", id="package-without-gte"),
+        pytest.param("package", "lte", "column", "range", id="package-without-lte"),
+        pytest.param(
+            "package",
+            "range",
+            "lookup-transform",
+            "exact",
+            id="package-transform-output-without-range",
+        ),
+        pytest.param("package", "range", "column", "range", id="package-without-declared-range"),
+        pytest.param("package", "exact", "column", "exact", id="package-without-declared-exact"),
+        pytest.param(
+            "django-filter",
+            "range",
+            "column",
+            "exact",
+            id="django-filter-without-range",
+        ),
+        pytest.param(
+            "django-filter",
+            "exact",
+            "column",
+            "exact",
+            id="django-filter-without-declared-exact",
+        ),
+        pytest.param(
+            "django-filter",
+            "range",
+            "lookup-transform",
+            "range",
+            id="django-filter-transform-output-without-declared-range",
+        ),
+    ],
+)
+@isolate_apps("apps.scalars")
+def test_a_served_range_filter_missing_a_lookup_it_reads_is_refused(
+    kind: str,
+    refused: str,
+    location: str,
+    final: str,
+) -> None:
+    """A served range filter over a field missing a lookup it reads is refused naming it.
+
+    A lookup it reads is one its ``filter`` applies (``gte``, ``lte``, and ``range`` where two
+    bounds compare as a range, a transform's output included) or its declared one: the
+    package's ``RangeFilter`` walks it on every request, django-filter's publishes it as the
+    input key. The refusal, never Django's raw ``FieldError``, comes while the schema is
+    built, before any request exists, so no request can express it.
+    ``examples/fakeshop/test_query/test_list_filter_range_bounds_api.py::test_range_filter_missing_a_lookup_it_reads_is_refused_at_first_construction``
+    pins an unserved set's first construction on a request, and
+    ``examples/fakeshop/test_query/test_list_filter_range_bounds_api.py::test_range_filter_over_an_integer_column_publishes_without_a_range_lookup``
+    the accepted field.
+    """
+    transformed = location != "column"
+    source = _comparison_model(frozenset({refused}), transformed=transformed)
+    field_name, lookup_expr = _comparison_path(location, final)
+    compared = "value__magnitude" if transformed else "value"
+    with pytest.raises(FieldError, match=refused):
+        _ = source._default_manager.filter(**{f"{compared}__{refused}": [20, 40]})
+    filter_class = RangeFilter if kind == "package" else DjangoFilterRangeFilter
+    selected = _comparison_set(
+        source,
+        filter_class(field_name=field_name, lookup_expr=lookup_expr),
+    )
+
+    with pytest.raises(ConfigurationError) as error:
+        _build_at_root(selected)
+
+    column = "BigIntegerField" if transformed else "ComparisonField"
+    assert str(error.value) == _missing_range_lookup_refusal(
+        "RangeFilter",
+        field_name,
+        lookup_expr,
+        refused,
+        f"ComparisonRow.value ({column})",
+    )
+
+
+def test_a_served_django_filter_range_declaring_a_misspelled_lookup_is_refused() -> None:
+    """django-filter's ``RangeFilter`` declaring a lookup no field registers is refused naming it.
+
+    Its input publishes the declared ``lookup_expr`` as the key and types the bounds through
+    it, so ``excat`` past ``occurred_on__year`` is refused while the schema is built, before
+    any request exists, so no request can express it.
+    ``examples/fakeshop/test_query/test_list_filter_range_bounds_api.py::test_a_django_filter_range_declaring_a_misspelled_lookup_is_refused_at_first_construction``
+    pins an unserved set's first construction on a request.
+    """
+    selected = _comparison_set(
+        ScalarSpecimen,
+        DjangoFilterRangeFilter(field_name="occurred_on__year", lookup_expr="excat"),
+    )
+
+    with pytest.raises(ConfigurationError) as error:
+        _build_at_root(selected)
+
+    assert str(error.value) == _missing_range_lookup_refusal(
+        "RangeFilter",
+        "occurred_on__year",
+        "excat",
+        "excat",
+        "ScalarSpecimen.occurred_on (DateField)",
+    )
+
+
 def test_a_lookup_registered_after_a_set_publishes_is_not_seen_by_the_next_set() -> None:
     """Nothing is kept between sets: a registration gone when the next set publishes refuses it.
 
@@ -5342,6 +5585,414 @@ def test_a_model_choice_filter_with_no_queryset_on_a_generic_key_takes_the_gener
         "Filter through the GenericRelation that reverses it on the related model, or on the "
         "content type and object id columns it reads."
     )
+
+
+_M = TypeVar("_M", bound=Model)
+
+
+class _SuperGlobalIDFilter(GlobalIDFilter):
+    """A consumer ``filter`` override still comparing the node id through ``super()``."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return super().filter(qs, value)
+
+
+class _OwnGlobalIDMultipleChoiceFilter(GlobalIDMultipleChoiceFilter):
+    """A consumer ``filter`` override that filters nothing, never calling ``super()``."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        del value
+        return qs
+
+
+class _ReusedNativeChoiceFilter(ModelChoiceFilter):
+    """Assigning the identical native callable keeps the native comparison."""
+
+    filter = ModelChoiceFilter.filter
+
+
+class _InheritedNativeChoiceFilter(_ReusedNativeChoiceFilter):
+    """An inherited native comparison also remains subject to the generic-key refusal."""
+
+
+def _branch_rows(_request: object = None) -> QuerySet[Branch]:
+    """Every branch: a model-choice filter's ``queryset``, or the callable returning it."""
+    return Branch.objects.order_by("pk")
+
+
+def _generic_key_set(model: type[Model], leaf: Filter) -> type[FilterSet]:
+    """A set over ``model`` declaring ``leaf`` as ``chosen``."""
+    meta = type("Meta", (), {"model": model, "fields": []})
+    filterset_cls = type("GenericKeySet", (FilterSet,), {"chosen": leaf, "Meta": meta})
+    assert issubclass(filterset_cls, FilterSet)
+    return filterset_cls
+
+
+def _generic_key_override_set(lookup: str, queryset: object) -> type[FilterSet]:
+    """A ``TaggedItem`` set selecting a ``ModelChoiceFilter`` for its ``GenericForeignKey``.
+
+    ``Meta.fields`` names ``content_object`` with ``lookup`` and ``Meta.filter_overrides``
+    hands the selected class ``queryset`` (a callable is passed uncalled); for ``in``,
+    django-filter generates its CSV wrapper around the selected class.
+    """
+
+    def extra(_field: object) -> dict[str, object]:
+        return {"queryset": queryset}
+
+    meta = type(
+        "Meta",
+        (),
+        {
+            "model": TaggedItem,
+            "fields": {"content_object": [lookup]},
+            "filter_overrides": {
+                GenericForeignKey: {"filter_class": ModelChoiceFilter, "extra": extra},
+            },
+        },
+    )
+    filterset_cls = type("GenericKeySet", (FilterSet,), {"Meta": meta})
+    assert issubclass(filterset_cls, FilterSet)
+    return filterset_cls
+
+
+def _identityless_refusal(
+    kind: str,
+    name: str,
+    field_name: str,
+    relation: str,
+) -> str:
+    """The refusal of a filter comparing a row identity on the ``GenericForeignKey`` ``relation``."""
+    return (
+        f"FilterSet GenericKeySet: {kind} {name!r} has field_name {field_name!r}, which names "
+        f"{relation}, a GenericForeignKey: Django filters no queryset through it, so no related "
+        "row's identity can be compared on it. Filter through the GenericRelation that reverses "
+        "it on the related model, or on the content type and object id columns it reads."
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_class",
+    [
+        GlobalIDFilter,
+        GlobalIDMultipleChoiceFilter,
+        _SuperGlobalIDFilter,
+        _OwnGlobalIDMultipleChoiceFilter,
+    ],
+    ids=[
+        "globalid",
+        "globalid-multiple-choice",
+        "super-calling-override",
+        "own-override",
+    ],
+)
+def test_a_globalid_filter_on_a_generic_foreign_key_is_refused_when_its_set_is_served(
+    filter_class: type[GlobalIDFilter | GlobalIDMultipleChoiceFilter],
+) -> None:
+    """A ``GenericForeignKey`` stores no related row's identity a node id could be compared on.
+
+    Django filters no queryset through one, so a GlobalID filter declared on it would answer
+    every request with the ``FieldError`` its query raises; a ``filter`` override still holds
+    the node-id comparison it reaches through ``super()``. Serving the set refuses the
+    declaration naming the set, the filter and the field while the schema is built, before
+    any request exists, so no request can express it.
+    ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_a_globalid_filter_on_a_generic_foreign_key_filters_through_its_method``
+    serves the accepted spelling, a ``method``, over HTTP.
+    """
+    filterset_cls = _generic_key_set(TaggedItem, filter_class(field_name="content_object"))
+    with pytest.raises(ConfigurationError) as exc_info:
+        _build_at_root(filterset_cls)
+    assert str(exc_info.value) == _identityless_refusal(
+        filter_class.__name__,
+        "chosen",
+        "content_object",
+        "TaggedItem.content_object",
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "build",
+        "kind",
+        "name",
+        "field_name",
+        "relation",
+    ),
+    [
+        pytest.param(
+            lambda: _generic_key_set(
+                TaggedItem,
+                ModelChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+            ),
+            "ModelChoiceFilter",
+            "chosen",
+            "content_object",
+            "TaggedItem.content_object",
+            id="model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                TaggedItem,
+                _ReusedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+            ),
+            "_ReusedNativeChoiceFilter",
+            "chosen",
+            "content_object",
+            "TaggedItem.content_object",
+            id="reused-native-model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                TaggedItem,
+                _InheritedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+            ),
+            "_InheritedNativeChoiceFilter",
+            "chosen",
+            "content_object",
+            "TaggedItem.content_object",
+            id="inherited-native-model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                TaggedItem,
+                ModelMultipleChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+            ),
+            "ModelMultipleChoiceFilter",
+            "chosen",
+            "content_object",
+            "TaggedItem.content_object",
+            id="model-multiple-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                DeskShift,
+                ModelChoiceFilter(field_name="desk__content_object", queryset=_branch_rows()),
+            ),
+            "ModelChoiceFilter",
+            "chosen",
+            "desk__content_object",
+            "CirculationDesk.content_object",
+            id="model-choice-past-a-forward-key",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                Branch,
+                ModelMultipleChoiceFilter(
+                    field_name="circulation_desks__content_object",
+                    queryset=_branch_rows(),
+                ),
+            ),
+            "ModelMultipleChoiceFilter",
+            "chosen",
+            "circulation_desks__content_object",
+            "CirculationDesk.content_object",
+            id="model-multiple-choice-past-a-reverse-relation",
+        ),
+        pytest.param(
+            lambda: _generic_key_set(
+                TaggedItem,
+                ModelChoiceInFilter(
+                    field_name="content_object",
+                    lookup_expr="in",
+                    queryset=_branch_rows(),
+                ),
+            ),
+            "ModelChoiceInFilter",
+            "chosen",
+            "content_object",
+            "TaggedItem.content_object",
+            id="declared-csv-model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_override_set("exact", _branch_rows()),
+            "ModelChoiceFilter",
+            "content_object",
+            "content_object",
+            "TaggedItem.content_object",
+            id="filter-overrides-model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_override_set("in", _branch_rows()),
+            "ModelChoiceInFilter",
+            "content_object__in",
+            "content_object",
+            "TaggedItem.content_object",
+            id="filter-overrides-generated-csv-model-choice",
+        ),
+        pytest.param(
+            lambda: _generic_key_override_set("exact", _branch_rows),
+            "ModelChoiceFilter",
+            "content_object",
+            "content_object",
+            "TaggedItem.content_object",
+            id="callable-queryset-model-choice",
+        ),
+    ],
+)
+def test_a_model_choice_filter_on_a_generic_foreign_key_is_refused_when_its_set_is_served(
+    build: Callable[[], type[FilterSet]],
+    kind: str,
+    name: str,
+    field_name: str,
+    relation: str,
+) -> None:
+    """A model-choice filter compares the row it looks up on its path, which a GFK cannot hold.
+
+    Whatever its ``queryset`` (a model's rows, a callable returning them), past a forward key
+    or a reverse relation, as django-filter's CSV wrapper or a ``Meta.filter_overrides``
+    selection, it would answer every request with the ``FieldError`` Django's query raises:
+    serving the set refuses it in the GlobalID filter's words while the schema is built,
+    before any request exists, so no request can express it.
+    ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_a_model_choice_filter_on_a_generic_foreign_key_filters_through_consumer_code``
+    serves the accepted spellings (a ``method``, a ``filter`` override, a predicate) over HTTP.
+    """
+    with pytest.raises(ConfigurationError) as exc_info:
+        _build_at_root(build())
+    assert str(exc_info.value) == _identityless_refusal(kind, name, field_name, relation)
+
+
+class _BranchKeyPredicate(GlobalIDMultipleChoiceFilter):
+    """A consumer predicate on the GlobalID filter: each decoded id keeps its branch's shifts."""
+
+    @override
+    def get_filter_predicate(self, v: object) -> dict[str, object]:
+        return {"desk__branch": v}
+
+
+@pytest.mark.parametrize(
+    ("model", "field_name"),
+    [
+        pytest.param(TaggedItem, "tag__bogus", id="tagged-item-slug"),
+        pytest.param(DeskShift, "name__bogus", id="shift-text"),
+    ],
+)
+def test_a_consumer_predicate_on_a_globalid_in_lookup_is_still_judged(
+    model: type[Model],
+    field_name: str,
+) -> None:
+    """The ``in`` arm applies the decoded ids in the package's own predicate: still judged.
+
+    A consumer ``get_filter_predicate`` is never called there, so a path Django resolves on
+    no queryset is refused when the set publishes its filters, here at ``get_filters()`` on
+    the class, before any request exists, so no request can express it.
+    ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_a_consumer_predicate_on_a_globalid_multiple_choice_filter_filters_its_walked_key``
+    serves the predicate off its ``in`` arm over HTTP.
+    """
+    meta = type("Meta", (), {"model": model, "fields": []})
+    leaf = _BranchKeyPredicate(field_name=field_name, lookup_expr="in")
+    filterset_cls = type("InPredicateSet", (FilterSet,), {"held": leaf, "Meta": meta})
+    assert issubclass(filterset_cls, FilterSet)
+
+    with pytest.raises(ConfigurationError) as refused:
+        _ = filterset_cls.get_filters()
+
+    assert (
+        f"has field_name {field_name!r} and lookup_expr 'in', but Django resolves no transform "
+        "or lookup 'bogus'"
+    ) in str(refused.value), refused.value
+
+
+@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter], ids=["list", "array"])
+@pytest.mark.parametrize("lookup_expr", ["held", "held__in"])
+def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_at_construction_and_get_filters(
+    kind: type[ListFilter | ArrayFilter],
+    lookup_expr: str,
+) -> None:
+    """``lookup_expr="held"`` past ``shelf`` is refused though the rows annotate ``shelf__held``.
+
+    A ``lookup_expr`` is asked of where the ``field_name`` path ends, the ``shelf`` key, on a
+    fresh query, so the queryset's annotation of the whole argument is not read: the set's
+    first construction and ``get_filters()`` on the class raise the refusal, and the declared
+    filter keeps its spelling. Both run with no request in flight.
+    ``examples/fakeshop/test_query/test_crossing_lookup_filters_api.py::test_a_lookup_expr_naming_a_queryset_annotation_is_refused_on_the_request_building_its_set``
+    pins the request building the set; its sibling
+    ``examples/fakeshop/test_query/test_crossing_lookup_filters_api.py::test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names``
+    serves the ``field_name`` spelling.
+    """
+
+    class Parent(FilterSet):
+        held = kind(field_name="shelf", lookup_expr=lookup_expr)
+
+        class Meta:
+            model = Book
+            fields = ()
+
+    rows = Book.objects.annotate(shelf__held=Value(7, output_field=IntegerField()))
+    message = (
+        f"FilterSet {Parent.__qualname__}: {kind.__name__} 'held' has field_name 'shelf' and "
+        f"lookup_expr {lookup_expr!r}, but Django resolves no transform or lookup 'held' on "
+        "Book.shelf (ForeignKey), so every request naming the filter would be refused. Spell "
+        "the transforms and lookup the field registers (a column's lookups belong in "
+        "lookup_expr, not field_name (a relation's related column is named past it: "
+        "field_name 'shelf__id')), register a project lookup at startup "
+        "(Field.register_lookup in AppConfig.ready), or read the value in `method=`."
+    )
+
+    with pytest.raises(ConfigurationError) as first:
+        Parent(data={"held": ["7"]}, queryset=rows)
+    assert str(first.value) == message
+    with pytest.raises(ConfigurationError) as again:
+        Parent.get_filters()
+    assert str(again.value) == message
+    assert Parent.base_filters["held"].field_name == "shelf"
+    assert Parent.base_filters["held"].lookup_expr == lookup_expr
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "target",
+        "field_name",
+        "listed",
+    ),
+    [
+        pytest.param(Book, Shelf, "shelf", False, id="forward"),
+        pytest.param(Book, Shelf, "shelf__id", False, id="forward-id"),
+        pytest.param(Shelf, Book, "books", True, id="reverse"),
+        pytest.param(Shelf, Book, "books__id", True, id="reverse-id"),
+    ],
+)
+def test_a_globalid_filter_over_a_relation_into_a_callable_strategy_target_is_refused(
+    model: type[Model],
+    target: type[Model],
+    field_name: str,
+    *,
+    listed: bool,
+) -> None:
+    """A served GlobalID leaf over a relation into a ``callable``-strategy type fails at build.
+
+    ``callable`` is encode-only, so the filter input could never validate the ids its target
+    emits: the finalizer's encode-only audit refuses the leaf, naming the target, while the
+    schema is built, before any request exists, so no request can express it. The audit
+    cannot see a ``FilteredRelation`` alias of the same relation, which
+    ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_an_encode_only_or_non_relay_target_through_a_filtered_relation_alias_is_refused_per_request``
+    refuses per request over HTTP.
+    """
+    meta = {
+        "model": target,
+        "fields": ("id",),
+        "interfaces": (relay.Node,),
+        "primary": True,
+        "globalid_strategy": _encode_by_name,
+    }
+    _ = type("EncodeOnlyTarget", (DjangoType,), {"Meta": type("Meta", (), meta)})
+    leaf = (
+        GlobalIDMultipleChoiceFilter(field_name=field_name, lookup_expr="in")
+        if listed
+        else GlobalIDFilter(field_name=field_name)
+    )
+    filterset_cls = _generic_key_set(model, leaf)
+    _ = _serve_at_root(filterset_cls)
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+
+    assert str(exc_info.value).startswith(
+        "Cannot finalize Django types: filterset GenericKeySet declares GlobalID filter "
+        "'chosen' targeting EncodeOnlyTarget, whose globalid strategy is 'callable'. The "
+        "'callable' strategy is encode-only",
+    ), exc_info.value
 
 
 @pytest.mark.parametrize("serve", list(_ADMITTED_SERVINGS.values()), ids=list(_ADMITTED_SERVINGS))

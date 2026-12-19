@@ -18,8 +18,9 @@ Holder schemas mounted beside fakeshop publish the shapes no shipped mutation wr
 authored ``token`` override over a column with no automatic scalar beside the generated
 ``label``, an authored or Relay relation input whose target key has no automatic scalar,
 a forward one-to-one to a Relay-Node primary (``MembershipCard.patron``), two columns
-differing only by an underscore before a digit (``field_2`` / ``field2``), refused where
-the schema's converter names them alike and written under ``auto_camel_case=False``,
+differing only by an underscore before a digit (``field_2`` / ``field2``), a plain
+``strawberry.Schema`` publishing one refusing a write through the other and both written
+under ``auto_camel_case=False``,
 with narrowings over them, two merged narrowed inputs Strawberry would re-case to one
 name, and two form or model mutations listing one ``Meta.fields`` set in two orders,
 which share one input in the form's field order or the model's column order whichever
@@ -59,7 +60,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.types.converters import SCALAR_MAP
 from django_strawberry_framework.utils._narrowing import dict_of
 from tests._idioms import PingQuery
@@ -566,30 +566,6 @@ def _digit_boundary_schema(
     finalize_django_types()
     schema_cls = strawberry.Schema if plain else DjangoSchema
     return schema_cls(query=PingQuery, mutation=Mutation, config=config), DigitBoundary
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-def test_digit_boundary_columns_the_default_converter_names_alike_refuse_the_schema() -> None:
-    """``field_2`` and ``field2`` both publish ``field2`` by default, so the build refuses them.
-
-    Generated input fields carry no ``name=``; the schema's ``NameConverter`` names
-    each, and Strawberry would keep one of two fields it names alike and drop the
-    other, so ``django_strawberry_framework/schema.py::_refuse_field_name_collisions``
-    names the type, both fields and the columns to rename or narrow out.
-    """
-    with pytest.raises(ConfigurationError) as exc:
-        _ = _digit_boundary_schema()
-
-    assert str(exc.value).startswith(
-        "DigitBoundaryInput: fields 'field_2' and 'field2' both publish the GraphQL field "
-        "name 'field2'",
-    )
-    assert str(exc.value).endswith(
-        "DjangoMutation create input for DigitBoundary generates them from model fields "
-        "'field_2' and 'field2'. Declare one on Meta.input_class with a different explicit "
-        "name=, or drop one via Meta.fields / Meta.exclude.",
-    )
 
 
 @pytest.mark.django_db(transaction=True)

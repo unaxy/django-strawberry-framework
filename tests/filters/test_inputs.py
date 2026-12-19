@@ -24,6 +24,7 @@ import copy
 import dataclasses
 import datetime
 import decimal
+import functools
 import gc
 import math
 import typing
@@ -98,7 +99,13 @@ from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
-from django_strawberry_framework import DjangoType
+from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
+    DjangoSchema,
+    DjangoType,
+    strawberry_config,
+)
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import (
     ArrayFilter,
@@ -1109,6 +1116,118 @@ def test_a_choice_filter_accepting_no_member_of_its_column_enum_is_refused(
         "`NumberFilter`, `DateFromToRangeFilter`, its lookups in Meta.fields, or "
         "`CharFilter(method=...)` for a method filter)."
     )
+
+
+def _choice_declaration_schema(target: type[models.Model], declared: Filter) -> DjangoSchema:
+    """Build a schema serving ``target`` rows through a set whose one filter is ``pick``."""
+
+    class ChoiceDeclarationFilter(FilterSet):
+        pick = declared
+
+        class Meta:
+            model = target
+            fields = []
+
+    class ChoiceDeclarationNode(DjangoType):
+        class Meta:
+            model = target
+            fields = ("id",)
+            interfaces = (relay.Node,)
+            filterset_class = ChoiceDeclarationFilter
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[ChoiceDeclarationNode] = DjangoConnectionField(
+            ChoiceDeclarationNode,
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+_OFF_THE_COLUMN = (
+    ", but its own form field accepts none of that column's `choices`, so every value of its "
+    "input would be refused (a `DateRangeFilter`'s fixed date-range keys are no column's "
+    "choices); give the filter `choices` drawn from the column's "
+    "(`choices=<Model>.<Choices>.choices`, or a subset of them), or filter that column through "
+    "a non-choice filter (`CharFilter`, `NumberFilter`, `DateFromToRangeFilter`, its lookups in "
+    "Meta.fields, or `CharFilter(method=...)` for a method filter)."
+)
+
+
+@pytest.mark.parametrize(
+    ("target", "make_filter", "expected"),
+    [
+        pytest.param(
+            _SHELF,
+            lambda: DateRangeFilter(field_name="condition"),
+            "ChoiceDeclarationFilter: DateRangeFilter on 'condition' publishes the choice enum "
+            f"of Shelf.condition{_OFF_THE_COLUMN}",
+            id="date-range-on-text-choices",
+        ),
+        pytest.param(
+            _SHELF,
+            lambda: DateRangeFilter(field_name="tier"),
+            "ChoiceDeclarationFilter: DateRangeFilter on 'tier' publishes the choice enum of "
+            f"Shelf.tier{_OFF_THE_COLUMN}",
+            id="date-range-on-integer-choices",
+        ),
+        pytest.param(
+            library_models.Book,
+            lambda: DateRangeFilter(field_name="circulation_status"),
+            "ChoiceDeclarationFilter: DateRangeFilter on 'circulation_status' publishes the "
+            f"choice enum of Book.circulation_status{_OFF_THE_COLUMN}",
+            id="date-range-on-a-second-model",
+        ),
+        pytest.param(
+            _SHELF,
+            lambda: MultipleChoiceFilter(field_name="condition", choices=[("mint", "Mint")]),
+            "ChoiceDeclarationFilter: MultipleChoiceFilter on 'condition' publishes the choice "
+            f"enum of Shelf.condition{_OFF_THE_COLUMN}",
+            id="multiple-choice-disjoint",
+        ),
+        pytest.param(
+            _SHELF,
+            lambda: ChoiceFilter(field_name="condition"),
+            "ChoiceDeclarationFilter: ChoiceFilter on 'condition' publishes the choice enum of "
+            f"Shelf.condition{_OFF_THE_COLUMN}",
+            id="choice-without-choices",
+        ),
+        pytest.param(
+            library_models.Venue,
+            lambda: DateRangeFilter(field_name="opened_on", lookup_expr="year"),
+            "ChoiceDeclarationFilter: DateRangeFilter on 'opened_on' reads a transform's output "
+            "(IntegerField), which declares no `choices` whatever its column declares, so no "
+            "choice enum types its input (the filter's own `choices` never feed the enum); "
+            "filter the column through a non-choice filter (`CharFilter`, `NumberFilter`, "
+            "`DateFromToRangeFilter`, its lookups in Meta.fields, or `CharFilter(method=...)` "
+            "for a method filter).",
+            id="date-range-over-a-year-transform",
+        ),
+    ],
+)
+def test_a_choice_declaration_no_value_of_its_input_can_serve_refuses_the_schema(
+    target: type[models.Model],
+    make_filter: Callable[[], Filter],
+    expected: str,
+) -> None:
+    """A choice filter whose own form accepts no member of the enum it would publish is refused.
+
+    django-filter validates a declared filter's value against the filter's own ``choices``,
+    never the column's, so a ``DateRangeFilter``'s date-range keys, a disjoint ``choices=``
+    list and a ``ChoiceFilter`` declaring none would answer ``invalid_choice`` for every
+    member; past a ``year`` transform no field declaring ``choices`` types the leaf at all.
+
+    The refusal is raised while ``DjangoSchema(...)`` builds the set's input, before any
+    request exists, so no request can express it. Its accepting sibling, a declaration
+    sharing a value with its column served and filtering over HTTP, is
+    ``examples/fakeshop/test_query/test_filter_declarations_api.py::
+    test_a_choice_declaration_sharing_a_value_with_its_column_serves_its_own_choices``.
+    """
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _choice_declaration_schema(target, make_filter())
+
+    assert str(exc.value) == expected
 
 
 class _ModelChoiceFieldFilter(Filter):
@@ -5903,6 +6022,133 @@ def test_the_generic_foreign_key_remedies_build(
     assert filter_lookup_table(filterset).by_input_attr
 
 
+class _ObjectIdNumberFilter(NumberFilter):
+    """A ``filter`` override keeping the tags whose object id is the number sent."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        if value is None:
+            return qs
+        return qs.filter(object_id=value)
+
+
+class _TagPredicate(MultipleChoiceFilter):
+    """A consumer predicate: each value keeps the tags carrying it, whatever the path."""
+
+    @override
+    def get_filter_predicate(self, v: object) -> dict[str, object]:
+        return {"tag": v}
+
+    functools.update_wrapper(get_filter_predicate, MultipleChoiceFilter.get_filter_predicate)
+
+
+def _desk_route_parent() -> type[FilterSet]:
+    """A ``Branch`` set reaching a desk set's ``CharFilter`` on its ``GenericForeignKey``."""
+
+    class DeskGenericChild(FilterSet):
+        held = CharFilter(field_name="content_object")
+
+        class Meta:
+            model = library_models.CirculationDesk
+            fields: typing.ClassVar[list[str]] = []
+
+    class DeskRouteParent(FilterSet):
+        circulation_desks = RelatedFilter(DeskGenericChild, field_name="circulation_desks")
+
+        class Meta:
+            model = library_models.Branch
+            fields: typing.ClassVar[list[str]] = []
+
+    return DeskRouteParent
+
+
+#: The words a served ``TaggedItem`` leaf on ``content_object`` is refused with, by its class.
+_SERVED_GENERIC_SUBJECT = (
+    "PayloadValueSet: {kind} on 'content_object' reads TaggedItem.content_object, a "
+    "GenericForeignKey: Django filters no queryset through it, so no input can carry its value"
+)
+
+
+@pytest.mark.parametrize(
+    ("build", "subject"),
+    [
+        pytest.param(
+            lambda: _payload_set(
+                NumberFilter(field_name="content_object", method="filter_value"),
+                model=library_models.TaggedItem,
+            ),
+            _SERVED_GENERIC_SUBJECT.format(kind="NumberFilter"),
+            id="number-method",
+        ),
+        pytest.param(
+            lambda: _payload_set(
+                _ObjectIdNumberFilter(field_name="content_object"),
+                model=library_models.TaggedItem,
+            ),
+            _SERVED_GENERIC_SUBJECT.format(kind="_ObjectIdNumberFilter"),
+            id="number-filter-override",
+        ),
+        pytest.param(
+            lambda: _payload_set(
+                _TagPredicate(field_name="content_object", choices=[("target", "t")]),
+                model=library_models.TaggedItem,
+            ),
+            _SERVED_GENERIC_SUBJECT.format(kind="_TagPredicate"),
+            id="consumer-predicate",
+        ),
+        pytest.param(
+            lambda: _payload_set(
+                ChoiceFilter(choices=[("a", "a")], field_name="content_object"),
+                model=library_models.TaggedItem,
+            ),
+            _SERVED_GENERIC_SUBJECT.format(kind="ChoiceFilter"),
+            id="choice",
+        ),
+        pytest.param(
+            lambda: _payload_set(
+                BooleanFilter(field_name="content_object", lookup_expr="isnull"),
+                model=library_models.TaggedItem,
+            ),
+            _SERVED_GENERIC_SUBJECT.format(kind="BooleanFilter"),
+            id="null-test",
+        ),
+        pytest.param(
+            _desk_route_parent,
+            (
+                "DeskGenericChild: CharFilter on 'content_object' reads "
+                "CirculationDesk.content_object, a GenericForeignKey: Django filters no queryset "
+                "through it, so no input can carry its value"
+            ),
+            id="related-filter-route",
+        ),
+    ],
+)
+def test_a_served_leaf_on_a_generic_foreign_key_is_refused_by_its_input_build(
+    build: Callable[[], type[FilterSet]],
+    subject: str,
+) -> None:
+    """A served leaf on a ``GenericForeignKey`` gets no input: no scalar types its value.
+
+    A shipped choice filter or null test would answer every request with Django's
+    ``FieldError``; a ``method``, a ``filter`` override or a consumer predicate filters as
+    it chooses, yet its value still needs an input to travel in. The input build refuses
+    each, naming the set that declares it (a ``RelatedFilter`` child's leaf names the child,
+    with no route), while the schema is built, before any request exists, so no request can
+    express it.
+    ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_an_unserved_column_filter_on_a_generic_foreign_key_filters_through_consumer_code``
+    answers the unserved consumer spellings over HTTP.
+    """
+    filterset = build()
+    model = filterset._meta.model
+    assert model is not None
+    _serve_model(model, filterset)
+
+    message = _build_refusal()
+
+    assert message.startswith(subject), message
+    assert "(reached through" not in message, message
+
+
 def test_a_composite_primary_keys_columns_build_by_name() -> None:
     """Each column a ``CompositePrimaryKey`` composes is typed by its own scalar."""
     annotations = {
@@ -7077,6 +7323,176 @@ def test_a_declared_filter_no_value_of_its_column_answers_is_refused(case: str) 
         entry.form,
         entry.lookup,
     )
+
+
+#: A CSV ``in`` whose members are ``DateRangeFilter``'s fixed date-range keys.
+_DateRangesInFilter: type[Filter] = type(
+    "DateRangesInFilter",
+    (BaseInFilter, DateRangeFilter),
+    {},
+)
+#: A CSV ``range`` whose two bounds are ``DateRangeFilter``'s date-range keys.
+_DateRangesRangeFilter: type[Filter] = type(
+    "DateRangesRangeFilter",
+    (BaseRangeFilter, DateRangeFilter),
+    {},
+)
+
+
+def _overridden_specimen_schema(
+    column: str,
+    lookup: str,
+    filter_class: type[Filter],
+) -> DjangoSchema:
+    """Serve specimens through a set whose ``column`` leaf ``Meta.filter_overrides`` selects."""
+
+    class OverrideDeclarationFilter(FilterSet):
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = {column: [lookup]}
+            filter_overrides = {models.TextField: {"filter_class": filter_class}}
+
+    class OverrideDeclarationNode(DjangoType):
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+            filterset_class = OverrideDeclarationFilter
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[OverrideDeclarationNode] = DjangoConnectionField(
+            OverrideDeclarationNode,
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.parametrize(
+    ("make_schema", "expected"),
+    [
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                scalar_models.ScalarSpecimen,
+                _DateRangesInFilter(field_name="label", lookup_expr="in"),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: DateRangesInFilter on 'label'",
+                "ScalarSpecimen.label",
+                "ChoiceInField",
+                "in",
+            ),
+            id="date-range-keys-in-on-text",
+        ),
+        pytest.param(
+            lambda: _overridden_specimen_schema("label", "in", DateRangeFilter),
+            no_value_refusal(
+                "OverrideDeclarationFilter: DateRangeInFilter on 'label'",
+                "ScalarSpecimen.label",
+                "ChoiceInField",
+                "in",
+            ),
+            id="override-date-range-keys-in-on-text",
+        ),
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                scalar_models.ScalarSpecimen,
+                _DateRangesRangeFilter(field_name="occurred_on", lookup_expr="range"),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: DateRangesRangeFilter on 'occurred_on'",
+                "ScalarSpecimen.occurred_on",
+                "ChoiceRangeField",
+                "range",
+            ),
+            id="date-range-keys-range-on-a-date",
+        ),
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                scalar_models.ScalarSpecimen,
+                _DateRangesRangeFilter(field_name="label", lookup_expr="range"),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: DateRangesRangeFilter on 'label'",
+                "ScalarSpecimen.label",
+                "ChoiceRangeField",
+                "range",
+            ),
+            id="date-range-keys-range-on-text",
+        ),
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                scalar_models.ScalarSpecimen,
+                _MultipleChoicesInFilter(
+                    field_name="label",
+                    lookup_expr="in",
+                    choices=[("alpha", "Alpha")],
+                ),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: MultipleChoicesInFilter on 'label'",
+                "ScalarSpecimen.label",
+                "MultipleChoiceInField",
+                "in",
+            ),
+            id="multiple-choice-members-in-on-text",
+        ),
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                _SHELF,
+                _MultipleChoicesInFilter(
+                    field_name="condition",
+                    lookup_expr="in",
+                    choices=_SHELF.Condition.choices,
+                ),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: MultipleChoicesInFilter on 'condition'",
+                "Shelf.condition",
+                "MultipleChoiceInField",
+                "in",
+            ),
+            id="multiple-choice-members-in-on-a-choice-column",
+        ),
+        pytest.param(
+            lambda: _choice_declaration_schema(
+                scalar_models.ScalarSpecimen,
+                _ChoicesInFilter(field_name="occurred_on", lookup_expr="in", choices=[("x", "X")]),
+            ),
+            no_value_refusal(
+                "ChoiceDeclarationFilter: ChoicesInFilter on 'occurred_on'",
+                "ScalarSpecimen.occurred_on",
+                "ChoiceInField",
+                "in",
+            ),
+            id="disjoint-choices-in-on-a-date",
+        ),
+    ],
+)
+def test_a_csv_declaration_no_value_of_its_column_answers_refuses_the_schema(
+    make_schema: Callable[[], DjangoSchema],
+    expected: str,
+) -> None:
+    """A CSV leaf whose own form and lookup answer no value of its column is refused at build.
+
+    Each is asked as a request asks it, whatever the column: a choice form by each key of its
+    own choices (a ``DateRangeFilter``'s fixed keys, which its own ``filter`` cannot look up
+    as a list, or a key no date spells), any other form by the column's samples, and a
+    ``MultipleChoiceField`` member reads no single value. ``BaseRangeField`` and
+    ``BaseCSVField`` clean each member through django-filter's and Django's own classes, so
+    the wrapper is asked as its member is.
+
+    The refusal is raised while ``DjangoSchema(...)`` builds the set's input, before any
+    request exists, so no request can express it. Its accepting sibling, a CSV leaf some
+    value of its column answers served and filtering over HTTP, is
+    ``examples/fakeshop/test_query/test_filter_declarations_api.py::
+    test_a_csv_declaration_some_value_of_its_column_answers_serves_it``.
+    """
+    with pytest.raises(ConfigurationError) as exc:
+        _ = make_schema()
+
+    assert str(exc.value) == expected
 
 
 def test_a_callback_range_refuses_a_column_type_its_form_cannot_clean() -> None:

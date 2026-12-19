@@ -1862,7 +1862,7 @@ def _annotated_world() -> None:
 @pytest.mark.django_db
 @pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
 @pytest.mark.parametrize("lookup_expr", ["held", "held__in"])
-def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publishes(
+def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_on_the_request_building_its_set(
     kind: type[ListFilter | ArrayFilter],
     lookup_expr: str,
     caplog: pytest.LogCaptureFixture,
@@ -1870,8 +1870,8 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publ
     """``lookup_expr="held"`` past ``shelf`` is refused though the rows annotate ``shelf__held``.
 
     A ``lookup_expr`` is asked of where the ``field_name`` path ends, the ``shelf`` key, on a
-    fresh query, so the queryset's annotation of the whole argument is not read: the raw
-    construction, ``get_filters()`` and a served request all raise the refusal.
+    fresh query, so the queryset's annotation of the whole argument is not read: the request
+    constructing the set over those rows answers the masked error and logs the refusal.
     """
     _annotated_world()
 
@@ -1882,9 +1882,6 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publ
             model = models.Book
             fields = ()
 
-    rows = models.Book.objects.annotate(
-        shelf__held=Value(7, output_field=db_models.IntegerField()),
-    )
     message = (
         f"FilterSet {Parent.__qualname__}: {kind.__name__} 'held' has field_name 'shelf' and "
         f"lookup_expr {lookup_expr!r}, but Django resolves no transform or lookup 'held' on "
@@ -1894,14 +1891,6 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publ
         "field_name 'shelf__id')), register a project lookup at startup "
         "(Field.register_lookup in AppConfig.ready), or read the value in `method=`."
     )
-    with pytest.raises(ConfigurationError) as first:
-        Parent(data={"held": ["7"]}, queryset=rows)
-    assert str(first.value) == message
-    with pytest.raises(ConfigurationError) as again:
-        Parent.get_filters()
-    assert str(again.value) == message
-    assert Parent.base_filters["held"].field_name == "shelf"
-    assert Parent.base_filters["held"].lookup_expr == lookup_expr
 
     payload = _post(
         _annotated_rows_schema(Parent),

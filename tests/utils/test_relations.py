@@ -40,19 +40,25 @@ from django.apps.registry import Apps
 from django.contrib.admin.utils import lookup_spawns_duplicates
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
-from django.db.models import Model, TextField
+from django.db.models import Model, QuerySet, TextField
 from django.db.models.fields.json import KeyTransformExact, KeyTransformIContains
 from django.db.models.fields.related_lookups import RelatedExact, RelatedIn, RelatedIsNull
 from django.db.models.functions import Lower
 from django.db.models.lookups import Exact, IContains, Lookup
-from django.test.utils import register_lookup
+from django.test.utils import isolate_apps, register_lookup
 
+from django_strawberry_framework import (
+    DjangoMutation,
+    DjangoType,
+    finalize_django_types,
+)
 from django_strawberry_framework.exceptions import (
     ConfigurationError,
     DjangoStrawberryFrameworkError,
     LookupValidationError,
     PathResolutionError,
 )
+from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.utils import relations as relations_module
 from django_strawberry_framework.utils._narrowing import call_method, read_attr
@@ -2037,3 +2043,269 @@ def test_descendant_relation_path_continues_down_the_parent_links_to_a_descendan
     model ``'+'``, so no query names that link).
     """
     assert descendant_relation_path(model, relation_path, target) == expected
+
+
+def _through_path_models(shape: str) -> tuple[type[Model], type[Model]]:
+    """A many-to-many ``ThroughPathSource.targets`` over a ``ThroughPathLink`` of ``shape``.
+
+    Declared inside ``isolate_apps``: ``multicolumn`` and ``composite-through`` link each
+    endpoint by a two-column ``ForeignObject`` (the second with a ``CompositePrimaryKey``
+    over the four carriers); ``repeated-remote`` and ``repeated-local`` link the target by
+    a ``ForeignObject`` repeating a target or a carrier column; ``one-column-<side>`` links
+    the ``<side>`` by a one-column ``ForeignObject``.
+    """
+    endpoints: dict[str, type[Model]] = {
+        side: type(
+            f"ThroughPath{side.title()}",
+            (models.Model,),
+            {
+                "__module__": __name__,
+                "name": models.CharField(max_length=40, unique=True),
+                "key_a": models.IntegerField(),
+                "key_b": models.IntegerField(),
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"app_label": "library", "unique_together": (("key_a", "key_b"),)},
+                ),
+            },
+        )
+        for side in ("source", "target")
+    }
+
+    def foreign_key(side: str) -> models.ForeignKey[Model, Model]:
+        return models.ForeignKey(
+            endpoints[side],
+            to_field="name",
+            related_name=f"{side}_links",
+            on_delete=models.CASCADE,
+        )
+
+    attrs: dict[str, object] = {
+        "__module__": __name__,
+        "Meta": type("Meta", (), {"app_label": "library"}),
+    }
+    if shape in {"multicolumn", "composite-through"}:
+        for side, endpoint in endpoints.items():
+            attrs[f"{side}_a"] = models.IntegerField()
+            attrs[f"{side}_b"] = models.IntegerField()
+            attrs[side] = models.ForeignObject(
+                endpoint,
+                from_fields=(f"{side}_a", f"{side}_b"),
+                to_fields=("key_a", "key_b"),
+                related_name=f"{side}_links",
+                on_delete=models.CASCADE,
+            )
+        if shape == "composite-through":
+            attrs["pk"] = models.CompositePrimaryKey(
+                "source_a",
+                "source_b",
+                "target_a",
+                "target_b",
+            )
+    elif shape.startswith("repeated-"):
+        remote = shape == "repeated-remote"
+        attrs["source"] = foreign_key("source")
+        attrs["first"] = models.IntegerField()
+        attrs["second"] = models.IntegerField()
+        attrs["target"] = models.ForeignObject(
+            endpoints["target"],
+            from_fields=("first", "second") if remote else ("first", "first"),
+            to_fields=("id", "id") if remote else ("key_a", "key_b"),
+            related_name="target_links",
+            on_delete=models.CASCADE,
+        )
+    else:
+        side = shape.removeprefix("one-column-")
+        other = "target" if side == "source" else "source"
+        attrs[other] = foreign_key(other)
+        attrs[f"{side}_name"] = models.TextField()
+        attrs[side] = models.ForeignObject(
+            endpoints[side],
+            from_fields=(f"{side}_name",),
+            to_fields=("name",),
+            related_name=f"{side}_links",
+            on_delete=models.CASCADE,
+        )
+    link: type[Model] = type("ThroughPathLink", (models.Model,), attrs)
+    endpoints["source"].add_to_class(
+        "targets",
+        models.ManyToManyField(endpoints["target"], through=link, related_name="sources"),
+    )
+    return endpoints["source"], endpoints["target"]
+
+
+def _hide_the_hidden_row(_cls: type[DjangoType], rows: QuerySet[Model], _info: object) -> object:
+    """A ``get_queryset`` hook hiding the row named ``hidden``."""
+    return rows.exclude(name="hidden")
+
+
+def _through_path_rows(model: type[Model], name: str, *, hides: bool) -> None:
+    """Register a ``DjangoType`` over ``model``'s ``name`` column, hiding a row when ``hides``."""
+    attrs: dict[str, object] = {"Meta": type("Meta", (), {"model": model, "fields": ("name",)})}
+    if hides:
+        attrs["get_queryset"] = classmethod(_hide_the_hidden_row)
+    _ = type(name, (DjangoType,), attrs)
+
+
+def _generated_through_key_filter(root: type[Model], endpoint: type[Model], relation: str) -> None:
+    """Declare a set generating an ``exact`` filter on ``relation``."""
+    del endpoint
+    fields = {"name": ["exact"], relation: ["exact"]}
+    meta = type("Meta", (), {"model": root, "fields": fields})
+    _ = type("ThroughPathFilters", (FilterSet,), {"Meta": meta})
+
+
+def _related_through_key_branch(root: type[Model], endpoint: type[Model], relation: str) -> None:
+    """Declare a ``RelatedFilter`` branch over ``relation`` and read the set's filters."""
+    child = type(
+        "ThroughPathChild",
+        (FilterSet,),
+        {"Meta": type("Meta", (), {"model": endpoint, "fields": ["name"]})},
+    )
+    parent = type(
+        "ThroughPathFilters",
+        (FilterSet,),
+        {
+            "hop": RelatedFilter(child, field_name=relation),
+            "Meta": type("Meta", (), {"model": root, "fields": ["name"]}),
+        },
+    )
+    _ = parent.get_filters()
+
+
+def _through_key_type(root: type[Model], endpoint: type[Model], relation: str) -> None:
+    """Declare a ``DjangoType`` over ``root`` selecting ``relation``."""
+    del endpoint
+    meta = type("Meta", (), {"model": root, "fields": ("name", relation)})
+    _ = type("ThroughPathRootRows", (DjangoType,), {"Meta": meta})
+
+
+def _through_key_mutation(root: type[Model], endpoint: type[Model], relation: str) -> None:
+    """Declare a create ``DjangoMutation`` over ``root`` writing ``relation`` and finalize."""
+    del endpoint
+    _through_path_rows(root, "ThroughPathRootNode", hides=False)
+    meta = type(
+        "Meta",
+        (),
+        {
+            "model": root,
+            "operation": "create",
+            "fields": (
+                "name",
+                "key_a",
+                "key_b",
+                relation,
+            ),
+            "permission_classes": [],
+        },
+    )
+    _ = type("CreateThroughPathRoot", (DjangoMutation,), {"Meta": meta})
+    finalize_django_types()
+
+
+_THROUGH_KEY_DECLARERS = {
+    "generated": _generated_through_key_filter,
+    "related": _related_through_key_branch,
+    "type": _through_key_type,
+    "mutation": _through_key_mutation,
+}
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "direction",
+        "surface",
+        "key",
+    ),
+    [
+        *(
+            pytest.param(
+                shape,
+                direction,
+                surface,
+                "target" if direction == "reverse" else "source",
+                id=f"{shape}-{direction}-{surface}",
+            )
+            for shape in ("multicolumn", "composite-through")
+            for direction in ("forward", "reverse")
+            for surface in ("generated", "type")
+        ),
+        pytest.param(
+            "multicolumn",
+            "forward",
+            "mutation",
+            "source",
+            id="multicolumn-forward-mutation",
+        ),
+        pytest.param(
+            "repeated-remote",
+            "forward",
+            "type",
+            "target",
+            id="repeated-remote-forward-type",
+        ),
+        pytest.param(
+            "repeated-local",
+            "forward",
+            "type",
+            "target",
+            id="repeated-local-forward-type",
+        ),
+        *(
+            pytest.param(
+                shape,
+                direction,
+                surface,
+                shape.removeprefix("one-column-"),
+                id=f"{shape}-{direction}-{surface}",
+            )
+            for shape in ("one-column-target", "one-column-source")
+            for direction, surface in (
+                ("forward", "type"),
+                ("reverse", "generated"),
+                ("forward", "related"),
+                ("forward", "mutation"),
+            )
+        ),
+        pytest.param(
+            "multicolumn",
+            "reverse",
+            "related",
+            "target",
+            id="multicolumn-reverse-related",
+        ),
+    ],
+)
+def test_a_through_key_that_is_no_foreign_key_is_refused_where_the_relation_is_declared(
+    shape: str,
+    direction: str,
+    surface: str,
+    key: str,
+) -> None:
+    """A ``ForeignObject`` through key: no generated key, type, branch or mutation input builds.
+
+    ``django_strawberry_framework/utils/relations.py::m2m_through_link_fields`` refuses a
+    through key that is no ``ForeignKey``, naming the relation and the key read first. The
+    refusal is raised by the set's, type's or mutation's class creation, by ``get_filters()``
+    or by ``finalize_django_types()``, before any schema or view exists, so no request
+    expresses it; a walk over such a key refused while a request runs is
+    ``examples/fakeshop/test_query/test_relation_key_overrides_api.py::test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_runs``.
+    """
+    with isolate_apps("apps.library"):
+        source, target = _through_path_models(shape)
+        forward = (source, target, "targets")
+        reverse = (target, source, "sources")
+        root, endpoint, relation = {"forward": forward, "reverse": reverse}[direction]
+        _through_path_rows(endpoint, "ThroughPathRows", hides=True)
+
+        with pytest.raises(ConfigurationError) as raised:
+            _THROUGH_KEY_DECLARERS[surface](root, endpoint, relation)
+
+    assert str(raised.value) == (
+        f"library.{root.__name__}.{relation}: through key library.ThroughPathLink.{key} is a "
+        "ForeignObject, not a ForeignKey, and this relation joins, correlates or stores its "
+        "through rows by ForeignKey. Declare each through key onto an endpoint as a ForeignKey."
+    )

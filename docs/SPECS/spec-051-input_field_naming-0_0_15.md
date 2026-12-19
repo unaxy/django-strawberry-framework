@@ -322,26 +322,11 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_keeps_the_keyword_lookup_and_logic_key_spellings`
 - `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_writes_a_generated_relation_under_its_snake_name`
 - `examples/fakeshop/test_query/test_library_api.py::test_custom_converter_names_generated_filter_and_order_fields_end_to_end`
-- `examples/fakeshop/test_query/test_library_api.py::test_related_order_members_the_default_converter_names_alike_refuse_the_schema`
 - `examples/fakeshop/test_query/test_library_api.py::test_related_order_members_publish_and_order_apart_without_auto_camel_case_over_http`
-- `examples/fakeshop/test_query/test_input_shapes_api.py::test_digit_boundary_columns_the_default_converter_names_alike_refuse_the_schema`
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_digit_boundary_columns_publish_and_write_both_without_auto_camel_case_over_http`
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_a_plain_schema_refuses_a_write_through_the_field_its_converter_dropped_over_http`
-- `examples/fakeshop/test_query/test_library_api.py::test_a_declared_member_beside_a_listed_one_names_each_members_own_lever`
-- `examples/fakeshop/test_query/test_library_api.py::test_a_declaration_overriding_a_listed_member_names_both_changes`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_operator_bag_lookups_the_converter_names_alike_name_the_lookup_list`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_flat_copy_the_converter_names_like_a_declared_filter_names_its_relatedfilter`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_filter_members_the_default_converter_names_alike_refuse_the_schema`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
-- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_declared_operator_bag_lookup_names_its_declaration`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_filter_input_names_preserve_digit_and_underscore_boundaries_over_http`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_flat_filter_hiding_uses_the_set_that_actually_declares_the_branch`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_unnamed_raw_relation_list_is_charged_before_any_write`
 
@@ -351,10 +336,27 @@ Package tier (lines no real query reaches):
 - `tests/utils/test_inputs.py::test_optional_field_kwargs_defaults_none_and_names_only_a_keyword_escape`
 - `tests/mutations/test_inputs.py::test_mutation_input_field_specs_record_the_bind_time_wire_name`
 - `tests/mutations/test_inputs.py::test_generated_write_input_pair_is_refused_only_where_the_schema_names_it_alike`
+- `tests/mutations/test_inputs.py::test_digit_boundary_columns_the_default_converter_names_alike_refuse_the_schema`
+- `tests/orders/test_inputs.py::test_related_order_members_the_default_converter_names_alike_refuse_the_schema`
+- `tests/orders/test_inputs.py::test_a_declared_member_beside_a_listed_one_names_each_members_own_lever`
+- `tests/orders/test_inputs.py::test_a_declaration_overriding_a_listed_member_names_both_changes`
 - `tests/mutations/test_inputs.py::test_a_python_keyword_column_is_refused_naming_the_column`
 - `tests/types/test_definition_order.py::test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alike`
 - `tests/types/test_definition_order.py::test_custom_name_converter_collision_raises_at_schema_build`
 - `tests/types/test_definition_order.py::test_camel_case_field_pair_is_two_fields_without_auto_camel_case`
+- `tests/utils/test_inputs.py::test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes`
+- `tests/utils/test_inputs.py::test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes`
+- `tests/utils/test_inputs.py::test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved`
+- `tests/utils/test_inputs.py::test_operator_bag_lookups_the_converter_names_alike_name_the_lookup_list`
+- `tests/utils/test_inputs.py::test_a_flat_copy_the_converter_names_like_a_declared_filter_names_its_relatedfilter`
+- `tests/utils/test_inputs.py::test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list`
+- `tests/utils/test_inputs.py::test_filter_members_the_default_converter_names_alike_refuse_the_schema`
+- `tests/utils/test_inputs.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path`
+- `tests/utils/test_inputs.py::test_override_constructed_members_name_the_actual_get_filters_remedy`
+- `tests/utils/test_inputs.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
+- `tests/utils/test_inputs.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
+- `tests/utils/test_inputs.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
+- `tests/utils/test_inputs.py::test_a_declared_operator_bag_lookup_names_its_declaration`
 
 ## Doc updates
 

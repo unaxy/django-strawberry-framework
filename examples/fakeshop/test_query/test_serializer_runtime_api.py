@@ -36,7 +36,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.rest_framework import serializer_converter
 from django_strawberry_framework.rest_framework.accessors import (
     base_fields,
@@ -715,34 +714,8 @@ def _code_schema(scalar_mode: str, *, narrowed: bool) -> DjangoSchema:
     )
 
 
-@pytest.mark.usefixtures("restore_field_converters")
-@pytest.mark.parametrize("scalar_mode", ["same", "same_name", "different_name"])
-@pytest.mark.parametrize("narrowed", [False, True], ids=["full", "narrowed"])
-def test_serializer_input_annotation_identity_over_http(
-    scalar_mode: str,
-    *,
-    narrowed: bool,
-) -> None:
-    """Distinct annotations never reuse the first input; indistinguishable names fail loudly."""
-    if narrowed and scalar_mode == "same_name":
-        with pytest.raises(
-            ConfigurationError,
-            match="is materialized by two distinct SerializerMutation input classes",
-        ):
-            _code_schema(scalar_mode, narrowed=narrowed)
-        return
-
-    schema = _code_schema(scalar_mode, narrowed=narrowed)
-    payload = _post(
-        schema,
-        """
-            { __schema { mutationType {
-              fields { name args { name type { ofType {
-                name inputFields { name type { name ofType { name } } }
-              } } } }
-            } } }
-            """,
-    )
+def _published_code_inputs(payload: JSONObject) -> dict[str, tuple[str, str]]:
+    """Each mutation's ``data`` input name and the scalar its ``code`` field publishes."""
     assert "errors" not in payload, payload
     data = json_object(payload, "data")
     inputs: dict[str, tuple[str, str]] = {}
@@ -758,14 +731,60 @@ def test_serializer_input_annotation_identity_over_http(
             json_str(input_type, "name"),
             json_str(code, "type", "ofType", "name"),
         )
-    first_name, first_scalar = inputs["first"]
-    second_name, second_scalar = inputs["second"]
-    assert first_scalar == "FirstCode"
-    if scalar_mode == "same":
-        assert second_name == first_name
-        assert second_scalar == "FirstCode"
-    else:
-        assert second_name != first_name
-        assert second_scalar == "SecondCode"
-    if not narrowed:
-        assert first_name == "CodeSerializerInput"
+    return inputs
+
+
+@pytest.mark.usefixtures("restore_field_converters")
+@pytest.mark.parametrize(
+    (
+        "scalar_mode",
+        "narrowed",
+        "second_scalar",
+        "shared",
+    ),
+    [
+        pytest.param("same", False, "FirstCode", True, id="same-full"),
+        pytest.param("same", True, "FirstCode", True, id="same-narrowed"),
+        pytest.param("same_name", False, "SecondCode", False, id="same_name-full"),
+        pytest.param("different_name", False, "SecondCode", False, id="different_name-full"),
+        pytest.param("different_name", True, "SecondCode", False, id="different_name-narrowed"),
+    ],
+)
+def test_a_serializer_hook_reuses_the_first_input_only_for_the_same_annotation_over_http(
+    scalar_mode: str,
+    *,
+    narrowed: bool,
+    second_scalar: str,
+    shared: bool,
+) -> None:
+    """A second mutation reuses the first's input only when its ``code`` annotation is the same.
+
+    A hook converting ``code`` to another annotation, even one printing alike, publishes an
+    input of its own carrying its own scalar; the full serializer's input keeps the canonical
+    ``CodeSerializerInput`` name and a narrowed one a name of its own.
+    """
+    schema = _code_schema(scalar_mode, narrowed=narrowed)
+
+    payload = _post(
+        schema,
+        """
+            { __schema { mutationType {
+              fields { name args { name type { ofType {
+                name inputFields { name type { name ofType { name } } }
+              } } } }
+            } } }
+            """,
+    )
+
+    inputs = _published_code_inputs(payload)
+    assert (
+        inputs["first"][1],
+        inputs["second"][1],
+        inputs["second"][0] == inputs["first"][0],
+        inputs["first"][0] == "CodeSerializerInput",
+    ) == (
+        "FirstCode",
+        second_scalar,
+        shared,
+        not narrowed,
+    ), inputs

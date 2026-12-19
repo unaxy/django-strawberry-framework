@@ -116,7 +116,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import (
     FilterInput,
     FilterSet,
@@ -16417,11 +16416,11 @@ def test_snake_case_schema_writes_a_generated_relation_under_its_snake_name(
         assert models.Shelf.objects.filter(code="SnakeShelf").exists() is (outcome == "written")
 
 
-def _related_order_pair_schema(*, snake: bool) -> DjangoSchema:
+def _related_order_pair_schema() -> DjangoSchema:
     """A holder schema ordering branches by two ``RelatedOrder`` members, ``foo_bar`` / ``fooBar``.
 
-    ``foo_bar`` orders through ``shelves``, ``fooBar`` through ``alt_shelves``; the
-    default converter names both ``fooBar``.
+    ``foo_bar`` orders through ``shelves``, ``fooBar`` through ``alt_shelves``; the default
+    converter would name both ``fooBar``, so the schema is built under ``auto_camel_case=False``.
     """
 
     class PairShelfOrder(OrderSet):
@@ -16452,156 +16451,7 @@ def _related_order_pair_schema(*, snake: bool) -> DjangoSchema:
         branches: list[PairBranchType] = DjangoListField(PairBranchType)
 
     finalize_django_types()
-    return DjangoSchema(query=Query, config=strawberry_config(auto_camel_case=not snake))
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-def test_related_order_members_the_default_converter_names_alike_refuse_the_schema() -> None:
-    """``RelatedOrder`` members ``foo_bar`` and ``fooBar`` both publish ``fooBar`` by default.
-
-    Generated order fields carry no ``name=``, so the schema's ``NameConverter`` names
-    each and the build refuses the pair, naming the order input type, the set and both
-    members.
-    """
-    with pytest.raises(ConfigurationError) as exc:
-        _ = _related_order_pair_schema(snake=False)
-
-    assert str(exc.value) == (
-        "PairBranchOrderInputType: fields 'foo_bar' and 'fooBar' both publish the GraphQL "
-        "field name 'fooBar' under this schema's name converter, so one would silently "
-        "replace the other. OrderSet '_related_order_pair_schema.<locals>.PairBranchOrder' "
-        "generates them from members 'foo_bar' and 'fooBar'. Rename or remove one of the "
-        "declarations (disable an inherited one with `<name> = None`)."
-    )
-
-
-def _declared_beside_listed_order_schema(exclude: list[str] | None) -> DjangoSchema:
-    """A schema whose branch order set declares ``shelvesCode`` and lists ``shelves__code``."""
-    registry.clear()
-
-    class ListedShelfOrder(OrderSet):
-        class Meta:
-            model = models.Shelf
-            fields = ["code"]
-
-    meta_attrs: dict[str, object] = {"model": models.Branch, "fields": ["name", "shelves__code"]}
-    if exclude is not None:
-        meta_attrs["exclude"] = exclude
-    listed_branch_order = type(
-        "ListedBranchOrder",
-        (OrderSet,),
-        {
-            "shelvesCode": RelatedOrder(ListedShelfOrder, field_name="alt_shelves"),
-            "Meta": type("Meta", (), meta_attrs),
-        },
-    )
-
-    class ListedBranchType(DjangoType):
-        class Meta:
-            model = models.Branch
-            fields = ("id", "name")
-            orderset_class = listed_branch_order
-            name = "ListedBranchType"
-
-    @strawberry.type
-    class Query:
-        branches: list[ListedBranchType] = DjangoListField(ListedBranchType)
-
-    finalize_django_types()
-    return DjangoSchema(query=Query, config=strawberry_config())
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-def test_a_declared_member_beside_a_listed_one_names_each_members_own_lever() -> None:
-    """A declared ``RelatedOrder`` and a ``Meta.fields`` path the converter names alike.
-
-    ``Meta.exclude`` refuses a declared name, so the remedy names a declaration's
-    rename or removal and the listed path's ``Meta.fields`` / ``Meta.exclude``; the
-    listed lever builds the schema.
-    """
-    with pytest.raises(ConfigurationError) as exc:
-        _ = _declared_beside_listed_order_schema(None)
-
-    assert str(exc.value).endswith(
-        "generates them from members 'shelves__code' and 'shelvesCode'. Drop "
-        "'shelves__code' via Meta.fields / Meta.exclude, or rename or remove the "
-        "declaration 'shelvesCode' (disable an inherited one with `shelvesCode = None`).",
-    )
-    with pytest.raises(ConfigurationError, match=r"Meta\.exclude names declared RelatedOrder"):
-        _ = _declared_beside_listed_order_schema(["shelvesCode"])
-    schema = _declared_beside_listed_order_schema(["shelves__code"])
-    assert "shelvesCode" in str(schema)
-
-
-def _overriding_order_schema(
-    fields: object,
-    *,
-    declare: bool,
-    exclude: list[str] | None = None,
-) -> DjangoSchema:
-    """An edition order set whose ``publisher_2`` declaration overrides its listed column leaf.
-
-    ``publisher2`` orders through ``publisher``; the default converter names it like
-    ``publisher_2``.
-    """
-    registry.clear()
-
-    class OverridePublisherOrder(OrderSet):
-        class Meta:
-            model = models.Publisher
-            fields = ["name"]
-
-    meta_attrs: dict[str, object] = {"model": models.Edition, "fields": fields}
-    if exclude is not None:
-        meta_attrs["exclude"] = exclude
-    attrs: dict[str, object] = {
-        "publisher2": RelatedOrder(OverridePublisherOrder, field_name="publisher"),
-        "Meta": type("Meta", (), meta_attrs),
-    }
-    if declare:
-        attrs["publisher_2"] = RelatedOrder(OverridePublisherOrder, field_name="publisher_2")
-    edition_order = type("OverrideEditionOrder", (OrderSet,), attrs)
-
-    class OverrideEditionType(DjangoType):
-        class Meta:
-            model = models.Edition
-            fields = ("isbn_13",)
-            orderset_class = edition_order
-            name = "OverrideEditionType"
-
-    @strawberry.type
-    class Query:
-        editions: list[OverrideEditionType] = DjangoListField(OverrideEditionType)
-
-    finalize_django_types()
-    return DjangoSchema(query=Query, config=strawberry_config())
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("fields", ["__all__", ["isbn_13", "publisher_2"]])
-def test_a_declaration_overriding_a_listed_member_names_both_changes(fields: object) -> None:
-    """A ``RelatedOrder`` named like a ``Meta.fields`` entry overrides that entry's leaf.
-
-    Removing the declaration alone leaves the listed leaf under the same name, so the
-    remedy for that member names the declaration's change and the ``Meta.fields`` /
-    ``Meta.exclude`` drop together; making both builds the schema.
-    """
-    with pytest.raises(ConfigurationError) as exc:
-        _ = _overriding_order_schema(fields, declare=True)
-
-    assert str(exc.value).endswith(
-        "generates them from members 'publisher_2' and 'publisher2'. (Rename or remove the "
-        "declaration 'publisher_2' (disable an inherited one with `publisher_2 = None`)) and "
-        "(drop 'publisher_2' via Meta.fields / Meta.exclude), or rename or remove the "
-        "declaration 'publisher2' (disable an inherited one with `publisher2 = None`).",
-    )
-    with pytest.raises(ConfigurationError, match="generates them from members 'publisher_2'"):
-        _ = _overriding_order_schema(fields, declare=False)
-    schema = _overriding_order_schema(fields, declare=False, exclude=["publisher_2"])
-    assert "publisher2: OverridePublisherOrderInputType" in str(schema)
+    return DjangoSchema(query=Query, config=strawberry_config(auto_camel_case=False))
 
 
 @pytest.mark.django_db
@@ -16629,7 +16479,7 @@ def test_related_order_members_publish_and_order_apart_without_auto_camel_case_o
 
     payload = response_json(
         _post_holder(
-            _related_order_pair_schema(snake=True),
+            _related_order_pair_schema(),
             f"{{ branches(order_by: [{{{member}: {{code: ASC}}}}]) {{ name }} }}",
         ),
     )

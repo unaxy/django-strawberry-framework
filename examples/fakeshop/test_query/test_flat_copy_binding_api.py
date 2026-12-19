@@ -31,7 +31,7 @@ refused with a ``ConfigurationError`` naming the declaration and both aliases, f
 ``not``, on the sync and async views and through a raw ``.qs``, before any book row is read.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TypeAlias
 
 import pytest
@@ -1082,34 +1082,88 @@ def test_a_scoped_branch_admits_its_child_rows_the_queryset_holds(case: str) -> 
     assert (flat_queries, nested_queries) == statements
 
 
+def _flat_spelling(
+    flat: Mapping[str, object],
+    nested: Mapping[str, object],
+) -> Mapping[str, object]:
+    del nested
+    return flat
+
+
+def _nested_spelling(
+    flat: Mapping[str, object],
+    nested: Mapping[str, object],
+) -> Mapping[str, object]:
+    del flat
+    return nested
+
+
+def _negated_spelling(
+    flat: Mapping[str, object],
+    nested: Mapping[str, object],
+) -> Mapping[str, object]:
+    del flat
+    return {"not": nested}
+
+
+def _conjoined_spelling(
+    flat: Mapping[str, object],
+    nested: Mapping[str, object],
+) -> Mapping[str, object]:
+    del flat
+    return {"and": [nested, nested]}
+
+
+def _disjoined_spelling(
+    flat: Mapping[str, object],
+    nested: Mapping[str, object],
+) -> Mapping[str, object]:
+    del flat
+    return {"or": [nested, nested]}
+
+
+def _the_matched(expected: list[str], everyone: list[str]) -> list[str]:
+    del everyone
+    return expected
+
+
+def _the_unmatched(expected: list[str], everyone: list[str]) -> list[str]:
+    return [value for value in everyone if value not in expected]
+
+
+#: Each spelling of a scoped criterion, with the rows it answers from a case's matched rows.
+_SCOPED_SPELLINGS = [
+    pytest.param(_flat_spelling, _the_matched, id="flat"),
+    pytest.param(_nested_spelling, _the_matched, id="nested"),
+    pytest.param(_negated_spelling, _the_unmatched, id="not"),
+    pytest.param(_conjoined_spelling, _the_matched, id="and"),
+    pytest.param(_disjoined_spelling, _the_matched, id="or"),
+]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("case", sorted(_SCOPED_CASES))
-async def test_a_scoped_branch_admits_its_child_rows_the_queryset_holds_async(case: str) -> None:
+@pytest.mark.parametrize(("spell", "answered"), _SCOPED_SPELLINGS)
+async def test_a_scoped_branch_admits_its_child_rows_the_queryset_holds_async(
+    case: str,
+    spell: Callable[[Mapping[str, object], Mapping[str, object]], Mapping[str, object]],
+    answered: Callable[[list[str], list[str]], list[str]],
+) -> None:
     """Under the async view (``apply_async``) each spelling answers the same rows."""
     variant, root, flat, nested, expected, _statements = _SCOPED_CASES[case]
     await sync_to_async(_world)()
     schema = _scoped_schema(variant)
-    document = _scoped_document(variant, root)
-    everyone = _SCOPED_EVERYONE[root]
-    spellings = (
-        (flat, expected),
-        (nested, expected),
-        ({"not": nested}, [value for value in everyone if value not in expected]),
-        ({"and": [nested, nested]}, expected),
-        ({"or": [nested, nested]}, expected),
-    )
-    payloads: list[JSONObject] = []
     with _MOUNT.serving(schema):
-        for filter_input, _expected in spellings:
-            result = await AsyncTestClient().query(
-                document,
-                variables={"filter": filter_input},
-                assert_no_errors=False,
-                url="/graphql-flat-binding-async/",
-            )
-            payloads.append(response_json(result.response))
+        result = await AsyncTestClient().query(
+            _scoped_document(variant, root),
+            variables={"filter": spell(flat, nested)},
+            assert_no_errors=False,
+            url="/graphql-flat-binding-async/",
+        )
+    payload = response_json(result.response)
 
-    assert payloads == [_scoped_labels(root, labels) for _input, labels in spellings], payloads
+    labels = answered(expected, _SCOPED_EVERYONE[root])
+    assert payload == _scoped_labels(root, labels), payload
 
 
 _SCOPED_RAW_CASES = {
@@ -1144,12 +1198,50 @@ _PINNED_REFUSAL = (
 )
 
 
+_PINNED_FLAT = {"shelfCodeContains": {"iContains": "-"}}
+_PINNED_NESTED = {"shelf": {"codeContains": {"iContains": "-"}}}
+
+#: The generated input's spellings of the pinned branch's criterion.
+_PINNED_FILTERS = [
+    pytest.param(_PINNED_FLAT, id="flat"),
+    pytest.param(_PINNED_NESTED, id="nested"),
+    pytest.param({"not": _PINNED_NESTED}, id="not"),
+]
+
+
 @pytest.mark.django_db
-def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_refused() -> None:
+@pytest.mark.parametrize(
+    ("document", "variables"),
+    [
+        pytest.param(
+            _scoped_document("pinned", "books"),
+            {"filter": _PINNED_FLAT},
+            id="flat",
+        ),
+        pytest.param(
+            _scoped_document("pinned", "books"),
+            {"filter": _PINNED_NESTED},
+            id="nested",
+        ),
+        pytest.param(
+            _scoped_document("pinned", "books"),
+            {"filter": {"not": _PINNED_NESTED}},
+            id="not",
+        ),
+        pytest.param(
+            "query ($query: String!) { rawBooks(query: $query) }",
+            {"query": "shelf__code_contains=-"},
+            id="raw",
+        ),
+    ],
+)
+def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_refused(
+    document: str,
+    variables: JSONObject,
+) -> None:
     """A ``queryset=`` pinned by ``.using`` to another alias is the typed refusal, each spelling."""
     _world()
     schema = _scoped_schema("pinned")
-    nested = {"shelf": {"codeContains": {"iContains": "-"}}}
     with (
         _MOUNT.serving(
             schema,
@@ -1158,61 +1250,37 @@ def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_refused
         ),
         CaptureQueriesContext(connection) as sql,
     ):
-        payloads = [
-            graphql_payload(
-                _scoped_document("pinned", "books"),
-                variables={"filter": filter_input},
-                url="/graphql-flat-binding/",
-            )
-            for filter_input in (
-                {"shelfCodeContains": {"iContains": "-"}},
-                nested,
-                {"not": nested},
-            )
-        ]
-        payloads.append(
-            graphql_payload(
-                "query ($query: String!) { rawBooks(query: $query) }",
-                variables={"query": "shelf__code_contains=-"},
-                url="/graphql-flat-binding/",
-            ),
-        )
+        payload = graphql_payload(document, variables=variables, url="/graphql-flat-binding/")
 
-    assert [len(json_list(payload, "errors")) for payload in payloads] == [1] * 4, payloads
-    assert [json_str(payload, "errors", 0, "message") for payload in payloads] == [
-        _PINNED_REFUSAL,
-    ] * 4
+    assert len(json_list(payload, "errors")) == 1, payload
+    assert json_str(payload, "errors", 0, "message") == _PINNED_REFUSAL
     # No book row is read: the refusal comes before the request's query runs.
     assert [q["sql"] for q in sql.captured_queries if '"library_book"."title"' in q["sql"]] == []
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_refused_async() -> (
-    None
-):
+@pytest.mark.parametrize("filter_input", _PINNED_FILTERS)
+async def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_refused_async(
+    filter_input: JSONObject,
+) -> None:
     """Under the async view (``apply_async``) each spelling answers the same typed refusal."""
     await sync_to_async(_world)()
     schema = _scoped_schema("pinned")
-    nested = {"shelf": {"codeContains": {"iContains": "-"}}}
-    payloads: list[JSONObject] = []
     with _MOUNT.serving(
         schema,
         DEBUG=True,
         MIDDLEWARE=middleware_without_debug_toolbar(),
     ):
-        for filter_input in ({"shelfCodeContains": {"iContains": "-"}}, nested, {"not": nested}):
-            result = await AsyncTestClient().query(
-                _scoped_document("pinned", "books"),
-                variables={"filter": filter_input},
-                assert_no_errors=False,
-                url="/graphql-flat-binding-async/",
-            )
-            payloads.append(response_json(result.response))
+        result = await AsyncTestClient().query(
+            _scoped_document("pinned", "books"),
+            variables={"filter": filter_input},
+            assert_no_errors=False,
+            url="/graphql-flat-binding-async/",
+        )
+    payload = response_json(result.response)
 
-    assert [len(json_list(payload, "errors")) for payload in payloads] == [1] * 3, payloads
-    assert [json_str(payload, "errors", 0, "message") for payload in payloads] == [
-        _PINNED_REFUSAL,
-    ] * 3
+    assert len(json_list(payload, "errors")) == 1, payload
+    assert json_str(payload, "errors", 0, "message") == _PINNED_REFUSAL
 
 
 @pytest.mark.django_db
