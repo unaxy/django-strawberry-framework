@@ -395,6 +395,14 @@ class TestToolbarPresent:
         assert _TEMPLATE_MARKER not in body
         assert 'id="djDebug"' not in body
 
+    def test_a_plain_text_graphql_error_is_left_unchanged(self, toolbar_client: Client) -> None:
+        """A GraphQL request without an operation keeps Strawberry's plain-text response."""
+        response = toolbar_client.get("/graphql/", HTTP_ACCEPT="application/json")
+        assert response.status_code == 400
+        assert _content_type(response) == "text/plain"
+        assert response.content == b"No GraphQL query found in the request"
+        _assert_content_length_matches_body(response)
+
     def test_named_json_operation_gets_panel_payload(self, toolbar_client: Client) -> None:
         """A real SQL-emitting named operation carries the injected payload.
 
