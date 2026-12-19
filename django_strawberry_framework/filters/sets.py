@@ -6969,26 +6969,10 @@ class FilterSet(
             return None
         return hop
 
-    def _named_annotation_hops(self) -> tuple[RelationHop, ...]:
-        """Return only owners needed to install an actual missing parser before clean."""
-        return tuple(
-            hop
-            for _name, _field, declaration in self._missing_comparison_fields(self.form)
-            if (hop := self._necessary_annotation_hop(declaration)) is not None
-        )
-
-    def _disabled_initial_annotation_fields(self) -> tuple[tuple[str, RelationHop | None], ...]:
-        """Retain active initial names for enrichment after their owner is visible."""
-        return tuple(
-            (name, self._necessary_annotation_hop(declaration))
-            for name, field, declaration in self._missing_comparison_fields(self.form)
-            if field.disabled
-        )
-
     def _install_disabled_initial_comparisons(self, names: tuple[str, ...]) -> None:
         """Enrich the canonical and actual form fields after their final owner is visible.
 
-        ``names`` are fields of this set's form: ``_disabled_initial_annotation_fields`` reads
+        ``names`` are fields of this set's form: ``_stage_known_annotation_validation`` reads
         them off it, and the form is built once.
         """
         form = self.form
@@ -7016,20 +7000,6 @@ class FilterSet(
                 return True
         return False
 
-    def _prepare_annotation_hops_sync(self) -> None:
-        """Resolve only sources needed by missing automatic parsers before field cleaning."""
-        _ = self._preflight_form()
-        if self._suppress_new_bind_hooks:
-            return
-        parent_db = self._annotation_owner_alias()
-        for hop in self._named_annotation_hops():
-            _ = self._hop_visible_rows(hop, parent_db)
-        initial_fields = self._disabled_initial_annotation_fields()
-        for _name, hop in initial_fields:
-            if hop is not None:
-                _ = self._hop_visible_rows(hop, parent_db)
-        self._install_disabled_initial_comparisons(tuple(name for name, _hop in initial_fields))
-
     def _finish_known_annotation_validation(
         self,
         initial_names: tuple[str, ...],
@@ -7055,25 +7025,33 @@ class FilterSet(
         self,
         *,
         native_only: bool = False,
+        resolve: bool = False,
     ) -> tuple[tuple[RelationHop, ...], bool]:
         """Expose parser or postclean bind owners for async awaiting on one form.
 
         A cached owner can be used immediately. Otherwise the caller awaits
-        outside this worker and resumes this same instance and form.
+        outside this worker and resumes this same instance and form; a sync caller
+        (``resolve``) acquires the owners here and binds its postclean ones too, a
+        suppressed one installing no disabled initial parser before that bind.
         """
         _ = self._preflight_form()
-        named_hops = self._named_annotation_hops()
-        initial_fields = self._disabled_initial_annotation_fields()
-        hops = (*named_hops, *(hop for _name, hop in initial_fields if hop is not None))
-        names = tuple(name for name, _hop in initial_fields)
+        fields = self._missing_comparison_fields(self.form)
+        found = (self._necessary_annotation_hop(declaration) for *_, declaration in fields)
+        hops = tuple(hop for hop in found if hop is not None)
+        names = tuple(name for name, field, _declaration in fields if field.disabled)
         if not self._suppress_new_bind_hooks and self._annotation_hops_uncached(hops):
-            return hops, False
+            if not resolve:
+                return hops, False
+            for hop in hops:
+                _ = self._hop_visible_rows(hop, self._annotation_owner_alias())
         if native_only:
             self._install_disabled_initial_comparisons(names)
             self._refresh_materialized_form_comparisons()
             _ = self._native_form()
             return (), True
-        bind_hops = self._finish_known_annotation_validation(names, defer_bind=True)
+        if resolve and self._suppress_new_bind_hooks:
+            names = ()
+        bind_hops = self._finish_known_annotation_validation(names, defer_bind=not resolve)
         return bind_hops, not bind_hops
 
     @classmethod
@@ -8396,19 +8374,26 @@ class FilterSet(
         *,
         stop_on_error: bool = True,
     ) -> None:
-        """Clean all logical forms before any new complete-field bind owner runs."""
-        if stop_on_error:
-            self._validate_native_errors()
-        for _op, path, child_input in self._own_arms():
-            arm = self._new_logic_arm(child_input, path, rows, arms)
-            arm._prepare_annotation_hops_sync()
-            _ = arm._stage_known_annotation_validation(native_only=True)
-            arm._build_logic_arms_native(arms, rows, stop_on_error=stop_on_error)
-            if any(
-                probed.instance._native_form_is_invalid(probed.instance.form)
-                for probed in arms.values()
-            ):
-                self._suppress_new_bind_hooks = True
+        """Clean all logical forms before any new complete-field bind owner runs.
+
+        ``invalid`` holds whether any form cleaned so far failed its own validation; once an
+        arm's build returns with it set, each arm its set builds after suppresses its new
+        bind-only owners.
+        """
+        invalid = False
+
+        def build(owner: FilterSet) -> None:
+            nonlocal invalid
+            if stop_on_error:
+                owner._validate_native_errors()
+            invalid = invalid or owner._native_form_is_invalid(owner.form)
+            for _op, path, child_input in owner._own_arms():
+                arm = owner._new_logic_arm(child_input, path, rows, arms)
+                _ = arm._stage_known_annotation_validation(native_only=True, resolve=True)
+                build(arm)
+                owner._suppress_new_bind_hooks |= invalid
+
+        build(self)
 
     async def _build_logic_arms_native_async(
         self,
@@ -9175,8 +9160,7 @@ class FilterSet(
             child_set._probed_arms = self._probed_arms
             if probed is not None:
                 child_set._suppress_new_bind_hooks = probed.instance._suppress_new_bind_hooks
-            child_set._prepare_annotation_hops_sync()
-            _ = child_set._finish_known_annotation_validation((), defer_bind=False)
+            _ = child_set._stage_known_annotation_validation(resolve=True)
         if introspection.overrides(type(child_set), filterset.BaseFilterSet, "qs"):
             # A consumer ``qs`` override (django-filter's seam) runs inside the arm as it
             # does at the top level; its rows compose as ``pk__in`` like any other arm.
@@ -9406,8 +9390,7 @@ class FilterSet(
         )
         if run_permissions:
             cls._run_permission_checks(input_value, request)
-        filterset_instance._prepare_annotation_hops_sync()
-        _ = filterset_instance._stage_known_annotation_validation(native_only=True)
+        _ = filterset_instance._stage_known_annotation_validation(native_only=True, resolve=True)
         arms: dict[str, _ProbedArm] = {}
         filterset_instance._probed_arms = arms
         filterset_instance._build_logic_arms_native(arms, constrained)

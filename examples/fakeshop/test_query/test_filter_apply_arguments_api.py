@@ -9288,3 +9288,96 @@ def test_a_head_value_clean_supplies_runs_as_declared_whether_or_not_its_field_r
     assert payload == {"data": {"rows": [{"code": "pick-hidden"}]}}, payload
     assert len(recorded) == 1, recorded
     assert hooks == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async", "direct"])
+def test_logical_sibling_staging_reads_each_form_a_fixed_number_of_times(transport: str) -> None:
+    cleaned_specimen("kept", kept=True)
+    reads: list[int] = []
+
+    class Criteria(FilterSet):
+        label = CharFilter(field_name="label")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+
+        @property
+        @override
+        def form(self) -> Form:
+            reads.append(1)
+            return super().form
+
+    direct = transport == "direct"
+    schema = _schema(
+        Criteria,
+        scalar_models.ScalarSpecimen,
+        transport="sync" if direct else transport,
+        fields=("label",),
+        direct=direct,
+    )
+    counts: list[int] = []
+    for arms in (2, 4, 6):
+        reads.clear()
+        payload = _post(
+            schema,
+            {"or" if direct else "or_": [{"label": "kept"}] * arms},
+            transport="sync" if direct else transport,
+            selection="label",
+        )
+        assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
+        counts.append(len(reads))
+    assert 0 < counts[1] - counts[0] == counts[2] - counts[1], counts
+
+
+_LAG = {"lag": {"in_": ["1 00:00:00"]}}
+_BAD = {"amount": {"gt": "1e51"}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("arms", "owner_calls"),
+    [
+        pytest.param([{**_BAD, "or_": [{"or_": [_LAG, {}]}]}], ["default"], id="first-grandchild"),
+        pytest.param([{**_BAD, "or_": [{"or_": [{}, _LAG]}]}], [], id="second-grandchild"),
+        pytest.param([_BAD, {"or_": [_LAG, {}]}], [], id="after-an-invalid-sibling"),
+    ],
+)
+def test_a_raw_logical_domain_suppresses_new_owners_once_an_earlier_arm_has_finished(
+    arms: list[JSONObject],
+    owner_calls: list[str],
+) -> None:
+    """A raw set's arm skips its missing-parser owner once an arm before it finished invalid.
+
+    A raw domain holds no verdict before its forms are asked: an arm built under an invalid
+    ancestor still acquires its owner until an arm of its own parent has finished building.
+    """
+    scalar_models.NullableScalarSpecimen.objects.create(label="kept")
+    calls: list[str] = []
+
+    class Criteria(FilterSet):
+        lag = ListFilter(field_name="partner__lag", lookup_expr="in")
+        amount = NumberFilter(field_name="signed_big", lookup_expr="gt")
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = []
+
+    target = make_django_type(
+        "RawLogicalDomainParserOwner",
+        scalar_models.ScalarSpecimen,
+        ("label",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_annotating_hook(calls))},
+    )
+    schema = _schema(
+        Criteria,
+        scalar_models.NullableScalarSpecimen,
+        transport="sync",
+        fields=("label",),
+        targets=(target,),
+        direct=True,
+    )
+    payload = _post(schema, {"or": arms}, transport="sync", selection="label")
+    assert calls == owner_calls, payload
