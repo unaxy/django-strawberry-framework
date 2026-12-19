@@ -31,7 +31,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import require_instance
-from django_strawberry_framework.utils.input_values import RELATED, iter_active_fields
+from django_strawberry_framework.utils.input_values import RELATED, ActiveField, iter_active_fields
 from django_strawberry_framework.utils.inputs import (
     GeneratedInputFieldSpec,
     emit_set_input_field_triples,
@@ -229,12 +229,10 @@ def normalize_input_value(
     ``handle_top_level_list`` is set on the family config because the
     resolver-facing order argument shape is ``list[<T>OrderInputType] | None``.
     """
+    result: list[tuple[str, Ordering | None]] = []
     # Direct input can arrive before the factory emits field metadata. Build it on
     # the first supplied value so shorthand and related paths can be expanded.
-    _ensure_field_specs(orderset_cls, input_value)
-
-    result: list[tuple[str, Ordering | None]] = []
-    for field in iter_active_fields(orderset_cls, input_value, orderset_cls._permission.traversal):
+    for field in _ensure_field_specs(orderset_cls, input_value):
         if field.spec is None:
             raise ConfigurationError(
                 f"OrderSet {orderset_cls.__qualname__}: {field.python_attr!r} is not an "
@@ -265,8 +263,8 @@ def normalize_input_value(
     return result
 
 
-def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> None:
-    """Populate provenance before direct normalization or permission checks.
+def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> list[ActiveField]:
+    """Populate provenance before direct normalization or permission checks; return the fields.
 
     Specs are built only when a supplied field has none, so a published owner reads no
     other owner's entries. The supplied-value gate is answered THROUGH the family
@@ -275,13 +273,16 @@ def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> No
     and the permission walkers -- so every grammar fact (the top-level-list
     shape) is read only from ``orderset_cls._permission``; a gate that
     disagreed with the normalizer would skip spec building and silently
-    discard the very fields the gates fired for.
+    discard the very fields the gates fired for. The classified fields come back, walked
+    again only when specs were just built, so the normalizer reads this one walk.
     """
-    fields = iter_active_fields(orderset_cls, input_value, orderset_cls._permission.traversal)
+    traversal = orderset_cls._permission.traversal
+    fields = iter_active_fields(orderset_cls, input_value, traversal) or []
     if all(field.spec is not None for field in fields):
-        return
+        return fields
     if callable(getattr(orderset_cls, "get_fields", None)):
         _ = _build_input_fields(orderset_cls)
+    return iter_active_fields(orderset_cls, input_value, traversal) or []
 
 
 register_subsystem_clear(

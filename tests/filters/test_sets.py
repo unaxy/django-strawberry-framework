@@ -193,7 +193,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.input_values import UNSET
+from django_strawberry_framework.utils.input_values import UNSET, iter_active_fields
 from django_strawberry_framework.utils.permissions import (
     DeclaredHop,
     UndeclaredHop,
@@ -9748,37 +9748,6 @@ def test_target_type_for_related_filter_registry_fallback_prefers_declared_prima
 
 
 @pytest.mark.django_db
-def test_apply_related_constraints_skips_branch_without_qs_or_explicit() -> None:
-    """An active branch with neither child qs nor explicit qs is skipped."""
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        # No explicit ``queryset=`` on the RelatedFilter.
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
-
-    parent_qs = library_models.Branch.objects.all()
-    # Active ``shelves`` branch, but the child-qs map is empty AND the
-    # RelatedFilter has no explicit queryset -> the branch is skipped.
-    constrained = BranchFilter._apply_related_constraints(
-        {"shelves": {"code": "x"}},
-        parent_qs,
-        {},
-        None,
-        None,
-        {},
-    )
-    assert "shelves__in" not in str(constrained.query)
-
-
-@pytest.mark.django_db
 def test_normalize_input_operator_bag_exact_resolves_explicit_suffixed_key() -> None:
     """A literal __exact declaration retains its exact filter registry and normalized form keys."""
     services.seed_data(0)
@@ -10242,7 +10211,13 @@ def test_active_permission_leaf_paths_covers_input_shapes(shape: str, expected: 
         "dataclass": _Input(name="x", shelves={"code": "y"}, and_=[{"name": "z"}]),
         "dict": {"name": "x"},
     }
-    assert BranchFilter._active_permission_targets(inputs[shape])[0] == expected
+    assert (
+        BranchFilter._active_permission_targets(
+            iter_active_fields(BranchFilter, inputs[shape], BranchFilter._permission.traversal)
+            or (),
+        )[0]
+        == expected
+    )
 
 
 @pytest.mark.parametrize("kind", ["text", "datetime", "missing"])

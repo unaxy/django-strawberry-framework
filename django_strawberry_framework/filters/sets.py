@@ -32,7 +32,6 @@ from typing import (
     SupportsIndex,
     TypeVar,
     cast,
-    overload,
 )
 
 import django_filters
@@ -155,6 +154,7 @@ from django_strawberry_framework.utils.input_values import (
     LEAF,
     LOGIC,
     RELATED,
+    ActiveField,
     SetInputTraversal,
     assert_set_traversal_depth,
     is_inactive_value,
@@ -1858,7 +1858,6 @@ def _check_related_queryset_alias(
         )
 
 
-@overload
 def _admitted_rows(
     owner: type[object],
     declared_attr: str,
@@ -1866,35 +1865,13 @@ def _admitted_rows(
     child_rows: models.QuerySet[models.Model],
     request: object,
     using: str,
-) -> models.QuerySet[models.Model]: ...
-
-
-@overload
-def _admitted_rows(
-    owner: type[object],
-    declared_attr: str,
-    related_filter: RelatedFilter,
-    child_rows: models.QuerySet[models.Model] | None,
-    request: object,
-    using: str,
-) -> models.QuerySet[models.Model] | None: ...
-
-
-def _admitted_rows(
-    owner: type[object],
-    declared_attr: str,
-    related_filter: RelatedFilter,
-    child_rows: models.QuerySet[models.Model] | None,
-    request: object,
-    using: str,
-) -> models.QuerySet[models.Model] | None:
+) -> models.QuerySet[models.Model]:
     """Return the child rows a declared branch admits: ``child_rows`` within the explicit ``queryset=``.
 
     ``owner`` declares ``related_filter`` under ``declared_attr``. ``child_rows``
     (the branch's visibility-scoped, possibly filtered rows) is intersected with
-    the declaration's explicit ``queryset=``; ``child_rows`` of ``None`` admits
-    the explicit queryset alone, and with neither the branch admits no
-    restriction (``None``). A callable ``queryset=`` is called with ``request``,
+    the declaration's explicit ``queryset=``, which a branch without one leaves
+    as they are. A callable ``queryset=`` is called with ``request``,
     the filter set's own, as django-filter calls it for a ``ModelChoiceFilter``. The
     explicit queryset is read as the rows it holds, an ``IN`` subquery of its keys (the
     form Django's own ``QuerySet.__or__`` falls back to for a queryset it cannot filter),
@@ -1913,8 +1890,6 @@ def _admitted_rows(
         related_filter.get_queryset(request) if related_filter.queryset is not None else None
     )
     _check_related_queryset_alias(owner, declared_attr, explicit, using)
-    if child_rows is None:
-        return explicit
     if explicit is None:
         return child_rows
     # ``pk__in`` compares primary keys whatever model either side is keyed on, so a
@@ -5967,10 +5942,10 @@ class FilterSet(
         ``ConfigurationError`` instead. A filter input is a mapping or a
         Strawberry-input dataclass -- exactly ``iter_input_items(x) is not None``.
 
-        Both callers pass an active branch value; an inactive list element
+        Both callers pass an active branch value; an inactive element
         (``None`` / ``UNSET``) is a no-op everywhere it is read (the per-element
         inactive skip in ``_iter_logic_branches``), so it is accepted rather than
-        treated as a shape error.
+        treated as a shape error. Elements are checked in order, each walked in full.
         """
         op = LOGIC_OPERATORS_BY_WIRE.get(wire_key)
         is_sequence = is_list_or_tuple(value)
@@ -5981,37 +5956,20 @@ class FilterSet(
                     f"single filter input, got a {introspection.kind(value)}. Wrap the "
                     f"clause as '{wire_key}: {{...}}', not a list.",
                 )
-            cls._validate_logic_element_shape(wire_key, value)
-            return
-        if not is_sequence:
+            value = (value,)
+        elif not is_sequence:
             raise ConfigurationError(
                 f"FilterSet {cls.__qualname__}: logical branch {wire_key!r} takes a "
                 f"list of filter inputs, got a {introspection.kind(value)}. Wrap the "
                 f"clauses as '{wire_key}: [{{...}}]'.",
             )
         for element in value:
-            cls._validate_logic_element_shape(wire_key, element)
-
-    @classmethod
-    def _validate_logic_element_shape(cls, wire_key: str, element: object) -> None:
-        """Reject a logical-branch element that is neither a filter input nor inactive.
-
-        A filter input is a mapping or a Strawberry-input dataclass --
-        ``iter_input_items`` returns a walkable pair list for those and ``None``
-        for anything else (a scalar, a bare string). An inactive element
-        (``None`` / ``UNSET``) is a legitimate no-op arm skipped downstream, so it
-        is accepted. Anything else -- ``"name"``, ``42`` -- is a malformed clause
-        that would silently drop its predicate AND skip its ``check_*`` gate, so it
-        raises a typed ``ConfigurationError``.
-        """
-        if is_inactive_value(element):
-            return
-        if iter_input_items(element) is None:
-            raise ConfigurationError(
-                f"FilterSet {cls.__qualname__}: logical branch {wire_key!r} takes "
-                f"filter inputs, got a {introspection.kind(element)} ({element!r}). Each "
-                "clause must be a dict or filter-input object, not a scalar.",
-            )
+            if not is_inactive_value(element) and iter_input_items(element) is None:
+                raise ConfigurationError(
+                    f"FilterSet {cls.__qualname__}: logical branch {wire_key!r} takes "
+                    f"filter inputs, got a {introspection.kind(element)} ({element!r}). Each "
+                    "clause must be a dict or filter-input object, not a scalar.",
+                )
 
     @classmethod
     def _normalize_input(
@@ -6061,12 +6019,12 @@ class FilterSet(
         """
         if is_inactive_value(input_value):
             return {}
-        items = iter_input_items(input_value)
-        if items is None:
+        fields = iter_active_fields(cls, input_value, cls._permission.traversal)
+        if fields is None:
             # A non-walkable input (scalar / list / arbitrary object) would
             # contribute ZERO predicates AND fire ZERO ``check_*`` gates,
             # so the caller receives the UNFILTERED queryset while believing
-            # the declared filter ran. ``_validate_logic_element_shape``
+            # the declared filter ran. ``_validate_logic_branch_shape``
             # already fails loud for exactly this shape one level down (a
             # scalar arm of an ``and`` / ``or`` branch); the top of the
             # request gets the same verdict. Generated FilterInput values cannot
@@ -6095,7 +6053,7 @@ class FilterSet(
         # cannot validate a nested-dict shape), and ``LEAF`` normalizes each
         # active lookup under the form key the lookup table holds for it.
         data: dict[str, object] = {}
-        for field in iter_active_fields(cls, input_value, cls._permission.traversal):
+        for field in fields:
             if field.kind == LOGIC:
                 wire_key = LOGIC_OPERATORS_BY_PYTHON_ATTR[field.python_attr].wire_name
                 cls._validate_logic_branch_shape(wire_key, field.raw_value)
@@ -7055,7 +7013,10 @@ class FilterSet(
         return bind_hops, not bind_hops
 
     @classmethod
-    def _supplied_leaf_entries(cls, input_value: object) -> list[tuple[str, Filter, object]]:
+    def _supplied_leaf_entries(
+        cls,
+        fields: Iterable[ActiveField],
+    ) -> list[tuple[str, Filter, object]]:
         """Return ``(form key, filter, value)`` for every supplied leaf lookup of one input level.
 
         In input order, through ``inputs.py::filter_lookup_table``, the one
@@ -7067,7 +7028,7 @@ class FilterSet(
         """
         lookups_by_attr = cls._leaf_lookups_by_attr()
         entries: list[tuple[str, Filter, object]] = []
-        for field in iter_active_fields(cls, input_value, cls._permission.traversal):
+        for field in fields:
             if field.kind == LEAF:
                 entries.extend(
                     cls._leaf_form_entries(lookups_by_attr, field.python_attr, field.raw_value),
@@ -7090,13 +7051,18 @@ class FilterSet(
         """
         return [
             (form_key, filter_instance)
-            for form_key, filter_instance, value in cls._supplied_leaf_entries(input_value)
+            for form_key, filter_instance, value in cls._supplied_leaf_entries(
+                iter_active_fields(cls, input_value, cls._permission.traversal) or (),
+            )
             if cls._leaf_form_data(form_key, filter_instance, value)
         ]
 
     @classmethod
     @override
-    def _permission_walk_gates(cls, input_value: object) -> tuple[tuple[type[object], str], ...]:
+    def _permission_walk_gates(
+        cls,
+        fields: Iterable[ActiveField],
+    ) -> tuple[tuple[type[object], str], ...]:
         """Return the gates the nested twin of each supplied leaf's ORM path fires (``_leaf_gates``).
 
         Plus the walk of a leaf's gate path that ``_gate_path_spells_relations``
@@ -7105,7 +7071,7 @@ class FilterSet(
         (``_gate_path_walk_gates``).
         """
         gates: list[tuple[type[object], str]] = []
-        for name, filter_instance, _value in cls._supplied_leaf_entries(input_value):
+        for name, filter_instance, _value in cls._supplied_leaf_entries(fields):
             if not cls._gate_path_spells_relations(leaf_gate_path(cls, name, filter_instance)):
                 gates.extend(cls._gate_path_walk_gates(name, filter_instance))
             gates.extend(cls._leaf_gates(filter_instance))
@@ -9087,7 +9053,6 @@ class FilterSet(
                 _branch_path=branch_path,
             )
         constrained = cls._apply_related_constraints(
-            child_input,
             queryset,
             child_qs_by_branch,
             info,
@@ -9143,7 +9108,6 @@ class FilterSet(
     @classmethod
     def _apply_related_constraints(
         cls,
-        input_value: object,
         parent_qs: models.QuerySet[_M],
         child_qs_by_branch: Mapping[str, models.QuerySet[models.Model]],
         info: object,
@@ -9160,27 +9124,25 @@ class FilterSet(
         (``_admitted_rows`` then ``_reaches_related``, the restriction a flat leaf walking
         the branch applies too), passing through only the visible rows of each
         intermediate model a multi-relation branch crosses (``_via_rows``, read
-        from and stored in the request-wide ``hop_visibility`` map). Inactive
-        branches do not constrain the parent.
+        from and stored in the request-wide ``hop_visibility`` map). The branches are
+        the derived map's, so an inactive branch, which derives nothing, does not
+        constrain the parent.
         """
         constrained = parent_qs
-        for field_name, declaration, _ in cls._iter_active_related_branches(input_value):
-            # ``child_qs_by_branch`` is keyed by the declared name (see
-            # ``_derive_related_visibility_querysets_*``); ``related_filters`` holds
-            # only the ``RelatedFilter`` declarations the metaclass collected
-            # (``sets_mixins.py::collect_related_declarations``).
-            related_filter = require_instance(declaration, RelatedFilter)
+        for field_name, child_rows in child_qs_by_branch.items():
+            # ``child_qs_by_branch`` holds each active branch under its declared name, in
+            # input order (``_derive_related_visibility_querysets_*`` walked the input);
+            # ``related_filters`` holds the ``RelatedFilter`` declared under that name.
+            related_filter = cls.related_filters[field_name]
             via = cls._via_rows(related_filter, info, hop_visibility, parent_qs.db)
             admitted = _admitted_rows(
                 cls,
                 field_name,
                 related_filter,
-                child_qs_by_branch.get(field_name),
+                child_rows,
                 request,
                 constrained.db,
             )
-            if admitted is None:
-                continue
             # The relation's ORM path (``field_name``), never the declared attribute name:
             # a friendlier GraphQL name than the accessor names no relation.
             relation = _declared_field_name(related_filter)
@@ -9207,7 +9169,6 @@ class FilterSet(
         data, form_bindings = cls._normalize_bound_input(input_value)
         request = cls._request_from_info(info)
         constrained = cls._apply_related_constraints(
-            input_value,
             queryset,
             child_qs_by_branch,
             info,

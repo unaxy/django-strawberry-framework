@@ -29,7 +29,11 @@ from django_strawberry_framework.sets_mixins import (
     ActiveInputPermissionAttrs,
     ActiveInputPermissionMixin,
 )
-from django_strawberry_framework.utils.input_values import UNSET, SetInputTraversal
+from django_strawberry_framework.utils.input_values import (
+    UNSET,
+    SetInputTraversal,
+    iter_active_fields,
+)
 from django_strawberry_framework.utils.permissions import (
     ChannelsRequestAdapter,
     DeclaredHop,
@@ -397,17 +401,14 @@ def test_invoke_permission_method_rejects_a_non_callable_gate_slot() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             return ["name"], [("duck", _DuckRelated(), {"x": 1})]
 
@@ -541,17 +542,14 @@ def test_nested_branch_gate_denies_on_a_false_return() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             return ["name"], [("child", related_obj, {"x": 1})]
 
@@ -1074,17 +1072,14 @@ def test_run_permission_checks_double_dispatch_and_dedup() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             # The fused single-pass contract ``_run_permission_checks``
             # consumes: one call yields BOTH the per-field gate
@@ -1135,17 +1130,14 @@ def test_run_permission_checks_caps_related_recursion() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             # Always yields a related branch pointing back at THIS class -- the
             # runtime shape of ``CardFilter.dependencies`` -> ``CardFilter``.
@@ -1175,9 +1167,12 @@ def test_active_permission_targets_excludes_logic_and_related_keys_from_the_leaf
             ),
         )
 
-    paths, branches = _Set._active_permission_targets(
+    fields = iter_active_fields(
+        _Set,
         {"title": "asc", "shelf": {"code": "x"}, "and_": [{"title": "x"}]},
+        _Set._permission.traversal,
     )
+    paths, branches = _Set._active_permission_targets(fields or ())
     # ``shelf`` (related, recognized off ``_Set.related_orders``) and ``and_``
     # (logic) excluded; ``title`` falls back to the python-attr token since
     # ``field_specs`` has no entry.
@@ -1214,19 +1209,16 @@ def test_run_permission_checks_falls_back_to_default_traversal_depth() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return [], [("child", related, input_value)]
+            return [], [("child", related, {"child": {}})]
 
     # At depth=8, next_depth=9 > DEFAULT_SET_INPUT_TRAVERSAL_DEPTH (8), raising error
     with pytest.raises(
@@ -1363,17 +1355,14 @@ def test_run_permission_checks_safely_handles_missing_target_attr() -> None:
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             return [], [("duck", _DuckRelatedObj(), {"sub": 1})]
 
@@ -1436,17 +1425,14 @@ def test_a_related_target_that_is_not_a_permission_set_is_refused_before_the_bra
 
         @override
         @classmethod
-        def _permission_walk_gates(
-            cls,
-            input_value: object,
-        ) -> tuple[tuple[type[object], str], ...]:
+        def _permission_walk_gates(cls, fields: object) -> tuple[tuple[type[object], str], ...]:
             return ()
 
         @override
         @classmethod
         def _active_permission_targets(
             cls,
-            input_value: object,
+            fields: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             return ["name"], [("child", related_obj, {"x": 1})]
 

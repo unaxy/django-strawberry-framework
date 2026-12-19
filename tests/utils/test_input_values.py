@@ -111,7 +111,7 @@ def test_iter_active_fields_classifies_and_skips_inactive() -> None:
         related_attr="related_filters",
         logic_keys=frozenset({"and_"}),
     )
-    fields = list(
+    fields = (
         iter_active_fields(
             _Set,
             {
@@ -122,7 +122,8 @@ def test_iter_active_fields_classifies_and_skips_inactive() -> None:
                 "skip_unset": UNSET,
             },
             config,
-        ),
+        )
+        or []
     )
     by_attr = {f.python_attr: f for f in fields}
     # ``None`` / ``UNSET`` fields are dropped entirely.
@@ -165,10 +166,11 @@ def test_iter_active_fields_dict_and_dataclass_classify_identically() -> None:
             _In(title="x", shelf=strawberry.scalars.JSON({"code": 1})),
             config,
         )
+        or ()
     ]
     dict_view = [
         (f.python_attr, f.kind)
-        for f in iter_active_fields(_Set, {"title": "x", "shelf": {"code": 1}}, config)
+        for f in iter_active_fields(_Set, {"title": "x", "shelf": {"code": 1}}, config) or ()
     ]
     assert dataclass_view == dict_view == [("title", LEAF), ("shelf", RELATED)]
 
@@ -182,17 +184,17 @@ def test_iter_active_fields_flattens_top_level_list_only_when_configured() -> No
         related_attr="related_orders",
         handle_top_level_list=True,
     )
-    fields = list(iter_active_fields(_Set, [{"title": "a"}, {"subtitle": "b"}], with_list))
+    fields = iter_active_fields(_Set, [{"title": "a"}, {"subtitle": "b"}], with_list) or []
     assert [(f.python_attr, f.kind) for f in fields] == [("title", LEAF), ("subtitle", LEAF)]
 
     # Without the flag a bare list is non-walkable (no dict / dataclass shape)
-    # so nothing is yielded -- the filter side, which never sends a top-level
-    # list, relies on this.
+    # so the answer is ``None`` -- the filter normalizer, whose input is never a
+    # top-level list, refuses it.
     no_list = SetInputTraversal(field_specs={}, related_attr="related_orders")
-    assert list(iter_active_fields(_Set, [{"title": "a"}], no_list)) == []
+    assert iter_active_fields(_Set, [{"title": "a"}], no_list) is None
 
 
-def test_iter_active_fields_inactive_or_non_walkable_top_level_yields_nothing() -> None:
+def test_iter_active_fields_inactive_is_empty_and_non_walkable_top_level_is_none() -> None:
     class _Set:
         related_orders = {}
 
@@ -200,9 +202,9 @@ def test_iter_active_fields_inactive_or_non_walkable_top_level_yields_nothing() 
         field_specs={},
         related_attr="related_orders",
     )
-    assert list(iter_active_fields(_Set, None, config)) == []
-    assert list(iter_active_fields(_Set, UNSET, config)) == []
-    assert list(iter_active_fields(_Set, 42, config)) == []
+    assert iter_active_fields(_Set, None, config) == []
+    assert iter_active_fields(_Set, UNSET, config) == []
+    assert iter_active_fields(_Set, 42, config) is None
 
 
 def test_dict_subclass_overrides_cannot_replace_the_shared_walk() -> None:
@@ -245,7 +247,7 @@ def test_hostile_list_iteration_cannot_escape_the_order_walk() -> None:
         related_attr="related_orders",
         handle_top_level_list=True,
     )
-    fields = list(iter_active_fields(_Set, value, config))
+    fields = iter_active_fields(_Set, value, config) or []
     assert [(field.python_attr, field.raw_value) for field in fields] == [("title", "x")]
 
 
@@ -261,7 +263,7 @@ def test_nested_order_lists_fail_closed_instead_of_recursing_or_no_oping() -> No
         handle_top_level_list=True,
     )
     with pytest.raises(ConfigurationError, match="list elements must be dict or dataclass"):
-        list(iter_active_fields(_Set, [[{"title": "x"}]], config))
+        _ = iter_active_fields(_Set, [[{"title": "x"}]], config)
 
 
 def test_dataclass_and_object_field_read_failures_propagate() -> None:
@@ -308,10 +310,10 @@ def test_active_field_configuration_reads_propagate_and_related_reads_are_truthf
     with pytest.raises(RuntimeError, match="hostile traversal config"):
         # basedpyright: each unreadable traversal config is the hostile input under test;
         # iter_active_fields types the parameter as SetInputTraversal
-        list(iter_active_fields(object, {"name": "x"}, _UnreadableConfig()))  # pyright: ignore[reportArgumentType]
+        _ = iter_active_fields(object, {"name": "x"}, _UnreadableConfig())  # pyright: ignore[reportArgumentType]
 
     config = SetInputTraversal(field_specs={}, related_attr="related_orders")
-    fields = list(iter_active_fields(_UnreadableSet, {"name": "x"}, config))
+    fields = iter_active_fields(_UnreadableSet, {"name": "x"}, config) or []
     assert [(field.python_attr, field.kind) for field in fields] == [("name", LEAF)]
 
 
@@ -324,7 +326,7 @@ def test_active_field_related_declarations_must_be_a_mapping(declared: object) -
 
     config = SetInputTraversal(field_specs={}, related_attr="related_orders")
     with pytest.raises(TypeError):
-        _ = list(iter_active_fields(_InvalidSet, {"name": "x"}, config))
+        _ = iter_active_fields(_InvalidSet, {"name": "x"}, config) or []
 
 
 def test_active_field_list_skips_inactive_elements_and_accepts_an_absent_related_mapping() -> None:
@@ -339,7 +341,7 @@ def test_active_field_list_skips_inactive_elements_and_accepts_an_absent_related
         handle_top_level_list=True,
     )
 
-    fields = list(iter_active_fields(_Set, [None, {"name": "x"}], config))
+    fields = iter_active_fields(_Set, [None, {"name": "x"}], config) or []
 
     assert [(field.python_attr, field.kind) for field in fields] == [("name", LEAF)]
 
@@ -398,13 +400,13 @@ def test_order_list_elements_reject_primitive_values() -> None:
         ConfigurationError,
         match="Order input list elements must be dict or dataclass values",
     ):
-        list(iter_active_fields(_Set, ["string_element"], config))
+        _ = iter_active_fields(_Set, ["string_element"], config)
 
     with pytest.raises(
         ConfigurationError,
         match="Order input list elements must be dict or dataclass values",
     ):
-        list(iter_active_fields(_Set, [123], config))
+        _ = iter_active_fields(_Set, [123], config)
 
 
 @pytest.mark.parametrize(
@@ -424,12 +426,12 @@ def test_order_traversal_refuses_a_non_walkable_input(value: object, kind: str) 
         handle_top_level_list=True,
     )
     with pytest.raises(ConfigurationError) as refused:
-        list(iter_active_fields(_Set, value, config))
+        _ = iter_active_fields(_Set, value, config)
     assert str(refused.value) == (
         f"Order input must be a dict or dataclass value, or a list of them; received {kind}."
     )
     no_list = SetInputTraversal(field_specs={}, related_attr="related_orders")
-    assert list(iter_active_fields(_Set, value, no_list)) == []
+    assert iter_active_fields(_Set, value, no_list) is None
 
 
 def test_default_set_input_traversal_depth() -> None:
@@ -455,7 +457,7 @@ def test_iter_active_fields_propagates_a_hostile_config_related_attr_read() -> N
     with pytest.raises(RuntimeError, match="hostile config related_attr"):
         # basedpyright: the config whose related_attr raises is the hostile input under test;
         # iter_active_fields types the parameter as SetInputTraversal
-        list(iter_active_fields(object, {"name": "x"}, _HostileConfig()))  # pyright: ignore[reportArgumentType]
+        _ = iter_active_fields(object, {"name": "x"}, _HostileConfig())  # pyright: ignore[reportArgumentType]
 
 
 # ---------------------------------------------------------------------------

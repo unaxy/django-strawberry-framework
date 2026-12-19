@@ -56,7 +56,7 @@ from django_strawberry_framework.sets_mixins import (
     should_cache_expansion,
 )
 from django_strawberry_framework.utils._narrowing import read_attr
-from django_strawberry_framework.utils.input_values import SetInputTraversal
+from django_strawberry_framework.utils.input_values import SetInputTraversal, iter_active_fields
 from django_strawberry_framework.utils.inputs import GeneratedInputFieldSpec
 from tests._idioms import definition_raises
 
@@ -810,7 +810,9 @@ def test_active_input_permission_mixin_field_paths_and_branches() -> None:
     parent_input = _ParentInput(title="custom_title", child=_ChildInput(sub_field="sub"))
 
     # _active_permission_targets' leaf half holds the active leaf source paths
-    paths = _ParentSet._active_permission_targets(parent_input)[0]
+    paths = _ParentSet._active_permission_targets(
+        iter_active_fields(_ParentSet, parent_input, _ParentSet._permission.traversal) or (),
+    )[0]
     assert paths == ["title"]
 
     # _iter_active_related_branches returns active related branches

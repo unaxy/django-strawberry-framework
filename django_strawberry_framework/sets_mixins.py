@@ -35,6 +35,7 @@ from .utils._narrowing import (
 from .utils.input_values import (
     LEAF,
     RELATED,
+    ActiveField,
     SetInputTraversal,
     assert_set_traversal_depth,
     is_inactive_value,
@@ -875,7 +876,7 @@ class ActiveInputPermissionMixin:
         traversal = replace(cls._permission.traversal, field_specs={}, logic_keys=frozenset())
         return [
             (field.python_attr, field.related_obj, field.raw_value)
-            for field in iter_active_fields(cls, input_value, traversal)
+            for field in iter_active_fields(cls, input_value, traversal) or ()
             if field.kind == RELATED
         ]
 
@@ -889,7 +890,10 @@ class ActiveInputPermissionMixin:
         return python_attr
 
     @classmethod
-    def _permission_walk_gates(cls, _input_value: object) -> tuple[tuple[type[object], str], ...]:
+    def _permission_walk_gates(
+        cls,
+        _fields: Iterable[ActiveField],
+    ) -> tuple[tuple[type[object], str], ...]:
         """Return the ``(set class, gate path)`` pairs active leaves' ORM paths fire. Default: none.
 
         ``FilterSet`` answers with the gates the nested twin of each supplied
@@ -913,21 +917,21 @@ class ActiveInputPermissionMixin:
     @classmethod
     def _active_permission_targets(
         cls,
-        input_value: object,
+        fields: Iterable[ActiveField],
     ) -> tuple[list[str], list[RelatedBranch]]:
-        """Partition active top-level fields into ``(leaf_paths, related_branches)`` in ONE walk.
+        """Partition a level's active fields into ``(leaf_paths, related_branches)``.
 
         ``_run_permission_checks`` needs both the
         per-field gate paths (``LEAF``) and the related branches (``RELATED``) at the
-        same nesting level. Running ``iter_active_fields`` once over
-        ``cls._permission.traversal`` and partitioning by ``.kind`` removes a second
-        full traversal per level. ``LOGIC`` records are dropped (the logical-branch
+        same nesting level, read off the one ``iter_active_fields`` walk of
+        ``cls._permission.traversal`` it also hands ``_permission_walk_gates``.
+        ``LOGIC`` records are dropped (the logical-branch
         recursion owns them). A leaf with no field spec gates on
         ``cls._permission_fallback_path``.
         """
         leaf_paths: list[str] = []
         branches: list[RelatedBranch] = []
-        for field in iter_active_fields(cls, input_value, cls._permission.traversal):
+        for field in fields:
             if field.kind == LEAF:
                 leaf_paths.append(
                     field.spec.django_source_path
@@ -1009,11 +1013,12 @@ class ActiveInputPermissionMixin:
         bare = _bare if _bare is not None else object.__new__(cls)
         class_fired = _fired.setdefault(cls, set())
 
-        # ONE active-input traversal yields both the per-field gate paths and the
-        # related branches for this level, rather than two separate
-        # full walks of the same input. Gates key on the SOURCE FIELD (one fire per
-        # field across all its lookups).
-        field_paths, related_branches = cls._active_permission_targets(input_value)
+        # ONE active-input traversal yields the per-field gate paths, the related
+        # branches and the leaves whose ORM paths fire their twins' gates for this
+        # level, rather than separate full walks of the same input. Gates key on the
+        # SOURCE FIELD (one fire per field across all its lookups).
+        fields = iter_active_fields(cls, input_value, cls._permission.traversal) or []
+        field_paths, related_branches = cls._active_permission_targets(fields)
         for field_path in field_paths:
             invoke_permission_method(bare, field_path, request, fired=class_fired)
             # A flat relation-traversal leaf (``category__name``) must ALSO fire the
@@ -1029,7 +1034,7 @@ class ActiveInputPermissionMixin:
         # declared filter, ``home_branch`` over ``branch``; a projected child filter
         # walking its own set's branch) fires the gates its nested twin fires; the
         # gate path above names only the leaf.
-        for gate_cls, gate_path in cls._permission_walk_gates(input_value):
+        for gate_cls, gate_path in cls._permission_walk_gates(fields):
             _fire_gate_on_class(gate_cls, gate_path, request, fired=_fired)
 
         for field_name, related_obj, child_input in related_branches:

@@ -16,7 +16,7 @@ semantics* stay at the call sites:
   parent-vs-child double dispatch.
 
 Each consumer drives ``iter_active_fields`` with a ``SetInputTraversal`` config
-and filters the yielded ``ActiveField`` records by ``kind``. It depends on no
+and filters the returned ``ActiveField`` records by ``kind``. It depends on no
 family package (it operates on a duck-typed ``set_cls`` plus a config), so both
 families import it without a cycle -- same contract as ``utils/permissions.py``
 / ``utils/connections.py`` / ``utils/inputs.py``.
@@ -24,7 +24,7 @@ families import it without a cycle -- same contract as ``utils/permissions.py``
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from strawberry.types.unset import UnsetType
@@ -36,7 +36,7 @@ from ._narrowing import is_mapping, is_real_instance, is_str, read_attr, require
 from .canonical import base_container_values
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Mapping
     from typing import TypeAlias
 
     from .inputs import GeneratedInputFieldSpec
@@ -62,14 +62,14 @@ LEAF = "leaf"
 def _field_name(value: object, *, input_value: object) -> str:
     """Normalize one input key or reject it before lookup/permission dispatch.
 
-    The key's real type decides (``utils/_narrowing.py::is_str``).
+    The key's real type decides (an exact ``str``, else ``utils/_narrowing.py::is_str``).
     """
-    if not is_str(value):
-        raise ConfigurationError(
-            "Set input field names must be strings; received an invalid field name in an "
-            f"input of type {introspection.kind(input_value)}.",
-        )
-    return introspection.text(value)
+    if type(value) is str or is_str(value):
+        return str.__str__(value)
+    raise ConfigurationError(
+        "Set input field names must be strings; received an invalid field name in an "
+        f"input of type {introspection.kind(input_value)}.",
+    )
 
 
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
@@ -203,19 +203,19 @@ def iter_active_fields(
     set_cls: type[object],
     input_value: object,
     config: SetInputTraversal,
-) -> Iterator[ActiveField]:
-    """Yield one ``ActiveField`` per supplied, active top-level field of ``input_value``.
+) -> list[ActiveField] | None:
+    """Return one ``ActiveField`` per supplied, active top-level field of ``input_value``.
 
     Owns the mechanics every consumer would otherwise re-spell:
 
     * the ``None`` / ``UNSET`` inactive-value skip (via
       ``is_inactive_value``), applied to the whole input and to each field;
     * the dict-vs-dataclass walk (via ``iter_input_items`` -- a non-walkable
-      input yields nothing, except on the order side (``handle_top_level_list``),
+      input answers ``None``, except on the order side (``handle_top_level_list``),
       which refuses it and a non-walkable element of its top-level list);
     * the order side's top-level ``list[<T>]`` flattening
-      (``handle_top_level_list``), recursing per element so each element's
-      fields stream out in order;
+      (``handle_top_level_list``), recursing per element without the flag so each
+      element's fields follow in order and a nested list is a non-walkable element;
     * the per-field ``GeneratedInputFieldSpec`` lookup;
     * the leaf / related / logic classification; a field is a related branch when
       the declaration its spec's ``member`` names (the attr itself when it has no
@@ -229,29 +229,33 @@ def iter_active_fields(
     ``_apply_related_constraints`` own it). Leaf shape (operator bags, ranges,
     directions) is the consumer's business too; this walker only marks the kind.
     """
-    handle_top_level_list = config.handle_top_level_list
     if is_inactive_value(input_value):
-        return
-    if handle_top_level_list and is_real_instance(input_value, list):
-        elements = base_container_values(input_value)
-        for element in elements:
+        return []
+    fields: list[ActiveField] = []
+    if config.handle_top_level_list and is_real_instance(input_value, list):
+        for element in base_container_values(input_value):
             if is_inactive_value(element):
                 continue
-            if is_real_instance(element, list) or iter_input_items(element) is None:
+            walked = iter_active_fields(
+                set_cls,
+                element,
+                replace(config, handle_top_level_list=False),
+            )
+            if walked is None:
                 raise ConfigurationError(
                     "Order input list elements must be dict or dataclass values; "
                     f"received {introspection.kind(element)}.",
                 )
-            yield from iter_active_fields(set_cls, element, config)
-        return
+            fields.extend(walked)
+        return fields
     items = iter_input_items(input_value)
     if items is None:
-        if handle_top_level_list:
+        if config.handle_top_level_list:
             raise ConfigurationError(
                 "Order input must be a dict or dataclass value, or a list of them; "
                 f"received {introspection.kind(input_value)}.",
             )
-        return
+        return None
     related = require(introspection.mro_attr(set_cls, config.related_attr, {}), is_mapping)
     for python_attr, raw_value in items:
         if is_inactive_value(raw_value):
@@ -260,8 +264,9 @@ def iter_active_fields(
         # A declaration named with ``__`` publishes its flattened attr; its spec names it.
         member = python_attr if spec is None else spec.member
         if python_attr in config.logic_keys:
-            yield ActiveField(python_attr, raw_value, spec, LOGIC)
+            fields.append(ActiveField(python_attr, raw_value, spec, LOGIC))
         elif member in related:
-            yield ActiveField(python_attr, raw_value, spec, RELATED, related[member])
+            fields.append(ActiveField(python_attr, raw_value, spec, RELATED, related[member]))
         else:
-            yield ActiveField(python_attr, raw_value, spec, LEAF)
+            fields.append(ActiveField(python_attr, raw_value, spec, LEAF))
+    return fields

@@ -504,7 +504,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         mixin's family hook rather than an override so the facade itself stays
         single-sourced on ``ActiveInputPermissionMixin``.
         """
-        _ensure_field_specs(cls, _input_value)
+        _ = _ensure_field_specs(cls, _input_value)
 
     @classmethod
     def get_flat_orders(

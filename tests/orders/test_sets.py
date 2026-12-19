@@ -57,7 +57,7 @@ from django_strawberry_framework.orders.inputs import (
 from django_strawberry_framework.types.base import DjangoType
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import is_class
-from django_strawberry_framework.utils.input_values import UNSET
+from django_strawberry_framework.utils.input_values import UNSET, ActiveField, iter_active_fields
 from django_strawberry_framework.utils.inputs import (
     _type_name_claims,
     read_set_meta_fields,
@@ -1065,9 +1065,14 @@ def test_orderset_expand_meta_fields_returns_empty_when_meta_has_no_fields_attr(
     assert result == OrderedDict()
 
 
+def _classified(orderset: type[OrderSet], input_value: object) -> list[ActiveField]:
+    """Return the one classified walk ``_run_permission_checks`` hands the permission hooks."""
+    return iter_active_fields(orderset, input_value, orderset._permission.traversal) or []
+
+
 def test_orderset_active_permission_leaf_paths_returns_empty_for_none_input() -> None:
     """Covers utils/input_values.py::iter_active_fields #"is_inactive_value(input_value"."""
-    assert OrderSet._active_permission_targets(None)[0] == []
+    assert OrderSet._active_permission_targets(_classified(OrderSet, None))[0] == []
 
 
 def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input() -> None:
@@ -1081,7 +1086,7 @@ def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input(
         ConfigurationError,
         match=r"^Order input must be a dict or dataclass value, or a list of them; received object\.$",
     ):
-        OrderSet._active_permission_targets(object())
+        _ = _classified(OrderSet, object())
 
 
 def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
@@ -1101,7 +1106,9 @@ def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
     # ``django_source_path`` rather than the python-attr fallback.
     _ = OrderArgumentsFactory(DictInputOrder).arguments
 
-    paths = DictInputOrder._active_permission_targets({"title": Ordering.ASC})[0]
+    paths = DictInputOrder._active_permission_targets(
+        _classified(DictInputOrder, {"title": Ordering.ASC}),
+    )[0]
     assert paths == ["title"]
 
 
@@ -1125,7 +1132,9 @@ def test_orderset_active_permission_leaf_paths_falls_back_to_python_attr_when_no
     # Do NOT call ``_build_input_fields`` -- the ``_field_specs`` ledger
     # has no entry for ``(NoSpecsActiveOrder, "title")``. The autouse
     # ``_isolate_orderset_state`` fixture clears it at entry.
-    paths = NoSpecsActiveOrder._active_permission_targets({"title": Ordering.ASC})[0]
+    paths = NoSpecsActiveOrder._active_permission_targets(
+        _classified(NoSpecsActiveOrder, {"title": Ordering.ASC}),
+    )[0]
     assert paths == ["title"]
 
 
