@@ -151,6 +151,24 @@ _async_static_partial_obj = staticmethod(functools.partial(_AsyncCallable()))
         (functools.partial(_async_static_obj), True),  # partial around a staticmethod descriptor
         (_async_static_partial_obj, True),  # staticmethod descriptor around a partial instance
     ],
+    ids=[
+        "async-def",
+        "sync-def",
+        "async-call-class",
+        "async-call-instance",
+        "sync-call-class",
+        "sync-call-instance",
+        "partial-around-async-def",
+        "partial-around-async-call-class",
+        "partial-around-async-call-instance",
+        "partial-around-sync-call-class",
+        "partial-around-sync-def",
+        "raw-staticmethod-around-async-def",
+        "raw-staticmethod-around-sync-def",
+        "raw-classmethod-around-async-def",
+        "partial-around-raw-staticmethod",
+        "staticmethod-around-async-call-partial",
+    ],
 )
 def test_is_async_callable_sees_through_supported_wrappers(
     value: object,
