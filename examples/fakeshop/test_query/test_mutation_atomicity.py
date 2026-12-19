@@ -584,13 +584,14 @@ _NO_WINDOW_REFUSAL = (
 )
 
 
-def _assert_refused_before_writing(route: str, document: str, label: str) -> None:
-    """Post a permitted ``updateItem`` to ``route``: the refusal, and the row keeps its name."""
-    create_users(1)
-    seed_data(1)
-    client = _login_with_perm("view_item_1", "view_category", "change_item")
-    category_pk = _prepare_category(f"{label}-category")
-    item_pk = _prepare_item(f"{label}-item", category_pk)
+def _assert_refused_before_writing(
+    client: Client,
+    route: str,
+    document: str,
+    item_pk: int,
+    name: str,
+) -> None:
+    """Post a permitted ``updateItem`` to ``route``: the refusal, and the row keeps ``name``."""
     variables = {"id": _global_id("products.item", item_pk), "d": {"name": "written"}}
 
     with override_settings(ROOT_URLCONF=__name__):
@@ -606,7 +607,7 @@ def _assert_refused_before_writing(route: str, document: str, label: str) -> Non
     assert [json_at(error, "message") for error in json_list(payload, "errors")] == [
         _NO_WINDOW_REFUSAL,
     ], payload
-    assert _stored_item_name(item_pk) == f"{label}-item"
+    assert _stored_item_name(item_pk) == name
 
     # The remedy the refusal names: the root Mutation field of the shipped DjangoSchema writes.
     remedied = TestClient(client=client).query(_UPDATE_ITEM, variables=variables)
@@ -624,7 +625,19 @@ def test_plain_strawberry_schema_refuses_generated_mutations_before_writing() ->
     the permitted ``updateItem`` is a top-level error naming the fix, and the row keeps
     its name. A plain schema installs no error policy, so the message travels as raised.
     """
-    _assert_refused_before_writing("/graphql-plain/", _UPDATE_ITEM, "plain-schema")
+    create_users(1)
+    seed_data(1)
+    client = _login_with_perm("view_item_1", "view_category", "change_item")
+    category_pk = _prepare_category("plain-schema-category")
+    item_pk = _prepare_item("plain-schema-item", category_pk)
+
+    _assert_refused_before_writing(
+        client,
+        "/graphql-plain/",
+        _UPDATE_ITEM,
+        item_pk,
+        "plain-schema-item",
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -648,7 +661,14 @@ def test_a_django_schema_with_no_generated_mutation_window_refuses_before_writin
     that requirement, a generated field of a ``DjangoSchema``'s root ``Mutation`` type
     under ``DjangoMutationExecutionContext`` or a subclass, and the row keeps its name.
     """
-    _assert_refused_before_writing(route, document, route.strip("/"))
+    create_users(1)
+    seed_data(1)
+    client = _login_with_perm("view_item_1", "view_category", "change_item")
+    label = route.strip("/")
+    category_pk = _prepare_category(f"{label}-category")
+    item_pk = _prepare_item(f"{label}-item", category_pk)
+
+    _assert_refused_before_writing(client, route, document, item_pk, f"{label}-item")
 
 
 async def _post_async(

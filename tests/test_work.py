@@ -4791,54 +4791,125 @@ def test_a_proc_census_skips_an_own_login_daemon_it_cannot_read(
     assert work._proc_users(proc, target, others_shut_out=True) == ["77"]
 
 
-@pytest.mark.parametrize("comm", ["ssh-agent", "systemd"])
-def test_unreadable_login_process_requires_the_matching_active_service(
-    comm: str,
+#: The foreground ssh-agent and the re-executed user manager ``_systemd_login_service`` verifies.
+LOGIN_SERVICES = ["ssh-agent", "systemd"]
+
+
+def _login_service_properties(comm: str) -> list[str]:
+    """Return the ``systemctl show`` lines the live unit of ``comm`` answers for pid 78."""
+    uid = os.getuid()
+    manager = f"/user.slice/user-{uid}.slice/user@{uid}.service"
+    properties = ["ActiveState=active", "MainPID=78"]
+    if comm == "systemd":
+        return [
+            *properties,
+            "FragmentPath=/usr/lib/systemd/system/user@.service",
+            f"ControlGroup={manager}",
+        ]
+    return [
+        *properties,
+        "FragmentPath=/usr/lib/systemd/user/ssh-agent.service",
+        "DropInPaths=",
+        f"ControlGroup={manager}/app.slice/ssh-agent.service",
+        f"WorkingDirectory=!{Path.home()}",
+    ]
+
+
+def _login_service_census(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    comm: str,
+    *,
+    properties: list[str] | None = None,
+    extra_argument: bool = False,
+    cgroup: str | None = None,
+) -> list[str] | work.CensusGap:
+    """Census a copy beside pid 78, an own unreadable ``comm`` its systemd unit answers for.
+
+    By default the process's argv, cgroup and unit properties all match the live unit;
+    ``properties``, ``extra_argument`` and ``cgroup`` each change one of them.
+    """
     target = tmp_path / "copy"
     target.mkdir()
     proc = _fake_proc(tmp_path, target, with_self=True)
     uid = os.getuid()
     manager = f"/user.slice/user-{uid}.slice/user@{uid}.service"
-    properties = ["ActiveState=active", "MainPID=78"]
     if comm == "systemd":
         command = b"/usr/lib/systemd/systemd\0--user\0--deserialize=18\0"
         group = f"{manager}/init.scope"
-        properties += [
-            "FragmentPath=/usr/lib/systemd/system/user@.service",
-            f"ControlGroup={manager}",
-        ]
     else:
         command = b"/usr/bin/ssh-agent\0-D\0"
         group = f"{manager}/app.slice/ssh-agent.service"
-        properties += [
-            "FragmentPath=/usr/lib/systemd/user/ssh-agent.service",
-            "DropInPaths=",
-            f"ControlGroup={group}",
-            f"WorkingDirectory=!{Path.home()}",
-        ]
+    if extra_argument:
+        command += b"--extra\0"
     _fake_process(proc, 78, tmp_path, comm, command)
     entry = proc / "78"
     _hide_cwd(monkeypatch, entry, uid)
-    cgroup = entry / "cgroup"
-    _ = cgroup.write_text(f"0::{group}\n")
+    _ = (entry / "cgroup").write_text(f"0::{cgroup or group}\n")
+    shown = _login_service_properties(comm) if properties is None else properties
 
     def show(*_args: object, **_kwargs: object) -> str:
-        return "\n".join(properties)
+        return "\n".join(shown)
 
     monkeypatch.setattr(subprocess, "check_output", show)
-    assert work._proc_users(proc, target, others_shut_out=True) == ["77"]
-    for index, value in enumerate(properties):
-        properties[index] = value + "changed"
-        assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
-        properties[index] = value
-    _ = (entry / "cmdline").write_bytes(command + b"--extra\0")
-    assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
-    _ = (entry / "cmdline").write_bytes(command)
-    _ = cgroup.write_text("0::/other.scope\n")
-    assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
+    return work._proc_users(proc, target, others_shut_out=True)
+
+
+@pytest.mark.parametrize("comm", LOGIN_SERVICES, ids=LOGIN_SERVICES)
+def test_an_unreadable_login_process_its_matching_active_service_runs_is_skipped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comm: str,
+) -> None:
+    """An own unreadable process whose argv, cgroup and active unit all match is no gap."""
+    assert _login_service_census(tmp_path, monkeypatch, comm) == ["77"]
+
+
+_CHANGED_PROPERTIES = [
+    (comm, index, line.partition("=")[0])
+    for comm in LOGIN_SERVICES
+    for index, line in enumerate(_login_service_properties(comm))
+]
+
+
+@pytest.mark.parametrize(
+    ("comm", "index"),
+    [(comm, index) for comm, index, _ in _CHANGED_PROPERTIES],
+    ids=[f"{comm}-{name}" for comm, _, name in _CHANGED_PROPERTIES],
+)
+def test_an_unreadable_login_process_whose_service_property_differs_is_a_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comm: str,
+    index: int,
+) -> None:
+    """One unit property the live service answers otherwise leaves the process unvouched for."""
+    properties = _login_service_properties(comm)
+    properties[index] += "changed"
+    found = _login_service_census(tmp_path, monkeypatch, comm, properties=properties)
+    assert isinstance(found, work.CensusGap)
+
+
+@pytest.mark.parametrize("comm", LOGIN_SERVICES, ids=LOGIN_SERVICES)
+def test_an_unreadable_login_process_with_an_extra_argument_is_a_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comm: str,
+) -> None:
+    """The service's argv is matched whole: one more argument leaves the process unvouched for."""
+    found = _login_service_census(tmp_path, monkeypatch, comm, extra_argument=True)
+    assert isinstance(found, work.CensusGap)
+
+
+@pytest.mark.parametrize("comm", LOGIN_SERVICES, ids=LOGIN_SERVICES)
+def test_an_unreadable_login_process_in_another_cgroup_is_a_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    comm: str,
+) -> None:
+    """A process outside the unit's cgroup is no member of it, whatever the unit answers."""
+    found = _login_service_census(tmp_path, monkeypatch, comm, cgroup="/other.scope")
+    assert isinstance(found, work.CensusGap)
 
 
 @pytest.mark.parametrize(

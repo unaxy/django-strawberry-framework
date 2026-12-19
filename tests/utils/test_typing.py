@@ -166,27 +166,33 @@ def test_is_async_callable_sees_through_supported_wrappers(
     assert is_async_callable(value) is expected
 
 
+def test_is_async_callable_and_the_standard_detector_both_read_a_partial_async_def() -> None:
+    """A partial around an ``async def`` is async to both detectors.
+
+    ``inspect.iscoroutinefunction`` unwraps the partial itself, so ``is_async_callable``
+    reads the shape the standard detector already reads.
+    """
+    value = functools.partial(_async_fn)
+    assert inspect.iscoroutinefunction(value) is True
+    assert is_async_callable(value) is True
+
+
 @pytest.mark.parametrize(
-    ("value", "standard"),
-    [
-        (functools.partial(_async_fn), True),
-        (_AsyncCallable(), False),
-        (functools.partial(_AsyncCallable()), False),
-        (_async_static_obj, False),
+    "value",
+    [_AsyncCallable(), functools.partial(_AsyncCallable()), _async_static_obj],
+    ids=[
+        "async-call-instance",
+        "partial-around-async-call-instance",
+        "raw-staticmethod-around-async-def",
     ],
 )
-def test_is_async_callable_reads_async_shapes_the_standard_detector_misses(
-    value: object,
-    *,
-    standard: bool,
-) -> None:
-    """The standard detector reads a partial around an ``async def``; the other shapes need ours.
+def test_is_async_callable_reads_async_shapes_the_standard_detector_misses(value: object) -> None:
+    """``is_async_callable`` classifies as async the shapes ``inspect.iscoroutinefunction`` misses.
 
-    ``inspect.iscoroutinefunction`` answers ``False`` for an async ``__call__`` instance,
-    a partial around one and a raw ``staticmethod`` descriptor, which
-    ``is_async_callable`` classifies as async.
+    The standard detector answers ``False`` for an async ``__call__`` instance, a partial
+    around one and a raw ``staticmethod`` descriptor around an ``async def``.
     """
-    assert inspect.iscoroutinefunction(value) is standard
+    assert inspect.iscoroutinefunction(value) is False
     assert is_async_callable(value) is True
 
 
