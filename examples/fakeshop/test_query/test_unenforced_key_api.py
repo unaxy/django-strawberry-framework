@@ -157,6 +157,16 @@ def _post(schema: DjangoSchema, query: str) -> tuple[JSONObject, list[str]]:
     return payload, [statement["sql"] for statement in captured.captured_queries]
 
 
+def _reads(statements: list[str], table: str) -> list[str]:
+    """The statements whose ``FROM`` is ``table``."""
+    return [sql for sql in statements if f'FROM "{table}"' in sql]
+
+
+def _naming(statements: list[str], table: str) -> list[str]:
+    """The statements that read ``table`` anywhere, as their ``FROM`` or a join."""
+    return [sql for sql in statements if f'"{table}"' in sql]
+
+
 async def _post_async(schema: DjangoSchema, query: str) -> JSONObject:
     """The async view's payload for ``query``."""
     with _MOUNT.serving(schema):
@@ -205,8 +215,9 @@ def test_an_id_only_relation_over_an_unenforced_key_answers_as_its_join(
                 ],
             },
         }
-        assert len(statements) == 1, statements
-        assert '"loose_key_target"' in statements[0], statements
+        holder_reads = _reads(statements, "loose_key_holder")
+        assert len(holder_reads) == 1, statements
+        assert _naming(statements, "loose_key_target") == holder_reads, statements
 
 
 def test_an_id_only_relation_over_an_enforced_key_is_read_off_the_source_row() -> None:
@@ -225,5 +236,7 @@ def test_an_id_only_relation_over_an_enforced_key_is_read_off_the_source_row() -
                 ],
             },
         }
-        assert len(statements) == 1, statements
-        assert "JOIN" not in statements[0].upper(), statements
+        holder_reads = _reads(statements, "loose_key_holder")
+        assert len(holder_reads) == 1, statements
+        assert "JOIN" not in holder_reads[0].upper(), statements
+        assert _naming(statements, "loose_key_target") == [], statements

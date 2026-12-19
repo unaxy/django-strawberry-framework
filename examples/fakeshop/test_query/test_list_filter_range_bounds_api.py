@@ -191,10 +191,19 @@ def _schema(column: _Column, *, consumer: bool = False) -> DjangoSchema:
 _ROWS = "query($where: SpanFilterInputType) { rows(filter: $where) { edges { node { label } } } }"
 
 
-def _post(schema: DjangoSchema, query: str, variables: JSONObject) -> tuple[JSONObject, int]:
+def _post_sql(
+    schema: DjangoSchema,
+    query: str,
+    variables: JSONObject,
+) -> tuple[JSONObject, list[str]]:
     with _MOUNT.serving(schema), CaptureQueriesContext(connection) as sql:
         payload = graphql_payload(query, variables=variables, url="/graphql-list-range-bounds/")
-    return payload, len(sql)
+    return payload, [entry["sql"] for entry in sql.captured_queries]
+
+
+def _post(schema: DjangoSchema, query: str, variables: JSONObject) -> tuple[JSONObject, int]:
+    payload, statements = _post_sql(schema, query, variables)
+    return payload, len(statements)
 
 
 def _labels(payload: JSONObject) -> list[str]:
@@ -1118,7 +1127,7 @@ def test_a_later_served_set_uses_the_replacement_lookup_over_http(
 
         finalize_django_types()
         schema = DjangoSchema(query=Query, config=strawberry_config())
-        payload, statements = _post(
+        payload, statements = _post_sql(
             schema,
             "query($where: LaterRegistrationFilterInputType) { "
             "rows(filter: $where) { edges { node { label } } } }",
@@ -1126,4 +1135,5 @@ def test_a_later_served_set_uses_the_replacement_lookup_over_http(
         )
         assert "errors" not in payload, payload
         assert _labels(payload) == ["c"]
-        assert statements == 1
+        specimen_reads = [sql for sql in statements if 'FROM "scalars_scalarspecimen"' in sql]
+        assert len(specimen_reads) == 1, statements

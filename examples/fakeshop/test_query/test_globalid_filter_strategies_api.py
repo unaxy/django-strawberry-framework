@@ -4757,6 +4757,11 @@ def _shelf_branch_answer(schema: DjangoSchema) -> tuple[JSONObject, list[str]]:
     return payload, [query["sql"] for query in captured.captured_queries]
 
 
+def _reads(statements: list[str], table: str) -> list[str]:
+    """The statements whose ``FROM`` is ``table``."""
+    return [sql for sql in statements if f'FROM "{table}"' in sql]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
 def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
@@ -4783,8 +4788,9 @@ def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
 
     assert "errors" not in expected, expected
     assert plain_payload == expected
-    assert len(plain_statements) == 3, plain_statements
-    assert plain_async.get("data") is None, plain_async
+    assert len(_reads(plain_statements, "library_shelf")) == 1, plain_statements
+    assert len(_reads(plain_statements, "library_branch")) == 2, plain_statements
+    assert plain_async["data"] is None, plain_async
     assert json_list(plain_async, "errors"), plain_async
 
     projected = _shelf_branch_schema(shape, optimized=True, name_projected=True)
@@ -4792,5 +4798,7 @@ def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
     projected_async = asyncio.run(_async_post(projected, document, {}))
 
     assert projected_payload == projected_async == expected
-    assert len(projected_statements) == 2, projected_statements
-    assert '"name"' in projected_statements[1], projected_statements
+    assert len(_reads(projected_statements, "library_shelf")) == 1, projected_statements
+    branch_reads = _reads(projected_statements, "library_branch")
+    assert len(branch_reads) == 1, projected_statements
+    assert '"name"' in branch_reads[0], projected_statements

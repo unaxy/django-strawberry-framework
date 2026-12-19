@@ -9461,6 +9461,7 @@ def test_a_raw_logical_domain_suppresses_new_owners_once_an_earlier_arm_has_fini
 
     A raw domain holds no verdict before its forms are asked: an arm built under an invalid
     ancestor still acquires its owner until an arm of its own parent has finished building.
+    Every arrangement answers the first arm's ``amount`` refusal alone.
     """
     scalar_models.NullableScalarSpecimen.objects.create(label="kept")
     calls: list[str] = []
@@ -9490,6 +9491,21 @@ def test_a_raw_logical_domain_suppresses_new_owners_once_an_earlier_arm_has_fini
     )
     payload = _post(schema, {"or": arms}, transport="sync", selection="label")
     assert calls == owner_calls, payload
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "or_0__amount": [
+                    {
+                        "message": "Ensure this value is less than or equal to 1e+50.",
+                        "code": "max_value",
+                    },
+                ],
+            },
+        },
+    )
 
 
 _INVALID_SIBLING_ANSWER: JSONObject = {

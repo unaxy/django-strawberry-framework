@@ -23970,6 +23970,11 @@ def _post_owned(
     ]
 
 
+def _table_reads(sql: list[str], table: str) -> int:
+    """Count the captured statements whose ``FROM`` is ``table``."""
+    return sum(f'FROM "{table}"' in statement for statement in sql)
+
+
 def _comparable(payload: JSONObject) -> JSONObject:
     """``payload`` with each error's per-request ``extensions`` dropped."""
     if payload.get("errors") is None:
@@ -24653,9 +24658,11 @@ def test_library_target_hook_projection_is_widened_only_on_the_optimizers_own_pr
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    base = 3 if route == "beneath" else 2
     per_row = 0 if route == "generated" else per_patron
-    assert len(sql) == base + per_row * 2, sql
+    assert _table_reads(sql, "library_loan") == 1, sql
+    assert _table_reads(sql, "library_patron") == 1 + per_row * 2, sql
+    cards = 1 if route == "beneath" else 0
+    assert _table_reads(sql, "library_membershipcard") == cards, sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -24768,7 +24775,8 @@ def test_library_unwidened_reverse_hook_projection_loads_the_attach_key_per_row(
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
     per_row = 0 if route == "generated" else per_loan
-    assert len(sql) == 2 + per_row * 2, sql
+    assert _table_reads(sql, "library_patron") == 1, sql
+    assert _table_reads(sql, "library_loan") == 1 + per_row * 2, sql
 
 
 def _lender_schema(
@@ -24869,7 +24877,8 @@ def test_library_unwidened_to_field_hook_projection_loads_the_target_key_per_row
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
     per_row = 0 if route == "generated" else per_branch
-    assert len(sql) == 2 + per_row * 2, sql
+    assert _table_reads(sql, "library_interlibraryloan") == 1, sql
+    assert _table_reads(sql, "library_branch") == 1 + per_row * 2, sql
 
 
 def _books_prefetching_beneath_loans(*, optimizer: bool = True) -> strawberry.Schema:

@@ -1388,7 +1388,7 @@ class _ReadingLoanManager(BaseManager[models.InterlibraryLoan]):
     @override
     def get_queryset(self) -> QuerySet[models.InterlibraryLoan]:
         _ = models.Branch.objects.exists()
-        return models.InterlibraryLoan.objects.all()
+        return models.InterlibraryLoan.objects.order_by("pk")
 
 
 def _reading_loan_manager() -> _ReadingLoanManager:
@@ -1399,12 +1399,12 @@ def _reading_loan_manager() -> _ReadingLoanManager:
 
 
 @pytest.mark.parametrize(
-    "surface",
+    ("surface", "titles"),
     [
-        "list",
-        "connection",
-        "root",
-        "hook",
+        pytest.param("list", ["Lent volume"], id="list"),
+        pytest.param("connection", ["Lent volume"], id="connection"),
+        pytest.param("root", ["Lent volume", "Second volume"], id="root"),
+        pytest.param("hook", ["Second volume", "Lent volume"], id="hook"),
     ],
 )
 @pytest.mark.parametrize("executor", ["sync", "async"])
@@ -1412,6 +1412,7 @@ def _reading_loan_manager() -> _ReadingLoanManager:
 @pytest.mark.django_db(transaction=True)
 def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     surface: str,
+    titles: list[str],
     executor: str,
 ) -> None:
     """A manager subclassing ``BaseManager`` outside ``Manager`` is a manager source on every route.
@@ -1419,7 +1420,9 @@ def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     A list or connection ``resolver=`` return, an optimized root's return and a
     ``get_queryset`` result are coerced to the manager's queryset (in a worker hop under
     async, where its ``get_queryset`` reads the database): the list and connection read
-    their loans through the type's hook, which hides ``Second volume``.
+    their loans through the type's hook, which hides ``Second volume``. Every route but the
+    root field orders the coerced queryset by ``orderBy: [{ title: DESC }]``; the root field
+    takes no arguments, so its rows keep the manager's own ``pk`` order.
     """
     _ = _seed_lending_branch()
 
@@ -1433,6 +1436,7 @@ def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
         models.InterlibraryLoan,
         ("id", "title"),
         node=surface == "connection",
+        meta_extra={"orderset_class": _LoanTitleOrder},
         namespace_extra={"get_queryset": classmethod(hide_second)},
     )
     finalize_django_types()
@@ -1461,17 +1465,14 @@ def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     selection = "edges { node { title } }" if surface == "connection" else "title"
-    payload = post(schema, f"{{ lent {{ {selection} }} }}")
+    arguments = "" if surface == "root" else "(orderBy: [{ title: DESC }])"
+    payload = post(schema, f"{{ lent{arguments} {{ {selection} }} }}")
 
-    assert payload.get("errors") is None, payload
-    served = json_at(payload, "data", "lent")
-    rows = (
-        [json_at(edge, "node") for edge in json_list(served, "edges")]
-        if surface == "connection"
-        else json_list(payload, "data", "lent")
+    rows: list[JSONObject] = [{"title": title} for title in titles]
+    lent_answer: JSONObject | list[JSONObject] = (
+        {"edges": [{"node": row} for row in rows]} if surface == "connection" else rows
     )
-    titles = _LENT_TITLES if surface in {"root", "hook"} else _LENT_TITLES[:1]
-    assert [json_str(row, "title") for row in rows] == titles
+    assert payload == {"data": {"lent": lent_answer}}, payload
 
 
 @pytest.mark.parametrize(

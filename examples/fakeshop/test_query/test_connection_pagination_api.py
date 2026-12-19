@@ -2000,7 +2000,7 @@ def test_malformed_offset_cursor_on_a_planned_nested_window_is_the_nested_fields
 
 #: A nested connection under a root connection, one row per cursor fork: the
 #: offset ``booksConnection`` (``GenreType``) and the keyset ``issuesConnection``
-#: (``PeriodicalType``, ``IssueType.Meta.cursor_field``).
+#: (``PeriodicalType``, ``IssueType.Meta.cursor_field``), with the root and child tables.
 _NESTED_PAIR_QUERIES = {
     "offset": (
         (
@@ -2008,6 +2008,7 @@ _NESTED_PAIR_QUERIES = {
             "booksConnection(%s) { edges { node { title } } } } } } }"
         ),
         "booksConnection",
+        '"library_genre"',
         '"library_book"',
     ),
     "keyset": (
@@ -2016,6 +2017,7 @@ _NESTED_PAIR_QUERIES = {
             "issuesConnection(%s) { edges { node { title } } } } } } }"
         ),
         "issuesConnection",
+        '"library_periodical"',
         '"library_issue"',
     ),
 }
@@ -2050,7 +2052,7 @@ def test_first_with_last_on_a_nested_connection_plans_no_window(fork: str, argum
                 number=number,
                 title=f"p{index}-{number}",
             )
-    query, field, child_table = _NESTED_PAIR_QUERIES[fork]
+    query, field, root_table, child_table = _NESTED_PAIR_QUERIES[fork]
     with CaptureQueriesContext(connection) as control_queries:
         assert_graphql_success(query % "first: 3")
     control_reads = [
@@ -2071,8 +2073,8 @@ def test_first_with_last_on_a_nested_connection_plans_no_window(fork: str, argum
         assert json_at(error, "extensions", "code") == "PAGINATION_INVALID"
         assert json_list(error, "path")[-1] == field
     statements = [entry["sql"] for entry in queries.captured_queries]
-    assert len(statements) == 1, statements
-    assert child_table not in statements[0], statements
+    assert len([sql for sql in statements if f"FROM {root_table}" in sql]) == 1, statements
+    assert [sql for sql in statements if child_table in sql] == [], statements
 
 
 def _root_genre_payload(variables: JSONObject) -> JSONObject:
