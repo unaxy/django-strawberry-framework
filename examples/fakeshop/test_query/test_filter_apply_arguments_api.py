@@ -25,7 +25,9 @@ and reads each relation's visibility, its condition held by Django's own join; a
 ``filter_queryset`` adds is not awaited before an async-only hook, which raises, and one joining
 no relation is refused. A condition may read the queryset's annotations, but one reading a table
 the alias's own joins would rebind is refused; a to-many alias key whose ``filter`` override
-reads its own path, supplied or absent, answers over the visible rows.
+reads its own path, supplied or absent, answers over the visible rows. Each logical arm asks a
+leaf its input left absent over the rows the root set was built over, never the rows the root's
+leaves left, under ``apply_sync`` and ``apply_async`` alike.
 A value a consumer form's ``clean`` supplies for a field its ``__init__`` removed applies as
 django-filter applies it, in every logical arm and child set, its bind refusal keyed to
 ``__all__``; a ``RelatedFilter`` head so supplied runs as declared, as one whose field remains.
@@ -83,6 +85,7 @@ from django_filters import (
 )
 from django_filters import FilterSet as NativeFilterSet
 from django_filters import RangeFilter as UpstreamRangeFilter
+from django_filters.filterset import BaseFilterSet
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
@@ -8209,6 +8212,112 @@ def test_an_absent_alias_key_whose_filter_reads_its_path_answers_over_the_visibl
     )
     expected = selected.staff if viewer == "staff" else selected.anonymous
     assert payload == {"data": {"rows": [{"code": row} for row in expected]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("composed", [True, False], ids=["arms-composed", "override-skips-arms"])
+def test_each_logical_arm_asks_its_absent_leaf_over_the_rows_the_root_set_was_built_over(
+    transport: str,
+    *,
+    composed: bool,
+) -> None:
+    """An arm asks a leaf its input left absent over the handed rows, never the rows left so far.
+
+    The consumer ``Meta.form`` cleans the absent ``home`` key to ``alpha``'s key wherever
+    ``topic`` is sent, so each ``or`` arm holds a value the root never answered for, and
+    ``home``, reading its rows' state, constrains only rows something already filtered. Each
+    arm asks it before the rows are read, over the rows the root set was built over, where it
+    constrains nothing, never over the rows ``code`` left: both shelves answer, ``home`` runs
+    once per set and no ``BranchTarget`` visibility runs, on both executors. A
+    ``filter_queryset`` override running only django-filter's own loop composes no arm, yet
+    each arm was asked all the same, and the loop then runs the root's ``home`` once more.
+    """
+    hook_calls: list[str] = []
+    filter_calls: list[object] = []
+    alpha = models.Branch.objects.create(name="alpha")
+    models.Shelf.objects.create(branch=alpha, code="match", topic="open")
+    beta = models.Branch.objects.create(name="beta")
+    models.Shelf.objects.create(branch=beta, code="match", topic="secret")
+
+    class TopicDefaultsHome(Form):
+        @override
+        def clean(self) -> dict[str, object]:
+            cleaned: dict[str, object] = self.cleaned_data
+            if not cleaned.get("home") and cleaned.get("topic"):
+                cleaned["home"] = str(alpha.pk)
+            return cleaned
+
+    class FilteredRowsHome(CharFilter):
+        @override
+        def filter(self, qs: QuerySet[Model], value: object) -> QuerySet[Model]:
+            filter_calls.append(value)
+            if value and not qs.query.has_filters():
+                return qs
+            return super().filter(qs, value)
+
+    class BranchOnly(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    class ShelfCriteria(FilterSet):
+        branch = RelatedFilter(BranchOnly, field_name="branch")
+        code = CharFilter(field_name="code")
+        home = FilteredRowsHome(field_name="branch")
+
+        class Meta:
+            model = models.Shelf
+            fields = {"topic": ["exact"]}
+            form = TopicDefaultsHome
+
+    class ArmlessShelfCriteria(ShelfCriteria):
+        @override
+        def filter_queryset(self, queryset: QuerySet[Model]) -> QuerySet[Model]:
+            return BaseFilterSet.filter_queryset(self, queryset)
+
+    def visible(_cls: type[object], rows: QuerySet[Model], _info: object) -> QuerySet[Model]:
+        hook_calls.append("branch")
+        return rows
+
+    async def async_visible(
+        _cls: type[object],
+        rows: QuerySet[Model],
+        _info: object,
+    ) -> QuerySet[Model]:
+        hook_calls.append("branch")
+        return rows
+
+    target = make_django_type(
+        "BranchTarget",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra={
+            "get_queryset": classmethod(async_visible if transport == "async" else visible),
+        },
+    )
+    schema = _schema(
+        ShelfCriteria if composed else ArmlessShelfCriteria,
+        models.Shelf,
+        transport=transport,
+        fields=("topic",),
+        targets=(target,),
+    )
+    payload = _post(
+        schema,
+        {"code": "match", "or_": [{"topic": "secret"}, {"topic": "open"}]},
+        transport=transport,
+        selection="topic",
+    )
+    assert payload == {"data": {"rows": [{"topic": "open"}, {"topic": "secret"}]}}, payload
+    assert hook_calls == []
+    assert filter_calls == [
+        "",
+        str(alpha.pk),
+        str(alpha.pk),
+        *(() if composed else ("",)),
+    ]
 
 
 def _genre_shelf_reading_its_book(rows: QuerySet[Model]) -> QuerySet[Model]:
