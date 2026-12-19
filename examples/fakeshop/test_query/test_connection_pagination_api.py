@@ -2000,13 +2000,15 @@ def test_malformed_offset_cursor_on_a_planned_nested_window_is_the_nested_fields
 
 #: A nested connection under a root connection, one row per cursor fork: the
 #: offset ``booksConnection`` (``GenreType``) and the keyset ``issuesConnection``
-#: (``PeriodicalType``, ``IssueType.Meta.cursor_field``), with the root and child tables.
+#: (``PeriodicalType``, ``IssueType.Meta.cursor_field``), with the root and nested fields
+#: and the root and child tables.
 _NESTED_PAIR_QUERIES = {
     "offset": (
         (
             "{ allLibraryGenresConnection(first: 2) { edges { node { name "
             "booksConnection(%s) { edges { node { title } } } } } } }"
         ),
+        "allLibraryGenresConnection",
         "booksConnection",
         '"library_genre"',
         '"library_book"',
@@ -2016,6 +2018,7 @@ _NESTED_PAIR_QUERIES = {
             "{ allLibraryPeriodicalsConnection(first: 2) { edges { node { name "
             "issuesConnection(%s) { edges { node { title } } } } } } }"
         ),
+        "allLibraryPeriodicalsConnection",
         "issuesConnection",
         '"library_periodical"',
         '"library_issue"',
@@ -2052,7 +2055,7 @@ def test_first_with_last_on_a_nested_connection_plans_no_window(fork: str, argum
                 number=number,
                 title=f"p{index}-{number}",
             )
-    query, field, root_table, child_table = _NESTED_PAIR_QUERIES[fork]
+    query, root_field, field, root_table, child_table = _NESTED_PAIR_QUERIES[fork]
     with CaptureQueriesContext(connection) as control_queries:
         assert_graphql_success(query % "first: 3")
     control_reads = [
@@ -2064,14 +2067,26 @@ def test_first_with_last_on_a_nested_connection_plans_no_window(fork: str, argum
     with CaptureQueriesContext(connection) as queries:
         payload = graphql_payload(query % arguments)
 
-    errors = json_list(payload, "errors")
-    assert errors, payload
-    for error in errors:
-        assert json_at(error, "message") == (
-            "Connection arguments `first` and `last` are mutually exclusive; supply only one."
-        )
-        assert json_at(error, "extensions", "code") == "PAGINATION_INVALID"
-        assert json_list(error, "path")[-1] == field
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Connection arguments `first` and `last` are mutually exclusive; "
+                    "supply only one."
+                ),
+                "locations": [{"line": 1, "column": query.index(field) + 1}],
+                "path": [
+                    root_field,
+                    "edges",
+                    0,
+                    "node",
+                    field,
+                ],
+                "extensions": {"code": "PAGINATION_INVALID"},
+            },
+        ],
+    }, payload
     statements = [entry["sql"] for entry in queries.captured_queries]
     assert len([sql for sql in statements if f"FROM {root_table}" in sql]) == 1, statements
     assert [sql for sql in statements if child_table in sql] == [], statements
