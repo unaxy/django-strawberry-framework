@@ -23,7 +23,7 @@ from django.db.models import CharField, IntegerField, Model, QuerySet, TextField
 from django.db.models.expressions import Combinable
 from django.test.utils import isolate_apps
 from django_filters import Filter, NumberFilter
-from graphql_client import JSONObject, SchemaMount, json_list, json_str
+from graphql_client import SchemaMount
 from strawberry import relay
 from typing_extensions import override
 
@@ -149,13 +149,6 @@ def _choice_schema(model: type[Model], column: str) -> DjangoSchema:
     return DjangoSchema(query=query, config=strawberry_config())
 
 
-def _labels(payload: JSONObject) -> list[str]:
-    """The ``label`` of every ``rows`` edge ``payload`` answers, in order."""
-    return [
-        json_str(edge, "node", "label") for edge in json_list(payload, "data", "rows", "edges")
-    ]
-
-
 @pytest.mark.django_db(transaction=True)
 @isolate_apps("apps.scalars")
 @pytest.mark.parametrize(
@@ -214,4 +207,4 @@ def test_a_lookup_over_enum_member_choices_compares_each_members_stored_value(
     finally:
         with connection.schema_editor() as editor:
             editor.delete_model(EnumChoiceSpecimen)
-    assert _labels(payload) == ["small"], payload
+    assert payload == {"data": {"rows": {"edges": [{"node": {"label": "small"}}]}}}

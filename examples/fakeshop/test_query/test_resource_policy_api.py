@@ -2537,6 +2537,7 @@ def test_an_object_coerced_to_a_list_keeps_every_repeated_literal_field() -> Non
     """Wrapping a coerced literal object charges each field it repeats before validation."""
     query = '{ allLibraryGenres(filter: {and: {name: {exact: "a" exact: "b"}}}) { name } }'
     admitted = _charged_exactly("/rp-input-nodes-%d/", "max_input_nodes", 6, query)
+    assert admitted["data"] is None, admitted
     messages = [json_str(error, "message") for error in json_list(admitted, "errors")]
     assert messages == ["There can be only one input field named 'exact'."]
 
