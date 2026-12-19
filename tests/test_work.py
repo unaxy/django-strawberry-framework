@@ -2656,6 +2656,67 @@ def test_a_symlinked_evidence_tombstone_folder_is_refused_by_the_layout_check(
     assert (_evidence(repo, "spike-x") / "proof.txt").is_file()
 
 
+def test_selected_old_evidence_can_retire_on_its_home_while_exact_pins_survive(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    name = "spike-retired"
+    folder = _evidence(repo, name)
+    export = _write(folder / "old.json", "old")
+    keep = _write(folder / "keep.txt", "keep")
+    os.utime(export, (100, 100))
+    _plant(repo, name, "save-1")
+    held = _pins(repo)[name]
+    identity = work.pins_identity(held)
+    command = [
+        "evidence-rm",
+        name,
+        "--file",
+        export.name,
+        "--keep-pins",
+    ]
+    assert work.main([*command, identity]) == 1
+    here = work.machine_id()
+    assert work.write_tombstone(repo, work.Tombstone(name, here, "legacy", 200.0, here))
+    assert (
+        work.main(
+            [
+                "evidence-rm",
+                name,
+                "--keep-pins",
+                identity,
+            ],
+        )
+        == 1
+    )
+    assert work.main([*command, "show", "--dry-run"]) == 0
+    assert identity in capsys.readouterr().out
+    assert work.main([*command, "pins@stale"]) == 1
+    assert (
+        work.main(
+            [
+                *command,
+                identity,
+                "--file",
+                keep.name,
+            ],
+        )
+        == 1
+    )
+    assert work.evidence_tombstones(repo) == []
+    assert export.is_file()
+    assert work.main([*command, identity]) == 0
+    (grave,) = work.evidence_tombstones(repo)
+    assert grave.states == {"old.json": (3, 100)}
+    assert not grave.whole
+    assert not export.exists()
+    assert keep.read_text(encoding="utf-8") == "keep"
+    assert _pins(repo)[name] == held
+    assert work.evidence_users(repo, name, removed=grave.removed) == []
+    _plant(repo, name, "save-2")
+    assert work.evidence_users(repo, name, removed=grave.removed) == [name]
+
+
 def test_evidence_rm_by_file_records_only_those_files_and_refuses_an_escaping_path(
     repo: Path,
     tmp_path: Path,

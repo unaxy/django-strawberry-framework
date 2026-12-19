@@ -423,7 +423,7 @@ Commands
         A copy moved to the trash that cannot be deleted is reported, its
         metadata, pins and claim dropped as for a removal, and it stays in
         ``.work/trash/`` for ``gc``; ``rm`` exits 1.
-    ``evidence-rm <stem> [--file REL]... [--adopt-missing] [--dry-run]``
+    ``evidence-rm <stem> [--file REL]... [--keep-pins ID] [--adopt-missing] [--dry-run]``
         Delete one stem's evidence on every fleet machine, for a stem no name
         uses (refused otherwise, a name holding pins alone included; a stem only
         a replica here uses is deleted from that copy's home): holding
@@ -431,6 +431,11 @@ Commands
         evidence tombstone, then move them to the trash (the folder in one
         rename; with ``--file``, only those files, ``whole`` false, a path that
         is not plain and relative or that passes a symlink refused).
+        For selected files only, ``--keep-pins ID`` explicitly accepts the current
+        pin set of one retired name. Run with ``--keep-pins show --dry-run`` to
+        inspect its identity first. Requires the sole removal record to name
+        this machine as home and remover, and the files to predate removal.
+        The evidence record carries those exact refs for the peer checks.
         ``--adopt-missing`` records the files removed here by hand that the peer
         manifests (``.work/fleet/evidence-<peer>.json``) still list, at their
         last synced states, one record per manifest; refused when
@@ -1336,7 +1341,8 @@ class EvidenceTombstone:
     the same path, is never touched, whatever any clock says. ``removed_at`` serves retention
     alone. ``whole`` says the stem folder itself went (``rm --evidence``, ``evidence-rm
     <stem>``), not chosen files (``--file``). ``copy`` names the copy whose ``rm`` wrote it
-    (``""`` for ``evidence-rm``), ``identity`` that incarnation (:func:`copy_identity`;
+    or whose retained refs were explicitly confirmed with ``--keep-pins`` (otherwise
+    ``""``), ``identity`` that incarnation (:func:`copy_identity`;
     :func:`pins_identity` for a name holding pins alone) and ``pins`` the ``(leaf, commit)``
     pairs it owned at the removal (:class:`RemovedCopy`): that name holding pins alone uses
     the stem nowhere while every pin under it is one of those. A record without an
@@ -1851,6 +1857,33 @@ def move_evidence_file(
     return "moved"
 
 
+def _record_evidence_deletion(
+    repo: Path,
+    stem: str,
+    listed: Mapping[str, tuple[int, int]],
+    *,
+    whole: bool,
+    removed: RemovedCopy | None,
+) -> EvidenceTombstone:
+    """Publish the file states and any retained pin set before moving evidence to trash."""
+    here = machine_id()
+    files = tuple(sorted((rel, size, mtime) for rel, (size, mtime) in listed.items()))
+    owner = removed or RemovedCopy("", "")
+    grave = EvidenceTombstone(
+        stem,
+        here,
+        time.time(),
+        here,
+        files,
+        whole=whole,
+        copy=owner.name,
+        identity=owner.identity,
+        pins=owner.pins,
+    )
+    _ = write_evidence_tombstone(repo, grave)
+    return grave
+
+
 def discard_evidence(
     repo: Path,
     stem: str,
@@ -1870,22 +1903,13 @@ def discard_evidence(
 
     """
     folder = work_dir(repo) / EVIDENCE / stem
-    here = machine_id()
-    listed = evidence_files(folder)
-    files = tuple(sorted((rel, size, mtime) for rel, (size, mtime) in listed.items()))
-    owner = removed or RemovedCopy("", "")
-    grave = EvidenceTombstone(
+    grave = _record_evidence_deletion(
+        repo,
         stem,
-        here,
-        time.time(),
-        here,
-        files,
+        evidence_files(folder),
         whole=True,
-        copy=owner.name,
-        identity=owner.identity,
-        pins=owner.pins,
+        removed=removed,
     )
-    _ = write_evidence_tombstone(repo, grave)
     entry = evidence_trash_entry(repo, stem, make=False)
     try:
         _ = folder.rename(entry)
@@ -6838,6 +6862,28 @@ def _discarded(grave: EvidenceTombstone, entry: Path | None) -> str:
     )
 
 
+def _retired_pins(repo: Path, stem: str) -> tuple[RemovedCopy, float]:
+    """Bind a selective deletion to the reviewed pins on the retired copy's home."""
+    copy = locate(repo, stem)
+    records = [grave for grave in tombstones(repo) if grave.name == stem]
+    here = machine_id()
+    if (
+        copy.form != "pins"
+        or copy.hazard
+        or len(records) != 1
+        or records[0].identity.startswith("pins@")
+        or canonical(records[0].home) != here
+        or canonical(records[0].removed_by) != here
+    ):
+        msg = f"evidence {stem}: need a single retired copy on its original home"
+        raise WorkError(msg)
+    removed = removed_copy(repo, copy)
+    if not removed.pins or START_PIN in dict(removed.pins):
+        msg = f"evidence {stem}: expected only retained pins"
+        raise WorkError(msg)
+    return removed, records[0].removed_at
+
+
 def cmd_evidence_rm(args: _Args) -> int:
     """Delete one stem's evidence (or some of its files) on every fleet machine."""
     repo = REPO_ROOT
@@ -6849,6 +6895,9 @@ def cmd_evidence_rm(args: _Args) -> int:
     if args.file and args.adopt_missing:
         msg = "--file and --adopt-missing exclude each other"
         raise WorkError(msg)
+    if args.keep_pins is not None and not args.file:
+        msg = "--keep-pins requires --file"
+        raise WorkError(msg)
     root = work_dir(repo) / EVIDENCE
     folder = root / stem
     hazard = copy_hazard(repo, folder, EVIDENCE)
@@ -6856,7 +6905,16 @@ def cmd_evidence_rm(args: _Args) -> int:
         msg = f"evidence {stem}: {hazard}; never touched"
         raise WorkError(msg)
     with contextlib.nullcontext() if args.dry_run else evidence_locks(repo, stem):
-        users = evidence_users(repo, stem)
+        retired = None
+        if args.keep_pins is not None:
+            retired = _retired_pins(repo, stem)
+            owner = retired[0]
+            if args.dry_run and args.keep_pins == "show":
+                print(f"retaining {dict(owner.pins)} with ID {owner.identity}")
+            elif args.keep_pins != owner.identity:
+                msg = f"evidence {stem}: retained pins do not match the requested ID"
+                raise WorkError(msg)
+        users = evidence_users(repo, stem, removed=retired[0] if retired else None)
         if users:
             found = discover(repo)
             refuse_replica_evidence(repo, stem, [found[name] for name in users if name in found])
@@ -6871,7 +6929,14 @@ def cmd_evidence_rm(args: _Args) -> int:
             msg = f"no evidence folder {folder}"
             raise WorkError(msg)
         if args.file:
-            return _evidence_rm_files(repo, stem, folder, args.file, dry_run=args.dry_run)
+            return _evidence_rm_files(
+                repo,
+                stem,
+                folder,
+                args.file,
+                dry_run=args.dry_run,
+                retired=retired,
+            )
         if args.dry_run:
             print(f"would record and trash evidence {stem}: {len(evidence_files(folder))} files")
             return 0
@@ -6887,6 +6952,7 @@ def _evidence_rm_files(
     rels: Sequence[str],
     *,
     dry_run: bool,
+    retired: tuple[RemovedCopy, float] | None,
 ) -> int:
     """Record the files ``rels`` of ``folder`` in a tombstone (``whole`` false), then trash them.
 
@@ -6905,14 +6971,21 @@ def _evidence_rm_files(
         if mode is None or stat.S_ISDIR(mode):
             msg = f"evidence {stem} holds no file {rel}"
             raise WorkError(msg)
-        states[rel] = file_state(path.lstat())
+        info = path.lstat()
+        if retired and info.st_mtime >= int(retired[1]):
+            msg = f"evidence {stem}: {rel} does not predate the copy's removal"
+            raise WorkError(msg)
+        states[rel] = file_state(info)
     if dry_run:
         print(f"would record and trash {len(states)} files of evidence {stem}")
         return 0
-    here = machine_id()
-    files = tuple(sorted((rel, size, mtime) for rel, (size, mtime) in states.items()))
-    grave = EvidenceTombstone(stem, here, time.time(), here, files, whole=False)
-    _ = write_evidence_tombstone(repo, grave)
+    grave = _record_evidence_deletion(
+        repo,
+        stem,
+        states,
+        whole=False,
+        removed=retired[0] if retired else None,
+    )
     made: list[Path] = []
 
     def entry() -> Path:
@@ -7564,6 +7637,7 @@ class _Args(argparse.Namespace):
     drop_saves: bool
     evidence: bool
     file: list[str]
+    keep_pins: str | None
     adopt_missing: bool
     message: str | None
     message_file: str | None
@@ -7675,6 +7749,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="only this file (relative to the stem folder)",
+    )
+    _ = evidence_rm.add_argument(
+        "--keep-pins",
+        metavar="ID",
+        help="retain reviewed pins for selected old files on the original home (show to list)",
     )
     _ = evidence_rm.add_argument(
         "--adopt-missing",
