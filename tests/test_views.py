@@ -38,12 +38,13 @@ What stays here:
   ``json.JSONDecodeError``'s ``__cause__``, the untouched ``UnicodeDecodeError``
   subclass, and a consumer ``decode_json`` that delegates to upstream through
   ``super()`` still getting the translation;
-- two request-scope rows of ``GraphQLRequestBodyBoundaryMiddleware`` whose shape no
-  request through Django's handler produces, each docstring naming why.
+- a request-scope row of ``GraphQLRequestBodyBoundaryMiddleware`` whose shape no
+  request through Django's handler produces, its docstring naming why.
 
 Error masking on HTTP subscription frames (``multipart-subscription`` and
 ``graphql-sse``) is live in ``examples/fakeshop/test_query/test_error_policy_api.py``;
-the boundary request's scope and its restoration around a nested dispatch are live in
+the boundary request's scope and its restoration around a nested dispatch that answers,
+raises or is cancelled are live in
 ``examples/fakeshop/test_query/test_transport_chain_api.py``.
 
 The schema is module-local and ORM-free: none of these contracts touches the
@@ -55,7 +56,6 @@ Configured middleware/token outcomes and public form encodings live in
 observations remain here.
 """
 
-import asyncio
 import contextlib
 import importlib
 import inspect
@@ -2514,41 +2514,6 @@ async def test_sync_boundary_returns_an_awaitable_outside_the_request_scope() ->
         _ = await pending
     finally:
         pending.close()
-
-
-async def test_cancelled_nested_boundary_restores_the_enclosing_request() -> None:
-    """A nested async boundary cancelled in its caller's task restores the enclosing request.
-
-    Not rung 3 or higher: a request sees cancellation only as the server cancelling its
-    whole task on a client disconnect, so the cancelled boundary is the outermost one;
-    a nested dispatch cancelled on its own runs as another task holding a copy of the
-    context, where restoring the outer request is unobservable. The live sibling, a
-    nested dispatch that answers or raises, is
-    ``examples/fakeshop/test_query/test_transport_chain_api.py::test_a_nested_dispatch_restores_the_enclosing_boundary_request``.
-    """
-
-    async def inner(request: HttpRequest) -> NoReturn:
-        await asyncio.sleep(0)
-        assert _boundary_middleware_request.get() is request
-        raise asyncio.CancelledError
-
-    nested = GraphQLRequestBodyBoundaryMiddleware(inner)
-
-    async def outer(request: HttpRequest) -> HttpResponse:
-        pending = nested(RequestFactory().get("/inner/"))
-        assert _boundary_middleware_request.get() is request
-        assert inspect.isawaitable(pending)
-        with pytest.raises(asyncio.CancelledError):
-            await pending
-        assert _boundary_middleware_request.get() is request
-        return HttpResponse()
-
-    middleware = GraphQLRequestBodyBoundaryMiddleware(outer)
-    response = middleware(RequestFactory().get("/outer/"))
-    assert _boundary_middleware_request.get() is None
-    assert inspect.isawaitable(response)
-    await response
-    assert _boundary_middleware_request.get() is None
 
 
 async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_call() -> None:

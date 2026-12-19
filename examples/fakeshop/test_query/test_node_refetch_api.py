@@ -740,11 +740,12 @@ def test_a_node_id_value_names_the_same_row_for_reads_and_writes(
     """``node(id:)`` and an update by the same NodeID value read and write one row.
 
     Two rows hold ``dup`` in the non-unique ``name`` column the type keys by. Both
-    lookups order an unordered queryset by pk (``types/relay.py::_node_lookup_order``)
-    and take the last matching row (``types/relay.py::_order_nodes`` for the read,
-    ``relay.py::_resolve_real_pks_batched`` for the write's id), so the read answers
-    the later row and the write changes only that row. A value one row holds names
-    that row on both paths.
+    lookups order an unordered queryset by pk
+    (``django_strawberry_framework/types/relay.py::_node_lookup_order``) and take the
+    last matching row (``django_strawberry_framework/types/relay.py::_order_nodes`` for
+    the read, ``django_strawberry_framework/relay.py::_resolve_real_pks_batched`` for the
+    write's id), so the read answers the later row and the write changes only that row.
+    A value one row holds names that row on both paths.
     """
     services.seed_data(1)
     first, second, only = Item.objects.order_by("pk")[:3]

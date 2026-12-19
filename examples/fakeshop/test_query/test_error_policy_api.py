@@ -1624,8 +1624,20 @@ def test_a_streamed_subscription_event_carries_the_policy_message(transport: str
     assert _SENSITIVE not in body, body
     payloads = _subscription_payloads(transport, body)
     assert len(payloads) == 1, body
-    assert payloads[0]["data"] == {"leaky": {"boom": None}}, payloads
-    assert _masked_error(payloads[0])["path"] == ["leaky", "boom"]
+    error = _masked_error(payloads[0])
+    assert payloads == [
+        {
+            "data": {"leaky": {"boom": None}},
+            "errors": [
+                {
+                    "message": DEFAULT_ERROR_POLICY.message,
+                    "locations": [{"line": 1, "column": 24}],
+                    "path": ["leaky", "boom"],
+                    "extensions": error["extensions"],
+                },
+            ],
+        },
+    ], payloads
 
 
 @pytest.mark.parametrize("transport", list(SUBSCRIPTION_TRANSPORTS))

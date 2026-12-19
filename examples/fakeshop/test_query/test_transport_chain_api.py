@@ -2,11 +2,13 @@
 
 They also pin that a resolver's context request is the boundary middleware's current request
 while the operation runs, that a request the resolver dispatches in-process leaves it current
-whether that request answers or raises, and that the middleware clears it afterwards.
+whether that request answers, raises or is cancelled, and that the middleware clears it
+afterwards.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import json
@@ -56,8 +58,16 @@ def _nested_raise(_request: HttpRequest) -> NoReturn:
     raise RuntimeError("nested dispatch failed")
 
 
+async def _nested_cancel(_request: HttpRequest) -> NoReturn:
+    """Await work that is cancelled, so the cancellation leaves the view."""
+    pending = asyncio.get_running_loop().create_future()
+    _ = pending.cancel()
+    await pending
+    raise AssertionError("the cancelled await returned")
+
+
 #: Each nested in-process dispatch, by the route it is mounted at.
-_NESTED_ROUTES = {"answer": _nested_answer, "raise": _nested_raise}
+_NESTED_ROUTES = {"answer": _nested_answer, "raise": _nested_raise, "cancel": _nested_cancel}
 
 
 @strawberry.type
@@ -87,6 +97,20 @@ class _Query:
             inner=inner,
             outer_request_current=_boundary_middleware_request.get() is info.context.request,
         )
+
+    @strawberry.field
+    async def cancelled_nested_dispatch(
+        self,
+        info: strawberry.Info[StrawberryDjangoContext, object],
+    ) -> bool:
+        """Await an in-process request its view cancels, then read the current one."""
+        try:
+            _ = await AsyncClient().get("/graphql-chain/nested-cancel/")
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("the nested dispatch was not cancelled")
+        return _boundary_middleware_request.get() is info.context.request
 
     @strawberry.field
     def request_is_current(self, info: strawberry.Info[StrawberryDjangoContext, object]) -> bool:
@@ -419,6 +443,25 @@ def test_a_nested_dispatch_restores_the_enclosing_boundary_request(
     assert response.json() == {
         "data": {"nestedDispatch": {"inner": inner, "outerRequestCurrent": True}},
     }
+    assert _boundary_middleware_request.get() is None
+
+
+async def test_a_cancelled_nested_dispatch_restores_the_enclosing_boundary_request() -> None:
+    """A request dispatched in-process and cancelled in the resolver's task restores the outer one.
+
+    On the async chain the resolver awaits a second request in its own task, whose view
+    awaits cancelled work: the ``CancelledError`` leaves the nested boundary's
+    ``__acall__`` as a ``BaseException`` no ``except Exception`` handler on the way
+    catches, and the boundary still restores the outer request
+    (``django_strawberry_framework/middleware/request_body.py::_request_scope``) before
+    the resolver catches the cancellation and reads the current request.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await AsyncClient().get(
+            _path(is_async=True, shape="marked"),
+            {"query": "{ cancelledNestedDispatch }"},
+        )
+    assert response.json() == {"data": {"cancelledNestedDispatch": True}}
     assert _boundary_middleware_request.get() is None
 
 
