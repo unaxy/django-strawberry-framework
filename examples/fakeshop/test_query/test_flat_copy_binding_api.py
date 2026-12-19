@@ -53,6 +53,7 @@ from django_filters.utils import get_model_field
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    app_tables,
     captured_sql,
     graphql_payload,
     json_list,
@@ -638,24 +639,26 @@ def test_a_sets_own_leaf_walking_a_scoped_undeclared_relation_reads_the_relation
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("spelling", ["flat", "nested"])
 @pytest.mark.parametrize("case", sorted(_CASES))
-async def test_a_walked_flat_copy_answers_its_nested_twins_rows_async(case: str) -> None:
-    """Under the async view (``apply_async``) the flat leaf answers the same rows."""
+async def test_a_walked_flat_copy_answers_its_nested_twins_rows_async(
+    case: str,
+    spelling: str,
+) -> None:
+    """Under the async view (``apply_async``) the flat leaf and its nested twin answer the rows."""
     root, flat, nested, expected, _statements = _CASES[case]
     await sync_to_async(_world)()
     schema = _schema()
-    payloads: list[JSONObject] = []
     with _MOUNT.serving(schema):
-        for filter_input in (flat, nested):
-            result = await AsyncTestClient().query(
-                _document(root),
-                variables={"filter": filter_input},
-                assert_no_errors=False,
-                url="/graphql-flat-binding-async/",
-            )
-            payloads.append(response_json(result.response))
+        result = await AsyncTestClient().query(
+            _document(root),
+            variables={"filter": flat if spelling == "flat" else nested},
+            assert_no_errors=False,
+            url="/graphql-flat-binding-async/",
+        )
 
-    assert payloads == [_labels(root, expected)] * 2, payloads
+    payload = response_json(result.response)
+    assert payload == _labels(root, expected), payload
 
 
 _RAW_CASES = {
@@ -1231,6 +1234,4 @@ def test_a_raw_head_refuses_its_declarations_alias_before_cleaning_and_on_retry(
     refusal = _PINNED_REFUSAL.replace("ScopedPinnedBookFilter", "RawPinnedBookFilter")
     assert payload == {"data": {"prepareRawHead": [refusal, refusal]}}, payload
     statements = captured_sql(sql)
-    assert tables_named(statements, "library_book", "library_shelf", "library_branch") == [], (
-        statements
-    )
+    assert tables_named(statements, *app_tables()) == [], statements

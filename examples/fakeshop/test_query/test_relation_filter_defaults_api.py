@@ -25,6 +25,7 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    app_tables,
     graphql_payload,
     json_at,
     json_list,
@@ -409,7 +410,7 @@ def test_forward_placeholder_refuses_its_supplied_raw_form_leaf_over_http(
     sql = record_compiled_sql()
     key = "shelf__code" if leaf is None else "shelf_leaf"
     _refused(_post(schema, {key: "match"}, label="title"), _message(filterset, "shelf"))
-    assert tables_named(sql, "library_book", "library_shelf") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -431,7 +432,7 @@ def test_a_raw_form_list_leaf_through_a_forward_placeholder_refuses_when_cleaned
     schema = _holder(filterset, model=models.Book, label="title", direct=True)
     sql = record_compiled_sql()
     _refused(_post(schema, where, label="title"), _message(filterset, "shelf"))
-    assert tables_named(sql, "library_book", "library_shelf") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db

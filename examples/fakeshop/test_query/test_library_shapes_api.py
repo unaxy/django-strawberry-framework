@@ -1294,11 +1294,20 @@ def test_random_book_order_leaves_genre_books_connection_to_the_per_parent_pipel
     assert [("OVER (" in sql, "RAND" in sql.upper()) for sql in shuffled_sql] == [
         (False, True),
     ] * len(titles), shuffled_sql
-    for name, genre_titles in titles.items():
-        served = [json_at(edge, "node", "title") for edge in json_list(shuffled[name], "edges")]
-        assert len(set(served)) == len(served), (name, served)
-        assert set(served) <= genre_titles, (name, served)
-        assert _page_structure(shuffled[name]) == _page_structure(planned[name]), name
+    served = {
+        name: [json_str(edge, "node", "title") for edge in json_list(page, "edges")]
+        for name, page in shuffled.items()
+    }
+    # Each genre's page holds distinct books of that genre, and no title from elsewhere.
+    assert {name: len(set(page)) for name, page in served.items()} == {
+        name: len(page) for name, page in served.items()
+    }, served
+    assert {name: sorted(set(page) - titles[name]) for name, page in served.items()} == {
+        name: [] for name in titles
+    }, served
+    assert {name: _page_structure(page) for name, page in shuffled.items()} == {
+        name: _page_structure(page) for name, page in planned.items()
+    }
 
 
 #: A ``When`` condition comparing a column to a string literal spelled like a random

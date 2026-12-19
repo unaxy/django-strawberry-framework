@@ -115,6 +115,7 @@ from django.urls import include, path
 from graphql import GraphQLScalarType, get_named_type
 from graphql_client import (
     JSONObject,
+    app_tables,
     async_schema_view,
     captured_sql,
     error_extension,
@@ -1778,7 +1779,7 @@ def test_node_refetch_ids_over_the_bound_are_rejected_before_any_id_is_decoded()
     assert extensions["bound"] == "max_node_ids"
     assert extensions["charged"] == MAX_NODE_IDS + 1
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -1800,7 +1801,7 @@ def test_node_refetch_ids_the_name_converter_renamed_are_charged_as_node_ids() -
     assert extensions["bound"] == "max_node_ids"
     assert extensions["charged"] == MAX_NODE_IDS + 1
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -3358,7 +3359,7 @@ def test_a_negative_list_limit_is_refused_without_reading_its_source() -> None:
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-rows/", "{ allLibraryBranchesViaListField(limit: -1) { name } }")
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_branch") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
     assert payload["data"] is None, payload
     assert len(json_list(payload, "errors")) == 1
     err = json_object(payload, "errors", 0)
@@ -3376,7 +3377,7 @@ def test_a_zero_list_limit_answers_no_rows_without_reading_its_source() -> None:
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-rows/", "{ allLibraryBranchesViaListField(limit: 0) { name } }")
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_branch") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
     assert "errors" not in payload, payload
     assert payload["data"] == {"allLibraryBranchesViaListField": []}
 
@@ -3516,7 +3517,7 @@ def test_a_passed_deadline_stops_a_connection_before_it_reaches_the_database() -
     extensions = _deadline_rejection(payload)
     assert extensions["limit"] == 1
     sql = captured_sql(captured)
-    assert tables_named(sql, "products_category", "products_item") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -3527,7 +3528,7 @@ def test_a_passed_deadline_stops_a_raw_list_before_it_reaches_the_database() -> 
         payload = _post("/rp-deadline/", "{ allLibraryBranchesViaListField { name } }")
     _deadline_rejection(payload)
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_branch") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -3538,7 +3539,7 @@ def test_a_passed_deadline_stops_a_relay_refetch_before_any_id_is_decoded() -> N
         payload = _post("/rp-deadline/", _NODES, {"ids": ["x"]})
     _deadline_rejection(payload)
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_genre", "products_category", "products_item") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 _NATIVE_NODE = "query($id: ID!){ node(id: $id){ ... on CategoryType { name } } }"
@@ -3588,7 +3589,7 @@ def test_a_passed_deadline_stops_a_native_node_field_before_it_queries(field: st
     _deadline_rejection(payload)
     assert _error_paths(payload) == [[field]]
     sql = captured_sql(captured)
-    assert tables_named(sql, "products_category") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.parametrize("field", ["node", "nodes"])
@@ -3628,11 +3629,8 @@ def test_a_passed_deadline_stops_a_write_before_its_pipeline_transaction_opens()
     _deadline_rejection(payload)
     assert _error_paths(payload) == [["createBookViaCustomInput"]]
     sql = captured_sql(captured)
-    assert [query.upper() for query in sql if statement_table(query) == ""] == [
-        "BEGIN",
-        "ROLLBACK",
-    ], sql
-    assert tables_named(sql, "library_book", "library_shelf") == [], sql
+    # The transaction opens and rolls back; no statement reads or writes any table.
+    assert [statement_table(query) or query.upper() for query in sql] == ["BEGIN", "ROLLBACK"], sql
     assert library_models.Book.objects.count() == before
 
 
@@ -4023,7 +4021,7 @@ def test_a_passed_deadline_stops_login_before_it_authenticates() -> None:
     assert _error_paths(payload) == [["login"]]
     assert payload["data"] is None
     sql = captured_sql(captured)
-    assert tables_named(sql, "auth_user", "django_session") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
     assert "sessionid" not in client.cookies
     assert _last_login() is None
 
@@ -4039,7 +4037,7 @@ def test_a_passed_deadline_stops_logout_before_it_touches_the_session() -> None:
     assert _error_paths(payload) == [["logout"]]
     assert payload["data"] is None
     sql = captured_sql(captured)
-    assert tables_named(sql, "auth_user", "django_session") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
     assert _session_user(client) == {"username": "staff_1"}
 
 
@@ -4059,7 +4057,7 @@ def test_a_passed_deadline_stops_me_before_it_resolves_the_user() -> None:
     assert _error_paths(payload) == [["me"]]
     assert payload["data"] == {"me": None}
     sql = captured_sql(captured)
-    assert tables_named(sql, "auth_user", "django_session") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.parametrize(

@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
+from django.apps import apps
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 from django.http.response import StreamingHttpResponse
@@ -216,9 +217,13 @@ class RecordCompiledSql(Protocol):
         ...
 
 
-#: A top-level token of a statement: a quoted literal (skipped), a parenthesis, or the
-#: quoted table a ``FROM`` / ``INTO`` / ``UPDATE`` names.
-_STATEMENT_TABLE_TOKEN = re.compile(r"'(?:[^']|'')*'|[()]|\b(?:FROM|INTO|UPDATE)\s+\"([^\"]+)\"")
+#: A token of a statement: a quoted literal, the quoted table a ``FROM`` / ``INTO`` /
+#: ``UPDATE`` names (not a ``"t"."column"`` reference such as ``EXTRACT(YEAR FROM "t"."c")``
+#: reads), another quoted identifier (skipped, so a parenthesis inside one counts for
+#: nothing), or a parenthesis.
+_STATEMENT_TABLE_TOKEN = re.compile(
+    r"'(?:[^']|'')*'|\b(?:FROM|INTO|UPDATE)\s+\"([^\"]+)\"(?!\.)|\"(?:[^\"]|\"\")*\"|[()]",
+)
 
 
 def captured_sql(captured: CaptureQueriesContext) -> list[str]:
@@ -284,22 +289,38 @@ def tables_named(sqls: Iterable[str], *tables: str) -> list[str]:
     return [table for table in tables if any(f'"{table}"' in sql for sql in statements)]
 
 
-def statement_shapes(sqls: Sequence[str]) -> list[str]:
-    """Return each statement's verb, with the table an ``INSERT`` / ``UPDATE`` writes.
+def app_tables(*app_labels: str) -> tuple[str, ...]:
+    """Return the table of every model of ``app_labels`` (every installed app when none).
 
-    ``INSERT INTO "t" ...`` reads ``INSERT "t"`` and ``UPDATE "t" ...`` reads ``UPDATE "t"``;
-    every other statement reads as its first word (``SELECT``, ``SAVEPOINT``, ``RELEASE``,
-    ``ROLLBACK``, ``DELETE``), so a row pins which tables a write touched and in what order.
+    Auto-created many-to-many through tables included: the population a row asserting
+    that a request read nothing hands ``tables_named``, so no table escapes the check.
+    """
+    configs = (
+        [apps.get_app_config(label) for label in app_labels]
+        if app_labels
+        else list(apps.get_app_configs())
+    )
+    return tuple(
+        model._meta.db_table
+        for config in configs
+        for model in config.get_models(include_auto_created=True)
+    )
+
+
+def statement_shapes(sqls: Sequence[str]) -> list[str]:
+    """Return each statement's verb, with the quoted table it reads or writes at its top level.
+
+    ``SELECT ... FROM "t" ...`` reads ``SELECT "t"``, ``INSERT INTO "t" ...`` ``INSERT "t"``,
+    ``UPDATE "t" ...`` ``UPDATE "t"`` and ``DELETE FROM "t" ...`` ``DELETE "t"``
+    (:func:`statement_table`); a statement naming no table reads as its first word
+    (``SAVEPOINT``, ``RELEASE``, ``ROLLBACK``), so a row pins every statement's table and
+    the order a write ran them in.
     """
     shapes: list[str] = []
     for sql in sqls:
-        words = sql.split()
-        if words[0] == "INSERT":
-            shapes.append(f"INSERT {words[2]}")
-        elif words[0] == "UPDATE":
-            shapes.append(f"UPDATE {words[1]}")
-        else:
-            shapes.append(words[0])
+        verb = sql.split()[0]
+        table = statement_table(sql)
+        shapes.append(f'{verb} "{table}"' if table else verb)
     return shapes
 
 
@@ -330,9 +351,9 @@ def post_lock_rereads(locked_reads_found: int) -> int:
     return locked_reads_found if connection.features.has_select_for_update else 0
 
 
-def post_lock_reread_shapes(locked_reads_found: int) -> list[str]:
-    """Return the ``statement_shapes`` of ``post_lock_rereads``: one ``SELECT`` each."""
-    return ["SELECT"] * post_lock_rereads(locked_reads_found)
+def post_lock_reread_shapes(table: str, locked_reads_found: int) -> list[str]:
+    """Return the ``statement_shapes`` of ``post_lock_rereads``: one ``SELECT`` of ``table`` each."""
+    return [f'SELECT "{table}"'] * post_lock_rereads(locked_reads_found)
 
 
 def statement_shapes_after_last_delete(sqls: Sequence[str]) -> list[str]:

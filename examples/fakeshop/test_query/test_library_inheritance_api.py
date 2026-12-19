@@ -1943,13 +1943,13 @@ def _stored_desk(desk_pk: int | None) -> tuple[list[tuple[str, int]], list[str]]
 _DESK_UPDATE = [
     "SAVEPOINT",
     "SAVEPOINT",
-    "SELECT",
-    *post_lock_reread_shapes(1),
+    'SELECT "library_lendingdesk"',
+    *post_lock_reread_shapes("library_lendingdesk", 1),
     "SAVEPOINT",
     'UPDATE "library_venue"',
     'UPDATE "library_lendingdesk"',
     "RELEASE",
-    "SELECT",
+    'SELECT "library_lendingdesk"',
     "RELEASE",
     "RELEASE",
 ]
@@ -2036,7 +2036,7 @@ def test_lending_desk_update_writes_both_tables_over_http(
                 'UPDATE "library_venue"',
                 "ROLLBACK",
                 "RELEASE",
-                "SELECT",
+                'SELECT "library_lendingdesk"',
             ],
             id="updateLendingDesk-row",
         ),
@@ -2049,7 +2049,7 @@ def test_lending_desk_update_writes_both_tables_over_http(
                 'UPDATE "library_lendingdesk"',
                 "ROLLBACK",
                 "RELEASE",
-                "SELECT",
+                'SELECT "library_lendingdesk"',
             ],
             id="updateLendingDesk-desk-table",
         ),
@@ -2061,7 +2061,7 @@ def test_lending_desk_update_writes_both_tables_over_http(
                 'UPDATE "library_venue"',
                 "ROLLBACK",
                 "RELEASE",
-                "SELECT",
+                'SELECT "library_lendingdesk"',
             ],
             id="updateLendingDeskViaForm-row",
         ),
@@ -2074,7 +2074,7 @@ def test_lending_desk_update_writes_both_tables_over_http(
                 'UPDATE "library_lendingdesk"',
                 "ROLLBACK",
                 "RELEASE",
-                "SELECT",
+                'SELECT "library_lendingdesk"',
             ],
             id="updateLendingDeskViaForm-desk-table",
         ),
@@ -2203,7 +2203,11 @@ def test_lending_desk_update_naming_a_ticket_that_vanished_with_the_row_is_confl
 
     assert json_at(data, "updateLendingDesk") == {"result": None, "errors": CONFLICT_ERRORS}
     sql = [query["sql"] for query in captured.captured_queries]
-    assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_REFUSED_TAIL]
+    assert statement_shapes_after_last_delete(sql) == [
+        'SELECT "library_repairticket"',
+        'SELECT "library_lendingdesk"',
+        *_REFUSED_TAIL,
+    ]
     assert select_tables_after_last_delete(sql) == [
         '"library_repairticket"',
         '"library_lendingdesk"',

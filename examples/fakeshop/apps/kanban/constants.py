@@ -278,6 +278,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_write_id_exact_value_api.py",
     "examples/fakeshop/tests/conftest.py",
     "examples/fakeshop/tests/test_export_schema.py",
+    "examples/fakeshop/tests/test_graphql_client.py",
     "examples/fakeshop/tests/test_inspect_django_type.py",
     "examples/fakeshop/tests/test_settings_guard.py",
     "examples/fakeshop/tests/test_urls.py",

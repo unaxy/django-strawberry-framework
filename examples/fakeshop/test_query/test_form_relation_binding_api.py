@@ -16,7 +16,7 @@ from graphql_client import (
     json_at,
     json_list,
     post_lock_rereads,
-    table_reads,
+    statement_counts,
 )
 from strawberry import relay
 from typing_extensions import override
@@ -1159,7 +1159,9 @@ def test_an_omitted_stock_fk_field_keeps_a_stored_null() -> None:
     assert "errors" not in payload, payload
     assert json_at(payload, "data", "updateStockRelation", "errors") == []
     sql = captured_sql(captured)
-    assert table_reads(sql, "library_edition", "library_publisher") == {
+    assert statement_counts(sql) == {
+        "SAVEPOINT": 3,
+        "RELEASE": 3,
         "library_edition": 3 + post_lock_rereads(1),
         "library_publisher": 3 + post_lock_rereads(1),
     }, sql
