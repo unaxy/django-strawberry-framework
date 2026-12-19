@@ -4588,58 +4588,6 @@ def test_the_model_strategy_elides_an_id_only_relation_in_one_statement() -> Non
     assert tables_named(sql, "library_branch") == [], sql
 
 
-def _shelf_branch_answer(schema: DjangoSchema) -> tuple[JSONObject, list[str]]:
-    """The ``shelves { branch { id } }`` payload over the sync view and the SQL it ran."""
-    with CaptureQueriesContext(connection) as captured:
-        payload = _post(schema, "{ shelves { branch { id } } }")
-    return payload, [query["sql"] for query in captured.captured_queries]
-
-
-def _reads(statements: list[str], table: str) -> list[str]:
-    """The statements whose ``FROM`` is ``table``."""
-    return [sql for sql in statements if f'FROM "{table}"' in sql]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
-def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
-    shape: str,
-) -> None:
-    """The projection is planned from the selection, never from the columns id code reads.
-
-    The branch id code reads ``name``, which ``branch { id }`` does not select: the join an
-    id-only relation keeps is projected to the key, so each branch loads ``name`` on first read,
-    one statement per shelf, and on the async view that load inside the event loop fails the
-    request. A ``get_queryset`` on the branch type projecting ``name`` is widened to the
-    selection, so the branches load ``name`` in one statement and both views answer the
-    unoptimized schema's ids.
-    """
-    _a_shelf_per_branch()
-    document = "{ shelves { branch { id } } }"
-    expected, _ = _shelf_branch_answer(_shelf_branch_schema(shape, optimized=False))
-    plain = _shelf_branch_schema(shape, optimized=True)
-
-    plain_payload, plain_statements = _shelf_branch_answer(plain)
-    plain_async = asyncio.run(_async_post(plain, document, {}))
-
-    assert "errors" not in expected, expected
-    assert plain_payload == expected
-    assert len(_reads(plain_statements, "library_shelf")) == 1, plain_statements
-    assert len(_reads(plain_statements, "library_branch")) == 2, plain_statements
-    assert plain_async["data"] is None, plain_async
-    assert json_list(plain_async, "errors"), plain_async
-
-    projected = _shelf_branch_schema(shape, optimized=True, lever="target-hook")
-    projected_payload, projected_statements = _shelf_branch_answer(projected)
-    projected_async = asyncio.run(_async_post(projected, document, {}))
-
-    assert projected_payload == projected_async == expected
-    assert len(_reads(projected_statements, "library_shelf")) == 1, projected_statements
-    branch_reads = _reads(projected_statements, "library_branch")
-    assert len(branch_reads) == 1, projected_statements
-    assert '"name"' in branch_reads[0], projected_statements
-
-
 class _BothViews(NamedTuple):
     """One document's payload and recorded ``library_`` statements on each view."""
 
@@ -4657,6 +4605,60 @@ def _on_both_views(schema: DjangoSchema, document: str, recorded: list[str]) -> 
     del recorded[:]
     async_ = asyncio.run(_async_post(schema, document, {}))
     return _BothViews(sync, sync_sql, async_, list(recorded))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
+def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
+    shape: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The projection is planned from the selection, never from the columns id code reads.
+
+    The branch id code reads ``name``, which ``branch { id }`` does not select: the join an
+    id-only relation keeps is projected to the key, so each branch loads ``name`` on first read,
+    one statement per shelf, and on the async view the first such load inside the event loop
+    fails the request. A ``get_queryset`` on the branch type projecting ``name`` is widened to
+    the selection and serves the branches by one ``Prefetch`` in place of the join, so both
+    views load ``name`` in one branch statement and answer the unoptimized schema's ids.
+    """
+    _a_shelf_per_branch()
+    document = "{ shelves { branch { id } } }"
+    expected = _post(_shelf_branch_schema(shape, optimized=False), document)
+    recorded = record_compiled_sql("library_")
+
+    plain = _on_both_views(_shelf_branch_schema(shape, optimized=True), document, recorded)
+    projected = _on_both_views(
+        _shelf_branch_schema(shape, optimized=True, lever="target-hook"),
+        document,
+        recorded,
+    )
+
+    assert "errors" not in expected, expected
+    assert plain.sync == expected
+    assert statement_counts(plain.sync_sql) == {
+        "library_shelf": 1,
+        "library_branch": 2,
+    }, plain.sync_sql
+    assert plain.async_["data"] is None, plain.async_
+    assert json_list(plain.async_, "errors"), plain.async_
+    assert statement_counts(plain.async_sql) == {
+        "library_shelf": 1,
+        "library_branch": 1,
+    }, plain.async_sql
+    assert projected.sync == projected.async_ == expected
+    assert statement_counts(projected.sync_sql) == {
+        "library_shelf": 1,
+        "library_branch": 1,
+    }, projected.sync_sql
+    assert statement_counts(projected.async_sql) == {
+        "library_shelf": 1,
+        "library_branch": 1,
+    }, projected.async_sql
+    [shelf_sql] = [sql for sql in projected.sync_sql if statement_table(sql) == "library_shelf"]
+    [branch_sql] = [sql for sql in projected.sync_sql if statement_table(sql) == "library_branch"]
+    assert '"library_branch"' not in shelf_sql, projected.sync_sql
+    assert '"library_branch"."name"' in branch_sql, projected.sync_sql
 
 
 _SOURCE_PROJECTIONS = [
