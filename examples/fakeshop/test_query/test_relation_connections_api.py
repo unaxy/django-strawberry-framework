@@ -1279,12 +1279,12 @@ def test_fast_path_has_no_next_page_at_boundary_without_edges_on_window() -> Non
 
 @pytest.mark.django_db
 def test_fast_path_total_count_without_edges_on_window() -> None:
-    """``totalCount`` alone (no ``edges``) reads ``_dst_total_count`` on the window path.
+    """``totalCount`` alone reads ``_dst_total_count`` on a window ordered by an alias.
 
     The totalCount-only sibling of the pageInfo-only pin: a nested
     ``booksConnection { totalCount }`` with no ``edges`` is the scalar-only window
     projection, served from the annotation in a single batched window query - the
-    existing ``totalCount`` window pins all also select ``edges``.
+    ordering alias is an SQL expression and does not need a model column in the projection.
     """
     _seed_window_books(
         [
@@ -1295,14 +1295,15 @@ def test_fast_path_total_count_without_edges_on_window() -> None:
             "e",
         ],
     )
-    schema = _genres_list_schema(optimizer=True, book_total_count=True)
-    with _capture_relations():  # parent + window only; no edges, no per-relation COUNT
+    schema = _genres_expression_ordered_schema(order_by_alias=True)
+    with _capture_relations(windows=1) as captured:
         result = _exec(
             schema,
             "{ objs { booksConnection(first: 2) { totalCount } } }",
         )
     assert result.data is not None
     assert result.data["objs"][0]["booksConnection"]["totalCount"] == 5
+    assert any("LOWER(" in sql.upper() for sql in _table_selects(captured, "library_book"))
 
     _assert_same_partitions(result.data)
 

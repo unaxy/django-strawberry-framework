@@ -397,9 +397,12 @@ def _descendant_target_schema(*, wire_middle: bool) -> DjangoSchema:
 
     ``MiddleOrder.leaf`` declares ``faults``, a relation ``SelfServeDesk`` carries and the
     reached ``Venue`` does not; ``wire_middle`` binds ``MiddleOrder`` to a type of its own.
+    The leaf keeps walking through ``kiosk`` from the descendant-only relation.
     """
 
     class LeafOrder(OrderSet):
+        kiosk = RelatedOrder(None, field_name="kiosk")
+
         class Meta:
             model = models.KioskFault
             fields = ["note"]

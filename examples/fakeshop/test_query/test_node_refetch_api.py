@@ -927,18 +927,24 @@ def test_consumer_resolvers_receive_decoded_strings_and_serve_each_position() ->
     finalize_django_types()
     schema = DjangoSchema(query=Query, config=strawberry_config(), types=[CategoryNode])
     gid = global_id_for(CategoryNode, saved_pk(row))
+    invalid = global_id_for(CategoryNode, "legacy-key")
     payload = _post(
         schema,
         """
-        query ($id: ID!) {
+        query ($id: ID!, $invalid: ID!) {
           node(id: $id) { ... on CategoryNode { name } }
-          nodes(ids: [$id, $id]) { ... on CategoryNode { name } }
+          invalid: node(id: $invalid) { ... on CategoryNode { name } }
+          nodes(ids: [$id, $invalid, $id]) { ... on CategoryNode { name } }
         }
         """,
-        variables={"id": gid},
+        variables={"id": gid, "invalid": invalid},
     )
     assert payload == {
-        "data": {"node": {"name": row.name}, "nodes": [{"name": row.name}, {"name": row.name}]},
+        "data": {
+            "node": {"name": row.name},
+            "invalid": None,
+            "nodes": [{"name": row.name}, None, {"name": row.name}],
+        },
     }
     assert received == [str(saved_pk(row)), [str(saved_pk(row)), str(saved_pk(row))]]
 

@@ -241,6 +241,7 @@ def _genres_expression_ordered_schema(
     *,
     optimizer: bool = True,
     auto_camel_case: bool = True,
+    order_by_alias: bool = False,
 ) -> strawberry.Schema:
     """``_genres_list_schema`` whose ``BookType`` orders by a bare EXPRESSION.
 
@@ -249,6 +250,7 @@ def _genres_expression_ordered_schema(
     the shape a ``last: N`` window must still be able to reverse
     (``plans.py::_reverse_order_by``). ``auto_camel_case`` doubles this fixture as
     the non-default-``NameConverter`` schema for the count-observer pins.
+    ``order_by_alias`` names the same expression through a queryset alias.
     """
 
     class BookType(DjangoType):
@@ -265,6 +267,8 @@ def _genres_expression_ordered_schema(
             queryset: djmodels.QuerySet[Book],
             info: object,
         ) -> djmodels.QuerySet[Book]:
+            if order_by_alias:
+                return queryset.alias(title_order=Lower("title")).order_by("title_order", "pk")
             return queryset.order_by(Lower("title"))
 
     assert registry.get(Book) is BookType
