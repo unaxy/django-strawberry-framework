@@ -553,11 +553,25 @@ def test_a_null_choice_default_still_constrains_the_children_own_form_over_http(
     }, result
 
 
+# The parents a supplied child leaf selects: the checkbox's ``True`` and the null model
+# choice's ``Closed Review`` pk match the closed periodical; every other value the open one.
+_NAMED_LEAF_MATCHES = [
+    pytest.param("checkbox", ["Closed Review"], id="checkbox"),
+    pytest.param("disabled", ["Open Review"], id="disabled"),
+    pytest.param("disabled-text", ["Open Review"], id="disabled-text"),
+    pytest.param("consumer-filter", ["Open Review"], id="consumer-filter"),
+    pytest.param("consumer-boolean-filter", ["Open Review"], id="consumer-boolean-filter"),
+    pytest.param("null-model-choice", ["Closed Review"], id="null-model-choice"),
+    pytest.param("consumer-widget", ["Open Review"], id="consumer-widget"),
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("behavior", _BEHAVIORS)
+@pytest.mark.parametrize(("behavior", "names"), _NAMED_LEAF_MATCHES)
 @pytest.mark.parametrize("spelling", ["flat", "nested", "both"])
 def test_a_named_child_default_leaf_matches_the_same_rows_in_each_spelling_over_http(
     behavior: str,
+    names: list[str],
     spelling: str,
 ) -> None:
     """The original unbound declaration acts once supplied flat, nested, or in both positions."""
@@ -578,7 +592,6 @@ def test_a_named_child_default_leaf_matches_the_same_rows_in_each_spelling_over_
         where["issues__open_only"] = bag
     if spelling in ("nested", "both"):
         where["issues"] = {"open_only": bag}
-    names = ["Closed Review"] if behavior in ("checkbox", "null-model-choice") else ["Open Review"]
     result = _post(schema, _NULL_CHOICE_PERIODICALS, {"where": where})
     assert result == {
         "data": {
@@ -588,48 +601,94 @@ def test_a_named_child_default_leaf_matches_the_same_rows_in_each_spelling_over_
     }, result
 
 
+# The flat and nested sibling spellings of ``issues.title == "B"``.
+_SIBLING_WHERE: dict[str, JSONObject] = {
+    "flat": {"issues__title": {"exact": "B"}},
+    "nested": {"issues": {"title": {"exact": "B"}}},
+}
+
+# The null model choice's ``Closed Review`` default narrows a nested sibling, read on the
+# children's own form, to no parent; a flat sibling skips that copy, and every other
+# behavior's default leaves issue ``B`` matching in both spellings.
+_SIBLING_FORM_MATCHES = [
+    pytest.param(spelling, behavior, names, id=f"{spelling}-{behavior}")
+    for spelling, null_choice_names in (("flat", ["Open Review"]), ("nested", []))
+    for behavior, names in (
+        ("checkbox", ["Open Review"]),
+        ("disabled", ["Open Review"]),
+        ("disabled-text", ["Open Review"]),
+        ("consumer-filter", ["Open Review"]),
+        ("consumer-boolean-filter", ["Open Review"]),
+        ("null-model-choice", null_choice_names),
+        ("consumer-widget", ["Open Review"]),
+    )
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("behavior", _BEHAVIORS)
-@pytest.mark.parametrize("spelling", ["flat", "nested", "child-root"])
+@pytest.mark.parametrize(("spelling", "behavior", "names"), _SIBLING_FORM_MATCHES)
 def test_a_child_default_belongs_to_the_form_on_which_the_sibling_is_read_over_http(
-    behavior: str,
     spelling: str,
+    behavior: str,
+    names: list[str],
 ) -> None:
-    """A child-root or nested sibling retains its own default; a flat sibling skips that copy."""
+    """A nested sibling retains the children's own default; a flat sibling skips that copy.
+
+    The child-root twin is
+    ``test_a_child_root_sibling_keeps_the_children_own_default_over_http``.
+    """
     _seed_periodicals()
     schema = _raw_absence_schema("package", behavior)
-    if spelling == "child-root":
-        result = _post(
-            schema,
-            """
-            query($where: JSON!) {
-              rawIssues(where: $where) {
-                title
-              }
-              allPeriodicals {
-                name
-              }
-            }
-            """,
-            {"where": {"title": "B"}},
-        )
-        assert result == {
-            "data": {
-                "rawIssues": [] if behavior == "null-model-choice" else [{"title": "B"}],
-                "allPeriodicals": [{"name": name} for name in ("Closed Review", "Open Review")],
-            },
-        }, result
-        return
-    where: JSONObject = (
-        {"issues__title": {"exact": "B"}}
-        if spelling == "flat"
-        else {"issues": {"title": {"exact": "B"}}}
-    )
-    names = [] if spelling == "nested" and behavior == "null-model-choice" else ["Open Review"]
-    result = _post(schema, _NULL_CHOICE_PERIODICALS, {"where": where})
+    result = _post(schema, _NULL_CHOICE_PERIODICALS, {"where": _SIBLING_WHERE[spelling]})
     assert result == {
         "data": {
             "periodicals": [{"name": name} for name in names],
+            "allPeriodicals": [{"name": name} for name in ("Closed Review", "Open Review")],
+        },
+    }, result
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("behavior", "titles"),
+    [
+        pytest.param("checkbox", [{"title": "B"}], id="checkbox"),
+        pytest.param("disabled", [{"title": "B"}], id="disabled"),
+        pytest.param("disabled-text", [{"title": "B"}], id="disabled-text"),
+        pytest.param("consumer-filter", [{"title": "B"}], id="consumer-filter"),
+        pytest.param("consumer-boolean-filter", [{"title": "B"}], id="consumer-boolean-filter"),
+        pytest.param("null-model-choice", [], id="null-model-choice"),
+        pytest.param("consumer-widget", [{"title": "B"}], id="consumer-widget"),
+    ],
+)
+def test_a_child_root_sibling_keeps_the_children_own_default_over_http(
+    behavior: str,
+    titles: list[JSONObject],
+) -> None:
+    """A child-root read runs the children's own form, so its own default still constrains it.
+
+    Only the null model choice's default excludes issue ``B``; the flat and nested
+    spellings are ``test_a_child_default_belongs_to_the_form_on_which_the_sibling_is_read_over_http``.
+    """
+    _seed_periodicals()
+    schema = _raw_absence_schema("package", behavior)
+    result = _post(
+        schema,
+        """
+        query($where: JSON!) {
+          rawIssues(where: $where) {
+            title
+          }
+          allPeriodicals {
+            name
+          }
+        }
+        """,
+        {"where": {"title": "B"}},
+    )
+    assert result == {
+        "data": {
+            "rawIssues": titles,
             "allPeriodicals": [{"name": name} for name in ("Closed Review", "Open Review")],
         },
     }, result
@@ -670,65 +729,77 @@ _RESTORED_OWN: dict[str, Mapping[str, object]] = {
 }
 
 
+# (id, own filter, filter input, parents matched while the enabled copy holds the own key,
+# parents matched once ``flat=False`` gives the key back to the own filter).
+_RESTORED_OWN_CASES: list[tuple[str, str, JSONObject, list[str], list[str]]] = [
+    (
+        "ordinary",
+        "ordinary",
+        {"issuesTitle": {"exact": "A"}},
+        ["Closed Review"],
+        ["Closed Review"],
+    ),
+    (
+        "checkbox-omitted",
+        "checkbox",
+        {},
+        ["Closed Review", "Open Review", "Empty Review"],
+        ["Open Review"],
+    ),
+    (
+        "checkbox-true",
+        "checkbox",
+        {"issuesOpenOnly": {"exact": True}},
+        ["Closed Review"],
+        ["Closed Review"],
+    ),
+    (
+        "disabled-initial-omitted",
+        "disabled-initial",
+        {},
+        ["Closed Review", "Open Review", "Empty Review"],
+        ["Open Review"],
+    ),
+    (
+        "method",
+        "method",
+        {"issuesTitle": {"exact": "A"}},
+        ["Closed Review"],
+        ["Open Review", "Empty Review"],
+    ),
+    (
+        "exclude",
+        "exclude",
+        {"issuesTitle": {"exact": "A"}},
+        ["Closed Review"],
+        ["Open Review", "Empty Review"],
+    ),
+]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
         "own",
         "filter_input",
-        "flat_names",
-        "own_names",
+        "flat",
+        "names",
     ),
     [
-        pytest.param(
-            "ordinary",
-            {"issuesTitle": {"exact": "A"}},
-            ["Closed Review"],
-            ["Closed Review"],
-            id="ordinary",
+        *(
+            pytest.param(own, filter_input, True, copied, id=f"True-{case}")
+            for case, own, filter_input, copied, _restored in _RESTORED_OWN_CASES
         ),
-        pytest.param(
-            "checkbox",
-            {},
-            ["Closed Review", "Open Review", "Empty Review"],
-            ["Open Review"],
-            id="checkbox-omitted",
-        ),
-        pytest.param(
-            "checkbox",
-            {"issuesOpenOnly": {"exact": True}},
-            ["Closed Review"],
-            ["Closed Review"],
-            id="checkbox-true",
-        ),
-        pytest.param(
-            "disabled-initial",
-            {},
-            ["Closed Review", "Open Review", "Empty Review"],
-            ["Open Review"],
-            id="disabled-initial-omitted",
-        ),
-        pytest.param(
-            "method",
-            {"issuesTitle": {"exact": "A"}},
-            ["Closed Review"],
-            ["Open Review", "Empty Review"],
-            id="method",
-        ),
-        pytest.param(
-            "exclude",
-            {"issuesTitle": {"exact": "A"}},
-            ["Closed Review"],
-            ["Open Review", "Empty Review"],
-            id="exclude",
+        *(
+            pytest.param(own, filter_input, False, restored, id=f"False-{case}")
+            for case, own, filter_input, _copied, restored in _RESTORED_OWN_CASES
         ),
     ],
 )
-@pytest.mark.parametrize("flat", [True, False])
 def test_a_flat_false_declaration_restores_the_parents_own_key_over_http(
     own: str,
     filter_input: JSONObject,
-    flat_names: list[str],
-    own_names: list[str],
+    names: list[str],
     *,
     flat: bool,
 ) -> None:
@@ -742,7 +813,6 @@ def test_a_flat_false_declaration_restores_the_parents_own_key_over_http(
     _seed_three_parents()
     schema = _absence_schema("checkbox", "package", flat=flat, own=_RESTORED_OWN[own])
     result = _post(schema, _PERIODICALS, {"filter": filter_input})
-    names = flat_names if flat else own_names
     assert result == {"data": {"periodicals": _connection(names)}}, result
 
 

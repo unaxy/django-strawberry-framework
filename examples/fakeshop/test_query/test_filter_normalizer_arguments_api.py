@@ -5,6 +5,8 @@ factory is bound to these declarations, so JSON can carry invalid containers whi
 actual django-filter classes still clean and execute their admitted list forms.
 """
 
+from collections.abc import Callable
+
 import django_filters
 import pytest
 from apps.library import models
@@ -64,24 +66,17 @@ def _declaration(kind: str) -> Filter:
     }[kind]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "csv-in",
-        "csv-range",
-        "typed-multiple",
-        "all-values-multiple",
-        "in-multiple",
-        "globalid-multiple",
-    ],
-)
-@pytest.mark.parametrize("verdict", ["refused", "admitted"])
-def test_each_original_list_normalizer_arm_keeps_its_container_contract(
-    kind: str,
-    verdict: str,
-) -> None:
-    """Each real filter rejects its malformed container and preserves its admitted list result."""
+# Stands in an admitted list for the first shelf's GlobalID, minted once the schema is built.
+_MINTED_FIRST = "minted-first-shelf-global-id"
+
+
+def _list_normalizer_payload(kind: str, operator: str, value: object) -> tuple[JSONObject, Filter]:
+    """Post ``probe: {operator: value}`` to a holder whose ``probe`` is ``kind``'s real filter.
+
+    Seeds shelves ``1`` and ``9``; the GlobalID kind alone publishes a Relay shelf node,
+    and its ``[_MINTED_FIRST]`` value is replaced by the first shelf's minted GlobalID.
+    Returns the payload and the declared filter.
+    """
     branch = models.Branch.objects.create(name="Normalizer forms")
     first = models.Shelf.objects.create(branch=branch, code="1")
     models.Shelf.objects.create(branch=branch, code="9")
@@ -95,21 +90,6 @@ def test_each_original_list_normalizer_arm_keeps_its_container_contract(
             fields = []
 
     ConsumerFilter.get_filters()
-    bad: JSONObject | str | int = (
-        {"start": 1, "end": 5}
-        if kind.startswith("csv-")
-        else 42
-        if kind == "globalid-multiple"
-        else "abc"
-    )
-    good: object = [1, 5] if kind == "csv-range" else [] if kind == "in-multiple" else ["1"]
-    operator = (
-        "range"
-        if kind == "csv-range"
-        else "in_"
-        if kind in {"csv-in", "in-multiple", "globalid-multiple"}
-        else "exact"
-    )
     targets: tuple[type[DjangoType], ...] = ()
     node_type: type[DjangoType] | None = None
     if kind == "globalid-multiple":
@@ -130,48 +110,123 @@ def test_each_original_list_normalizer_arm_keeps_its_container_contract(
         fields=("code",),
         targets=targets,
     )
-    if node_type is not None:
-        good = [global_id_for(node_type, saved_pk(first), schema=schema)]
-    where: JSONObject = {"probe": {operator: bad if verdict == "refused" else good}}
-    payload = _post(
-        schema,
-        where,
-        transport="sync",
-        selection="code",
-    )
-    if verdict == "admitted":
-        codes = ["1", "9"] if kind == "in-multiple" else ["1"]
-        assert payload == {"data": {"rows": [{"code": code} for code in codes]}}, payload
-    else:
-        shape = (
-            "CSV membership list"
-            if kind in {"csv-in", "csv-range", "in-multiple"}
-            else "GlobalID list"
-            if kind == "globalid-multiple"
-            else "multiple-choice list"
-        )
-        display = (
-            "dict {'start': 1, 'end': 5}"
-            if kind.startswith("csv-")
-            else "int 42"
-            if kind == "globalid-multiple"
-            else "str 'abc'"
-        )
-        _refused(
-            payload,
-            f"{type(declared).__name__} consumes a list of values for its {declared.field_name!r} input, "
-            f"but received a non-list container ({display}) for the {shape}; send a list "
-            "(generated filter inputs deliver a list after GraphQL coercion).",
-        )
+    if node_type is not None and value == [_MINTED_FIRST]:
+        value = [global_id_for(node_type, saved_pk(first), schema=schema)]
+    payload = _post(schema, {"probe": {operator: value}}, transport="sync", selection="code")
+    return payload, declared
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("supplied", [False, True], ids=["omitted", "minted-list-control"])
-def test_a_required_globalid_list_cleans_omission_as_a_required_field_error(
-    *,
-    supplied: bool,
+@pytest.mark.parametrize(
+    (
+        "kind",
+        "operator",
+        "value",
+        "codes",
+    ),
+    [
+        pytest.param("csv-in", "in_", ["1"], ["1"], id="csv-in"),
+        pytest.param("csv-range", "range", [1, 5], ["1"], id="csv-range"),
+        pytest.param("typed-multiple", "exact", ["1"], ["1"], id="typed-multiple"),
+        pytest.param("all-values-multiple", "exact", ["1"], ["1"], id="all-values-multiple"),
+        pytest.param("in-multiple", "in_", [], ["1", "9"], id="in-multiple"),
+        pytest.param("globalid-multiple", "in_", [_MINTED_FIRST], ["1"], id="globalid-multiple"),
+    ],
+)
+def test_each_original_list_normalizer_arm_admits_its_list_result(
+    kind: str,
+    operator: str,
+    value: object,
+    codes: list[str],
 ) -> None:
-    """An absent required list fails before filtering while a minted list selects its row."""
+    """Each real filter cleans and applies the list it admits; an empty membership filters nothing.
+
+    The malformed containers are
+    ``test_each_original_list_normalizer_arm_refuses_a_non_list_container``.
+    """
+    payload, _declared = _list_normalizer_payload(kind, operator, value)
+    assert payload == {"data": {"rows": [{"code": code} for code in codes]}}, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "kind",
+        "operator",
+        "value",
+        "display",
+        "shape",
+    ),
+    [
+        pytest.param(
+            "csv-in",
+            "in_",
+            {"start": 1, "end": 5},
+            "dict {'start': 1, 'end': 5}",
+            "CSV membership list",
+            id="csv-in",
+        ),
+        pytest.param(
+            "csv-range",
+            "range",
+            {"start": 1, "end": 5},
+            "dict {'start': 1, 'end': 5}",
+            "CSV membership list",
+            id="csv-range",
+        ),
+        pytest.param(
+            "typed-multiple",
+            "exact",
+            "abc",
+            "str 'abc'",
+            "multiple-choice list",
+            id="typed-multiple",
+        ),
+        pytest.param(
+            "all-values-multiple",
+            "exact",
+            "abc",
+            "str 'abc'",
+            "multiple-choice list",
+            id="all-values-multiple",
+        ),
+        pytest.param(
+            "in-multiple",
+            "in_",
+            "abc",
+            "str 'abc'",
+            "CSV membership list",
+            id="in-multiple",
+        ),
+        pytest.param(
+            "globalid-multiple",
+            "in_",
+            42,
+            "int 42",
+            "GlobalID list",
+            id="globalid-multiple",
+        ),
+    ],
+)
+def test_each_original_list_normalizer_arm_refuses_a_non_list_container(
+    kind: str,
+    operator: str,
+    value: object,
+    display: str,
+    shape: str,
+) -> None:
+    """Each real filter refuses a non-list container, naming its class, input and list shape."""
+    payload, declared = _list_normalizer_payload(kind, operator, value)
+    _refused(
+        payload,
+        f"{type(declared).__name__} consumes a list of values for its {declared.field_name!r} input, "
+        f"but received a non-list container ({display}) for the {shape}; send a list "
+        "(generated filter inputs deliver a list after GraphQL coercion).",
+    )
+
+
+def _required_globalid_list_payload(*, supplied: bool) -> JSONObject:
+    """Post ``code: "1"`` to a set whose required ``probe`` list is omitted or names shelf ``1``."""
     branch = models.Branch.objects.create(name="Required global identifiers")
     first = models.Shelf.objects.create(branch=branch, code="1")
     models.Shelf.objects.create(branch=branch, code="9")
@@ -202,26 +257,41 @@ def test_a_required_globalid_list_cleans_omission_as_a_required_field_error(
         where["probe"] = {
             "in_": [global_id_for(RequiredShelfNode, saved_pk(first), schema=schema)],
         }
-    payload = _post(schema, where, transport="sync", selection="code")
-    if supplied:
-        assert payload == {"data": {"rows": [{"code": "1"}]}}, payload
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1, payload
-        error = json_object(payload, "errors", 0)
-        assert error["path"] == ["rows"], payload
-        assert error["extensions"] == {
-            "code": "FILTER_INVALID",
-            "errors": {"probe": [{"message": "This field is required.", "code": "required"}]},
-        }, payload
+    return _post(schema, where, transport="sync", selection="code")
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("verdict", ["admitted", "refused"])
-def test_a_model_choice_membership_override_keeps_its_json_container_contract(
-    verdict: str,
-) -> None:
-    """The generated model-choice wrapper cleans saved keys and refuses a scalar before form binding."""
+def test_a_required_globalid_list_cleans_omission_as_a_required_field_error() -> None:
+    """An absent required list fails the form before filtering, keyed on the list's own input.
+
+    Its minted-list control is ``test_a_required_globalid_list_selects_the_row_a_minted_list_names``.
+    """
+    payload = _required_globalid_list_payload(supplied=False)
+    assert payload["data"] is None, payload
+    assert len(json_list(payload, "errors")) == 1, payload
+    error = json_object(payload, "errors", 0)
+    assert error["path"] == ["rows"], payload
+    assert error["extensions"] == {
+        "code": "FILTER_INVALID",
+        "errors": {"probe": [{"message": "This field is required.", "code": "required"}]},
+    }, payload
+
+
+@pytest.mark.django_db
+def test_a_required_globalid_list_selects_the_row_a_minted_list_names() -> None:
+    """A supplied minted list satisfies the required list and selects its row."""
+    payload = _required_globalid_list_payload(supplied=True)
+    assert payload == {"data": {"rows": [{"code": "1"}]}}, payload
+
+
+def _model_choice_membership_payload(
+    value_of: Callable[[object], object],
+) -> tuple[JSONObject, list[str], object, type[FilterSet]]:
+    """Post ``category: {in_: value_of(key)}`` to an override-built model-choice ``in`` filter.
+
+    Returns the payload, the names of the first category's items, its saved key and
+    the set.
+    """
     seed_data(1)
     categories = list(product_models.Category.objects.order_by("pk")[:2])
     assert len(categories) == 2
@@ -247,18 +317,30 @@ def test_a_model_choice_membership_override_keeps_its_json_container_contract(
     assert expected
     assert product_models.Item.objects.filter(category=other).exists()
     key = saved_pk(category)
-    value: object = [key] if verdict == "admitted" else key
     schema = _schema(ItemChoiceFilter, product_models.Item, transport="sync", fields=("name",))
+    payload = _post(schema, {"category": {"in_": value_of(key)}}, transport="sync")
+    return payload, expected, key, ItemChoiceFilter
 
-    payload = _post(schema, {"category": {"in_": value}}, transport="sync")
 
-    if verdict == "admitted":
-        assert payload == {"data": {"rows": [{"name": name} for name in expected]}}, payload
-    else:
-        leaf = ItemChoiceFilter.get_filters()["category__in"]
-        _refused(
-            payload,
-            f"{type(leaf).__name__} consumes a list of values for its 'category' input, "
-            f"but received a non-list container (int {key}) for the model-choice list; send a list "
-            "(generated filter inputs deliver a list after GraphQL coercion).",
-        )
+@pytest.mark.django_db
+def test_a_model_choice_membership_override_cleans_a_list_of_saved_keys() -> None:
+    """The generated model-choice wrapper cleans a list of saved keys into the category's items.
+
+    The scalar refusal is
+    ``test_a_model_choice_membership_override_refuses_a_scalar_before_form_binding``.
+    """
+    payload, expected, _key, _set = _model_choice_membership_payload(lambda key: [key])
+    assert payload == {"data": {"rows": [{"name": name} for name in expected]}}, payload
+
+
+@pytest.mark.django_db
+def test_a_model_choice_membership_override_refuses_a_scalar_before_form_binding() -> None:
+    """The generated model-choice wrapper refuses a bare saved key as a non-list container."""
+    payload, _expected, key, item_choice_filter = _model_choice_membership_payload(lambda key: key)
+    leaf = item_choice_filter.get_filters()["category__in"]
+    _refused(
+        payload,
+        f"{type(leaf).__name__} consumes a list of values for its 'category' input, "
+        f"but received a non-list container (int {key}) for the model-choice list; send a list "
+        "(generated filter inputs deliver a list after GraphQL coercion).",
+    )

@@ -716,47 +716,15 @@ def test_nested_datetime_range_widgets_keep_each_supplied_axis(
     assert payload == _expected(expected), payload
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("mapping", ["dict", "querydict-prefix"], ids=["dict", "querydict-prefix"])
-@pytest.mark.parametrize("empty_permitted", [False, True], ids=["ordinary", "empty-permitted"])
-@pytest.mark.parametrize("side", ["start", "end"])
-@pytest.mark.parametrize(
-    ("zone", "bound", "expected"),
-    [
-        pytest.param("UTC", "0001-01-01T00:30:00+01:00", None, id="utc-before-year-one"),
-        pytest.param("UTC", "9999-12-31T23:30:00-01:00", None, id="utc-past-year-9999"),
-        pytest.param(
-            "America/New_York",
-            "0001-01-01T00:30:00+00:00",
-            None,
-            id="new-york-year-one-in-utc",
-        ),
-        pytest.param(
-            "UTC",
-            "0001-01-01T00:30:00+00:00",
-            {"start": _NAMES, "end": ()},
-            id="utc-year-one-in-utc",
-        ),
-    ],
-)
-def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
+def _nested_split_range_payload(
     mapping: str,
     side: str,
     zone: str,
     bound: str,
-    expected: Mapping[str, tuple[str, ...]] | None,
-    record_compiled_sql: RecordCompiledSql,
     *,
     empty_permitted: bool,
-) -> None:
-    """A bound whose wall clock in the current time zone leaves years 1..9999 is refused.
-
-    The nested ``SplitDateTimeWidget`` splits each bound into the current time zone's date
-    and time as the form reads it, which it cannot do for a datetime whose wall clock there
-    falls in year 0 or 10000: ``FILTER_INVALID`` keyed to ``span``, ``invalid`` ("Enter a
-    value the current time zone can represent."), even for ``0001-01-01T00:30:00+00:00``,
-    which filters under ``UTC``.
-    """
+) -> JSONObject:
+    """Post ``bound`` as the ``span`` range's ``side`` through the nested split widgets in ``zone``."""
     _branches()
 
     class RangeFilter(FilterSet):
@@ -768,13 +736,52 @@ def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
             form = _data_form(mapping, empty_permitted=empty_permitted)
 
     schema = _schema(RangeFilter, ranged=True)
-    recorded = record_compiled_sql()
     with override_settings(TIME_ZONE=zone):
-        payload = _range_post(schema, *((bound, None) if side == "start" else (None, bound)))
+        return _range_post(schema, *((bound, None) if side == "start" else (None, bound)))
 
-    if expected is not None:
-        assert payload == _expected(expected[side]), payload
-        return
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mapping", ["dict", "querydict-prefix"], ids=["dict", "querydict-prefix"])
+@pytest.mark.parametrize("empty_permitted", [False, True], ids=["ordinary", "empty-permitted"])
+@pytest.mark.parametrize("side", ["start", "end"])
+@pytest.mark.parametrize(
+    ("zone", "bound"),
+    [
+        pytest.param("UTC", "0001-01-01T00:30:00+01:00", id="utc-before-year-one"),
+        pytest.param("UTC", "9999-12-31T23:30:00-01:00", id="utc-past-year-9999"),
+        pytest.param(
+            "America/New_York",
+            "0001-01-01T00:30:00+00:00",
+            id="new-york-year-one-in-utc",
+        ),
+    ],
+)
+def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
+    mapping: str,
+    side: str,
+    zone: str,
+    bound: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    empty_permitted: bool,
+) -> None:
+    """A bound whose wall clock in the current time zone leaves years 1..9999 is refused.
+
+    The nested ``SplitDateTimeWidget`` splits each bound into the current time zone's date
+    and time as the form reads it, which it cannot do for a datetime whose wall clock there
+    falls in year 0 or 10000: ``FILTER_INVALID`` keyed to ``span``, ``invalid`` ("Enter a
+    value the current time zone can represent."), even for ``0001-01-01T00:30:00+00:00``,
+    which filters under ``UTC``
+    (``test_a_nested_split_range_bound_the_zone_presents_filters_the_rows``).
+    """
+    recorded = record_compiled_sql()
+    payload = _nested_split_range_payload(
+        mapping,
+        side,
+        zone,
+        bound,
+        empty_permitted=empty_permitted,
+    )
     refusal = {"message": "Enter a value the current time zone can represent.", "code": "invalid"}
     assert payload == {
         "data": None,
@@ -788,6 +795,31 @@ def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
         ],
     }, payload
     assert tables_named(recorded, *app_tables()) == [], recorded
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mapping", ["dict", "querydict-prefix"], ids=["dict", "querydict-prefix"])
+@pytest.mark.parametrize("empty_permitted", [False, True], ids=["ordinary", "empty-permitted"])
+@pytest.mark.parametrize(("side", "names"), [("start", _NAMES), ("end", ())], ids=["start", "end"])
+def test_a_nested_split_range_bound_the_zone_presents_filters_the_rows(
+    mapping: str,
+    side: str,
+    names: tuple[str, ...],
+    *,
+    empty_permitted: bool,
+) -> None:
+    """``0001-01-01T00:30:00+00:00`` is year one in ``UTC``, so the nested widgets filter by it.
+
+    As a start bound it keeps every branch, as an end bound none.
+    """
+    payload = _nested_split_range_payload(
+        mapping,
+        side,
+        "UTC",
+        "0001-01-01T00:30:00+00:00",
+        empty_permitted=empty_permitted,
+    )
+    assert payload == _expected(names), payload
 
 
 @pytest.mark.django_db
@@ -1042,9 +1074,14 @@ def test_split_datetime_widgets_bound_to_their_text_are_a_masked_decompress_erro
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("ownership", ["disabled", "physical"], ids=["disabled", "physical"])
+@pytest.mark.parametrize(
+    ("ownership", "names"),
+    [("disabled", ("Alpha", "Beta")), ("physical", ("Beta", "Gamma"))],
+    ids=["disabled", "physical"],
+)
 def test_a_split_widget_leaves_disabled_and_explicit_physical_values_in_control(
     ownership: str,
+    names: tuple[str, ...],
 ) -> None:
     """Disabled and fully physical input never decomposes the ignored canonical list."""
     _branches()
@@ -1093,8 +1130,7 @@ def test_a_split_widget_leaves_disabled_and_explicit_physical_values_in_control(
             return queryset.filter(name__in=value)
 
     payload = _post(_schema(DisabledFilter), {"pick": ["Gamma", "unread", "too-many"]})
-    expected = ("Alpha", "Beta") if ownership == "disabled" else ("Beta", "Gamma")
-    assert payload == _expected(expected), payload
+    assert payload == _expected(names), payload
 
 
 def _branch_sql(sqls: Sequence[str]) -> list[str]:
@@ -1107,17 +1143,13 @@ def _branch_sql(sqls: Sequence[str]) -> list[str]:
     ]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "outcome",
-    ["accepted", "invalid-choice", "permission-refusal"],
-    ids=["accepted", "invalid-choice", "permission-refusal"],
-)
-def test_all_values_choices_are_read_once_at_validation_and_never_before_permission(
+def _all_values_choices_payload(
     record_compiled_sql: RecordCompiledSql,
-    outcome: str,
-) -> None:
-    """Choice materialization follows permission and runs once for accepted or invalid values."""
+    pick: str,
+    *,
+    permitted: bool,
+) -> tuple[JSONObject, list[str]]:
+    """Post ``pick`` to an ``AllValuesFilter`` gated by ``permitted``; return the branch reads."""
     _branches()
 
     class ChoicesFilter(FilterSet):
@@ -1128,25 +1160,57 @@ def test_all_values_choices_are_read_once_at_validation_and_never_before_permiss
             fields = []
 
         def check_pick_permission(self, _request: object) -> bool:
-            return outcome != "permission-refusal"
+            return permitted
 
     schema = _schema(ChoicesFilter)
     sqls = record_compiled_sql()
-    payload = _post(schema, {"pick": "Unknown" if outcome == "invalid-choice" else "Alpha"})
-    if outcome == "accepted":
-        assert payload == _expected(("Alpha",)), payload
-        assert len(_branch_sql(sqls)) == 2, sqls
-    else:
-        assert payload["data"] is None, payload
-        assert "errors" in payload, payload
-        if outcome == "invalid-choice":
-            assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
-        else:
-            assert json_at(payload, "errors", 0, "message") == (
-                "Not authorized to use pick on ChoicesFilter."
-            ), payload
-            assert json_at(payload, "errors", 0, "path") == ["rows"], payload
-        assert len(_branch_sql(sqls)) == (1 if outcome == "invalid-choice" else 0), sqls
+    payload = _post(schema, {"pick": pick})
+    return payload, _branch_sql(sqls)
+
+
+@pytest.mark.django_db
+def test_all_values_choices_are_read_once_at_validation_for_an_accepted_value(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An admitted choice costs one choices read at validation beside the row read."""
+    payload, branch_sql = _all_values_choices_payload(record_compiled_sql, "Alpha", permitted=True)
+    assert payload == _expected(("Alpha",)), payload
+    assert len(branch_sql) == 2, branch_sql
+
+
+@pytest.mark.django_db
+def test_all_values_choices_are_read_once_at_validation_for_an_invalid_choice(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A value outside the choices is refused after the one choices read, before any row read."""
+    payload, branch_sql = _all_values_choices_payload(
+        record_compiled_sql,
+        "Unknown",
+        permitted=True,
+    )
+    assert payload["data"] is None, payload
+    assert "errors" in payload, payload
+    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+    assert len(branch_sql) == 1, branch_sql
+
+
+@pytest.mark.django_db
+def test_all_values_choices_are_never_read_before_a_permission_refusal(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A denied filter is refused by its gate before the choices are materialized."""
+    payload, branch_sql = _all_values_choices_payload(
+        record_compiled_sql,
+        "Alpha",
+        permitted=False,
+    )
+    assert payload["data"] is None, payload
+    assert "errors" in payload, payload
+    assert json_at(payload, "errors", 0, "message") == (
+        "Not authorized to use pick on ChoicesFilter."
+    ), payload
+    assert json_at(payload, "errors", 0, "path") == ["rows"], payload
+    assert len(branch_sql) == 0, branch_sql
 
 
 @pytest.mark.django_db

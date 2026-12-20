@@ -101,19 +101,12 @@ def _filter_class(name: str, model: type[models.Model], fields: object) -> type[
     return declared
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "case",
-    [
-        "union",
-        "empty",
-        "missing",
-        "mixed",
-        "malformed-index",
-    ],
-)
-def test_generated_forward_fk_membership_decodes_the_whole_requested_list(case: str) -> None:
-    """A generated Relay Shelf membership unions whole IDs, while empty/missing inputs stay restrictive."""
+def _forward_membership_payload(case: str) -> tuple[JSONObject, list[str]]:
+    """Post ``case``'s Shelf GlobalID list to a generated Book ``shelf`` membership leaf.
+
+    Shelves ``A``-``C`` each hold one book; the ``missing`` id names a deleted shelf.
+    Returns the payload and the root ``library_book`` statements.
+    """
     branch = library_models.Branch.objects.create(name="Forward Membership")
     shelves = [
         library_models.Shelf.objects.create(code=code, branch=branch) for code in ("A", "B", "C")
@@ -141,12 +134,6 @@ def test_generated_forward_fk_membership_decodes_the_whole_requested_list(case: 
         "mixed": [first, missing],
         "malformed-index": [first, "not-a-globalid"],
     }
-    expected = {
-        "union": ["book-a", "book-b"],
-        "empty": [],
-        "missing": [],
-        "mixed": ["book-a"],
-    }
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
@@ -155,22 +142,49 @@ def test_generated_forward_fk_membership_decodes_the_whole_requested_list(case: 
                 "where": published_where(schema, ("shelf", "in_"), values[case]),
             },
         )
-    if case == "malformed-index":
-        assert payload["data"] is None
-        assert len(json_list(payload, "errors")) == 1
-        assert json_at(payload, "errors", 0, "path") == ["rows"]
-        assert json_at(payload, "errors", 0, "extensions", "code") == "GLOBALID_INVALID"
-        assert json_str(payload, "errors", 0, "message") == (
-            "Invalid GlobalID: 'not-a-globalid' is not a valid GlobalID (malformed "
-            "base64 or not a 'type_name:node_id' shape) at index 1."
-        )
-        assert _root_sql(captured, "library_book") == []
-    else:
-        assert payload == {
-            "data": {"rows": {"edges": [{"node": {"title": title}} for title in expected[case]]}},
-        }
-        if expected[case]:
-            assert len(_root_sql(captured, "library_book")) == 1
+    return payload, _root_sql(captured, "library_book")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("case", "titles", "statements"),
+    [
+        pytest.param("union", ["book-a", "book-b"], 1, id="union"),
+        pytest.param("empty", [], 0, id="empty"),
+        pytest.param("missing", [], 1, id="missing"),
+        pytest.param("mixed", ["book-a"], 1, id="mixed"),
+    ],
+)
+def test_generated_forward_fk_membership_decodes_the_whole_requested_list(
+    case: str,
+    titles: list[str],
+    statements: int,
+) -> None:
+    """A generated Relay Shelf membership unions whole IDs, while empty/missing inputs stay restrictive.
+
+    An empty list reads no book row; every other list one root query. The malformed
+    member is ``test_generated_forward_fk_membership_refuses_a_malformed_member_by_its_index``.
+    """
+    payload, book_sql = _forward_membership_payload(case)
+    assert payload == {
+        "data": {"rows": {"edges": [{"node": {"title": title}} for title in titles]}},
+    }
+    assert len(book_sql) == statements, book_sql
+
+
+@pytest.mark.django_db
+def test_generated_forward_fk_membership_refuses_a_malformed_member_by_its_index() -> None:
+    """A malformed member refuses the whole list, naming its index, before any book row is read."""
+    payload, book_sql = _forward_membership_payload("malformed-index")
+    assert payload["data"] is None
+    assert len(json_list(payload, "errors")) == 1
+    assert json_at(payload, "errors", 0, "path") == ["rows"]
+    assert json_at(payload, "errors", 0, "extensions", "code") == "GLOBALID_INVALID"
+    assert json_str(payload, "errors", 0, "message") == (
+        "Invalid GlobalID: 'not-a-globalid' is not a valid GlobalID (malformed "
+        "base64 or not a 'type_name:node_id' shape) at index 1."
+    )
+    assert book_sql == []
 
 
 def _foreign_object_schema(
@@ -413,25 +427,18 @@ def _to_field_inputs(
     return published_where(schema, path, values[case]), expected[case]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "case",
-    [
-        "exact",
-        "membership",
-        "empty",
-        "missing",
-        "mixed",
-    ],
-)
-def test_generated_to_field_traversal_uses_pk_qualified_correlated_predicates(case: str) -> None:
-    """Decode Genre.pk across the stored Genre.name link inside one row-preserving predicate."""
+def _to_field_traversal(case: str) -> tuple[JSONObject, JSONObject, list[str]]:
+    """Post ``case``'s flat generated ``favoring_profiles_favorite_genre`` input.
+
+    Returns the payload, the payload the expected genres answer, and the root
+    ``library_genre`` statements.
+    """
     first, second, gone = _to_field_rows()
     schema, genre_type = _to_field_schema("generated")
     where, expected = _to_field_inputs(schema, genre_type, first, second, gone, case, nested=False)
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, _document(schema, "id name"), variables={"where": where})
-    assert payload == {
+    answer: JSONObject = {
         "data": {
             "rows": {
                 "edges": [
@@ -441,19 +448,47 @@ def test_generated_to_field_traversal_uses_pk_qualified_correlated_predicates(ca
             },
         },
     }
-    if expected:
-        sql = _root_sql(captured, "library_genre")
-        assert len(sql) == 1, captured.captured_queries
-        # These hook-free, undeclared hops stay on the generated candidate adapter.
-        # Registration alone does not add the scoped branch visibility pipeline.
-        assert sql[0].upper().count("EXISTS") == 1, sql
-        assert "DISTINCT" not in sql[0].upper(), sql
-        predicate = sql[0].split(" WHERE ", 1)[1]
-        assert '"favorite_genre_id"' in predicate, sql
-        assert '"name"' in predicate, sql
-        assert '"library_genre"."id"' in predicate, sql
-        outer = sql[0].split(" WHERE ", 1)[0]
-        assert " JOIN " not in outer.upper(), sql
+    return payload, answer, _root_sql(captured, "library_genre")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exact",
+        "membership",
+        "missing",
+        "mixed",
+    ],
+)
+def test_generated_to_field_traversal_uses_pk_qualified_correlated_predicates(case: str) -> None:
+    """Decode Genre.pk across the stored Genre.name link inside one row-preserving predicate.
+
+    A deleted genre's id runs the same predicate and matches nothing; an empty list is
+    ``test_generated_to_field_traversal_answers_an_empty_membership_without_a_predicate``.
+    """
+    payload, answer, sql = _to_field_traversal(case)
+    assert payload == answer
+    assert len(sql) == 1, sql
+    # These hook-free, undeclared hops stay on the generated candidate adapter.
+    # Registration alone does not add the scoped branch visibility pipeline.
+    assert sql[0].upper().count("EXISTS") == 1, sql
+    assert "DISTINCT" not in sql[0].upper(), sql
+    predicate = sql[0].split(" WHERE ", 1)[1]
+    assert '"favorite_genre_id"' in predicate, sql
+    assert '"name"' in predicate, sql
+    assert '"library_genre"."id"' in predicate, sql
+    outer = sql[0].split(" WHERE ", 1)[0]
+    assert " JOIN " not in outer.upper(), sql
+
+
+@pytest.mark.django_db
+def test_generated_to_field_traversal_answers_an_empty_membership_without_a_predicate() -> None:
+    """An empty membership list matches no genre from one root query running no correlated EXISTS."""
+    payload, answer, sql = _to_field_traversal("empty")
+    assert payload == answer == {"data": {"rows": {"edges": []}}}
+    assert len(sql) == 1, sql
+    assert "EXISTS" not in sql[0].upper(), sql
 
 
 @pytest.mark.django_db
@@ -488,8 +523,7 @@ def test_declared_to_field_branch_keeps_the_child_primary_key_comparison(
             },
         },
     }
-    if expected:
-        assert len(_root_sql(captured, "library_genre")) == 1
+    assert len(_root_sql(captured, "library_genre")) == 1
 
 
 @pytest.mark.django_db

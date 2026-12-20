@@ -453,105 +453,188 @@ def test_an_absent_raw_form_list_leaf_through_a_forward_placeholder_is_a_no_op(
     assert tables_named(sql, "library_shelf") == [], sql
 
 
+_PIPELINE_LEAVES = [
+    pytest.param("model-column", "match", id="model-column"),
+    pytest.param("annotation", "match", id="annotation"),
+    pytest.param("annotation-list", ["match"], id="annotation-list"),
+    pytest.param("annotation-range", {"start": "a", "end": "z"}, id="annotation-range"),
+]
+
+# The pipelines' universe reads beside a refused ``rows``: the sync pipeline stops at the
+# refusal; the async one runs the sibling ``allRows`` beside ``rows`` and graphql-core's
+# ``gather_with_cancel`` cancels it when ``rows`` refuses, so whether its worker thread
+# compiled the universe read first is the event loop's scheduling.
+_REFUSED_UNIVERSE_READS = [
+    pytest.param("sync", {0}, id="sync"),
+    pytest.param("async", {0, 1}, id="async"),
+]
+
+
+def _book_statements(sql: list[str]) -> tuple[list[str], list[str]]:
+    """Assert every statement reads a book row; return the filtered and the universe reads."""
+    assert len(_table_sql(sql, "library_book")) == len(sql), sql
+    filtered = [statement for statement in sql if " WHERE " in statement]
+    universe = [statement for statement in sql if " WHERE " not in statement]
+    return filtered, universe
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("leaf", "value"), _PIPELINE_LEAVES)
+@pytest.mark.parametrize(("transport", "universe_reads"), _REFUSED_UNIVERSE_READS)
+def test_a_pipeline_leaf_through_a_forward_placeholder_refuses_when_supplied(
+    record_compiled_sql: RecordCompiledSql,
+    leaf: str,
+    value: object,
+    transport: str,
+    universe_reads: set[int],
+) -> None:
+    """Both pipelines refuse a supplied walked leaf as the unresolved branch, reading no branch row.
+
+    A column only a target type's ``get_queryset`` could annotate is refused the same way
+    a stored column is, before any comparison is prepared from the branch's rows. An
+    absent leaf is
+    ``test_an_absent_pipeline_leaf_through_a_forward_placeholder_is_a_no_op``.
+    """
+    _world()
+    filterset = _forward_placeholder(leaf=leaf)
+    schema = _holder(filterset, model=models.Book, label="title", transport=transport)
+    sql = record_compiled_sql()
+    payload = _post(
+        schema,
+        {"title": "alpha", "shelf_leaf": value},
+        label="title",
+        transport=transport,
+    )
+    _refused(payload, _message(filterset, "shelf"))
+    filtered, universe = _book_statements(sql)
+    assert filtered == [], sql
+    assert len(universe) in universe_reads, sql
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("leaf", "value"),
+    "leaf",
     [
-        ("model-column", "match"),
-        ("annotation", "match"),
-        ("annotation-list", ["match"]),
-        ("annotation-range", {"start": "a", "end": "z"}),
-    ],
-    ids=[
         "model-column",
         "annotation",
         "annotation-list",
         "annotation-range",
     ],
 )
-@pytest.mark.parametrize("supplied", [True, False], ids=["supplied", "absent"])
 @pytest.mark.parametrize("transport", ["sync", "async"])
-def test_a_pipeline_leaf_through_a_forward_placeholder_refuses_only_when_supplied(
+def test_an_absent_pipeline_leaf_through_a_forward_placeholder_is_a_no_op(
     record_compiled_sql: RecordCompiledSql,
     leaf: str,
-    value: object,
     transport: str,
-    *,
-    supplied: bool,
 ) -> None:
-    """Both pipelines refuse a supplied walked leaf as the unresolved branch; an absent one is a no-op.
-
-    A column only a target type's ``get_queryset`` could annotate is refused the same way
-    a stored column is, before any comparison is prepared from the branch's rows.
-    """
+    """An absent walked leaf derives nothing: one filtered root read and one universe read."""
     _world()
     filterset = _forward_placeholder(leaf=leaf)
     schema = _holder(filterset, model=models.Book, label="title", transport=transport)
-    where: JSONObject = {"title": "alpha"} | ({"shelf_leaf": value} if supplied else {})
     sql = record_compiled_sql()
-    payload = _post(schema, where, label="title", transport=transport)
-    if supplied:
-        _refused(payload, _message(filterset, "shelf"))
-    else:
-        assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
-    # No branch row is ever read, and a refused ``rows`` reads nothing: every statement is a
-    # book read, the filtered root only when the leaf is absent.
-    assert len(_table_sql(sql, "library_book")) == len(sql), sql
-    filtered = [statement for statement in sql if " WHERE " in statement]
-    universe = [statement for statement in sql if " WHERE " not in statement]
-    assert len(filtered) == (0 if supplied else 1), sql
-    if supplied and transport == "async":
-        # The async pipeline runs the sibling ``allRows`` beside ``rows``; graphql-core's
-        # ``gather_with_cancel`` cancels it when ``rows`` refuses, so whether its worker
-        # thread compiled the universe read first is the event loop's scheduling.
-        assert len(universe) <= 1, sql
-    else:
-        # The sync pipeline stops at the refusal; an absent leaf reads the universe too.
-        assert len(universe) == (0 if supplied else 1), sql
+    payload = _post(schema, {"title": "alpha"}, label="title", transport=transport)
+    assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
+    filtered, universe = _book_statements(sql)
+    assert (len(filtered), len(universe)) == (1, 1), sql
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mode", ["direct", "sync", "async"])
-@pytest.mark.parametrize("leaf", ["model-column", "annotation"])
-@pytest.mark.parametrize("default", ["match", ""], ids=["active-default", "empty-default"])
-def test_an_own_form_default_through_a_forward_placeholder_refuses_only_when_active(
+# (wire transport, whether the set binds as a direct consumer form) per mode.
+_DEFAULT_MODES = [
+    pytest.param("sync", True, id="direct"),
+    pytest.param("sync", False, id="sync"),
+    pytest.param("async", False, id="async"),
+]
+
+# The same modes with the universe reads beside a refused ``rows`` (``_REFUSED_UNIVERSE_READS``).
+_REFUSED_DEFAULT_MODES = [
+    pytest.param("sync", True, {0}, id="direct"),
+    pytest.param("sync", False, {0}, id="sync"),
+    pytest.param("async", False, {0, 1}, id="async"),
+]
+
+
+def _own_default_payload(
     record_compiled_sql: RecordCompiledSql,
-    mode: str,
     leaf: str,
     default: str,
-) -> None:
-    """An omitted shipped CharFilter reads its own form's cleaned default before deriving the hop."""
+    transport: str,
+    *,
+    direct: bool,
+) -> tuple[JSONObject, type[FilterSet], list[str]]:
+    """Post ``title: alpha`` to a set whose omitted own ``shelf`` leaf defaults to ``default``."""
     _world()
     filterset = _forward_placeholder(leaf=leaf, default=default)
-    transport = "async" if mode == "async" else "sync"
     schema = _holder(
         filterset,
         model=models.Book,
         label="title",
-        direct=mode == "direct",
+        direct=direct,
         transport=transport,
     )
     sql = record_compiled_sql()
     payload = _post(schema, {"title": "alpha"}, label="title", transport=transport)
-    if default:
-        _refused(payload, _message(filterset, "shelf"))
-    else:
-        assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
-    assert len(_table_sql(sql, "library_book")) == len(sql), sql
-    filtered = [statement for statement in sql if " WHERE " in statement]
-    universe = [statement for statement in sql if " WHERE " not in statement]
-    assert len(filtered) == (0 if default else 1), sql
-    if default and transport == "async":
-        assert len(universe) <= 1, sql
-    else:
-        assert len(universe) == (0 if default else 1), sql
+    return payload, filterset, sql
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(("transport", "direct", "universe_reads"), _REFUSED_DEFAULT_MODES)
+@pytest.mark.parametrize("leaf", ["model-column", "annotation"])
+def test_an_active_own_form_default_through_a_forward_placeholder_refuses(
+    record_compiled_sql: RecordCompiledSql,
+    transport: str,
+    leaf: str,
+    universe_reads: set[int],
+    *,
+    direct: bool,
+) -> None:
+    """An omitted shipped CharFilter reads its own form's cleaned default before deriving the hop.
+
+    A constraining default derives the unresolved branch and refuses, reading no filtered
+    root. An empty default is
+    ``test_an_empty_own_form_default_through_a_forward_placeholder_is_a_no_op``.
+    """
+    payload, filterset, sql = _own_default_payload(
+        record_compiled_sql,
+        leaf,
+        "match",
+        transport,
+        direct=direct,
+    )
+    _refused(payload, _message(filterset, "shelf"))
+    filtered, universe = _book_statements(sql)
+    assert filtered == [], sql
+    assert len(universe) in universe_reads, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("transport", "direct"), _DEFAULT_MODES)
+@pytest.mark.parametrize("leaf", ["model-column", "annotation"])
+def test_an_empty_own_form_default_through_a_forward_placeholder_is_a_no_op(
+    record_compiled_sql: RecordCompiledSql,
+    transport: str,
+    leaf: str,
+    *,
+    direct: bool,
+) -> None:
+    """An empty own default constrains nothing: one filtered root read and one universe read."""
+    payload, _filterset, sql = _own_default_payload(
+        record_compiled_sql,
+        leaf,
+        "",
+        transport,
+        direct=direct,
+    )
+    assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
+    filtered, universe = _book_statements(sql)
+    assert (len(filtered), len(universe)) == (1, 1), sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("transport", "universe_reads"), _REFUSED_UNIVERSE_READS)
 def test_native_invalid_input_precedes_an_own_form_default_through_a_forward_placeholder(
     record_compiled_sql: RecordCompiledSql,
     transport: str,
+    universe_reads: set[int],
 ) -> None:
     """An invalid required root leaf refuses validation before probing the cleaned annotation default."""
     _world()
@@ -568,9 +651,9 @@ def test_native_invalid_input_precedes_an_own_form_default_through_a_forward_pla
         "code": "FILTER_INVALID",
         "errors": {"title": [{"message": "This field is required.", "code": "required"}]},
     }, payload
-    assert len(_table_sql(sql, "library_book")) == len(sql), sql
-    assert all(" WHERE " not in statement for statement in sql), sql
-    assert len(_table_sql(sql, "library_book")) <= (1 if transport == "async" else 0), sql
+    filtered, universe = _book_statements(sql)
+    assert filtered == [], sql
+    assert len(universe) in universe_reads, sql
 
 
 @pytest.mark.django_db
@@ -610,33 +693,36 @@ def test_raw_form_inactive_copy_never_derives_its_unresolved_child_branch(
     assert payload == _expected(["alpha", "beta", "gamma"]), payload
 
 
+def _unresolved_branch_set(shape: str) -> tuple[type[FilterSet], tuple[type[DjangoType], ...]]:
+    """A Branch set holding an unresolved ``shape`` relation, and the targets it publishes."""
+    if shape == "missing-type":
+        return _branch_filter(), ()
+    filterset, _child = _placeholder(projected=shape == "projected-child")
+    return filterset, (_target(),)
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "missing-type",
-        "forward-placeholder",
-        "plain-child",
-        "projected-child",
-    ],
-)
+@pytest.mark.parametrize("shape", ["missing-type", "plain-child", "projected-child"])
 def test_an_inactive_unresolved_relation_does_not_block_the_parents_own_leaf(shape: str) -> None:
-    """A root's own scalar predicate stays usable without resolving an unrelated branch."""
+    """A root's own scalar predicate stays usable without resolving an unrelated branch.
+
+    The forward placeholder is
+    ``test_an_inactive_forward_placeholder_does_not_block_the_parents_own_leaf``.
+    """
     _world()
-    if shape == "forward-placeholder":
-        filterset = _forward_placeholder()
-        schema = _holder(filterset, model=models.Book, label="title")
-        payload = _post(schema, {"title": "alpha"}, label="title")
-        assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
-    else:
-        if shape == "missing-type":
-            filterset = _branch_filter()
-            targets: tuple[type[DjangoType], ...] = ()
-        else:
-            filterset, _child = _placeholder(projected=shape == "projected-child")
-            targets = (_target(),)
-        payload = _post(_holder(filterset, targets=targets), {"name": "alpha"})
-        assert payload == _expected(["alpha"]), payload
+    filterset, targets = _unresolved_branch_set(shape)
+    payload = _post(_holder(filterset, targets=targets), {"name": "alpha"})
+    assert payload == _expected(["alpha"]), payload
+
+
+@pytest.mark.django_db
+def test_an_inactive_forward_placeholder_does_not_block_the_parents_own_leaf() -> None:
+    """A Book root's own ``title`` predicate stays usable beside an unresolved forward branch."""
+    _world()
+    filterset = _forward_placeholder()
+    schema = _holder(filterset, model=models.Book, label="title")
+    payload = _post(schema, {"title": "alpha"}, label="title")
+    assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
 
 
 @pytest.mark.django_db(transaction=True)
@@ -907,10 +993,8 @@ def test_one_declared_hop_runs_its_target_scope_once_however_many_branches_and_l
     assert len(_table_sql(sql, "library_genre")) == len(expected_runs), sql
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("direct", [False, True], ids=["validated-apply", "consumer-qs"])
-def test_a_full_consumer_form_keeps_its_required_copy_validation_contract(*, direct: bool) -> None:
-    """Apply refuses the required unnamed field; a direct queryset preserves upstream invalid-form rows."""
+def _full_consumer_form_payload(*, direct: bool) -> JSONObject:
+    """Post ``{}`` to a set whose ``get_form_class`` is upstream's, over a required child copy."""
     _world()
 
     class RequiredShelf(FilterSet):
@@ -931,23 +1015,37 @@ def test_a_full_consumer_form_keeps_its_required_copy_validation_contract(*, dir
         def get_form_class(self) -> type[forms.Form]:
             return BaseFilterSet.get_form_class(self)
 
-    payload = _post(_holder(FullConsumerForm, targets=(_target(),), direct=direct), {})
-    if direct:
-        assert payload == _expected(["alpha", "beta", "gamma"]), payload
-    else:
-        assert json_at(payload, "data") is None, payload
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1, payload
-        assert json_at(errors[0], "message") == "Invalid filter input", payload
-        assert json_at(errors[0], "path") == ["rows"], payload
-        assert json_at(errors[0], "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {
-                "shelves__code_required": [
-                    {"message": "This field is required.", "code": "required"},
-                ],
-            },
-        }, payload
+    return _post(_holder(FullConsumerForm, targets=(_target(),), direct=direct), {})
+
+
+@pytest.mark.django_db
+def test_a_full_consumer_form_keeps_its_required_copy_validation_contract() -> None:
+    """Apply refuses the required unnamed field the full consumer form holds.
+
+    A direct queryset keeps upstream's invalid-form rows
+    (``test_a_full_consumer_form_queryset_keeps_upstreams_rows_for_an_invalid_form``).
+    """
+    payload = _full_consumer_form_payload(direct=False)
+    assert json_at(payload, "data") is None, payload
+    errors = json_list(payload, "errors")
+    assert len(errors) == 1, payload
+    assert json_at(errors[0], "message") == "Invalid filter input", payload
+    assert json_at(errors[0], "path") == ["rows"], payload
+    assert json_at(errors[0], "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {
+            "shelves__code_required": [
+                {"message": "This field is required.", "code": "required"},
+            ],
+        },
+    }, payload
+
+
+@pytest.mark.django_db
+def test_a_full_consumer_form_queryset_keeps_upstreams_rows_for_an_invalid_form() -> None:
+    """A direct ``.qs`` over the same invalid form answers every row, as django-filter does."""
+    payload = _full_consumer_form_payload(direct=True)
+    assert payload == _expected(["alpha", "beta", "gamma"]), payload
 
 
 @pytest.mark.django_db
@@ -997,8 +1095,13 @@ def _desk_world() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("direct", [False, True], ids=["pipeline", "direct-form"])
-@pytest.mark.parametrize("edit", [False, True], ids=["unchanged", "instance-edit"])
+@pytest.mark.parametrize(
+    ("edit", "names"),
+    [(False, []), (True, ["alpha"])],
+    ids=["unchanged", "instance-edit"],
+)
 def test_a_consumer_constructor_edits_the_same_deferred_copy_the_request_runs(
+    names: list[str],
     *,
     direct: bool,
     edit: bool,
@@ -1048,7 +1151,7 @@ def test_a_consumer_constructor_edits_the_same_deferred_copy_the_request_runs(
     )
     schema = _holder(ConsumerConstructor, targets=(_target(), desk), direct=direct)
     payload = _post(schema, {"desks__shelf__code": "MATCH"})
-    assert payload == _expected(["alpha"] if edit else []), payload
+    assert payload == _expected(names), payload
 
 
 @pytest.mark.django_db

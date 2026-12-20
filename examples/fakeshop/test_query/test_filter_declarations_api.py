@@ -423,14 +423,21 @@ def _choice_schema(*, subclass_target: bool) -> DjangoSchema:
     return DjangoSchema(query=Query, config=strawberry_config(), types=[PlainShelfType])
 
 
-@pytest.mark.parametrize("subclass_target", [True, False], ids=["subclass", "unrelated"])
-def test_an_unwired_set_names_its_own_choice_enum_over_http(*, subclass_target: bool) -> None:
+@pytest.mark.parametrize(
+    ("subclass_target", "unbound"),
+    [(True, "SubShelfFilterConditionEnum"), (False, "LoneShelfFilterConditionEnum")],
+    ids=["subclass", "unrelated"],
+)
+def test_an_unwired_set_names_its_own_choice_enum_over_http(
+    unbound: str,
+    *,
+    subclass_target: bool,
+) -> None:
     """An unwired subclass names its choice enum after itself, like an unrelated unwired control.
 
     An unbound set's enum carries the set's own class name; the subclass never
     inherits the ``PlainShelfType``-qualified name its wired base publishes.
     """
-    unbound = "SubShelfFilterConditionEnum" if subclass_target else "LoneShelfFilterConditionEnum"
     with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"HIDE_FLAT_FILTERS": True}):
         payload = _post(
             _choice_schema(subclass_target=subclass_target),
@@ -1072,8 +1079,13 @@ def test_same_named_ranges_with_different_axis_scalars_publish_their_own_ranges(
     }
 
 
-@pytest.mark.parametrize("declares_branch", [False, True], ids=["borrowed", "expanded"])
+@pytest.mark.parametrize(
+    ("declares_branch", "expected"),
+    [(False, ["name", "borrowedCode"]), (True, ["name", "shelves"])],
+    ids=["borrowed", "expanded"],
+)
 def test_flat_filter_hiding_uses_the_set_that_actually_declares_the_branch(
+    expected: list[str],
     *,
     declares_branch: bool,
 ) -> None:
@@ -1137,7 +1149,6 @@ def test_flat_filter_hiding_uses_the_set_that_actually_declares_the_branch(
             schema,
             '{ __type(name: "BorrowingBranchFilterInputType") { inputFields { name } } }',
         )
-    expected = ["name", "shelves"] if declares_branch else ["name", "borrowedCode"]
     assert payload == {
         "data": {
             "__type": {

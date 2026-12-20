@@ -243,38 +243,54 @@ def test_class_owned_filter_returning_a_list_is_refused_on_each_public_leaf_path
     _refusal(payload, f"Expected {named} to return a QuerySet, but got a list instead.")
 
 
+# The projected leaf and its nested twin reaching the gated ``books`` child.
+_GATED_CHILD_WHERE = [
+    pytest.param({"genres__named": "match"}, id="projected"),
+    pytest.param({"genres": {"books": {"title": "match"}}}, id="nested"),
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("spelling", ["projected", "nested"])
-@pytest.mark.parametrize("denied", [False, True], ids=["allowed", "denied"])
-def test_customized_projected_child_walks_its_own_related_branch_permission(
-    spelling: str,
-    *,
-    denied: bool,
+@pytest.mark.parametrize("where", _GATED_CHILD_WHERE)
+def test_customized_projected_child_serves_the_rows_its_allowed_branch_gate_admits(
+    where: JSONObject,
 ) -> None:
-    """The projected child and its nested twin honor the child gate, with ordinary allowed rows."""
+    """The projected child and its nested twin filter ordinarily once the child gate allows.
+
+    The denied twin is ``test_customized_projected_child_walks_its_own_related_branch_permission``.
+    """
     _world()
-    where: JSONObject = (
-        {"genres__named": "match"}
-        if spelling == "projected"
-        else {"genres": {"books": {"title": "match"}}}
-    )
-    payload = _post(_schema(_gated_parent()), where, denied=denied)
-    if denied:
-        _refusal(payload, "books denied")
-    else:
-        assert payload == {
-            "data": {
-                "rows": [{"title": "match"}],
-                "allRows": [{"title": title} for title in ("match", "other", "unlinked")],
-            },
-        }, payload
+    payload = _post(_schema(_gated_parent()), where, denied=False)
+    assert payload == {
+        "data": {
+            "rows": [{"title": "match"}],
+            "allRows": [{"title": title} for title in ("match", "other", "unlinked")],
+        },
+    }, payload
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("hidden", [False, True], ids=["visible-target", "hidden-target"])
+@pytest.mark.parametrize("where", _GATED_CHILD_WHERE)
+def test_customized_projected_child_walks_its_own_related_branch_permission(
+    where: JSONObject,
+) -> None:
+    """The projected child and its nested twin both run the child's own gate, which refuses."""
+    _world()
+    payload = _post(_schema(_gated_parent()), where, denied=True)
+    _refusal(payload, "books denied")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("target_code", "rows"),
+    [
+        pytest.param("visible", [{"title": "visible"}], id="visible-target"),
+        pytest.param("hidden", [], id="hidden-target"),
+    ],
+)
 def test_a_forward_model_choice_keeps_consumer_distinctness_on_the_parent_rows(
-    *,
-    hidden: bool,
+    target_code: str,
+    rows: list[JSONObject],
 ) -> None:
     """The parent owns DISTINCT while one correlated EXISTS enforces the target visibility."""
 
@@ -302,12 +318,12 @@ def test_a_forward_model_choice_keeps_consumer_distinctness_on_the_parent_rows(
     models.Book.objects.create(shelf=secret, title="hidden")
     schema = _schema(BookParent, hide_secret=True)
     with CaptureQueriesContext(connection) as captured:
-        payload = _post(schema, {"shelf_is": saved_pk(secret if hidden else visible)})
+        payload = _post(
+            schema,
+            {"shelf_is": saved_pk({"visible": visible, "hidden": secret}[target_code])},
+        )
     assert payload == {
-        "data": {
-            "rows": [] if hidden else [{"title": "visible"}],
-            "allRows": [{"title": "hidden"}, {"title": "visible"}],
-        },
+        "data": {"rows": rows, "allRows": [{"title": "hidden"}, {"title": "visible"}]},
     }, payload
     filtered = [
         entry["sql"]
@@ -396,46 +412,75 @@ def _explicit_queryset_schema(
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("kind", ["wrong-model", "proxy", "concrete"])
-@pytest.mark.parametrize("active", [False, True], ids=["inactive", "active"])
-def test_related_queryset_requires_the_exact_child_model_only_when_the_branch_is_active(
-    kind: str,
-    *,
-    active: bool,
-) -> None:
-    """A real branch checks exact model identity; an inactive declaration leaves all roots alone."""
+def _two_matching_branches() -> None:
+    """Seed two branches holding a ``match`` shelf (one open, one closed) and a shelfless one."""
     first = models.Branch.objects.create(name="alpha")
     models.Shelf.objects.create(branch=first, code="match", topic="open")
     second = models.Branch.objects.create(name="beta")
     models.Shelf.objects.create(branch=second, code="match", topic="closed")
     models.Branch.objects.create(name="gamma")
-    explicit: QuerySet[Model]
+
+
+def _explicit_child_queryset(kind: str) -> QuerySet[Model]:
+    """The explicit ``queryset=`` of each kind: another model, a Shelf proxy, open Shelf rows."""
     if kind == "wrong-model":
-        explicit = models.Book.objects.all()
-        model_name = "Book"
-    elif kind == "proxy":
-        proxy_model = require(_ConsumerShelfProxy, is_model_class)
-        explicit = proxy_model._default_manager.all()
-        model_name = "ConsumerShelfProxy"
-    else:
-        explicit = models.Shelf.objects.filter(topic="open")
-        model_name = "Shelf"
-    where: JSONObject = {"shelves": {"code": "match"}} if active else {}
-    payload = _post(_explicit_queryset_schema(explicit), where, label="name")
-    if active and kind != "concrete":
-        _refusal(
-            payload,
-            "RelatedFilter ExplicitBranchParent.shelves: the explicit ``queryset=`` is keyed on "
-            f"{model_name} but the target filterset is keyed on Shelf. Pass a queryset of Shelf "
-            "instances to ``RelatedFilter(queryset=...)``; its model must be the target "
-            "filterset's own, so proxy and multi-table-inheritance children are NOT accepted.",
-        )
-    else:
-        all_rows = [{"name": name} for name in ("alpha", "beta", "gamma")]
-        assert payload == {
-            "data": {"rows": [{"name": "alpha"}] if active else all_rows, "allRows": all_rows},
-        }, payload
+        return models.Book.objects.all()
+    if kind == "proxy":
+        return require(_ConsumerShelfProxy, is_model_class)._default_manager.all()
+    return models.Shelf.objects.filter(topic="open")
+
+
+_ALL_BRANCH_ROWS = [{"name": name} for name in ("alpha", "beta", "gamma")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["wrong-model", "proxy", "concrete"])
+def test_related_queryset_is_neither_checked_nor_applied_on_an_inactive_branch(kind: str) -> None:
+    """An inactive declaration leaves every root alone, whatever model its ``queryset=`` holds."""
+    _two_matching_branches()
+    payload = _post(_explicit_queryset_schema(_explicit_child_queryset(kind)), {}, label="name")
+    assert payload == {"data": {"rows": _ALL_BRANCH_ROWS, "allRows": _ALL_BRANCH_ROWS}}, payload
+
+
+@pytest.mark.django_db
+def test_related_queryset_of_the_exact_child_model_scopes_an_active_branch() -> None:
+    """An active branch whose ``queryset=`` is the target filterset's own model scopes the rows.
+
+    Its refused twin is
+    ``test_related_queryset_requires_the_exact_child_model_on_an_active_branch``.
+    """
+    _two_matching_branches()
+    payload = _post(
+        _explicit_queryset_schema(_explicit_child_queryset("concrete")),
+        {"shelves": {"code": "match"}},
+        label="name",
+    )
+    assert payload == {"data": {"rows": [{"name": "alpha"}], "allRows": _ALL_BRANCH_ROWS}}, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("kind", "model_name"),
+    [("wrong-model", "Book"), ("proxy", "ConsumerShelfProxy")],
+)
+def test_related_queryset_requires_the_exact_child_model_on_an_active_branch(
+    kind: str,
+    model_name: str,
+) -> None:
+    """An active branch refuses a ``queryset=`` keyed on any model but the target's, proxies too."""
+    _two_matching_branches()
+    payload = _post(
+        _explicit_queryset_schema(_explicit_child_queryset(kind)),
+        {"shelves": {"code": "match"}},
+        label="name",
+    )
+    _refusal(
+        payload,
+        "RelatedFilter ExplicitBranchParent.shelves: the explicit ``queryset=`` is keyed on "
+        f"{model_name} but the target filterset is keyed on Shelf. Pass a queryset of Shelf "
+        "instances to ``RelatedFilter(queryset=...)``; its model must be the target "
+        "filterset's own, so proxy and multi-table-inheritance children are NOT accepted.",
+    )
 
 
 @pytest.mark.django_db

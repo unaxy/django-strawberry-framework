@@ -256,10 +256,15 @@ def _loan_parent() -> type[FilterSet]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("spelling", ["flat", "nested"])
-@pytest.mark.parametrize("note", ["open", "secret"], ids=["visible-match", "hidden-match"])
+@pytest.mark.parametrize(
+    ("note", "matched"),
+    [("open", "seen"), ("secret", "none")],
+    ids=["visible-match", "hidden-match"],
+)
 def test_a_projected_children_walked_leaf_scopes_both_hops_without_hiding_root_occurrences(
     spelling: str,
     note: str,
+    matched: str,
 ) -> None:
     """Loan reentry scopes target loans and patrons while keeping every matching patron's root loans."""
     seen, all_rows = _loan_world()
@@ -276,7 +281,7 @@ def test_a_projected_children_walked_leaf_scopes_both_hops_without_hiding_root_o
         else {"patron": {"loans": {"note": note}}}
     )
     payload = _post(schema, where, "note")
-    assert payload == _expected(seen if note == "open" else [], all_rows, "note"), payload
+    assert payload == _expected({"seen": seen, "none": []}[matched], all_rows, "note"), payload
 
 
 def _empty_key_world() -> tuple[list[models.Book], list[models.Genre]]:
@@ -465,12 +470,12 @@ def test_a_raw_multiple_choice_null_sentinel_keeps_the_whole_values_native_noop_
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("values", "noop"),
+    ("values", "matched"),
     [
-        (["null", "sub"], False),
-        (["sub", "other"], False),
-        (["null", "other"], True),
-        (["sub"], True),
+        (["null", "sub"], "both"),
+        (["sub", "other"], "both"),
+        (["null", "other"], "every-shelf"),
+        (["sub"], "every-shelf"),
     ],
     ids=[
         "split-null",
@@ -479,11 +484,7 @@ def test_a_raw_multiple_choice_null_sentinel_keeps_the_whole_values_native_noop_
         "skip-single",
     ],
 )
-def test_a_walked_conjoined_choice_asks_the_consumer_once(
-    values: list[str],
-    *,
-    noop: bool,
-) -> None:
+def test_a_walked_conjoined_choice_asks_the_consumer_once(values: list[str], matched: str) -> None:
     calls: list[list[object]] = []
 
     class WholeSelection(MultipleChoiceFilter):
@@ -532,7 +533,11 @@ def test_a_walked_conjoined_choice_asks_the_consumer_once(
     )
     payload = _post(schema, {"subtitles": values}, "code")
 
-    assert payload == _expected(shelves if noop else [both], shelves, "code"), payload
+    assert payload == _expected(
+        {"every-shelf": shelves, "both": [both]}[matched],
+        shelves,
+        "code",
+    ), payload
     assert calls == [values]
 
 
@@ -604,16 +609,17 @@ def _method_parent() -> type[FilterSet]:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    "shape",
+    ("shape", "selected"),
     [
-        "list",
-        "range",
-        "range-start",
-        "range-end",
+        pytest.param("list", 0, id="list"),
+        pytest.param("range", 0, id="range"),
+        pytest.param("range-start", 1, id="range-start"),
+        pytest.param("range-end", 0, id="range-end"),
     ],
 )
 def test_projected_methods_receive_their_cleaned_list_and_range_values(
     shape: str,
+    selected: int,
     transport: str,
 ) -> None:
     """Compound methods keep the visible match and reject unrelated, hidden and empty parents."""
@@ -633,8 +639,7 @@ def test_projected_methods_receive_their_cleaned_list_and_range_values(
         transport=transport,
     )
     payload = _post(schema, where, "name", transport=transport)
-    selected = roots[1] if shape == "range-start" else roots[0]
-    assert payload == _expected([selected], roots, "name"), payload
+    assert payload == _expected([roots[selected]], roots, "name"), payload
 
 
 @pytest.mark.django_db(transaction=True)

@@ -178,12 +178,28 @@ def _loan(book: models.Book, email: str, note: str) -> models.Loan:
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("answer", ["none", "zero", "identity"])
+@pytest.mark.parametrize(
+    ("answer", "notes", "patron_scan"),
+    [
+        pytest.param("none", (), False, id="none"),
+        pytest.param("zero", (), True, id="zero"),
+        pytest.param("identity", ("one", "two"), False, id="identity"),
+    ],
+)
 def test_projected_method_distinguishes_constraining_none_from_identity(
     answer: str,
+    notes: tuple[str, ...],
     record_compiled_sql: RecordCompiledSql,
+    *,
+    patron_scan: bool,
 ) -> None:
-    """A real method's .none() constrains its parent, while returning its actual input leaves all parents."""
+    """A real method's .none() constrains its parent, while returning its actual input leaves all parents.
+
+    ``Exists(queryset.none())`` compiles as a false constant on the parent, so the
+    compiler still emits the parent SELECT and COUNT without a Patron scan; an empty
+    filtered queryset is one correlated EXISTS over ``library_patron`` in each, and the
+    method's own input applies no Patron constraint at all.
+    """
 
     class PatronChild(FilterSet):
         decision = CharFilter(field_name="email", method="filter_decision")
@@ -229,18 +245,13 @@ def test_projected_method_distinguishes_constraining_none_from_identity(
         _document(schema, "note"),
         _where(schema, ("patron_decision", "exact"), answer),
     )
-    expected = [(first, "one"), (second, "two")] if answer == "identity" else []
-    assert payload == rows_page(row_type, expected)
+    loans = {"one": first, "two": second}
+    assert payload == rows_page(row_type, [(loans[note], note) for note in notes])
     statements = root_table_sql(sqls, models.Loan)
     assert len(statements) == 2, sqls
-    if answer == "none":
-        # Exists(queryset.none()) compiles as a false constant on the parent;
-        # the compiler still emits parent SELECT/COUNT, without a Patron scan.
-        assert all('"library_patron"' not in sql for sql in statements), statements
-        assert all("EXISTS" not in sql.upper() for sql in statements), statements
-    elif answer == "zero":
-        assert all('"library_patron"' in sql for sql in statements), statements
-        assert all("EXISTS" in sql.upper() for sql in statements), statements
+    assert [('"library_patron"' in sql, "EXISTS" in sql.upper()) for sql in statements] == [
+        (patron_scan, patron_scan),
+    ] * 2, statements
 
 
 @pytest.mark.django_db
@@ -645,9 +656,14 @@ def test_a_restored_own_callable_runs_on_the_parent_with_no_relation_gate_or_tar
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("name", ["named", "secret"], ids=["visible", "hidden"])
+@pytest.mark.parametrize(
+    ("name", "titles"),
+    [("named", ("Visible match",)), ("secret", ())],
+    ids=["visible", "hidden"],
+)
 def test_projected_method_with_exclude_true_still_selects_its_positive_visible_match(
     name: str,
+    titles: tuple[str, ...],
 ) -> None:
     """django-filter hands a method its value without negating it; a hidden named Genre cannot satisfy it."""
 
@@ -703,8 +719,7 @@ def test_projected_method_with_exclude_true_still_selects_its_positive_visible_m
         _document(schema, "title"),
         _where(schema, ("genres_named", "exact"), name),
     )
-    expected = [(first, "Visible match")] if name == "named" else []
-    assert payload == rows_page(row_type, expected)
+    assert payload == rows_page(row_type, [(first, title) for title in titles])
 
 
 class _RawOwnGlobalIDFilter(GlobalIDFilter):
@@ -763,38 +778,17 @@ def _gid_filter(kind: str) -> GlobalIDFilter:
     return GlobalIDFilter(field_name="id")
 
 
-_GID_REFUSALS = [
-    ("root", "own-raw", "surrogate"),
-    ("root", "own-raw", "nul"),
-    ("root", "own-decoding", "surrogate"),
-    ("root", "own-decoding", "nul"),
-    ("root", "class-raw", "surrogate"),
-    ("root", "class-inherited", "surrogate"),
-    ("projected", "method", "surrogate"),
-    ("projected", "method", "nul"),
-    ("projected", "own-raw", "surrogate"),
-    ("projected", "own-raw", "nul"),
-    ("projected", "own-decoding", "surrogate"),
-    ("projected", "own-decoding", "nul"),
-    ("projected", "plain", "surrogate"),
-    ("projected", "plain", "nul"),
-]
-
-
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize(
-    ("surface", "kind", "bad_text"),
-    _GID_REFUSALS,
-    ids=["-".join(case) for case in _GID_REFUSALS],
-)
-def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs(
+def _globalid_refusal(
     surface: str,
     kind: str,
     bad_text: str,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Own bindings refuse unstoreable text; inherited decoders retain GLOBALID_INVALID."""
+) -> tuple[JSONObject, str]:
+    """Filter by ``kind``'s accepted id (asserting its row), then post ``bad_text`` instead.
+
+    ``surface`` is the set's own leaf (``root``) or a projected child leaf. Returns the
+    refused payload, after asserting it read no book or shelf row, and its form key.
+    """
 
     class BookChild(FilterSet):
         gid = _gid_filter(kind)
@@ -844,23 +838,144 @@ def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs
     assert payload["data"] is None, payload
     assert len(json_list(payload, "errors")) == 1
     assert json_at(payload, "errors", 0, "path") == ["rows"]
-    if kind in {"class-inherited", "plain"}:
-        assert json_at(payload, "errors", 0, "extensions") == {"code": "GLOBALID_INVALID"}
-        assert json_str(payload, "errors", 0, "message").startswith("Invalid GlobalID:")
-    else:
-        refusal = "invalid" if bad_text == "surrogate" else "null_characters_not_allowed"
-        message = (
-            "Text contains invalid Unicode (unpaired surrogate code points)."
-            if bad_text == "surrogate"
-            else "Null characters are not allowed."
-        )
-        assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
-        assert json_at(payload, "errors", 0, "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {form_key: [{"message": message, "code": refusal}]},
-        }
     assert root_table_sql(sqls[boundary:], models.Book) == []
     assert root_table_sql(sqls[boundary:], models.Shelf) == []
+    return payload, form_key
+
+
+_SURROGATE = ("Text contains invalid Unicode (unpaired surrogate code points).", "invalid")
+_NUL = ("Null characters are not allowed.", "null_characters_not_allowed")
+
+# (surface, kind, bad text, the form error an own binding answers it with).
+_OWN_BINDING_REFUSALS = [
+    (
+        "root",
+        "own-raw",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "root",
+        "own-raw",
+        "nul",
+        _NUL,
+    ),
+    (
+        "root",
+        "own-decoding",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "root",
+        "own-decoding",
+        "nul",
+        _NUL,
+    ),
+    (
+        "root",
+        "class-raw",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "projected",
+        "method",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "projected",
+        "method",
+        "nul",
+        _NUL,
+    ),
+    (
+        "projected",
+        "own-raw",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "projected",
+        "own-raw",
+        "nul",
+        _NUL,
+    ),
+    (
+        "projected",
+        "own-decoding",
+        "surrogate",
+        _SURROGATE,
+    ),
+    (
+        "projected",
+        "own-decoding",
+        "nul",
+        _NUL,
+    ),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    (
+        "surface",
+        "kind",
+        "bad_text",
+        "refusal",
+    ),
+    _OWN_BINDING_REFUSALS,
+    ids=["-".join(case[:3]) for case in _OWN_BINDING_REFUSALS],
+)
+def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs(
+    surface: str,
+    kind: str,
+    bad_text: str,
+    refusal: tuple[str, str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Own bindings refuse unstoreable text as the form's own error, keyed on the leaf.
+
+    An instance callable, a class override and a ``method=`` own their binding, so the
+    text reaches the form's storable-text check. Inherited decoders keep
+    ``GLOBALID_INVALID``
+    (``test_an_inherited_globalid_decoder_refuses_unstorable_text_as_an_invalid_global_id``).
+    """
+    payload, form_key = _globalid_refusal(surface, kind, bad_text, record_compiled_sql)
+    message, code = refusal
+    assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
+    assert json_at(payload, "errors", 0, "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {form_key: [{"message": message, "code": code}]},
+    }
+
+
+_DECODER_REFUSALS = [
+    ("root", "class-inherited", "surrogate"),
+    ("projected", "plain", "surrogate"),
+    ("projected", "plain", "nul"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("surface", "kind", "bad_text"),
+    _DECODER_REFUSALS,
+    ids=["-".join(case) for case in _DECODER_REFUSALS],
+)
+def test_an_inherited_globalid_decoder_refuses_unstorable_text_as_an_invalid_global_id(
+    surface: str,
+    kind: str,
+    bad_text: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The package decoder, inherited or plain, refuses unstoreable text as ``GLOBALID_INVALID``."""
+    payload, _form_key = _globalid_refusal(surface, kind, bad_text, record_compiled_sql)
+    assert json_at(payload, "errors", 0, "extensions") == {"code": "GLOBALID_INVALID"}
+    assert json_str(payload, "errors", 0, "message").startswith("Invalid GlobalID:")
 
 
 def _encode_by_name(

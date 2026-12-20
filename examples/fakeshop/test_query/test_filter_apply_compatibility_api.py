@@ -268,30 +268,49 @@ def test_compatibility_apply_refuses_invalid_raw_primary_key_form_input() -> Non
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("shape", ["request", "none", "opaque"])
-def test_filter_apply_uses_or_refuses_the_context_returned_by_the_consumer_view(
+def test_filter_apply_uses_the_bare_request_the_consumer_view_returns() -> None:
+    """A view whose context is the bare request filters as one returning the package context.
+
+    The malformed contexts are
+    ``test_filter_apply_refuses_a_malformed_context_the_consumer_view_returns``.
+    """
+    _world()
+    payload = _post(_schema(async_target=False), {"name": "alpha"}, context_shape="request")
+    assert payload == {
+        "data": {
+            "rows": [{"name": "alpha"}],
+            "allRows": [{"name": name} for name in ("alpha", "beta", "gamma")],
+        },
+    }, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shape", "message"),
+    [
+        pytest.param(
+            "none",
+            "FilterSet requires `info.context`; received `info` without a context.",
+            id="none",
+        ),
+        pytest.param(
+            "opaque",
+            "FilterSet could not resolve a Django HttpRequest from `info.context` (got object). "
+            "Expected `info.context.request`, a bare HttpRequest, a mapping whose `request` is an "
+            "HttpRequest, or a Strawberry Channels mapping context whose `request` carries an "
+            'ASGI scope (`context["request"].consumer.scope` for the HTTP consumer, '
+            '`context["request"].scope` for the WebSocket consumer).',
+            id="opaque",
+        ),
+    ],
+)
+def test_filter_apply_refuses_a_malformed_context_the_consumer_view_returns(
     shape: str,
+    message: str,
 ) -> None:
-    """A view's bare request works; malformed contexts receive the typed filter diagnostic."""
+    """A missing or unreadable view context receives the typed filter diagnostic, no rows."""
     _world()
     payload = _post(_schema(async_target=False), {"name": "alpha"}, context_shape=shape)
-    if shape == "request":
-        assert payload == {
-            "data": {
-                "rows": [{"name": "alpha"}],
-                "allRows": [{"name": name} for name in ("alpha", "beta", "gamma")],
-            },
-        }, payload
-        return
-    message = (
-        "FilterSet requires `info.context`; received `info` without a context."
-        if shape == "none"
-        else "FilterSet could not resolve a Django HttpRequest from `info.context` (got object). "
-        "Expected `info.context.request`, a bare HttpRequest, a mapping whose `request` is an "
-        "HttpRequest, or a Strawberry Channels mapping context whose `request` carries an "
-        'ASGI scope (`context["request"].consumer.scope` for the HTTP consumer, '
-        '`context["request"].scope` for the WebSocket consumer).'
-    )
     assert payload == {
         "data": None,
         "errors": [

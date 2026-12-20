@@ -22,7 +22,13 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models as django_models
 from django.test import Client
 from django_filters import BooleanFilter, CharFilter
-from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
+from graphql_client import (
+    JSONObject,
+    RecordCompiledSql,
+    SchemaMount,
+    graphql_payload,
+    tables_named,
+)
 from strawberry.scalars import JSON
 from typing_extensions import override
 
@@ -155,14 +161,28 @@ def _ancestor_schema() -> DjangoSchema:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "name",
-    ["kiosk", "other kiosk", "plain"],
-    ids=["kiosk", "other-kiosk", "plain-venue"],
+    ("name", "expected"),
+    [
+        pytest.param("kiosk", [{"name": "kiosk", "kioskCode": "kiosk-code"}], id="kiosk"),
+        pytest.param(
+            "other kiosk",
+            [{"name": "other kiosk", "kioskCode": "other kiosk-code"}],
+            id="other-kiosk",
+        ),
+        pytest.param("plain", [], id="plain-venue"),
+    ],
 )
-@pytest.mark.parametrize("spelling", ["expanded", "nested"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(("branch__name",), id="expanded"),
+        pytest.param(("branch", "name"), id="nested"),
+    ],
+)
 def test_parent_link_branch_can_filter_with_its_venue_ancestor_set(
     name: str,
-    spelling: str,
+    expected: list[JSONObject],
+    path: tuple[str, ...],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A Venue child set matches each kiosk's inherited name, never an unrelated plain Venue."""
@@ -170,11 +190,9 @@ def test_parent_link_branch_can_filter_with_its_venue_ancestor_set(
     for label in ("kiosk", "other kiosk"):
         models.SelfServeDesk.objects.create(name=label, kiosk_code=label + "-code")
     schema = _ancestor_schema()
-    path = ("branch__name",) if spelling == "expanded" else ("branch", "name")
     all_kiosks = [
         {"name": label, "kioskCode": label + "-code"} for label in ("kiosk", "other kiosk")
     ]
-    expected = [] if name == "plain" else [{"name": name, "kioskCode": name + "-code"}]
     sql = record_compiled_sql()
     assert _post(
         schema,
@@ -278,19 +296,23 @@ def _tickets(codes: Sequence[str]) -> JSONObject:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("case", ["visible-child", "no-visible-child"])
+@pytest.mark.parametrize(
+    ("path", "value", "codes"),
+    [
+        pytest.param(("desk", "window_count"), 0, ["desk"], id="visible-child"),
+        pytest.param(("no_desk",), True, ["plain", "secret"], id="no-visible-child"),
+    ],
+)
 def test_child_model_branch_distinguishes_plain_venues_from_visible_and_hidden_desks(
-    case: str,
+    path: tuple[str, ...],
+    codes: list[str],
     record_compiled_sql: RecordCompiledSql,
+    *,
+    value: int | bool,
 ) -> None:
     """A child-set branch correlates a Venue FK with only visible LendingDesk PKs."""
     _ticket_world(0)
     schema = _descendant_schema(include_no_desk=True)
-    path, value, codes = (
-        (("desk", "window_count"), 0, ["desk"])
-        if case == "visible-child"
-        else (("no_desk",), True, ["plain", "secret"])
-    )
     sql = record_compiled_sql()
     assert _post(schema, _where(path, value), "code") == _tickets(codes)
     _active_sql(
@@ -305,14 +327,12 @@ def test_child_model_branch_distinguishes_plain_venues_from_visible_and_hidden_d
 @pytest.mark.parametrize(
     ("path", "value", "codes"),
     [
-        (("desk__window_count",), None, ["plain", "desk", "secret"]),
         (("desk__window_count",), 2, ["desk"]),
         (("desk", "window_count"), 2, ["desk"]),
         (("desk__window_count",), 0, []),
         (("desk", "window_count"), 0, []),
     ],
     ids=[
-        "absent-flat",
         "matching-flat",
         "matching-nested",
         "missing-flat",
@@ -321,28 +341,42 @@ def test_child_model_branch_distinguishes_plain_venues_from_visible_and_hidden_d
 )
 def test_expanded_child_column_runs_on_the_descendant_model_where_it_resolves(
     path: tuple[str, ...],
-    value: int | None,
+    value: int,
     codes: list[str],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """The desk-only column works flat/nested; an absent flat value leaves all Ticket roots."""
+    """The desk-only column works flat/nested through one correlated EXISTS over the desk rows.
+
+    An absent flat value is
+    ``test_an_absent_expanded_child_column_leaves_every_ticket_root_unfiltered``.
+    """
     _ticket_world(2)
     schema = _descendant_schema(include_no_desk=False)
     sql = record_compiled_sql()
     assert _post(schema, _where(path, value), "code") == _tickets(codes)
-    if value is None:
-        roots = root_table_sql(sql, models.RepairTicket)
-        assert len(roots) == 2, sql
-        assert all("EXISTS" not in statement.upper() for statement in roots), roots
-        assert all('"library_lendingdesk"' not in statement for statement in sql), sql
-        assert all('"library_venue"' not in statement for statement in sql), sql
-    else:
-        _active_sql(
-            sql,
-            models.RepairTicket,
-            (models.LendingDesk, models.Venue),
-            ("venue_id", "venue_ptr_id"),
-        )
+    _active_sql(
+        sql,
+        models.RepairTicket,
+        (models.LendingDesk, models.Venue),
+        ("venue_id", "venue_ptr_id"),
+    )
+
+
+@pytest.mark.django_db
+def test_an_absent_expanded_child_column_leaves_every_ticket_root_unfiltered(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A ``null`` flat desk-only value filters nothing and reads neither desk nor venue table."""
+    _ticket_world(2)
+    schema = _descendant_schema(include_no_desk=False)
+    sql = record_compiled_sql()
+    assert _post(schema, _where(("desk__window_count",), None), "code") == _tickets(
+        ["plain", "desk", "secret"],
+    )
+    roots = root_table_sql(sql, models.RepairTicket)
+    assert len(roots) == 2, sql
+    assert [statement for statement in roots if "EXISTS" in statement.upper()] == [], roots
+    assert tables_named(sql, "library_lendingdesk", "library_venue") == [], sql
 
 
 def _admission_schema() -> DjangoSchema:
@@ -400,11 +434,31 @@ def _admission_schema() -> DjangoSchema:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("path", "value", "titles"),
+    (
+        "path",
+        "value",
+        "titles",
+        "columns",
+    ),
     [
-        (("shelf__topic",), "t", ["kept"]),
-        (("no_shelf",), True, ["outside"]),
-        (("not_topic",), "t", ["outside", "kept-other"]),
+        (
+            ("shelf__topic",),
+            "t",
+            ["kept"],
+            ("shelf_id", "code", "topic"),
+        ),
+        (
+            ("no_shelf",),
+            True,
+            ["outside"],
+            ("shelf_id", "code"),
+        ),
+        (
+            ("not_topic",),
+            "t",
+            ["outside", "kept-other"],
+            ("shelf_id", "code", "topic"),
+        ),
     ],
     ids=["matching-admitted", "excluded-is-absent", "exclude-matching-admitted"],
 )
@@ -413,6 +467,7 @@ def test_declaration_queryset_is_absence_for_a_forward_nonnullable_relation(
     path: tuple[str, ...],
     value: str | bool,
     titles: list[str],
+    columns: tuple[str, ...],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """An excluded existing Shelf is absent to null/exclude; admitted nonmatches remain distinct."""
@@ -431,7 +486,6 @@ def test_declaration_queryset_is_absence_for_a_forward_nonnullable_relation(
             "allRows": [{"title": title} for title in ("kept", "outside", "kept-other")],
         },
     }
-    columns = ("shelf_id", "code") if path[0] == "no_shelf" else ("shelf_id", "code", "topic")
     _active_sql(sql, models.Book, (models.Shelf,), columns)
 
 
@@ -618,5 +672,8 @@ def test_declaration_queryset_bounds_only_a_dotted_key_whose_walk_crosses_it(
     staff_client.force_login(get_user_model().objects.get(username="staff_1"))
     schema = _crossing_schema(declares_branch=declares_branch)
     where = _where(("branch__shelves__topic",), topic)
-    for client, expected in ((Client(), anonymous), (staff_client, staff)):
-        assert _post_codes(schema, where, client) == {"data": {"rows": expected}}
+    viewers = {"anonymous": Client(), "staff": staff_client}
+    assert {name: _post_codes(schema, where, client) for name, client in viewers.items()} == {
+        "anonymous": {"data": {"rows": anonymous}},
+        "staff": {"data": {"rows": staff}},
+    }

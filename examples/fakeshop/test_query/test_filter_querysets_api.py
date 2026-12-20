@@ -231,31 +231,59 @@ def _book_schema(shape: str, source: str) -> tuple[DjangoSchema, type[DjangoType
     return DjangoSchema(query=Query), BookNode
 
 
+# Per source: the roots served (the consumer's own duplicates kept), whether the consumer
+# authored DISTINCT, and how many joins to each genre table its own fanout puts in the
+# outer query. A declared M2M hop tests the linking rows and the visible matching genre in
+# two EXISTS; a direct leaf in one.
+_PREDICATE_SOURCES = {
+    "plain": (("double", "single"), False, 0),
+    "prefanned": (("double", "double", "single"), False, 1),
+    "consumer-distinct": (("double", "single"), True, 1),
+    "custom-filter": (("double", "double", "single"), False, 1),
+}
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("shape", ["direct", "declared"])
 @pytest.mark.parametrize(
-    "source",
+    (
+        "shape",
+        "source",
+        "expected",
+        "distinct",
+        "genre_joins",
+        "exists",
+    ),
     [
-        "plain",
-        "prefanned",
-        "consumer-distinct",
-        "custom-filter",
+        pytest.param(
+            shape,
+            source,
+            expected,
+            distinct,
+            genre_joins,
+            exists,
+            id=f"{source}-{shape}",
+        )
+        for shape, exists in (("direct", 1), ("declared", 2))
+        for source, (expected, distinct, genre_joins) in _PREDICATE_SOURCES.items()
     ],
 )
 def test_a_framework_predicate_preserves_the_consumers_matching_row_occurrences(
     shape: str,
     source: str,
+    expected: tuple[str, ...],
+    genre_joins: int,
+    exists: int,
+    *,
+    distinct: bool,
 ) -> None:
     """Matching occurrences survive once each, including consumer duplicates and explicit distinct."""
     double, single, _other = _multiset_world()
+    books = {"double": double, "single": single}
     schema, book_type = _book_schema(shape, source)
     input_name, leaf, operator, order = _arguments(schema, "books")
     query = (
         f"query($filter: {input_name}!) {{ books(first: 20, filter: $filter, "
         f"orderBy: [{{ {order}: ASC }}]) {{ totalCount edges {{ node {{ id title }} }} }} }}"
-    )
-    expected = (
-        [double, double, single] if source in {"prefanned", "custom-filter"} else [double, single]
     )
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, query, variables={"filter": {leaf: {operator: "cardio"}}})
@@ -266,11 +294,11 @@ def test_a_framework_predicate_preserves_the_consumers_matching_row_occurrences(
                 "edges": [
                     {
                         "node": {
-                            "id": global_id_for(book_type, saved_pk(book), schema=schema),
-                            "title": book.title,
+                            "id": global_id_for(book_type, saved_pk(books[label]), schema=schema),
+                            "title": books[label].title,
                         },
                     }
-                    for book in expected
+                    for label in expected
                 ],
             },
         },
@@ -278,17 +306,16 @@ def test_a_framework_predicate_preserves_the_consumers_matching_row_occurrences(
     page = _page_sql(captured, "library_book")
     upper = page.upper()
     outer = upper.split(" WHERE ", 1)[0]
-    # A declared M2M hop tests the linking rows and the visible matching genre separately.
-    assert upper.count("EXISTS") == (1 if shape == "direct" else 2), page
+    assert upper.count("EXISTS") == exists, page
     assert '"LIBRARY_BOOK"."ID" ASC' in upper, page
-    assert outer.startswith("SELECT DISTINCT") is (source == "consumer-distinct"), page
-    if source == "plain":
-        assert " JOIN " not in outer, page
-    else:
-        assert outer.count('JOIN "LIBRARY_BOOK_GENRES"') == 1, page
-        assert outer.count('JOIN "LIBRARY_GENRE"') == 1, page
-    if source != "consumer-distinct":
-        assert all("DISTINCT" not in sql.upper() for sql in _root_sql(captured, "library_book"))
+    assert outer.startswith("SELECT DISTINCT") is distinct, page
+    assert (" JOIN " in outer) is (genre_joins > 0), page
+    assert {
+        table: outer.count(f'JOIN "{table}"') for table in ("LIBRARY_BOOK_GENRES", "LIBRARY_GENRE")
+    } == {"LIBRARY_BOOK_GENRES": genre_joins, "LIBRARY_GENRE": genre_joins}, page
+    assert (
+        any("DISTINCT" in sql.upper() for sql in _root_sql(captured, "library_book")) is distinct
+    )
 
 
 def _loan_world() -> tuple[models.Loan, models.Loan]:
@@ -876,75 +903,98 @@ def test_consumer_relation_overrides_keep_their_model_choice_input(mode: str) ->
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "mode",
+    ("mode", "expected", "distinct"),
     [
-        "borrowed-direct",
-        "borrowed-deepcopy",
-        "declared-stock-distinct",
-        "declared-distinct-subclass",
-        "owned-method-distinct",
-        "override-generated-fanout",
+        pytest.param(mode, ("first", "second", "both"), True, id=mode)
+        for mode in (
+            "borrowed-direct",
+            "borrowed-deepcopy",
+            "declared-stock-distinct",
+            "declared-distinct-subclass",
+            "owned-method-distinct",
+        )
+    ]
+    + [
+        pytest.param(
+            "override-generated-fanout",
+            (
+                "first",
+                "second",
+                "both",
+                "both",
+            ),
+            False,
+            id="override-generated-fanout",
+        ),
     ],
 )
-def test_consumer_filters_keep_their_owned_distinct_and_occurrences(mode: str) -> None:
+def test_consumer_filters_keep_their_owned_distinct_and_occurrences(
+    mode: str,
+    expected: tuple[str, ...],
+    *,
+    distinct: bool,
+) -> None:
     """Authored DISTINCT and a method's DISTINCT keep roots once; an authored fanout keeps both copies."""
     first, second, both, _neither, _genre_a, _genre_b = _consumer_world()
+    books = {"first": first, "second": second, "both": both}
     schema, book_type = _consumer_schema(mode)
     document, where = _consumer_request(schema, "cardio")
-    expected = (
-        [
-            first,
-            second,
-            both,
-            both,
-        ]
-        if mode == "override-generated-fanout"
-        else [first, second, both]
-    )
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, document, variables={"filter": where})
+    assert payload == _consumer_expected(
+        schema,
+        book_type,
+        [books[label] for label in expected],
+    ), payload
+    page = _page_sql(captured, "library_book")
+    outer = page.upper().split(" WHERE ", 1)[0]
+    assert outer.startswith("SELECT DISTINCT") is distinct, page
+    assert 'JOIN "LIBRARY_LOAN"' in outer, page
+    assert "EXISTS" not in page.upper(), page
+
+
+def _generation_hook_page(mode: str, expected: list[models.Book]) -> str:
+    """Serve ``mode``'s consumer set; assert the exact rows and a plain outer query, return its page."""
+    schema, book_type = _consumer_schema(mode)
+    document, where = _consumer_request(schema, "cardio")
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, document, variables={"filter": where})
     assert payload == _consumer_expected(schema, book_type, expected), payload
     page = _page_sql(captured, "library_book")
     outer = page.upper().split(" WHERE ", 1)[0]
-    assert outer.startswith("SELECT DISTINCT") is (mode != "override-generated-fanout"), page
-    assert 'JOIN "LIBRARY_LOAN"' in outer, page
-    assert "EXISTS" not in page.upper(), page
+    assert not outer.startswith("SELECT DISTINCT"), page
+    assert " JOIN " not in outer, page
+    return page
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("mode", ["exclude-at-generation", "title-at-init"])
-def test_consumer_generation_hooks_keep_their_live_filter_semantics(mode: str) -> None:
-    """Generation-time exclusion and per-instance replacement retain their real outer invocation."""
-    if mode == "exclude-at-generation":
-        _first, _second, _both, neither, _genre_a, _genre_b = _consumer_world()
-        expected = [neither]
-    else:
-        branch = models.Branch.objects.create(name="Instance replacement")
-        shelf = models.Shelf.objects.create(branch=branch, code="REPLACED-1")
-        by_title = models.Book.objects.create(shelf=shelf, title="Cardiology Handbook")
-        by_genre = models.Book.objects.create(shelf=shelf, title="Neurology Atlas")
-        by_genre.genres.add(models.Genre.objects.create(name="cardio-club"))
-        expected = [by_title]
-    schema, book_type = _consumer_schema(mode)
-    document, where = _consumer_request(schema, "cardio")
-    with CaptureQueriesContext(connection) as captured:
-        payload = _post(schema, document, variables={"filter": where})
-    assert payload == _consumer_expected(schema, book_type, expected), payload
-    page = _page_sql(captured, "library_book")
-    upper = page.upper()
-    outer = upper.split(" WHERE ", 1)[0]
-    assert not outer.startswith("SELECT DISTINCT"), page
-    assert " JOIN " not in outer, page
-    if mode == "exclude-at-generation":
-        # Django owns the negative relation predicate. A second, positive outer
-        # EXISTS would be the declined generated rewrite wrapped around that body.
-        assert upper.count("EXISTS") == 1, page
-        assert "NOT (EXISTS" in upper, page
-        assert '"LIBRARY_LOAN"' in upper, page
-    else:
-        assert "EXISTS" not in upper, page
-        assert '"LIBRARY_BOOK"."TITLE"' in upper, page
-        assert '"LIBRARY_GENRE"' not in upper, page
+def test_a_generation_time_exclusion_keeps_djangos_own_negative_relation_predicate() -> None:
+    """A generation-time exclusion runs Django's one negative EXISTS, never a generated rewrite.
+
+    Its per-instance twin is
+    ``test_a_per_instance_replacement_runs_the_title_filter_the_constructor_installs``.
+    """
+    _first, _second, _both, neither, _genre_a, _genre_b = _consumer_world()
+    upper = _generation_hook_page("exclude-at-generation", [neither]).upper()
+    # Django owns the negative relation predicate. A second, positive outer
+    # EXISTS would be the declined generated rewrite wrapped around that body.
+    assert upper.count("EXISTS") == 1, upper
+    assert "NOT (EXISTS" in upper, upper
+    assert '"LIBRARY_LOAN"' in upper, upper
+
+
+@pytest.mark.django_db
+def test_a_per_instance_replacement_runs_the_title_filter_the_constructor_installs() -> None:
+    """A filter replaced in ``__init__`` matches by title alone, reading no genre and no EXISTS."""
+    branch = models.Branch.objects.create(name="Instance replacement")
+    shelf = models.Shelf.objects.create(branch=branch, code="REPLACED-1")
+    by_title = models.Book.objects.create(shelf=shelf, title="Cardiology Handbook")
+    by_genre = models.Book.objects.create(shelf=shelf, title="Neurology Atlas")
+    by_genre.genres.add(models.Genre.objects.create(name="cardio-club"))
+    upper = _generation_hook_page("title-at-init", [by_title]).upper()
+    assert "EXISTS" not in upper, upper
+    assert '"LIBRARY_BOOK"."TITLE"' in upper, upper
+    assert '"LIBRARY_GENRE"' not in upper, upper
 
 
 @pytest.mark.django_db
@@ -987,32 +1037,49 @@ def test_consumer_filter_ordering_survives_native_connection_completion() -> Non
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("mode", ["no-op-init", "copied-defaults", "parent-lookup-class"])
-def test_parent_generation_seams_keep_their_outer_join_and_authored_occurrences(mode: str) -> None:
+@pytest.mark.parametrize(
+    ("mode", "expected", "distinct"),
+    [
+        pytest.param("no-op-init", ("first", "second", "both"), True, id="no-op-init"),
+        pytest.param("copied-defaults", ("first", "second", "both"), True, id="copied-defaults"),
+        pytest.param(
+            "parent-lookup-class",
+            (
+                "first",
+                "second",
+                "both",
+                "both",
+                "both",
+                "both",
+            ),
+            False,
+            id="parent-lookup-class",
+        ),
+    ],
+)
+def test_parent_generation_seams_keep_their_outer_join_and_authored_occurrences(
+    mode: str,
+    expected: tuple[str, ...],
+    *,
+    distinct: bool,
+) -> None:
     """Even a no-op constructor or same-content table keeps its actual upstream outer invocation."""
     first, second, both, _neither, _genre_a, _genre_b = _consumer_world()
+    books = {"first": first, "second": second, "both": both}
     schema, book_type = _consumer_schema(mode)
     document, where = _consumer_request(schema, "cardio")
-    expected = (
-        [
-            first,
-            second,
-            both,
-            both,
-            both,
-            both,
-        ]
-        if mode == "parent-lookup-class"
-        else [first, second, both]
-    )
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, document, variables={"filter": where})
-    assert payload == _consumer_expected(schema, book_type, expected), payload
+    assert payload == _consumer_expected(
+        schema,
+        book_type,
+        [books[label] for label in expected],
+    ), payload
     page = _page_sql(captured, "library_book")
     upper = page.upper()
     outer = upper.split(" WHERE ", 1)[0]
     assert 'JOIN "LIBRARY_LOAN"' in outer, page
-    assert outer.startswith("SELECT DISTINCT") is (mode != "parent-lookup-class"), page
+    assert outer.startswith("SELECT DISTINCT") is distinct, page
     assert "EXISTS" not in upper, page
 
 

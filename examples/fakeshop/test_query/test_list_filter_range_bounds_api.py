@@ -240,8 +240,17 @@ def _refused(payload: JSONObject) -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("column", sorted(_COLUMNS))
-@pytest.mark.parametrize("negated", [False, True], ids=["flat", "not"])
-def test_two_bounds_answer_the_rows_between_them(column: str, *, negated: bool) -> None:
+@pytest.mark.parametrize(
+    ("negated", "labels"),
+    [(False, _BETWEEN), (True, _OUTSIDE)],
+    ids=["flat", "not"],
+)
+def test_two_bounds_answer_the_rows_between_them(
+    column: str,
+    labels: list[str],
+    *,
+    negated: bool,
+) -> None:
     """Two bounds keep ``b`` .. ``d`` in one statement; ``not`` keeps the rest."""
     _seed_specimens()
     low, high, _third = _COLUMNS[column].bounds
@@ -254,16 +263,21 @@ def test_two_bounds_answer_the_rows_between_them(column: str, *, negated: bool) 
     )
 
     assert "errors" not in payload, payload
-    assert _labels(payload) == (_OUTSIDE if negated else _BETWEEN)
+    assert _labels(payload) == labels
     assert specimen_reads == 1
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("column", sorted(_COLUMNS))
-@pytest.mark.parametrize("count", [1, 3], ids=["one-member", "three-members"])
+@pytest.mark.parametrize(
+    ("count", "labels"),
+    [(1, ["b"]), (3, ["b", "d", "e"])],
+    ids=["one-member", "three-members"],
+)
 def test_a_consumer_filter_receives_its_list_regardless_of_the_range_label(
     column: str,
     count: int,
+    labels: list[str],
 ) -> None:
     """A class override applies membership to one or three values despite ``lookup_expr``."""
     _seed_specimens()
@@ -276,7 +290,7 @@ def test_a_consumer_filter_receives_its_list_regardless_of_the_range_label(
     )
 
     assert "errors" not in payload, payload
-    assert _labels(payload) == (["b"] if count == 1 else ["b", "d", "e"])
+    assert _labels(payload) == labels
     assert specimen_reads == 1
 
 
@@ -301,11 +315,17 @@ def test_a_count_other_than_two_is_refused_before_any_query(column: str, count: 
 @pytest.mark.django_db
 @pytest.mark.parametrize("column", sorted(_COLUMNS))
 @pytest.mark.parametrize(
-    ("negated", "expected"),
-    [(False, []), (True, _LABELS)],
+    ("negated", "expected", "reads"),
+    [(False, [], 0), (True, _LABELS, 1)],
     ids=["flat", "not"],
 )
-def test_an_empty_list_matches_no_row(column: str, *, negated: bool, expected: list[str]) -> None:
+def test_an_empty_list_matches_no_row(
+    column: str,
+    expected: list[str],
+    reads: int,
+    *,
+    negated: bool,
+) -> None:
     """``[]`` keeps the filter's empty-list meaning: no row, every row under ``not``."""
     _seed_specimens()
     span: JSONObject = {"span": {"range": []}}
@@ -318,17 +338,11 @@ def test_an_empty_list_matches_no_row(column: str, *, negated: bool, expected: l
 
     assert "errors" not in payload, payload
     assert _labels(payload) == expected
-    assert specimen_reads == (1 if negated else 0)
+    assert specimen_reads == reads
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("column", sorted(_COLUMNS))
-@pytest.mark.parametrize("count", [1, 2, 3])
-async def test_the_async_view_answers_two_bounds_and_refuses_any_other_count(
-    column: str,
-    count: int,
-) -> None:
-    """Under the async view (``apply_async``) the same two bounds answer and other counts refuse."""
+async def _async_range_payload(column: str, count: int) -> JSONObject:
+    """Post ``column``'s first ``count`` bounds as ``span.range`` through the async view."""
     await sync_to_async(_seed_specimens)()
     schema = _schema(_COLUMNS[column])
     values = list(_COLUMNS[column].bounds[:count])
@@ -339,12 +353,26 @@ async def test_the_async_view_answers_two_bounds_and_refuses_any_other_count(
             assert_no_errors=False,
             url="/graphql-list-range-bounds-async/",
         )
-    payload = response_json(result.response)
+    return response_json(result.response)
 
-    if count == 2:
-        assert _labels(payload) == _BETWEEN, payload
-    else:
-        _refused(payload)
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("column", sorted(_COLUMNS))
+async def test_the_async_view_answers_two_bounds_with_the_rows_between_them(column: str) -> None:
+    """Under the async view (``apply_async``) two bounds answer ``b`` .. ``d``.
+
+    Every other count is ``test_the_async_view_refuses_a_count_other_than_two``.
+    """
+    payload = await _async_range_payload(column, 2)
+    assert _labels(payload) == _BETWEEN, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("column", sorted(_COLUMNS))
+@pytest.mark.parametrize("count", [1, 3], ids=["one-bound", "three-bounds"])
+async def test_the_async_view_refuses_a_count_other_than_two(column: str, count: int) -> None:
+    """Under the async view one or three bounds are refused as the sync view refuses them."""
+    _refused(await _async_range_payload(column, count))
 
 
 def _raw(schema: DjangoSchema, query: str) -> tuple[JSONObject, int]:
@@ -644,6 +672,15 @@ def _comparison_path(location: str, final: str) -> tuple[str, str, str]:
     return "value", final, final
 
 
+# The field class a refusal names for each location: the ``value`` column itself, or the
+# ``BigIntegerField`` its ``magnitude`` transform outputs.
+_COMPARED_FIELD_CLASS = {
+    "column": "ComparisonField",
+    "field-transform": "BigIntegerField",
+    "lookup-transform": "BigIntegerField",
+}
+
+
 def _comparison_labels(queryset: QuerySet[models.Model]) -> list[str]:
     """Return the labels ``queryset`` keeps, in label order."""
     return [str(row) for row in queryset.order_by("label")]
@@ -652,11 +689,16 @@ def _comparison_labels(queryset: QuerySet[models.Model]) -> list[str]:
 @pytest.mark.django_db
 @pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
 @pytest.mark.parametrize("final", ["range", "exact"])
-@pytest.mark.parametrize("excluded", [False, True], ids=["included", "excluded"])
+@pytest.mark.parametrize(
+    ("excluded", "expected"),
+    [(False, _BETWEEN), (True, _OUTSIDE)],
+    ids=["included", "excluded"],
+)
 @isolate_apps("apps.scalars")
 def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
     location: str,
     final: str,
+    expected: list[str],
     *,
     excluded: bool,
 ) -> None:
@@ -697,7 +739,7 @@ def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
     )
     assert "errors" not in payload, payload
     labels = json_list(payload, "data", "rows") if transformed else _labels(payload)
-    assert labels == (_OUTSIDE if excluded else _BETWEEN)
+    assert labels == expected
     assert specimen_reads == 1
 
 
@@ -752,7 +794,7 @@ def test_integer_range_refuses_either_missing_actual_bound_at_first_construction
     assert "errors" not in payload, payload
     message = json_str(payload, "data", "publication")
     assert specimen_reads == 0
-    column = "BigIntegerField" if location != "column" else "ComparisonField"
+    column = _COMPARED_FIELD_CLASS[location]
     assert message == (
         "FilterSet _comparison_set.<locals>.ComparisonFilter: IntegerRangeFilter 'span' has "
         f"field_name {field_name!r} and lookup_expr {lookup_expr!r}, but Django resolves no "
@@ -940,7 +982,7 @@ def test_range_filter_missing_a_lookup_it_reads_is_refused_at_first_construction
         _ = list(source._default_manager.filter(**{f"{compared}__{refused}": [20, 40]}))
     selected = _comparison_set(source, _declared_range(kind, field_name, lookup_expr))
     message = json_str(_unserved_answer(selected, {}), "refused")
-    column = "BigIntegerField" if transformed else "ComparisonField"
+    column = _COMPARED_FIELD_CLASS[location]
     assert message == (
         "FilterSet _comparison_set.<locals>.ComparisonFilter: RangeFilter 'span' has "
         f"field_name {field_name!r} and lookup_expr {lookup_expr!r}, but Django resolves no "
@@ -1036,34 +1078,48 @@ def _override_aliased_parent_set() -> type[FilterSet]:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
-def test_range_filter_over_an_override_aliased_relation_compares_the_relation(shape: str) -> None:
-    """A relation alias only a ``filter_queryset`` override adds is compared as the relation.
-
-    The package's ``RangeFilter`` reads no such alias when deciding whether a relation's key
-    column is compared (``filters/base.py::_compared_value_column``): a lone bound compares
-    the relation itself, and two bounds ask the relation for ``range``, which Django
-    registers on no relation (the documented limit of a path only that override holds).
-    """
+def _override_aliased_range(shape: str) -> FilterSet:
+    """Bind ``shape``'s raw bounds, as parent keys, to the override-aliased ``par`` range set."""
     _seed_parented()
     keys = [
         saved_pk(row.pk)
         for row in scalars.ScalarSpecimen.objects.filter(parent__isnull=True).order_by("label")
     ]
-    _bounds, raw, expected = _RANGE_SHAPES[shape]
+    _bounds, raw, _expected = _RANGE_SHAPES[shape]
     data = {
         key: str(keys[int(bound) // 10 - 1]) for key, bound in _raw_keys("package", raw).items()
     }
-    filterset = _override_aliased_parent_set()(
+    return _override_aliased_parent_set()(
         data=data,
         queryset=scalars.ScalarSpecimen.objects.all(),
     )
-    if shape == "two-bounds":
-        with pytest.raises(FieldError, match="Unsupported lookup 'range'"):
-            _ = list(filterset.qs)
-    else:
-        assert _comparison_labels(filterset.qs) == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["end", "start"])
+def test_range_filter_over_an_override_aliased_relation_compares_the_relation(shape: str) -> None:
+    """A relation alias only a ``filter_queryset`` override adds is compared as the relation.
+
+    The package's ``RangeFilter`` reads no such alias when deciding whether a relation's key
+    column is compared (``filters/base.py::_compared_value_column``): a lone bound compares
+    the relation itself. Two bounds are
+    ``test_range_filter_over_an_override_aliased_relation_refuses_two_bounds_as_a_relation_range``.
+    """
+    filterset = _override_aliased_range(shape)
+    assert _comparison_labels(filterset.qs) == _RANGE_SHAPES[shape][2]
+
+
+@pytest.mark.django_db
+def test_range_filter_over_an_override_aliased_relation_refuses_two_bounds_as_a_relation_range() -> (
+    None
+):
+    """Two bounds ask the aliased relation itself for ``range``, which Django registers on none.
+
+    This is the documented limit of a path only that override holds.
+    """
+    filterset = _override_aliased_range("two-bounds")
+    with pytest.raises(FieldError, match="Unsupported lookup 'range'"):
+        _ = list(filterset.qs)
 
 
 @pytest.mark.django_db

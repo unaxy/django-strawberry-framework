@@ -387,12 +387,18 @@ def test_the_crossing_input_keeps_its_token_typed_as_the_crossed_column() -> Non
     )
 
 
+# The crossing ``shelfTiers`` key spells its membership ``tierIn``; the control ``in``.
+_TIER_KEYS = [
+    pytest.param("shelfTiers", "tierIn", id="shelfTiers"),
+    pytest.param("controlTiers", "in", id="controlTiers"),
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("key", ["shelfTiers", "controlTiers"])
-def test_a_value_the_crossed_column_cannot_hold_is_refused(key: str) -> None:
+@pytest.mark.parametrize(("key", "lookup"), _TIER_KEYS)
+def test_a_value_the_crossed_column_cannot_hold_is_refused(key: str, lookup: str) -> None:
     """A member the ``tier`` column's enum does not name is a variable error, never a 500."""
     _world()
-    lookup = "tierIn" if key == "shelfTiers" else "in"
 
     answer = _rows(_schema(), "books", "title", {key: {lookup: ["junk"]}}, Client())
 
@@ -403,7 +409,7 @@ def test_a_value_the_crossed_column_cannot_hold_is_refused(key: str) -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("key", ["shelfTiers", "controlTiers"])
+@pytest.mark.parametrize(("key", "lookup"), _TIER_KEYS)
 @pytest.mark.parametrize(
     ("member", "anonymous", "as_staff"),
     [
@@ -413,6 +419,7 @@ def test_a_value_the_crossed_column_cannot_hold_is_refused(key: str) -> None:
 )
 def test_a_crossing_tier_matches_only_through_a_shelf_the_viewer_sees(
     key: str,
+    lookup: str,
     member: str,
     anonymous: list[str],
     as_staff: list[str],
@@ -421,7 +428,6 @@ def test_a_crossing_tier_matches_only_through_a_shelf_the_viewer_sees(
     """A hidden shelf's tier matches nothing for an anonymous viewer and its book for staff."""
     _world()
     schema = _schema()
-    lookup = "tierIn" if key == "shelfTiers" else "in"
     where: JSONObject = {key: {lookup: [member]}}
 
     assert _rows(schema, "books", "title", where, Client()) == {"rows": anonymous}
@@ -501,17 +507,16 @@ def test_a_crossing_null_test_answers_as_its_joined_spelling(
     crossing: JSONObject = {"branchMissing": {crossing_key: missing}}
     control: JSONObject = {"controlBranchMissing": {control_key: missing}}
 
-    for client in (Client(), staff):
-        answer = _rows(schema, "books", "title", crossing, client)
-        assert answer == _rows(schema, "books", "title", control, client)
-        assert "errors" not in answer, answer
-    assert _rows(schema, "books", "title", crossing, Client()) != _rows(
-        schema,
-        "books",
-        "title",
-        crossing,
-        staff,
-    )
+    viewers = {"anonymous": Client(), "staff": staff}
+    answers = {
+        name: _rows(schema, "books", "title", crossing, client) for name, client in viewers.items()
+    }
+    controls = {
+        name: _rows(schema, "books", "title", control, client) for name, client in viewers.items()
+    }
+    assert answers == controls
+    assert [name for name, answer in answers.items() if "errors" in answer] == [], answers
+    assert answers["anonymous"] != answers["staff"]
 
 
 @pytest.mark.django_db
@@ -814,21 +819,53 @@ def _lookup_named_schema(column: str, *, reverse: bool, denied: bool) -> DjangoS
     return DjangoSchema(query=Query, types=[TargetType], config=strawberry_config())
 
 
+def _lookup_named_payload(
+    column: str,
+    value: str,
+    *,
+    reverse: bool,
+    denied: bool,
+    raw: bool,
+) -> JSONObject:
+    """Post ``crossing`` over a target column named ``column``: raw JSON or the connection input.
+
+    Asserts the column publishes and clears the gate log first.
+    """
+    schema = _lookup_named_schema(column, reverse=reverse, denied=denied)
+    assert f"{column}: String" in schema.as_str()
+    _GATES.clear()
+    if raw:
+        return _post(
+            schema,
+            "query($where: JSON!) { raw(where: $where) }",
+            {"where": {"crossing": value}},
+            Client(),
+        )
+    return _post(
+        schema,
+        f'{{ rows(filter: {{crossing: {{{column}: "{value}"}}}}) {{ edges {{ node {{ exact }} }} }} }}',
+        {},
+        Client(),
+    )
+
+
+_CONNECTION_SEVEN: JSONObject = {"data": {"rows": {"edges": [{"node": {"exact": "7"}}]}}}
+
+
 @pytest.mark.usefixtures("lookup_named_world")
 @pytest.mark.parametrize(
     (
         "column",
         "value",
         "reverse",
-        "denied",
         "raw",
+        "expected",
     ),
     [
-        pytest.param("exact", "7", False, False, False, id="exact-forward"),
-        pytest.param("exact", "7", True, False, False, id="exact-reverse"),
-        pytest.param("exact", "7", True, False, True, id="exact-reverse-raw"),
-        pytest.param("exact", "7", False, True, True, id="exact-forward-raw-denied"),
-        pytest.param("year", "1999", False, False, False, id="year-forward"),
+        pytest.param("exact", "7", False, False, _CONNECTION_SEVEN, id="exact-forward"),
+        pytest.param("exact", "7", True, False, _CONNECTION_SEVEN, id="exact-reverse"),
+        pytest.param("exact", "7", True, True, {"data": {"raw": ["7"]}}, id="exact-reverse-raw"),
+        pytest.param("year", "1999", False, False, _CONNECTION_SEVEN, id="year-forward"),
     ],
 )
 def test_a_crossing_onto_a_column_named_like_its_lookup_compares_that_column(
@@ -836,40 +873,25 @@ def test_a_crossing_onto_a_column_named_like_its_lookup_compares_that_column(
     column: str,
     value: str,
     reverse: bool,
-    denied: bool,
     raw: bool,
+    expected: JSONObject,
 ) -> None:
     """``shelf`` + ``exact`` over a column ``exact`` publishes, matches it and fires its gate.
 
-    ``year`` (a transform's name) over a column ``year`` reads the same way.
+    ``year`` (a transform's name) over a column ``year`` reads the same way. The denied
+    gate is ``test_a_crossing_onto_a_column_named_like_its_lookup_refuses_by_that_columns_gate``.
     """
-    schema = _lookup_named_schema(column, reverse=reverse, denied=denied)
-    assert f"{column}: String" in schema.as_str()
-    _GATES.clear()
-
-    if raw:
-        payload = _post(
-            schema,
-            "query($where: JSON!) { raw(where: $where) }",
-            {"where": {"crossing": value}},
-            Client(),
-        )
-    else:
-        payload = _post(
-            schema,
-            f'{{ rows(filter: {{crossing: {{{column}: "{value}"}}}}) '
-            "{ edges { node { exact } } } }",
-            {},
-            Client(),
-        )
-
-    if denied:
-        assert json_str(json_list(payload, "errors")[0], "message") == "DENIED_EXACT"
-    elif raw:
-        assert payload == {"data": {"raw": ["7"]}}
-    else:
-        assert payload == {"data": {"rows": {"edges": [{"node": {"exact": "7"}}]}}}
+    payload = _lookup_named_payload(column, value, reverse=reverse, denied=False, raw=raw)
+    assert payload == expected
     assert [column] == _GATES
+
+
+@pytest.mark.usefixtures("lookup_named_world")
+def test_a_crossing_onto_a_column_named_like_its_lookup_refuses_by_that_columns_gate() -> None:
+    """A denied gate on the column ``exact`` refuses the raw crossing with that gate's message."""
+    payload = _lookup_named_payload("exact", "7", reverse=False, denied=True, raw=True)
+    assert json_str(json_list(payload, "errors")[0], "message") == "DENIED_EXACT"
+    assert _GATES == ["exact"]
 
 
 def _related_row_schema(*, denied: bool) -> DjangoSchema:
@@ -1909,32 +1931,12 @@ def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_on_the_request_bu
     } == {message}
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
-@pytest.mark.parametrize(
-    ("field_name", "lookup_expr", "answer"),
-    [
-        pytest.param("shelf", "held__in", None, id="lookup_expr"),
-        pytest.param(
-            "shelf__held",
-            "in",
-            {"rows": {"errors": {"held": [{"message": "Enter a number.", "code": "invalid"}]}}},
-            id="field_name",
-        ),
-    ],
-)
-def test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names(
+def _stock_parent_annotation_payload(
     kind: type[ListFilter | ArrayFilter],
     field_name: str,
     lookup_expr: str,
-    answer: JSONObject | None,
-) -> None:
-    """Under a plain django-filter parent nothing publishes, so nothing refuses either spelling.
-
-    ``field_name="shelf__held"`` names the annotation, whose output field cleans a member it
-    cannot hold into the form's error; ``lookup_expr="held__in"`` past ``shelf`` gets no
-    cleaner, so the junk member reaches Django and the request answers the masked error.
-    """
+) -> JSONObject:
+    """Post a junk ``held`` member to a stock django-filter parent over annotated books."""
     _annotated_world()
     parent = type(
         "Parent",
@@ -1945,17 +1947,45 @@ def test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names(
         },
     )
     assert issubclass(parent, BaseFilterSet)
-
-    payload = _post(
+    return _post(
         _annotated_rows_schema(parent),
         "query($where: JSON!) { rows(where: $where) }",
         {"where": {"held": ["junk"]}},
         Client(),
     )
-    if answer is None:
-        assert payload["data"] is None
-        assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
-            "An unexpected error occurred.",
-        ]
-    else:
-        assert payload == {"data": answer}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
+def test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names(
+    kind: type[ListFilter | ArrayFilter],
+) -> None:
+    """Under a plain django-filter parent ``field_name="shelf__held"`` names the annotation.
+
+    Nothing publishes, so nothing refuses; the annotation's output field cleans a member
+    it cannot hold into the form's error. ``lookup_expr="held__in"`` past ``shelf`` gets
+    no cleaner (``test_a_stock_parent_never_cleans_an_annotation_a_lookup_expr_names``).
+    """
+    payload = _stock_parent_annotation_payload(kind, "shelf__held", "in")
+    assert payload == {
+        "data": {
+            "rows": {"errors": {"held": [{"message": "Enter a number.", "code": "invalid"}]}},
+        },
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
+def test_a_stock_parent_never_cleans_an_annotation_a_lookup_expr_names(
+    kind: type[ListFilter | ArrayFilter],
+) -> None:
+    """``lookup_expr="held__in"`` past ``shelf`` under a plain django-filter parent gets no cleaner.
+
+    Nothing publishes, so nothing refuses: the junk member reaches Django and the request
+    answers the masked error.
+    """
+    payload = _stock_parent_annotation_payload(kind, "shelf", "held__in")
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "An unexpected error occurred.",
+    ]

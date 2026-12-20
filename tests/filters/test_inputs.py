@@ -3309,7 +3309,9 @@ def test_filter_overrides_model_choice_keys_keep_their_class_and_type_from_the_t
     pk: one ``Int`` for ``exact``, a list for ``in``. The tuple normalization
     below is a Python carrier observation; raw scalar refusal and real form
     acceptance live in
-    ``test_filter_normalizer_arguments_api.py::test_a_model_choice_membership_override_keeps_its_json_container_contract``.
+    ``test_filter_normalizer_arguments_api.py::test_a_model_choice_membership_override_refuses_a_scalar_before_form_binding``
+    and
+    ``test_filter_normalizer_arguments_api.py::test_a_model_choice_membership_override_cleans_a_list_of_saved_keys``.
     """
 
     def _category_queryset_extra(_field: object) -> dict[str, object]:

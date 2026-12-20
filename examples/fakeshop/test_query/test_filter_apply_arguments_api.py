@@ -378,17 +378,18 @@ def _generated_raw_filter() -> tuple[type[Model], type[FilterSet]]:
 @pytest.mark.django_db
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("where", "field"),
+    ("where", "column", "field"),
     [
-        ({"elapsed": {"exact": "00:00:01"}}, "DurationField"),
-        ({"file": {"exact": {"x": 1}}}, "FileField"),
-        ({"null_elapsed": {"isnull": True}}, "DurationField"),
+        ({"elapsed": {"exact": "00:00:01"}}, "elapsed", "DurationField"),
+        ({"file": {"exact": {"x": 1}}}, "file", "FileField"),
+        ({"null_elapsed": {"isnull": True}}, "elapsed", "DurationField"),
     ],
     ids=["scalar", "object", "null-test"],
 )
 @isolate_apps("apps.scalars")
 def test_unserved_generated_source_policy_refuses_json_over_http(
     where: JSONObject,
+    column: str,
     field: str,
     transport: str,
 ) -> None:
@@ -408,7 +409,7 @@ def test_unserved_generated_source_policy_refuses_json_over_http(
     message = json_at(payload, "errors", 0, "message")
     assert isinstance(message, str)
     assert message.startswith("GeneratedRawFilter: "), message
-    assert f"GeneratedRawRow.{'file' if field == 'FileField' else 'elapsed'}, a {field}" in message
+    assert f"GeneratedRawRow.{column}, a {field}" in message
     assert "Meta.exclude" not in message
 
 
@@ -952,133 +953,8 @@ class _AnnotationCriteriaSet(FilterSet):
         fields = []
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    (
-        "source_kind",
-        "where",
-        "labels",
-        "invalid_field",
-    ),
-    [
-        (
-            "year-annotate",
-            {"after": {"gte": 99999}},
-            None,
-            "after",
-        ),
-        (
-            "year-alias",
-            {"at": {"exact": 99999}},
-            None,
-            "at",
-        ),
-        (
-            "year-alias",
-            {"span": {"start": 2000, "end": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "year-alias",
-            {"span": {"start": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "year-alias",
-            {"span": {"end": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "iso-alias",
-            {"span": {"start": 2000, "end": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "year-alias",
-            {"span": {"start": 2000, "end": 2026}},
-            ["kept"],
-            None,
-        ),
-        (
-            "year-alias",
-            {"members": {"in_": [2026, 99999]}},
-            ["kept"],
-            None,
-        ),
-        (
-            "month-alias",
-            {"span": {"start": 0, "end": 99999}},
-            ["kept"],
-            None,
-        ),
-        (
-            "month-alias",
-            {"members": {"in_": [1]}},
-            ["kept"],
-            None,
-        ),
-        (
-            "month-alias",
-            {"members": {"in_": [999999999999999999999]}},
-            None,
-            "members",
-        ),
-        (
-            "month-alias",
-            {"members": {"in_": [1, 999999999999999999999]}},
-            None,
-            "members",
-        ),
-        (
-            "month-alias",
-            {"array_members": {"in_": [999999999999999999999]}},
-            None,
-            "array_members",
-        ),
-        (
-            "month-alias",
-            {"array_members": {"in_": [1, 999999999999999999999]}},
-            None,
-            "array_members",
-        ),
-        (
-            "month-alias",
-            {"array_members": {"in_": [1]}},
-            ["kept"],
-            None,
-        ),
-        (
-            "integer-alias",
-            {"members": {"in_": [999999999999999999999]}},
-            [],
-            None,
-        ),
-        (
-            "integer-alias",
-            {"span": {"start": 0, "end": 99999}},
-            ["kept"],
-            None,
-        ),
-        (
-            "count-alias",
-            {"members": {"in_": [999999999999999999999]}},
-            [],
-            None,
-        ),
-    ],
-)
-def test_expression_alias_bind_asks_follow_the_actual_shipped_predicate(
-    transport: str,
-    source_kind: str,
-    where: JSONObject,
-    labels: list[str] | None,
-    invalid_field: str | None,
-) -> None:
+def _post_over_expression_alias(transport: str, source_kind: str, where: JSONObject) -> JSONObject:
+    """Post ``where`` to a set whose ``stamp_value`` is the ``source_kind`` alias of the handed rows."""
     cleaned_specimen("kept", kept=True)
 
     class AliasSet(FilterSet):
@@ -1115,25 +991,143 @@ def test_expression_alias_bind_asks_follow_the_actual_shipped_predicate(
         fields=("label",),
         annotated=with_alias,
     )
-    payload = _post(schema, where, transport=transport, selection="label")
-    if invalid_field is None:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels or []]}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    invalid_field: [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
+    return _post(schema, where, transport=transport, selection="label")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("source_kind", "where", "labels"),
+    [
+        pytest.param(
+            "year-alias",
+            {"span": {"start": 2000, "end": 2026}},
+            ["kept"],
+            id="year-span",
+        ),
+        pytest.param(
+            "year-alias",
+            {"members": {"in_": [2026, 99999]}},
+            ["kept"],
+            id="year-members-one-past",
+        ),
+        pytest.param(
+            "month-alias",
+            {"span": {"start": 0, "end": 99999}},
+            ["kept"],
+            id="month-span-wide",
+        ),
+        pytest.param("month-alias", {"members": {"in_": [1]}}, ["kept"], id="month-members"),
+        pytest.param(
+            "month-alias",
+            {"array_members": {"in_": [1]}},
+            ["kept"],
+            id="month-array-members",
+        ),
+        pytest.param(
+            "integer-alias",
+            {"members": {"in_": [999999999999999999999]}},
+            [],
+            id="integer-members-past-range",
+        ),
+        pytest.param(
+            "integer-alias",
+            {"span": {"start": 0, "end": 99999}},
+            ["kept"],
+            id="integer-span",
+        ),
+        pytest.param(
+            "count-alias",
+            {"members": {"in_": [999999999999999999999]}},
+            [],
+            id="count-members-past-range",
+        ),
+    ],
+)
+def test_expression_alias_bind_asks_follow_the_actual_shipped_predicate(
+    transport: str,
+    source_kind: str,
+    where: JSONObject,
+    labels: list[str],
+) -> None:
+    """A value the alias's actual predicate binds filters the handed rows by that alias.
+
+    The values it cannot bind are refused in
+    ``test_expression_alias_bind_asks_refuse_what_the_shipped_predicate_cannot_bind``.
+    """
+    payload = _post_over_expression_alias(transport, source_kind, where)
+
+    assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("source_kind", "where", "invalid_field"),
+    [
+        pytest.param("year-annotate", {"after": {"gte": 99999}}, "after", id="year-annotate-gte"),
+        pytest.param("year-alias", {"at": {"exact": 99999}}, "at", id="year-exact"),
+        pytest.param(
+            "year-alias",
+            {"span": {"start": 2000, "end": 99999}},
+            "span",
+            id="year-span-end",
+        ),
+        pytest.param("year-alias", {"span": {"start": 99999}}, "span", id="year-span-start-only"),
+        pytest.param("year-alias", {"span": {"end": 99999}}, "span", id="year-span-end-only"),
+        pytest.param(
+            "iso-alias",
+            {"span": {"start": 2000, "end": 99999}},
+            "span",
+            id="iso-span-end",
+        ),
+        pytest.param(
+            "month-alias",
+            {"members": {"in_": [999999999999999999999]}},
+            "members",
+            id="month-members-past-range",
+        ),
+        pytest.param(
+            "month-alias",
+            {"members": {"in_": [1, 999999999999999999999]}},
+            "members",
+            id="month-members-one-past-range",
+        ),
+        pytest.param(
+            "month-alias",
+            {"array_members": {"in_": [999999999999999999999]}},
+            "array_members",
+            id="month-array-members-past-range",
+        ),
+        pytest.param(
+            "month-alias",
+            {"array_members": {"in_": [1, 999999999999999999999]}},
+            "array_members",
+            id="month-array-members-one-past-range",
+        ),
+    ],
+)
+def test_expression_alias_bind_asks_refuse_what_the_shipped_predicate_cannot_bind(
+    transport: str,
+    source_kind: str,
+    where: JSONObject,
+    invalid_field: str,
+) -> None:
+    """A value the alias's actual predicate cannot bind is ``FILTER_INVALID`` on its own key."""
+    payload = _post_over_expression_alias(transport, source_kind, where)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                invalid_field: [
+                    {"message": "Enter a value the database can represent.", "code": "invalid"},
+                ],
             },
-        )
+        },
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1353,74 +1347,16 @@ def test_raw_expression_alias_bind_errors_preserve_good_siblings(
     }, payload
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    (
-        "source_kind",
-        "where",
-        "labels",
-        "invalid_field",
-    ),
-    [
-        (
-            "year",
-            {"after": {"gte": 99999}},
-            None,
-            "after",
-        ),
-        (
-            "year",
-            {"span": {"start": 2000, "end": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "year",
-            {"span": {"end": 99999}},
-            None,
-            "span",
-        ),
-        (
-            "year",
-            {"span": {"start": 2000, "end": 2026}},
-            ["of-child"],
-            None,
-        ),
-        (
-            "month",
-            {"members": {"in_": [999999999999999999999]}},
-            None,
-            "members",
-        ),
-        (
-            "month",
-            {"members": {"in_": [1]}},
-            ["of-child"],
-            None,
-        ),
-        (
-            "integer",
-            {"span": {"start": 0, "end": 999999999999999999999}},
-            ["of-child"],
-            None,
-        ),
-        (
-            "integer",
-            {"span": {"start": 999999999999999999999, "end": 999999999999999999999}},
-            [],
-            None,
-        ),
-    ],
-)
-def test_scoped_integer_expression_uses_its_actual_source_for_bind_and_range(
+def _post_over_scoped_integer_expression(
     transport: str,
     source_kind: str,
     where: JSONObject,
-    labels: list[str] | None,
-    invalid_field: str | None,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
+) -> tuple[JSONObject, list[str]]:
+    """Post ``where`` past a partner hop whose type aliases ``stamp_value``; return payload and SQL.
+
+    Asserts the target type's ``get_queryset`` ran once, on the default alias.
+    """
     child = cleaned_specimen("child", kept=True)
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
@@ -1462,26 +1398,102 @@ def test_scoped_integer_expression_uses_its_actual_source_for_bind_and_range(
     )
     recorded = record_compiled_sql()
     payload = _post(schema, where, transport=transport, selection="label")
-    if invalid_field is None:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels or []]}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    invalid_field: [
-                        {
-                            "message": "Enter a value the database can represent.",
-                            "code": "invalid",
-                        },
-                    ],
-                },
-            },
-        )
-        assert tables_named(recorded, *app_tables()) == [], recorded
     assert calls == ["default"]
+    return payload, recorded
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("source_kind", "where", "labels"),
+    [
+        pytest.param(
+            "year",
+            {"span": {"start": 2000, "end": 2026}},
+            ["of-child"],
+            id="year-span",
+        ),
+        pytest.param("month", {"members": {"in_": [1]}}, ["of-child"], id="month-members"),
+        pytest.param(
+            "integer",
+            {"span": {"start": 0, "end": 999999999999999999999}},
+            ["of-child"],
+            id="integer-span-end-past-range",
+        ),
+        pytest.param(
+            "integer",
+            {"span": {"start": 999999999999999999999, "end": 999999999999999999999}},
+            [],
+            id="integer-span-past-range",
+        ),
+    ],
+)
+def test_scoped_integer_expression_uses_its_actual_source_for_bind_and_range(
+    transport: str,
+    source_kind: str,
+    where: JSONObject,
+    labels: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A value a scoped hop's aliased expression binds filters through the target type's alias.
+
+    The values it cannot bind are refused in
+    ``test_scoped_integer_expression_refuses_what_its_actual_source_cannot_bind``.
+    """
+    payload, _ = _post_over_scoped_integer_expression(
+        transport,
+        source_kind,
+        where,
+        record_compiled_sql,
+    )
+
+    assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("source_kind", "where", "invalid_field"),
+    [
+        pytest.param("year", {"after": {"gte": 99999}}, "after", id="year-gte"),
+        pytest.param("year", {"span": {"start": 2000, "end": 99999}}, "span", id="year-span-end"),
+        pytest.param("year", {"span": {"end": 99999}}, "span", id="year-span-end-only"),
+        pytest.param(
+            "month",
+            {"members": {"in_": [999999999999999999999]}},
+            "members",
+            id="month-members-past-range",
+        ),
+    ],
+)
+def test_scoped_integer_expression_refuses_what_its_actual_source_cannot_bind(
+    transport: str,
+    source_kind: str,
+    where: JSONObject,
+    invalid_field: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A value a scoped hop's aliased expression cannot bind is refused before any table is read."""
+    payload, recorded = _post_over_scoped_integer_expression(
+        transport,
+        source_kind,
+        where,
+        record_compiled_sql,
+    )
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                invalid_field: [
+                    {"message": "Enter a value the database can represent.", "code": "invalid"},
+                ],
+            },
+        },
+    )
+    assert tables_named(recorded, *app_tables()) == [], recorded
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1722,10 +1734,27 @@ def _with_annotations(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _post_over_queryset_annotations(transport: str, where: JSONObject) -> JSONObject:
+    """Post ``where`` to ``_AnnotationCriteriaSet`` over rows the resolver annotates."""
+    kept = cleaned_specimen("kept", kept=True)
+    child = cleaned_specimen("child", kept=True)
+    child.parent = kept
+    child.occurred_at = kept.occurred_at + datetime.timedelta(days=1)
+    child.save(update_fields=["parent", "occurred_at"])
+    schema = _schema(
+        _AnnotationCriteriaSet,
+        scalar_models.ScalarSpecimen,
+        transport=transport,
+        fields=("label",),
+        annotated=_with_annotations,
+    )
+    return _post(schema, where, transport=transport, selection="label")
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("where", "answer"),
+    ("where", "labels"),
     [
         pytest.param({"lag_among": {"in_": ["1 00:00:00"]}}, ["child"], id="duration-member"),
         pytest.param(
@@ -1739,6 +1768,31 @@ def _with_annotations(rows: QuerySet[Model]) -> QuerySet[Model]:
             ["child"],
             id="integer-range-below-the-column",
         ),
+    ],
+)
+def test_a_criterion_over_a_queryset_annotation_is_cleaned_as_the_annotation_compares(
+    transport: str,
+    where: JSONObject,
+    labels: list[str],
+) -> None:
+    """``apply_sync`` and ``apply_async`` clean a value over an annotation as its output field.
+
+    ``lag`` is a ``DurationField`` expression and ``kids`` a ``Count`` the resolver adds to
+    the queryset it hands the set: a duration member compares as one, an integer member
+    naming no row drops, and a range bound past the column widens, on either executor.
+    The values it cannot clean are refused in
+    ``test_a_criterion_over_a_queryset_annotation_refuses_what_the_annotation_cannot_clean``.
+    """
+    payload = _post_over_queryset_annotations(transport, where)
+
+    assert payload == _labels(*labels), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "errors"),
+    [
         pytest.param(
             {"lag_among": {"in_": ["abc"]}},
             {"lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}]},
@@ -1763,39 +1817,15 @@ def _with_annotations(rows: QuerySet[Model]) -> QuerySet[Model]:
         ),
     ],
 )
-def test_a_criterion_over_a_queryset_annotation_is_cleaned_as_the_annotation_compares(
+def test_a_criterion_over_a_queryset_annotation_refuses_what_the_annotation_cannot_clean(
     transport: str,
     where: JSONObject,
-    answer: list[str] | JSONObject,
+    errors: JSONObject,
 ) -> None:
-    """``apply_sync`` and ``apply_async`` clean a value over an annotation as its output field.
+    """Junk, or a duration past ``timedelta``, over an annotation is ``FILTER_INVALID`` on its key."""
+    payload = _post_over_queryset_annotations(transport, where)
 
-    ``lag`` is a ``DurationField`` expression and ``kids`` a ``Count`` the resolver adds to
-    the queryset it hands the set: a duration member compares as one, an integer member
-    naming no row drops, a range bound past the column widens, and junk or a duration past
-    ``timedelta`` is ``FILTER_INVALID`` keyed to the filter, on either executor.
-    """
-    kept = cleaned_specimen("kept", kept=True)
-    child = cleaned_specimen("child", kept=True)
-    child.parent = kept
-    child.occurred_at = kept.occurred_at + datetime.timedelta(days=1)
-    child.save(update_fields=["parent", "occurred_at"])
-    schema = _schema(
-        _AnnotationCriteriaSet,
-        scalar_models.ScalarSpecimen,
-        transport=transport,
-        fields=("label",),
-        annotated=_with_annotations,
-    )
-    payload = _post(schema, where, transport=transport, selection="label")
-    if isinstance(answer, list):
-        assert payload == {"data": {"rows": [{"label": label} for label in answer]}}, payload
-        return
-    _refused(
-        payload,
-        "Invalid filter input",
-        extensions={"code": "FILTER_INVALID", "errors": answer},
-    )
+    assert payload == _filter_invalid(errors), payload
 
 
 class _PartnerAnnotationCriteriaSet(FilterSet):
@@ -1922,18 +1952,8 @@ class _WholeDurationParentSet(FilterSet):
         fields = []
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("member", "labels"),
-    [
-        pytest.param("one-day", ["of-child"], id="consumer-field-accepts"),
-        pytest.param("not-a-day", None, id="consumer-field-refuses"),
-    ],
-)
-def test_a_whole_consumer_field_keeps_its_clean_over_a_child_annotation(
-    member: str,
-    labels: list[str] | None,
-) -> None:
+def _post_whole_duration_member(member: str) -> JSONObject:
+    """Post ``member`` to ``_WholeDurationParentSet``'s consumer field over a child annotation."""
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -1954,27 +1974,42 @@ def test_a_whole_consumer_field_keeps_its_clean_over_a_child_annotation(
         fields=("label",),
         targets=(target,),
     )
-    payload = _post(
+    return _post(
         schema,
         {"partner__lag_among": {"in_": [member]}},
         transport="async",
         selection="label",
     )
-    if labels is not None:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_among": [
-                        {"message": "Use one-day or two-days.", "code": "whole_duration"},
-                    ],
-                },
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_whole_consumer_field_keeps_its_clean_over_a_child_annotation() -> None:
+    """A consumer field's own clean admits a member it accepts over a child annotation.
+
+    Its refusal is ``test_a_whole_consumer_field_refuses_by_its_clean_over_a_child_annotation``.
+    """
+    payload = _post_whole_duration_member("one-day")
+
+    assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_whole_consumer_field_refuses_by_its_clean_over_a_child_annotation() -> None:
+    """A consumer field's own clean refuses a member over a child annotation with its own error."""
+    payload = _post_whole_duration_member("not-a-day")
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_among": [
+                    {"message": "Use one-day or two-days.", "code": "whole_duration"},
+                ],
             },
-        )
+        },
+    )
 
 
 class _GenericOutputChildSet(FilterSet):
@@ -2073,28 +2108,8 @@ class _ParentEditedAnnotationCriteriaSet(_PartnerAnnotationCriteriaSet):
         field.widget = _AliasDurationWidget()
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    ("member", "answer"),
-    [
-        pytest.param(
-            "one-day",
-            {
-                "partner__lag_among": [
-                    {"message": "Parent reserved one day.", "code": "parent_reserved"},
-                ],
-            },
-            id="parent-validator-and-widget",
-        ),
-        pytest.param("two-days", ["of-two-days"], id="widget-accepted"),
-    ],
-)
-def test_parent_rebound_field_keeps_its_widget_and_outer_validator_with_annotation_cleaning(
-    transport: str,
-    member: str,
-    answer: JSONObject | list[str],
-) -> None:
+def _post_parent_rebound_member(transport: str, member: str) -> JSONObject:
+    """Post ``member`` to the parent-rebound ``partner__lag_among`` over a child annotation."""
     kept = cleaned_specimen("kept", kept=True)
     for days in (1, 2):
         child = cleaned_specimen(f"child-{days}", kept=True)
@@ -2119,20 +2134,49 @@ def test_parent_rebound_field_keeps_its_widget_and_outer_validator_with_annotati
         fields=("label",),
         targets=(target,),
     )
-    payload = _post(
+    return _post(
         schema,
         {"partner__lag_among": {"in_": [member]}},
         transport=transport,
         selection="label",
     )
-    if isinstance(answer, list):
-        assert payload == {"data": {"rows": [{"label": label} for label in answer]}}, payload
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={"code": "FILTER_INVALID", "errors": answer},
-        )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_parent_rebound_field_keeps_its_widget_and_outer_validator_with_annotation_cleaning(
+    transport: str,
+) -> None:
+    """The parent-rebound field's widget and outer validator refuse a member it reserves.
+
+    The member its widget admits filters in
+    ``test_parent_rebound_field_filters_a_member_its_widget_admits_with_annotation_cleaning``.
+    """
+    payload = _post_parent_rebound_member(transport, "one-day")
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_among": [
+                    {"message": "Parent reserved one day.", "code": "parent_reserved"},
+                ],
+            },
+        },
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_parent_rebound_field_filters_a_member_its_widget_admits_with_annotation_cleaning(
+    transport: str,
+) -> None:
+    """A member the parent-rebound widget admits is cleaned over the child annotation and filters."""
+    payload = _post_parent_rebound_member(transport, "two-days")
+
+    assert payload == {"data": {"rows": [{"label": "of-two-days"}]}}, payload
 
 
 class _ReadOmittedProjectedCriteriaSet(_AnnotationCriteriaSet):
@@ -2311,10 +2355,36 @@ def _recording_form(events: list[str]) -> type[Form]:
     return RecordingForm
 
 
+def _post_over_partner_annotations(transport: str, where: JSONObject) -> JSONObject:
+    """Post ``where`` to ``_PartnerAnnotationCriteriaSet`` through an annotating target type."""
+    kept = cleaned_specimen("kept", kept=True)
+    child = cleaned_specimen("child", kept=True)
+    child.parent = kept
+    child.occurred_at = kept.occurred_at + datetime.timedelta(days=1)
+    child.save(update_fields=["parent", "occurred_at"])
+    scalar_models.NullableScalarSpecimen.objects.create(label="of-kept", partner=kept)
+    scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
+    target = make_django_type(
+        "AnnotatedPartnerTarget",
+        scalar_models.ScalarSpecimen,
+        ("label",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_annotating_target)},
+    )
+    schema = _schema(
+        _PartnerAnnotationCriteriaSet,
+        scalar_models.NullableScalarSpecimen,
+        transport=transport,
+        fields=("label",),
+        targets=(target,),
+    )
+    return _post(schema, where, transport=transport, selection="label")
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("where", "answer"),
+    ("where", "labels"),
     [
         pytest.param(
             {"partner": {"lag_among": {"in_": ["1 00:00:00"]}}},
@@ -2346,58 +2416,44 @@ def _recording_form(events: list[str]) -> type[Form]:
             ["of-kept"],
             id="flat-integer-range-past-the-column",
         ),
-        pytest.param(
-            {"partner": {"lag_among": {"in_": ["abc"]}}},
-            {"partner__lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}]},
-            id="duration-junk",
-        ),
-        pytest.param(
-            {"partner__lag_among": {"in_": ["abc"]}},
-            {"partner__lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}]},
-            id="flat-duration-junk",
-        ),
     ],
 )
 def test_a_branch_criterion_over_its_target_types_annotation_is_cleaned_as_it_compares(
     transport: str,
     where: JSONObject,
-    answer: list[str] | JSONObject,
+    labels: list[str],
 ) -> None:
     """A ``RelatedFilter`` branch reads the annotations its target type's ``get_queryset`` adds.
 
     The branch's set is handed the target type's rows, which carry ``lag`` and ``kids``, so a
     member or bound over either is cleaned and compared as the annotation's output field.
+    Junk is refused in
+    ``test_a_branch_criterion_over_its_target_types_annotation_refuses_what_it_cannot_clean``.
     """
-    kept = cleaned_specimen("kept", kept=True)
-    child = cleaned_specimen("child", kept=True)
-    child.parent = kept
-    child.occurred_at = kept.occurred_at + datetime.timedelta(days=1)
-    child.save(update_fields=["parent", "occurred_at"])
-    scalar_models.NullableScalarSpecimen.objects.create(label="of-kept", partner=kept)
-    scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
-    target = make_django_type(
-        "AnnotatedPartnerTarget",
-        scalar_models.ScalarSpecimen,
-        ("label",),
-        node=False,
-        namespace_extra={"get_queryset": classmethod(_annotating_target)},
-    )
-    schema = _schema(
-        _PartnerAnnotationCriteriaSet,
-        scalar_models.NullableScalarSpecimen,
-        transport=transport,
-        fields=("label",),
-        targets=(target,),
-    )
-    payload = _post(schema, where, transport=transport, selection="label")
-    if isinstance(answer, list):
-        assert payload == {"data": {"rows": [{"label": label} for label in answer]}}, payload
-        return
-    _refused(
-        payload,
-        "Invalid filter input",
-        extensions={"code": "FILTER_INVALID", "errors": answer},
-    )
+    payload = _post_over_partner_annotations(transport, where)
+
+    assert payload == _labels(*labels), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param({"partner": {"lag_among": {"in_": ["abc"]}}}, id="duration-junk"),
+        pytest.param({"partner__lag_among": {"in_": ["abc"]}}, id="flat-duration-junk"),
+    ],
+)
+def test_a_branch_criterion_over_its_target_types_annotation_refuses_what_it_cannot_clean(
+    transport: str,
+    where: JSONObject,
+) -> None:
+    """Junk over a branch target type's duration annotation is ``FILTER_INVALID`` on its flat key."""
+    payload = _post_over_partner_annotations(transport, where)
+
+    assert payload == _filter_invalid(
+        {"partner__lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}]},
+    ), payload
 
 
 def _with_own_lag(rows: QuerySet[Model]) -> QuerySet[Model]:
@@ -2943,20 +2999,8 @@ def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_refuse_th
     assert calls == ["default"]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("deny", "member"),
-    [
-        pytest.param(True, "1 00:00:00", id="denied"),
-        pytest.param(False, "not-a-duration", id="invalid-before-owner"),
-        pytest.param(False, "1 00:00:00", id="valid-owner-once"),
-    ],
-)
-def test_complete_undeclared_annotation_owner_runs_after_consumer_form(
-    member: str,
-    *,
-    deny: bool,
-) -> None:
+def _post_undeclared_annotation_member(member: str, *, deny: bool) -> tuple[JSONObject, list[str]]:
+    """Post ``member`` to an undeclared annotation behind a recording form; return payload and events."""
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -2997,24 +3041,47 @@ def test_complete_undeclared_annotation_owner_runs_after_consumer_form(
         transport="sync",
         selection="label",
     )
-    if deny:
-        _refused(payload, "denied-undeclared-annotation")
-        assert events == ["gate"]
-    elif member == "not-a-duration":
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}],
-                },
+    return payload, events
+
+
+@pytest.mark.django_db(transaction=True)
+def test_complete_undeclared_annotation_owner_runs_after_consumer_form() -> None:
+    """A valid member runs the gate, then the consumer form's clean, then the annotation owner once.
+
+    Siblings: ``test_complete_undeclared_annotation_owner_never_runs_behind_a_denied_gate`` and
+    ``test_complete_undeclared_annotation_owner_never_runs_behind_a_form_error``.
+    """
+    payload, events = _post_undeclared_annotation_member("1 00:00:00", deny=False)
+
+    assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
+    assert events == ["gate", "form.clean", "hook"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_complete_undeclared_annotation_owner_never_runs_behind_a_denied_gate() -> None:
+    """A denied permission gate refuses before the form cleans or the annotation owner runs."""
+    payload, events = _post_undeclared_annotation_member("1 00:00:00", deny=True)
+
+    _refused(payload, "denied-undeclared-annotation")
+    assert events == ["gate"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_complete_undeclared_annotation_owner_never_runs_behind_a_form_error() -> None:
+    """An invalid member is the form's ``FILTER_INVALID`` after the gate, before the owner runs."""
+    payload, events = _post_undeclared_annotation_member("not-a-duration", deny=False)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "lag_among": [{"message": "Enter a valid duration.", "code": "invalid"}],
             },
-        )
-        assert events == ["gate", "form.clean"]
-    else:
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-        assert events == ["gate", "form.clean", "hook"]
+        },
+    )
+    assert events == ["gate", "form.clean"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3101,12 +3168,26 @@ def test_unrelated_form_error_precedes_uncached_complete_async_owner() -> None:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize("operator", ["or_", "and_"])
-@pytest.mark.parametrize("invalid_first", [False, True])
+@pytest.mark.parametrize(
+    ("arms", "index"),
+    [
+        pytest.param(
+            [{"lag_among": {"in_": ["1 00:00:00"]}}, {"bad_number": "abc"}],
+            1,
+            id="valid-first",
+        ),
+        pytest.param(
+            [{"bad_number": "abc"}, {"lag_among": {"in_": ["1 00:00:00"]}}],
+            0,
+            id="invalid-first",
+        ),
+    ],
+)
 def test_logical_native_error_precedes_complete_annotation_owner_in_both_arm_orders(
     transport: str,
     operator: str,
-    *,
-    invalid_first: bool,
+    arms: list[JSONObject],
+    index: int,
 ) -> None:
     child = cleaned_specimen("child", kept=True)
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
@@ -3131,15 +3212,12 @@ def test_logical_native_error_precedes_complete_annotation_owner_in_both_arm_ord
         fields=("label",),
         targets=(target,),
     )
-    bad = {"bad_number": "abc"}
-    lag = {"lag_among": {"in_": ["1 00:00:00"]}}
     payload = _post(
         schema,
-        {operator: [bad, lag] if invalid_first else [lag, bad]},
+        {operator: arms},
         transport=transport,
         selection="label",
     )
-    index = 0 if invalid_first else 1
     _refused(
         payload,
         "Invalid filter input",
@@ -3157,11 +3235,21 @@ def test_logical_native_error_precedes_complete_annotation_owner_in_both_arm_ord
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("deep", [False, True])
+@pytest.mark.parametrize(
+    ("bad", "key"),
+    [
+        pytest.param({"bad_number": "abc"}, "or_0__bad_number", id="shallow"),
+        pytest.param(
+            {"not_": {"and_": [{"bad_number": "abc"}]}},
+            "or_0__not__and_0__bad_number",
+            id="deep",
+        ),
+    ],
+)
 def test_root_clean_created_annotation_waits_for_later_logical_native_error(
     transport: str,
-    *,
-    deep: bool,
+    bad: JSONObject,
+    key: str,
 ) -> None:
     child = cleaned_specimen("child", kept=True)
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
@@ -3198,16 +3286,12 @@ def test_root_clean_created_annotation_waits_for_later_logical_native_error(
         fields=("label",),
         targets=(target,),
     )
-    bad: dict[str, object] = {"bad_number": "abc"}
-    if deep:
-        bad = {"not_": {"and_": [bad]}}
     payload = _post(
         schema,
         {"label": {"exact": "of-child"}, "or_": [bad]},
         transport=transport,
         selection="label",
     )
-    key = "or_0__not__and_0__bad_number" if deep else "or_0__bad_number"
     _refused(
         payload,
         "Invalid filter input",
@@ -4297,17 +4381,18 @@ def test_raw_cached_declared_sibling_enriches_own_initial_before_clean(
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("transport", "changed"),
+    ("changed", "where", "events_expected"),
     [
-        ("sync", False),
-        ("async", False),
-        ("sync", True),
-        ("async", True),
+        pytest.param(False, {}, [], id="unchanged"),
+        pytest.param(True, {"label": {"exact": "of-child"}}, ["form.clean", "hook"], id="changed"),
     ],
 )
 def test_unchanged_empty_permitted_initial_skips_its_annotation_owner(
     transport: str,
+    where: JSONObject,
+    events_expected: list[str],
     *,
     changed: bool,
 ) -> None:
@@ -4371,21 +4456,23 @@ def test_unchanged_empty_permitted_initial_skips_its_annotation_owner(
         fields=("label",),
         targets=(target,),
     )
-    payload = _post(
-        schema,
-        {"label": {"exact": "of-child"}} if changed else {},
-        transport=transport,
-        selection="label",
-    )
+    payload = _post(schema, where, transport=transport, selection="label")
     assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    assert events == (["form.clean", "hook"] if changed else [])
+    assert events == events_expected
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("added", [False, True])
+@pytest.mark.parametrize(
+    ("added", "events_expected"),
+    [
+        pytest.param(False, ["post.super"], id="False"),
+        pytest.param(True, ["post.super", "hook"], id="True"),
+    ],
+)
 def test_unchanged_form_post_super_active_value_joins_postclean_bind_phase(
     transport: str,
+    events_expected: list[str],
     *,
     added: bool,
 ) -> None:
@@ -4450,7 +4537,7 @@ def test_unchanged_form_post_super_active_value_joins_postclean_bind_phase(
     )
     payload = _post(schema, {}, transport=transport, selection="label")
     assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    assert events == ["post.super", *(["hook"] if added else [])]
+    assert events == events_expected
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4786,18 +4873,8 @@ def test_projected_child_to_undeclared_annotation_refuses_a_huge_member_before_a
     assert constructor_calls == constructed
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("member", "labels"),
-    [
-        pytest.param("1 00:00:00", None, id="declaring-child-policy-refuses"),
-        pytest.param("2 00:00:00", ["of-child"], id="declaring-child-policy-accepts"),
-    ],
-)
-def test_undeclared_annotation_comparison_uses_declaring_child_filter_policy(
-    member: str,
-    labels: list[str] | None,
-) -> None:
+def _post_declaring_child_policy_member(member: str) -> JSONObject:
+    """Post ``member`` as the start of a child set's duration range over an undeclared annotation."""
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -4845,27 +4922,43 @@ def test_undeclared_annotation_comparison_uses_declaring_child_filter_policy(
         fields=("label",),
         targets=(target,),
     )
-    payload = _post(
+    return _post(
         schema,
         {"siblings__lag_span": {"start": member, "end": "2 00:00:00"}},
         transport="sync",
         selection="label",
     )
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "siblings__lag_span": [
-                        {"message": "One day is reserved.", "code": "reserved"},
-                    ],
-                },
+
+
+@pytest.mark.django_db(transaction=True)
+def test_undeclared_annotation_comparison_uses_declaring_child_filter_policy() -> None:
+    """The declaring child set's ``filter_overrides`` validator refuses a member over an annotation.
+
+    The member it admits filters in
+    ``test_undeclared_annotation_comparison_filters_what_the_declaring_child_policy_admits``.
+    """
+    payload = _post_declaring_child_policy_member("1 00:00:00")
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "siblings__lag_span": [
+                    {"message": "One day is reserved.", "code": "reserved"},
+                ],
             },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+        },
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_undeclared_annotation_comparison_filters_what_the_declaring_child_policy_admits() -> None:
+    """A member the declaring child set's policy admits compares over the annotation and filters."""
+    payload = _post_declaring_child_policy_member("2 00:00:00")
+
+    assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4916,23 +5009,11 @@ def test_a_projected_flat_child_keeps_its_constructor_validator_on_target_annota
     assert _CustomizedAnnotationCriteriaSet.outer_installations == ["default"]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("spelling", "member", "labels"),
-    [
-        pytest.param("flat", "1 00:00:00", None, id="flat-reserved"),
-        pytest.param("nested", "1 00:00:00", None, id="nested-reserved"),
-        pytest.param("flat", "2 00:00:00", ["of-two"], id="flat-allowed"),
-        pytest.param("nested", "2 00:00:00", ["of-two"], id="nested-allowed"),
-        pytest.param("flat-multi", "2 00:00:00", ["of-two"], id="two-fields-one-child"),
-        pytest.param("logical", "2 00:00:00", ["of-two"], id="logical-arm"),
-    ],
-)
-def test_child_queryset_clone_keeps_its_inner_validator_and_one_installed_context(
-    spelling: str,
-    member: str,
-    labels: list[str] | None,
-) -> None:
+def _post_through_cloned_child_queryset(where: JSONObject) -> tuple[JSONObject, list[str]]:
+    """Post ``where`` through the customized partner set; return the payload and hook calls.
+
+    Clears ``_CustomizedAnnotationCriteriaSet``'s recorders before the request.
+    """
     kept = cleaned_specimen("kept", kept=True)
     for days in (1, 2):
         child = cleaned_specimen(f"child-{days}", kept=True)
@@ -4964,39 +5045,100 @@ def test_child_queryset_clone_keeps_its_inner_validator_and_one_installed_contex
     _CustomizedAnnotationCriteriaSet.constructor_calls.clear()
     _CustomizedAnnotationCriteriaSet.inner_installations.clear()
     _CustomizedAnnotationCriteriaSet.outer_installations.clear()
-    leaf: JSONObject = {"lag_among": {"in_": [member]}}
-    if spelling == "nested":
-        where: JSONObject = {"partner": leaf}
-    elif spelling == "logical":
-        where = {"or_": [{"partner__lag_among": {"in_": [member]}}]}
-    else:
-        where = {"partner__lag_among": {"in_": [member]}}
-        if spelling == "flat-multi":
-            where["partner__kids_among"] = {"in_": ["0"]}
-    payload = _post(schema, where, transport="async", selection="label")
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_among": [
-                        {"message": "One day is reserved.", "code": "reserved"},
-                    ],
-                },
+    return _post(schema, where, transport="async", selection="label"), calls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("where", "inner", "outer"),
+    [
+        pytest.param(
+            {"partner__lag_among": {"in_": ["1 00:00:00"]}},
+            [],
+            ["default"],
+            id="flat-reserved",
+        ),
+        pytest.param(
+            {"partner": {"lag_among": {"in_": ["1 00:00:00"]}}},
+            ["default"],
+            [],
+            id="nested-reserved",
+        ),
+    ],
+)
+def test_child_queryset_clone_keeps_its_inner_validator_and_one_installed_context(
+    where: JSONObject,
+    inner: list[str],
+    outer: list[str],
+) -> None:
+    """The cloned child set's inner validator refuses a reserved member under one installed context.
+
+    The members it admits filter in
+    ``test_child_queryset_clone_filters_an_admitted_member_under_one_installed_context``.
+    """
+    payload, calls = _post_through_cloned_child_queryset(where)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_among": [
+                    {"message": "One day is reserved.", "code": "reserved"},
+                ],
             },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+        },
+    )
     assert calls == ["default"]
     assert _CustomizedAnnotationCriteriaSet.constructor_calls == ["default"]
-    assert _CustomizedAnnotationCriteriaSet.inner_installations == (
-        ["default"] if spelling == "nested" else []
-    )
-    assert _CustomizedAnnotationCriteriaSet.outer_installations == (
-        [] if spelling == "nested" else ["default"]
-    )
+    assert _CustomizedAnnotationCriteriaSet.inner_installations == inner
+    assert _CustomizedAnnotationCriteriaSet.outer_installations == outer
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("where", "inner", "outer"),
+    [
+        pytest.param(
+            {"partner__lag_among": {"in_": ["2 00:00:00"]}},
+            [],
+            ["default"],
+            id="flat-allowed",
+        ),
+        pytest.param(
+            {"partner": {"lag_among": {"in_": ["2 00:00:00"]}}},
+            ["default"],
+            [],
+            id="nested-allowed",
+        ),
+        pytest.param(
+            {"partner__lag_among": {"in_": ["2 00:00:00"]}, "partner__kids_among": {"in_": ["0"]}},
+            [],
+            ["default"],
+            id="two-fields-one-child",
+        ),
+        pytest.param(
+            {"or_": [{"partner__lag_among": {"in_": ["2 00:00:00"]}}]},
+            [],
+            ["default"],
+            id="logical-arm",
+        ),
+    ],
+)
+def test_child_queryset_clone_filters_an_admitted_member_under_one_installed_context(
+    where: JSONObject,
+    inner: list[str],
+    outer: list[str],
+) -> None:
+    """A member the cloned child set admits filters, its context installed once, where it runs."""
+    payload, calls = _post_through_cloned_child_queryset(where)
+
+    assert payload == {"data": {"rows": [{"label": "of-two"}]}}, payload
+    assert calls == ["default"]
+    assert _CustomizedAnnotationCriteriaSet.constructor_calls == ["default"]
+    assert _CustomizedAnnotationCriteriaSet.inner_installations == inner
+    assert _CustomizedAnnotationCriteriaSet.outer_installations == outer
 
 
 class _FlatOrderChildSet(FilterSet):
@@ -5097,21 +5239,12 @@ def test_sync_flat_permission_and_ordinary_form_errors_precede_async_only_target
     assert calls == []
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("deny", "member", "labels"),
-    [
-        pytest.param(True, "two-days", None, id="denied-before-annotation"),
-        pytest.param(False, "one-day", None, id="form-owned-validator"),
-        pytest.param(False, "two-days", ["of-two-days"], id="one-hook-through-query"),
-    ],
-)
-def test_sync_flat_annotation_runs_after_gate_and_before_the_actual_form_clean(
+def _post_ordered_flat_annotation_member(
     member: str,
-    labels: list[str] | None,
     *,
     deny: bool,
-) -> None:
+) -> tuple[JSONObject, list[str]]:
+    """Post ``member`` to a gated, parent-rebound flat annotation; return payload and events."""
     kept = cleaned_specimen("kept", kept=True)
     for days in (1, 2):
         child = cleaned_specimen(f"child-{days}", kept=True)
@@ -5173,26 +5306,49 @@ def test_sync_flat_annotation_runs_after_gate_and_before_the_actual_form_clean(
         transport="sync",
         selection="label",
     )
-    if deny:
-        _refused(payload, "denied-annotation-partner")
-        assert events == ["gate"]
-    elif labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_among": [
-                        {"message": "Parent reserved one day.", "code": "parent_reserved"},
-                    ],
-                },
+    return payload, events
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sync_flat_annotation_runs_after_gate_and_before_the_actual_form_clean() -> None:
+    """A valid flat annotation member runs the gate, the annotation hook, then the form clean.
+
+    Siblings: ``test_sync_flat_annotation_never_runs_behind_a_denied_gate`` and
+    ``test_sync_flat_annotation_is_refused_by_the_form_owned_validator_after_its_hook``.
+    """
+    payload, events = _post_ordered_flat_annotation_member("two-days", deny=False)
+
+    assert payload == {"data": {"rows": [{"label": "of-two-days"}]}}, payload
+    assert events == ["gate", "hook", "form.clean"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sync_flat_annotation_never_runs_behind_a_denied_gate() -> None:
+    """A denied branch gate refuses before the annotation hook or the form clean runs."""
+    payload, events = _post_ordered_flat_annotation_member("two-days", deny=True)
+
+    _refused(payload, "denied-annotation-partner")
+    assert events == ["gate"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sync_flat_annotation_is_refused_by_the_form_owned_validator_after_its_hook() -> None:
+    """The form-owned parent validator refuses a reserved member once the hook and clean ran."""
+    payload, events = _post_ordered_flat_annotation_member("one-day", deny=False)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_among": [
+                    {"message": "Parent reserved one day.", "code": "parent_reserved"},
+                ],
             },
-        )
-        assert events == ["gate", "hook", "form.clean"]
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-        assert events == ["gate", "hook", "form.clean"]
+        },
+    )
+    assert events == ["gate", "hook", "form.clean"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -5631,8 +5787,15 @@ def test_raw_clean_created_complete_annotation_uses_one_form_and_source(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("added", [False, True])
+@pytest.mark.parametrize(
+    ("added", "expected_events"),
+    [
+        pytest.param(False, ["post.super"], id="False"),
+        pytest.param(True, ["post.super", "hook"], id="True"),
+    ],
+)
 def test_raw_unchanged_form_post_super_value_is_bound_on_the_same_instance(
+    expected_events: list[str],
     *,
     added: bool,
 ) -> None:
@@ -5715,7 +5878,6 @@ def test_raw_unchanged_form_post_super_value_is_bound_on_the_same_instance(
     )
     with _MOUNT.serving(schema):
         payload = graphql_payload("query { answer }", url="/graphql-apply-arguments/")
-    expected_events = ["post.super", *(["hook"] if added else [])]
     assert payload == {
         "data": {
             "answer": {
@@ -5798,9 +5960,13 @@ def test_raw_logical_domain_error_suppresses_new_bind_owner_and_keeps_safe_sibli
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("operator", ["or_", "and_"])
-@pytest.mark.parametrize("invalid_first", [False, True])
+@pytest.mark.parametrize(
+    ("invalid_first", "index"),
+    [pytest.param(False, 1, id="False"), pytest.param(True, 0, id="True")],
+)
 def test_raw_logical_child_error_wins_complete_owner_in_both_arm_orders(
     operator: str,
+    index: int,
     *,
     invalid_first: bool,
 ) -> None:
@@ -5858,7 +6024,6 @@ def test_raw_logical_child_error_wins_complete_owner_in_both_arm_orders(
     )
     with _MOUNT.serving(schema):
         payload = graphql_payload("query { answer }", url="/graphql-apply-arguments/")
-    index = 0 if invalid_first else 1
     assert payload == {
         "data": {
             "answer": {
@@ -5996,20 +6161,11 @@ def test_sync_flat_annotation_transform_spelling_uses_the_hook_output_field(leaf
     assert calls == ["default"]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("member", "constructor_label", "labels"),
-    [
-        pytest.param("1 00:00:00", "child-1", None, id="owned-validator"),
-        pytest.param("2 00:00:00", "child-1", [], id="constructor-excludes"),
-        pytest.param("2 00:00:00", "child-2", ["of-child-2"], id="constructor-allows"),
-    ],
-)
-def test_preinspected_projected_child_is_promoted_without_losing_constructor_validator(
+def _post_preinspected_projected_member(
     member: str,
     constructor_label: str,
-    labels: list[str] | None,
-) -> None:
+) -> tuple[JSONObject, list[str], list[str]]:
+    """Post ``member`` through a preinspected projected child; return payload and both recorders."""
     kept = cleaned_specimen("kept", kept=True)
     for days in (1, 2):
         child = cleaned_specimen(f"child-{days}", kept=True)
@@ -6086,41 +6242,70 @@ def test_preinspected_projected_child_is_promoted_without_losing_constructor_val
         transport="sync",
         selection="label",
     )
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_among": [
-                        {"message": "Parent reserved one day.", "code": "parent_reserved"},
-                    ],
-                },
-            },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert calls == ["default"]
-    assert PreinspectedChild.constructor_calls == ["default"]
+    return payload, calls, PreinspectedChild.constructor_calls
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("family", ["list", "range"])
 @pytest.mark.parametrize(
-    "spelling",
+    ("member", "constructor_label", "labels"),
     [
-        "direct",
-        "logical",
-        "valid",
-        "async-valid",
-        "sibling-valid",
+        pytest.param("2 00:00:00", "child-1", [], id="constructor-excludes"),
+        pytest.param("2 00:00:00", "child-2", ["of-child-2"], id="constructor-allows"),
     ],
 )
-def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
-    family: str,
-    spelling: str,
+def test_preinspected_projected_child_is_promoted_without_losing_constructor_validator(
+    member: str,
+    constructor_label: str,
+    labels: list[str],
 ) -> None:
+    """A promoted preinspected child keeps the rows its constructor scoped, its hook run once.
+
+    The owned validator's refusal is
+    ``test_preinspected_projected_child_keeps_its_owned_validator_once_promoted``.
+    """
+    payload, calls, constructor_calls = _post_preinspected_projected_member(
+        member,
+        constructor_label,
+    )
+
+    assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+    assert calls == ["default"]
+    assert constructor_calls == ["default"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_preinspected_projected_child_keeps_its_owned_validator_once_promoted() -> None:
+    """A promoted preinspected child still refuses a reserved member by its owned validator."""
+    payload, calls, constructor_calls = _post_preinspected_projected_member(
+        "1 00:00:00",
+        "child-1",
+    )
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_among": [
+                    {"message": "Parent reserved one day.", "code": "parent_reserved"},
+                ],
+            },
+        },
+    )
+    assert calls == ["default"]
+    assert constructor_calls == ["default"]
+
+
+def _projected_method_timing_schema(
+    family: str,
+    hook: str,
+) -> tuple[DjangoSchema, list[str], list[object]]:
+    """Build a parent whose projected child method records its value; return schema and recorders.
+
+    ``hook`` names the target type's ``get_queryset``: ``sync`` and ``async`` record ``hook``
+    as an annotating owner, ``async-only`` is an async hook a sync request may not await.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -6169,84 +6354,135 @@ def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
         events.append("hook")
         return rows
 
-    recording_target = _annotating_hook(events, "hook")
-    async_annotated_target = _async_annotating_hook(events, "hook")
-
+    hooks = {
+        "sync": _annotating_hook(events, "hook"),
+        "async": _async_annotating_hook(events, "hook"),
+        "async-only": async_only_target,
+    }
     target = make_django_type(
         "MethodTimingTarget",
         scalar_models.ScalarSpecimen,
         ("label",),
         node=False,
-        namespace_extra={
-            "get_queryset": classmethod(
-                async_annotated_target
-                if spelling == "async-valid"
-                else recording_target
-                if spelling in {"valid", "sibling-valid"}
-                else async_only_target,
-            ),
-        },
+        namespace_extra={"get_queryset": classmethod(hooks[hook])},
     )
     schema = _schema(
         MethodParent,
         scalar_models.NullableScalarSpecimen,
-        transport="async" if spelling == "async-valid" else "sync",
+        transport="async" if hook == "async" else "sync",
         fields=("label",),
         targets=(target,),
     )
-    criterion: JSONObject = (
-        {"in_": ["sent"]} if family == "list" else {"start": "sent", "end": "sent"}
-    )
-    where: JSONObject = {"partner__lag_sent": criterion}
-    if spelling in {"valid", "async-valid", "sibling-valid"}:
-        if spelling == "sibling-valid":
-            where["partner__lag_among"] = {"in_": ["1 00:00:00"]}
-        payload = _post(
-            schema,
-            where,
-            transport="async" if spelling == "async-valid" else "sync",
-            selection="label",
-        )
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-        assert events == (
-            ["form.clean", "hook", "method"]
-            if spelling == "valid"
-            else ["hook", "form.clean", "method"]
-        )
-        assert received == ([["sent"]] if family == "list" else [["sent", "sent"]])
-    else:
-        where["own_number"] = "abc"
-        if spelling == "logical":
-            where = {"or_": [where]}
-        payload = _post(schema, where, transport="sync", selection="label")
-        key = "or_0__own_number" if spelling == "logical" else "own_number"
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {key: [{"message": "Enter a number.", "code": "invalid"}]},
-            },
-        )
-        assert events == ["form.clean"] * (2 if spelling == "logical" else 1)
+    return schema, events, received
+
+
+#: Each projected method family: the criterion sent and the value the method receives.
+_METHOD_FAMILIES = pytest.mark.parametrize(
+    ("family", "criterion", "value"),
+    [
+        pytest.param("list", {"in_": ["sent"]}, ["sent"], id="list"),
+        pytest.param("range", {"start": "sent", "end": "sent"}, ["sent", "sent"], id="range"),
+    ],
+)
 
 
 @pytest.mark.django_db(transaction=True)
+@_METHOD_FAMILIES
 @pytest.mark.parametrize(
-    ("days", "labels"),
+    (
+        "hook",
+        "transport",
+        "sibling",
+        "events_expected",
+    ),
     [
-        pytest.param(1, None, id="consumer-inner-validator"),
-        pytest.param(2, ["of-two-days"], id="consumer-inner-accepts"),
+        pytest.param("sync", "sync", {}, ["form.clean", "hook", "method"], id="valid"),
+        pytest.param("async", "async", {}, ["hook", "form.clean", "method"], id="async-valid"),
+        pytest.param(
+            "sync",
+            "sync",
+            {"partner__lag_among": {"in_": ["1 00:00:00"]}},
+            ["hook", "form.clean", "method"],
+            id="sibling-valid",
+        ),
     ],
 )
-@pytest.mark.parametrize("owner", ["form", "filter"])
-@pytest.mark.parametrize("transport", ["async", "sync"])
-def test_filter_or_materialized_form_keeps_its_owned_range_bound_validator(
-    days: int,
-    labels: list[str] | None,
+def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
+    family: str,
+    criterion: JSONObject,
+    value: list[str],
+    hook: str,
+    transport: str,
+    sibling: JSONObject,
+    events_expected: list[str],
+) -> None:
+    """A projected method receives its cleaned value after the flat hook timing its owner keeps.
+
+    A native error beside it is
+    ``test_projected_method_values_never_run_behind_a_native_error_on_the_same_form``.
+    """
+    schema, events, received = _projected_method_timing_schema(family, hook)
+
+    payload = _post(
+        schema,
+        {"partner__lag_sent": criterion, **sibling},
+        transport=transport,
+        selection="label",
+    )
+
+    assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
+    assert events == events_expected
+    assert received == [value]
+
+
+@pytest.mark.django_db(transaction=True)
+@_METHOD_FAMILIES
+@pytest.mark.parametrize(
+    ("logical", "key", "events_expected"),
+    [
+        pytest.param(False, "own_number", ["form.clean"], id="direct"),
+        pytest.param(True, "or_0__own_number", ["form.clean", "form.clean"], id="logical"),
+    ],
+)
+def test_projected_method_values_never_run_behind_a_native_error_on_the_same_form(
+    family: str,
+    criterion: JSONObject,
+    value: list[str],
+    key: str,
+    events_expected: list[str],
+    *,
+    logical: bool,
+) -> None:
+    """A native error beside a projected method refuses before the hook or the method runs."""
+    del value
+    schema, events, received = _projected_method_timing_schema(family, "async-only")
+    where: JSONObject = {"partner__lag_sent": criterion, "own_number": "abc"}
+
+    payload = _post(
+        schema,
+        {"or_": [where]} if logical else where,
+        transport="sync",
+        selection="label",
+    )
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {key: [{"message": "Enter a number.", "code": "invalid"}]},
+        },
+    )
+    assert events == events_expected
+    assert received == []
+
+
+def _post_materialized_range_bound(
     owner: str,
     transport: str,
-) -> None:
+    days: int,
+) -> tuple[JSONObject, list[str]]:
+    """Post a ``days`` range through a parent whose ``owner`` materializes the bound field."""
     kept = cleaned_specimen("kept", kept=True)
     for child_days in (1, 2):
         child = cleaned_specimen(f"child-{child_days}", kept=True)
@@ -6318,39 +6554,57 @@ def test_filter_or_materialized_form_keeps_its_owned_range_bound_validator(
         transport=transport,
         selection="label",
     )
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_span": [
-                        {"message": "One day is reserved.", "code": "reserved"},
-                    ],
-                },
-            },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert events == (["form.clean"] if labels is None else ["form.clean", "hook"])
+    return payload, events
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("member", "with_sibling", "labels"),
-    [
-        pytest.param("1 00:00:00", True, None, id="owned-inner-survives-promotion"),
-        pytest.param("2 00:00:00", True, ["of-two"], id="allowed-inner-and-sibling"),
-        pytest.param("1 00:00:00", False, None, id="owned-inner-keeps-necessary-owner"),
-    ],
-)
-def test_projected_child_inner_range_validator_survives_sibling_promotion(
-    member: str,
-    labels: list[str] | None,
-    *,
-    with_sibling: bool,
+@pytest.mark.parametrize("owner", ["form", "filter"])
+@pytest.mark.parametrize("transport", ["async", "sync"])
+def test_filter_or_materialized_form_keeps_its_owned_range_bound_validator(
+    owner: str,
+    transport: str,
 ) -> None:
+    """A bound validator the filter or the materialized form owns refuses a reserved range.
+
+    The range it admits filters in
+    ``test_filter_or_materialized_form_filters_a_range_its_owned_bound_validator_admits``.
+    """
+    payload, events = _post_materialized_range_bound(owner, transport, 1)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_span": [
+                    {"message": "One day is reserved.", "code": "reserved"},
+                ],
+            },
+        },
+    )
+    assert events == ["form.clean"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("owner", ["form", "filter"])
+@pytest.mark.parametrize("transport", ["async", "sync"])
+def test_filter_or_materialized_form_filters_a_range_its_owned_bound_validator_admits(
+    owner: str,
+    transport: str,
+) -> None:
+    """A range the owned bound validator admits is cleaned, then filters through the hook."""
+    payload, events = _post_materialized_range_bound(owner, transport, 2)
+
+    assert payload == {"data": {"rows": [{"label": "of-two-days"}]}}, payload
+    assert events == ["form.clean", "hook"]
+
+
+def _post_owned_inner_range(
+    member: str,
+    sibling: JSONObject,
+) -> tuple[JSONObject, list[str], list[str]]:
+    """Post a ``member`` range, plus ``sibling``, through a child owning its bound validator."""
     kept = cleaned_specimen("kept", kept=True)
     for days in (1, 2):
         child = cleaned_specimen(f"child-{days}", kept=True)
@@ -6406,58 +6660,67 @@ def test_projected_child_inner_range_validator_survives_sibling_promotion(
         fields=("label",),
         targets=(target,),
     )
-    where: JSONObject = {"partner__lag_span": {"start": member, "end": member}}
-    if with_sibling:
-        where["partner__kids_among"] = {"in_": ["0"]}
+    where: JSONObject = {"partner__lag_span": {"start": member, "end": member}, **sibling}
     payload = _post(schema, where, transport="sync", selection="label")
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "partner__lag_span": [
-                        {"message": "One day is reserved.", "code": "reserved"},
-                    ],
-                },
-            },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert OwnedChild.constructor_calls == ["default"]
-    assert events == (
-        ["hook", "form.clean"]
-        if with_sibling
-        else ["form.clean"]
-        if labels is None
-        else ["form.clean", "hook"]
-    )
+    return payload, events, OwnedChild.constructor_calls
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("member", "labels", "events_after"),
+    ("sibling", "events_expected"),
     [
         pytest.param(
-            "junk",
-            None,
-            ["branch-hook", "form.clean"],
-            id="owner-before-invalid-form",
+            {"partner__kids_among": {"in_": ["0"]}},
+            ["hook", "form.clean"],
+            id="owned-inner-survives-promotion",
         ),
-        pytest.param(
-            "4",
-            ["matching-book"],
-            ["branch-hook", "form.clean", "shelf-hook"],
-            id="earlier-hop-at-application",
-        ),
+        pytest.param({}, ["form.clean"], id="owned-inner-keeps-necessary-owner"),
     ],
 )
-def test_multihop_flat_annotation_prepares_only_its_owning_hop(
-    member: str,
-    labels: list[str] | None,
-    events_after: list[str],
+def test_projected_child_inner_range_validator_survives_sibling_promotion(
+    sibling: JSONObject,
+    events_expected: list[str],
 ) -> None:
+    """A child's owned inner range validator refuses a reserved range, promoted by a sibling or not.
+
+    The admitted range is
+    ``test_projected_child_inner_range_validator_admits_its_range_beside_a_promoting_sibling``.
+    """
+    payload, events, constructor_calls = _post_owned_inner_range("1 00:00:00", sibling)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "partner__lag_span": [
+                    {"message": "One day is reserved.", "code": "reserved"},
+                ],
+            },
+        },
+    )
+    assert constructor_calls == ["default"]
+    assert events == events_expected
+
+
+@pytest.mark.django_db(transaction=True)
+def test_projected_child_inner_range_validator_admits_its_range_beside_a_promoting_sibling() -> (
+    None
+):
+    """A range the owned inner validator admits filters beside a sibling that promotes the child."""
+    payload, events, constructor_calls = _post_owned_inner_range(
+        "2 00:00:00",
+        {"partner__kids_among": {"in_": ["0"]}},
+    )
+
+    assert payload == {"data": {"rows": [{"label": "of-two"}]}}, payload
+    assert constructor_calls == ["default"]
+    assert events == ["hook", "form.clean"]
+
+
+def _post_multihop_flat_annotation_member(member: str) -> tuple[JSONObject, list[str]]:
+    """Post ``member`` to a flat annotation two hops away; return payload and hook events."""
     branch = models.Branch.objects.create(name="West")
     shelf = models.Shelf.objects.create(branch=branch, code="west")
     models.Book.objects.create(shelf=shelf, title="matching-book")
@@ -6523,22 +6786,40 @@ def test_multihop_flat_annotation_prepares_only_its_owning_hop(
         transport="sync",
         selection="title",
     )
-    if labels is None:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "branch_name_lengths": [
-                        {"message": "Enter a number.", "code": "invalid"},
-                    ],
-                },
+    return payload, events
+
+
+@pytest.mark.django_db(transaction=True)
+def test_multihop_flat_annotation_prepares_only_its_owning_hop() -> None:
+    """A valid member prepares the owning hop, then the earlier hop runs at application.
+
+    The invalid member is
+    ``test_multihop_flat_annotation_prepares_its_owning_hop_before_an_invalid_form``.
+    """
+    payload, events = _post_multihop_flat_annotation_member("4")
+
+    assert payload == {"data": {"rows": [{"title": "matching-book"}]}}, payload
+    assert events == ["branch-hook", "form.clean", "shelf-hook"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_multihop_flat_annotation_prepares_its_owning_hop_before_an_invalid_form() -> None:
+    """An invalid member prepares only the owning hop before the form refuses it."""
+    payload, events = _post_multihop_flat_annotation_member("junk")
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {
+                "branch_name_lengths": [
+                    {"message": "Enter a number.", "code": "invalid"},
+                ],
             },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"title": label} for label in labels]}}, payload
-    assert events == events_after
+        },
+    )
+    assert events == ["branch-hook", "form.clean"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -6729,24 +7010,12 @@ def test_an_expanded_malformed_argument_names_the_consumers_original_filter_clas
         fields=("id",),
         targets=(patron_type,),
     )
-    expected = message.format(owner=target.__qualname__) if "{owner}" in message else message
+    expected = message.format(owner=target.__qualname__)
     _refused(_post(schema, value, transport=transport, selection="id"), expected)
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    ("cap", "nesting", "refused"),
-    [(8, 8, False), (8, 12, True), (32, 12, False)],
-    ids=["default-boundary", "over-default", "raised-consumer-budget"],
-)
-def test_the_consumer_depth_budget_applies_to_json_criteria_before_rows_are_served(
-    transport: str,
-    cap: int,
-    nesting: int,
-    *,
-    refused: bool,
-) -> None:
+def _post_nested_criteria(transport: str, cap: int, nesting: int) -> tuple[JSONObject, str]:
+    """Post ``nesting`` ``and_`` levels to a set capped at ``cap``; return payload and set name."""
     models.Branch.objects.create(name="match")
     models.Branch.objects.create(name="decoy")
 
@@ -6766,15 +7035,41 @@ def test_the_consumer_depth_budget_applies_to_json_criteria_before_rows_are_serv
         transport=transport,
         resource_policy={"max_value_depth": 64},
     )
-    payload = _post(schema, criteria, transport=transport)
-    if refused:
-        _refused(
-            payload,
-            f"FilterSet {BudgetedBranchFilter.__qualname__}: logical-branch nesting exceeded "
-            f"_MAX_LOGIC_DEPTH={cap}. Flatten the filter input or split into multiple queries.",
-        )
-    else:
-        assert payload == {"data": {"rows": [{"name": "match"}]}}
+    return _post(schema, criteria, transport=transport), BudgetedBranchFilter.__qualname__
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("cap", "nesting"),
+    [(8, 8), (32, 12)],
+    ids=["default-boundary", "raised-consumer-budget"],
+)
+def test_the_consumer_depth_budget_applies_to_json_criteria_before_rows_are_served(
+    transport: str,
+    cap: int,
+    nesting: int,
+) -> None:
+    """JSON criteria nested within the consumer's ``_MAX_LOGIC_DEPTH`` filter the rows.
+
+    Past it: ``test_the_consumer_depth_budget_refuses_json_criteria_nested_past_it``.
+    """
+    payload, _ = _post_nested_criteria(transport, cap, nesting)
+
+    assert payload == {"data": {"rows": [{"name": "match"}]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_the_consumer_depth_budget_refuses_json_criteria_nested_past_it(transport: str) -> None:
+    """JSON criteria nested past the default ``_MAX_LOGIC_DEPTH`` are refused before any row."""
+    payload, owner = _post_nested_criteria(transport, 8, 12)
+
+    _refused(
+        payload,
+        f"FilterSet {owner}: logical-branch nesting exceeded "
+        "_MAX_LOGIC_DEPTH=8. Flatten the filter input or split into multiple queries.",
+    )
 
 
 class _RefusingSqlLookup(Lookup[object]):
@@ -6862,10 +7157,23 @@ def _gate_first_set() -> type[FilterSet]:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("viewer", "expected"),
+    [
+        pytest.param("anonymous", _refusal("gate-first-nope"), id="anonymous"),
+        pytest.param(
+            "staff",
+            _filter_invalid(
+                {"email_must_have_at_sign": [{"message": "missing @", "code": "missing_at_sign"}]},
+            ),
+            id="staff",
+        ),
+    ],
+)
 def test_permission_verdict_precedes_form_validation_for_the_same_invalid_input(
     transport: str,
     viewer: str,
+    expected: JSONObject,
 ) -> None:
     create_users(1)
     models.Patron.objects.create(name="P", email="p@x.io")
@@ -6879,21 +7187,7 @@ def test_permission_verdict_precedes_form_validation_for_the_same_invalid_input(
         transport=transport,
         client=client,
     )
-    if viewer == "anonymous":
-        _refused(payload, "gate-first-nope")
-    else:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {
-                    "email_must_have_at_sign": [
-                        {"message": "missing @", "code": "missing_at_sign"},
-                    ],
-                },
-            },
-        )
+    assert payload == expected, payload
 
 
 @pytest.mark.django_db(transaction=True)
@@ -7100,18 +7394,8 @@ def test_a_directly_constructed_set_refuses_malformed_logic_over_http(
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("value", "refused"),
-    [({"start": 1, "end": 5}, False), ({"end": 5}, True), ({}, True)],
-    ids=["both-bounds", "end-only", "no-bound"],
-)
-def test_a_required_upstream_range_reads_the_keys_its_real_widget_requires(
-    value: JSONObject,
-    *,
-    refused: bool,
-) -> None:
-    """Upstream RangeField accepts both supplied bounds and rejects an absent required bound."""
+def _post_required_upstream_range(value: JSONObject) -> JSONObject:
+    """Post ``value`` to an upstream ``RangeFilter`` declared ``required=True``."""
     models.Patron.objects.create(name="inside", email="in@example.test", lifetime_fines_cents=3)
     models.Patron.objects.create(name="outside", email="out@example.test", lifetime_fines_cents=9)
 
@@ -7122,22 +7406,41 @@ def test_a_required_upstream_range_reads_the_keys_its_real_widget_requires(
             model = models.Patron
             fields = []
 
-    payload = _post(
+    return _post(
         _schema(RequiredRangeFilter, models.Patron, transport="sync"),
         {"fines": value},
         transport="sync",
     )
-    if refused:
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={
-                "code": "FILTER_INVALID",
-                "errors": {"fines": [{"message": "This field is required.", "code": "required"}]},
-            },
-        )
-    else:
-        assert payload == {"data": {"rows": [{"name": "inside"}]}}
+
+
+@pytest.mark.django_db
+def test_a_required_upstream_range_reads_the_keys_its_real_widget_requires() -> None:
+    """Upstream ``RangeField`` accepts both supplied bounds of a required range.
+
+    An absent bound is refused in
+    ``test_a_required_upstream_range_refuses_a_bound_its_real_widget_requires``.
+    """
+    payload = _post_required_upstream_range({"start": 1, "end": 5})
+
+    assert payload == {"data": {"rows": [{"name": "inside"}]}}, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", [{"end": 5}, {}], ids=["end-only", "no-bound"])
+def test_a_required_upstream_range_refuses_a_bound_its_real_widget_requires(
+    value: JSONObject,
+) -> None:
+    """Upstream ``RangeField`` refuses a required range missing a bound its widget requires."""
+    payload = _post_required_upstream_range(value)
+
+    _refused(
+        payload,
+        "Invalid filter input",
+        extensions={
+            "code": "FILTER_INVALID",
+            "errors": {"fines": [{"message": "This field is required.", "code": "required"}]},
+        },
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -7171,21 +7474,11 @@ def test_a_declared_head_refuses_an_extra_lookup_after_an_active_valid_lookup(
     )
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    "scenario",
-    [
-        "valid",
-        "year",
-        "text",
-        "arm",
-    ],
-)
-def test_plain_cached_consumer_form_uses_the_complete_apply_protocol(
+def _post_to_plain_cached_consumer_form(
     transport: str,
-    scenario: str,
-) -> None:
+    criteria: JSONObject,
+) -> tuple[JSONObject, list[Form], list[Form]]:
+    """Post ``criteria`` to a set caching its consumer form; return payload, forms built, cleans."""
     cleaned_specimen("kept", kept=True)
     models.Branch.objects.create(name="choice")
     forms_built: list[Form] = []
@@ -7217,13 +7510,6 @@ def test_plain_cached_consumer_form_uses_the_complete_apply_protocol(
                 forms_built.append(self._consumer_form)
             return self._consumer_form
 
-    scenarios: dict[str, JSONObject] = {
-        "valid": {"occurred_on": {"year_gt": "2000"}, "or_": [{"signed_big": "7"}]},
-        "year": {"occurred_on": {"year_gt": "99999"}},
-        "text": {"pick": ["\ud800"]},
-        "arm": {"or_": [{"signed_big": "abc"}]},
-    }
-    criteria = scenarios[scenario]
     schema = _schema(
         Criteria,
         scalar_models.ScalarSpecimen,
@@ -7231,32 +7517,93 @@ def test_plain_cached_consumer_form_uses_the_complete_apply_protocol(
         fields=("label",),
     )
     payload = _post(schema, criteria, transport=transport, selection="label")
-    if scenario == "valid":
-        assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
-    else:
-        key = {"year": "occurred_on__year__gt", "text": "pick", "arm": "or_0__signed_big"}[
-            scenario
-        ]
-        code = "invalid"
-        if scenario == "text":
-            assert json_at(payload, "errors", 0, "extensions", "errors", key, 0, "message") == (
-                "Text contains invalid Unicode (unpaired surrogate code points)."
-            )
-        assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
-        assert json_at(payload, "errors", 0, "extensions", "errors", key, 0, "code") == code
-    assert len(forms_built) == (2 if scenario in {"valid", "arm"} else 1)
-    assert len(cleans) == (0 if scenario == "text" else len(forms_built))
     assert all(any(form is owned for owned in forms_built) for form in cleans)
+    return payload, forms_built, cleans
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("invalid", [False, True])
-def test_consumer_range_parser_owns_native_validation_before_annotation_hook(
+def test_plain_cached_consumer_form_uses_the_complete_apply_protocol(transport: str) -> None:
+    """A cached consumer form filters valid criteria, each built form cleaned once.
+
+    Its refusals are
+    ``test_plain_cached_consumer_form_refuses_through_the_complete_apply_protocol``.
+    """
+    payload, forms_built, cleans = _post_to_plain_cached_consumer_form(
+        transport,
+        {"occurred_on": {"year_gt": "2000"}, "or_": [{"signed_big": "7"}]},
+    )
+
+    assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
+    assert len(forms_built) == 2
+    assert len(cleans) == 2
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    (
+        "criteria",
+        "key",
+        "message",
+        "built",
+        "cleaned",
+    ),
+    [
+        pytest.param(
+            {"occurred_on": {"year_gt": "99999"}},
+            "occurred_on__year__gt",
+            "Enter a value the database can represent.",
+            1,
+            1,
+            id="year",
+        ),
+        pytest.param(
+            {"pick": ["\ud800"]},
+            "pick",
+            "Text contains invalid Unicode (unpaired surrogate code points).",
+            1,
+            0,
+            id="text",
+        ),
+        pytest.param(
+            {"or_": [{"signed_big": "abc"}]},
+            "or_0__signed_big",
+            "Enter a number.",
+            2,
+            2,
+            id="arm",
+        ),
+    ],
+)
+def test_plain_cached_consumer_form_refuses_through_the_complete_apply_protocol(
     transport: str,
-    *,
-    invalid: bool,
+    criteria: JSONObject,
+    key: str,
+    message: str,
+    built: int,
+    cleaned: int,
 ) -> None:
+    """A cached consumer form's refusal is ``FILTER_INVALID`` on its key, forms built and cleaned."""
+    payload, forms_built, cleans = _post_to_plain_cached_consumer_form(transport, criteria)
+
+    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+    assert json_at(payload, "errors", 0, "extensions", "errors", key) == [
+        {"message": message, "code": "invalid"},
+    ], payload
+    assert len(forms_built) == built
+    assert len(cleans) == cleaned
+
+
+def _post_through_consumer_range_parser(
+    transport: str,
+    start: str,
+    owner: str,
+) -> tuple[JSONObject, list[str]]:
+    """Post a ``start`` bound to a consumer ``RangeField`` parser over a hooked target.
+
+    ``owner`` names the target's hook: ``sync`` or ``async`` annotating owner.
+    """
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -7296,7 +7643,7 @@ def test_consumer_range_parser_owns_native_validation_before_annotation_hook(
         node=False,
         namespace_extra={
             "get_queryset": classmethod(
-                async_owner if invalid or transport == "async" else sync_owner,
+                async_owner if owner == "async" else sync_owner,
             ),
         },
     )
@@ -7309,26 +7656,49 @@ def test_consumer_range_parser_owns_native_validation_before_annotation_hook(
     )
     payload = _post(
         schema,
-        {"lag": {"start": "not-a-duration" if invalid else "1 00:00:00"}},
+        {"lag": {"start": start}},
         transport=transport,
         selection="label",
     )
-    if invalid:
-        assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
-        assert json_at(payload, "errors", 0, "extensions", "errors", "lag", 0, "code") == "invalid"
-        assert events == ["parser"]
-    else:
-        assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-        assert events == ["parser", "hook"]
+    return payload, events
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("transport", "owner"),
+    [("sync", "sync"), ("async", "async")],
+    ids=["sync", "async"],
+)
+def test_consumer_range_parser_owns_native_validation_before_annotation_hook(
+    transport: str,
+    owner: str,
+) -> None:
+    """A consumer range parser cleans a valid bound before the annotation hook runs.
+
+    The invalid bound is
+    ``test_consumer_range_parser_refuses_an_invalid_bound_before_any_annotation_hook``.
+    """
+    payload, events = _post_through_consumer_range_parser(transport, "1 00:00:00", owner)
+
+    assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
+    assert events == ["parser", "hook"]
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("empty", ["list", "disabled", "unchanged"])
-def test_inactive_missing_inner_parser_never_acquires_annotation_owner(
+def test_consumer_range_parser_refuses_an_invalid_bound_before_any_annotation_hook(
     transport: str,
-    empty: str,
 ) -> None:
+    """An invalid bound is the consumer parser's ``FILTER_INVALID``; an async-only hook never runs."""
+    payload, events = _post_through_consumer_range_parser(transport, "not-a-duration", "async")
+
+    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+    assert json_at(payload, "errors", 0, "extensions", "errors", "lag", 0, "code") == "invalid"
+    assert events == ["parser"]
+
+
+def _inactive_missing_parser_schema(transport: str, empty: str) -> tuple[DjangoSchema, list[str]]:
+    """Build a set whose ``lag`` leaf is left ``empty``; return the schema and owner calls."""
     scalar_models.NullableScalarSpecimen.objects.create(label="kept")
     calls: list[str] = []
 
@@ -7374,14 +7744,43 @@ def test_inactive_missing_inner_parser_never_acquires_annotation_owner(
         fields=("label",),
         targets=(target,),
     )
-    where: JSONObject = (
-        {} if empty == "unchanged" else {"lag": {"in_": []}, "amount": {"gt": "1e51"}}
+    return schema, calls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_inactive_missing_inner_parser_never_acquires_annotation_owner(transport: str) -> None:
+    """An unchanged empty-permitted form serves every row without acquiring the annotation owner.
+
+    The empty leaves beside an invalid sibling are
+    ``test_inactive_missing_inner_parser_never_acquires_annotation_owner_behind_an_error``.
+    """
+    schema, calls = _inactive_missing_parser_schema(transport, "unchanged")
+
+    payload = _post(schema, {}, transport=transport, selection="label")
+
+    assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
+    assert calls == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("empty", ["list", "disabled"])
+def test_inactive_missing_inner_parser_never_acquires_annotation_owner_behind_an_error(
+    transport: str,
+    empty: str,
+) -> None:
+    """An empty or disabled ``lag`` leaf beside an invalid sibling never acquires the owner."""
+    schema, calls = _inactive_missing_parser_schema(transport, empty)
+
+    payload = _post(
+        schema,
+        {"lag": {"in_": []}, "amount": {"gt": "1e51"}},
+        transport=transport,
+        selection="label",
     )
-    payload = _post(schema, where, transport=transport, selection="label")
-    if empty == "unchanged":
-        assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
-    else:
-        assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+
+    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
     assert calls == []
 
 
@@ -7441,8 +7840,19 @@ def test_invalid_root_stops_logical_construction_before_missing_parser_owner(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mode", ["repair", "pop", "pop-async"])
-def test_raw_reused_generated_form_binds_only_after_outer_full_clean(mode: str) -> None:
+@pytest.mark.parametrize(
+    ("mode", "labels", "events_expected"),
+    [
+        pytest.param("repair", ["of-child"], ["inner", "outer", "hook"], id="repair"),
+        pytest.param("pop", ["of-child", "unrelated"], ["inner", "outer"], id="pop"),
+        pytest.param("pop-async", ["of-child", "unrelated"], ["inner", "outer"], id="pop-async"),
+    ],
+)
+def test_raw_reused_generated_form_binds_only_after_outer_full_clean(
+    mode: str,
+    labels: list[str],
+    events_expected: list[str],
+) -> None:
     kept = cleaned_specimen("kept", kept=True)
     child = cleaned_specimen("child", kept=True)
     child.parent = kept
@@ -7515,16 +7925,23 @@ def test_raw_reused_generated_form_binds_only_after_outer_full_clean(mode: str) 
         direct=True,
     )
     payload = _post(schema, {}, transport="sync", selection="label")
-    labels = ["of-child"] if mode == "repair" else ["of-child", "unrelated"]
     assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert events == ["inner", "outer", *(["hook"] if mode == "repair" else [])]
+    assert events == events_expected
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("always", [False, True])
+@pytest.mark.parametrize(
+    ("always", "labels", "calls_expected"),
+    [
+        pytest.param(False, ["of-child", "unrelated"], [], id="False"),
+        pytest.param(True, ["of-child"], ["default"], id="True"),
+    ],
+)
 def test_absent_disabled_multiple_choice_initial_obeys_native_noop_before_owner(
     transport: str,
+    labels: list[str],
+    calls_expected: list[str],
     *,
     always: bool,
 ) -> None:
@@ -7581,9 +7998,8 @@ def test_absent_disabled_multiple_choice_initial_obeys_native_noop_before_owner(
         targets=(target,),
     )
     payload = _post(schema, {}, transport=transport, selection="label")
-    labels = ["of-child"] if always else ["of-child", "unrelated"]
     assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
-    assert calls == (["default"] if always else [])
+    assert calls == calls_expected
 
 
 @pytest.mark.skipif(
@@ -7798,9 +8214,16 @@ def test_plain_cached_consumer_form_receives_its_missing_annotation_parser(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("logical", [False, True])
+@pytest.mark.parametrize(
+    ("logical", "events_expected"),
+    [
+        pytest.param(False, ["clean", "hook"], id="False"),
+        pytest.param(True, ["clean", "clean", "hook"], id="True"),
+    ],
+)
 def test_accepted_native_field_error_keeps_active_annotation_binding(
     transport: str,
+    events_expected: list[str],
     *,
     logical: bool,
 ) -> None:
@@ -7858,7 +8281,7 @@ def test_accepted_native_field_error_keeps_active_annotation_binding(
     where: JSONObject = {"bad": "abc", "or_": [leaf]} if logical else {"bad": "abc", **leaf}
     payload = _post(schema, where, transport=transport, selection="label")
     assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    assert events == ["clean", *(["clean"] if logical else []), "hook"]
+    assert events == events_expected
 
 
 @pytest.mark.django_db(transaction=True)
@@ -7905,15 +8328,18 @@ def test_supplied_empty_resolved_flat_leaf_keeps_ordinary_owner_acquisition(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "scenario",
+    ("scenario", "rows"),
     [
-        "key-null",
-        "key-membership",
-        "exclude",
-        "logical",
+        pytest.param("key-null", [{"name": "empty"}], id="key-null"),
+        pytest.param("key-membership", [], id="key-membership"),
+        pytest.param("exclude", [{"name": "empty"}], id="exclude"),
+        pytest.param("logical", [{"name": "empty"}], id="logical"),
     ],
 )
-def test_async_resolved_relation_leaf_awaits_its_actual_terminal_owner(scenario: str) -> None:
+def test_async_resolved_relation_leaf_awaits_its_actual_terminal_owner(
+    scenario: str,
+    rows: list[JSONObject],
+) -> None:
     models.Genre.objects.create(name="empty")
     calls: list[str] = []
 
@@ -7950,9 +8376,7 @@ def test_async_resolved_relation_leaf_awaits_its_actual_terminal_owner(scenario:
         "logical": {"not_": {"books": {"is_null": False}}},
     }
     payload = _post(schema, scenarios[scenario], transport="async")
-    assert payload == {
-        "data": {"rows": [] if scenario == "key-membership" else [{"name": "empty"}]},
-    }, payload
+    assert payload == {"data": {"rows": rows}}, payload
     assert calls == ["default"]
 
 
@@ -8637,7 +9061,7 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
         selection=column,
         client=client,
     )
-    expected = selected.staff if viewer == "staff" else selected.anonymous
+    expected = {"anonymous": selected.anonymous, "staff": selected.staff}[viewer]
     assert payload == {"data": {"rows": [{column: row} for row in expected]}}, payload
     library_tables = [
         model._meta.db_table
@@ -8647,24 +9071,8 @@ def test_a_flat_path_starting_at_a_filtered_relation_alias_reads_each_relations_
     assert table_reads(recorded, *library_tables) == reads, recorded
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("placement", ["handed-queryset", "filter-queryset"])
-@pytest.mark.parametrize(
-    ("case", "rows"),
-    [("forward-column", []), ("alias-of-two-relations", ["bk1"])],
-)
-def test_an_alias_only_filter_queryset_adds_is_not_awaited_before_an_async_only_hook(
-    case: str,
-    rows: list[str],
-    placement: str,
-) -> None:
-    """``apply_async`` awaits an async-only target hook for an alias on the queryset it is handed.
-
-    The shelf hook is async-only, for the shelf the alias joins and for the shelf an alias of
-    two relations passes through. An alias the set's ``filter_queryset`` adds exists only once
-    the set filters, after every hook the handed queryset names was awaited, so the async-only
-    shelf hook it reaches raises ``SyncMisuseError`` rather than reading the shelf unscoped.
-    """
+def _post_alias_leaf_past_an_async_only_hook(case: str, placement: str) -> JSONObject:
+    """Post the ``case`` alias leaf through ``apply_async`` past an async-only shelf hook."""
     create_users(1)
     selected = _ALIAS_CASES[case]
     _alias_world()
@@ -8676,20 +9084,50 @@ def test_an_alias_only_filter_queryset_adds_is_not_awaited_before_an_async_only_
         targets=_alias_targets(awaited_shelf=True),
         annotated=selected.alias if placement == "handed-queryset" else None,
     )
-    payload = _post(schema, {"leaf": selected.value}, transport="async", selection="title")
-    if placement == "handed-queryset":
-        assert payload == {"data": {"rows": [{"title": title} for title in rows]}}, payload
-    else:
-        _refused(
-            payload,
-            (
-                "AliasShelfTarget.get_queryset returned a coroutine in a sync resolver context. "
-                "A related filter reads its target type's get_queryset; await "
-                "FilterSet.apply_async from an async resolver (a connection field does under "
-                "await schema.execute() or the async view) instead, or redefine get_queryset "
-                "as a sync method."
-            ),
-        )
+    return _post(schema, {"leaf": selected.value}, transport="async", selection="title")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("case", "rows"),
+    [("forward-column", []), ("alias-of-two-relations", ["bk1"])],
+    ids=["forward-column", "alias-of-two-relations"],
+)
+def test_an_alias_only_filter_queryset_adds_is_not_awaited_before_an_async_only_hook(
+    case: str,
+    rows: list[str],
+) -> None:
+    """``apply_async`` awaits an async-only target hook for an alias on the queryset it is handed.
+
+    The shelf hook is async-only, for the shelf the alias joins and for the shelf an alias of
+    two relations passes through. An alias the set's ``filter_queryset`` adds exists only once
+    the set filters, after every hook the handed queryset names was awaited, so the async-only
+    shelf hook it reaches raises ``SyncMisuseError`` rather than reading the shelf unscoped
+    (``test_an_alias_only_filter_queryset_adds_refuses_an_async_only_hook_it_reaches``).
+    """
+    payload = _post_alias_leaf_past_an_async_only_hook(case, "handed-queryset")
+
+    assert payload == {"data": {"rows": [{"title": title} for title in rows]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("case", ["forward-column", "alias-of-two-relations"])
+def test_an_alias_only_filter_queryset_adds_refuses_an_async_only_hook_it_reaches(
+    case: str,
+) -> None:
+    """An alias only ``filter_queryset`` adds reaches the async-only shelf hook unawaited and refuses."""
+    payload = _post_alias_leaf_past_an_async_only_hook(case, "filter-queryset")
+
+    _refused(
+        payload,
+        (
+            "AliasShelfTarget.get_queryset returned a coroutine in a sync resolver context. "
+            "A related filter reads its target type's get_queryset; await "
+            "FilterSet.apply_async from an async resolver (a connection field does under "
+            "await schema.execute() or the async view) instead, or redefine get_queryset "
+            "as a sync method."
+        ),
+    )
 
 
 @pytest.mark.django_db
@@ -8762,15 +9200,22 @@ def test_an_absent_alias_key_whose_filter_reads_its_path_answers_over_the_visibl
         selection="code",
         client=_alias_client(transport, viewer),
     )
-    expected = selected.staff if viewer == "staff" else selected.anonymous
+    expected = {"anonymous": selected.anonymous, "staff": selected.staff}[viewer]
     assert payload == {"data": {"rows": [{"code": row} for row in expected]}}, payload
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("composed", [True, False], ids=["arms-composed", "override-skips-arms"])
+@pytest.mark.parametrize(
+    ("composed", "root_rerun"),
+    [
+        pytest.param(True, [], id="arms-composed"),
+        pytest.param(False, [""], id="override-skips-arms"),
+    ],
+)
 def test_each_logical_arm_asks_its_absent_leaf_over_the_rows_the_root_set_was_built_over(
     transport: str,
+    root_rerun: list[str],
     *,
     composed: bool,
 ) -> None:
@@ -8868,7 +9313,7 @@ def test_each_logical_arm_asks_its_absent_leaf_over_the_rows_the_root_set_was_bu
         "",
         str(alpha.pk),
         str(alpha.pk),
-        *(() if composed else ("",)),
+        *root_rerun,
     ]
 
 
@@ -9068,6 +9513,21 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
 }
 
 
+@pytest.mark.parametrize("case", ["a-nested-lookup-key", "an-exact-annotation-name"])
+def test_django_compiles_an_alias_condition_the_package_refuses_as_rebound(case: str) -> None:
+    """Django registers and compiles these rebound conditions; refusing them is the package's.
+
+    The refusal is
+    ``test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refused``.
+    No row executes.
+    """
+    selected = _REBOUND_CASES[case]
+
+    query = selected.alias(selected.model.objects.all()).filter(**{selected.leaf: "bk2"}).query
+
+    assert str(query)
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize("case", sorted(_REBOUND_CASES))
@@ -9084,12 +9544,6 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
     create_users(1)
     _alias_world()
     selected = _REBOUND_CASES[case]
-    if case in {"a-nested-lookup-key", "an-exact-annotation-name"}:
-        # Native registration and compilation accept these conditions; the package
-        # refuses their rebound annotations. No native rows execute.
-        assert str(
-            selected.alias(selected.model.objects.all()).filter(**{selected.leaf: "bk2"}).query,
-        )
     schema = _schema(
         _alias_set(
             _AliasCase(
@@ -9256,27 +9710,28 @@ def test_raw_last_hop_annotation_members_use_the_target_form_field(*, child: boo
     ) == {"data": {"rows": [{"code": "north"}]}}
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("transport", "plain"),
-    [
-        ("raw", False),
-        ("sync", False),
-        ("async", False),
-        ("sync", True),
-        ("async", True),
-    ],
-)
-@pytest.mark.parametrize("insertion", ["clean", "post-super"])
-@pytest.mark.parametrize("refused", [False, True])
-def test_clean_created_year_without_form_field_keeps_native_filter_and_error_policy(
+class _CleanCreatedYear(NamedTuple):
+    """One request over a form whose ``clean`` derives ``year`` from ``label`` after removing it."""
+
+    payload: JSONObject
+    form: Form
+    cleans: list[Form]
+    native_pks: Callable[[], list[int]]
+    kept_pk: int
+
+
+def _post_clean_created_year(
     transport: str,
     insertion: str,
+    label: str,
     *,
     plain: bool,
-    refused: bool,
-) -> None:
-    label = "10000" if refused else "2026"
+) -> _CleanCreatedYear:
+    """Post ``label`` to a set whose form derives the removed ``year`` field at ``insertion``.
+
+    Asserts the native django-filter set derives the same ``year`` without the field and that
+    the request built exactly one form, cleaned once, still lacking ``year``.
+    """
     kept = cleaned_specimen(label, kept=True)
     older = cleaned_specimen(f"{label}-old", kept=False)
     older.occurred_on = datetime.date(2020, 1, 2)
@@ -9329,8 +9784,6 @@ def test_clean_created_year_without_form_field_keeps_native_filter_and_error_pol
     assert native.is_valid(), native.errors
     assert native.form.cleaned_data["year"] == int(label)
     assert "year" not in native.form.fields
-    if not refused:
-        assert list(native.qs.values_list("pk", flat=True)) == [kept.pk]
     forms_built.clear()
     cleans.clear()
 
@@ -9364,33 +9817,105 @@ def test_clean_created_year_without_form_field_keeps_native_filter_and_error_pol
         transport="sync" if transport == "raw" else transport,
         selection="label",
     )
-    errors = (
-        {
-            "__all__": [
-                {"message": "Enter a value the database can represent.", "code": "invalid"},
-            ],
-        }
-        if refused
-        else {}
-    )
-    if refused and transport != "raw":
-        _refused(
-            payload,
-            "Invalid filter input",
-            extensions={"code": "FILTER_INVALID", "errors": errors},
-        )
-    else:
-        rows = [{"label": label}]
-        if refused:
-            rows.append({"label": f"{label}-old"})
-        assert payload == {"data": {"rows": rows}}, payload
     assert len(forms_built) == 1
     form = forms_built[0]
-    assert cleans == [form]
     assert "year" not in form.fields
-    assert form.errors.get_json_data() == errors
-    assert ("year" not in form.cleaned_data) if refused else form.cleaned_data["year"] == 2026
-    assert form.is_valid() is not refused
+    return _CleanCreatedYear(
+        payload,
+        form,
+        cleans,
+        lambda: list(native.qs.values_list("pk", flat=True)),
+        saved_pk(kept),
+    )
+
+
+#: Every executor and form shape a clean-created ``year`` is applied through.
+_CLEAN_CREATED_YEAR_ROUTES = pytest.mark.parametrize(
+    ("transport", "plain"),
+    [
+        ("raw", False),
+        ("sync", False),
+        ("async", False),
+        ("sync", True),
+        ("async", True),
+    ],
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@_CLEAN_CREATED_YEAR_ROUTES
+@pytest.mark.parametrize("insertion", ["clean", "post-super"])
+def test_clean_created_year_without_form_field_keeps_native_filter_and_error_policy(
+    transport: str,
+    insertion: str,
+    *,
+    plain: bool,
+) -> None:
+    """A ``year`` the form's clean derives with no form field filters as django-filter's does.
+
+    Its unbindable value is
+    ``test_clean_created_year_without_form_field_refuses_a_value_the_database_cannot_bind`` and,
+    on raw ``.qs``,
+    ``test_clean_created_year_without_form_field_raw_qs_skips_a_value_the_database_cannot_bind``.
+    """
+    result = _post_clean_created_year(transport, insertion, "2026", plain=plain)
+
+    assert result.native_pks() == [result.kept_pk]
+    assert result.payload == {"data": {"rows": [{"label": "2026"}]}}, result.payload
+    assert result.cleans == [result.form]
+    assert result.form.errors.get_json_data() == {}
+    assert result.form.cleaned_data["year"] == 2026
+    assert result.form.is_valid() is True
+
+
+#: The form error an unbindable clean-created ``year`` leaves on ``__all__``.
+_UNBINDABLE_YEAR: JSONObject = {
+    "__all__": [{"message": "Enter a value the database can represent.", "code": "invalid"}],
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("transport", "plain"),
+    [
+        ("sync", False),
+        ("async", False),
+        ("sync", True),
+        ("async", True),
+    ],
+)
+@pytest.mark.parametrize("insertion", ["clean", "post-super"])
+def test_clean_created_year_without_form_field_refuses_a_value_the_database_cannot_bind(
+    transport: str,
+    insertion: str,
+    *,
+    plain: bool,
+) -> None:
+    """An unbindable clean-created ``year`` is ``FILTER_INVALID`` keyed ``__all__``."""
+    result = _post_clean_created_year(transport, insertion, "10000", plain=plain)
+
+    assert result.payload == _filter_invalid(_UNBINDABLE_YEAR), result.payload
+    assert result.cleans == [result.form]
+    assert result.form.errors.get_json_data() == _UNBINDABLE_YEAR
+    assert "year" not in result.form.cleaned_data
+    assert result.form.is_valid() is False
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("insertion", ["clean", "post-super"])
+def test_clean_created_year_without_form_field_raw_qs_skips_a_value_the_database_cannot_bind(
+    insertion: str,
+) -> None:
+    """Raw ``.qs`` drops an unbindable clean-created ``year`` and filters by the rest, as native."""
+    result = _post_clean_created_year("raw", insertion, "10000", plain=False)
+
+    assert result.payload == {
+        "data": {"rows": [{"label": "10000"}, {"label": "10000-old"}]},
+    }, result.payload
+    assert result.cleans == [result.form]
+    assert result.form.errors.get_json_data() == _UNBINDABLE_YEAR
+    assert "year" not in result.form.cleaned_data
+    assert result.form.is_valid() is False
 
 
 class _PostcleanWorld(NamedTuple):
@@ -9876,74 +10401,16 @@ def _derived_key_form(
     return DerivedForm
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "and_",
-        "or_",
-        "not_",
-        "child",
-        "no-filter",
-    ],
-)
-def test_clean_created_value_without_form_field_applies_wherever_the_form_binds(
-    shape: str,
-    transport: str,
-) -> None:
-    """A value ``clean`` supplies for a field ``__init__`` removed applies as django-filter applies it.
+def _clean_created_specimen_schema(transport: str, *, derived: str) -> DjangoSchema:
+    """Build a specimen set whose form derives ``derived`` from ``label`` in ``clean``.
 
-    Each logical arm binds the consumer form again and a ``RelatedFilter`` child set binds its
-    own; each applies the derived value with its filter, as ``BaseFilterSet.filter_queryset``
-    applies every ``cleaned_data`` key. A derived key naming no filter raises the ``KeyError``
-    that loop raises.
+    A derived ``year`` replaces the removed ``year`` field; ``bogus`` names no filter.
     """
-    if shape == "child":
-        kept = models.Branch.objects.create(name="x", city="x")
-        other = models.Branch.objects.create(name="y", city="x")
-        models.Shelf.objects.create(branch=kept, code="kept")
-        models.Shelf.objects.create(branch=other, code="other")
-
-        class Child(FilterSet):
-            name = CharFilter()
-            city = CharFilter()
-
-            class Meta:
-                model = models.Branch
-                fields = []
-                form = _derived_key_form("name", "city", str, remove=True)
-
-        class Parent(FilterSet):
-            branch = RelatedFilter(Child)
-
-            class Meta:
-                model = models.Shelf
-                fields = []
-
-        target = make_django_type(
-            "RemovedFieldChildTarget",
-            models.Branch,
-            ("name",),
-            node=False,
-            meta_extra={"filterset_class": Child},
-        )
-        schema = _schema(
-            Parent,
-            models.Shelf,
-            transport=transport,
-            fields=("code",),
-            targets=(target,),
-        )
-        payload = _post(schema, {"branch": {"city": "x"}}, transport=transport, selection="code")
-        assert payload == {"data": {"rows": [{"code": "kept"}]}}, payload
-        return
     cleaned_specimen("2026", kept=True)
     older = cleaned_specimen("2026-old", kept=False)
     older.occurred_on = datetime.date(2020, 1, 2)
     older.save(update_fields=["occurred_on"])
     cleaned_specimen("other", kept=True)
-    no_filter = shape == "no-filter"
 
     class Criteria(FilterSet):
         year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
@@ -9952,32 +10419,105 @@ def test_clean_created_value_without_form_field_applies_wherever_the_form_binds(
         class Meta:
             model = scalar_models.ScalarSpecimen
             fields = []
-            form = _derived_key_form(
-                "bogus" if no_filter else "year",
-                "label",
-                int,
-                remove=not no_filter,
-            )
+            form = _derived_key_form(derived, "label", int, remove=derived == "year")
 
-    schema = _schema(
+    return _schema(
         Criteria,
         scalar_models.ScalarSpecimen,
         transport=transport,
         fields=("label",),
     )
-    if no_filter:
-        payload = _post(schema, {"label": "2026"}, transport=transport, selection="label")
-        _refused(payload, "'bogus'")
-        return
-    arm: JSONObject = {"label": "2026"}
-    payload = _post(
-        schema,
-        {shape: arm if shape == "not_" else [arm]},
-        transport=transport,
-        selection="label",
-    )
-    labels = ["2026-old", "other"] if shape == "not_" else ["2026"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "labels"),
+    [
+        pytest.param({"and_": [{"label": "2026"}]}, ["2026"], id="and_"),
+        pytest.param({"or_": [{"label": "2026"}]}, ["2026"], id="or_"),
+        pytest.param({"not_": {"label": "2026"}}, ["2026-old", "other"], id="not_"),
+    ],
+)
+def test_clean_created_value_without_form_field_applies_wherever_the_form_binds(
+    where: JSONObject,
+    labels: list[str],
+    transport: str,
+) -> None:
+    """A value ``clean`` supplies for a field ``__init__`` removed applies as django-filter applies it.
+
+    Each logical arm binds the consumer form again and applies the derived value with its
+    filter, as ``BaseFilterSet.filter_queryset`` applies every ``cleaned_data`` key. A
+    ``RelatedFilter`` child set binds its own
+    (``test_clean_created_value_without_form_field_applies_in_the_child_set_that_binds_it``);
+    a derived key naming no filter raises the ``KeyError`` that loop raises
+    (``test_clean_created_value_naming_no_filter_raises_the_key_error_the_native_loop_raises``).
+    """
+    schema = _clean_created_specimen_schema(transport, derived="year")
+
+    payload = _post(schema, where, transport=transport, selection="label")
+
     assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_clean_created_value_without_form_field_applies_in_the_child_set_that_binds_it(
+    transport: str,
+) -> None:
+    """A ``RelatedFilter`` child set's form derives a removed field's value and its filter applies it."""
+    kept = models.Branch.objects.create(name="x", city="x")
+    other = models.Branch.objects.create(name="y", city="x")
+    models.Shelf.objects.create(branch=kept, code="kept")
+    models.Shelf.objects.create(branch=other, code="other")
+
+    class Child(FilterSet):
+        name = CharFilter()
+        city = CharFilter()
+
+        class Meta:
+            model = models.Branch
+            fields = []
+            form = _derived_key_form("name", "city", str, remove=True)
+
+    class Parent(FilterSet):
+        branch = RelatedFilter(Child)
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    target = make_django_type(
+        "RemovedFieldChildTarget",
+        models.Branch,
+        ("name",),
+        node=False,
+        meta_extra={"filterset_class": Child},
+    )
+    schema = _schema(
+        Parent,
+        models.Shelf,
+        transport=transport,
+        fields=("code",),
+        targets=(target,),
+    )
+
+    payload = _post(schema, {"branch": {"city": "x"}}, transport=transport, selection="code")
+
+    assert payload == {"data": {"rows": [{"code": "kept"}]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_clean_created_value_naming_no_filter_raises_the_key_error_the_native_loop_raises(
+    transport: str,
+) -> None:
+    """A key ``clean`` derives that names no filter raises ``KeyError``, as ``filter_queryset`` does."""
+    schema = _clean_created_specimen_schema(transport, derived="bogus")
+
+    payload = _post(schema, {"label": "2026"}, transport=transport, selection="label")
+
+    _refused(payload, "'bogus'")
 
 
 class _ProjectFields(dict[str, FormField]):
@@ -10210,16 +10750,19 @@ def test_logical_sibling_staging_reads_each_form_a_fixed_number_of_times(transpo
         direct=direct,
     )
     counts: list[int] = []
+    payloads: list[JSONObject] = []
     for arms in (2, 4, 6):
         reads.clear()
-        payload = _post(
-            schema,
-            {"or" if direct else "or_": [{"label": "kept"}] * arms},
-            transport="sync" if direct else transport,
-            selection="label",
+        payloads.append(
+            _post(
+                schema,
+                {"or" if direct else "or_": [{"label": "kept"}] * arms},
+                transport="sync" if direct else transport,
+                selection="label",
+            ),
         )
-        assert payload == {"data": {"rows": [{"label": "kept"}]}}, payload
         counts.append(len(reads))
+    assert payloads == [{"data": {"rows": [{"label": "kept"}]}}] * 3, payloads
     assert 0 < counts[1] - counts[0] == counts[2] - counts[1], counts
 
 

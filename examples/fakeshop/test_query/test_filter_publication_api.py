@@ -640,9 +640,14 @@ def _periodical_rows() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("edit", ["required", "checkbox"])
-@pytest.mark.parametrize("named", [False, True], ids=["unnamed", "named"])
+@pytest.mark.parametrize(
+    ("named", "names"),
+    [(False, ["Closed Review", "Open Review"]), (True, ["Open Review"])],
+    ids=["unnamed", "named"],
+)
 def test_a_children_constructor_field_edit_affects_only_its_named_flat_copy(
     edit: str,
+    names: list[str],
     *,
     named: bool,
 ) -> None:
@@ -659,7 +664,6 @@ def test_a_children_constructor_field_edit_affects_only_its_named_flat_copy(
         "name",
         [(models.Issue, ("title",))],
     )
-    names = ["Open Review"] if named else ["Closed Review", "Open Review"]
     assert _rows(schema, where, "name") == {
         "data": {"rows": [{"name": name} for name in names]},
     }
@@ -730,8 +734,15 @@ def _all_values_parent() -> type[FilterSet]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("title", ["A", "missing"], ids=["available", "unavailable"])
-def test_a_consumer_can_read_choices_from_a_deferred_all_values_copy(title: str) -> None:
+@pytest.mark.parametrize(
+    ("title", "rows"),
+    [("A", [{"name": "Review"}]), ("missing", [])],
+    ids=["available", "unavailable"],
+)
+def test_a_consumer_can_read_choices_from_a_deferred_all_values_copy(
+    title: str,
+    rows: list[JSONObject],
+) -> None:
     """A public filters read binds the late copy to its parent model before its real choices query."""
     review = models.Periodical.objects.create(name="Review")
     models.Issue.objects.create(periodical=review, number=1, title="B", embargoed=False)
@@ -743,7 +754,7 @@ def test_a_consumer_can_read_choices_from_a_deferred_all_values_copy(title: str)
         [(models.Issue, ("title",))],
     )
     assert _rows(schema, {"title_available": title}, "name") == {
-        "data": {"rows": [{"name": "Review"}] if title == "A" else []},
+        "data": {"rows": rows},
     }
 
 

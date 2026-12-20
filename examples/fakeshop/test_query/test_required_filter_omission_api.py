@@ -322,20 +322,8 @@ _REQUIRED_BAG = "OmissionPeriodicalFilterNameReqFilterInputType"
 _EMPTY_REQUIRED_BAG = "query { periodicals(filter: {nameReq: {}}) { edges { node { name } } } }"
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
-def test_a_required_own_filter_publishes_its_lookup_non_null_with_no_default_over_http(
-    *,
-    required: bool,
-) -> None:
-    """Introspection answers every field, the required lookup ``String!`` with no default.
-
-    GraphQL admits no ``null`` default on a non-null input field, so the required lookup
-    takes none and a request naming the filter without its value is refused when the
-    document is validated; an optional lookup stays ``String`` defaulting to ``null``.
-    """
-    _seed()
-    schema = _schema(_periodical_set(required=required))
+def _required_bag_lookup(schema: DjangoSchema) -> JSONObject:
+    """Introspect ``schema`` and return the ``nameReq`` bag's one lookup input field."""
     payload = _post(schema, get_introspection_query())
     assert "errors" not in payload, payload
     (bag,) = (
@@ -344,25 +332,47 @@ def test_a_required_own_filter_publishes_its_lookup_non_null_with_no_default_ove
         if json_object(entry).get("name") == _REQUIRED_BAG
     )
     (lookup,) = (json_object(field) for field in json_list(bag, "inputFields"))
-    expected_type = (
-        {
-            "kind": "NON_NULL",
-            "name": None,
-            "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
-        }
-        if required
-        else {"kind": "SCALAR", "name": "String", "ofType": None}
-    )
-    assert json_object(lookup, "type") == expected_type, lookup
-    assert lookup.get("defaultValue") == (None if required else "null"), lookup
+    return lookup
+
+
+@pytest.mark.django_db
+def test_a_required_own_filter_publishes_its_lookup_non_null_with_no_default_over_http() -> None:
+    """Introspection answers every field, the required lookup ``String!`` with no default.
+
+    GraphQL admits no ``null`` default on a non-null input field, so the required lookup
+    takes none and a request naming the filter without its value is refused when the
+    document is validated. The optional twin is
+    ``test_an_optional_own_filter_publishes_its_lookup_nullable_with_a_null_default_over_http``.
+    """
+    _seed()
+    schema = _schema(_periodical_set(required=True))
+    lookup = _required_bag_lookup(schema)
+    assert json_object(lookup, "type") == {
+        "kind": "NON_NULL",
+        "name": None,
+        "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
+    }, lookup
+    assert lookup.get("defaultValue") is None, lookup
     empty_bag = _post(schema, _EMPTY_REQUIRED_BAG)
-    if required:
-        (message,) = (json_str(error, "message") for error in json_list(empty_bag, "errors"))
-        assert _REQUIRED_BAG in message, empty_bag
-        assert "required field 'exact'" in message, empty_bag
-        assert empty_bag.get("data") is None, empty_bag
-    else:
-        assert _names(empty_bag) == _ALL
+    (message,) = (json_str(error, "message") for error in json_list(empty_bag, "errors"))
+    assert _REQUIRED_BAG in message, empty_bag
+    assert "required field 'exact'" in message, empty_bag
+    assert empty_bag.get("data") is None, empty_bag
+
+
+@pytest.mark.django_db
+def test_an_optional_own_filter_publishes_its_lookup_nullable_with_a_null_default_over_http() -> (
+    None
+):
+    """An optional lookup stays ``String`` defaulting to ``null``, so an empty bag serves every row."""
+    _seed()
+    schema = _schema(_periodical_set(required=False))
+    lookup = _required_bag_lookup(schema)
+    assert json_object(lookup, "type") == {"kind": "SCALAR", "name": "String", "ofType": None}, (
+        lookup
+    )
+    assert lookup.get("defaultValue") == "null", lookup
+    assert _names(_post(schema, _EMPTY_REQUIRED_BAG)) == _ALL
 
 
 @pytest.mark.django_db
@@ -520,21 +530,26 @@ def _shadowed_set(*, flat: bool) -> type[FilterSet]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("spelling", ["omitted", "empty"])
-@pytest.mark.parametrize("flat", [True, False])
-def test_an_enabled_flat_copy_takes_the_own_required_key_over_http(
-    spelling: str,
-    *,
-    flat: bool,
-) -> None:
-    """An enabled copy holds the key, so the own ``required`` is gone; ``flat=False`` restores it."""
+def test_an_enabled_flat_copy_takes_the_own_required_key_over_http(spelling: str) -> None:
+    """An enabled copy holds the key, so the own ``required`` is gone and every row is served.
+
+    ``flat=False`` restores it
+    (``test_a_flat_false_declaration_restores_the_own_required_key_over_http``).
+    """
     _seed()
-    schema = _schema(_shadowed_set(flat=flat))
+    schema = _schema(_shadowed_set(flat=True))
     document, variables = _ROOT_DOCUMENTS[spelling]
-    payload = _post(schema, document, variables)
-    if flat:
-        assert _names(payload) == _ALL
-    else:
-        _refused(payload, "issues__title_req", ["periodicals"])
+    assert _names(_post(schema, document, variables)) == _ALL
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", ["omitted", "empty"])
+def test_a_flat_false_declaration_restores_the_own_required_key_over_http(spelling: str) -> None:
+    """With no copy holding the key the own ``required`` filter refuses a request omitting it."""
+    _seed()
+    schema = _schema(_shadowed_set(flat=False))
+    document, variables = _ROOT_DOCUMENTS[spelling]
+    _refused(_post(schema, document, variables), "issues__title_req", ["periodicals"])
 
 
 @pytest.mark.django_db
