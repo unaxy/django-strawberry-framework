@@ -366,7 +366,14 @@ def test_expanded_child_column_runs_on_the_descendant_model_where_it_resolves(
 def test_an_absent_expanded_child_column_leaves_every_ticket_root_unfiltered(
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """A ``null`` flat desk-only value filters nothing and reads neither desk nor venue table."""
+    """A ``null`` flat desk-only value filters nothing and reads neither desk nor venue table.
+
+    Two guards in series hold it, so the row fails only with both removed: the set input
+    walk skips a ``null`` field as not supplied
+    (``django_strawberry_framework/utils/input_values.py::iter_active_fields``), and a
+    supplied walked leaf whose filter returns its rows unchanged constrains nothing
+    (``django_strawberry_framework/filters/sets.py::FilterSet._apply_relation_leaf``).
+    """
     _ticket_world(2)
     schema = _descendant_schema(include_no_desk=False)
     sql = record_compiled_sql()

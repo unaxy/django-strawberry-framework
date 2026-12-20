@@ -952,30 +952,57 @@ def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs
     }
 
 
+_MALFORMED_GLOBALID = (
+    "Invalid GlobalID: {} is not a valid GlobalID (malformed base64 or not a "
+    "'type_name:node_id' shape)."
+)
+
+# (surface, kind, bad text, the refusal the package decoder answers it with).
 _DECODER_REFUSALS = [
-    ("root", "class-inherited", "surrogate"),
-    ("projected", "plain", "surrogate"),
-    ("projected", "plain", "nul"),
+    (
+        "root",
+        "class-inherited",
+        "surrogate",
+        _MALFORMED_GLOBALID.format("'\\ud800'"),
+    ),
+    (
+        "projected",
+        "plain",
+        "surrogate",
+        _MALFORMED_GLOBALID.format("'\\ud800'"),
+    ),
+    (
+        "projected",
+        "plain",
+        "nul",
+        _MALFORMED_GLOBALID.format("'a\\x00b'"),
+    ),
 ]
 
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.parametrize(
-    ("surface", "kind", "bad_text"),
+    (
+        "surface",
+        "kind",
+        "bad_text",
+        "message",
+    ),
     _DECODER_REFUSALS,
-    ids=["-".join(case) for case in _DECODER_REFUSALS],
+    ids=["-".join(case[:3]) for case in _DECODER_REFUSALS],
 )
 def test_an_inherited_globalid_decoder_refuses_unstorable_text_as_an_invalid_global_id(
     surface: str,
     kind: str,
     bad_text: str,
+    message: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The package decoder, inherited or plain, refuses unstoreable text as ``GLOBALID_INVALID``."""
     payload, _form_key = _globalid_refusal(surface, kind, bad_text, record_compiled_sql)
     assert json_at(payload, "errors", 0, "extensions") == {"code": "GLOBALID_INVALID"}
-    assert json_str(payload, "errors", 0, "message").startswith("Invalid GlobalID:")
+    assert json_str(payload, "errors", 0, "message") == message, payload
 
 
 def _encode_by_name(

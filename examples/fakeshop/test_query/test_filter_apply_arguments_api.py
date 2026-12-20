@@ -7587,10 +7587,7 @@ def test_plain_cached_consumer_form_refuses_through_the_complete_apply_protocol(
     """A cached consumer form's refusal is ``FILTER_INVALID`` on its key, forms built and cleaned."""
     payload, forms_built, cleans = _post_to_plain_cached_consumer_form(transport, criteria)
 
-    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
-    assert json_at(payload, "errors", 0, "extensions", "errors", key) == [
-        {"message": message, "code": "invalid"},
-    ], payload
+    assert payload == _filter_invalid({key: [{"message": message, "code": "invalid"}]}), payload
     assert len(forms_built) == built
     assert len(cleans) == cleaned
 
@@ -7692,8 +7689,9 @@ def test_consumer_range_parser_refuses_an_invalid_bound_before_any_annotation_ho
     """An invalid bound is the consumer parser's ``FILTER_INVALID``; an async-only hook never runs."""
     payload, events = _post_through_consumer_range_parser(transport, "not-a-duration", "async")
 
-    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
-    assert json_at(payload, "errors", 0, "extensions", "errors", "lag", 0, "code") == "invalid"
+    assert payload == _filter_invalid(
+        {"lag": [{"message": "Enter a valid duration.", "code": "invalid"}]},
+    ), payload
     assert events == ["parser"]
 
 
@@ -7780,7 +7778,16 @@ def test_inactive_missing_inner_parser_never_acquires_annotation_owner_behind_an
         selection="label",
     )
 
-    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+    assert payload == _filter_invalid(
+        {
+            "amount": [
+                {
+                    "message": "Ensure this value is less than or equal to 1e+50.",
+                    "code": "max_value",
+                },
+            ],
+        },
+    ), payload
     assert calls == []
 
 
@@ -9513,21 +9520,6 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
 }
 
 
-@pytest.mark.parametrize("case", ["a-nested-lookup-key", "an-exact-annotation-name"])
-def test_django_compiles_an_alias_condition_the_package_refuses_as_rebound(case: str) -> None:
-    """Django registers and compiles these rebound conditions; refusing them is the package's.
-
-    The refusal is
-    ``test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refused``.
-    No row executes.
-    """
-    selected = _REBOUND_CASES[case]
-
-    query = selected.alias(selected.model.objects.all()).filter(**{selected.leaf: "bk2"}).query
-
-    assert str(query)
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize("case", sorted(_REBOUND_CASES))
@@ -9540,6 +9532,8 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
     Django renames the filter's own joins when it nests them, the annotation's included, so
     the annotation would read the filter's row of that table: the leaf is refused naming the
     alias, the annotation and the table alias, never answered over another row's value.
+    Django itself registers and compiles the nested-lookup-key and exact-annotation-name
+    conditions, so their refusal, like every other case's, is the package's own message.
     """
     create_users(1)
     _alias_world()

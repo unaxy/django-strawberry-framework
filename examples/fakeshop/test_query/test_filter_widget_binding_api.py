@@ -1188,9 +1188,30 @@ def test_all_values_choices_are_read_once_at_validation_for_an_invalid_choice(
         "Unknown",
         permitted=True,
     )
-    assert payload["data"] is None, payload
-    assert "errors" in payload, payload
-    assert json_at(payload, "errors", 0, "extensions", "code") == "FILTER_INVALID", payload
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["rows"],
+                "extensions": {
+                    "code": "FILTER_INVALID",
+                    "errors": {
+                        "pick": [
+                            {
+                                "message": (
+                                    "Select a valid choice. Unknown is not one of the available "
+                                    "choices."
+                                ),
+                                "code": "invalid_choice",
+                            },
+                        ],
+                    },
+                },
+            },
+        ],
+    }, payload
     assert len(branch_sql) == 1, branch_sql
 
 
@@ -1204,12 +1225,16 @@ def test_all_values_choices_are_never_read_before_a_permission_refusal(
         "Alpha",
         permitted=False,
     )
-    assert payload["data"] is None, payload
-    assert "errors" in payload, payload
-    assert json_at(payload, "errors", 0, "message") == (
-        "Not authorized to use pick on ChoicesFilter."
-    ), payload
-    assert json_at(payload, "errors", 0, "path") == ["rows"], payload
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Not authorized to use pick on ChoicesFilter.",
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["rows"],
+            },
+        ],
+    }, payload
     assert len(branch_sql) == 0, branch_sql
 
 

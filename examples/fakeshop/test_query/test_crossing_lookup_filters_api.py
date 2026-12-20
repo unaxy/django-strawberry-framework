@@ -890,7 +890,12 @@ def test_a_crossing_onto_a_column_named_like_its_lookup_compares_that_column(
 def test_a_crossing_onto_a_column_named_like_its_lookup_refuses_by_that_columns_gate() -> None:
     """A denied gate on the column ``exact`` refuses the raw crossing with that gate's message."""
     payload = _lookup_named_payload("exact", "7", reverse=False, denied=True, raw=True)
-    assert json_str(json_list(payload, "errors")[0], "message") == "DENIED_EXACT"
+    assert payload == {
+        "data": None,
+        "errors": [
+            {"message": "DENIED_EXACT", "locations": [{"line": 1, "column": 24}], "path": ["raw"]},
+        ],
+    }, payload
     assert _GATES == ["exact"]
 
 
