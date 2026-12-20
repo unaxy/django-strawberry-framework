@@ -278,6 +278,16 @@ def _every(sqlite: str, postgresql: str) -> dict[str, tuple[str, str]]:
     return dict.fromkeys(_FLAVORS, (sqlite, postgresql))
 
 
+def _model_and_form(sqlite: str, postgresql: str) -> dict[str, tuple[str, str]]:
+    """The outcome of the flavors whose answer is the package's own write decode.
+
+    The serializer's answer to an aware datetime DRF cannot project onto the current time
+    zone is DRF's own ``overflow`` (``DateTimeField.enforce_timezone``), the payload its
+    naive and ``USE_TZ = False`` cells pin, so no serializer row repeats it.
+    """
+    return dict.fromkeys(("model", "form"), (sqlite, postgresql))
+
+
 def _on_backend(vendor: str) -> pytest.MarkDecorator:
     """Run a row only on ``vendor``, whose own answer the row pins (read at collection)."""
     return pytest.mark.skipif(
@@ -311,12 +321,12 @@ _CELLS = {
     "before-year-one": _Cell(
         "occurredAt",
         "0001-01-01T00:00:00+01:00",
-        {**_every(_REFUSED, _REFUSED), "serializer": (_OVERFLOW, _OVERFLOW)},
+        _model_and_form(_REFUSED, _REFUSED),
     ),
     "past-year-9999": _Cell(
         "occurredAt",
         "9999-12-31T23:00:00-01:00",
-        {**_every(_REFUSED, _REFUSED), "serializer": (_OVERFLOW, _OVERFLOW)},
+        _model_and_form(_REFUSED, _REFUSED),
     ),
     "aware-time": _Cell("occurredTime", "09:30:00+02:00", _every(_REFUSED, _STORED)),
     "naive-year-one-under-tokyo": _Cell(
@@ -334,7 +344,7 @@ _CELLS = {
     "aware-year-one-under-tokyo": _Cell(
         "occurredAt",
         "0001-01-01T05:00:00+09:00",
-        {**_every(_REFUSED, _REFUSED), "serializer": (_OVERFLOW, _OVERFLOW)},
+        _model_and_form(_REFUSED, _REFUSED),
         settings={"TIME_ZONE": "Asia/Tokyo"},
     ),
     "aware-without-time-zone-support": _Cell(
@@ -558,11 +568,14 @@ def test_temporal_value_the_database_cannot_store_is_the_field_error(
     The refusal is the in-band ``invalid`` ``FieldError`` keyed to the input field, the
     result slot ``null``, nothing created and an updated row's stored values kept, on
     every flavor, create and update. On PostgreSQL a UTC offset of 16:00 or more either
-    way, or a time's offset carrying a fraction of a second, is refused too. DRF's own
-    ``overflow`` answer for an aware datetime it cannot project onto the current time zone
-    stands, and the serializer flavor answers that ``overflow`` error for every datetime DRF
-    cannot place: a naive one made aware under a non-UTC ``TIME_ZONE`` and an aware one
-    projected onto UTC under ``USE_TZ = False``, outside years 1..9999. The connection's
+    way, or a time's offset carrying a fraction of a second, is refused too. The serializer
+    flavor answers DRF's ``overflow`` error for every datetime DRF cannot place: a naive one
+    made aware under a non-UTC ``TIME_ZONE`` and an aware one projected onto UTC under
+    ``USE_TZ = False``, outside years 1..9999 (the ``naive-*`` and
+    ``*-without-time-zone-support`` rows). An aware datetime DRF cannot project onto the
+    current time zone is DRF's own ``overflow``, that same payload, so the
+    ``before-year-one``, ``past-year-9999`` and ``aware-year-one-under-tokyo`` cells carry
+    no serializer row: no package boundary decides it. The connection's
     own ``TIME_ZONE`` is a SQLite / MySQL / Oracle setting, so that cell runs on SQLite
     only. The values each database stores are
     ``test_temporal_value_the_database_stores_is_written``'s rows.

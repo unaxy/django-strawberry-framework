@@ -1638,11 +1638,15 @@ def test_condition_sources_leave_an_unused_first_annotation_for_the_guard() -> N
     assert checked is False
 
 
-def _post_null_day_beside_a_matching_other() -> tuple[bool, JSONObject]:
-    """Whether DRF's own condition check over the installed ``Q.check`` matches a ``null`` day.
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_a_null_condition_value_drfs_check_does_not_match_is_written() -> None:
+    """A ``null`` condition value DRF's own check leaves unmatched is written by the guarded one.
 
-    Seeds an ``_Other`` sharing ``amount``, asks ``qs_exists_with_condition`` directly, then
-    posts ``amount: 1, day: null`` through ``_NullableDayCondition``.
+    Beside an ``_Other`` sharing ``amount`` whose ``day`` meets ``_DAY_CONDITION``, DRF's
+    ``qs_exists_with_condition`` answers no duplicate for ``day: null``: ``Q.check`` cannot
+    type the bare ``None`` it annotates and DRF reads that ``FieldError`` as no match, on every
+    supported Django. The guarded condition check answers the same, so the row is written.
     """
     _ = _Other.objects.create(
         label="matched-other",
@@ -1654,55 +1658,13 @@ def _post_null_day_beside_a_matching_other() -> tuple[bool, JSONObject]:
         _DAY_CONDITION,
         {"day": None},
     )
+
     payload = _post(
         _schema(_NullableDayCondition),
         'label: "nullable-condition", amount: 1, day: null',
     )
-    return duplicate, payload
 
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("_tables")
-def test_a_null_condition_value_drfs_check_matches_is_drfs_duplicate_error() -> None:
-    """Where the installed Django's ``Q.check`` matches a ``null`` day, the guarded check does too.
-
-    The guarded condition check answers as DRF's own does over the installed body: DRF's
-    ``unique`` error, nothing written. Where it does not match,
-    ``test_a_null_condition_value_drfs_check_does_not_match_is_written`` runs.
-    """
-    duplicate, payload = _post_null_day_beside_a_matching_other()
-    if not duplicate:
-        pytest.skip("the installed Q.check does not match a null day")
-
-    assert payload == {
-        "data": {
-            "write": {
-                "result": None,
-                "errors": [
-                    {
-                        "field": "__all__",
-                        "messages": ["The fields amount must make a unique set."],
-                        "codes": ["unique"],
-                    },
-                ],
-            },
-        },
-    }, payload
-    assert not _Parent.objects.exists()
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("_tables")
-def test_a_null_condition_value_drfs_check_does_not_match_is_written() -> None:
-    """Where the installed Django's ``Q.check`` leaves a ``null`` day unmatched, the row is written.
-
-    The complementary case is
-    ``test_a_null_condition_value_drfs_check_matches_is_drfs_duplicate_error``.
-    """
-    duplicate, payload = _post_null_day_beside_a_matching_other()
-    if duplicate:
-        pytest.skip("the installed Q.check matches a null day")
-
+    assert duplicate is False
     assert payload == {
         "data": {
             "write": {

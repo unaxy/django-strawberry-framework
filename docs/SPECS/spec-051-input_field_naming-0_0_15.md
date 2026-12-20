@@ -328,7 +328,9 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_a_plain_schema_refuses_a_write_through_the_field_its_converter_dropped_over_http`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_filter_input_names_preserve_digit_and_underscore_boundaries_over_http`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_flat_filter_hiding_uses_the_set_that_actually_declares_the_branch`
+- `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_consumer_and_generated_fields_write_under_the_executing_schemas_names`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema`
+- `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_unnamed_raw_relation_list_at_its_budget_is_written`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_unnamed_raw_relation_list_is_charged_before_any_write`
 
 Package tier (lines no real query reaches):
