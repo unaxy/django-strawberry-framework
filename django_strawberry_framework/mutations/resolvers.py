@@ -158,7 +158,6 @@ from django_strawberry_framework.utils.errors import (
     integrity_error_field_errors,
     model_field_error_names,
     null_field_error,
-    relation_field_error,
     unstorable_value,
     unstorable_value_errors,
     validation_error_to_field_errors,
@@ -177,14 +176,9 @@ from django_strawberry_framework.utils.querysets import (
     initial_queryset,
     model_for,
     names_row,
-    names_visible_row,
     sync_pipeline_recourse,
 )
-from django_strawberry_framework.utils.relations import (
-    carrier_backed_link,
-    is_model_class,
-    is_row_key_column,
-)
+from django_strawberry_framework.utils.relations import is_row_key_column
 from django_strawberry_framework.utils.typing import (
     object_result,
     published_argument_wire_name,
@@ -216,6 +210,7 @@ from django_strawberry_framework.utils.write_values import (
     decode_scalar_leaf,
     decode_visible_relation_ids,
     decoded_into,
+    hidden_carrier_errors,
     refused_null_errors,
     refused_save,
     relation_into,
@@ -1283,36 +1278,23 @@ def _hidden_carrier_link_errors(
     specs: Sequence[InputFieldSpec],
     model_fields: ModelFieldIndex,
 ) -> list[FieldError]:
-    """Return the relation ``FieldError`` of each carrier-written link naming no visible row.
+    """Read every carrier-written link a sent column belongs to (``hidden_carrier_errors``).
 
-    A forward ``ForeignObject`` that is not a ``ForeignKey`` has no input of its own: the
-    input writes its carrier columns as the scalars they are (spec-036 Decision 6). Every
-    such link of ``target``'s model that a sent carrier belongs to is read from the
-    carriers ``target`` now holds, the sent ones with the stored ones a partial update
-    keeps, so a link a single sent carrier completes is read whole. A link with a
-    ``NULL`` carrier names no row and is not read. Otherwise the carriers must name a row
-    the target's visibility admits (``utils/querysets.py::names_visible_row``); a hidden
-    or missing row is the uniform ``relation_field_error`` on each carrier the request
-    sent, as a relation id naming one is, once per carrier however many refused links share it.
+    ``target`` holds the decoded values, so each carrier reads as the write stores it: the
+    sent value, or the stored one a partial update keeps.
     """
     sent: dict[object, str] = {
         model_fields[spec.input_attr]: spec.graphql_name
         for spec in specs
         if spec.input_attr in sent_attrs
     }
-    refused: dict[str, None] = {}
-    for field in type(target)._meta.get_fields():
-        link = carrier_backed_link(field)
-        if link is None or sent.keys().isdisjoint(link.carriers):
-            continue
-        values = [read_attr(target, attname) for attname in link.carrier_attnames]
-        if any(value is None for value in values):
-            continue
-        lookup = dict(zip(link.target_attnames, values, strict=True))
-        related_model = require(read_attr(field, "related_model", None), is_model_class)
-        if not names_visible_row(related_model, lookup, info, _MUTATION_ASYNC_RECOURSE):
-            refused.update(dict.fromkeys(sent[c] for c in link.carriers if c in sent))
-    return [relation_field_error(name) for name in refused]
+    return hidden_carrier_errors(
+        type(target),
+        sent,
+        lambda carrier: read_attr(target, carrier.attname),
+        info,
+        _MUTATION_ASYNC_RECOURSE,
+    )
 
 
 def _model_write_step(

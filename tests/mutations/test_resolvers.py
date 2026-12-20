@@ -63,11 +63,12 @@ from django.db import IntegrityError, OperationalError, connection, models, tran
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Lower
 from django.db.models.signals import post_save, pre_save
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
+from rest_framework import serializers
 from strawberry import relay
 from strawberry.types import ExecutionResult
-from strawberry.types.base import has_object_definition
+from strawberry.types.base import get_object_definition, has_object_definition
 from typing_extensions import Self, override
 
 from django_strawberry_framework import (
@@ -77,6 +78,7 @@ from django_strawberry_framework import (
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    SerializerMutation,
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -3370,6 +3372,279 @@ def test_a_null_carrier_names_no_parent_and_is_kept() -> None:
         assert result.data == {"updateChild": {"node": {"name": "o3"}, "errors": []}}
         o3.refresh_from_db()
         assert (o3.p_tenant, o3.p_code) == (2, None)
+
+
+def _build_link_child_flavor_schema(
+    flavor: str,
+    injected_tenant: int | None = None,
+) -> tuple[strawberry.Schema, type[DjangoType], str, str]:
+    """``LnkPairChild`` create / update over a ``ModelForm`` or a ``ModelSerializer``.
+
+    The parent primary hides ``pb``. The form and the serializer write the link's carrier
+    columns (``p_tenant``, ``p_code``) beside ``name``. ``injected_tenant`` (serializer
+    only) takes ``p_tenant`` out of the input and injects that value through
+    ``Meta.injected_fields``. Returns the schema, the child primary and the create and
+    update input type names.
+    """
+
+    def get_queryset(
+        cls: type[DjangoType],
+        queryset: QuerySet[_link_models.LnkParent],
+        info: strawberry.Info,
+        **kwargs: object,
+    ) -> QuerySet[_link_models.LnkParent]:
+        del cls, info, kwargs
+        return queryset.exclude(label="pb")
+
+    type(
+        "LnkParentT",
+        (DjangoType, relay.Node),
+        {
+            "Meta": type("Meta", (), {"model": _link_models.LnkParent, "fields": ("id", "label")}),
+            "get_queryset": classmethod(get_queryset),
+        },
+    )
+    child_type = type(
+        "LnkChildT",
+        (DjangoType, relay.Node),
+        {"Meta": type("Meta", (), {"model": _link_models.LnkPairChild, "fields": "__all__"})},
+    )
+    columns = ("p_tenant", "p_code", "name")
+
+    def meta(operation: str, writer: dict[str, object]) -> type:
+        return type(
+            "Meta",
+            (),
+            {**writer, "operation": operation, "permission_classes": [AllowAll]},
+        )
+
+    if flavor == "form":
+        writer: dict[str, object] = {
+            "form_class": forms.modelform_factory(_link_models.LnkPairChild, fields=columns),
+        }
+        create = type("CreateChild", (DjangoModelFormMutation,), {"Meta": meta("create", writer)})
+        update = type("UpdateChild", (DjangoModelFormMutation,), {"Meta": meta("update", writer)})
+    else:
+        serializer = type(
+            "LnkPairChildSerializer",
+            (serializers.ModelSerializer,),
+            {
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"model": _link_models.LnkPairChild, "fields": ("id", *columns)},
+                ),
+            },
+        )
+        writer = {"serializer_class": serializer}
+        body: dict[str, object] = {}
+        if injected_tenant is not None:
+            writer |= {"injected_fields": ("p_tenant",), "exclude": ("p_tenant",)}
+
+            def get_serializer_injected_data(
+                self: object,
+                info: object,
+                *,
+                data: object,
+                hook_context: object,
+            ) -> dict[str, object]:
+                del self, info, data, hook_context
+                return {"p_tenant": injected_tenant}
+
+            body["get_serializer_injected_data"] = get_serializer_injected_data
+        create = type(
+            "CreateChild",
+            (SerializerMutation,),
+            {"Meta": meta("create", writer), **body},
+        )
+        update = type(
+            "UpdateChild",
+            (SerializerMutation,),
+            {"Meta": meta("update", writer), **body},
+        )
+
+    @strawberry.type
+    class Mutation:
+        create_child = DjangoMutationField(create)
+        update_child = DjangoMutationField(update)
+
+    finalize_django_types()
+    names = [
+        get_object_definition(read_attr(mutation, "_input_class"), strict=True).name
+        for mutation in (create, update)
+    ]
+    return _schema(Mutation), child_type, names[0], names[1]
+
+
+def _request_context() -> SimpleNamespace:
+    """A context carrying a request, which the serializer flavor requires."""
+    return SimpleNamespace(request=RequestFactory().post("/"))
+
+
+_FLAVOR_CARRIER_REFUSAL_ROWS: list[
+    tuple[str, Callable[[dict[str, _link_models.LnkParent]], dict[str, object]]]
+] = [
+    ("create", lambda p: {"pTenant": p["pb"].tenant, "pCode": p["pb"].code}),
+    ("create", lambda _p: {"pTenant": 9, "pCode": "Z"}),
+    ("update", lambda p: {"pTenant": p["pb"].tenant}),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("flavor", ["form", "serializer"])
+@pytest.mark.parametrize(
+    ("operation", "carriers"),
+    _FLAVOR_CARRIER_REFUSAL_ROWS,
+    ids=["create_hidden", "create_missing", "partial_update_hidden"],
+)
+def test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused(
+    flavor: str,
+    operation: str,
+    carriers: Callable[[dict[str, _link_models.LnkParent]], dict[str, object]],
+) -> None:
+    """The form and serializer flavors refuse carriers naming a hidden or missing parent.
+
+    ``pb`` is hidden, and a missing parent answers alike. The partial update sends
+    ``pTenant`` alone: with ``a1``'s stored ``pCode`` (``"A"``) it names ``pb``. The error
+    keys to each carrier sent, and nothing is written.
+    """
+    schema, child_type, create_input, update_input = _build_link_child_flavor_schema(flavor)
+    with _link_models.link_fixture_tables(connection):
+        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
+        sent = carriers(parents)
+        a1 = _link_models.LnkPairChild.objects.get(name="a1")
+        if operation == "create":
+            result = schema.execute_sync(
+                f"mutation($d: {create_input}!) "
+                "{ createChild(data: $d) { errors { field messages } } }",
+                variable_values={"d": {"name": "new", **sent}},
+                context_value=_request_context(),
+            )
+        else:
+            result = schema.execute_sync(
+                f"mutation($id: ID!, $d: {update_input}!) "
+                "{ updateChild(id: $id, data: $d) { errors { field messages } } }",
+                variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": sent},
+                context_value=_request_context(),
+            )
+        assert result.errors is None, result.errors
+        assert result.data is not None
+        assert json_at(result.data, f"{operation}Child", "errors") == [
+            {"field": name, "messages": [f"Invalid id for relation {name!r}."]} for name in sent
+        ]
+        assert _link_models.LnkPairChild.objects.get(name="a1").parent == parents["pa"]
+        assert not _link_models.LnkPairChild.objects.filter(name="new").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("flavor", ["form", "serializer"])
+def test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept(
+    flavor: str,
+) -> None:
+    """A partial carrier naming a visible parent, and a write sending no carrier.
+
+    ``pCode="B"`` with ``a1``'s stored ``pTenant`` (``1``) names the visible ``pc``;
+    renaming ``b1``, whose stored carriers name the hidden ``pb``, sends no carrier.
+    """
+    schema, child_type, _create_input, update_input = _build_link_child_flavor_schema(flavor)
+    update = (
+        f"mutation($id: ID!, $d: {update_input}!) "
+        "{ updateChild(id: $id, data: $d) { errors { field messages } } }"
+    )
+    with _link_models.link_fixture_tables(connection):
+        a1 = _link_models.LnkPairChild.objects.get(name="a1")
+        b1 = _link_models.LnkPairChild.objects.get(name="b1")
+        moved = schema.execute_sync(
+            update,
+            variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": {"pCode": "B"}},
+            context_value=_request_context(),
+        )
+        renamed = schema.execute_sync(
+            update,
+            variable_values={"id": global_id_for(child_type, saved_pk(b1)), "d": {"name": "b9"}},
+            context_value=_request_context(),
+        )
+        assert moved.errors is None, moved.errors
+        assert moved.data == {"updateChild": {"errors": []}}
+        assert renamed.errors is None, renamed.errors
+        assert renamed.data == {"updateChild": {"errors": []}}
+        assert _link_models.LnkPairChild.objects.get(name="a1").parent.label == "pc"
+        assert _link_models.LnkPairChild.objects.filter(name="b9").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "injected_tenant",
+        "row",
+        "expected_errors",
+        "expected_parent",
+    ),
+    [
+        (
+            2,
+            None,
+            [{"field": "pCode", "messages": ["Invalid id for relation 'pCode'."]}],
+            None,
+        ),
+        (
+            2,
+            "a1",
+            [{"field": "pCode", "messages": ["Invalid id for relation 'pCode'."]}],
+            "pa",
+        ),
+        (
+            1,
+            "b1",
+            [],
+            "pa",
+        ),
+    ],
+    ids=["create_hidden", "update_hidden", "update_visible"],
+)
+def test_serializer_injected_carrier_reads_as_the_save_writes_it(
+    injected_tenant: int,
+    row: str | None,
+    expected_errors: list[dict[str, object]],
+    expected_parent: str | None,
+) -> None:
+    """An injected ``p_tenant`` completes the link the sent ``pCode`` belongs to.
+
+    ``pb`` is ``(2, "A")`` and hidden, ``pa`` ``(1, "A")`` visible. The injected tenant is
+    read as ``save()`` writes it, never the row's stored one: injecting ``2`` beside a sent
+    ``pCode="A"`` names ``pb`` and is refused on ``pCode``; injecting ``1`` while
+    updating ``b1`` (stored on ``pb``) names ``pa`` and is kept.
+    """
+    schema, child_type, create_input, update_input = _build_link_child_flavor_schema(
+        "serializer",
+        injected_tenant=injected_tenant,
+    )
+    with _link_models.link_fixture_tables(connection):
+        if row is None:
+            result = schema.execute_sync(
+                f"mutation($d: {create_input}!) "
+                "{ createChild(data: $d) { errors { field messages } } }",
+                variable_values={"d": {"name": "new", "pCode": "A"}},
+                context_value=_request_context(),
+            )
+            slot, name = "createChild", "new"
+        else:
+            located = _link_models.LnkPairChild.objects.get(name=row)
+            result = schema.execute_sync(
+                f"mutation($id: ID!, $d: {update_input}!) "
+                "{ updateChild(id: $id, data: $d) { errors { field messages } } }",
+                variable_values={
+                    "id": global_id_for(child_type, saved_pk(located)),
+                    "d": {"pCode": "A"},
+                },
+                context_value=_request_context(),
+            )
+            slot, name = "updateChild", row
+        assert result.errors is None, result.errors
+        assert result.data is not None
+        assert json_at(result.data, slot, "errors") == expected_errors
+        stored = _link_models.LnkPairChild.objects.filter(name=name).first()
+        assert (None if stored is None else stored.parent.label) == expected_parent
 
 
 def _build_link_key_schema(

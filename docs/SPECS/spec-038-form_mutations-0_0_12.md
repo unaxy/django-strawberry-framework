@@ -1556,7 +1556,15 @@ whose own docstring pins it and which every write flavor rides.
    `provided_data` (the file-routing fix below); a `scalar` choice-enum member is
    unwrapped to its raw value. The split by `kind` is the single point that keeps
    form-field names,
-   visibility-checked relation pks, and file uploads each going to the right place.
+   visibility-checked relation pks, and file uploads each going to the right place. A forward
+   `ForeignObject` that is not a `ForeignKey` has no relation field to decode: the form
+   writes its carrier columns as ordinary fields, so once `is_valid()` has built the
+   instance, each link a sent carrier belongs to is read from the instance's carriers
+   (sent and kept alike) through the target's visibility
+   ([`utils/write_values.py`][utils-write-values]`::hidden_carrier_errors`), and a hidden or
+   missing row is the relation `FieldError` on each carrier sent, before `form.save()`; a
+   `NULL` carrier names no row
+   (`tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused`, `tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept`).
 4. **Construct + validate** the form **once**, through the overridable
    **`get_form_kwargs(self, info, *, data, files, instance=None) -> dict`** hook (the
    graphene-django `get_form_kwargs` parity seam, used by `create`, `update`, and

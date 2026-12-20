@@ -154,7 +154,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import ForeignKey, Model, QuerySet
 from django.db.models.signals import post_save
 from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
@@ -217,7 +217,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     written_model_field,
 )
-from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded
+from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
 from django_strawberry_framework.utils.write_transaction import (
     base_locked_queryset,
     conflict_error,
@@ -234,6 +234,7 @@ from django_strawberry_framework.utils.write_values import (
     decode_visible_relation,
     decode_visible_relation_ids,
     decoded_into,
+    hidden_carrier_errors,
     refused_null_errors,
     refused_save,
     saves_rows_of,
@@ -269,6 +270,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.mutations.resolvers import _SyncResolverEntry
     from django_strawberry_framework.utils.errors import ErrorKeyMap
     from django_strawberry_framework.utils.inputs import InputFieldSpec
+    from django_strawberry_framework.utils.typing import ConcreteField
     from django_strawberry_framework.utils.write_values import AttemptedSave
 
     from .serializer_converter import DRFField, DRFSerializer
@@ -840,6 +842,45 @@ def _written_columns(
         if column is not None:
             columns[name] = (field, column)
     return columns
+
+
+def _hidden_carrier_errors(
+    serializer: DRFSerializer,
+    model: type[models.Model],
+    instance: models.Model | None,
+    info: Info[object, object],
+    specs: Sequence[InputFieldSpec],
+) -> list[FieldError]:
+    """Read every carrier-written link a validated column belongs to (``hidden_carrier_errors``).
+
+    A carrier ``validated_data`` holds reads as ``save()`` assigns it (a relation field's
+    row as the key the column stores), a ``Meta.injected_fields`` value included; any other
+    reads as the located row keeps it, or as a create's default. Only a carrier the input
+    sent is a key of the refusal.
+    """
+    validated = validated_data_of(serializer)
+    names = {spec.target_name: spec.graphql_name for spec in specs}
+    sent: dict[object, str] = {}
+    values: dict[object, object] = {}
+    if is_mapping(validated):
+        for name, (field, column) in _written_columns(serializer, model).items():
+            source = field.source or name
+            if source in validated:
+                values[column] = validated[source]
+                if name in names:
+                    sent[column] = names[name]
+
+    def read(carrier: ConcreteField) -> object:
+        if carrier in values:
+            value = values[carrier]
+            if isinstance(carrier, ForeignKey) and isinstance(value, Model):
+                return read_attr(value, carrier.target_field.attname)
+            return value
+        if instance is not None:
+            return read_attr(instance, carrier.attname)
+        return object_result(carrier.get_default)
+
+    return hidden_carrier_errors(model, sent, read, info, _SERIALIZER_ASYNC_RECOURSE)
 
 
 def _hold_unstorable_values(serializer: DRFSerializer, model: type[models.Model]) -> None:
@@ -1440,6 +1481,9 @@ def _guarded_serializer_write(
     storability_errors = _unstorable_value_errors(serializer, model)
     if storability_errors:
         return _rejected(storability_errors)
+    carrier_errors = _hidden_carrier_errors(serializer, model, instance, info, specs)
+    if carrier_errors:
+        return StepFailure(carrier_errors)
 
     saved: object = None
 

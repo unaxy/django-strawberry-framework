@@ -64,6 +64,7 @@ from ._narrowing import (
     is_class,
     is_list,
     read_attr,
+    require,
 )
 from .errors import (
     field_error,
@@ -79,10 +80,12 @@ from .querysets import (
     coerce_field_value_or_none,
     identity_key,
     lookup_read_alias,
+    names_visible_row,
     pks_present,
     related_visibility_queryset_or_default,
     visible_related_object,
 )
+from .relations import carrier_backed_link, is_model_class
 from .typing import _FieldAny, object_result, strawberry_schema_from_info
 from .write_transaction import pinned_write_alias
 
@@ -99,6 +102,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.errors import ErrorKeyMap, FieldError
 
     from .inputs import InputFieldSpec
+    from .typing import ConcreteField
 
     #: One kind handler: decode ``(spec, value)``, store it, and report a ``FieldError``.
     _FieldHandler: TypeAlias = Callable[[InputFieldSpec, object], FieldError | None]
@@ -368,6 +372,42 @@ def decode_visible_relation(
     if obj is None:
         return None, relation_field_error(graphql_name)
     return project(obj), None
+
+
+def hidden_carrier_errors(
+    model: type[models.Model],
+    sent: Mapping[object, str],
+    read: Callable[[ConcreteField], object],
+    info: object,
+    async_recourse: str,
+) -> list[FieldError]:
+    """Return the relation ``FieldError`` of each sent carrier whose link names no visible row.
+
+    A forward ``ForeignObject`` that is not a ``ForeignKey`` has no input of its own: each
+    write flavor writes its carrier columns as the ordinary columns they are. ``sent`` maps
+    each carrier column the request sent to its published input name; ``read`` returns a
+    carrier's value as the write will store it, a sent value or the one the row keeps (a
+    partial update's stored column, a create's default), so a link a single sent carrier
+    completes is read whole. Every link of ``model`` with a sent carrier is read: a link
+    with a ``NULL`` carrier names no row; otherwise the carriers must name a row the
+    target's visibility admits (``utils/querysets.py::names_visible_row``), and a hidden or
+    missing row is the uniform ``relation_field_error`` on each sent carrier of the link,
+    once per carrier however many refused links share it, as a relation id naming such a
+    row is.
+    """
+    refused: dict[str, None] = {}
+    for field in model._meta.get_fields():
+        link = carrier_backed_link(field)
+        if link is None or not any(carrier in sent for carrier in link.carriers):
+            continue
+        values = [read(carrier) for carrier in link.carriers]
+        if any(value is None for value in values):
+            continue
+        lookup = dict(zip(link.target_attnames, values, strict=True))
+        related_model = require(read_attr(field, "related_model", None), is_model_class)
+        if not names_visible_row(related_model, lookup, info, async_recourse):
+            refused.update(dict.fromkeys(sent[c] for c in link.carriers if c in sent))
+    return [relation_field_error(name) for name in refused]
 
 
 def decode_visible_relation_ids(

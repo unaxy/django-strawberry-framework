@@ -1081,6 +1081,14 @@ update — a DRF behavior pinned to the verified floor, [Decision 12](#decision-
 - A relation id for a row the caller cannot see (a hidden `Category` `GlobalID` /
   raw pk) is a field-keyed `FieldError`, never a serializer
   `does_not_exist` / existence leak.
+- Carrier columns of a forward `ForeignObject` that is not a `ForeignKey` naming a row
+  the target type hides, or no row, are the relation `FieldError` on each carrier sent,
+  read after `is_valid()` from the validated values (a `Meta.injected_fields` value
+  included) and the row's kept or default ones
+  (`django_strawberry_framework/utils/write_values.py::hidden_carrier_errors`), before
+  `save()`; a `NULL` carrier names no row
+  (`tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused`, `tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept`,
+  `tests/mutations/test_resolvers.py::test_serializer_injected_carrier_reads_as_the_save_writes_it`).
 - A sync serializer mutation whose target type has an `async def`
   [`get_queryset`][glossary-get_queryset-visibility-hook] raises
   [`SyncMisuseError`][glossary-syncmisuseerror] (coroutine closed first), the standing

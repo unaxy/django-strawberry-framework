@@ -253,6 +253,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     is_single_column_foreign_key,
     non_pk_relation_key_attname,
+    written_model_field,
 )
 from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import (
@@ -273,6 +274,7 @@ from django_strawberry_framework.utils.write_values import (
     decode_field_handlers,
     decode_provided_fields,
     decode_visible_relation,
+    hidden_carrier_errors,
     refused_save,
     unstorable_columns,
 )
@@ -2056,6 +2058,34 @@ def _modelform_save_or_field_errors(
     )
 
 
+def _hidden_carrier_errors(
+    form: _ModelFormAny,
+    sent_names: Iterable[str],
+    info: Info[object, object],
+    specs: Sequence[InputFieldSpec],
+) -> list[FieldError]:
+    """Read every carrier-written link a sent form field belongs to (``hidden_carrier_errors``).
+
+    After ``is_valid()`` the form's ``instance`` holds the cleaned values
+    (``construct_instance``), so each carrier reads as ``form.save()`` stores it: the sent
+    value, or the one the row keeps.
+    """
+    row = form.instance
+    names = {spec.target_name: spec.graphql_name for spec in specs}
+    sent: dict[object, str] = {}
+    for name in sent_names:
+        column = written_model_field(type(row), name)
+        if column is not None and name in names:
+            sent[column] = names[name]
+    return hidden_carrier_errors(
+        type(row),
+        sent,
+        lambda carrier: read_attr(row, carrier.attname),
+        info,
+        _FORM_ASYNC_RECOURSE,
+    )
+
+
 def _modelform_write_step(
     mutation: DjangoModelFormMutation,
     info: Info[object, object],
@@ -2133,6 +2163,9 @@ def _modelform_write_step(
         storability_errors = _unstorable_value_errors(form)
         if storability_errors:
             return StepFailure(_form_errors_to_field_errors(storability_errors, specs))
+        carrier_errors = _hidden_carrier_errors(form, decoded[0], info, specs)
+        if carrier_errors:
+            return StepFailure(carrier_errors)
 
         # The pinned-alias WRITE phase opens for exactly the form's save: the form
         # construction + ``is_valid()`` above are database-read-only under the
