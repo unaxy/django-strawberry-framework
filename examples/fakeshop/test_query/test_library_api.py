@@ -195,14 +195,34 @@ def _outer_level(sql: str) -> str:
     return "".join(kept)
 
 
+def _root_shape(
+    sql: str,
+    root_table: str,
+    *related_tables: str,
+) -> tuple[bool, int, bool, list[str]]:
+    """``sql``'s DISTINCT, top-level ``root_table`` scans, top-level JOIN and top-level related tables."""
+    outer = _outer_level(sql)
+    return (
+        "DISTINCT" in sql.upper(),
+        outer.count(f'FROM "{root_table}"'),
+        "JOIN" in outer.upper(),
+        [table for table in related_tables if table in outer],
+    )
+
+
+#: The ``_root_shape`` of a row-preserving statement: no DISTINCT, the root scanned once,
+#: no JOIN and no related table at the top level.
+_ROW_PRESERVING: tuple[bool, int, bool, list[str]] = (
+    False,
+    1,
+    False,
+    [],
+)
+
+
 def _assert_row_preserving_root(sql: str, root_table: str, *related_tables: str) -> None:
     """The root table is scanned once with no JOIN, no DISTINCT, and no related table at the top level."""
-    assert "DISTINCT" not in sql.upper(), sql
-    outer = _outer_level(sql)
-    assert outer.count(f'FROM "{root_table}"') == 1, sql
-    assert "JOIN" not in outer.upper(), sql
-    for table in related_tables:
-        assert table not in outer, sql
+    assert _root_shape(sql, root_table, *related_tables) == _ROW_PRESERVING, sql
 
 
 def _seed_library_graph() -> None:
@@ -1346,11 +1366,13 @@ def test_library_loan_get_queryset_calls_a_project_queryset_method(
     assert len(hooked_loan_sql) == loan_statements, hooked_loan_sql
     assert all('"note"' not in sql.partition(" WHERE ")[2] for sql in loan_sql), loan_sql
     assert all('"note"' in sql.partition(" WHERE ")[2] for sql in hooked_loan_sql), hooked_loan_sql
-    for table in ('"library_book"', '"library_patron"'):
-        assert all(
-            (table in sql.partition(" WHERE ")[2]) is (table in cascade_tables)
-            for sql in hooked_loan_sql
-        ), hooked_loan_sql
+    assert {
+        table: [table in sql.partition(" WHERE ")[2] for sql in hooked_loan_sql]
+        for table in ('"library_book"', '"library_patron"')
+    } == {
+        table: [table in cascade_tables] * len(hooked_loan_sql)
+        for table in ('"library_book"', '"library_patron"')
+    }, hooked_loan_sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1399,10 +1421,13 @@ async def test_async_library_loan_get_queryset_calls_a_project_queryset_method(
     assert payload == {"data": expected_with_hook}
     assert len(loan_sql) == loan_statements, loan_sql
     assert all('"note"' in sql.partition(" WHERE ")[2] for sql in loan_sql), loan_sql
-    for table in ('"library_book"', '"library_patron"'):
-        assert all(
-            (table in sql.partition(" WHERE ")[2]) is (table in cascade_tables) for sql in loan_sql
-        ), loan_sql
+    assert {
+        table: [table in sql.partition(" WHERE ")[2] for sql in loan_sql]
+        for table in ('"library_book"', '"library_patron"')
+    } == {
+        table: [table in cascade_tables] * len(loan_sql)
+        for table in ('"library_book"', '"library_patron"')
+    }, loan_sql
 
 
 #: Every framework path that hands ``LoanType.get_queryset`` its source, as (extra
@@ -1813,20 +1838,24 @@ _EVERY_LOAN_POSITION = tuple(range(len(_LOAN_FETCH_MODE_PATRONS)))
 #: Each requested position resolves to its own row, so ``FETCH_ONE`` loads one patron per
 #: position; ``FETCH_PEERS`` loads every position's patron in one statement.
 _LOAN_NODES_FETCH_MODE_CASES = [
-    pytest.param(_EVERY_LOAN_POSITION, 3, id="each-loan"),
-    pytest.param((*_EVERY_LOAN_POSITION, 0), 4, id="duplicate-id"),
+    pytest.param(_EVERY_LOAN_POSITION, None, 3, id="fetch-one-each-loan"),
+    pytest.param((*_EVERY_LOAN_POSITION, 0), None, 4, id="fetch-one-duplicate-id"),
+    pytest.param(_EVERY_LOAN_POSITION, "FETCH_PEERS", 1, id="fetch-peers-each-loan"),
+    pytest.param((*_EVERY_LOAN_POSITION, 0), "FETCH_PEERS", 1, id="fetch-peers-duplicate-id"),
 ]
 
 
 @_REQUIRES_FETCH_MODES
 @pytest.mark.django_db
-@pytest.mark.parametrize(("positions", "fetch_one_statements"), _LOAN_NODES_FETCH_MODE_CASES)
-@pytest.mark.parametrize("fetch_mode", [None, "FETCH_PEERS"], ids=["fetch-one", "fetch-peers"])
+@pytest.mark.parametrize(
+    ("positions", "fetch_mode", "patron_statements"),
+    _LOAN_NODES_FETCH_MODE_CASES,
+)
 def test_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
     project_schema_override: Callable[[], None],
     positions: tuple[int, ...],
-    fetch_one_statements: int,
     fetch_mode: str | None,
+    patron_statements: int,
 ) -> None:
     """``nodes(ids:)`` serves the hook's ``FETCH_PEERS`` rows as peers of each other.
 
@@ -1850,7 +1879,6 @@ def test_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
         "data": {"nodes": [_LOAN_FETCH_MODE_LOANS[position] for position in positions]},
     }
     patron_sql = _sql_from_table(captured, "library_patron")
-    patron_statements = 1 if fetch_mode == "FETCH_PEERS" else fetch_one_statements
     assert len(patron_sql) == patron_statements, patron_sql
     sql = captured_sql(captured)
     assert table_reads(sql, "library_loan", "library_patron") == {
@@ -1862,14 +1890,16 @@ def test_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
 
 @_REQUIRES_FETCH_MODES
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("positions", "fetch_one_statements"), _LOAN_NODES_FETCH_MODE_CASES)
-@pytest.mark.parametrize("fetch_mode", [None, "FETCH_PEERS"], ids=["fetch-one", "fetch-peers"])
+@pytest.mark.parametrize(
+    ("positions", "fetch_mode", "patron_statements"),
+    _LOAN_NODES_FETCH_MODE_CASES,
+)
 async def test_async_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
     project_schema_override: Callable[[], None],
     record_compiled_sql: RecordCompiledSql,
     positions: tuple[int, ...],
-    fetch_one_statements: int,
     fetch_mode: str | None,
+    patron_statements: int,
 ) -> None:
     """The async executor's ``nodes(ids:)`` serves the hook's rows as peers too.
 
@@ -1889,7 +1919,6 @@ async def test_async_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mod
     assert payload == {
         "data": {"nodes": [_LOAN_FETCH_MODE_LOANS[position] for position in positions]},
     }
-    patron_statements = 1 if fetch_mode == "FETCH_PEERS" else fetch_one_statements
     assert len(patron_sql) == patron_statements, patron_sql
 
 
@@ -1923,17 +1952,14 @@ def test_library_loan_nodes_refetch_fetch_raise_blocks_every_position(
     assert sorted(json.dumps(error["path"]) for error in errors) == [
         json.dumps(["nodes", position, "patron"]) for position in _EVERY_LOAN_POSITION
     ]
-    records = [
-        record
+    raised = [
+        (type(record.exc_info[1]).__name__, str(record.exc_info[1]))
         for record in caplog.records
         if record.name == "django_strawberry_framework" and record.exc_info is not None
     ]
-    assert len(records) == 3, caplog.records
-    for record in records:
-        exc_info = record.exc_info
-        assert exc_info is not None
-        assert type(exc_info[1]).__name__ == "FieldFetchBlocked"
-        assert str(exc_info[1]) == "Fetching of Loan.patron blocked."
+    assert raised == [("FieldFetchBlocked", "Fetching of Loan.patron blocked.")] * 3, (
+        caplog.records
+    )
     assert _sql_from_table(captured, "library_patron") == []
     sql = captured_sql(captured)
     assert table_reads(sql, "library_loan", "library_patron") == {
@@ -2179,9 +2205,8 @@ def test_location_free_document_answers_and_reuses_its_plan_over_http(
     models.Genre.objects.create(name="Speculative")
     schema, optimizer = _genre_list_holder(no_locations=no_locations)
 
-    for _ in range(2):
-        payload = response_json(_post_holder(schema, "{ genres { name } }"))
-        assert payload == {"data": {"genres": [{"name": "Speculative"}]}}, payload
+    payloads = [response_json(_post_holder(schema, "{ genres { name } }")) for _ in range(2)]
+    assert payloads == [{"data": {"genres": [{"name": "Speculative"}]}}] * 2, payloads
 
     assert optimizer.cache_info().misses == 1
     assert optimizer.cache_info().hits == 1
@@ -2260,19 +2285,28 @@ def test_optimizer_plan_follows_consumer_parsed_fields_over_http(
     if in_fragment:
         document = "{ books { ...Display } } fragment Display on BookView { display: title }"
 
+    payloads: list[JSONObject] = []
     observed: list[int] = []
-    for use_subtitle in (
+    for subtitle_pass in (
         False,
         True,
         False,
         True,
     ):
+        use_subtitle = subtitle_pass
         with CaptureQueriesContext(connection) as captured:
-            payload = response_json(_post_holder(schema, document))
-        expected = subtitles if use_subtitle else titles
-        assert payload == {"data": {"books": [{"display": value} for value in expected]}}
+            payloads.append(response_json(_post_holder(schema, document)))
         observed.append(len(_sql_from_table(captured, "library_book")))
 
+    assert payloads == [
+        {"data": {"books": [{"display": value} for value in expected]}}
+        for expected in (
+            titles,
+            subtitles,
+            titles,
+            subtitles,
+        )
+    ], payloads
     assert (observed, tuple(optimizer.cache_info())) == (
         [
             1,
@@ -2375,8 +2409,10 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
     # exercises the default-resolver code path, not a consumer resolver).
     branches_by_name = {json_at(b, "name"): b for b in branches}
     assert set(branches_by_name) == {"ListField West", "ListField East"}
-    for branch in branches_by_name.values():
-        assert {json_at(shelf, "code") for shelf in json_list(branch, "shelves")} == {"A-1", "B-2"}
+    assert {
+        name: {json_at(shelf, "code") for shelf in json_list(branch, "shelves")}
+        for name, branch in branches_by_name.items()
+    } == {"ListField West": {"A-1", "B-2"}, "ListField East": {"A-1", "B-2"}}
     sql = captured_sql(captured)
     assert table_reads(sql, "library_branch", "library_shelf") == {
         "library_branch": 1,
@@ -3927,10 +3963,16 @@ def test_library_whole_set_filterset_without_its_primary_key_filters_over_http()
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("staff", [False, True], ids=["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("staff", "expected_titles", "expected_names"),
+    [(False, ["Dune"], ["Front"]), (True, ["Dune", "Torn"], ["Front", "Vault"])],
+    ids=["anonymous", "staff"],
+)
 def test_library_secondary_sweep_types_keep_their_primary_types_visibility_over_http(
     *,
     staff: bool,
+    expected_titles: list[str],
+    expected_names: list[str],
 ) -> None:
     """``CatalogueBookType`` and ``DeskDirectoryType`` hide what ``BookType`` / ``CirculationDeskType`` hide.
 
@@ -3960,8 +4002,8 @@ def test_library_secondary_sweep_types_keep_their_primary_types_visibility_over_
     names = [
         json_str(row, "name") for row in json_list(payload, "data", "allLibraryDeskDirectory")
     ]
-    assert titles == (["Dune", "Torn"] if staff else ["Dune"])
-    assert names == (["Front", "Vault"] if staff else ["Front"])
+    assert titles == expected_titles
+    assert names == expected_names
 
 
 @pytest.mark.django_db
@@ -4324,11 +4366,25 @@ def test_genre_model_label_slot_with_a_wrong_app_label_case_is_refused_everywher
         "installed Django model."
     )
     assert json_str(payloads["node"], "errors", 0, "extensions", "code") == "GLOBALID_INVALID"
-    for surface, suffix in (("exact", ""), ("in", " at index 0")):
-        assert json_at(payloads[surface], "data") is None
-        assert json_str(payloads[surface], "errors", 0, "message") == (
-            f"GlobalID type mismatch: filter expects library.genre but received Library.genre{suffix}"
+    assert {
+        surface: (
+            json_at(payloads[surface], "data"),
+            json_str(payloads[surface], "errors", 0, "message"),
         )
+        for surface in ("exact", "in")
+    } == {
+        "exact": (
+            None,
+            "GlobalID type mismatch: filter expects library.genre but received Library.genre",
+        ),
+        "in": (
+            None,
+            (
+                "GlobalID type mismatch: filter expects library.genre but received Library.genre"
+                " at index 0"
+            ),
+        ),
+    }
     write = json_object(payloads["write"], "data", "createPatronProfileViaSerializer")
     assert write == {
         "node": None,
@@ -5300,18 +5356,19 @@ def test_library_series_key_runs_the_statement_its_hop_twin_runs() -> None:
     """
     emitted = _series_ids()
     statements: list[str] = []
+    reads: dict[str, dict[str, int]] = {}
     for spelling in ("series", "inSeriesId"):
         argument = "{" + spelling + ": {exact: " + json.dumps(emitted["Night Shade"]) + "}}"
         with CaptureQueriesContext(connection) as captured:
             _ = _assert_graphql_success(
                 "query { " + _HOUSE_ROOTS["printings"].replace("FILTER", argument) + " }",
             )
-        sql = captured_sql(captured)
-        assert table_reads(sql, "library_printing", "library_series") == {
-            "library_printing": 1,
-            "library_series": 0,
-        }, sql
-        statements.append(_sql_from_table(captured, "library_printing")[0])
+        reads[spelling] = table_reads(captured_sql(captured), "library_printing", "library_series")
+        statements.extend(_sql_from_table(captured, "library_printing"))
+    assert reads == {
+        "series": {"library_printing": 1, "library_series": 0},
+        "inSeriesId": {"library_printing": 1, "library_series": 0},
+    }, statements
     assert statements[0] == statements[1]
     assert "SER-Night Shade" in statements[0]
 
@@ -5828,15 +5885,18 @@ def _seed_absence_acting_periodicals() -> None:
 
 
 class _AbsenceActingRow(NamedTuple):
-    """One periodical request, a twin spelling of it, and what each viewer matches."""
+    """One periodical request, a twin spelling of it, and what each viewer matches.
+
+    ``nested_staff`` is staff's nested answer: it differs from ``staff`` where the
+    nested branch builds ``IssueFilter``'s own form, in which the unnamed checkbox
+    keeps only open issues.
+    """
 
     flat: str
     nested: str
     anonymous: list[str]
     staff: list[str]
-    # Staff's nested answer where it differs: the nested branch builds ``IssueFilter``'s
-    # own form, where the unnamed checkbox keeps only open issues.
-    nested_staff: list[str] | None = None
+    nested_staff: list[str]
 
 
 _ABSENCE_ACTING_ROWS = {
@@ -5845,10 +5905,12 @@ _ABSENCE_ACTING_ROWS = {
         "{}",
         ["Closed Review", "Open Review"],
         ["Closed Review", "Open Review"],
+        ["Closed Review", "Open Review"],
     ),
     "own-leaf": _AbsenceActingRow(
         '{ name: { exact: "Closed Review" } }',
         '{ name: { exact: "Closed Review" } }',
+        ["Closed Review"],
         ["Closed Review"],
         ["Closed Review"],
     ),
@@ -5857,18 +5919,20 @@ _ABSENCE_ACTING_ROWS = {
         '{ issues: { title: { exact: "B" } } }',
         ["Open Review"],
         ["Open Review"],
+        ["Open Review"],
     ),
     "sibling-leaf-on-an-embargoed-issue": _AbsenceActingRow(
         '{ issuesTitle: { exact: "A" } }',
         '{ issues: { title: { exact: "A" } } }',
         [],
         ["Closed Review"],
-        nested_staff=[],
+        [],
     ),
     "named-checkbox": _AbsenceActingRow(
         "{ issuesEmbargoed: { exact: true } }",
         "{ issues: { embargoed: { exact: true } } }",
         [],
+        ["Closed Review"],
         ["Closed Review"],
     ),
     "inside-logical-or": _AbsenceActingRow(
@@ -5876,8 +5940,24 @@ _ABSENCE_ACTING_ROWS = {
         '{ or: [{ issues: { title: { exact: "B" } } }, { name: { exact: "Closed Review" } }] }',
         ["Closed Review", "Open Review"],
         ["Closed Review", "Open Review"],
+        ["Closed Review", "Open Review"],
     ),
 }
+
+#: Every shape of ``_ABSENCE_ACTING_ROWS`` in each spelling, as each viewer posts it, with
+#: the periodicals that viewer matches.
+_ABSENCE_ACTING_CASES = [
+    pytest.param(filter_input, staff, expected, id=f"{shape}-{spelling}-{viewer}")
+    for shape, row in sorted(_ABSENCE_ACTING_ROWS.items())
+    for spelling, filter_input, staff_expected in (
+        ("flat", row.flat, row.staff),
+        ("nested", row.nested, row.nested_staff),
+    )
+    for viewer, staff, expected in (
+        ("anonymous", False, row.anonymous),
+        ("staff", True, staff_expected),
+    )
+]
 
 
 def _periodical_names(filter_input: str, *, staff: bool) -> list[object]:
@@ -5894,14 +5974,12 @@ def _periodical_names(filter_input: str, *, staff: bool) -> list[object]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("staff", [False, True], ids=["anonymous", "staff"])
-@pytest.mark.parametrize("spelling", ["flat", "nested"])
-@pytest.mark.parametrize("shape", sorted(_ABSENCE_ACTING_ROWS))
+@pytest.mark.parametrize(("filter_input", "staff", "expected"), _ABSENCE_ACTING_CASES)
 def test_a_child_checkbox_leaf_acts_on_a_periodical_request_only_when_named(
-    shape: str,
-    spelling: str,
+    filter_input: str,
     *,
     staff: bool,
+    expected: list[str],
 ) -> None:
     """``PeriodicalFilter`` copies ``IssueFilter.embargoed``, a checkbox, as ``issuesEmbargoed``.
 
@@ -5915,15 +5993,6 @@ def test_a_child_checkbox_leaf_acts_on_a_periodical_request_only_when_named(
     flat and nothing nested.
     """
     _seed_absence_acting_periodicals()
-    row = _ABSENCE_ACTING_ROWS[shape]
-    filter_input = row.flat if spelling == "flat" else row.nested
-    expected = row.anonymous
-    if staff:
-        expected = (
-            row.nested_staff
-            if spelling == "nested" and row.nested_staff is not None
-            else row.staff
-        )
 
     assert _periodical_names(filter_input, staff=staff) == expected
 
@@ -6021,7 +6090,11 @@ async def test_a_method_filter_a_target_get_filters_override_adds_filters_throug
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("staff", [False, True], ids=["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("staff", "expected"),
+    [(False, []), (True, [{"node": {"name": "Linked genre"}}])],
+    ids=["anonymous", "staff"],
+)
 @pytest.mark.parametrize(
     "filter_input",
     [
@@ -6034,6 +6107,7 @@ async def test_undeclared_relation_key_reads_its_target_visibility_async(
     filter_input: str,
     *,
     staff: bool,
+    expected: list[JSONObject],
 ) -> None:
     """The async apply path scopes a key over an undeclared relation by the target type.
 
@@ -6059,7 +6133,6 @@ async def test_undeclared_relation_key_reads_its_target_visibility_async(
     )
 
     assert "errors" not in payload, payload
-    expected = [{"node": {"name": "Linked genre"}}] if staff else []
     assert json_at(payload, "data", "genres", "edges") == expected
 
 
@@ -6546,12 +6619,36 @@ def test_walked_leaf_answers_over_the_visible_world_for_anonymous(shape: str) ->
     world = _seed_visible_world()
     row = _VISIBLE_WORLD_ROWS[shape]
 
+    assert _visible_world_names(row, world, staff=False) == row.anonymous
+
+
+#: The ``_VISIBLE_WORLD_ROWS`` shapes naming a parent whose related row is hidden from
+#: anonymous requests, with that parent and the one standing where the row is absent.
+_HIDDEN_LIKE_ABSENT_CASES = [
+    pytest.param(shape, *pair, id=shape)
+    for shape, row in sorted(_VISIBLE_WORLD_ROWS.items())
+    if (pair := row.hidden_like) is not None
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("shape", "hidden", "absent"), _HIDDEN_LIKE_ABSENT_CASES)
+def test_walked_leaf_answers_a_hidden_row_as_its_absent_twin_for_anonymous(
+    shape: str,
+    hidden: str,
+    absent: str,
+) -> None:
+    """An anonymous answer holds the parent of a hidden related row exactly when it holds the absent one.
+
+    The parent whose related row the target type hides and the parent with no such
+    row at all are both kept, or both dropped, by every walked leaf.
+    """
+    world = _seed_visible_world()
+    row = _VISIBLE_WORLD_ROWS[shape]
+
     names = _visible_world_names(row, world, staff=False)
 
-    assert names == row.anonymous
-    if row.hidden_like is not None:
-        hidden, absent = row.hidden_like
-        assert (hidden in names) == (absent in names), names
+    assert (hidden in names) == (absent in names), names
 
 
 @pytest.mark.django_db
@@ -6575,10 +6672,26 @@ _ASYNC_VISIBLE_WORLD_ROWS = (
 )
 
 
+#: Each ``_ASYNC_VISIBLE_WORLD_ROWS`` shape as each viewer posts it, with the genres that
+#: viewer matches.
+_ASYNC_VISIBLE_WORLD_CASES = [
+    pytest.param(shape, staff, expected, id=f"{viewer}-{shape}")
+    for shape in _ASYNC_VISIBLE_WORLD_ROWS
+    for viewer, staff, expected in (
+        ("anonymous", False, _VISIBLE_WORLD_ROWS[shape].anonymous),
+        ("staff", True, _VISIBLE_WORLD_ROWS[shape].staff),
+    )
+]
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("shape", _ASYNC_VISIBLE_WORLD_ROWS)
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
-async def test_walked_leaf_answers_over_the_visible_world_async(viewer: str, shape: str) -> None:
+@pytest.mark.parametrize(("shape", "staff", "expected"), _ASYNC_VISIBLE_WORLD_CASES)
+async def test_walked_leaf_answers_over_the_visible_world_async(
+    shape: str,
+    *,
+    staff: bool,
+    expected: list[str],
+) -> None:
     """The async apply path reads every hop a supplied leaf walks before answering.
 
     The holder's ``genres`` connection applies ``GenreFilter`` through ``apply_async``,
@@ -6592,7 +6705,7 @@ async def test_walked_leaf_answers_over_the_visible_world_async(viewer: str, sha
     assert row.root == "allLibraryGenres"
     filter_input = string.Template(row.filter).substitute(world._asdict())
     user = None
-    if viewer == "staff":
+    if staff:
         await sync_to_async(create_users)(1)
         user = await User.objects.aget(username="staff_1")
 
@@ -6606,7 +6719,7 @@ async def test_walked_leaf_answers_over_the_visible_world_async(viewer: str, sha
     names = [
         json_at(edge, "node", "name") for edge in json_list(payload, "data", "genres", "edges")
     ]
-    assert names == (row.staff if viewer == "staff" else row.anonymous)
+    assert names == expected
 
 
 @pytest.mark.django_db
@@ -7163,22 +7276,20 @@ _SURROGATE_MESSAGE = "Text contains invalid Unicode (unpaired surrogate code poi
             _refused("edition", "Null characters are not allowed.", "null_characters_not_allowed"),
             id="text-pk-relation-nul",
         ),
-        pytest.param("imprintFixed", _LONE_SURROGATE, [100], id="disabled-surrogate"),
     ],
 )
 def test_filter_text_refusal_reads_what_a_filter_would_bind(
     bag: str,
     value: str,
-    expected: JSONObject | list[int],
+    expected: JSONObject,
 ) -> None:
-    """The refusal holds a value to the rule exactly when a query would bind it as sent.
+    """The refusal holds a value to the rule when a query would bind it as sent.
 
     A GlobalID filter whose ``method=`` replaces its decode hands the value to the
     consumer's method undecoded, and a relation key on a text primary key is a plain
     form field that cleans any text, so each answers ``FILTER_INVALID`` (a NUL with
     Django's ``ProhibitNullCharactersValidator`` message and code, on every backend)
-    rather than the driver's raw error; a disabled field cleans to its ``initial``, so
-    what was sent filters nothing and the request answers as it would for any other text.
+    rather than the driver's raw error.
     """
     _seed_unstorable_holder_rows()
 
@@ -7187,42 +7298,53 @@ def test_filter_text_refusal_reads_what_a_filter_would_bind(
         {"v": value},
     )
 
-    if isinstance(expected, list):
-        assert payload == {"data": {"printings": [{"runSize": size} for size in expected]}}
-        return
     assert payload["data"] is None, payload
     (error,) = json_list(payload, "errors")
     assert json_object(error, "extensions") == expected
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("lazy", "expected"),
-    [
-        pytest.param("B", [100], id="clean-text"),
-        pytest.param(_LONE_SURROGATE, None, id="lone-surrogate"),
-    ],
-)
-def test_filter_text_refusal_reads_a_lazy_value_as_its_text(
-    lazy: str,
-    expected: list[int] | None,
-) -> None:
-    """A ``SimpleLazyObject`` a resolver hands the filter is read as the text it stands for.
+def test_filter_text_refusal_skips_a_disabled_field_that_binds_its_initial() -> None:
+    """A disabled field cleans to its ``initial``, so unstorable text sent to it is never bound.
 
-    Clean text filters as the plain string would; a lone surrogate inside the proxy is
-    refused like one sent on the wire.
+    ``imprintFixed`` filters by its ``initial`` ``"B"`` whatever it was sent: a lone
+    surrogate answers the ``B`` printing, as any other text would, with no refusal.
     """
+    _seed_unstorable_holder_rows()
+
+    payload = _post_unstorable_holder(
+        "query($v: String) { printings(filter: { imprintFixed: { exact: $v } }) { runSize } }",
+        {"v": _LONE_SURROGATE},
+    )
+
+    assert payload == {"data": {"printings": [{"runSize": 100}]}}
+
+
+@pytest.mark.django_db
+def test_filter_text_refusal_reads_a_lazy_value_as_its_text() -> None:
+    """A ``SimpleLazyObject`` a resolver hands the filter filters as the text it stands for."""
     _seed_unstorable_holder_rows()
 
     payload = _post_unstorable_holder(
         'query($lazy: String) { printings(filter: { imprint: { exact: "placeholder" } },'
         " lazyImprint: $lazy) { runSize } }",
-        {"lazy": lazy},
+        {"lazy": "B"},
     )
 
-    if expected is not None:
-        assert payload == {"data": {"printings": [{"runSize": size} for size in expected]}}
-        return
+    assert payload == {"data": {"printings": [{"runSize": 100}]}}
+
+
+@pytest.mark.django_db
+def test_filter_text_refusal_refuses_a_lazy_value_wrapping_a_lone_surrogate() -> None:
+    """A lone surrogate inside a resolver's ``SimpleLazyObject`` is refused like one sent on the wire."""
+    _seed_unstorable_holder_rows()
+
+    payload = _post_unstorable_holder(
+        'query($lazy: String) { printings(filter: { imprint: { exact: "placeholder" } },'
+        " lazyImprint: $lazy) { runSize } }",
+        {"lazy": _LONE_SURROGATE},
+    )
+
     assert payload["data"] is None, payload
     (error,) = json_list(payload, "errors")
     assert json_object(error, "extensions") == _refused("imprint", _SURROGATE_MESSAGE, "invalid")
@@ -8117,15 +8239,8 @@ def _own_pk_hop_key_holder_schema() -> strawberry.Schema:
     return strawberry.Schema(query=Query, config=strawberry_config())
 
 
-@pytest.mark.django_db
-def test_dotted_key_ending_on_the_own_pk_filters_the_hop_row_as_a_plain_column() -> None:
-    """``archiveGenresBooksId`` is the hop book's ``Int`` column, never the set's own GlobalID.
-
-    The key ends on ``Book.id`` through an archive genre, so it filters by the hop
-    book's primary key: an integer selects the book archived under a genre that book
-    carries, ``gt`` is a comparison like any column's, and a ``library.book``
-    GlobalID is refused at coercion.
-    """
+def _seed_own_pk_hop_books() -> models.Book:
+    """``Archived`` archived under ``SciFi``, which the returned ``Shelved`` carries."""
     branch = models.Branch.objects.create(name="Branch", city="Boston")
     shelf = models.Shelf.objects.create(code="A-1", branch=branch)
     genre = models.Genre.objects.create(name="SciFi")
@@ -8133,42 +8248,58 @@ def test_dotted_key_ending_on_the_own_pk_filters_the_hop_row_as_a_plain_column()
     shelved = models.Book.objects.create(title="Shelved", shelf=shelf)
     archived.archive_genres.add(genre)
     shelved.genres.add(genre)
+    return shelved
+
+
+def _post_own_pk_hop_key(lookup: str) -> JSONObject:
+    """Post ``archiveGenresBooksId: {lookup}`` to the own-pk hop key holder, registry cleared."""
+    registry.clear()
+    try:
+        response = _post_holder(
+            _own_pk_hop_key_holder_schema(),
+            f"{{ books(filter: {{ archiveGenresBooksId: {{ {lookup} }} }}) {{ title }} }}",
+        )
+    finally:
+        registry.clear()
+    assert response.status_code == 200
+    return response_json(response)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("comparison", ["exact", "gt"])
+def test_dotted_key_ending_on_the_own_pk_filters_the_hop_row_as_a_plain_column(
+    comparison: str,
+) -> None:
+    """``archiveGenresBooksId`` is the hop book's ``Int`` column, never the set's own GlobalID.
+
+    The key ends on ``Book.id`` through an archive genre, so it filters by the hop
+    book's primary key: an integer selects the book archived under a genre that book
+    carries, and ``gt`` is a comparison like any column's.
+    """
+    shelved = _seed_own_pk_hop_books()
+    lookup = {"exact": f"exact: {shelved.pk}", "gt": "gt: 0"}[comparison]
+
+    payload = _post_own_pk_hop_key(lookup)
+
+    assert payload == {"data": {"books": [{"title": "Archived"}]}}, payload
+
+
+@pytest.mark.django_db
+def test_dotted_key_ending_on_the_own_pk_refuses_the_sets_own_global_id() -> None:
+    """A ``library.book`` GlobalID sent to ``archiveGenresBooksId`` is refused at coercion.
+
+    The key is the hop book's ``Int`` column, so the set's own GlobalID spelling is
+    not an integer the column can take.
+    """
+    shelved = _seed_own_pk_hop_books()
     book_id = str(
         relay.GlobalID(type_name=models.Book._meta.label_lower, node_id=str(shelved.pk)),
     )
 
-    registry.clear()
-    try:
-        schema = _own_pk_hop_key_holder_schema()
-        exact = _post_holder(
-            schema,
-            f"{{ books(filter: {{ archiveGenresBooksId: {{ exact: {shelved.pk} }} }}) {{ title }} }}",
-        )
-        greater = _post_holder(
-            schema,
-            "{ books(filter: { archiveGenresBooksId: { gt: 0 } }) { title } }",
-        )
-        refused = _post_holder(
-            schema,
-            f'{{ books(filter: {{ archiveGenresBooksId: {{ exact: "{book_id}" }} }}) {{ title }} }}',
-        )
-    finally:
-        registry.clear()
+    payload = _post_own_pk_hop_key(f'exact: "{book_id}"')
 
-    for response in (exact, greater):
-        assert response.status_code == 200
-        payload = response_json(response)
-        assert "errors" not in payload, payload
-        assert payload["data"] == {"books": [{"title": "Archived"}]}
-    assert refused.status_code == 200
-    refused_payload = response_json(refused)
-    assert refused_payload.get("data") is None, refused_payload
-    assert "Int cannot represent non-integer value" in json_str(
-        refused_payload,
-        "errors",
-        0,
-        "message",
-    )
+    assert payload["data"] is None, payload
+    assert "Int cannot represent non-integer value" in json_str(payload, "errors", 0, "message")
 
 
 def _relation_pk_global_id_rows() -> tuple[models.Patron, models.MembershipCard]:
@@ -9974,9 +10105,8 @@ def test_secondary_book_global_id_refetches_as_primary_book_type_over_http(
         }
         """,
     )
-    interfaces = json_at(default_data, "__type", "interfaces")
-    entries = json_list(interfaces) if interfaces else []
-    assert "Node" not in {json_at(entry, "name") for entry in entries}
+    entries = json_list(default_data, "__type", "interfaces")
+    assert "Node" not in {json_at(entry, "name") for entry in entries}, entries
 
 
 @pytest.mark.django_db
@@ -10162,10 +10292,12 @@ def test_genre_connection_full_round_trip() -> None:
     assert names_one == ["Alpha", "Banana"]
     # ``node.id`` is a decodable model-label GlobalID (``library.genre``), not
     # the raw pk, under the model-label default.
-    for edge in json_list(conn_one, "edges"):
-        type_name, node_id = _decode_global_id(json_str(edge, "node", "id"))
-        assert type_name == models.Genre._meta.label_lower
-        assert node_id.isdigit()
+    decoded = [
+        _decode_global_id(json_str(edge, "node", "id")) for edge in json_list(conn_one, "edges")
+    ]
+    assert [(type_name, node_id.isdigit()) for type_name, node_id in decoded] == [
+        (models.Genre._meta.label_lower, True),
+    ] * 2, decoded
     assert json_at(conn_one, "pageInfo", "hasNextPage") is True
     end_cursor = json_at(conn_one, "pageInfo", "endCursor")
     assert isinstance(end_cursor, str)
@@ -10350,8 +10482,7 @@ def test_genre_connection_a_malformed_filter_apply_sync_result_names_its_own_def
     assert payload["data"] is None
     message = json_str(payload, "errors", 0, "message")
     assert message.startswith(message_start), message
-    for substring in substrings:
-        assert substring in message, message
+    assert [substring for substring in substrings if substring not in message] == [], message
     genre_sql = [q["sql"] for q in ctx.captured_queries if "library_genre" in q["sql"].lower()]
     assert len(genre_sql) == genre_queries, genre_sql
 
@@ -10652,10 +10783,10 @@ def test_genre_connection_flat_leaf_sql_shape_is_row_preserving() -> None:
     #   [1] count       - SELECT COUNT(*) ... FROM library_genre WHERE <books hop>
     # Exactly two; totalCount gating (Decision 4) adds the count, first: 1 adds
     # no separate slice query.
-    assert len(genre_sql) == 2
-    for sql in genre_sql:
-        _assert_row_preserving_root(sql, "library_genre", "library_book")
-        assert _BOOK_HIDDEN_ROW_PREDICATE in sql
+    assert [
+        (_root_shape(sql, "library_genre", "library_book"), _BOOK_HIDDEN_ROW_PREDICATE in sql)
+        for sql in genre_sql
+    ] == [(_ROW_PRESERVING, True)] * 2, genre_sql
 
 
 @pytest.mark.django_db
@@ -10833,10 +10964,13 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
             for q in captured.captured_queries
             if 'FROM "library_loan"' in _outer_level(q["sql"]) and "WHERE" in q["sql"]
         ]
-        assert len(row_sql) == 2, captured.captured_queries
-        for sql in row_sql:
-            _assert_row_preserving_root(sql, "library_loan", "library_book", "library_patron")
-            assert _BOOK_HIDDEN_ROW_PREDICATE in sql
+        assert [
+            (
+                _root_shape(sql, "library_loan", "library_book", "library_patron"),
+                _BOOK_HIDDEN_ROW_PREDICATE in sql,
+            )
+            for sql in row_sql
+        ] == [(_ROW_PRESERVING, True)] * 2, row_sql
 
         payload_two = _assert_graphql_success(
             """
@@ -12145,28 +12279,8 @@ def _absent_child_filter_holder(
     return DjangoSchema(query=Query, config=strawberry_config()), AbsentChildShelfFilter
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-@pytest.mark.parametrize("case_id", list(_ABSENT_CHILD_FILTER_CASES))
-def test_library_parent_connection_applies_an_omitted_child_filter_nowhere_over_http(
-    case_id: str,
-) -> None:
-    """A parent connection answers by its own filters when the request omits a child's flat copy.
-
-    The child filter reaches the parent as the flat copy ``books__status``, which
-    every request defers. A request that does not name it holds no such field,
-    whatever the copy's absence would do on a form copying every filter
-    (django-filter's own constructor): a form field cleaning an absent key to a
-    value that constrains (a consumer field's ``clean`` / ``to_python`` default,
-    or a nonempty ``empty_value`` on ``CharFilter`` / ``TypedChoiceFilter``), a
-    field the filter's ``__init__`` built and edited (an ``empty_value``,
-    ``disabled`` with an ``initial``, ``required``, a checkbox widget, a
-    ``clean`` or widget reader of its own) or a ``filter`` it set on the
-    instance. So the request is never refused and both general shelves answer.
-    A request that names the copy (``booksStatus``) filters by the value it
-    sends, as a filter set copying every filter does.
-    """
-    case = _ABSENT_CHILD_FILTER_CASES[case_id]
+def _seed_absent_child_filter_shelves() -> None:
+    """``general`` shelves ``S-A`` (book ``A``) and ``S-B`` (a repair book ``B``), ``maps`` shelf ``S-C``."""
     branch = models.Branch.objects.create(name="Absent", city="Boston")
     shelf_a = models.Shelf.objects.create(code="S-A", topic="general", branch=branch)
     shelf_b = models.Shelf.objects.create(code="S-B", topic="general", branch=branch)
@@ -12177,12 +12291,19 @@ def test_library_parent_connection_applies_an_omitted_child_filter_nowhere_over_
         shelf=shelf_b,
         circulation_status=models.Book.CirculationStatus.REPAIR,
     )
-    data = {"topic": "general"}
-    books = ""
-    if case.named is not None:
-        data["books__status"] = case.named[0]
-        books = f", booksStatus: {case.named[1]}"
 
+
+def _absent_child_filter_answers(
+    case: _AbsentChildFilterCase,
+    books: str,
+    copying_data: dict[str, str] | None,
+) -> tuple[list[object], list[str] | None, set[str]]:
+    """The shelf codes the request answers, the deferred copies, and what a set copying every filter answers.
+
+    The last is the codes a filter set copying every filter (django-filter's own
+    constructor) answers ``copying_data`` with, read while the holder's types are
+    registered; ``None`` when no ``copying_data`` is given.
+    """
     registry.clear()
     try:
         schema, shelf_filter = _absent_child_filter_holder(case.declared())
@@ -12196,16 +12317,14 @@ def test_library_parent_connection_applies_an_omitted_child_filter_nowhere_over_
             }}
             """,
         )
-        copying_every_filter = shelf_filter(
-            data=data,
-            queryset=models.Shelf.objects.order_by("code"),
-            request=HttpRequest(),
-        )
-        named_answer = (
-            list(copying_every_filter.qs.values_list("code", flat=True))
-            if case.named is not None
-            else list(case.expected)
-        )
+        copying_codes = None
+        if copying_data is not None:
+            copying_every_filter = shelf_filter(
+                data=copying_data,
+                queryset=models.Shelf.objects.order_by("code"),
+                request=HttpRequest(),
+            )
+            copying_codes = list(copying_every_filter.qs.values_list("code", flat=True))
         snapshot = shelf_filter._expansion_snapshot()
     finally:
         registry.clear()
@@ -12213,12 +12332,93 @@ def test_library_parent_connection_applies_an_omitted_child_filter_nowhere_over_
     assert response.status_code == 200
     payload = response_json(response)
     assert "errors" not in payload, payload
+    assert snapshot is not None
     codes = [
         json_at(edge, "node", "code") for edge in json_list(payload, "data", "shelves", "edges")
     ]
-    assert codes == named_answer == list(case.expected)
-    assert snapshot is not None
-    assert "books__status" in snapshot.deferred_copies
+    return codes, copying_codes, set(snapshot.deferred_copies)
+
+
+#: The ``_ABSENT_CHILD_FILTER_CASES`` the request omits, with the shelves each answers.
+_OMITTED_CHILD_FILTER_CASES = [
+    pytest.param(case_id, list(case.expected), id=case_id)
+    for case_id, case in _ABSENT_CHILD_FILTER_CASES.items()
+    if case.named is None
+]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(("case_id", "expected"), _OMITTED_CHILD_FILTER_CASES)
+def test_library_parent_connection_applies_an_omitted_child_filter_nowhere_over_http(
+    case_id: str,
+    expected: list[str],
+) -> None:
+    """A parent connection answers by its own filters when the request omits a child's flat copy.
+
+    The child filter reaches the parent as the flat copy ``books__status``, which
+    every request defers. A request that does not name it holds no such field,
+    whatever the copy's absence would do on a form copying every filter
+    (django-filter's own constructor): a form field cleaning an absent key to a
+    value that constrains (a consumer field's ``clean`` / ``to_python`` default,
+    or a nonempty ``empty_value`` on ``CharFilter`` / ``TypedChoiceFilter``), a
+    field the filter's ``__init__`` built and edited (an ``empty_value``,
+    ``disabled`` with an ``initial``, ``required``, a checkbox widget, a
+    ``clean`` or widget reader of its own) or a ``filter`` it set on the
+    instance. So the request is never refused and both general shelves answer.
+    """
+    _seed_absent_child_filter_shelves()
+
+    codes, _copying, deferred = _absent_child_filter_answers(
+        _ABSENT_CHILD_FILTER_CASES[case_id],
+        "",
+        None,
+    )
+
+    assert codes == expected
+    assert "books__status" in deferred
+
+
+#: The ``_ABSENT_CHILD_FILTER_CASES`` a request can name, with the flat copy's form value,
+#: its ``booksStatus`` operator bag and the shelves it answers.
+_NAMED_CHILD_FILTER_CASES = [
+    pytest.param(case_id, *named, list(case.expected), id=case_id)
+    for case_id, case in _ABSENT_CHILD_FILTER_CASES.items()
+    if (named := case.named) is not None
+]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "case_id",
+        "value",
+        "bag",
+        "expected",
+    ),
+    _NAMED_CHILD_FILTER_CASES,
+)
+def test_library_parent_connection_filters_by_a_named_child_copy_over_http(
+    case_id: str,
+    value: str,
+    bag: str,
+    expected: list[str],
+) -> None:
+    """A request naming the child's flat copy (``booksStatus``) filters by the value it sends.
+
+    It answers as a filter set copying every filter answers the same data.
+    """
+    _seed_absent_child_filter_shelves()
+
+    codes, copying_codes, deferred = _absent_child_filter_answers(
+        _ABSENT_CHILD_FILTER_CASES[case_id],
+        f", booksStatus: {bag}",
+        {"topic": "general", "books__status": value},
+    )
+
+    assert codes == copying_codes == expected
+    assert "books__status" in deferred
 
 
 class _IntegerMethodFilter(Filter):
@@ -12483,10 +12683,34 @@ def _absent_grandchild_filter_holder() -> tuple[strawberry.Schema, type[FilterSe
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
-@pytest.mark.parametrize("named", [False, True], ids=["omitted", "named"])
+@pytest.mark.parametrize(
+    (
+        "status",
+        "named_data",
+        "expected_names",
+        "copying_names",
+    ),
+    [
+        (
+            "",
+            {},
+            ["Absent A", "Absent B"],
+            ["Absent B"],
+        ),
+        (
+            ', shelvesBooksStatus: { exact: "A" }',
+            {"shelves__books__status": "A"},
+            ["Absent A"],
+            ["Absent A"],
+        ),
+    ],
+    ids=["omitted", "named"],
+)
 def test_library_grandparent_connection_runs_a_grandchild_edit_only_when_named_over_http(
-    *,
-    named: bool,
+    status: str,
+    named_data: dict[str, str],
+    expected_names: list[str],
+    copying_names: list[str],
 ) -> None:
     """A copy projected through two child sets runs the deeper set's edited field only when named.
 
@@ -12503,11 +12727,7 @@ def test_library_grandparent_connection_runs_a_grandchild_edit_only_when_named_o
     for branch, title in ((boston_a, "A"), (boston_b, "B"), (salem, "B")):
         shelf = models.Shelf.objects.create(code=f"S-{branch.pk}", topic="general", branch=branch)
         models.Book.objects.create(title=title, shelf=shelf)
-    data = {"city": "Boston"}
-    status = ""
-    if named:
-        data["shelves__books__status"] = "A"
-        status = ', shelvesBooksStatus: { exact: "A" }'
+    data = {"city": "Boston", **named_data}
 
     registry.clear()
     try:
@@ -12541,11 +12761,8 @@ def test_library_grandparent_connection_runs_a_grandchild_edit_only_when_named_o
     names = [
         json_at(edge, "node", "name") for edge in json_list(payload, "data", "branches", "edges")
     ]
-    if named:
-        assert names == expected == ["Absent A"]
-    else:
-        assert expected == ["Absent B"]
-        assert names == ["Absent A", "Absent B"]
+    assert expected == copying_names
+    assert names == expected_names
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -13987,22 +14204,30 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
     with CaptureQueriesContext(connection) as captured:
         data = _assert_graphql_success(divergent_query)
     rows = json_list(data, "allLibraryGenres")
-    assert len(rows) == 2  # the fixed cost below holds ACROSS parents.
-    for row in rows:
-        # ``a``: its own 2-bound window; the sentinel signals a next page.
-        assert [json_at(edge, "node", "title") for edge in json_list(row, "a", "edges")] == [
-            "Aurora",
-            "Binti",
-        ]
-        assert json_at(row, "a", "pageInfo", "hasNextPage") is True
-        # ``b``: its own 9-bound window; all four books, no next page.
-        assert [json_at(edge, "node", "title") for edge in json_list(row, "b", "edges")] == [
-            "Aurora",
-            "Binti",
-            "Circe",
-            "Dune",
-        ]
-        assert json_at(row, "b", "pageInfo", "hasNextPage") is False
+    # Two parents, so the fixed cost below holds ACROSS parents. ``a``: its own
+    # 2-bound window; the sentinel signals a next page. ``b``: its own 9-bound
+    # window; all four books, no next page.
+    assert [
+        (
+            [json_at(edge, "node", "title") for edge in json_list(row, "a", "edges")],
+            json_at(row, "a", "pageInfo", "hasNextPage"),
+            [json_at(edge, "node", "title") for edge in json_list(row, "b", "edges")],
+            json_at(row, "b", "pageInfo", "hasNextPage"),
+        )
+        for row in rows
+    ] == [
+        (
+            ["Aurora", "Binti"],
+            True,
+            [
+                "Aurora",
+                "Binti",
+                "Circe",
+                "Dune",
+            ],
+            False,
+        ),
+    ] * 2, rows
 
     # 3 queries: root genres + ONE batched window per alias (never 1 + parents x aliases).
     sql = captured_sql(captured)
@@ -14012,11 +14237,15 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
         "library_book_genres": 0,
     }, sql
     window_sqls = [entry["sql"] for entry in captured.captured_queries[1:]]
-    for window_sql in window_sqls:
-        assert "_dst_row_number" in window_sql
-        # Both windows serve ``hasNextPage`` count-free via the probe.
-        assert "_dst_total_count" not in window_sql
-        assert "COUNT(" not in window_sql.upper()
+    # Both windows serve ``hasNextPage`` count-free via the probe.
+    assert [
+        (
+            "_dst_row_number" in window_sql,
+            "_dst_total_count" in window_sql,
+            "COUNT(" in window_sql.upper(),
+        )
+        for window_sql in window_sqls
+    ] == [(True, False, False)] * 2, window_sqls
 
     # Byte parity: the per-parent fallback (via the ``orderBy`` sidecar) serves
     # identical edges, cursors, and flags for BOTH aliases.
@@ -14791,9 +15020,12 @@ def test_genre_books_connection_offset_alias_merge_composes_probe_and_marker() -
         "Circe",
     ]
     assert json_at(node, "a", "pageInfo", "hasNextPage") is True
-    for window_sql in (entry["sql"] for entry in captured.captured_queries[1:]):
-        assert "_dst_total_count" not in window_sql
-        assert "COUNT(" not in window_sql.upper()
+    window_sqls = [entry["sql"] for entry in captured.captured_queries[1:]]
+    assert [
+        window_sql
+        for window_sql in window_sqls
+        if "_dst_total_count" in window_sql or "COUNT(" in window_sql.upper()
+    ] == [], window_sqls
 
 
 @pytest.mark.django_db
@@ -14920,9 +15152,9 @@ def test_genres_connection_divergent_total_count_sibling_keeps_count_on_both() -
     assert len(json_list(target, "b", "edges")) == 2
     # BOTH per-key windows carry the count; NEITHER overfetches a probe sentinel.
     window_sqls = [entry["sql"] for entry in captured if "_dst_row_number" in entry["sql"]]
-    assert len(window_sqls) == 2
-    for window_sql in window_sqls:
-        assert "_dst_total_count" in window_sql
+    assert ["_dst_total_count" in window_sql for window_sql in window_sqls] == [True, True], (
+        window_sqls
+    )
 
 
 def _seed_two_genres_three_shared_books() -> None:
@@ -15409,13 +15641,16 @@ def test_nested_books_connection_fixed_query_count() -> None:
     # window is per-parent-correct, not a single shared slice.
     three_edges = json_list(three_payload, "data", "allLibraryGenresConnection", "edges")
     assert len(three_edges) == 3
-    for index, edge in enumerate(three_edges):
-        books_conn = json_object(edge, "node", "booksConnection")
-        titles = [
-            json_at(book_edge, "node", "title") for book_edge in json_list(books_conn, "edges")
-        ]
-        assert titles == [f"Book-{index}-a", f"Book-{index}-b"]
-        assert json_at(books_conn, "pageInfo", "hasNextPage") is True
+    assert [
+        (
+            [
+                json_at(book_edge, "node", "title")
+                for book_edge in json_list(edge, "node", "booksConnection", "edges")
+            ],
+            json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage"),
+        )
+        for edge in three_edges
+    ] == [([f"Book-{index}-a", f"Book-{index}-b"], True) for index in range(3)], three_edges
 
     # Reset the graph so the 10-genre run starts from an empty library, then
     # re-run the identical query under a fresh capture.
@@ -15489,10 +15724,10 @@ def test_nested_books_connection_has_next_page_without_edges() -> None:
     with CaptureQueriesContext(connection) as captured:
         payload = _assert_graphql_success(query)
     edges = json_list(payload, "allLibraryGenresConnection", "edges")
-    assert len(edges) == 3
-    for edge in edges:
-        # No ``edges`` requested; the page-flag still resolves True (3 > first: 2).
-        assert json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage") is True
+    # No ``edges`` requested; the page-flag still resolves True (3 > first: 2).
+    assert [
+        json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage") for edge in edges
+    ] == [True] * 3, edges
     # One root genres-connection query + one windowed prefetch; no per-parent COUNT
     # and no per-parent fallback despite ``edges`` being absent.
     sql = captured_sql(captured)
@@ -15504,8 +15739,10 @@ def test_nested_books_connection_has_next_page_without_edges() -> None:
     assert "COUNT(" not in window_sql.upper()
 
     data = _assert_graphql_success(exact_query)
-    for edge in json_list(data, "allLibraryGenresConnection", "edges"):
-        assert json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage") is False
+    exact_edges = json_list(data, "allLibraryGenresConnection", "edges")
+    assert [
+        json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage") for edge in exact_edges
+    ] == [False] * 3, exact_edges
 
 
 @pytest.mark.django_db
@@ -15547,9 +15784,8 @@ def test_nested_total_count_without_edges() -> None:
     payload = response_json(response)
     assert "errors" not in payload, payload
     books = json_list(payload, "data", "allLibraryBooks")
-    assert books, payload
-    for book in books:
-        assert json_at(book, "genresConnection", "totalCount") == 4  # all four genres, no edges
+    # All four genres, no edges, on each of the three books.
+    assert [json_at(book, "genresConnection", "totalCount") for book in books] == [4] * 3, payload
     # Root books list + one windowed genres prefetch; no per-book COUNT.
     sql = captured_sql(captured)
     assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
@@ -15624,10 +15860,13 @@ def test_nested_total_count_no_per_parent_count() -> None:
     # The ``totalCount`` value is the full genre count per book (4), distinct
     # from the page size (first: 2) - and identical across every parent book.
     books = json_list(with_data, "allLibraryBooks")
-    assert len(books) == 3
-    for book in books:
-        assert json_at(book, "genresConnection", "totalCount") == 4
-        assert len(json_list(book, "genresConnection", "edges")) == 2
+    assert [
+        (
+            json_at(book, "genresConnection", "totalCount"),
+            len(json_list(book, "genresConnection", "edges")),
+        )
+        for book in books
+    ] == [(4, 2)] * 3, books
 
 
 @pytest.mark.django_db
@@ -15817,21 +16056,23 @@ def test_list_relation_and_connection_sibling_coexist_live() -> None:
 
     two_reads, two_payload = _run(2)
     genres = json_list(two_payload, "data", "allLibraryGenres")
-    assert len(genres) == 2
-    for index, genre in enumerate(genres):
-        # The list relation returns the FULL related set...
-        assert [json_at(b, "title") for b in json_list(genre, "books")] == [
-            f"Book-{index}-a",
-            f"Book-{index}-b",
-            f"Book-{index}-c",
-        ]
-        # ...while the connection sibling returns only the windowed page.
-        conn = json_object(genre, "booksConnection")
-        assert [json_at(e, "node", "title") for e in json_list(conn, "edges")] == [
-            f"Book-{index}-a",
-            f"Book-{index}-b",
-        ]
-        assert json_at(conn, "pageInfo", "hasNextPage") is True
+    # The list relation returns the FULL related set, while the connection sibling
+    # returns only the windowed page.
+    assert [
+        (
+            [json_at(b, "title") for b in json_list(genre, "books")],
+            [json_at(e, "node", "title") for e in json_list(genre, "booksConnection", "edges")],
+            json_at(genre, "booksConnection", "pageInfo", "hasNextPage"),
+        )
+        for genre in genres
+    ] == [
+        (
+            [f"Book-{index}-a", f"Book-{index}-b", f"Book-{index}-c"],
+            [f"Book-{index}-a", f"Book-{index}-b"],
+            True,
+        )
+        for index in range(2)
+    ], genres
 
     # Reset and re-run with more parents: the count must be identical - the list
     # prefetch and the window each run ONCE over all parents, never per-parent.
@@ -16357,19 +16598,12 @@ def test_snake_case_schema_keeps_the_keyword_lookup_and_logic_key_spellings() ->
     }
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("outcome", ["written", "refused"])
-@pytest.mark.parametrize("flavor", ["form", "serializer"])
-def test_snake_case_schema_writes_a_generated_relation_under_its_snake_name(
-    flavor: str,
-    outcome: str,
-) -> None:
-    """Form and serializer inputs take a generated relation as ``<name>_id`` under snake case.
+def _post_snake_case_relation_write(flavor: str, *, free: bool) -> tuple[JSONObject, bool]:
+    """Post ``flavor``'s create under ``auto_camel_case=False`` naming a free or a refused key.
 
-    ``PatronProfileGenreForm.patron`` and ``ShelfSerializer.branch`` carry no ``name=``,
-    so the project ``Mutation`` served under ``auto_camel_case=False`` publishes them as
-    ``patron_id`` and ``branch_id``: a free key writes, and a refused key's ``FieldError``
-    names the field as that schema published it.
+    The form flavor creates a patron profile naming a patron free of one or one that
+    already holds a profile; the serializer flavor creates a shelf naming a branch
+    that exists or ``999999``. Returns the payload and whether the row was written.
     """
     schema = DjangoSchema(
         query=config_schema.Query,
@@ -16379,41 +16613,74 @@ def test_snake_case_schema_writes_a_generated_relation_under_its_snake_name(
     if flavor == "form":
         owner = models.Patron.objects.create(name="SnakeProfileOwner")
         models.PatronProfile.objects.create(patron=owner, address_2="Suite 1")
-        free = models.Patron.objects.create(name="SnakeProfileFree")
-        mutation, input_type, field = (
-            "create_patron_profile_via_form",
-            "PatronProfileGenreFormInput",
-            "patron_id",
+        free_patron = models.Patron.objects.create(name="SnakeProfileFree")
+        patron = free_patron if free else owner
+        document = (
+            "mutation($d: PatronProfileGenreFormInput!) "
+            "{ create_patron_profile_via_form(data: $d) { errors { field path } } }"
         )
-        data: JSONObject = {
-            field: saved_pk(free.pk if outcome == "written" else owner.pk),
-            "address_2": "Suite 2",
-        }
+        data: JSONObject = {"patron_id": saved_pk(patron.pk), "address_2": "Suite 2"}
+        written = models.PatronProfile.objects.filter(address_2="Suite 2")
     else:
         branch = models.Branch.objects.create(name="SnakeBranch", city="Boston")
-        mutation, input_type, field = (
-            "create_shelf_via_serializer",
-            "ShelfSerializerInput",
-            "branch_id",
+        document = (
+            "mutation($d: ShelfSerializerInput!) "
+            "{ create_shelf_via_serializer(data: $d) { errors { field path } } }"
         )
-        data = {"code": "SnakeShelf", field: branch.pk if outcome == "written" else 999999}
+        data = {"code": "SnakeShelf", "branch_id": branch.pk if free else 999999}
+        written = models.Shelf.objects.filter(code="SnakeShelf")
 
-    payload = response_json(
-        _post_holder(
-            schema,
-            f"mutation($d: {input_type}!) {{ {mutation}(data: $d) {{ errors {{ field path }} }} }}",
-            variables={"d": data},
-        ),
+    payload = response_json(_post_holder(schema, document, variables={"d": data}))
+    return payload, written.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("flavor", "mutation"),
+    [("form", "create_patron_profile_via_form"), ("serializer", "create_shelf_via_serializer")],
+    ids=["form", "serializer"],
+)
+def test_snake_case_schema_writes_a_generated_relation_under_its_snake_name(
+    flavor: str,
+    mutation: str,
+) -> None:
+    """Form and serializer inputs take a generated relation as ``<name>_id`` under snake case.
+
+    ``PatronProfileGenreForm.patron`` and ``ShelfSerializer.branch`` carry no ``name=``,
+    so the project ``Mutation`` served under ``auto_camel_case=False`` publishes them as
+    ``patron_id`` and ``branch_id``, and a free key sent under that name writes the row.
+    """
+    payload, written = _post_snake_case_relation_write(flavor, free=True)
+
+    assert payload == {"data": {mutation: {"errors": []}}}, payload
+    assert written is True
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("flavor", "mutation", "field"),
+    [
+        ("form", "create_patron_profile_via_form", "patron_id"),
+        ("serializer", "create_shelf_via_serializer", "branch_id"),
+    ],
+    ids=["form", "serializer"],
+)
+def test_snake_case_schema_keys_a_refused_generated_relation_to_its_snake_name(
+    flavor: str,
+    mutation: str,
+    field: str,
+) -> None:
+    """A refused generated relation's ``FieldError`` names the field as the snake-case schema published it.
+
+    ``patron_id`` naming a patron that already holds a profile, and ``branch_id``
+    naming no branch, each answer ``field`` and ``path`` ``<name>_id`` with nothing written.
+    """
+    payload, written = _post_snake_case_relation_write(flavor, free=False)
+
+    assert payload == {"data": {mutation: {"errors": [{"field": field, "path": [field]}]}}}, (
+        payload
     )
-
-    errors = [] if outcome == "written" else [{"field": field, "path": [field]}]
-    assert payload == {"data": {mutation: {"errors": errors}}}, payload
-    if flavor == "form":
-        assert models.PatronProfile.objects.filter(address_2="Suite 2").exists() is (
-            outcome == "written"
-        )
-    else:
-        assert models.Shelf.objects.filter(code="SnakeShelf").exists() is (outcome == "written")
+    assert written is False
 
 
 def _related_order_pair_schema() -> DjangoSchema:
@@ -16593,12 +16860,19 @@ def test_nested_empty_parent_serves_zero_total_count_no_fallback_live() -> None:
 
     three_reads, three_payload = _run(3)
     three_books = json_list(three_payload, "data", "allLibraryBooks")
-    assert len(three_books) == 3
-    for book in three_books:
-        conn = json_object(book, "genresConnection")
-        assert conn["edges"] == []
-        assert conn["totalCount"] == 0
-        assert conn["pageInfo"] == {"hasNextPage": False, "hasPreviousPage": False}
+    assert [
+        {
+            key: json_at(book, "genresConnection", key)
+            for key in ("edges", "totalCount", "pageInfo")
+        }
+        for book in three_books
+    ] == [
+        {
+            "edges": [],
+            "totalCount": 0,
+            "pageInfo": {"hasNextPage": False, "hasPreviousPage": False},
+        },
+    ] * 3, three_books
 
     # Reset to an empty library, then re-run with more empty parents.
     models.Book.objects.all().delete()
@@ -17547,25 +17821,14 @@ def test_update_book_at_repair_desk_publishes_only_the_form_choices_over_http() 
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("stored", "refused"),
-    [
-        pytest.param(models.Book.CirculationStatus.CHECKED_OUT, True, id="outside-the-form"),
-        pytest.param(models.Book.CirculationStatus.AVAILABLE, False, id="admitted-by-the-form"),
-    ],
-)
-def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_http(
-    *,
-    stored: str,
-    refused: bool,
-) -> None:
+def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_http() -> None:
     """A partial update validates the omitted choice field's stored value against the form.
 
     The omitted ``circulationStatus`` is rebuilt from the stored row and the bound form
     validates it, as Django's form does: a stored ``checked_out`` (outside the two values
-    ``BookRepairDeskForm`` admits) refuses the update field-keyed with no ``UPDATE`` run, and
-    a stored ``available`` saves unchanged.
+    ``BookRepairDeskForm`` admits) refuses the update field-keyed with no ``UPDATE`` run.
     """
+    stored = models.Book.CirculationStatus.CHECKED_OUT
     book = models.Book.objects.create(
         title="DeskOmittedBook",
         shelf=_seed_shelf(),
@@ -17582,41 +17845,68 @@ def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_htt
                     "errors": [
                         {"field": "circulationStatus", "messages": [invalid]},
                     ],
-                }
-                if refused
-                else {"node": {"circulationStatus": stored}, "errors": []},
+                },
             },
             variables={"id": global_id_for(library_schema.BookType, book.pk), "d": {}},
         )
-    # The located row is read once (and confirmed by its post-lock re-read where rows lock); a
-    # refused form writes nothing, probes that the located row still exists (so its own error
-    # stands) and rolls its savepoint back, and an admitted one UPDATEs inside the forced
-    # update's own savepoint.
-    assert statement_shapes(captured_sql(captured)) == (
-        [
-            "SAVEPOINT",
-            "SAVEPOINT",
-            'SELECT "library_book"',
-            *post_lock_reread_shapes("library_book", 1),
-            'SELECT "library_book"',
-            "ROLLBACK",
-            "RELEASE",
-            "RELEASE",
-        ]
-        if refused
-        else [
-            "SAVEPOINT",
-            "SAVEPOINT",
-            'SELECT "library_book"',
-            *post_lock_reread_shapes("library_book", 1),
-            "SAVEPOINT",
-            'UPDATE "library_book"',
-            "RELEASE",
-            'SELECT "library_book"',
-            "RELEASE",
-            "RELEASE",
-        ]
+    # The located row is read once (and confirmed by its post-lock re-read where rows lock);
+    # the refused form writes nothing, probes that the located row still exists (so its own
+    # error stands) and rolls its savepoint back.
+    assert statement_shapes(captured_sql(captured)) == [
+        "SAVEPOINT",
+        "SAVEPOINT",
+        'SELECT "library_book"',
+        *post_lock_reread_shapes("library_book", 1),
+        'SELECT "library_book"',
+        "ROLLBACK",
+        "RELEASE",
+        "RELEASE",
+    ]
+    book.refresh_from_db()
+    assert book.circulation_status == stored
+
+
+@pytest.mark.django_db
+def test_update_book_at_repair_desk_saves_an_omitted_stored_choice_the_form_admits_over_http() -> (
+    None
+):
+    """An omitted choice whose stored value the form admits saves the row unchanged.
+
+    A stored ``available`` is one of the two values ``BookRepairDeskForm`` admits, so the
+    rebuilt ``circulationStatus`` validates and the forced update writes it back.
+    """
+    stored = models.Book.CirculationStatus.AVAILABLE
+    book = models.Book.objects.create(
+        title="DeskOmittedBook",
+        shelf=_seed_shelf(),
+        circulation_status=stored,
     )
+
+    with CaptureQueriesContext(connection) as captured:
+        _assert_graphql_data(
+            _UPDATE_BOOK_AT_REPAIR_DESK,
+            {
+                "updateBookAtRepairDeskViaForm": {
+                    "node": {"circulationStatus": stored},
+                    "errors": [],
+                },
+            },
+            variables={"id": global_id_for(library_schema.BookType, book.pk), "d": {}},
+        )
+    # The located row is read once (and confirmed by its post-lock re-read where rows lock),
+    # and the admitted form UPDATEs inside the forced update's own savepoint.
+    assert statement_shapes(captured_sql(captured)) == [
+        "SAVEPOINT",
+        "SAVEPOINT",
+        'SELECT "library_book"',
+        *post_lock_reread_shapes("library_book", 1),
+        "SAVEPOINT",
+        'UPDATE "library_book"',
+        "RELEASE",
+        'SELECT "library_book"',
+        "RELEASE",
+        "RELEASE",
+    ]
     book.refresh_from_db()
     assert book.circulation_status == stored
 
@@ -20441,9 +20731,14 @@ def _profile_genre_column(patron: models.Patron) -> list[str | None]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("spelling", ["own", "renamed"])
-@pytest.mark.parametrize("value", ["genre", "null", "omitted"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("genre", "ToFieldFiction"), ("null", None), ("omitted", None)],
+    ids=["genre", "null", "omitted"],
+)
 def test_serializer_to_field_relation_create_stores_the_target_key_over_http(
     value: str,
+    expected: str | None,
     spelling: str,
 ) -> None:
     """A create through a ``to_field`` key stores the chosen genre's NAME.
@@ -20469,7 +20764,6 @@ def test_serializer_to_field_relation_create_stores_the_target_key_over_http(
     )
     result = json_object(payload, shape.mutation)
     assert result["errors"] == []
-    expected = "ToFieldFiction" if value == "genre" else None
     assert json_at(result, "node", "favoriteGenre") == (
         None if expected is None else {"name": expected}
     )
@@ -20483,52 +20777,75 @@ def _desk_hold(desk: models.CirculationDesk) -> list[tuple[int | None, int | Non
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("value", ["visible", "hidden", "null"])
-def test_serializer_generic_foreign_key_hold_update_over_http(value: str) -> None:
-    """A ``PrimaryKeyRelatedField`` over a ``GenericForeignKey`` writes the book its id names.
-
-    The generic key names no target model, so the field's ``Book`` queryset pins it: the id
-    decodes through ``BookType``'s visibility, a book under repair is refused field-keyed with
-    nothing written, and DRF's ``update()`` stores the visible book's content type and pk (or
-    clears both for a null hold).
-    """
+def _seed_hold_desk(
+    status: models.Book.CirculationStatus,
+) -> tuple[models.CirculationDesk, models.Book, models.Book]:
+    """A desk holding ``Old Hold``, and the ``Requested`` book in ``status``: (desk, old, requested)."""
     branch = models.Branch.objects.create(name="Hold Branch")
     shelf = models.Shelf.objects.create(branch=branch, code="H-1")
     old = models.Book.objects.create(shelf=shelf, title="Old Hold")
-    book = models.Book.objects.create(
-        shelf=shelf,
-        title="Requested",
-        circulation_status=(
-            models.Book.CirculationStatus.REPAIR
-            if value == "hidden"
-            else models.Book.CirculationStatus.AVAILABLE
-        ),
-    )
+    book = models.Book.objects.create(shelf=shelf, title="Requested", circulation_status=status)
     desk = models.CirculationDesk.objects.create(
         name="Hold Desk",
         branch=branch,
         shelf=shelf,
         content_object=old,
     )
-    book_type = ContentType.objects.get_for_model(models.Book).id
-    hold = None if value == "null" else global_id_for(library_schema.BookType, book.pk)
+    return desk, old, book
 
+
+def _update_desk_hold(desk: models.CirculationDesk, hold: str | None) -> JSONObject:
+    """``updateCirculationDeskHoldViaSerializer`` sending ``contentObjectId: hold``."""
     data = _assert_graphql_success(
         "mutation($id: ID!, $d: CirculationDeskHoldSerializerPartialInput!) { "
         "updateCirculationDeskHoldViaSerializer(id: $id, data: $d) { "
         "result { name } errors { field messages } } }",
         variables={"id": str(desk.pk), "d": {"contentObjectId": hold}},
     )
-    result = json_object(data, "updateCirculationDeskHoldViaSerializer")
-    if value == "hidden":
-        assert result["result"] is None
-        assert json_at(result, "errors", 0, "field") == "contentObjectId"
-        assert _desk_hold(desk) == [(book_type, old.pk)]
-    else:
-        assert result == {"result": {"name": "Hold Desk"}, "errors": []}
-        expected = (None, None) if value == "null" else (book_type, book.pk)
-        assert _desk_hold(desk) == [expected]
+    return json_object(data, "updateCirculationDeskHoldViaSerializer")
+
+
+@pytest.mark.django_db
+def test_serializer_generic_foreign_key_hold_update_stores_a_visible_book_over_http() -> None:
+    """A ``PrimaryKeyRelatedField`` over a ``GenericForeignKey`` writes the book its id names.
+
+    The generic key names no target model, so the field's ``Book`` queryset pins it: the id
+    decodes through ``BookType``'s visibility, and DRF's ``update()`` stores the visible
+    book's content type and pk.
+    """
+    desk, _old, book = _seed_hold_desk(models.Book.CirculationStatus.AVAILABLE)
+
+    result = _update_desk_hold(desk, global_id_for(library_schema.BookType, book.pk))
+
+    assert result == {"result": {"name": "Hold Desk"}, "errors": []}
+    assert _desk_hold(desk) == [(ContentType.objects.get_for_model(models.Book).id, book.pk)]
+
+
+@pytest.mark.django_db
+def test_serializer_generic_foreign_key_hold_update_clears_a_null_hold_over_http() -> None:
+    """A null hold sent to the ``GenericForeignKey`` field clears its content type and pk."""
+    desk, _old, _book = _seed_hold_desk(models.Book.CirculationStatus.AVAILABLE)
+
+    result = _update_desk_hold(desk, None)
+
+    assert result == {"result": {"name": "Hold Desk"}, "errors": []}
+    assert _desk_hold(desk) == [(None, None)]
+
+
+@pytest.mark.django_db
+def test_serializer_generic_foreign_key_hold_update_refuses_a_hidden_book_over_http() -> None:
+    """A book ``BookType.get_queryset`` hides is refused field-keyed, with nothing written.
+
+    The id decodes through ``BookType``'s visibility, so a book under repair answers the
+    ``contentObjectId`` error and the desk keeps its old hold.
+    """
+    desk, old, book = _seed_hold_desk(models.Book.CirculationStatus.REPAIR)
+
+    result = _update_desk_hold(desk, global_id_for(library_schema.BookType, book.pk))
+
+    assert result["result"] is None
+    assert json_at(result, "errors", 0, "field") == "contentObjectId"
+    assert _desk_hold(desk) == [(ContentType.objects.get_for_model(models.Book).id, old.pk)]
 
 
 @pytest.mark.django_db
@@ -20761,29 +21078,22 @@ def test_form_to_field_relation_update_keeps_an_omitted_genre_over_http(value: s
     assert _profile_genre_column(patron) == [expected]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "value",
-    [
-        "omitted",
-        "omitted_named_like_another_genres_id",
-        "genre",
-        "null",
-    ],
-)
-def test_form_to_field_relation_update_refuses_an_omitted_dangling_genre_over_http(
-    value: str,
-) -> None:
-    """A form update omitting a genre whose stored name no genre carries writes nothing.
+class _DanglingGenreUpdate(NamedTuple):
+    """What ``updatePatronProfileViaForm`` answered over a stored genre name no genre carries."""
 
-    The genre row is removed under disabled constraint checks, so the column keeps a name
-    that resolves to no genre. ``PatronProfileGenreForm.favorite_genre`` resolves a genre
-    by id, so that name has no id to clean: the omitted field is its own
-    ``invalid_choice`` error keyed to ``favoriteGenreId``, the form is never validated and no
-    ``UPDATE`` runs, so neither ``address_2`` nor the column changes. Reading the stored
-    name as an id would link the genre whose id it equals, and binding the empty value
-    would clear the relation. A supplied genre still replaces the name and an explicit
-    ``null`` still clears it.
+    result: JSONObject
+    column: list[str | None]
+    address: list[str]
+    updates: list[str]
+    gone_name: str
+
+
+def _update_over_a_dangling_genre(value: str) -> _DanglingGenreUpdate:
+    """Seed a profile whose stored genre row is gone, then post the form update ``value`` names.
+
+    ``omitted`` / ``omitted_named_like_another_genres_id`` leave ``favoriteGenreId`` out
+    (the latter over a stored name equal to another genre's id), ``genre`` supplies the
+    ``DanglingNew`` genre and ``null`` clears it; ``address2`` is ``Suite 4`` throughout.
     """
     other = models.Genre.objects.create(name="DanglingOther")
     gone_name = str(other.pk) if value == "omitted_named_like_another_genres_id" else "Gone"
@@ -20824,31 +21134,70 @@ def test_form_to_field_relation_update_refuses_an_omitted_dangling_genre_over_ht
     assert response.status_code == 200
     payload = response_json(response)
     assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updatePatronProfileViaForm")
-    updates = [q["sql"] for q in captured if q["sql"].lstrip().upper().startswith("UPDATE")]
-    if value in {"genre", "null"}:
-        expected = new.name if value == "genre" else None
-        assert result["errors"] == []
-        assert result["node"] == {
-            "secondaryAddress": "Suite 4",
-            "favoriteGenre": None if expected is None else {"name": expected},
-        }
-        assert (column, address) == ([expected], ["Suite 4"])
-        assert len(updates) == 1, updates
-    else:
-        assert result == {
-            "node": None,
-            "errors": [
-                {
-                    "field": "favoriteGenreId",
-                    "messages": [
-                        "Select a valid choice. That choice is not one of the available choices.",
-                    ],
-                },
-            ],
-        }
-        assert (column, address) == ([gone_name], ["Suite 1"])
-        assert updates == []
+    return _DanglingGenreUpdate(
+        result=json_object(payload, "data", "updatePatronProfileViaForm"),
+        column=column,
+        address=address,
+        updates=[q["sql"] for q in captured if q["sql"].lstrip().upper().startswith("UPDATE")],
+        gone_name=gone_name,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", ["omitted", "omitted_named_like_another_genres_id"])
+def test_form_to_field_relation_update_refuses_an_omitted_dangling_genre_over_http(
+    value: str,
+) -> None:
+    """A form update omitting a genre whose stored name no genre carries writes nothing.
+
+    The genre row is removed under disabled constraint checks, so the column keeps a name
+    that resolves to no genre. ``PatronProfileGenreForm.favorite_genre`` resolves a genre
+    by id, so that name has no id to clean: the omitted field is its own
+    ``invalid_choice`` error keyed to ``favoriteGenreId``, the form is never validated and no
+    ``UPDATE`` runs, so neither ``address_2`` nor the column changes. Reading the stored
+    name as an id would link the genre whose id it equals, and binding the empty value
+    would clear the relation.
+    """
+    answer = _update_over_a_dangling_genre(value)
+
+    assert answer.result == {
+        "node": None,
+        "errors": [
+            {
+                "field": "favoriteGenreId",
+                "messages": [
+                    "Select a valid choice. That choice is not one of the available choices.",
+                ],
+            },
+        ],
+    }
+    assert (answer.column, answer.address) == ([answer.gone_name], ["Suite 1"])
+    assert answer.updates == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("value", "favorite_genre", "stored"),
+    [("genre", {"name": "DanglingNew"}, "DanglingNew"), ("null", None, None)],
+)
+def test_form_to_field_relation_update_replaces_or_clears_a_dangling_genre_over_http(
+    value: str,
+    favorite_genre: JSONValue,
+    stored: str | None,
+) -> None:
+    """Over a stored genre name no genre carries, a supplied genre replaces it and ``null`` clears it.
+
+    Only the omitted dangling name is refused: a sent ``favoriteGenreId`` is cleaned on
+    its own, so the one ``UPDATE`` writes it and the new address.
+    """
+    answer = _update_over_a_dangling_genre(value)
+
+    assert answer.result == {
+        "node": {"secondaryAddress": "Suite 4", "favoriteGenre": favorite_genre},
+        "errors": [],
+    }
+    assert (answer.column, answer.address) == ([stored], ["Suite 4"])
+    assert len(answer.updates) == 1, answer.updates
 
 
 #: The write flavor -> (update field, update input type) over ``PatronProfile``, whose
@@ -21067,29 +21416,35 @@ def _updates_of(queries: CaptureQueriesContext, table: str) -> list[str]:
     ]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "key",
-    [
-        "free",
-        "taken",
-        "missing",
-        "raced",
-    ],
-)
-def test_model_create_patron_profile_names_its_patron_by_the_key_over_http(key: str) -> None:
-    """``createPatronProfile`` creates the profile of a free patron and refuses any other key.
+class _KeyedProfileCreate(NamedTuple):
+    """What a patron-profile create keyed by ``patronId`` answered and left stored."""
 
-    A patron with no profile gets one, INSERTed without first trying an UPDATE; a patron
-    whose profile exists is the ``unique`` error on ``patronId`` and that profile is
-    untouched; a key naming no patron is the relation's ``invalid`` error. A patron whose
-    profile a competing writer saves after the uniqueness check is the ``constraint``
-    error, rolled back with the competing profile, never overwritten. Only the free key
-    writes a row.
+    result: JSONObject
+    profiles: list[tuple[int, str]]
+    updates: list[str]
+    seen: list[object]
+    owner: int
+    free: int
+
+
+#: The patron-profile create flavors over the one-to-one key ``patron``, as (mutation, input type).
+_KEYED_PROFILE_CREATES = {
+    "model": ("createPatronProfile", "PatronProfileInput"),
+    "form": ("createPatronProfileViaForm", "PatronProfileGenreFormInput"),
+}
+
+
+def _create_profile_by_key(flavor: str, key: str) -> _KeyedProfileCreate:
+    """Seed a patron holding a profile and a free one, then create a profile naming ``key``.
+
+    ``free`` names the free patron, ``taken`` the one holding a profile, ``missing`` no
+    patron, and ``raced`` the free patron while a competing profile for it is inserted
+    after the create's uniqueness check and before its save.
     """
-    owner = models.Patron.objects.create(name="CreateProfileOwner")
+    mutation, input_type = _KEYED_PROFILE_CREATES[flavor]
+    owner = models.Patron.objects.create(name="KeyedProfileOwner")
     models.PatronProfile.objects.create(patron=owner, address_2="Suite 1")
-    free = models.Patron.objects.create(name="CreateProfileFree")
+    free = models.Patron.objects.create(name="KeyedProfileFree")
     free_pk = saved_pk(free.pk)
     patron_key = {
         "free": free_pk,
@@ -21106,40 +21461,97 @@ def test_model_create_patron_profile_names_its_patron_by_the_key_over_http(key: 
         CaptureQueriesContext(connection) as queries,
     ):
         result = _post_keyed_create(
-            "createPatronProfile",
-            "PatronProfileInput",
+            mutation,
+            input_type,
             {"patronId": patron_key, "address2": "Suite 2"},
         )
-
-    if key == "free":
-        assert result == {"createPatronProfile": {"errors": []}}
-        assert _profiles() == [(owner.pk, "Suite 1"), (free.pk, "Suite 2")]
-        assert _updates_of(queries, "library_patronprofile") == []
-        return
-    if key == "raced":
-        assert result == {"createPatronProfile": {"errors": _RACED_CREATE_ERRORS}}
-        assert seen == [free_pk]
-    else:
-        assert result == {"createPatronProfile": {"errors": _KEYED_CREATE_ERRORS[key]}}
-    assert _profiles() == [(owner.pk, "Suite 1")]
+    return _KeyedProfileCreate(
+        result=result,
+        profiles=_profiles(),
+        updates=_updates_of(queries, "library_patronprofile"),
+        seen=seen,
+        owner=saved_pk(owner.pk),
+        free=free_pk,
+    )
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("key", ["free", "taken", "raced"])
-def test_model_create_edition_takes_its_isbn_key_from_the_client_over_http(key: str) -> None:
-    """``createEdition`` creates an edition under a free ISBN and never overwrites a taken one.
+@pytest.mark.parametrize("flavor", list(_KEYED_PROFILE_CREATES))
+def test_create_patron_profile_inserts_a_free_patrons_profile_over_http(flavor: str) -> None:
+    """A model or form create over a patron with no profile INSERTs one, never trying an UPDATE.
 
-    The ISBN text is the primary key and has no default: a free ISBN creates the edition,
-    INSERTed without first trying an UPDATE, and a taken one is the ``unique`` error on
-    ``isbn13`` with the stored edition intact. An ISBN a competing writer saves after the
-    uniqueness check is the ``constraint`` error, rolled back with the competing edition,
-    never overwritten.
+    ``createPatronProfile`` and ``createPatronProfileViaForm`` (whose
+    ``PatronProfileGenreForm`` declares the one-to-one key ``patron``) each create the
+    free patron's profile under the key the client sends.
+    """
+    answer = _create_profile_by_key(flavor, "free")
+
+    assert answer.result == {_KEYED_PROFILE_CREATES[flavor][0]: {"errors": []}}
+    assert answer.profiles == [(answer.owner, "Suite 1"), (answer.free, "Suite 2")]
+    assert answer.updates == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("flavor", "key"),
+    [("model", "taken"), ("model", "missing"), ("form", "taken")],
+    ids=["model-taken", "model-missing", "form-taken"],
+)
+def test_create_patron_profile_refuses_a_taken_or_missing_patron_over_http(
+    flavor: str,
+    key: str,
+) -> None:
+    """A patron whose profile exists is the ``unique`` error on ``patronId``; no patron is ``invalid``.
+
+    The existing profile is untouched and nothing is written: the model and form creates
+    each refuse a taken patron with the uniqueness error, and the model create refuses a
+    key naming no patron with the relation's ``invalid`` error.
+    """
+    answer = _create_profile_by_key(flavor, key)
+
+    assert answer.result == {
+        _KEYED_PROFILE_CREATES[flavor][0]: {"errors": _KEYED_CREATE_ERRORS[key]},
+    }
+    assert answer.profiles == [(answer.owner, "Suite 1")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", list(_KEYED_PROFILE_CREATES))
+def test_create_patron_profile_refuses_a_raced_patron_as_a_constraint_over_http(
+    flavor: str,
+) -> None:
+    """A profile a competing writer saves after the uniqueness check is the ``constraint`` error.
+
+    The model create's uniqueness check and the form's ``is_valid()`` both pass; the save
+    then meets the competing profile, and the create rolls back with it, never
+    overwriting it.
+    """
+    answer = _create_profile_by_key(flavor, "raced")
+
+    assert answer.result == {_KEYED_PROFILE_CREATES[flavor][0]: {"errors": _RACED_CREATE_ERRORS}}
+    assert answer.seen == [answer.free]
+    assert answer.profiles == [(answer.owner, "Suite 1")]
+
+
+class _KeyedEditionCreate(NamedTuple):
+    """What ``createEdition`` answered and left stored, as (ISBN, imprint) rows by ISBN."""
+
+    result: JSONObject
+    stored: list[tuple[str, str]]
+    updates: list[str]
+    seen: list[object]
+
+
+def _create_edition_by_isbn(isbn: str, *, raced: bool) -> _KeyedEditionCreate:
+    """Seed the ``Kept`` edition under ``9780000000001``, then create one under ``isbn``.
+
+    ``raced`` inserts a competing edition under ``isbn`` after the create's uniqueness
+    check and before its save.
     """
     publisher = models.Publisher.objects.create(name="KeyedPress", house_code="KP")
     models.Edition.objects.create(isbn_13="9780000000001", publisher=publisher, imprint="Kept")
-    isbn = {"free": "9780000000002", "taken": "9780000000001", "raced": "9780000000002"}[key]
     competitor = None
-    if key == "raced":
+    if raced:
         competitor = models.Edition(isbn_13=isbn, publisher=publisher, imprint="Competing")
 
     with (
@@ -21155,19 +21567,47 @@ def test_model_create_edition_takes_its_isbn_key_from_the_client_over_http(key: 
                 "publisherId": global_id_for(library_schema.PublisherType, publisher.house_code),
             },
         )
+    return _KeyedEditionCreate(
+        result=result,
+        stored=list(models.Edition.objects.order_by("isbn_13").values_list("isbn_13", "imprint")),
+        updates=_updates_of(queries, "library_edition"),
+        seen=seen,
+    )
 
-    stored = list(models.Edition.objects.order_by("isbn_13").values_list("isbn_13", "imprint"))
-    if key == "free":
-        assert result == {"createEdition": {"errors": []}}
-        assert stored == [("9780000000001", "Kept"), ("9780000000002", "New")]
-        assert _updates_of(queries, "library_edition") == []
-        return
-    if key == "raced":
-        assert result == {"createEdition": {"errors": _RACED_CREATE_ERRORS}}
-        assert seen == [isbn]
-    else:
-        assert result == {"createEdition": {"errors": _KEYED_CREATE_ERRORS["taken_isbn"]}}
-    assert stored == [("9780000000001", "Kept")]
+
+@pytest.mark.django_db
+def test_model_create_edition_takes_its_isbn_key_from_the_client_over_http() -> None:
+    """``createEdition`` creates an edition under a free ISBN, INSERTed without trying an UPDATE.
+
+    The ISBN text is the primary key and has no default, so the client's ISBN keys the row.
+    """
+    answer = _create_edition_by_isbn("9780000000002", raced=False)
+
+    assert answer.result == {"createEdition": {"errors": []}}
+    assert answer.stored == [("9780000000001", "Kept"), ("9780000000002", "New")]
+    assert answer.updates == []
+
+
+@pytest.mark.django_db
+def test_model_create_edition_refuses_a_taken_isbn_over_http() -> None:
+    """A taken ISBN is the ``unique`` error on ``isbn13``, with the stored edition intact."""
+    answer = _create_edition_by_isbn("9780000000001", raced=False)
+
+    assert answer.result == {"createEdition": {"errors": _KEYED_CREATE_ERRORS["taken_isbn"]}}
+    assert answer.stored == [("9780000000001", "Kept")]
+
+
+@pytest.mark.django_db
+def test_model_create_edition_refuses_a_raced_isbn_as_a_constraint_over_http() -> None:
+    """An ISBN a competing writer saves after the uniqueness check is the ``constraint`` error.
+
+    The create rolls back with the competing edition, never overwriting it.
+    """
+    answer = _create_edition_by_isbn("9780000000002", raced=True)
+
+    assert answer.result == {"createEdition": {"errors": _RACED_CREATE_ERRORS}}
+    assert answer.seen == ["9780000000002"]
+    assert answer.stored == [("9780000000001", "Kept")]
 
 
 _EDITION_SAVE_REFUSAL_DISPATCH_UID = "test_query.library.edition_save_refusal"
@@ -21318,32 +21758,26 @@ def _pk_source_rows(shape: str) -> list[tuple[object, str]]:
     return list(models.Patron.objects.order_by("pk").values_list("pk", "name"))
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("shape", list(_PK_SOURCE_CREATES))
-@pytest.mark.parametrize("key", ["free", "taken"])
-def test_serializer_create_keys_a_taken_pk_source_key_to_the_renamed_input_over_http(
+def _create_by_pk_source_key(
     project_schema_override: Callable[[], None],
     shape: str,
-    key: str,
-) -> None:
-    """A save-time error on the key a ``source="pk"`` field writes arrives under that field.
+    *,
+    taken: bool,
+) -> tuple[JSONObject, list[tuple[object, str]], object]:
+    """Create ``shape``'s row under a taken or a free key; answer (data, rows before, key sent).
 
-    ``key = CharField(source="pk")`` over ``Edition`` (the ISBN text key) and ``key =
-    IntegerField(source="pk")`` over ``Patron`` (an integer key) write the primary key
-    through Django's ``pk`` alias, and each serializer's ``create()`` runs ``full_clean()``.
-    A taken key is Django's ``unique`` error, which names the key by its model field
-    (``isbn_13``, ``id``); it arrives under the renamed ``key`` input with the stored row
-    untouched. A free key creates the row.
+    Seeds the ``Kept`` edition under ``9780000000001`` and the ``Kept`` patron, whose keys
+    are the taken ones; the free keys are ``9780000000002`` and the patron's key plus 1000.
     """
     publisher = models.Publisher.objects.create(name="KeyedPress", house_code="KP")
     models.Edition.objects.create(isbn_13="9780000000001", publisher=publisher, imprint="Kept")
     kept_pk = saved_pk(models.Patron.objects.create(name="Kept").pk)
-    taken, free = {
+    taken_key, free_key = {
         "text_key": ("9780000000001", "9780000000002"),
         "integer_key": (kept_pk, kept_pk + 1000),
     }[shape]
-    value = taken if key == "taken" else free
-    mutation, input_type, message = _PK_SOURCE_CREATES[shape]
+    value = taken_key if taken else free_key
+    mutation, input_type, _message = _PK_SOURCE_CREATES[shape]
     before = _pk_source_rows(shape)
 
     with override_settings(FAKESHOP_TEST_PK_SOURCE_SERIALIZERS=True):
@@ -21356,11 +21790,42 @@ def test_serializer_create_keys_a_taken_pk_source_key_to_the_renamed_input_over_
                 "publisherId": global_id_for(library_schema.PublisherType, publisher.house_code),
             }
         result = _post_keyed_create(mutation, input_type, data)
+    return result, before, value
 
-    if key == "free":
-        assert result == {mutation: {"errors": []}}
-        assert _pk_source_rows(shape) == [*before, (free, "New")]
-        return
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", list(_PK_SOURCE_CREATES))
+def test_serializer_create_writes_a_free_pk_source_key_over_http(
+    project_schema_override: Callable[[], None],
+    shape: str,
+) -> None:
+    """A free key a ``source="pk"`` field writes creates the row under that key.
+
+    ``key = CharField(source="pk")`` over ``Edition`` (the ISBN text key) and ``key =
+    IntegerField(source="pk")`` over ``Patron`` (an integer key) write the primary key
+    through Django's ``pk`` alias.
+    """
+    result, before, free = _create_by_pk_source_key(project_schema_override, shape, taken=False)
+
+    assert result == {_PK_SOURCE_CREATES[shape][0]: {"errors": []}}
+    assert _pk_source_rows(shape) == [*before, (free, "New")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", list(_PK_SOURCE_CREATES))
+def test_serializer_create_keys_a_taken_pk_source_key_to_the_renamed_input_over_http(
+    project_schema_override: Callable[[], None],
+    shape: str,
+) -> None:
+    """A save-time error on the key a ``source="pk"`` field writes arrives under that field.
+
+    Each serializer's ``create()`` runs ``full_clean()``. A taken key is Django's
+    ``unique`` error, which names the key by its model field (``isbn_13``, ``id``); it
+    arrives under the renamed ``key`` input with the stored row untouched.
+    """
+    result, before, _taken = _create_by_pk_source_key(project_schema_override, shape, taken=True)
+    mutation, _input_type, message = _PK_SOURCE_CREATES[shape]
+
     assert result == {
         mutation: {
             "errors": [
@@ -21385,49 +21850,6 @@ def test_pk_source_serializer_creates_are_absent_by_default(shape: str) -> None:
     assert response.status_code == 200
     message = json_str(response_json(response), "errors", 0, "message")
     assert f"Cannot query field '{mutation}'" in message
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("key", ["free", "taken", "raced"])
-def test_form_create_patron_profile_names_its_patron_by_the_key_over_http(key: str) -> None:
-    """``createPatronProfileViaForm`` creates a free patron's profile and refuses any other.
-
-    ``PatronProfileGenreForm`` declares the one-to-one key ``patron``: a patron with no
-    profile gets one, INSERTed without first trying an UPDATE, and a patron whose profile
-    exists is the form's ``unique`` error on ``patronId`` with that profile untouched. A
-    patron whose profile a competing writer saves after ``is_valid()`` is the
-    ``constraint`` error, rolled back with the competing profile, never overwritten.
-    """
-    owner = models.Patron.objects.create(name="FormProfileOwner")
-    models.PatronProfile.objects.create(patron=owner, address_2="Suite 1")
-    free = models.Patron.objects.create(name="FormProfileFree")
-    free_pk = saved_pk(free.pk)
-    patron_key = {"free": free_pk, "taken": saved_pk(owner.pk), "raced": free_pk}[key]
-    competitor = None
-    if key == "raced":
-        competitor = models.PatronProfile(patron=free, address_2="Suite 9")
-
-    with (
-        _competing_row_before_save(competitor) as seen,
-        CaptureQueriesContext(connection) as queries,
-    ):
-        result = _post_keyed_create(
-            "createPatronProfileViaForm",
-            "PatronProfileGenreFormInput",
-            {"patronId": patron_key, "address2": "Suite 2"},
-        )
-
-    if key == "free":
-        assert result == {"createPatronProfileViaForm": {"errors": []}}
-        assert _profiles() == [(owner.pk, "Suite 1"), (free.pk, "Suite 2")]
-        assert _updates_of(queries, "library_patronprofile") == []
-        return
-    if key == "raced":
-        assert result == {"createPatronProfileViaForm": {"errors": _RACED_CREATE_ERRORS}}
-        assert seen == [free_pk]
-    else:
-        assert result == {"createPatronProfileViaForm": {"errors": _KEYED_CREATE_ERRORS[key]}}
-    assert _profiles() == [(owner.pk, "Suite 1")]
 
 
 _FORM_PROFILE_NAME_UPDATE = (
@@ -21634,8 +22056,15 @@ def test_form_shelf_update_refuses_a_branch_named_empty_over_http(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("value", ["omitted", "replaced"])
-def test_form_shelf_update_keeps_or_replaces_the_branch_over_http(value: str) -> None:
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("omitted", "EmptyNameShelfOld"), ("replaced", "EmptyNameShelfNew")],
+    ids=["omitted", "replaced"],
+)
+def test_form_shelf_update_keeps_or_replaces_the_branch_over_http(
+    value: str,
+    expected: str,
+) -> None:
     """An omitted branch is cleaned by its name; a supplied branch replaces one named ``""``."""
     empty = models.Branch.objects.create(name="", city="open")
     old = models.Branch.objects.create(name="EmptyNameShelfOld", city="open")
@@ -21644,19 +22073,18 @@ def test_form_shelf_update_keeps_or_replaces_the_branch_over_http(value: str) ->
     data: dict[str, object] = {"code": "EN-4"}
     if value == "replaced":
         data["branchId"] = new.pk
-    expected = old if value == "omitted" else new
 
     payload = _assert_graphql_success(
         _UPDATE_SHELF_VIA_FORM,
         variables={"id": shelf.pk, "d": data},
     )
     assert json_at(payload, "updateShelfViaForm") == {
-        "result": {"code": "EN-4", "branch": {"name": expected.name}},
+        "result": {"code": "EN-4", "branch": {"name": expected}},
         "errors": [],
     }
-    assert list(models.Shelf.objects.filter(pk=shelf.pk).values_list("branch_id", flat=True)) == [
-        expected.pk,
-    ]
+    assert list(
+        models.Shelf.objects.filter(pk=shelf.pk).values_list("branch__name", flat=True),
+    ) == [expected]
 
 
 @pytest.mark.django_db
@@ -22676,20 +23104,21 @@ def test_nested_books_connection_overlap_single_through_join() -> None:
         "Overlap genre 1": ["Overlap-1", "Overlap-2"],
         "Overlap genre 2": ["Overlap-0", "Overlap-2"],
     }
+    # Per-parent pk-ordered page - a duplicated join would repeat titles or leak
+    # another parent's books into the page. Every genre carries >2 books, so the
+    # flag (derived from the window's per-partition count) is True; an inflated
+    # count stays True, but a partition corrupted by duplicates surfaces in the titles.
+    assert {
+        json_str(edge, "node", "name"): (
+            [
+                json_at(book_edge, "node", "title")
+                for book_edge in json_list(edge, "node", "booksConnection", "edges")
+            ],
+            json_at(edge, "node", "booksConnection", "pageInfo", "hasNextPage"),
+        )
+        for edge in edges
+    } == {name: (titles, True) for name, titles in expected_pages.items()}, edges
     assert len(edges) == 3
-    for edge in edges:
-        node = json_object(edge, "node")
-        books_conn = json_object(node, "booksConnection")
-        titles = [
-            json_at(book_edge, "node", "title") for book_edge in json_list(books_conn, "edges")
-        ]
-        # Per-parent pk-ordered page - a duplicated join would repeat titles
-        # or leak another parent's books into the page.
-        assert titles == expected_pages[json_str(node, "name")]
-        # Every genre carries >2 books, so the flag (derived from the window's
-        # per-partition count) is True; an inflated count stays True, but a
-        # partition corrupted by duplicates surfaces above in the titles.
-        assert json_at(books_conn, "pageInfo", "hasNextPage") is True
 
     # Root genres-connection query + ONE windowed prefetch (never per-parent).
     sql = captured_sql(captured)
@@ -22744,17 +23173,20 @@ def test_nested_genres_connection_overlap_single_through_join() -> None:
         "Survivor": ["Shared genre 0", "Shared genre 2"],
     }
     books = json_list(data, "allLibraryBooks")
+    # Every book carries exactly 3 genres; a duplicated join would report an
+    # inflated multiple in ``totalCount``.
+    assert {
+        json_str(book, "title"): (
+            [
+                json_at(genre_edge, "node", "name")
+                for genre_edge in json_list(book, "genresConnection", "edges")
+            ],
+            json_at(book, "genresConnection", "totalCount"),
+            json_at(book, "genresConnection", "pageInfo", "hasNextPage"),
+        )
+        for book in books
+    } == {title: (names, 3, True) for title, names in expected_pages.items()}, books
     assert len(books) == 3
-    for book in books:
-        genres_conn = json_object(book, "genresConnection")
-        names = [
-            json_at(genre_edge, "node", "name") for genre_edge in json_list(genres_conn, "edges")
-        ]
-        assert names == expected_pages[json_str(book, "title")]
-        # Every book carries exactly 3 genres; a duplicated join would report
-        # an inflated multiple here.
-        assert genres_conn["totalCount"] == 3
-        assert json_at(genres_conn, "pageInfo", "hasNextPage") is True
 
     # Root books-list query + ONE windowed prefetch.
     sql = captured_sql(captured)
@@ -22800,20 +23232,18 @@ def test_nested_cheap_page_window_omits_total_count_annotation() -> None:
         data = _assert_graphql_success(query)
 
     edges = json_list(data, "allLibraryGenresConnection", "edges")
-    assert len(edges) == 3
-    for index, edge in enumerate(edges):
-        books_conn = json_object(edge, "node", "booksConnection")
-        titles = [
-            json_at(book_edge, "node", "title") for book_edge in json_list(books_conn, "edges")
-        ]
-        assert titles == [f"Cheap-{index}-a", f"Cheap-{index}-b"]
-        assert json_at(books_conn, "pageInfo", "hasPreviousPage") is False
-        assert json_at(books_conn, "pageInfo", "startCursor") == json_at(
-            books_conn,
-            "edges",
-            0,
-            "cursor",
+    assert [
+        (
+            [
+                json_at(book_edge, "node", "title")
+                for book_edge in json_list(edge, "node", "booksConnection", "edges")
+            ],
+            json_at(edge, "node", "booksConnection", "pageInfo", "hasPreviousPage"),
+            json_at(edge, "node", "booksConnection", "pageInfo", "startCursor")
+            == json_at(edge, "node", "booksConnection", "edges", 0, "cursor"),
         )
+        for edge in edges
+    ] == [([f"Cheap-{index}-a", f"Cheap-{index}-b"], False, True) for index in range(3)], edges
 
     # Two queries (root + one window), and the window SQL carries the row
     # number but NOT the count aggregate.
@@ -22826,10 +23256,15 @@ def test_nested_cheap_page_window_omits_total_count_annotation() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "args",
-    ["first: 0", 'first: 2, after: "YXJyYXljb25uZWN0aW9uOjk5"'],
+    ("args", "has_next", "has_previous"),
+    [("first: 0", True, False), ('first: 2, after: "YXJyYXljb25uZWN0aW9uOjk5"', False, True)],
 )
-def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(args: str) -> None:
+def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(
+    args: str,
+    *,
+    has_next: bool,
+    has_previous: bool,
+) -> None:
     """``first: 0`` / overshot ``after:`` serve true counts in TWO queries live.
 
     The marker-row disambiguation (spec-033 Decision 5)
@@ -22863,18 +23298,14 @@ def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(args: str) -
     with CaptureQueriesContext(connection) as captured:
         data = _assert_graphql_success(query)
 
-    overshot = "after" in args
     edges = json_list(data, "allLibraryGenresConnection", "edges")
-    assert len(edges) == 3
-    for edge in edges:
-        books_conn = json_object(edge, "node", "booksConnection")
-        assert books_conn["edges"] == []
-        # Pipeline-parity flags (pinned against ListConnection in
-        # tests/test_relay_connection.py): first: 0 -> a next page exists
-        # (3 books past position 0); overshot after -> a previous page exists
-        # (start > 0) and nothing follows.
-        assert json_at(books_conn, "pageInfo", "hasNextPage") is (not overshot)
-        assert json_at(books_conn, "pageInfo", "hasPreviousPage") is overshot
+    # Pipeline-parity flags (pinned against ListConnection in
+    # tests/test_relay_connection.py): first: 0 -> a next page exists (3 books past
+    # position 0); overshot after -> a previous page exists (start > 0) and nothing
+    # follows.
+    assert [json_object(edge, "node", "booksConnection") for edge in edges] == [
+        {"edges": [], "pageInfo": {"hasNextPage": has_next, "hasPreviousPage": has_previous}},
+    ] * 3, edges
 
     # Root genres-connection + ONE window query - never 2 + parent_count.
     sql = captured_sql(captured)
@@ -23279,8 +23710,11 @@ def test_library_child_hook_projection_unions_with_the_selection(
         "library_book": 1,
     }, statements
     [book_sql] = [sql for sql in statements if 'FROM "library_book"' in sql]
-    for column in ("subtitle", *hook_columns):
-        assert f'"library_book"."{column}"' in book_sql, book_sql
+    assert [
+        column
+        for column in ("subtitle", *hook_columns)
+        if f'"library_book"."{column}"' not in book_sql
+    ] == [], book_sql
 
 
 @pytest.mark.django_db
@@ -23469,8 +23903,9 @@ def test_library_unprojected_queryset_projects_only_under_a_query(
         "library_patron": 0,
     }, sql
     assert 'JOIN "library_patron"' in sql[0], sql[0]
-    for column in ('"library_loan"."book_id"', '"library_patron"."email"'):
-        assert (column in sql[0]) is full_row, sql[0]
+    assert [
+        column in sql[0] for column in ('"library_loan"."book_id"', '"library_patron"."email"')
+    ] == [full_row, full_row], sql[0]
 
 
 @pytest.mark.django_db
@@ -23804,11 +24239,13 @@ def test_library_root_hook_defer_stops_deferring_what_the_selection_reads_under_
         "library_shelf": 0,
     }, sql
     assert '"library_book"."shelf_id"' in sql[0], sql[0]
-    for column in loaded:
-        assert column in sql[0], sql[0]
-    for column in still_deferred:
-        spelled = column if column.startswith('"') else f'"library_book"."{column}"'
-        assert spelled not in sql[0], sql[0]
+    assert [column for column in loaded if column not in sql[0]] == [], sql[0]
+    # A bare name is a ``library_book`` column; a quoted one is spelled in full.
+    spelled_deferred = [
+        column if column.startswith('"') else f'"library_book"."{column}"'
+        for column in still_deferred
+    ]
+    assert [column for column in spelled_deferred if column in sql[0]] == [], sql[0]
 
 
 def _books_prefetching_loans_without_their_note() -> strawberry.Schema:
@@ -23820,32 +24257,13 @@ def _books_prefetching_loans_without_their_note() -> strawberry.Schema:
     )
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("loan_selection", "refused"),
-    [
-        pytest.param("id", False, id="loaded-column"),
-        pytest.param("note", True, id="deferred-column"),
-    ],
-)
-async def test_library_consumer_prefetch_deferring_a_selected_column_fails_on_async(
+async def _post_books_prefetching_loans_async(
     caplog: pytest.LogCaptureFixture,
     loan_selection: str,
-    *,
-    refused: bool,
-) -> None:
-    """A consumer-owned ``Prefetch`` queryset is not widened, so the async transport refuses it.
+) -> tuple[JSONObject, list[logging.LogRecord]]:
+    """Read each shelf's books' ``loans { <loan_selection> }`` through the book hook's prefetch.
 
-    The book hook's own ``Prefetch("loans", queryset=Loan.objects.only("book"))``
-    stays in place of the planned one. The loan type has its own
-    ``get_queryset``, so the consumer's queryset is sealed through that hook,
-    which narrows it without widening it: the loans arrive still projected to
-    ``id`` and ``book``. Reading the loaded ``id`` serves every loan; reading
-    ``note``, which that queryset deferred, loads it per loan with a sync query
-    on the event loop, which Django refuses (``SynchronousOnlyOperation``): the
-    field answers the masked error at the ``note`` path, and the policy logs the
-    original.
+    Over the async holder mount; answers the payload and the package's ERROR records.
     """
     await sync_to_async(_seed_subtitled_books)()
     caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
@@ -23861,28 +24279,61 @@ async def test_library_consumer_prefetch_deferring_a_selected_column_fails_on_as
     finally:
         registry.clear()
 
-    payload = response_json(result.response)
     records = [
         record
         for record in caplog.records
         if record.name == "django_strawberry_framework" and record.levelno == logging.ERROR
     ]
-    if not refused:
-        assert payload.get("errors") is None, payload
-        loan_ids = await sync_to_async(
-            lambda: list(models.Loan.objects.order_by("pk").values_list("pk", flat=True)),
-        )()
-        assert (
-            sorted(
-                json_int(loan, "id")
-                for shelf in json_list(payload, "data", "shelves")
-                for book in json_list(shelf, "books")
-                for loan in json_list(book, "loans")
-            )
-            == loan_ids
-        ), payload
-        assert records == [], records
-        return
+    return response_json(result.response), records
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_library_consumer_prefetch_serves_a_column_it_loaded_on_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A consumer-owned ``Prefetch`` queryset serves the columns it loaded on the async transport.
+
+    The book hook's own ``Prefetch("loans", queryset=Loan.objects.only("book"))``
+    stays in place of the planned one and arrives projected to ``id`` and ``book``;
+    reading the loaded ``id`` serves every loan with nothing logged.
+    """
+    payload, records = await _post_books_prefetching_loans_async(caplog, "id")
+
+    assert payload.get("errors") is None, payload
+    loan_ids = await sync_to_async(
+        lambda: list(models.Loan.objects.order_by("pk").values_list("pk", flat=True)),
+    )()
+    assert (
+        sorted(
+            json_int(loan, "id")
+            for shelf in json_list(payload, "data", "shelves")
+            for book in json_list(shelf, "books")
+            for loan in json_list(book, "loans")
+        )
+        == loan_ids
+    ), payload
+    assert records == [], records
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_library_consumer_prefetch_deferring_a_selected_column_fails_on_async(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A consumer-owned ``Prefetch`` queryset is not widened, so the async transport refuses it.
+
+    The book hook's own ``Prefetch("loans", queryset=Loan.objects.only("book"))``
+    stays in place of the planned one. The loan type has its own
+    ``get_queryset``, so the consumer's queryset is sealed through that hook,
+    which narrows it without widening it: the loans arrive still projected to
+    ``id`` and ``book``. Reading ``note``, which that queryset deferred, loads it
+    per loan with a sync query on the event loop, which Django refuses
+    (``SynchronousOnlyOperation``): the field answers the masked error at the
+    ``note`` path, and the policy logs the original.
+    """
+    payload, records = await _post_books_prefetching_loans_async(caplog, "note")
+
     assert payload["data"] is None, payload
     [error] = json_list(payload, "errors")
     assert json_at(error, "path") == [
@@ -24881,19 +25332,49 @@ def _patron_route_schema(
     )
 
 
+#: Each ``_PATRON_ROUTES`` route as (loads per patron when the projection leaves out
+#: ``name``, membership-card statements): only the optimizer's own ``Prefetch``
+#: (``generated``) widens the projection, and only ``beneath`` reads the cards.
+_PATRON_ROUTE_READS = {
+    "generated": (0, 0),
+    "hint": (1, 0),
+    "prefetch": (1, 0),
+    "bare": (1, 0),
+    "beneath": (1, 1),
+}
+
+#: Each route under each patron projection, with its patron and card statements.
+_PATRON_ROUTE_CASES = [
+    pytest.param(
+        route,
+        columns,
+        1 + per_patron * unprojected * 2,
+        cards,
+        id=f"{projection}-{route}",
+    )
+    for route, (per_patron, cards) in _PATRON_ROUTE_READS.items()
+    for projection, columns, unprojected in (
+        ("name-unprojected", ("email",), 1),
+        ("name-projected", ("email", "name"), 0),
+    )
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("route", _PATRON_ROUTES)
 @pytest.mark.parametrize(
-    ("columns", "per_patron"),
-    [
-        pytest.param(("email",), 1, id="name-unprojected"),
-        pytest.param(("email", "name"), 0, id="name-projected"),
-    ],
+    (
+        "route",
+        "columns",
+        "patron_reads",
+        "card_reads",
+    ),
+    _PATRON_ROUTE_CASES,
 )
 def test_library_target_hook_projection_is_widened_only_on_the_optimizers_own_prefetch(
     route: str,
     columns: tuple[str, ...],
-    per_patron: int,
+    patron_reads: int,
+    card_reads: int,
 ) -> None:
     """A target hook's ``.only()`` is not widened where a consumer prefetch takes the relation.
 
@@ -24917,26 +25398,20 @@ def test_library_target_hook_projection_is_widened_only_on_the_optimizers_own_pr
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    per_row = 0 if route == "generated" else per_patron
     assert _table_reads(sql, "library_loan") == 1, sql
-    assert _table_reads(sql, "library_patron") == 1 + per_row * 2, sql
-    cards = 1 if route == "beneath" else 0
-    assert _table_reads(sql, "library_membershipcard") == cards, sql
+    assert _table_reads(sql, "library_patron") == patron_reads, sql
+    assert _table_reads(sql, "library_membershipcard") == card_reads, sql
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("route", _PATRON_ROUTES)
-async def test_library_unwidened_target_hook_projection_fails_a_deferred_read_on_async(
+async def _post_patron_route_async(
     route: str,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """On the async view a selected column the unwidened hook projection defers fails the field.
+) -> tuple[JSONObject, JSONObject, JSONObject]:
+    """``allLoans { note patron { name } }`` on ``route`` over the async view.
 
-    Where a consumer prefetch takes the relation, the patron hook's ``.only("email")``
-    reaches the resolver unwidened, so reading ``name`` loads it with a sync query on the
-    event loop, which Django refuses: the field answers the masked error at its path. The
-    optimizer's own ``Prefetch`` widens the same projection, and a hook naming ``name``
-    answers on every route, as the schema answers without the optimizer.
+    Answers the payload under the hook's ``.only("email")``, the payload under a hook
+    naming ``name`` too, and the sync answer the unoptimized schema gives under
+    ``.only("email")``.
     """
     await sync_to_async(_seed_owned_join_graph)()
     document = "{ allLoans { note patron { name } } }"
@@ -24955,11 +25430,44 @@ async def test_library_unwidened_target_hook_projection_fails_a_deferred_read_on
         document,
         lambda: _patron_route_schema(route, ("email",), optimizer=False),
     )
+    return payload, projected, reference
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_library_widened_target_hook_projection_answers_on_async(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """On the async view the optimizer's own ``Prefetch`` widens the patron hook's projection.
+
+    The hook's ``.only("email")`` is widened to the selected ``name``, so the async answer
+    is the one the schema gives without the optimizer, as is the answer under a hook
+    naming ``name``.
+    """
+    payload, projected, reference = await _post_patron_route_async(
+        "generated",
+        record_compiled_sql,
+    )
 
     assert projected == reference, (projected, reference)
-    if route == "generated":
-        assert payload == reference, (payload, reference)
-        return
+    assert payload == reference, (payload, reference)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("route", [route for route in _PATRON_ROUTES if route != "generated"])
+async def test_library_unwidened_target_hook_projection_fails_a_deferred_read_on_async(
+    route: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """On the async view a selected column the unwidened hook projection defers fails the field.
+
+    Where a consumer prefetch takes the relation, the patron hook's ``.only("email")``
+    reaches the resolver unwidened, so reading ``name`` loads it with a sync query on the
+    event loop, which Django refuses: the field answers the masked error at its path. A
+    hook naming ``name`` answers as the schema answers without the optimizer.
+    """
+    payload, projected, reference = await _post_patron_route_async(route, record_compiled_sql)
+
+    assert projected == reference, (projected, reference)
     assert payload["data"] is None, payload
     [error] = json_list(payload, "errors")
     assert json_at(error, "path") == [
@@ -24999,18 +25507,19 @@ def _patron_loans_schema(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("route", ["generated", "prefetch"])
 @pytest.mark.parametrize(
-    ("columns", "per_loan"),
+    ("route", "columns", "loan_reads"),
     [
-        pytest.param(("note",), 1, id="key-unprojected"),
-        pytest.param(("note", "patron"), 0, id="key-projected"),
+        pytest.param("generated", ("note",), 1, id="key-unprojected-generated"),
+        pytest.param("prefetch", ("note",), 3, id="key-unprojected-prefetch"),
+        pytest.param("generated", ("note", "patron"), 1, id="key-projected-generated"),
+        pytest.param("prefetch", ("note", "patron"), 1, id="key-projected-prefetch"),
     ],
 )
 def test_library_unwidened_reverse_hook_projection_loads_the_attach_key_per_row(
     route: str,
     columns: tuple[str, ...],
-    per_loan: int,
+    loan_reads: int,
 ) -> None:
     """A reverse relation's rows attach by their key column, which an unwidened hook must name.
 
@@ -25033,9 +25542,8 @@ def test_library_unwidened_reverse_hook_projection_loads_the_attach_key_per_row(
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    per_row = 0 if route == "generated" else per_loan
     assert _table_reads(sql, "library_patron") == 1, sql
-    assert _table_reads(sql, "library_loan") == 1 + per_row * 2, sql
+    assert _table_reads(sql, "library_loan") == loan_reads, sql
 
 
 def _lender_schema(
@@ -25099,18 +25607,19 @@ def _lender_schema(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("route", ["generated", "prefetch"])
 @pytest.mark.parametrize(
-    ("columns", "per_branch"),
+    ("route", "columns", "branch_reads"),
     [
-        pytest.param(("name",), 1, id="key-unprojected"),
-        pytest.param(("name", "isil"), 0, id="key-projected"),
+        pytest.param("generated", ("name",), 1, id="key-unprojected-generated"),
+        pytest.param("prefetch", ("name",), 3, id="key-unprojected-prefetch"),
+        pytest.param("generated", ("name", "isil"), 1, id="key-projected-generated"),
+        pytest.param("prefetch", ("name", "isil"), 1, id="key-projected-prefetch"),
     ],
 )
 def test_library_unwidened_to_field_hook_projection_loads_the_target_key_per_row(
     route: str,
     columns: tuple[str, ...],
-    per_branch: int,
+    branch_reads: int,
 ) -> None:
     """A ``to_field`` relation's rows match by its target column, which an unwidened hook must name.
 
@@ -25135,9 +25644,8 @@ def test_library_unwidened_to_field_hook_projection_loads_the_target_key_per_row
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    per_row = 0 if route == "generated" else per_branch
     assert _table_reads(sql, "library_interlibraryloan") == 1, sql
-    assert _table_reads(sql, "library_branch") == 1 + per_row * 2, sql
+    assert _table_reads(sql, "library_branch") == branch_reads, sql
 
 
 def _books_prefetching_beneath_loans(*, optimizer: bool = True) -> strawberry.Schema:
@@ -25624,8 +26132,7 @@ def test_library_consumer_prefetch_keeps_its_link_columns(
 
     assert payload["data"] == expected
     assert table_reads(sql, *reads) == reads, sql
-    for column in link_columns:
-        assert column in sql[0], sql[0]
+    assert [column for column in link_columns if column not in sql[0]] == [], sql[0]
 
 
 @pytest.mark.django_db
@@ -25845,11 +26352,11 @@ def test_library_unplanned_relations_keep_their_link_columns(
 
     payload = response_json(response)
     assert payload.get("errors") is None, payload
-    found: list[str] = []
-    for match in re.finditer(rf'"{leaf}": "([^"]*)"', json.dumps(payload["data"])):
-        value = match.group(1)
-        assert isinstance(value, str), match
-        found.append(value)
+    found = [
+        value
+        for match in re.finditer(rf'"{leaf}": "([^"]*)"', json.dumps(payload["data"]))
+        if isinstance(value := match.group(1), str)
+    ]
     assert sorted(found) == leaves
     sql = captured_sql(captured)
     assert table_reads(sql, *reads) == reads, sql
@@ -26049,12 +26556,9 @@ def test_nested_connection_last_zero_serves_the_first_zero_page() -> None:
     payload = response_json(response)
     assert "errors" not in payload, payload
     edges = json_list(payload, "data", "allLibraryGenresConnection", "edges")
-    assert len(edges) == 2
-    for edge in edges:
-        assert json_at(edge, "node", "booksConnection") == {
-            "edges": [],
-            "pageInfo": {"hasNextPage": True, "hasPreviousPage": False},
-        }
+    assert [json_at(edge, "node", "booksConnection") for edge in edges] == [
+        {"edges": [], "pageInfo": {"hasNextPage": True, "hasPreviousPage": False}},
+    ] * 2, edges
     # Root genres connection + ONE window query - never one per genre.
     sql = captured_sql(captured)
     assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
@@ -28267,34 +28771,43 @@ _BRANCH_CITY_PICKS_MUTATIONS = {
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("flag", [False, True])
+@pytest.mark.parametrize(
+    ("flag", "expected"),
+    [(False, set[str]()), (True, _BRANCH_CITY_PICKS_MUTATIONS)],
+    ids=["False", "True"],
+)
 def test_branch_city_picks_mutations_join_the_schema_only_under_their_flag(
     project_schema_override: Callable[[], None],
     *,
     flag: bool,
+    expected: set[str],
 ) -> None:
     """The ``Branch.city`` picks mutations are absent from the default schema."""
     with override_settings(FAKESHOP_TEST_BRANCH_CITY_PICKS=flag):
         project_schema_override()
         data = _assert_graphql_success('query { __type(name: "Mutation") { fields { name } } }')
     names = {json_str(field, "name") for field in json_list(data, "__type", "fields")}
-    assert names & _BRANCH_CITY_PICKS_MUTATIONS == (
-        _BRANCH_CITY_PICKS_MUTATIONS if flag else set()
-    )
+    assert names & _BRANCH_CITY_PICKS_MUTATIONS == expected
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("type_name", "city_type"),
+    ("type_name", "name_type", "city_type"),
     [
-        ("BranchCityPicksFormInput", "[String!]!"),
-        ("BranchCityPicksFormPartialInput", "[String!]"),
-        ("BranchCityPicksSplitFormPartialInput", "[String!]"),
+        ("BranchCityPicksFormInput", "String!", "[String!]!"),
+        ("BranchCityPicksFormPartialInput", "String", "[String!]"),
+        ("BranchCityPicksSplitFormPartialInput", "String", "[String!]"),
+    ],
+    ids=[
+        "BranchCityPicksFormInput-[String!]!",
+        "BranchCityPicksFormPartialInput-[String!]",
+        "BranchCityPicksSplitFormPartialInput-[String!]",
     ],
 )
 def test_branch_city_picks_input_types_city_as_the_form_reads_it(
     project_schema_override: Callable[[], None],
     type_name: str,
+    name_type: str,
     city_type: str,
 ) -> None:
     """A ``MultipleChoiceField`` over the text ``Branch.city`` publishes a list, not ``String``.
@@ -28306,7 +28819,6 @@ def test_branch_city_picks_input_types_city_as_the_form_reads_it(
     with override_settings(FAKESHOP_TEST_BRANCH_CITY_PICKS=True):
         project_schema_override()
         fields = {name: rendered for name, rendered, _ in _input_fields_sdl(type_name)}
-    name_type = "String!" if type_name.endswith("FormInput") else "String"
     assert fields == {"name": name_type, "city": city_type}
 
 
@@ -28980,13 +29492,30 @@ def _seed_binding_shelves() -> tuple[models.Branch, models.Shelf]:
     [True, False],
     ids=["base-on-hiding", "subclass-on-hiding"],
 )
-@pytest.mark.parametrize("operation", ["filter", "order"], ids=["filter", "order"])
+@pytest.mark.parametrize(
+    ("arguments", "expected_hiding", "expected_plain"),
+    [
+        (
+            'filter: { shelf: { topic: { exact: "secret" } } }, orderBy: [{ title: ASC }]',
+            [],
+            ["on-hidden"],
+        ),
+        (
+            "orderBy: [{ shelf: { topic: ASC_NULLS_LAST } }]",
+            ["on-seen", "on-hidden"],
+            ["on-hidden", "on-seen"],
+        ),
+    ],
+    ids=["filter", "order"],
+)
 def test_a_set_and_its_subclass_read_their_own_bound_owner_over_http(
     project_schema_override: Callable[[], None],
     *,
     hiding_first: bool,
     base_on_hiding: bool,
-    operation: str,
+    arguments: str,
+    expected_hiding: list[str],
+    expected_plain: list[str],
 ) -> None:
     """A base set and its subclass each read their owner's visibility in either declaration order.
 
@@ -28995,14 +29524,6 @@ def test_a_set_and_its_subclass_read_their_own_bound_owner_over_http(
     would make one root silently answer like the other.
     """
     _seed_binding_shelves()
-    if operation == "filter":
-        arguments = 'filter: { shelf: { topic: { exact: "secret" } } }, orderBy: [{ title: ASC }]'
-        expected_hiding: list[str] = []
-        expected_plain = ["on-hidden"]
-    else:
-        arguments = "orderBy: [{ shelf: { topic: ASC_NULLS_LAST } }]"
-        expected_hiding = ["on-seen", "on-hidden"]
-        expected_plain = ["on-hidden", "on-seen"]
     with override_settings(
         FAKESHOP_TEST_BOUND_SETS=True,
         FAKESHOP_TEST_BOUND_SETS_HIDING_FIRST=hiding_first,
@@ -29014,26 +29535,25 @@ def test_a_set_and_its_subclass_read_their_own_bound_owner_over_http(
         plain_set = library_schema.BindingPlainBookType.Meta.filterset_class
         hiding_order = library_schema.BindingHidingBookType.Meta.orderset_class
         plain_order = library_schema.BindingPlainBookType.Meta.orderset_class
-        assert hiding_set is (
-            library_filters.BindingBaseHidingBookFilter
-            if base_on_hiding
-            else library_filters.BindingHidingBookFilter
-        )
-        assert plain_set is (
-            library_filters.BindingSubPlainBookFilter
-            if base_on_hiding
-            else library_filters.BindingPlainBookFilter
-        )
-        assert hiding_order is (
-            library_orders.BindingBaseHidingBookOrder
-            if base_on_hiding
-            else library_orders.BindingHidingBookOrder
-        )
-        assert plain_order is (
-            library_orders.BindingSubPlainBookOrder
-            if base_on_hiding
-            else library_orders.BindingPlainBookOrder
-        )
+        assert (
+            hiding_set,
+            plain_set,
+            hiding_order,
+            plain_order,
+        ) == {
+            True: (
+                library_filters.BindingBaseHidingBookFilter,
+                library_filters.BindingSubPlainBookFilter,
+                library_orders.BindingBaseHidingBookOrder,
+                library_orders.BindingSubPlainBookOrder,
+            ),
+            False: (
+                library_filters.BindingHidingBookFilter,
+                library_filters.BindingPlainBookFilter,
+                library_orders.BindingHidingBookOrder,
+                library_orders.BindingPlainBookOrder,
+            ),
+        }[base_on_hiding]
         with CaptureQueriesContext(connection) as captured:
             payload = response_json(
                 _post_graphql(
@@ -29058,67 +29578,41 @@ def test_a_set_and_its_subclass_read_their_own_bound_owner_over_http(
 @pytest.mark.django_db
 @pytest.mark.parametrize("hiding_first", [True, False], ids=["hiding-first", "plain-first"])
 @pytest.mark.parametrize(
-    ("case", "titles"),
+    ("shelf_input", "titles"),
     [
-        ("declared-branch", []),
-        ("raw-own-key", ["on-seen"]),
-        ("declared-re-entry", []),
-        ("flat-re-entry", []),
-        ("relation-primary-key", None),
+        ('{ topic: { exact: "secret" } }', []),
+        ("{ id: { exact: SEEN } }", ["on-seen"]),
+        ('{ back: { title: { exact: "on-hidden" } } }', []),
+        ('{ branchShelvesTopic: { exact: "secret" } }', []),
     ],
     ids=[
         "declared-branch",
         "raw-own-key",
         "declared-re-entry",
         "flat-re-entry",
-        "relation-primary-key",
     ],
 )
 def test_an_unwired_filter_subclass_answers_like_an_unrelated_unwired_set_over_http(
     project_schema_override: Callable[[], None],
     *,
     hiding_first: bool,
-    case: str,
-    titles: list[str] | None,
+    shelf_input: str,
+    titles: list[str],
 ) -> None:
-    """An unwired subclass inherits no owner: primary visibility, raw own key and primary relation.
+    """An unwired subclass inherits no owner: primary visibility and a raw own key.
 
-    The same request asks an unrelated unwired set with the same declarations (the
-    relation case asks each root alone), so the inherited set cannot keep its bound
-    base's plain Node owner, its GlobalID own key, or its typename validation. An
-    unbound set's relation GlobalID validates against the relation model's registry
-    primary (``filters/base.py::_globalid_target``); fakeshop's ``BranchType`` is no
-    Relay node, so both roots refuse the branch key with the same coded error.
+    The same request asks an unrelated unwired set with the same declarations, so the
+    inherited set cannot keep its bound base's plain Node owner or its GlobalID own key.
     """
-    branch, seen = _seed_binding_shelves()
+    _branch, seen = _seed_binding_shelves()
     with override_settings(
         FAKESHOP_TEST_BOUND_SETS=True,
         FAKESHOP_TEST_BOUND_SETS_HIDING_FIRST=hiding_first,
         FAKESHOP_TEST_BOUND_SETS_BASE_ON_HIDING=False,
     ):
         project_schema_override()
-        relation_id = json.dumps(global_id_for(library_schema.GenreType, branch.pk))
-        inputs = {
-            "declared-branch": '{ topic: { exact: "secret" } }',
-            "raw-own-key": f"{{ id: {{ exact: {seen.pk} }} }}",
-            "declared-re-entry": '{ back: { title: { exact: "on-hidden" } } }',
-            "flat-re-entry": '{ branchShelvesTopic: { exact: "secret" } }',
-            "relation-primary-key": f"{{ branchKey: {{ exact: {relation_id} }} }}",
-        }
-        arguments = f"filter: {{ shelf: {inputs[case]} }}, orderBy: [{{ title: ASC }}]"
-        if titles is None:
-            # A non-null root's refusal nulls the whole response, so each root asks alone.
-            for root in ("allLibraryBindingUnwiredBooks", "allLibraryBindingLoneBooks"):
-                refusal = response_json(
-                    _post_graphql(f"{{ {root}({arguments}) {{ edges {{ node {{ title }} }} }} }}"),
-                )
-                assert refusal["data"] is None, refusal
-                assert len(json_list(refusal, "errors")) == 1, refusal
-                code = json_at(refusal, "errors", 0, "extensions", "code")
-                assert code == "GLOBALID_UNVALIDATABLE", refusal
-                assert "BranchType" in json_str(refusal, "errors", 0, "message"), refusal
-                assert json_at(refusal, "errors", 0, "path") == [root], refusal
-            return
+        shelf = shelf_input.replace("SEEN", str(seen.pk))
+        arguments = f"filter: {{ shelf: {shelf} }}, orderBy: [{{ title: ASC }}]"
         payload = response_json(
             _post_graphql(
                 f"{{ subclass: allLibraryBindingUnwiredBooks({arguments}) "
@@ -29131,6 +29625,49 @@ def test_an_unwired_filter_subclass_answers_like_an_unrelated_unwired_set_over_h
     assert payload == {"data": {"subclass": {"edges": edges}, "unrelated": {"edges": edges}}}, (
         payload
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hiding_first", [True, False], ids=["hiding-first", "plain-first"])
+@pytest.mark.parametrize(
+    "root",
+    ["allLibraryBindingUnwiredBooks", "allLibraryBindingLoneBooks"],
+    ids=["subclass", "unrelated"],
+)
+def test_an_unwired_filter_subclass_refuses_a_relation_key_like_an_unrelated_unwired_set_over_http(
+    project_schema_override: Callable[[], None],
+    *,
+    hiding_first: bool,
+    root: str,
+) -> None:
+    """An unwired subclass validates a relation GlobalID against the relation's registry primary.
+
+    An unbound set's relation GlobalID validates against the relation model's registry
+    primary (``filters/base.py::_globalid_target``), not its bound base's typename;
+    fakeshop's ``BranchType`` is no Relay node, so the subclass root and the unrelated
+    unwired root each refuse a ``GenreType`` id for the shelf's branch key with the same
+    coded error. A non-null root's refusal nulls the whole response, so each root asks alone.
+    """
+    branch, _seen = _seed_binding_shelves()
+    with override_settings(
+        FAKESHOP_TEST_BOUND_SETS=True,
+        FAKESHOP_TEST_BOUND_SETS_HIDING_FIRST=hiding_first,
+        FAKESHOP_TEST_BOUND_SETS_BASE_ON_HIDING=False,
+    ):
+        project_schema_override()
+        relation_id = json.dumps(global_id_for(library_schema.GenreType, branch.pk))
+        arguments = (
+            f"filter: {{ shelf: {{ branchKey: {{ exact: {relation_id} }} }} }}, "
+            "orderBy: [{ title: ASC }]"
+        )
+        refusal = response_json(
+            _post_graphql(f"{{ {root}({arguments}) {{ edges {{ node {{ title }} }} }} }}"),
+        )
+    assert refusal["data"] is None, refusal
+    assert len(json_list(refusal, "errors")) == 1, refusal
+    assert json_at(refusal, "errors", 0, "extensions", "code") == "GLOBALID_UNVALIDATABLE", refusal
+    assert "BranchType" in json_str(refusal, "errors", 0, "message"), refusal
+    assert json_at(refusal, "errors", 0, "path") == [root], refusal
 
 
 @pytest.mark.django_db
@@ -29222,12 +29759,12 @@ def _secondary_refetch_document(field: str, repair_pk: object, lent_pk: object) 
     return f"{{ nodes(ids: [{literals}]) {{ {_SECONDARY_BOOK_SELECTION} }} }}"
 
 
-def _secondary_refetch_payload(field: str, *, staff: bool) -> JSONValue:
-    """The whole payload: both secondaries serve the repair book; the primary's id only to staff."""
+def _secondary_refetch_payload(field: str, primary_repair: JSONValue) -> JSONValue:
+    """The whole payload: both secondaries serve the repair book, the primary's id ``primary_repair``."""
     rows: list[JSONValue] = [
         {"__typename": "BindingPlainBookType", "title": "repair-book"},
         {"__typename": "BindingHidingBookType", "title": "repair-book"},
-        {"__typename": "BookType", "title": "repair-book"} if staff else None,
+        primary_repair,
         {"__typename": "BindingPlainBookType", "title": "lent-book"},
         {"__typename": "BookType", "title": "lent-book"},
     ]
@@ -29237,12 +29774,17 @@ def _secondary_refetch_payload(field: str, *, staff: bool) -> JSONValue:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("staff", [False, True], ids=["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("staff", "primary_repair"),
+    [(False, None), (True, {"__typename": "BookType", "title": "repair-book"})],
+    ids=["anonymous", "staff"],
+)
 @pytest.mark.parametrize("field", ["node", "nodes"], ids=["node", "nodes"])
 def test_a_type_strategy_secondary_refetches_through_its_own_get_queryset_over_http(
     project_schema_override: Callable[[], None],
     *,
     staff: bool,
+    primary_repair: JSONValue,
     field: str,
 ) -> None:
     """A ``type``-strategy secondary's id runs the secondary's hook, never its primary's.
@@ -29260,7 +29802,7 @@ def test_a_type_strategy_secondary_refetches_through_its_own_get_queryset_over_h
         query = _secondary_refetch_document(field, repair_pk, lent_pk)
         response = _post_graphql_as_staff(query) if staff else _post_graphql(query)
         payload = response_json(response)
-    assert payload == _secondary_refetch_payload(field, staff=staff), payload
+    assert payload == _secondary_refetch_payload(field, primary_repair), payload
 
 
 @pytest.mark.django_db(transaction=True)
@@ -29280,7 +29822,7 @@ async def test_async_a_type_strategy_secondary_refetches_through_its_own_get_que
         project_schema_override()
         query = _secondary_refetch_document(field, repair_pk, lent_pk)
         payload = await _post_async_shipped(query)
-    assert payload == _secondary_refetch_payload(field, staff=False), payload
+    assert payload == _secondary_refetch_payload(field, None), payload
 
 
 _UNPUBLISHED_SHELF_TYPES = ("BindingPlainShelfType", "BindingHidingShelfType")
@@ -29533,33 +30075,53 @@ def test_a_published_filter_override_runs_through_every_wire_spelling(
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("customize", [False, True], ids=["expanded", "projected"])
-@pytest.mark.parametrize("named", [True, False], ids=["required-sent", "required-omitted"])
-def test_a_required_filter_added_at_publication_is_required_on_its_own_wire_form(
+def test_a_required_filter_added_at_publication_filters_by_the_value_sent(
     *,
     customize: bool,
-    named: bool,
 ) -> None:
-    """An added own filter validates its form even though no class-body declaration names it."""
+    """An added own required filter sent on the wire filters by its value."""
     _seed_published_filter_branches()
     schema = _published_filter_override_schema("required-added", customize=customize)
-    filter_input = '{ must: { exact: "S1" } }' if named else '{ code: { exact: "S1" } }'
+
     payload = response_json(
         _post_holder(
             schema,
-            "{ shelves(filter: " + filter_input + ") { edges { node { code } } } }",
+            '{ shelves(filter: { must: { exact: "S1" } }) { edges { node { code } } } }',
         ),
     )
-    if named:
-        assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "S1"}}]}}}, payload
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        error = json_object(payload, "errors", 0)
-        assert error["path"] == ["shelves"]
-        assert json_object(error, "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {"must": [{"message": "This field is required.", "code": "required"}]},
-        }
+
+    assert payload == {"data": {"shelves": {"edges": [{"node": {"code": "S1"}}]}}}, payload
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize("customize", [False, True], ids=["expanded", "projected"])
+def test_a_required_filter_added_at_publication_is_required_on_its_own_wire_form(
+    *,
+    customize: bool,
+) -> None:
+    """An added own filter validates its form even though no class-body declaration names it.
+
+    A request omitting it is the ``required`` ``FILTER_INVALID`` keyed ``must``.
+    """
+    _seed_published_filter_branches()
+    schema = _published_filter_override_schema("required-added", customize=customize)
+
+    payload = response_json(
+        _post_holder(
+            schema,
+            '{ shelves(filter: { code: { exact: "S1" } }) { edges { node { code } } } }',
+        ),
+    )
+
+    assert payload["data"] is None, payload
+    assert len(json_list(payload, "errors")) == 1
+    error = json_object(payload, "errors", 0)
+    assert error["path"] == ["shelves"]
+    assert json_object(error, "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {"must": [{"message": "This field is required.", "code": "required"}]},
+    }
 
 
 def _required_child_filter_schema(
@@ -29649,20 +30211,20 @@ def _required_child_filter_schema(
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize("projected", [False, True], ids=["rebound", "projected"])
-@pytest.mark.parametrize("named", [False, True], ids=["flat-copy-omitted", "flat-copy-named"])
+@pytest.mark.parametrize(
+    ("filter_input", "expected"),
+    [('{ name: { exact: "B1" } }', "B1"), ('{ shelvesCode: { exact: "S2" } }', "B2")],
+    ids=["flat-copy-omitted", "flat-copy-named"],
+)
 def test_a_required_flat_copy_keeps_ownership_when_it_collides_with_a_generated_key(
+    filter_input: str,
+    expected: str,
     *,
     projected: bool,
-    named: bool,
 ) -> None:
     """The expanded copy wins its generated key without becoming a required own parent field."""
     _seed_published_filter_branches()
     schema = _required_child_filter_schema(projected=projected, settled=False, collision=True)
-    filter_input, expected = (
-        ('{ shelvesCode: { exact: "S2" } }', "B2")
-        if named
-        else ('{ name: { exact: "B1" } }', "B1")
-    )
     payload = response_json(
         _post_holder(
             schema,
@@ -29672,67 +30234,95 @@ def test_a_required_flat_copy_keeps_ownership_when_it_collides_with_a_generated_
     assert payload == {"data": {"branches": {"edges": [{"node": {"name": expected}}]}}}, payload
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-@pytest.mark.parametrize("projected", [False, True], ids=["rebound", "projected"])
-@pytest.mark.parametrize("settled", [False, True], ids=["inherited-init", "init-reads-filters"])
-@pytest.mark.parametrize(
-    "case",
-    [
-        "nothing",
-        "own-leaf",
-        "flat-sibling",
-        "logic-sibling",
-        "flat-named",
-        "nested-sibling",
-    ],
-)
-def test_a_required_child_leaf_belongs_only_to_the_form_the_http_request_builds(
-    case: str,
+def _post_required_child_branches(
+    filter_input: str,
     *,
     projected: bool,
     settled: bool,
-) -> None:
-    """A child's required leaf is inert on unnamed flat copies and required on its nested form."""
+) -> JSONObject:
+    """Seed ``North`` (a ``maps`` shelf ``N-1``) and ``South`` (a ``law`` shelf ``S-1``), then filter."""
     north = models.Branch.objects.create(name="North")
     south = models.Branch.objects.create(name="South")
     models.Shelf.objects.create(branch=north, code="N-1", topic="maps")
     models.Shelf.objects.create(branch=south, code="S-1", topic="law")
-    cases = {
-        "nothing": ("{}", ["North", "South"]),
-        "own-leaf": ('{name: {exact: "South"}}', ["South"]),
-        "flat-sibling": ('{shelvesTopic: {exact: "maps"}}', ["North"]),
-        "logic-sibling": ('{or: [{shelvesTopic: {exact: "maps"}}]}', ["North"]),
-        "flat-named": ('{shelvesCodeRequired: {exact: "S-1"}}', ["South"]),
-        "nested-sibling": ('{shelves: {topic: {exact: "maps"}}}', None),
-    }
-    filter_input, expected = cases[case]
     schema = _required_child_filter_schema(projected=projected, settled=settled, collision=False)
-    payload = response_json(
+    return response_json(
         _post_holder(
             schema,
             "{ branches(filter: " + filter_input + ") { edges { node { name } } } }",
         ),
     )
-    if expected is None:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        error = json_object(payload, "errors", 0)
-        assert error["path"] == ["branches"]
-        assert json_object(error, "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {
-                "shelves__code_required": [
-                    {"message": "This field is required.", "code": "required"},
-                ],
-            },
-        }
-    else:
-        assert "errors" not in payload, payload
-        assert (
-            sorted(
-                json_str(row, "node", "name")
-                for row in json_list(payload, "data", "branches", "edges")
-            )
-            == expected
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize("projected", [False, True], ids=["rebound", "projected"])
+@pytest.mark.parametrize("settled", [False, True], ids=["inherited-init", "init-reads-filters"])
+@pytest.mark.parametrize(
+    ("filter_input", "expected"),
+    [
+        ("{}", ["North", "South"]),
+        ('{name: {exact: "South"}}', ["South"]),
+        ('{shelvesTopic: {exact: "maps"}}', ["North"]),
+        ('{or: [{shelvesTopic: {exact: "maps"}}]}', ["North"]),
+        ('{shelvesCodeRequired: {exact: "S-1"}}', ["South"]),
+    ],
+    ids=[
+        "nothing",
+        "own-leaf",
+        "flat-sibling",
+        "logic-sibling",
+        "flat-named",
+    ],
+)
+def test_a_required_child_leaf_belongs_only_to_the_form_the_http_request_builds(
+    filter_input: str,
+    expected: list[str],
+    *,
+    projected: bool,
+    settled: bool,
+) -> None:
+    """A child's required leaf is inert on unnamed flat copies, and filters where named flat."""
+    payload = _post_required_child_branches(filter_input, projected=projected, settled=settled)
+
+    assert "errors" not in payload, payload
+    assert (
+        sorted(
+            json_str(row, "node", "name")
+            for row in json_list(payload, "data", "branches", "edges")
         )
+        == expected
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize("projected", [False, True], ids=["rebound", "projected"])
+@pytest.mark.parametrize("settled", [False, True], ids=["inherited-init", "init-reads-filters"])
+def test_a_required_child_leaf_is_required_on_the_nested_form(
+    *,
+    projected: bool,
+    settled: bool,
+) -> None:
+    """A nested sibling leaf builds the child's own form, where the unnamed required leaf refuses.
+
+    The refusal is the ``required`` ``FILTER_INVALID`` keyed ``shelves__code_required``.
+    """
+    payload = _post_required_child_branches(
+        '{shelves: {topic: {exact: "maps"}}}',
+        projected=projected,
+        settled=settled,
+    )
+
+    assert payload["data"] is None, payload
+    assert len(json_list(payload, "errors")) == 1
+    error = json_object(payload, "errors", 0)
+    assert error["path"] == ["branches"]
+    assert json_object(error, "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {
+            "shelves__code_required": [
+                {"message": "This field is required.", "code": "required"},
+            ],
+        },
+    }

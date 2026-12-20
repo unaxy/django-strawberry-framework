@@ -2596,16 +2596,39 @@ def independent_venue_child(transactional_db: None) -> Generator[type[models.Ven
 
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True, reset_sequences=True)
-@pytest.mark.parametrize("op", ["create", "update"])
-def test_a_serializer_returning_a_child_with_its_own_key_answers_the_backing_row(
-    op: str,
+def test_a_serializer_creating_a_child_with_its_own_key_answers_the_backing_row(
     independent_venue_child: type[models.Venue],
     family_scenario: dict[str, str],
 ) -> None:
-    """A saved child's independent key does not replace its backing venue's identity."""
+    """A created child's independent key does not replace its backing venue's identity."""
     child = independent_venue_child
-    stored = child.objects.create(name="Before", opened_on=_FAMILY_DAY) if op == "update" else None
-    located = None if stored is None else models.Venue._meta.pk.value_from_object(stored)
+    _FAMILY_CLASSES["independent"] = child
+    family_scenario.update(scenario="save", saved="independent")
+
+    payload, _sql, _column = _post_family("venue", None, result_fields="id name")
+
+    saved = child.objects.get()
+    venue = models.Venue.objects.get()
+    assert saved.pk != venue.pk
+    assert models.Venue._meta.pk.value_from_object(saved) == venue.pk
+    assert venue.name == "Saved"
+    assert payload == {
+        "data": {
+            "createVenueFamily": {"result": {"id": venue.pk, "name": "Saved"}, "errors": []},
+        },
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True, reset_sequences=True)
+def test_a_serializer_updating_a_child_with_its_own_key_answers_the_located_venue(
+    independent_venue_child: type[models.Venue],
+    family_scenario: dict[str, str],
+) -> None:
+    """An updated child's independent key does not replace the located venue's identity."""
+    child = independent_venue_child
+    _ = child.objects.create(name="Before", opened_on=_FAMILY_DAY)
+    located = saved_pk(models.Venue.objects.get())
     _FAMILY_CLASSES["independent"] = child
     family_scenario.update(scenario="save", saved="independent")
 
@@ -2615,75 +2638,118 @@ def test_a_serializer_returning_a_child_with_its_own_key_answers_the_backing_row
     venue = models.Venue.objects.get()
     assert saved.pk != venue.pk
     assert models.Venue._meta.pk.value_from_object(saved) == venue.pk
-    if op == "update":
-        assert venue.pk == located
+    assert venue.pk == located
     assert venue.name == "Saved"
     assert payload == {
         "data": {
-            f"{op}VenueFamily": {"result": {"id": venue.pk, "name": "Saved"}, "errors": []},
+            "updateVenueFamily": {"result": {"id": venue.pk, "name": "Saved"}, "errors": []},
         },
     }
 
 
+#: (serializer backing, class the consumer saves, desk rows and kiosk rows the
+#: created row adds): a proxy, a proxy of a proxy, a multi-table child or grandchild,
+#: a proxy of a child.
+_FAMILY_SAVES = [
+    pytest.param("venue", "venue", 0, 0, id="venue-venue"),
+    pytest.param("venue", "open_venue", 0, 0, id="venue-proxy"),
+    pytest.param("venue", "open_venue_proxy", 0, 0, id="venue-proxy-of-proxy"),
+    pytest.param("venue", "desk", 1, 0, id="venue-child"),
+    pytest.param("venue", "desk_proxy", 1, 0, id="venue-proxy-of-child"),
+    pytest.param("venue", "self_serve", 1, 1, id="venue-grandchild"),
+    pytest.param("open_venue", "open_venue", 0, 0, id="proxy-proxy"),
+    pytest.param("open_venue", "open_venue_proxy", 0, 0, id="proxy-proxy-of-proxy"),
+    pytest.param("desk", "desk", 1, 0, id="child-child"),
+    pytest.param("desk", "desk_proxy", 1, 0, id="child-proxy-of-child"),
+    pytest.param("desk", "self_serve", 1, 1, id="child-grandchild"),
+]
+
+
+def _seed_family_kiosk() -> int:
+    """Store one ``SelfServeDesk`` row; return its key."""
+    return saved_pk(
+        models.SelfServeDesk.objects.create(
+            name="Kiosk",
+            opened_on=_FAMILY_DAY,
+            window_count=1,
+            kiosk_code="K-0",
+        ),
+    )
+
+
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
-@pytest.mark.parametrize("op", ["create", "update"])
 @pytest.mark.parametrize(
-    ("backing", "saved"),
-    [
-        pytest.param("venue", "venue", id="venue-venue"),
-        pytest.param("venue", "open_venue", id="venue-proxy"),
-        pytest.param("venue", "open_venue_proxy", id="venue-proxy-of-proxy"),
-        pytest.param("venue", "desk", id="venue-child"),
-        pytest.param("venue", "desk_proxy", id="venue-proxy-of-child"),
-        pytest.param("venue", "self_serve", id="venue-grandchild"),
-        pytest.param("open_venue", "open_venue", id="proxy-proxy"),
-        pytest.param("open_venue", "open_venue_proxy", id="proxy-proxy-of-proxy"),
-        pytest.param("desk", "desk", id="child-child"),
-        pytest.param("desk", "desk_proxy", id="child-proxy-of-child"),
-        pytest.param("desk", "self_serve", id="child-grandchild"),
-    ],
+    (
+        "backing",
+        "saved",
+        "desk_rows",
+        "kiosk_rows",
+    ),
+    _FAMILY_SAVES,
 )
-def test_a_serializer_returning_a_row_of_its_models_family_answers_the_payload(
+def test_a_serializer_create_saving_a_row_of_its_models_family_answers_the_inserted_row(
     backing: str,
     saved: str,
-    op: str,
+    desk_rows: int,
+    kiosk_rows: int,
     family_scenario: dict[str, str],
 ) -> None:
-    """A ``create()`` / ``update()`` saving a proxy or child row of the model answers it.
+    """A ``create()`` saving a proxy or child row of the model answers that INSERTED row.
 
-    The consumer saves a row of another class and returns it: a proxy, a proxy of a
-    proxy, a multi-table child or grandchild, a proxy of a child. Django sends its
+    The consumer saves a row of another class and returns it. Django sends its
     ``post_save`` with that class, and each saves the model's rows, so the write witness
-    records the save and the returned row is the one observed being INSERTED (create) or
-    UPDATED (update), and the payload answers it.
+    records the save and the returned row is the one observed being INSERTED, and the
+    payload answers it; a child or grandchild adds its own tables' rows under the new key.
     """
-    kiosk = models.SelfServeDesk.objects.create(
-        name="Kiosk",
-        opened_on=_FAMILY_DAY,
-        window_count=1,
-        kiosk_code="K-0",
-    )
-    located = saved_pk(kiosk) if op == "update" else None
+    _ = _seed_family_kiosk()
     venues, desks, kiosks = _stored_venues()
+    family_scenario.update(scenario="save", saved=saved)
+
+    payload, _sql, _column = _post_family(backing, None)
+
+    assert payload == {
+        "data": {
+            f"create{_FAMILY_BACKINGS[backing][0]}": {"result": {"name": "Saved"}, "errors": []},
+        },
+    }
+    stored_venues, stored_desks, stored_kiosks = _stored_venues()
+    [(new, name)] = [entry for entry in stored_venues if entry not in venues]
+    assert name == "Saved"
+    assert stored_desks == [*desks, *[new] * desk_rows]
+    assert stored_kiosks == [*kiosks, *[new] * kiosk_rows]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("backing", "saved"),
+    [pytest.param(*case.values[:2], id=case.id) for case in _FAMILY_SAVES],
+)
+def test_a_serializer_update_saving_a_row_of_its_models_family_answers_the_updated_row(
+    backing: str,
+    saved: str,
+    family_scenario: dict[str, str],
+) -> None:
+    """An ``update()`` saving a proxy or child row of the model answers that UPDATED row.
+
+    The consumer saves the located row through another class and returns it. Django
+    sends its ``post_save`` with that class, so the write witness records the save, the
+    returned row is the one observed being UPDATED, and the payload answers it; no row
+    is added to any table.
+    """
+    located = _seed_family_kiosk()
+    _venues, desks, kiosks = _stored_venues()
     family_scenario.update(scenario="save", saved=saved)
 
     payload, _sql, _column = _post_family(backing, located)
 
     assert payload == {
         "data": {
-            f"{op}{_FAMILY_BACKINGS[backing][0]}": {"result": {"name": "Saved"}, "errors": []},
+            f"update{_FAMILY_BACKINGS[backing][0]}": {"result": {"name": "Saved"}, "errors": []},
         },
     }
-    if op == "update":
-        assert _stored_venues() == ([(located, "Saved")], desks, kiosks)
-        return
-    stored_venues, stored_desks, stored_kiosks = _stored_venues()
-    [(new, name)] = [entry for entry in stored_venues if entry not in venues]
-    assert name == "Saved"
-    child = saved in {"desk", "desk_proxy", "self_serve"}
-    assert stored_desks == [*desks, new] if child else desks
-    assert stored_kiosks == [*kiosks, new] if saved == "self_serve" else kiosks
+    assert _stored_venues() == ([(located, "Saved")], desks, kiosks)
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2725,7 +2791,7 @@ def test_a_proxy_serializer_returning_its_concrete_base_row_is_refused(
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("saved", "writes"),
+    ("saved", "writes", "kiosk_rows"),
     [
         pytest.param(
             "desk",
@@ -2734,6 +2800,7 @@ def test_a_proxy_serializer_returning_its_concrete_base_row_is_refused(
                 'UPDATE "library_lendingdesk"',
                 'INSERT "library_lendingdesk"',
             ],
+            0,
             id="child",
         ),
         pytest.param(
@@ -2744,6 +2811,7 @@ def test_a_proxy_serializer_returning_its_concrete_base_row_is_refused(
                 'INSERT "library_lendingdesk"',
                 'INSERT "library_selfservedesk"',
             ],
+            1,
             id="grandchild",
         ),
     ],
@@ -2751,6 +2819,7 @@ def test_a_proxy_serializer_returning_its_concrete_base_row_is_refused(
 def test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert(
     saved: str,
     writes: list[str],
+    kiosk_rows: int,
     family_scenario: dict[str, str],
 ) -> None:
     """A create saving a child row over a stored plain ``Venue`` answers the child.
@@ -2769,8 +2838,7 @@ def test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert(
         "data": {"createVenueFamily": {"result": {"name": "Promoted"}, "errors": []}},
     }
     assert _family_writes(sql) == writes
-    kiosks = [promoted] if saved == "self_serve" else []
-    assert _stored_venues() == ([(promoted, "Promoted")], [promoted], kiosks)
+    assert _stored_venues() == ([(promoted, "Promoted")], [promoted], [promoted] * kiosk_rows)
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2811,11 +2879,29 @@ def test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("hide_kiosk", [False, True])
+@pytest.mark.parametrize(
+    ("hide_kiosk", "expected_descendant", "expected_inherited"),
+    [
+        pytest.param(
+            False,
+            ["early", "late", "base"],
+            ["base", "early", "late"],
+            id="kiosk-shown",
+        ),
+        pytest.param(
+            True,
+            ["late", "base", "early"],
+            ["late", "base", "early"],
+            id="kiosk-hidden",
+        ),
+    ],
+)
 def test_related_order_joins_descendant_columns_and_keeps_inherited_orders(
     transport: str,
     *,
     hide_kiosk: bool,
+    expected_descendant: list[str],
+    expected_inherited: list[str],
 ) -> None:
     """A short RelatedOrder reaches kiosk columns and retains the inherited sort."""
     ordinary = models.Venue.objects.create(name="First")
@@ -2877,8 +2963,6 @@ def test_related_order_joins_descendant_columns_and_keeps_inherited_orders(
         transport,
     )
 
-    expected_descendant = ["late", "base", "early"] if hide_kiosk else ["early", "late", "base"]
-    expected_inherited = ["late", "base", "early"] if hide_kiosk else ["base", "early", "late"]
     assert reply == {
         "data": {
             "descendant": [{"code": code} for code in expected_descendant],

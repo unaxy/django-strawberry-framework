@@ -74,7 +74,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.signals import connection_created
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, QuerySet
 from django.db.models.fields.files import FieldFile
 from django.db.models.signals import post_save, pre_save
 from django.test import AsyncClient, Client, override_settings
@@ -943,10 +943,16 @@ _REQUIRED_FILE_PREFIXED_ROOTS = {
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("shape", list(_REQUIRED_FILE_PREFIXED_ROOTS))
 @pytest.mark.parametrize(
-    ("change", "errors", "name"),
+    (
+        "change",
+        "node",
+        "errors",
+        "name",
+    ),
     [
         (
             {"name": "RenameSentBesideTheNull", "attachment": None},
+            None,
             [
                 {
                     "field": "attachment",
@@ -956,7 +962,12 @@ _REQUIRED_FILE_PREFIXED_ROOTS = {
             ],
             "RequiredFile",
         ),
-        ({"name": "RequiredFileRenamed"}, [], "RequiredFileRenamed"),
+        (
+            {"name": "RequiredFileRenamed"},
+            {"name": "RequiredFileRenamed"},
+            [],
+            "RequiredFileRenamed",
+        ),
     ],
     ids=["explicit-null", "file-omitted"],
 )
@@ -964,6 +975,7 @@ def test_update_item_with_required_file_via_prefixed_form_keeps_the_file(
     tmp_path: Path,
     shape: str,
     change: dict[str, object],
+    node: JSONObject | None,
     errors: list[dict[str, object]],
     name: str,
 ) -> None:
@@ -1004,7 +1016,7 @@ def test_update_item_with_required_file_via_prefixed_form_keeps_the_file(
             variables={"id": _global_id("products.item", item.pk), "d": change},
         )
         result = json_at(data, root)
-        assert result == {"node": {"name": name} if not errors else None, "errors": errors}
+        assert result == {"node": node, "errors": errors}
         item.refresh_from_db()
         assert item.name == name
         assert item.attachment.name == stored_name
@@ -2757,25 +2769,30 @@ def test_products_optimizer_plans_each_type_conditioned_branch_of_nodes_over_htt
     item_id = global_id_for(products_schema.ItemType, entry.item.pk)
     property_id = global_id_for(products_schema.PropertyType, entry.property.pk)
     client = _login("staff_1")
-    statements: dict[str, list[str]] = {}
-    for order, ids in (
-        ("item_first", [item_id, property_id]),
-        ("property_first", [property_id, item_id]),
-    ):
+
+    def _property_branch(ids: list[str]) -> tuple[set[object], list[str]]:
         with CaptureQueriesContext(connection) as captured:
             data = _graphql_data(_NODES_ENTRIES_BY_TYPE, client=client, variables={"ids": ids})
-        statements[order] = [
-            query["sql"]
-            for query in captured.captured_queries
-            if '"products_property"' in query["sql"]
-        ]
         property_branch = json_list(data, "nodes")[ids.index(property_id)]
         names = {
             json_at(edge, "node", "property", "name")
             for edge in json_list(property_branch, "entriesConnection", "edges")
         }
-        assert names == {entry.property.name}
-    assert len(statements["item_first"]) == len(statements["property_first"]), statements
+        property_sql = [
+            query["sql"]
+            for query in captured.captured_queries
+            if '"products_property"' in query["sql"]
+        ]
+        return names, property_sql
+
+    item_first_names, item_first_sql = _property_branch([item_id, property_id])
+    property_first_names, property_first_sql = _property_branch([property_id, item_id])
+
+    assert {"item_first": item_first_names, "property_first": property_first_names} == {
+        "item_first": {entry.property.name},
+        "property_first": {entry.property.name},
+    }
+    assert len(item_first_sql) == len(property_first_sql), (item_first_sql, property_first_sql)
 
 
 @pytest.mark.django_db
@@ -3163,14 +3180,41 @@ _ENTRY_BOUNDARY_ROWS: dict[str, _EntryBoundaryRow] = {
 }
 
 
+def _entry_boundary_value(row: _EntryBoundaryRow, category: models.Category) -> str:
+    """The value a row's leaf compares: the secret property's name or its category's text."""
+    return {
+        "property__name": _SECRET_PROPERTY_NAME,
+        "property__category__name": category.name,
+        "property__category__description": category.description,
+    }[row.path]
+
+
+def _post_entry_boundary_leaf(template: str, value: str, *, staff: bool) -> JSONObject:
+    filter_input = template.format(value=json.dumps(value))
+    response = _post_graphql(
+        f"query {{ allEntries(filter: {filter_input}) {{ edges {{ node {{ id }} }} }} }}",
+        client=_staff_client() if staff else None,
+    )
+    return response_json(response)
+
+
+#: Every (viewer, shape) the leaf answers for: staff on every shape, anonymous on the
+#: shapes no permission gate denies it.
+_ENTRY_BOUNDARY_ANSWERED = [
+    pytest.param(viewer, shape, id=f"{viewer}-{shape}")
+    for shape in sorted(_ENTRY_BOUNDARY_ROWS)
+    for viewer in ("anonymous", "staff")
+    if viewer == "staff" or not _ENTRY_BOUNDARY_ROWS[shape].staff_only
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("shape", sorted(_ENTRY_BOUNDARY_ROWS))
 @pytest.mark.parametrize("spelling", ["flat", "nested"])
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
+@pytest.mark.parametrize(("viewer", "shape"), _ENTRY_BOUNDARY_ANSWERED)
 def test_products_entries_flat_property_leaf_stays_inside_the_explicit_queryset(
     viewer: str,
-    spelling: str,
     shape: str,
+    spelling: str,
 ) -> None:
     """A flat ``EntryFilter.property`` leaf cannot reach a property the explicit ``queryset=`` excludes.
 
@@ -3179,31 +3223,18 @@ def test_products_entries_flat_property_leaf_stays_inside_the_explicit_queryset(
     ``Property.objects.exclude(name="Secret")`` admits: the ``"Secret"`` property's
     entry, which the viewer otherwise sees, matches neither spelling for staff or
     anonymous, at one hop or two, through a ``Meta.fields`` path or one the
-    ``RelatedFilter`` expansion generated. ``CategoryFilter.check_name_permission``
-    denies an anonymous ``Category.name`` predicate under either spelling, so that
-    shape answers for staff and is a denial for anonymous.
+    ``RelatedFilter`` expansion generated. The ``Category.name`` shape answers for
+    staff only; its anonymous denial is
+    ``test_products_entries_category_name_leaf_is_denied_to_anonymous``.
     """
     seed_data(1)
     category = _rename_a_visible_property_to_secret()
     row = _ENTRY_BOUNDARY_ROWS[shape]
-    value = {
-        "property__name": _SECRET_PROPERTY_NAME,
-        "property__category__name": category.name,
-        "property__category__description": category.description,
-    }[row.path]
-    template = row.flat if spelling == "flat" else row.nested
-    filter_input = template.format(value=json.dumps(value))
+    value = _entry_boundary_value(row, category)
     staff = viewer == "staff"
-    response = _post_graphql(
-        f"query {{ allEntries(filter: {filter_input}) {{ edges {{ node {{ id }} }} }} }}",
-        client=_staff_client() if staff else None,
-    )
-    payload = response_json(response)
+    template = {"flat": row.flat, "nested": row.nested}[spelling]
+    payload = _post_entry_boundary_leaf(template, value, staff=staff)
 
-    if row.staff_only and not staff:
-        assert json_at(payload, "data") is None, payload
-        assert json_str(payload, "errors", 0, "message") == _FILTER_GATE_DENIAL
-        return
     visible = models.Entry.objects.all() if staff else _entries_visible_to_anonymous()
     reached_by_path = visible.filter(**{row.path: value})
     assert reached_by_path.filter(property__name=_SECRET_PROPERTY_NAME).exists()
@@ -3213,6 +3244,27 @@ def test_products_entries_flat_property_leaf_stays_inside_the_explicit_queryset(
     ]
     assert "errors" not in payload, payload
     assert json_at(payload, "data", "allEntries", "edges") == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", ["flat", "nested"])
+def test_products_entries_category_name_leaf_is_denied_to_anonymous(spelling: str) -> None:
+    """``CategoryFilter.check_name_permission`` denies an anonymous ``Category.name`` leaf.
+
+    ``propertyCategoryName`` and ``property: { category: { name } }`` reach the same
+    gated predicate through ``EntryFilter.property``, so an anonymous request is refused
+    with the gate's denial and no data, whichever spelling it sends.
+    """
+    seed_data(1)
+    category = _rename_a_visible_property_to_secret()
+    row = _ENTRY_BOUNDARY_ROWS["two-hop-meta-fields-path"]
+    value = _entry_boundary_value(row, category)
+
+    template = {"flat": row.flat, "nested": row.nested}[spelling]
+    payload = _post_entry_boundary_leaf(template, value, staff=False)
+
+    assert json_at(payload, "data") is None, payload
+    assert json_str(payload, "errors", 0, "message") == _FILTER_GATE_DENIAL
 
 
 def _items_visible_to_anonymous() -> QuerySet[models.Item]:
@@ -3270,10 +3322,18 @@ def _item_ids(filter_input: str, *, staff: bool) -> list[str]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("is_null", [True, False])
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("viewer", "is_null", "marked"),
+    [
+        pytest.param("anonymous", True, {"no_entries", "hidden_entries"}, id="anonymous-isnull"),
+        pytest.param("anonymous", False, set[str](), id="anonymous-not-isnull"),
+        pytest.param("staff", True, {"no_entries"}, id="staff-isnull"),
+        pytest.param("staff", False, {"hidden_entries"}, id="staff-not-isnull"),
+    ],
+)
 def test_products_items_entries_key_isnull_answers_over_the_entries_the_viewer_sees(
     viewer: str,
+    marked: set[str],
     *,
     is_null: bool,
 ) -> None:
@@ -3290,16 +3350,17 @@ def test_products_items_entries_key_isnull_answers_over_the_entries_the_viewer_s
     staff = viewer == "staff"
     visible_items = models.Item.objects.all() if staff else _items_visible_to_anonymous()
     visible_entries = models.Entry.objects.all() if staff else _entries_visible_to_anonymous()
-    with_entry = visible_items.filter(pk__in=visible_entries.values("item"))
-    expected = visible_items.exclude(pk__in=with_entry) if is_null else with_entry
+    expected = visible_items.annotate(
+        has_visible_entry=Exists(visible_entries.filter(item=OuterRef("pk"))),
+    ).filter(has_visible_entry=not is_null)
 
     ids = _item_ids(f"{{ entriesId: {{ isNull: {json.dumps(is_null)} }} }}", staff=staff)
 
     assert ids == [_global_id("products.item", item.pk) for item in expected.order_by("pk")]
-    no_entries = _global_id("products.item", graph.no_entries.pk)
-    hidden_entries = _global_id("products.item", graph.hidden_entries.pk)
-    assert (no_entries in ids) is is_null
-    assert (hidden_entries in ids) is (is_null is not staff)
+    markers = {"no_entries": graph.no_entries, "hidden_entries": graph.hidden_entries}
+    assert {
+        name for name, item in markers.items() if _global_id("products.item", item.pk) in ids
+    } == marked
 
 
 @pytest.mark.django_db

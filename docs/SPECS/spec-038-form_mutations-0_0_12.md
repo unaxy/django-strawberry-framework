@@ -2936,7 +2936,10 @@ behavior reachable through `/graphql/`, package tests own internals.
   table, a taken patron is the `unique` error on `patronId`, and a profile a competing
   writer saves after `is_valid()` (a `pre_save` receiver inserting it) is the `"__all__"`
   `constraint` envelope with nothing written
-  (`examples/fakeshop/test_query/test_library_api.py::test_form_create_patron_profile_names_its_patron_by_the_key_over_http`).
+  (`examples/fakeshop/test_query/test_library_api.py::test_create_patron_profile_inserts_a_free_patrons_profile_over_http`,
+  `examples/fakeshop/test_query/test_library_api.py::test_create_patron_profile_refuses_a_taken_or_missing_patron_over_http`,
+  `examples/fakeshop/test_query/test_library_api.py::test_create_patron_profile_refuses_a_raced_patron_as_a_constraint_over_http`,
+  their `form` and `form-taken` rows).
   **Write-time disappearing row** — an `updateBookViaForm` over a full input naming
   `genres` and an `updatePatronProfileViaForm` over the client-assigned `patron` key whose
   located row is deleted after authorization return the `conflict` envelope on `id` with

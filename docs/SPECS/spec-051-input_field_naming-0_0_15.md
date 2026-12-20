@@ -321,6 +321,7 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_names_generated_filter_and_order_fields_in_snake_case`
 - `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_keeps_the_keyword_lookup_and_logic_key_spellings`
 - `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_writes_a_generated_relation_under_its_snake_name`
+- `examples/fakeshop/test_query/test_library_api.py::test_snake_case_schema_keys_a_refused_generated_relation_to_its_snake_name`
 - `examples/fakeshop/test_query/test_library_api.py::test_custom_converter_names_generated_filter_and_order_fields_end_to_end`
 - `examples/fakeshop/test_query/test_library_api.py::test_related_order_members_publish_and_order_apart_without_auto_camel_case_over_http`
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_digit_boundary_columns_publish_and_write_both_without_auto_camel_case_over_http`

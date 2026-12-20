@@ -944,24 +944,12 @@ def _holder_patron_card_schema(
     return DjangoSchema(query=Query, extensions=extensions)
 
 
-@pytest.mark.parametrize("optimizer", [False, True], ids=["unoptimized", "optimized"])
-@pytest.mark.parametrize("root", ["queryset", "list"])
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-def test_reverse_one_to_one_custom_visibility_matches_with_and_without_optimizer(
+def _reverse_one_to_one_card_statements(
     root: Literal["queryset", "list"],
     *,
     optimizer: bool,
-) -> None:
-    """Hidden reverse-O2O cards collapse to ``null`` whether or not the relation was planned.
-
-    Every cell serves the same data; the card statement count says which half
-    enforced it. A ``QuerySet`` root under the optimizer is the planned cell:
-    one batched card ``Prefetch`` already carrying the hook's predicate, and the
-    resolver stands down. Every other cell plans nothing, so each patron pays
-    exactly two card statements, the descriptor load and the hook's re-check:
-    four at two patrons, and a third statement per patron fails the row.
-    """
+) -> list[str]:
+    """Serve ``patrons { card }`` over the holder; assert every cell's data, return its card SQL."""
     hidden = Patron.objects.create(name="Hidden Holder")
     MembershipCard.objects.create(patron=hidden, barcode="HIDDEN-1")
     visible = Patron.objects.create(name="Visible Holder")
@@ -978,17 +966,55 @@ def test_reverse_one_to_one_custom_visibility_matches_with_and_without_optimizer
             {"name": "Visible Holder", "card": {"barcode": "OPEN-1"}},
         ],
     }
-    card_sql = [
+    return [
         entry["sql"]
         for entry in captured.captured_queries
         if 'FROM "library_membershipcard"' in entry["sql"]
     ]
-    if root == "queryset" and optimizer:
-        assert len(card_sql) == 1, card_sql
-        assert " IN (" in card_sql[0], card_sql
-        assert "HIDDEN%" in card_sql[0], card_sql
-    else:
-        assert len(card_sql) == 4, card_sql
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_reverse_one_to_one_custom_visibility_is_one_batched_prefetch_when_planned() -> None:
+    """A planned reverse-O2O card collapses a hidden card to ``null`` from one batched prefetch.
+
+    A ``QuerySet`` root under the optimizer is the planned cell: one batched card
+    ``Prefetch`` already carrying the hook's predicate, and the resolver stands down.
+    It serves the data every unplanned cell serves
+    (``test_reverse_one_to_one_custom_visibility_is_rechecked_per_patron_when_unplanned``).
+    """
+    card_sql = _reverse_one_to_one_card_statements("queryset", optimizer=True)
+
+    assert len(card_sql) == 1, card_sql
+    assert " IN (" in card_sql[0], card_sql
+    assert "HIDDEN%" in card_sql[0], card_sql
+
+
+@pytest.mark.parametrize(
+    ("root", "optimizer"),
+    [
+        pytest.param("queryset", False, id="queryset-unoptimized"),
+        pytest.param("list", False, id="list-unoptimized"),
+        pytest.param("list", True, id="list-optimized"),
+    ],
+)
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_reverse_one_to_one_custom_visibility_is_rechecked_per_patron_when_unplanned(
+    root: Literal["queryset", "list"],
+    *,
+    optimizer: bool,
+) -> None:
+    """An unplanned reverse-O2O card collapses a hidden card to ``null`` by a per-patron re-check.
+
+    Without the optimizer, or under a list root it cannot plan, nothing is planned,
+    so each patron pays exactly two card statements, the descriptor load and the
+    hook's re-check: four at two patrons, and a third statement per patron fails the
+    row. The data equals the planned cell's.
+    """
+    card_sql = _reverse_one_to_one_card_statements(root, optimizer=optimizer)
+
+    assert len(card_sql) == 4, card_sql
 
 
 @pytest.mark.django_db(transaction=True)

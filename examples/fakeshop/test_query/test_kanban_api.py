@@ -1381,28 +1381,26 @@ def _card_with_a_decision() -> str:
     return str(relay.GlobalID(type_name=models.Card._meta.label_lower, node_id=str(card.pk)))
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("after", "refused_on"),
-    [
-        pytest.param("0001-01-01T00:00:00+09:00", "sqlite", id="before-year-one"),
-        pytest.param("2000-01-01T00:00:00+16:00", "postgresql", id="utc-offset-16"),
-    ],
-)
-async def test_async_decisions_connection_refuses_an_unbindable_temporal_filter(
-    after: str,
-    refused_on: str,
-) -> None:
-    """``decisionsConnection`` under the async ``node`` root holds its filter to the database.
+_DECISION_PAGE = {
+    "node": {"decisionsConnection": {"edges": [{"node": {"question": "Ship now?"}}]}},
+}
 
-    The async view runs the nested connection's ``apply_async``: a ``decidedAt``
-    bound the database cannot bind is ``FILTER_INVALID`` keyed to its form field,
-    never the driver's error, and a bound the database binds returns the card's
-    decision. SQLite refuses a bound whose UTC projection falls in year 0, which
-    PostgreSQL stores as an instant and filters on; PostgreSQL refuses a UTC offset of
-    16:00, which SQLite projects onto UTC and filters on.
-    """
-    card_id = await sync_to_async(_card_with_a_decision)()
+_SQLITE_ONLY = pytest.mark.skipif(
+    connection.vendor != "sqlite",
+    reason="SQLite refuses this bound",
+)
+_NOT_SQLITE = pytest.mark.skipif(
+    connection.vendor == "sqlite",
+    reason="SQLite refuses this bound",
+)
+_NOT_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="PostgreSQL refuses this bound",
+)
+
+
+async def _decisions_after(card_id: str, after: str) -> tuple[JSONObject, JSONObject]:
+    """Post the bindable control bound, then ``after``; return both envelopes."""
     with _MOUNT.serving(config_schema.schema):
         client = AsyncTestClient()
         control = await client.query(
@@ -1411,19 +1409,40 @@ async def test_async_decisions_connection_refuses_an_unbindable_temporal_filter(
             assert_no_errors=False,
             url="/graphql-async/",
         )
-        refused = await client.query(
+        answered = await client.query(
             _CARD_DECISIONS_AFTER,
             variables={"id": card_id, "after": after},
             assert_no_errors=False,
             url="/graphql-async/",
         )
+    return response_json(control.response), response_json(answered.response)
 
-    page = {"node": {"decisionsConnection": {"edges": [{"node": {"question": "Ship now?"}}]}}}
-    assert response_json(control.response) == {"data": page}
-    payload = response_json(refused.response)
-    if connection.vendor != refused_on:
-        assert payload == {"data": page}
-        return
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param("0001-01-01T00:00:00+09:00", id="before-year-one", marks=_SQLITE_ONLY),
+        pytest.param("2000-01-01T00:00:00+16:00", id="utc-offset-16", marks=pytest.mark.pg),
+    ],
+)
+async def test_async_decisions_connection_refuses_an_unbindable_temporal_filter(
+    after: str,
+) -> None:
+    """``decisionsConnection`` under the async ``node`` root holds its filter to the database.
+
+    The async view runs the nested connection's ``apply_async``: a ``decidedAt``
+    bound the database cannot bind is ``FILTER_INVALID`` keyed to its form field,
+    never the driver's error, and a bound the database binds returns the card's
+    decision. SQLite refuses a bound whose UTC projection falls in year 0; PostgreSQL
+    refuses a UTC offset of 16:00. The backend that binds each bound filters on it
+    (``test_async_decisions_connection_filters_a_bound_its_backend_binds``).
+    """
+    card_id = await sync_to_async(_card_with_a_decision)()
+
+    control, payload = await _decisions_after(card_id, after)
+
+    assert control == {"data": _DECISION_PAGE}
     assert payload["data"] == {"node": None}, payload
     (error,) = json_list(payload, "errors")
     assert json_at(error, "path") == ["node", "decisionsConnection"]
@@ -1435,6 +1454,29 @@ async def test_async_decisions_connection_refuses_an_unbindable_temporal_filter(
             ],
         },
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param("0001-01-01T00:00:00+09:00", id="before-year-one", marks=_NOT_SQLITE),
+        pytest.param("2000-01-01T00:00:00+16:00", id="utc-offset-16", marks=_NOT_POSTGRESQL),
+    ],
+)
+async def test_async_decisions_connection_filters_a_bound_its_backend_binds(after: str) -> None:
+    """A ``decidedAt`` bound the other backend refuses filters where the database binds it.
+
+    PostgreSQL stores a bound whose UTC projection falls in year 0 as an instant and
+    filters on it; SQLite projects a UTC offset of 16:00 onto UTC and filters on it.
+    Either way the card's decision is returned, as for the bindable control.
+    """
+    card_id = await sync_to_async(_card_with_a_decision)()
+
+    control, payload = await _decisions_after(card_id, after)
+
+    assert control == {"data": _DECISION_PAGE}
+    assert payload == {"data": _DECISION_PAGE}
 
 
 #: ``allCards``, a plain ``def`` root whose resolver calls ``CardFilter.apply_sync`` /
@@ -1496,6 +1538,14 @@ async def test_async_all_cards_answers_as_the_sync_view(
     assert async_sql == recorded
 
 
+def _innermost_type_name(field: JSONObject) -> object:
+    """The named type an introspected input field's ``type`` wraps, unwrapping every ``ofType``."""
+    field_type = json_object(field, "type")
+    while field_type.get("ofType") is not None:
+        field_type = json_object(field_type, "ofType")
+    return field_type["name"]
+
+
 def test_kanban_card_order_input_type_exposes_only_column_backed_all_fields() -> None:
     """``Meta.fields = "__all__"`` exposes FK columns but not reverse/M2M managers."""
     data = _graphql_data(
@@ -1526,16 +1576,16 @@ def test_kanban_card_order_input_type_exposes_only_column_backed_all_fields() ->
         for field in json_list(data, "__type", "inputFields")
     }
 
-    for name in (
+    column_backed = (
         "status",
         "targetVersion",
         "priority",
         "relativeSize",
-    ):
-        field_type = json_object(fields[name], "type")
-        while field_type.get("ofType") is not None:
-            field_type = json_object(field_type, "ofType")
-        assert field_type["name"] == "Ordering"
+    )
+    assert {name: _innermost_type_name(fields[name]) for name in column_backed} == dict.fromkeys(
+        column_backed,
+        "Ordering",
+    )
 
     # ``milestone`` is a derived property (no column), so it is absent from
     # the order-input surface alongside the reverse/M2M/property fields.

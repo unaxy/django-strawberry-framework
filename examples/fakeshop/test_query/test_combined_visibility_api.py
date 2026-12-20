@@ -74,6 +74,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
+from tests._idioms import saved_pk
 
 #: Opens the error policy's pass-through gate so a refusal's message reaches the
 #: wire; the toolbar middleware is dropped because ``config.urls`` computed its
@@ -1237,17 +1238,19 @@ def test_reversed_outer_ordering_of_a_combined_hook_is_served_reversed(
     )
 
 
-#: Outer orderings by an ``F()`` over a ``Genre`` column, each with the order the
-#: visible union genres arrive in: by name ascending or descending, or by pk descending.
-_F_ORDERINGS = {
-    "F": (F("name"), "asc"),
-    "F-desc": (F("name").desc(), "desc"),
-    "F-asc-nulls-last": (F("name").asc(nulls_last=True), "asc"),
+#: Outer orderings by an ``F()`` over a ``Genre`` column, each with the sort key and
+#: direction the visible union genres arrive in: by name ascending or descending, or
+#: by pk descending (``_seed_genres`` stores ``_GENRE_NAMES`` in pk order).
+_F_ORDERINGS: dict[str, tuple[F | OrderBy, Callable[[str], str | int], bool]] = {
+    "F": (F("name"), str, False),
+    "F-desc": (F("name").desc(), str, True),
+    "F-asc-nulls-last": (F("name").asc(nulls_last=True), str, False),
     "OrderBy-descending-nulls-first": (
         OrderBy(F("name"), descending=True, nulls_first=True),
-        "desc",
+        str,
+        True,
     ),
-    "F-pk-desc": (F("pk").desc(), "pk-desc"),
+    "F-pk-desc": (F("pk").desc(), _GENRE_NAMES.index, True),
 }
 
 
@@ -1267,7 +1270,7 @@ def test_outer_f_ordering_of_a_combined_hook_is_served_in_that_order(
     arrive in the same order the uncombined hook with that ordering serves.
     """
     _seed_genres()
-    term, expected_order = _F_ORDERINGS[ordering]
+    term, sort_key, descending = _F_ORDERINGS[ordering]
     results: dict[bool, JSONObject] = {}
     for combined in (True, False):
         chosen = _SHAPES["union"].combined if combined else _SHAPES["union"].uncombined
@@ -1279,14 +1282,9 @@ def test_outer_f_ordering_of_a_combined_hook_is_served_in_that_order(
         results[combined] = _data("{ allLibraryGenresViaListField { name } }", optimizer=optimizer)
 
     assert results[True] == results[False]
-    visible = _visible_genres("union")
-    if expected_order == "pk-desc":
-        expected = [name for name in reversed(_GENRE_NAMES) if name in visible]
-    else:
-        expected = sorted(visible, reverse=expected_order == "desc")
     assert [
         json_at(row, "name") for row in json_list(results[True], "allLibraryGenresViaListField")
-    ] == expected
+    ] == sorted(_visible_genres("union"), key=sort_key, reverse=descending)
 
 
 #: Outer orderings by the entry's forward relation to ``ReadingList``, which
@@ -1335,11 +1333,9 @@ def test_outer_foreign_key_ordering_of_a_combined_hook_orders_by_the_key_column(
 
     pk_for = {entry.title: entry.pk for entry in models.ReadingListEntry.objects.all()}
     combinator_rows = _union(models.ReadingListEntry.objects.all()).order_by(term)
-    served_pks: list[int | None] = []
-    for row in combinator_rows:
-        assert isinstance(row, models.ReadingListEntry), row
-        served_pks.append(row.pk)
-    assert served_pks == [pk_for[title] for title in expected]
+    assert [(type(row), saved_pk(row)) for row in combinator_rows] == [
+        (models.ReadingListEntry, pk_for[title]) for title in expected
+    ]
     _install(
         monkeypatch,
         "ReadingListEntryType",
@@ -1470,8 +1466,7 @@ def test_combined_shape_the_key_set_cannot_carry_is_refused_at_the_field(
     message = json_str(error, "message")
     assert "GenreType" in message, message
     assert "combined" in message, message
-    for fragment in shape.fragments:
-        assert fragment in message, message
+    assert [fragment for fragment in shape.fragments if fragment not in message] == [], message
     assert [q["sql"] for q in captured.captured_queries if "library_genre" in q["sql"]] == []
 
 
@@ -1571,13 +1566,16 @@ def test_outer_values_projection_through_the_cascade_is_refused_as_combined(
     [error] = json_list(payload, "errors")
     assert json_at(error, "path") == ["allLibraryCirculationDesks"]
     message = json_str(error, "message")
-    for fragment in (
-        "ShelfType",
-        "combined",
-        "intersection",
-        ".values(",
-    ):
-        assert fragment in message, message
+    assert [
+        fragment
+        for fragment in (
+            "ShelfType",
+            "combined",
+            "intersection",
+            ".values(",
+        )
+        if fragment not in message
+    ] == [], message
 
 
 @pytest.mark.django_db

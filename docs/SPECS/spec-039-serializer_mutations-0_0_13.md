@@ -3149,7 +3149,8 @@ same transport, different app.
   A custom `create()` / `update()` saving a proxy or multi-table child row of the
   serializer's model answers its payload, a child saved over a stored parent row on create
   included, and an INSERT through the concrete base under a proxy model is no re-INSERT
-  ([`test_library_inheritance_api.py`][test-library-inheritance-api]`::test_a_serializer_returning_a_row_of_its_models_family_answers_the_payload`,
+  ([`test_library_inheritance_api.py`][test-library-inheritance-api]`::test_a_serializer_create_saving_a_row_of_its_models_family_answers_the_inserted_row`,
+  `test_library_inheritance_api.py::test_a_serializer_update_saving_a_row_of_its_models_family_answers_the_updated_row`,
   `test_library_inheritance_api.py::test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert`,
   `test_library_inheritance_api.py::test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_the_payload`);
   such a row's refused save names its `None` column, a parent-table or a child-table one,
