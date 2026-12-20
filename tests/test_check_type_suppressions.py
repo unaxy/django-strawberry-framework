@@ -368,25 +368,21 @@ def test_load_ledger_refuses_an_invalid_entry(tmp_path: Path, text: str, message
         _ = cts.load_ledger(ledger, _LOCKED)
 
 
-@pytest.mark.parametrize("marked", [True, False], ids=["locked-rule", "missing-marker"])
-def test_load_locked_reads_only_the_marked_basedpyright_lines(
-    tmp_path: Path,
-    *,
-    marked: bool,
-) -> None:
-    """A marked rule locks; removing its marker is an independent refusal."""
+def test_load_locked_reads_only_the_marked_basedpyright_lines(tmp_path: Path) -> None:
+    """A rule marked ``# Locked`` locks; every unmarked rule stays unlocked."""
     pyproject = tmp_path / "pyproject.toml"
-    text = (
-        _PYPROJECT
-        if marked
-        else _PYPROJECT.replace('"error"  # Locked\nreportAny', '"error"\nreportAny')
-    )
-    pyproject.write_text(text)
-    if marked:
-        assert cts.load_locked(pyproject) == frozenset({"reportRedeclaration"})
-    else:
-        with pytest.raises(cts.LedgerError, match="marks no rule"):
-            cts.load_locked(pyproject)
+    pyproject.write_text(_PYPROJECT)
+    assert cts.load_locked(pyproject) == frozenset({"reportRedeclaration"})
+
+
+def test_load_locked_refuses_a_table_that_marks_no_rule(tmp_path: Path) -> None:
+    """Removing the only marker is a refusal, never an empty lock set."""
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(_PYPROJECT.replace('"error"  # Locked\nreportAny', '"error"\nreportAny'))
+    with pytest.raises(cts.LedgerError) as refused:
+        cts.load_locked(pyproject)
+    assert refused.type is cts.LedgerError
+    assert str(refused.value) == "`[tool.basedpyright]` marks no rule `# Locked`"
 
 
 def _environments(*roots: str) -> list[cts.Environment]:
@@ -436,17 +432,21 @@ def test_load_environments_refuses_an_unreadable_layout(
 
 
 @pytest.mark.parametrize(
-    ("path", "expected"),
+    ("path", "expected", "alone"),
     [
-        ("lib/a.py", "lib"),
-        ("lib/sub/b.py", "lib/sub"),
-        ("library/a.py", "."),
-        ("top.py", "top.py"),
-        ("top.pyx.py", "."),
-        ("tests/test_a.py", "."),
+        ("lib/a.py", "lib", "lib"),
+        ("lib/sub/b.py", "lib/sub", "lib"),
+        ("library/a.py", ".", None),
+        ("top.py", "top.py", None),
+        ("top.pyx.py", ".", None),
+        ("tests/test_a.py", ".", None),
     ],
 )
-def test_environment_of_takes_the_first_root_holding_the_path(path: str, expected: str) -> None:
+def test_environment_of_takes_the_first_root_holding_the_path(
+    path: str,
+    expected: str,
+    alone: str | None,
+) -> None:
     """Whole segments only, first listed wins, a file root claims itself alone."""
     assert (
         cts.environment_of(
@@ -460,7 +460,7 @@ def test_environment_of_takes_the_first_root_holding_the_path(path: str, expecte
         )
         == expected
     )
-    assert cts.environment_of(path, ["lib"]) == ("lib" if path.startswith("lib/") else None)
+    assert cts.environment_of(path, ["lib"]) == alone
 
 
 def test_environment_violations_refuse_a_misplaced_catch_all_and_a_stray_file() -> None:

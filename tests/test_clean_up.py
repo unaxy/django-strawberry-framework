@@ -65,10 +65,8 @@ def test_clean_up_targets_current_generated_artifacts(
     deleted = {path.relative_to(tmp_path).as_posix() for path in clean_up.clean_up()}
 
     assert deleted == deleted_paths
-    for relative_path in deleted_paths:
-        assert not (tmp_path / relative_path).exists()
-    for relative_path in kept_paths:
-        assert (tmp_path / relative_path).exists()
+    assert {path for path in deleted_paths if (tmp_path / path).exists()} == set()
+    assert {path for path in kept_paths if not (tmp_path / path).exists()} == set()
     assert (tmp_path / "docs/review/worker-memory").exists()
     assert (tmp_path / "docs/builder/worker-memory").exists()
     assert (tmp_path / "docs/dry/worker-memory").exists()

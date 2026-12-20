@@ -268,14 +268,20 @@ def test_the_desktop_settings_render_and_read_back_as_dconf_paths(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("home_name", "uri_home"),
-    [("ordinary", "ordinary"), ("spaced home", "spaced%20home")],
+    ("home_name", "uri_home", "unencoded_drift"),
+    [("ordinary", "ordinary", None), ("spaced home", "spaced%20home", "bookmarks")],
 )
 def test_the_files_sidebar_puts_projects_first_once(
     tmp_path: Path,
     home_name: str,
     uri_home: str,
+    unencoded_drift: str | None,
 ) -> None:
+    """Projects lead the sidebar once; an unencoded ``file://`` mark drifts only where it differs.
+
+    A home whose name needs no URI escaping spells the same mark either way, so only the
+    spaced home's hand-written ``file://{home}/projects`` line reads as drift.
+    """
     home = tmp_path / home_name
     box = _box(home)
     bookmarks = home / ".config" / "gtk-3.0" / "bookmarks"
@@ -295,10 +301,7 @@ def test_the_files_sidebar_puts_projects_first_once(
         path.chmod(int(mode, 8))
     assert personal._check_desktop_files(box) is None
     _ = bookmarks.write_text(f"file://{home}/projects projects\n{custom}")
-    if home_name == "spaced home":
-        assert personal._check_desktop_files(box) == "bookmarks"
-    else:
-        assert personal._check_desktop_files(box) is None
+    assert personal._check_desktop_files(box) == unencoded_drift
 
 
 def test_an_older_copy_path_shortcut_is_replaced_not_kept(tmp_path: Path) -> None:

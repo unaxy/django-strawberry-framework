@@ -130,17 +130,24 @@ def test_a_card_ref_the_shell_cannot_resolve_is_reported(text: str) -> None:
     assert unresolvable_placeholders(text, reference_orders={0}) == [text]
 
 
-@pytest.mark.parametrize("computed", [False, True], ids=["card-text", "board-doc"])
+@pytest.mark.parametrize(
+    ("computed_tokens", "unresolved"),
+    [(set[str](), ["{{active_version}}"]), ({"active_version"}, [])],
+    ids=["card-text", "board-doc"],
+)
 def test_a_computed_token_resolves_in_a_board_doc_body_but_not_in_card_text(
-    *,
-    computed: bool,
+    computed_tokens: set[str],
+    unresolved: list[str],
 ) -> None:
     """Only a computed-token owner admits this board-doc placeholder."""
-    assert unresolvable_placeholders(
-        "{{active_version}}",
-        reference_orders=set[int](),
-        computed_tokens={"active_version"} if computed else set[str](),
-    ) == ([] if computed else ["{{active_version}}"])
+    assert (
+        unresolvable_placeholders(
+            "{{active_version}}",
+            reference_orders=set[int](),
+            computed_tokens=computed_tokens,
+        )
+        == unresolved
+    )
 
 
 def test_a_defect_names_the_row_that_stores_it() -> None:
@@ -150,17 +157,22 @@ def test_a_defect_names_the_row_that_stores_it() -> None:
     ]
 
 
-@pytest.mark.parametrize("resolvable", [True, False], ids=["resolved", "unresolved"])
-def test_the_html_build_refuses_a_placeholder_that_resolves_nowhere(*, resolvable: bool) -> None:
-    """An export accepts a real card reference and independently refuses an unresolved one."""
-    if resolvable:
-        assert (
-            assert_placeholders_resolve(_snapshot([_card("see {{card_ref:0}}", orders=(0,))]))
-            is None
-        )
-    else:
-        with pytest.raises(RuntimeError, match=r"resolve nowhere"):
-            assert_placeholders_resolve(_snapshot([_card("see {{card_ref:N}}")]))
+def test_the_html_build_accepts_a_placeholder_a_reference_row_resolves() -> None:
+    """An export whose card reference has its row passes the placeholder check."""
+    assert (
+        assert_placeholders_resolve(_snapshot([_card("see {{card_ref:0}}", orders=(0,))])) is None
+    )
+
+
+def test_the_html_build_refuses_a_placeholder_that_resolves_nowhere() -> None:
+    """An unresolved placeholder stops the export, naming the row that stores it."""
+    with pytest.raises(RuntimeError) as refused:
+        assert_placeholders_resolve(_snapshot([_card("see {{card_ref:N}}")]))
+    assert refused.type is RuntimeError
+    assert str(refused.value) == (
+        "1 placeholder(s) resolve nowhere and would render literally in KANBAN.html:\n"
+        "  - card TODO-ALPHA-052-0.0.16 item order=59 section=scope: {{card_ref:N}}"
+    )
 
 
 def _payload_card(number: int, **lists: int) -> dict[str, object]:
@@ -222,15 +234,20 @@ def test_a_top_level_list_is_not_checked() -> None:
     assert truncation_defects([], {}) == []
 
 
-@pytest.mark.parametrize("items", [101, 100], ids=["complete", "truncated"])
-def test_the_build_refuses_a_board_that_came_back_short(
-    monkeypatch: pytest.MonkeyPatch,
-    items: int,
-) -> None:
-    """A complete board exports; a silent item cap independently stops the build."""
+def test_the_build_exports_a_board_matching_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A board whose every list is as long as the database's passes the truncation check."""
     monkeypatch.setattr("scripts._kanban_lib.board_row_counts", lambda: _expected(52, items=101))
-    if items == 101:
-        assert assert_nothing_truncated([_payload_card(52, items=items)]) is None
-    else:
-        with pytest.raises(RuntimeError, match=r"came back short of the database"):
-            assert_nothing_truncated([_payload_card(52, items=items)])
+    assert assert_nothing_truncated([_payload_card(52, items=101)]) is None
+
+
+def test_the_build_refuses_a_board_that_came_back_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A silent item cap stops the build, naming the short list and the bound to raise."""
+    monkeypatch.setattr("scripts._kanban_lib.board_row_counts", lambda: _expected(52, items=101))
+    with pytest.raises(RuntimeError) as refused:
+        assert_nothing_truncated([_payload_card(52, items=100)])
+    assert refused.type is RuntimeError
+    assert str(refused.value) == (
+        "1 board list(s) came back short of the database, so the export would silently "
+        "drop rows:\n  - card 52 items: payload has 100, database has 101\n"
+        "Raise KANBAN_RENDER_MAX_LIST_ROWS in scripts/_kanban_lib.py."
+    )

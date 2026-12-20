@@ -241,21 +241,16 @@ ALIASED = [
 
 @pytest.mark.parametrize(
     ("hostname", "override", "expected"),
-    [
-        ("Rio-Air.local", None, "rio-air"),
-        ("Riordens-MacBook-Air", None, None),
-        ("stranger", "RIO-UBU", "rio-ubu"),
-        ("rio-air", "fake-b", None),
-    ],
+    [("Rio-Air.local", None, "rio-air"), ("stranger", "RIO-UBU", "rio-ubu")],
 )
 def test_the_local_machine_by_default_is_named_as_this_machine_is(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     hostname: str,
     override: str | None,
-    expected: str | None,
+    expected: str,
 ) -> None:
-    """One raw name for both: the override, else the hostname; a row's name only, else none.
+    """One raw name for both: the override, else the hostname, read as a row's name.
 
     An explicit ``hostname`` still wins over both.
     """
@@ -263,9 +258,54 @@ def test_the_local_machine_by_default_is_named_as_this_machine_is(
     listed = fleet.machines(repo)
     _named(monkeypatch, hostname, override)
     found = fleet.local_machine(listed, None)
-    assert (found.name if found is not None else None) == expected
-    if expected is not None:
-        assert fleet.this_machine(listed) is found
+    assert found is not None
+    assert found.name == expected
+    assert fleet.this_machine(listed) is found
+    explicit = fleet.local_machine(listed, None, "rio-ubu")
+    assert explicit is not None
+    assert explicit.name == "rio-ubu"
+
+
+@pytest.mark.parametrize(
+    ("hostname", "override", "refusal"),
+    [
+        (
+            "Riordens-MacBook-Air",
+            None,
+            (
+                "this machine is 'riordens-macbook-air' (its hostname), which no row of the "
+                "machine list names (listed: rio-ubu, rio-air); give the host its row's name, add "
+                "its row, or set $DSF_MACHINE_ID to the row's name"
+            ),
+        ),
+        (
+            "rio-air",
+            "fake-b",
+            (
+                "this machine is 'fake-b' ($DSF_MACHINE_ID), which no row of the machine list "
+                "names (listed: rio-ubu, rio-air); give the host its row's name, add its row, or "
+                "set $DSF_MACHINE_ID to the row's name"
+            ),
+        ),
+    ],
+    ids=["alias-hostname", "unlisted-override"],
+)
+def test_a_machine_no_row_is_named_as_is_no_local_machine_and_this_machine_refuses(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hostname: str,
+    override: str | None,
+    refusal: str,
+) -> None:
+    """An alias or an unlisted name never identifies the live machine; ``hostname`` still wins."""
+    repo = _checkout(tmp_path, ALIASED)
+    listed = fleet.machines(repo)
+    _named(monkeypatch, hostname, override)
+    assert fleet.local_machine(listed, None) is None
+    with pytest.raises(fleet.MachineListError) as refused:
+        _ = fleet.this_machine(listed)
+    assert refused.type is fleet.MachineListError
+    assert str(refused.value) == refusal
     explicit = fleet.local_machine(listed, None, "rio-ubu")
     assert explicit is not None
     assert explicit.name == "rio-ubu"
@@ -297,7 +337,11 @@ def test_a_stored_name_reads_as_the_row_whose_name_or_alias_it_is(
     assert fleet.canonical(stored, fleet.machines(repo)) == expected
 
 
-@pytest.mark.parametrize("listed", [None, [fleet_row("a", "plan9")]])
+@pytest.mark.parametrize(
+    "listed",
+    [None, [fleet_row("a", "plan9")]],
+    ids=["no-list", "broken-row"],
+)
 def test_a_stored_name_reads_as_itself_short_when_the_list_is_unreadable(
     tmp_path: Path,
     listed: list[dict[str, object]] | None,

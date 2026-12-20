@@ -188,9 +188,13 @@ def test_no_form_ruff_honours_passes_uncounted(
     honoured = [form for index, form in enumerate(_FORMS) if f"form_{index}.py" not in reported]
     assert len(honoured) > 20
 
-    for form in honoured:
-        refused, found = cns.scan("form.py", f"{form}\n")
-        assert refused or "F401" in {kind for _, kind in found}, form
+    scanned = {form: cns.scan("form.py", f"{form}\n") for form in honoured}
+    uncounted = [
+        form
+        for form, (refused, found) in scanned.items()
+        if not refused and "F401" not in {kind for _, kind in found}
+    ]
+    assert uncounted == []
 
 
 @pytest.mark.parametrize(

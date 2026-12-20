@@ -405,6 +405,121 @@ def test_changed_scope_covers_deleted_and_renamed_away_paths(
     assert changed.labels == expected
 
 
+_SCOPE_CHANGES = [
+    pytest.param(
+        ("sub/beta.py",),
+        None,
+        (),
+        "committed",
+        ["sub/"],
+        {"sub/beta.py": "sub/ integration"},
+        [],
+        id="delete-module",
+    ),
+    pytest.param(
+        ("sub/__init__.py",),
+        None,
+        (),
+        "committed",
+        ["sub/"],
+        {"sub/__init__.py": "sub/ integration"},
+        [],
+        id="delete-sub-init-only",
+    ),
+    pytest.param(
+        ("sub/deep/gamma.py",),
+        None,
+        (),
+        "committed",
+        ["sub/"],
+        {"sub/deep/gamma.py": "sub/ integration"},
+        [],
+        id="delete-subpackage-to-ancestor",
+    ),
+    pytest.param(
+        ("sub/__init__.py", "sub/beta.py", "sub/deep/gamma.py"),
+        None,
+        (),
+        "committed",
+        ["(package root)"],
+        {
+            "sub/__init__.py": "Project integration",
+            "sub/beta.py": "Project integration",
+            "sub/deep/gamma.py": "Project integration",
+        },
+        [],
+        id="delete-subpackage-to-project",
+    ),
+    pytest.param(
+        ("alpha.py",),
+        None,
+        (),
+        "committed",
+        ["(package root)"],
+        {"alpha.py": "Project integration"},
+        [],
+        id="delete-root-module",
+    ),
+    pytest.param(
+        (),
+        ("sub/beta.py", "sub/deep/beta.py"),
+        (),
+        "committed",
+        ["sub/", "sub/deep/"],
+        {"sub/deep/beta.py": "sub/deep/beta.py"},
+        [(f"{PACKAGE}/sub/beta.py", f"{PACKAGE}/sub/deep/beta.py", "committed")],
+        id="rename-across-folders",
+    ),
+    pytest.param(
+        (),
+        ("sub/deep/gamma.py", "gamma.py"),
+        (),
+        "committed",
+        ["(package root)", "sub/"],
+        {"gamma.py": "gamma.py"},
+        [(f"{PACKAGE}/sub/deep/gamma.py", f"{PACKAGE}/gamma.py", "committed")],
+        id="rename-out-of-a-vanished-folder",
+    ),
+    pytest.param(
+        (),
+        None,
+        ("sub/beta.py",),
+        "committed",
+        ["sub/"],
+        {"sub/beta.py": "sub/beta.py"},
+        [],
+        id="modify-control",
+    ),
+    pytest.param(
+        (),
+        ("sub/beta.py", "sub/deep/beta.py"),
+        (),
+        "index",
+        ["sub/", "sub/deep/"],
+        {"sub/deep/beta.py": "sub/deep/beta.py"},
+        [(f"{PACKAGE}/sub/beta.py", f"{PACKAGE}/sub/deep/beta.py", "index")],
+        id="staged-rename-across-folders",
+    ),
+    pytest.param(
+        (),
+        ("sub/deep/gamma.py", "gamma.py"),
+        (),
+        "index",
+        ["(package root)", "sub/"],
+        {"gamma.py": "gamma.py"},
+        [(f"{PACKAGE}/sub/deep/gamma.py", f"{PACKAGE}/gamma.py", "index")],
+        id="staged-rename-out-of-a-vanished-folder",
+    ),
+]
+
+# The committed rows, which ``_changed_scope`` reads, without ``where`` and ``renames``.
+_COMMITTED_SCOPE_CHANGES = [
+    pytest.param(*change.values[:3], *change.values[4:6], id=change.id)
+    for change in _SCOPE_CHANGES
+    if change.values[3] == "committed"
+]
+
+
 @pytest.mark.parametrize(
     (
         "removed",
@@ -413,103 +528,9 @@ def test_changed_scope_covers_deleted_and_renamed_away_paths(
         "where",
         "folders",
         "items",
+        "renames",
     ),
-    [
-        pytest.param(
-            ("sub/beta.py",),
-            None,
-            (),
-            "committed",
-            ["sub/"],
-            {"sub/beta.py": "sub/ integration"},
-            id="delete-module",
-        ),
-        pytest.param(
-            ("sub/__init__.py",),
-            None,
-            (),
-            "committed",
-            ["sub/"],
-            {"sub/__init__.py": "sub/ integration"},
-            id="delete-sub-init-only",
-        ),
-        pytest.param(
-            ("sub/deep/gamma.py",),
-            None,
-            (),
-            "committed",
-            ["sub/"],
-            {"sub/deep/gamma.py": "sub/ integration"},
-            id="delete-subpackage-to-ancestor",
-        ),
-        pytest.param(
-            ("sub/__init__.py", "sub/beta.py", "sub/deep/gamma.py"),
-            None,
-            (),
-            "committed",
-            ["(package root)"],
-            {
-                "sub/__init__.py": "Project integration",
-                "sub/beta.py": "Project integration",
-                "sub/deep/gamma.py": "Project integration",
-            },
-            id="delete-subpackage-to-project",
-        ),
-        pytest.param(
-            ("alpha.py",),
-            None,
-            (),
-            "committed",
-            ["(package root)"],
-            {"alpha.py": "Project integration"},
-            id="delete-root-module",
-        ),
-        pytest.param(
-            (),
-            ("sub/beta.py", "sub/deep/beta.py"),
-            (),
-            "committed",
-            ["sub/", "sub/deep/"],
-            {"sub/deep/beta.py": "sub/deep/beta.py"},
-            id="rename-across-folders",
-        ),
-        pytest.param(
-            (),
-            ("sub/deep/gamma.py", "gamma.py"),
-            (),
-            "committed",
-            ["(package root)", "sub/"],
-            {"gamma.py": "gamma.py"},
-            id="rename-out-of-a-vanished-folder",
-        ),
-        pytest.param(
-            (),
-            None,
-            ("sub/beta.py",),
-            "committed",
-            ["sub/"],
-            {"sub/beta.py": "sub/beta.py"},
-            id="modify-control",
-        ),
-        pytest.param(
-            (),
-            ("sub/beta.py", "sub/deep/beta.py"),
-            (),
-            "index",
-            ["sub/", "sub/deep/"],
-            {"sub/deep/beta.py": "sub/deep/beta.py"},
-            id="staged-rename-across-folders",
-        ),
-        pytest.param(
-            (),
-            ("sub/deep/gamma.py", "gamma.py"),
-            (),
-            "index",
-            ["(package root)", "sub/"],
-            {"gamma.py": "gamma.py"},
-            id="staged-rename-out-of-a-vanished-folder",
-        ),
-    ],
+    _SCOPE_CHANGES,
 )
 def test_scope_resolves_deleted_and_renamed_paths_like_changed(
     repo: Path,
@@ -519,7 +540,9 @@ def test_scope_resolves_deleted_and_renamed_paths_like_changed(
     where: str,
     folders: list[str],
     items: dict[str, str],
+    renames: list[tuple[str, str, str]],
 ) -> None:
+    """A deleted or renamed path reaches the scope report as the item ``--changed`` plans."""
     _git(repo, "tag", "0.1.1")
     package = repo / PACKAGE
     for relative in removed:
@@ -537,14 +560,43 @@ def test_scope_resolves_deleted_and_renamed_paths_like_changed(
 
     assert report.folders() == folders
     assert f"Folders touched: {', '.join(folders)}" in review_plan._render_scope(report)
-    assert [(entry["old"], entry["new"], entry["where"]) for entry in report.renames] == (
-        [(f"{PACKAGE}/{renamed[0]}", f"{PACKAGE}/{renamed[1]}", where)] if renamed else []
-    )
+    assert [(entry["old"], entry["new"], entry["where"]) for entry in report.renames] == renames
     resolved = {str(entry["path"]): entry["item"] for entry in report.committed}
     resolved.update((str(entry["new"]), entry["item"]) for entry in report.renames)
     assert resolved == {f"{PACKAGE}/{path}": item for path, item in items.items()}
-    if where == "index":
-        return
+
+
+@pytest.mark.parametrize(
+    (
+        "removed",
+        "renamed",
+        "modified",
+        "folders",
+        "items",
+    ),
+    _COMMITTED_SCOPE_CHANGES,
+)
+def test_changed_scope_labels_cover_each_deleted_or_renamed_item(
+    repo: Path,
+    removed: tuple[str, ...],
+    renamed: tuple[str, str] | None,
+    modified: tuple[str, ...],
+    folders: list[str],
+    items: dict[str, str],
+) -> None:
+    """A committed change's ``--changed`` plan holds every scope item and no stray integration."""
+    _git(repo, "tag", "0.1.1")
+    package = repo / PACKAGE
+    for relative in removed:
+        (package / relative).unlink()
+    if renamed is not None:
+        old, new = renamed
+        (package / new).parent.mkdir(parents=True, exist_ok=True)
+        _git(repo, "mv", f"{PACKAGE}/{old}", f"{PACKAGE}/{new}")
+    for relative in modified:
+        _write(package / relative, "MODIFIED = 1\n")
+    _commit_all(repo, "change")
+
     changed = review_plan._changed_scope(repo, "0.1.1", review_plan._tracked_python(repo))
     assert set(items.values()) <= changed.labels
     touched = {

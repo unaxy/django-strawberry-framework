@@ -542,17 +542,15 @@ def test_global_trust_survives_an_unrelated_git_config(
     assert completed.stdout.strip() == _head(repo)
 
 
-@pytest.mark.parametrize("trust", ["repo-trusted", "repo-untrusted"])
 @pytest.mark.usefixtures("bare_caller")
-def test_a_non_utf8_trust_value_leaves_the_runners_working(
+def test_a_non_utf8_trust_value_beside_the_repos_own_keeps_it_trusted(
     repo: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    trust: str,
 ) -> None:
-    trusted = trust == "repo-trusted"
+    """A non-UTF-8 ``safe.directory`` value breaks neither runner nor the repo's own trust."""
     home = tmp_path / "home"
-    repo_line = f"\tdirectory = {repo}\n".encode() if trusted else b""
+    repo_line = f"\tdirectory = {repo}\n".encode()
     _write(home / ".gitconfig", b"[safe]\n\tdirectory = /caf\xe9\n" + repo_line)
     _callers_home(home, {}, monkeypatch)
     _write(repo / PACKAGE / "new.py", "NEW = 1\n")
@@ -560,7 +558,29 @@ def test_a_non_utf8_trust_value_leaves_the_runners_working(
     assert _plan_common.git_status_short(repo) == f"?? {PACKAGE}/new.py\n"
     completed = _git.run_git(repo, "rev-parse", "HEAD", env=ANOTHER_OWNER)
 
-    assert (completed.returncode == 0) is trusted, completed.stderr
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == _head(repo)
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_a_non_utf8_trust_value_alone_trusts_no_other_owners_repo(
+    repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status runner still reads; the trust-checked runner refuses as git does unaided."""
+    home = tmp_path / "home"
+    _write(home / ".gitconfig", b"[safe]\n\tdirectory = /caf\xe9\n")
+    _callers_home(home, {}, monkeypatch)
+    _write(repo / PACKAGE / "new.py", "NEW = 1\n")
+
+    assert _plan_common.git_status_short(repo) == f"?? {PACKAGE}/new.py\n"
+    completed = _git.run_git(repo, "rev-parse", "HEAD", env=ANOTHER_OWNER)
+
+    assert (completed.returncode, completed.stderr.splitlines()[0]) == (
+        128,
+        f"fatal: detected dubious ownership in repository at '{repo}'",
+    )
 
 
 @pytest.mark.usefixtures("bare_caller")
@@ -587,49 +607,66 @@ def test_the_trust_read_keeps_order_and_list_resets(
 
 
 @pytest.mark.usefixtures("bare_caller")
-@pytest.mark.parametrize(
-    "operation",
-    [
-        "root",
-        "shallow",
-        "log",
-        "missing-revision",
-    ],
-)
-def test_the_history_lister_reads_a_real_checkout(
+def test_the_history_lister_finds_the_real_checkout_root(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-    operation: str,
 ) -> None:
-    """Each history-runner seam reads the same real checkout from its package subdirectory."""
+    """Started in the package subdirectory, the history lister's root is the checkout."""
     monkeypatch.chdir(repo / PACKAGE)
     monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'log.showsignature'='true'")
-    if operation == "root":
-        monkeypatch.setattr(_git, "CHECKOUT_ROOT", repo.resolve())
-        assert list_package_python_changes_by_commit.repo_root() == repo.resolve()
-    elif operation == "shallow":
-        assert not list_package_python_changes_by_commit.is_shallow_repository(repo)
-    elif operation == "log":
-        assert (
-            list_package_python_changes_by_commit.run_git(["log", "--format=%H"], cwd=repo)
-            == f"{_head(repo)}\n"
-        )
-    else:
-        with pytest.raises(list_package_python_changes_by_commit.GitHistoryError):
-            list_package_python_changes_by_commit.run_git(["rev-parse", "--verify", "nope"])
+    monkeypatch.setattr(_git, "CHECKOUT_ROOT", repo.resolve())
+    assert list_package_python_changes_by_commit.repo_root() == repo.resolve()
 
 
 @pytest.mark.usefixtures("bare_caller")
-@pytest.mark.parametrize("checkout", [True, False], ids=["checkout", "outside-git"])
-def test_the_bench_head_reads_a_real_checkout(
+def test_the_history_lister_reads_a_full_clone_as_not_shallow(
     repo: Path,
-    tmp_path: Path,
-    *,
-    checkout: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A real checkout yields its HEAD; a directory outside Git yields the unavailable sentinel."""
-    root = repo if checkout else tmp_path
-    assert _bench_common.git_head(root) == (_head(repo) if checkout else "unavailable")
+    """A checkout with its whole history is no shallow repository."""
+    monkeypatch.chdir(repo / PACKAGE)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'log.showsignature'='true'")
+    assert list_package_python_changes_by_commit.is_shallow_repository(repo) is False
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_the_history_lister_logs_the_real_checkout(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A log read names exactly the checkout's commits, unsigned output and all."""
+    monkeypatch.chdir(repo / PACKAGE)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'log.showsignature'='true'")
+    assert (
+        list_package_python_changes_by_commit.run_git(["log", "--format=%H"], cwd=repo)
+        == f"{_head(repo)}\n"
+    )
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_the_history_lister_refuses_a_missing_revision(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision the checkout lacks is the lister's own error, carrying git's message."""
+    monkeypatch.chdir(repo / PACKAGE)
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'log.showsignature'='true'")
+    with pytest.raises(list_package_python_changes_by_commit.GitHistoryError) as refused:
+        list_package_python_changes_by_commit.run_git(["rev-parse", "--verify", "nope"])
+    assert refused.type is list_package_python_changes_by_commit.GitHistoryError
+    assert str(refused.value) == "fatal: Needed a single revision"
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_the_bench_head_reads_a_real_checkout(repo: Path) -> None:
+    """A real checkout yields its HEAD."""
+    assert _bench_common.git_head(repo) == _head(repo)
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_the_bench_head_outside_git_is_the_unavailable_sentinel(tmp_path: Path) -> None:
+    """A directory outside Git yields the unavailable sentinel, never an error."""
+    assert _bench_common.git_head(tmp_path) == "unavailable"
 
 
 @pytest.mark.usefixtures("bare_caller")
@@ -756,42 +793,57 @@ def test_a_commit_taking_script_in_a_copy_without_git_reports_the_checkout_not_t
     assert "Not a valid commit hash" not in stderr
 
 
+def _another_checkout(repo: Path) -> str:
+    """The checkout guard's refusal of ``repo``, which is not the checkout holding the scripts."""
+    where = repo.resolve()
+    return (
+        f"git resolves {where} to the checkout {where}, but this script belongs to "
+        f"{_git.CHECKOUT_ROOT}; run the copy's own script from inside the copy (a copy whose "
+        "`.git` is missing resolves to the repository around it)"
+    )
+
+
+def _listing(repo: Path) -> list[str]:
+    """Every path under ``repo`` outside its git directory, sorted."""
+    return sorted(
+        path.relative_to(repo).as_posix() for path in repo.rglob("*") if ".git" not in path.parts
+    )
+
+
 @pytest.mark.usefixtures("bare_caller")
 @pytest.mark.parametrize(
-    "script",
-    [
-        "bug_hunt",
-        "snapshot",
-        "diffs",
-        "history",
-    ],
+    ("main", "argv"),
+    [(bug_hunt.main, []), (snapshot.main, ["HEAD"]), (diffs.main, ["HEAD"])],
+    ids=["bug_hunt", "snapshot", "diffs"],
 )
 def test_every_cwd_rooted_script_refuses_a_checkout_other_than_its_own(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
-    script: str,
+    capsys: pytest.CaptureFixture[str],
+    main: Callable[[list[str]], int],
+    argv: list[str],
 ) -> None:
-    """Started from another checkout, each script writes nothing there and exits non-zero."""
+    """Started from another checkout, each script writes nothing there and exits 2 naming it."""
     monkeypatch.chdir(repo)
-    before = sorted(
-        path.relative_to(repo).as_posix() for path in repo.rglob("*") if ".git" not in path.parts
-    )
-    if script == "bug_hunt":
-        assert bug_hunt.main([]) == 2
-    elif script == "snapshot":
-        assert snapshot.main(["HEAD"]) == 2
-    elif script == "diffs":
-        assert diffs.main(["HEAD"]) == 2
-    else:
-        with pytest.raises(
-            list_package_python_changes_by_commit.GitHistoryError,
-            match="belongs to",
-        ):
-            _ = list_package_python_changes_by_commit.main([])
-    after = sorted(
-        path.relative_to(repo).as_posix() for path in repo.rglob("*") if ".git" not in path.parts
-    )
-    assert after == before
+    before = _listing(repo)
+    assert main(argv) == 2
+    assert capsys.readouterr().err == f"{_another_checkout(repo)}\n"
+    assert _listing(repo) == before
+
+
+@pytest.mark.usefixtures("bare_caller")
+def test_the_history_lister_refuses_a_checkout_other_than_its_own(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Started from another checkout, the history lister raises its own error and writes nothing."""
+    monkeypatch.chdir(repo)
+    before = _listing(repo)
+    with pytest.raises(list_package_python_changes_by_commit.GitHistoryError) as refused:
+        _ = list_package_python_changes_by_commit.main([])
+    assert refused.type is list_package_python_changes_by_commit.GitHistoryError
+    assert str(refused.value) == _another_checkout(repo)
+    assert _listing(repo) == before
 
 
 #: Scripts that read ``rev-parse --show-toplevel`` themselves, each for its own reason.

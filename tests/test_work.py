@@ -59,6 +59,23 @@ def _age(path: Path, seconds: float = 3600) -> None:
             os.utime(directory, (past, past))
 
 
+def _text_or_none(path: Path) -> str | None:
+    """Return ``path``'s text, ``None`` when nothing is there."""
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def _held_entry(path: Path) -> tuple[str, str]:
+    """Return what ``path`` holds: ``("symlink", its link text)`` or ``("file", its text)``."""
+    if path.is_symlink():
+        return "symlink", work.link_text(path)
+    return "file", path.read_text(encoding="utf-8")
+
+
+def _texts(folder: Path) -> dict[str, str]:
+    """Return every file directly in ``folder`` by name, with its text."""
+    return {path.name: path.read_text(encoding="utf-8") for path in sorted(folder.iterdir())}
+
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in work.LOCATING_NAMES:
@@ -732,27 +749,37 @@ def test_land_dry_run_and_patch_apply_nothing(
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
 @pytest.mark.parametrize("mode", [0o000, 0o444], ids=["unlistable", "listable-not-enterable"])
+@pytest.mark.parametrize("shown", [PACKAGE, "fresh"], ids=["tracked-folder", "untracked-folder"])
 def test_an_unreadable_folder_refuses_land_and_save_instead_of_reading_deleted(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     mode: int,
+    shown: str,
 ) -> None:
+    """A copy folder its content read cannot enter refuses; nothing in it reads as deleted.
+
+    Two guards in series hold an unlistable tracked folder: its listing in
+    ``scripts/work.py::_misspelled`` and the folder scan of
+    ``scripts/work.py::_refuse_unreadable``; and either untracked folder: its ``.git`` lookup
+    in ``scripts/work.py::_refuse_nested`` and that same scan. A tracked folder that lists
+    but cannot be entered is refused by ``_misspelled``'s lookup of its files alone.
+    """
     path = _new("fix-unreadable")
-    fresh = path / "fresh"
-    _ = _write(fresh / "new.txt", "untracked work\n")
+    _ = _write(path / "fresh" / "new.txt", "untracked work\n")
     _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
-    for folder, shown in ((path / PACKAGE, PACKAGE), (fresh, "fresh")):
-        folder.chmod(mode)
-        try:
-            _ = capsys.readouterr()
-            assert work.main(["land", "fix-unreadable", "--dry-run"]) == 1
-            assert work.main(["save", "fix-unreadable"]) == 1
-            captured = capsys.readouterr()
-        finally:
-            folder.chmod(0o755)
-        assert f"cannot read {shown} in {path}: Permission denied" in captured.err
-        assert "would land" not in captured.out
-        assert _pins(repo).get("fix-unreadable", {}).keys() <= {"start"}
+    folder = path / shown
+    folder.chmod(mode)
+    try:
+        _ = capsys.readouterr()
+        landed = work.main(["land", "fix-unreadable", "--dry-run"])
+        saved = work.main(["save", "fix-unreadable"])
+        captured = capsys.readouterr()
+    finally:
+        folder.chmod(0o755)
+    assert (landed, saved) == (1, 1)
+    assert captured.err == f"work: cannot read {shown} in {path}: Permission denied\n" * 2
+    assert captured.out == ""
+    assert _pins(repo).get("fix-unreadable", {}).keys() <= {"start"}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
@@ -1506,12 +1533,17 @@ def _drop_marker(path: Path) -> None:
     "marker",
     ["gone", "foreign value"],
 )
-@pytest.mark.parametrize("work_since", ["edit", "delete"])
+@pytest.mark.parametrize(
+    ("work_since", "on_main"),
+    [("edit", "one\nTWO\n"), ("delete", None)],
+    ids=["edit", "delete"],
+)
 def test_the_attributed_landing_pins_pick_the_patch_base_whatever_the_marker_holds(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     marker: str,
     work_since: str,
+    on_main: str | None,
 ) -> None:
     path = _new("fix-marker")
     _land_and_commit(repo, "fix-marker", path, "new.txt", "one\ntwo\n")
@@ -1526,10 +1558,7 @@ def test_the_attributed_landing_pins_pick_the_patch_base_whatever_the_marker_hol
         (path / "new.txt").unlink()
     _ = capsys.readouterr()
     assert work.main(["land", "fix-marker"]) == 0, capsys.readouterr().err
-    if work_since == "edit":
-        assert (repo / "new.txt").read_text(encoding="utf-8") == "one\nTWO\n"
-    else:
-        assert not (repo / "new.txt").exists()
+    assert _text_or_none(repo / "new.txt") == on_main
 
 
 @pytest.mark.parametrize("leaf", [work.LANDED_PIN, work.LANDED_COPY_PIN])
@@ -1615,11 +1644,16 @@ def test_a_copy_whose_head_moved_lands_a_later_edit_of_its_landed_path(
     assert (repo / PACKAGE / "__init__.py").read_text(encoding="utf-8") == "VALUE = 5\n"
 
 
-@pytest.mark.parametrize("main_then", ["stays", "edits again"])
+@pytest.mark.parametrize(
+    ("main_then", "on_main"),
+    [("stays", "CORE = 9\n"), ("edits again", "CORE = 11\n")],
+    ids=["stays", "edits again"],
+)
 def test_a_landed_path_main_edited_after_the_copy_moved_onto_it_stays_mains(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     main_then: str,
+    on_main: str,
 ) -> None:
     path = _new("fix-moved-twice")
     _land_and_commit(repo, "fix-moved-twice", path, f"{PACKAGE}/core.py", "CORE = 3\n")
@@ -1635,7 +1669,6 @@ def test_a_landed_path_main_edited_after_the_copy_moved_onto_it_stays_mains(
     _ = capsys.readouterr()
     assert work.main(["land", "fix-moved-twice"]) == 0, capsys.readouterr().err
     assert "not re-applied" not in capsys.readouterr().err
-    on_main = "CORE = 11\n" if main_then == "edits again" else "CORE = 9\n"
     assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == on_main
     assert (repo / "other.txt").read_text(encoding="utf-8") == "copy\n"
 
@@ -1983,12 +2016,12 @@ def test_rm_right_after_landing_or_saving_needs_no_wait() -> None:
 
 
 @pytest.mark.usefixtures("repo")
-def test_rm_of_an_untouched_new_copy_needs_no_wait() -> None:
+@pytest.mark.parametrize("form", [[], ["--worktree"]], ids=["clone", "worktree"])
+def test_rm_of_an_untouched_new_copy_needs_no_wait(form: list[str]) -> None:
     """Its own checkout moved the mtimes; its content is still the start tree."""
-    for form in ((), ("--worktree",)):
-        path = _new("spike-untouched", *form)
-        assert work.main(["rm", "spike-untouched"]) == 0
-        assert not path.exists()
+    path = _new("spike-untouched", *form)
+    assert work.main(["rm", "spike-untouched"]) == 0
+    assert not path.exists()
 
 
 @pytest.mark.usefixtures("repo")
@@ -2142,10 +2175,14 @@ def test_a_worktree_note_naming_a_live_clone_makes_both_unsafe(
     assert work.main(["rm", "fix-a-tree", "--discard"]) == 1
     assert "fix the note or the folder by hand" in capsys.readouterr().err
     assert work.main(["gc"]) == 0
-    for path in (clone, tree):
-        assert (path / "unsaved.txt").read_text(encoding="utf-8") == f"{path.name} edit\n"
-        assert (work.REPO_ROOT / ".work" / "names" / path.name).is_dir()
-        assert _pins(work.REPO_ROOT)[path.name].keys() == {"start"}
+    assert [
+        (
+            (path / "unsaved.txt").read_text(encoding="utf-8"),
+            (work.REPO_ROOT / ".work" / "names" / path.name).is_dir(),
+            sorted(_pins(work.REPO_ROOT)[path.name]),
+        )
+        for path in (clone, tree)
+    ] == [("fix-a-clone edit\n", True, ["start"]), ("fix-a-tree edit\n", True, ["start"])]
 
 
 @pytest.mark.parametrize("command", ["rm", "gc"])
@@ -2628,8 +2665,11 @@ def test_gc_reaps_evidence_tombstones_only_past_their_own_retention(
             now - work.EVIDENCE_TOMBSTONE_RETENTION_SECONDS - 60,
         )
     )
-    for grave in (fresh, month, stale):
-        assert work.write_evidence_tombstone(repo, grave)
+    assert [work.write_evidence_tombstone(repo, grave) for grave in (fresh, month, stale)] == [
+        True,
+        True,
+        True,
+    ]
     _ = capsys.readouterr()
     assert work.main(["gc", "--dry-run"]) == 0
     assert f"would delete evidence tombstone {stale.file_name}" in capsys.readouterr().out
@@ -2717,7 +2757,7 @@ def test_selected_old_evidence_can_retire_on_its_home_while_exact_pins_survive(
     assert work.evidence_users(repo, name, removed=grave.removed) == [name]
 
 
-def test_evidence_rm_by_file_records_only_those_files_and_refuses_an_escaping_path(
+def test_evidence_rm_by_file_records_and_trashes_only_those_files(
     repo: Path,
     tmp_path: Path,
 ) -> None:
@@ -2743,34 +2783,67 @@ def test_evidence_rm_by_file_records_only_those_files_and_refuses_an_escaping_pa
     assert (entry / "sub" / "drop.txt").read_text(encoding="utf-8") == "drop\n"
     assert (evidence / "keep.txt").is_file()
     assert not (evidence / "sub").exists()
-    for rel in (
-        "../../x.txt",
-        str(outside),
-        "link/x.txt",
-        "./keep.txt",
-        "sub",
-    ):
-        assert (
-            work.main(
-                [
-                    "evidence-rm",
-                    "lead-merge",
-                    "--file",
-                    rel,
-                ],
-            )
-            == 1
-        )
     assert outside.read_text(encoding="utf-8") == "outside\n"
-    assert len(work.evidence_tombstones(repo)) == 1
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["file", "symlink"])
+@pytest.mark.parametrize(
+    ("rel", "reason"),
+    [
+        ("../../x.txt", "'../../x.txt' is no plain relative path inside evidence lead-merge"),
+        ("{outside}", "'{outside}' is no plain relative path inside evidence lead-merge"),
+        ("link/x.txt", "'link/x.txt' passes link, no real folder"),
+        ("./keep.txt", "'./keep.txt' is no plain relative path inside evidence lead-merge"),
+        ("sub", "evidence lead-merge holds no file sub"),
+        ("missing.txt", "evidence lead-merge holds no file missing.txt"),
+    ],
+    ids=[
+        "climbing",
+        "absolute",
+        "through-a-symlink",
+        "dot-prefixed",
+        "a-folder",
+        "missing",
+    ],
+)
+def test_evidence_rm_by_file_refuses_a_path_that_is_no_file_inside_the_stem(
+    repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    rel: str,
+    reason: str,
+) -> None:
+    """Nothing is recorded or moved: the stem keeps its files and the outside file stays."""
+    evidence = _evidence(repo, "lead-merge")
+    _ = _write(evidence / "keep.txt", "keep\n")
+    _ = _write(evidence / "sub" / "drop.txt", "drop\n")
+    outside = _write(tmp_path / "outside" / "x.txt", "outside\n")
+    (evidence / "link").symlink_to(outside.parent, target_is_directory=True)
+    _ = capsys.readouterr()
+    argv = [
+        "evidence-rm",
+        "lead-merge",
+        "--file",
+        rel.format(outside=outside),
+    ]
+    assert work.main(argv) == 1
+    assert capsys.readouterr().err == f"work: {reason.format(outside=outside)}\n"
+    assert outside.read_text(encoding="utf-8") == "outside\n"
+    assert sorted(work.evidence_files(evidence)) == ["keep.txt", "link", "sub/drop.txt"]
+    assert work.evidence_tombstones(repo) == []
+    assert _evidence_entries(repo, "lead-merge") == []
+
+
+@pytest.mark.parametrize(
+    ("linked", "held_now"),
+    [(False, ("file", "updated proof\n")), (True, ("symlink", "./base.txt"))],
+    ids=["file", "symlink"],
+)
 def test_a_file_atomically_saved_during_its_trash_move_is_restored_as_itself(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     linked: bool,
+    held_now: tuple[str, str],
 ) -> None:
     evidence = tmp_path / "evidence"
     held = evidence / "proof.txt"
@@ -2802,20 +2875,21 @@ def test_a_file_atomically_saved_during_its_trash_move_is_restored_as_itself(
     restored = held.lstat()
     assert (restored.st_dev, restored.st_ino) == (updated.st_dev, updated.st_ino)
     assert list(trash.iterdir()) == []
-    if linked:
-        assert held.is_symlink()
-        assert work.link_text(held) == "./base.txt"
-        assert base.read_text(encoding="utf-8") == "base\n"
-    else:
-        assert held.read_text(encoding="utf-8") == "updated proof\n"
+    assert _held_entry(held) == held_now
+    assert base.read_text(encoding="utf-8") == "base\n"
 
 
-@pytest.mark.parametrize("recreated", [False, True], ids=["link-refused", "path-recreated"])
+@pytest.mark.parametrize(
+    ("recreated", "held_after"),
+    [(False, None), (True, "new current proof\n")],
+    ids=["link-refused", "path-recreated"],
+)
 def test_failed_trash_recovery_preserves_the_saved_file_and_any_recreated_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     recreated: bool,
+    held_after: str | None,
 ) -> None:
     evidence = tmp_path / "evidence"
     held = _write(evidence / "proof.txt", "first\n")
@@ -2843,10 +2917,7 @@ def test_failed_trash_recovery_preserves_the_saved_file_and_any_recreated_file(
         _ = work.move_evidence_file(evidence, held.name, state, lambda: trash)
     assert f"it stays in {trash / held.name}" in str(caught.value)
     assert (trash / held.name).read_text(encoding="utf-8") == "saved proof\n"
-    if recreated:
-        assert held.read_text(encoding="utf-8") == "new current proof\n"
-    else:
-        assert not held.exists()
+    assert _text_or_none(held) == held_after
 
 
 def test_evidence_rm_refuses_a_stem_a_name_still_uses_and_waits_for_the_fleet_lock(
@@ -2950,17 +3021,9 @@ def test_evidence_rm_adopt_missing_builds_the_record_from_peer_manifests_and_ref
     assert len(work.evidence_tombstones(repo)) == count
 
 
-def test_an_evidence_deletion_on_a_replica_is_refused_and_removes_nothing(
-    repo: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Evidence goes from the copy's home: a replica's record would trash what the home writes."""
-    path = _new("spike-mirror")
-    _make_replica(path)
-    _age(path)
-    proof = _write(_evidence(repo, "spike-mirror") / "proof.txt", "proof\n")
-    _ = capsys.readouterr()
-    for argv in (
+@pytest.mark.parametrize(
+    "argv",
+    [
         [
             "rm",
             "spike-mirror",
@@ -2969,11 +3032,25 @@ def test_an_evidence_deletion_on_a_replica_is_refused_and_removes_nothing(
         ],
         ["rm", "spike-mirror", "--evidence"],
         ["evidence-rm", "spike-mirror"],
-    ):
-        assert work.main(argv) == 1
-        error = capsys.readouterr().err
-        assert "spike-mirror here is a replica of rio-mac's copy" in error, argv
-        assert "evidence is deleted from the copy's home: run it there" in error, argv
+    ],
+    ids=["rm-discard-evidence", "rm-evidence", "evidence-rm"],
+)
+def test_an_evidence_deletion_on_a_replica_is_refused_and_removes_nothing(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    """Evidence goes from the copy's home: a replica's record would trash what the home writes."""
+    path = _new("spike-mirror")
+    _make_replica(path)
+    _age(path)
+    proof = _write(_evidence(repo, "spike-mirror") / "proof.txt", "proof\n")
+    _ = capsys.readouterr()
+    assert work.main(argv) == 1
+    assert capsys.readouterr().err == (
+        "work: evidence spike-mirror: spike-mirror here is a replica of rio-mac's copy; "
+        "evidence is deleted from the copy's home: run it there\n"
+    )
     assert path.is_dir()
     assert proof.is_file()
     assert work.evidence_tombstones(repo) == []
@@ -2982,9 +3059,15 @@ def test_an_evidence_deletion_on_a_replica_is_refused_and_removes_nothing(
     assert proof.is_file()
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [["rm", "spike-left", "--evidence"], ["evidence-rm", "spike-left"]],
+    ids=["rm-evidence", "evidence-rm"],
+)
 def test_an_evidence_deletion_refuses_the_pins_a_discarded_replica_left(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
+    argv: list[str],
 ) -> None:
     """Pins left under a replica's name are its home's: this machine cannot vouch for them."""
     path = _new("spike-left")
@@ -2996,11 +3079,11 @@ def test_an_evidence_deletion_refuses_the_pins_a_discarded_replica_left(
     assert work.main(["rm", "spike-left", "--discard"]) == 0
     assert set(_pins(repo)["spike-left"]) == {"save-1"}
     _ = capsys.readouterr()
-    for argv in (["rm", "spike-left", "--evidence"], ["evidence-rm", "spike-left"]):
-        assert work.main(argv) == 1
-        error = capsys.readouterr().err
-        assert "spike-left here is a replica of another machine's copy" in error, argv
-        assert "evidence is deleted from the copy's home: run it there" in error, argv
+    assert work.main(argv) == 1
+    assert capsys.readouterr().err == (
+        "work: evidence spike-left: spike-left here is a replica of another machine's copy; "
+        "evidence is deleted from the copy's home: run it there\n"
+    )
     assert proof.is_file()
     assert set(_pins(repo)["spike-left"]) == {"save-1"}
     assert work.evidence_tombstones(repo) == []
@@ -3040,12 +3123,17 @@ def test_evidence_restore_moves_the_files_back_with_a_fresh_mtime_no_record_hold
     assert work.main(["evidence-restore", "lead-merge"]) == 1
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["file", "symlink"])
+@pytest.mark.parametrize(
+    ("linked", "restored"),
+    [(False, ("file", "restored proof\n")), (True, ("symlink", "{independent}"))],
+    ids=["file", "symlink"],
+)
 def test_evidence_restore_freshens_the_trash_entry_before_publishing_its_identity(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     linked: bool,
+    restored: tuple[str, str],
 ) -> None:
     _ = work.ensure_sentinel(repo)
     entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
@@ -3076,22 +3164,45 @@ def test_evidence_restore_freshens_the_trash_entry_before_publishing_its_identit
     after = target.lstat()
     assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
     assert not entry.exists()
-    if linked:
-        assert target.is_symlink()
-        assert work.link_text(target) == str(independent)
-    else:
-        assert target.read_text(encoding="utf-8") == "restored proof\n"
+    kind, text = restored
+    assert _held_entry(target) == (kind, text.format(independent=independent))
     assert independent.read_text(encoding="utf-8") == "independent\n"
     assert independent.stat().st_mtime_ns == independent_before.st_mtime_ns
 
 
-@pytest.mark.parametrize("collision", ["a.txt", "b.txt"])
+@pytest.mark.parametrize(
+    (
+        "collision",
+        "count",
+        "restored",
+        "kept",
+    ),
+    [
+        (
+            "a.txt",
+            0,
+            {"a.txt": "ordinary local save\n"},
+            {"a.txt": "restore a.txt\n", "b.txt": "restore b.txt\n", "c.txt": "restore c.txt\n"},
+        ),
+        (
+            "b.txt",
+            1,
+            {"a.txt": "restore a.txt\n", "b.txt": "ordinary local save\n"},
+            {"b.txt": "restore b.txt\n", "c.txt": "restore c.txt\n"},
+        ),
+    ],
+    ids=["a.txt", "b.txt"],
+)
 def test_evidence_restore_preserves_an_ordinary_save_after_the_initial_preflight(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     collision: str,
+    count: int,
+    restored: dict[str, str],
+    kept: dict[str, str],
 ) -> None:
+    """The local save stays where the restore met it; the rest of the trash is kept unpublished."""
     _ = work.ensure_sentinel(repo)
     entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
     for name in ("a.txt", "b.txt", "c.txt"):
@@ -3111,7 +3222,6 @@ def test_evidence_restore_preserves_an_ordinary_save_after_the_initial_preflight
     monkeypatch.setattr(os, "link", saving)
     assert work.main(["evidence-restore", entry.name]) == 1
     error = capsys.readouterr().err
-    count = 0 if collision == "a.txt" else 1
     assert f"{count} of 3 files published" in error
     assert f"could not restore {collision}" in error
     assert f"remaining trash files are kept in {entry}" in error
@@ -3122,20 +3232,40 @@ def test_evidence_restore_preserves_an_ordinary_save_after_the_initial_preflight
     assert (evidence / collision).read_text(encoding="utf-8") == "ordinary local save\n"
     retained = source.lstat()
     assert (retained.st_dev, retained.st_ino) == (original.st_dev, original.st_ino)
-    assert source.read_text(encoding="utf-8") == f"restore {collision}\n"
-    assert (entry / "c.txt").read_text(encoding="utf-8") == "restore c.txt\n"
-    assert not (evidence / "c.txt").exists()
-    if count:
-        assert (evidence / "a.txt").read_text(encoding="utf-8") == "restore a.txt\n"
-        assert not (entry / "a.txt").exists()
+    assert (_texts(evidence), _texts(entry)) == (restored, kept)
 
 
-@pytest.mark.parametrize("stage", ["publication", "trash-unlink"])
+@pytest.mark.parametrize(
+    (
+        "stage",
+        "count",
+        "reported",
+        "restored",
+    ),
+    [
+        (
+            "publication",
+            1,
+            "could not restore b.txt",
+            {"a.txt": "restore a.txt\n"},
+        ),
+        (
+            "trash-unlink",
+            2,
+            "b.txt was published but its trash link could not be removed",
+            {"a.txt": "restore a.txt\n", "b.txt": "later local save\n"},
+        ),
+    ],
+    ids=["publication", "trash-unlink"],
+)
 def test_evidence_restore_reports_partial_errors_and_keeps_recoverable_trash(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     stage: str,
+    count: int,
+    reported: str,
+    restored: dict[str, str],
 ) -> None:
     _ = work.ensure_sentinel(repo)
     entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
@@ -3159,20 +3289,13 @@ def test_evidence_restore_reports_partial_errors_and_keeps_recoverable_trash(
     monkeypatch.setattr(Path, "unlink", removing)
     assert work.main(["evidence-restore", entry.name]) == 1
     error = capsys.readouterr().err
-    count = 1 if stage == "publication" else 2
     assert f"{count} of 3 files published" in error
     assert f"remaining trash files are kept in {entry}" in error
-    assert (evidence / "a.txt").read_text(encoding="utf-8") == "restore a.txt\n"
-    assert not (entry / "a.txt").exists()
-    assert (entry / "b.txt").read_text(encoding="utf-8") == "restore b.txt\n"
-    assert (entry / "c.txt").read_text(encoding="utf-8") == "restore c.txt\n"
-    assert not (evidence / "c.txt").exists()
-    if stage == "publication":
-        assert "could not restore b.txt" in error
-        assert not (evidence / "b.txt").exists()
-    else:
-        assert "b.txt was published but its trash link could not be removed" in error
-        assert (evidence / "b.txt").read_text(encoding="utf-8") == "later local save\n"
+    assert reported in error
+    assert (_texts(evidence), _texts(entry)) == (
+        restored,
+        {"b.txt": "restore b.txt\n", "c.txt": "restore c.txt\n"},
+    )
 
 
 # --------------------------------------------------------------------------------------------
@@ -3316,13 +3439,20 @@ def test_gc_deletes_a_sealed_trash_folder_and_reports_one_it_cannot(
     assert "cannot delete trash spike-a-stuck-1-999998" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("command", ["rm", "gc"])
+@pytest.mark.parametrize(
+    ("argv", "freed_removed"),
+    [(["rm", "fix-a-stuck"], False), (["gc"], True)],
+    ids=["rm", "gc"],
+)
 def test_a_copy_the_trash_cannot_delete_is_reported_and_the_rest_still_runs(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    command: str,
+    argv: list[str],
+    *,
+    freed_removed: bool,
 ) -> None:
+    """``gc`` goes on to the next landed copy; ``rm`` of the stuck one leaves the other alone."""
     stuck = _new("fix-a-stuck")
     _ = _write(stuck / "gone.txt", "edited\n")
     assert work.main(["land", "fix-a-stuck"]) == 0
@@ -3339,15 +3469,16 @@ def test_a_copy_the_trash_cannot_delete_is_reported_and_the_rest_still_runs(
 
     monkeypatch.setattr(work, "delete_tree", refusing)
     _ = capsys.readouterr()
-    assert work.main([command] if command == "gc" else [command, "fix-a-stuck"]) == 1
+    assert work.main(argv) == 1
     captured = capsys.readouterr()
     assert "fix-a-stuck: removed, but cannot delete" in captured.err
     assert "Operation not permitted; it stays in .work/trash" in captured.err
     assert not stuck.exists()
     assert [entry.name[:12] for entry in (repo / ".work" / "trash").iterdir()] == ["fix-a-stuck-"]
-    assert freed.is_dir() == (command == "rm")
-    if command == "gc":
-        assert "removed fix-b-freed (landed)" in captured.out
+    assert (freed.exists(), "removed fix-b-freed (landed)" in captured.out) == (
+        not freed_removed,
+        freed_removed,
+    )
 
 
 def test_delete_tree_unlinks_a_symlink_at_its_top_and_never_touches_the_target(
@@ -3672,11 +3803,16 @@ def test_rm_removes_a_worktree_whose_head_a_shared_side_branch_holds(repo: Path)
     assert _git_out(repo, "rev-parse", "refs/heads/side").strip() == head
 
 
-@pytest.mark.parametrize("held_by", ["HEAD", "refs/bisect/bad"])
+@pytest.mark.parametrize(
+    ("held_by", "shown"),
+    [("HEAD", "its HEAD"), ("refs/bisect/bad", "its ref refs/bisect/bad")],
+    ids=["HEAD", "refs/bisect/bad"],
+)
 def test_rm_and_gc_refuse_a_gone_worktree_folder_whose_head_or_ref_nothing_keeps(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     held_by: str,
+    shown: str,
 ) -> None:
     path = _new("spike-gone", "--worktree")
     start = _git_out(path, "rev-parse", "HEAD").strip()
@@ -3692,7 +3828,6 @@ def test_rm_and_gc_refuse_a_gone_worktree_folder_whose_head_or_ref_nothing_keeps
     assert "keep spike-gone" in capsys.readouterr().out
     assert work.main(["gc"]) == 1
     assert work.main(["rm", "spike-gone"]) == 1
-    shown = "its HEAD" if held_by == "HEAD" else f"its ref {held_by}"
     assert f"{shown} {head[:12]}" in capsys.readouterr().err
     assert admin.is_dir()
     assert work.main(["rm", "--discard", "spike-gone"]) == 0
@@ -3833,8 +3968,9 @@ def test_run_uses_the_copy_its_venv_and_a_scrubbed_environment(
     assert env["PROJECT_ROOT"] == str(path.resolve())
     assert env["FAKESHOP_PG_DSN"] == "postgres://u:p@localhost:5432/dsfw_bench_run"
     assert env["KEPT"] == "yes"
-    for scrubbed in ("PYTHONPATH", "DIRENV_DIR", "DJANGO_SETTINGS_MODULE"):
-        assert scrubbed not in env
+    assert [
+        name for name in ("PYTHONPATH", "DIRENV_DIR", "DJANGO_SETTINGS_MODULE") if name in env
+    ] == []
     root = path.resolve()
     assert f"work: run bench-run in {root} (.venv {root / '.venv'})\n" in captured.err
     assert "work: run" not in captured.out
@@ -4323,9 +4459,11 @@ def test_a_skip_worktree_copy_is_refused_by_save_and_by_rm(
     _ = repo
 
 
+@pytest.mark.parametrize("mode", [["--dry-run"], []], ids=["dry-run", "run"])
 def test_gc_reports_keeping_a_landed_copy_whose_landed_path_main_later_changed(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
+    mode: list[str],
 ) -> None:
     path = _new("fix-moved")
     _ = _write(path / "gone.txt", "landed\n")
@@ -4335,11 +4473,8 @@ def test_gc_reports_keeping_a_landed_copy_whose_landed_path_main_later_changed(
     _ = _git_out(repo, "commit", "-q", "-am", "a later commit")
     _age(path)
     _ = capsys.readouterr()
-    for mode in (["--dry-run"], []):
-        assert work.main(["gc", *mode]) == 0
-        assert "keep fix-moved: the shared HEAD does not hold its landing" in (
-            capsys.readouterr().out
-        )
+    assert work.main(["gc", *mode]) == 0
+    assert "keep fix-moved: the shared HEAD does not hold its landing" in capsys.readouterr().out
     assert path.is_dir()
 
 
@@ -4393,11 +4528,11 @@ def test_a_landing_the_pins_record_without_the_marker_lists_landed_and_gc_remove
     _drop_marker(path)
     assert _listed_state("fix-unmarked", capsys) == "landed"
     _age(path)
-    for mode in (["--dry-run"], []):
-        assert work.main(["gc", *mode]) == 0
-        assert "keep fix-unmarked: the shared HEAD does not hold its landing" in (
-            capsys.readouterr().out
-        )
+    kept = "keep fix-unmarked: the shared HEAD does not hold its landing"
+    assert work.main(["gc", "--dry-run"]) == 0
+    assert kept in capsys.readouterr().out
+    assert work.main(["gc"]) == 0
+    assert kept in capsys.readouterr().out
     _ = _git_out(repo, "commit", "-q", "-am", "the maintainer commits the landing")
     _ = _write(path / "gone.txt", "edited\n")
     assert work.main(["gc", "--dry-run"]) == 0
@@ -4408,11 +4543,22 @@ def test_a_landing_the_pins_record_without_the_marker_lists_landed_and_gc_remove
     assert not path.exists()
 
 
-@pytest.mark.parametrize("pins_held", ["unrecorded", "foreign", "moved"])
+@pytest.mark.parametrize("mode", [["--dry-run"], []], ids=["dry-run", "run"])
+@pytest.mark.parametrize(
+    ("pins_held", "problems"),
+    [
+        ("unrecorded", "refs/work/{name}/landed, refs/work/{name}/landed-copy are"),
+        ("foreign", "refs/work/{name}/landed, refs/work/{name}/landed-copy are"),
+        ("moved", "refs/work/{name}/landed-copy is"),
+    ],
+    ids=["unrecorded", "foreign", "moved"],
+)
 def test_gc_keeps_a_marked_copy_whose_landing_pins_are_not_its_own(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     pins_held: str,
+    problems: str,
+    mode: list[str],
 ) -> None:
     """``gc`` reads the landing through the pins ``land`` attributes, never the marker alone."""
     name = f"fix-{pins_held}"
@@ -4442,18 +4588,13 @@ def test_gc_keeps_a_marked_copy_whose_landing_pins_are_not_its_own(
         copy = work.locate(repo, name)
         work.write_note(path, copy.form, {"landed": "0" * 40, "landedtree": "0" * 40})
         _plant(repo, name, work.LANDED_PIN)
-    problems = (
-        f"refs/work/{name}/landed-copy is"
-        if pins_held == "moved"
-        else f"refs/work/{name}/landed, refs/work/{name}/landed-copy are"
-    )
     assert _listed_state(name, capsys) == "landed"
     _age(path)
-    for mode in (["--dry-run"], []):
-        assert work.main(["gc", *mode]) == 0
-        assert f"keep {name}: {problems} missing, not this copy's, or incomplete" in (
-            capsys.readouterr().out
-        )
+    assert work.main(["gc", *mode]) == 0
+    assert (
+        f"keep {name}: {problems.format(name=name)} missing, not this copy's, or incomplete"
+        in (capsys.readouterr().out)
+    )
     assert path.is_dir()
 
 
@@ -4509,9 +4650,47 @@ def test_a_symlinked_clone_is_listed_unsafe_and_never_touched(
     assert work.main(["list", "--json"]) == 0
     rows = json_list(json_loads(capsys.readouterr().out))
     assert [json_at(row, "state") for row in rows] == ["unsafe"]
-    for command in (["save", "fix-link"], ["land", "fix-link"], ["rm", "fix-link", "--discard"]):
-        assert work.main(command) == 1
     assert other.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("argv", "reason"),
+    [
+        (
+            ["save", "fix-link"],
+            "work: copy 'fix-link' is unsafe, never touched: {clones}/fix-link is a symlink\n",
+        ),
+        (
+            ["land", "fix-link"],
+            "work: copy 'fix-link' is unsafe, never touched: {clones}/fix-link is a symlink\n",
+        ),
+        (
+            ["rm", "fix-link", "--discard"],
+            "work: fix-link: not removed: unsafe, never touched: {clones}/fix-link is a symlink\n",
+        ),
+    ],
+    ids=["save", "land", "rm-discard"],
+)
+def test_save_land_and_rm_refuse_a_symlinked_clone_and_leave_its_target(
+    repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    reason: str,
+) -> None:
+    other = tmp_path / "other"
+    _ = _git_out(tmp_path, "init", "-q", "-b", "main", str(other))
+    _ = _git_out(other, "commit", "-q", "--allow-empty", "-m", "outside")
+    _ = _git_out(other, "remote", "add", "parent", "https://example.invalid/repo")
+    clones = repo / ".work" / "clones"
+    clones.mkdir(parents=True)
+    (clones / "fix-link").symlink_to(other, target_is_directory=True)
+    head = _git_out(other, "rev-parse", "HEAD")
+    _ = capsys.readouterr()
+    assert work.main(argv) == 1
+    assert capsys.readouterr().err == reason.format(clones=clones, other=other)
+    assert other.is_dir()
+    assert _git_out(other, "rev-parse", "HEAD") == head
 
 
 # --------------------------------------------------------------------------------------------
@@ -4935,22 +5114,25 @@ def test_an_unreadable_login_process_in_another_cgroup_is_a_gap(
         "empty-cmdline",
     ],
 )
+@pytest.mark.parametrize("shut", [True, False], ids=["others-shut-out", "others-may-enter"])
 def test_a_proc_census_with_an_unknown_own_unreadable_process_names_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     comm: str,
     cmdline: bytes,
     shown: str,
+    *,
+    shut: bool,
 ) -> None:
     target = tmp_path / "copy"
     target.mkdir()
     proc = _fake_proc(tmp_path, target, with_self=True)
     _fake_process(proc, 78, tmp_path, comm, cmdline)
     _hide_cwd(monkeypatch, proc / "78", os.getuid())
-    for shut in (True, False):
-        found = work._proc_users(proc, target, others_shut_out=shut)
-        assert isinstance(found, work.CensusGap)
-        assert found.reason.startswith(f"cannot read the working folder of pid 78 ({shown}), ")
+    assert work._proc_users(proc, target, others_shut_out=shut) == work.CensusGap(
+        f"cannot read the working folder of pid 78 ({shown}), "
+        "one of this user's own processes that is not a known login daemon",
+    )
 
 
 @pytest.mark.parametrize(
@@ -5051,12 +5233,17 @@ def test_a_patch_that_does_not_apply_writes_no_path_at_all(
     assert "landed" not in work.locate(repo, "fix-conflict").note
 
 
-@pytest.mark.parametrize("moment", ["detach", "commit", "edit"])
+@pytest.mark.parametrize(
+    ("moment", "expected_core"),
+    [("detach", "CORE = 2\n"), ("commit", "CORE = 2\n"), ("edit", "CORE = theirs\n")],
+    ids=["detach", "commit", "edit"],
+)
 def test_land_rolls_back_when_the_shared_checkout_moves_while_it_writes(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     moment: str,
+    expected_core: str,
 ) -> None:
     path = _new("fix-moving")
     _ = _write(path / "gone.txt", "from copy\n")
@@ -5085,7 +5272,6 @@ def test_land_rolls_back_when_the_shared_checkout_moves_while_it_writes(
     assert work.main(["land", "fix-moving"]) == 1
     assert "rolled back" in capsys.readouterr().err
     assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
-    expected_core = "CORE = theirs\n" if moment == "edit" else "CORE = 2\n"
     assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == expected_core
     assert "landed" not in work.locate(repo, "fix-moving").note
     assert not (repo / ".work" / "land-journal.json").exists()
@@ -5502,14 +5688,8 @@ work.main(["land", "fix-crash"])
 """
 
 
-@pytest.mark.parametrize("recoverer", ["repair", "land"])
-def test_a_land_killed_mid_write_is_undone_by_the_next_repair_or_land(
-    repo: Path,
-    recoverer: str,
-) -> None:
-    path = _new("fix-crash")
-    (path / "gone.txt").unlink()
-    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+def _crash_land(repo: Path) -> None:
+    """Run ``land fix-crash`` in a child killed after its first journaled write."""
     crashed = subprocess.run(
         [
             sys.executable,
@@ -5524,16 +5704,28 @@ def test_a_land_killed_mid_write_is_undone_by_the_next_repair_or_land(
     assert crashed.returncode == 91
     assert not (repo / "gone.txt").exists()
     assert (repo / ".work" / "land-journal.json").is_file()
-    if recoverer == "repair":
-        assert work.main(["repair"]) == 0
-        assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
-        assert not (repo / ".work" / "land-journal.json").exists()
-    else:
-        _ = _write(path / "gone.txt", "to delete\n")
-        assert work.main(["land", "fix-crash"]) == 0
-        assert not (repo / ".work" / "land-journal.json").exists()
-        assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
-        assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == "CORE = 3\n"
+
+
+def test_a_land_killed_mid_write_is_undone_by_the_next_repair(repo: Path) -> None:
+    path = _new("fix-crash")
+    (path / "gone.txt").unlink()
+    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+    _crash_land(repo)
+    assert work.main(["repair"]) == 0
+    assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
+    assert not (repo / ".work" / "land-journal.json").exists()
+
+
+def test_a_land_killed_mid_write_is_undone_by_the_next_land_before_it_lands(repo: Path) -> None:
+    path = _new("fix-crash")
+    (path / "gone.txt").unlink()
+    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+    _crash_land(repo)
+    _ = _write(path / "gone.txt", "to delete\n")
+    assert work.main(["land", "fix-crash"]) == 0
+    assert not (repo / ".work" / "land-journal.json").exists()
+    assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
+    assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == "CORE = 3\n"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 folder")
@@ -5678,11 +5870,38 @@ def test_rm_refuses_when_a_pinned_snapshot_lost_an_object(
     assert path.is_dir()
 
 
-@pytest.mark.parametrize("shape", ["nested", "submodule"])
+NESTED_REFUSAL = (
+    "{path} holds a nested repository or submodule at {at}; "
+    "its uncommitted work cannot be saved or landed"
+)
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("save", "work: " + NESTED_REFUSAL + "\n"),
+        ("land", "work: " + NESTED_REFUSAL + "\n"),
+        (
+            "rm",
+            "work: spike-nested: not removed: its content cannot be read ("
+            + NESTED_REFUSAL
+            + "); pass --discard\n",
+        ),
+    ],
+    ids=["save", "land", "rm"],
+)
+@pytest.mark.parametrize(
+    ("shape", "at"),
+    [("nested", "nested/"), ("submodule", "nested")],
+    ids=["nested", "submodule"],
+)
 def test_a_copy_holding_a_nested_repository_is_refused_by_save_land_and_rm(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
     shape: str,
+    at: str,
+    command: str,
+    reason: str,
 ) -> None:
     path = _new("spike-nested")
     nested = path / "nested"
@@ -5693,13 +5912,13 @@ def test_a_copy_holding_a_nested_repository_is_refused_by_save_land_and_rm(
         _ = _git_out(nested, "commit", "-q", "-m", "inner")
         _ = _git_out(path, "add", "nested")
         _ = _write(nested / "data", "edited after the inner commit\n")
-    for command in (["save", "spike-nested"], ["land", "spike-nested"]):
-        assert work.main(command) == 1
-        assert "nested repository" in capsys.readouterr().err
+    held = (nested / "data").read_text(encoding="utf-8")
     _age(path)
-    assert work.main(["rm", "spike-nested"]) == 1
-    assert nested.is_dir()
-    _ = repo
+    _ = capsys.readouterr()
+    assert work.main([command, "spike-nested"]) == 1
+    assert capsys.readouterr().err == reason.format(path=path, at=at)
+    assert (nested / "data").read_text(encoding="utf-8") == held
+    assert "save-1" not in _pins(repo)["spike-nested"]
 
 
 # --------------------------------------------------------------------------------------------
@@ -5908,8 +6127,10 @@ def test_a_copy_whose_note_names_a_former_hostname_is_this_machines_home_copy(
     hostless = _new("spike-old-host")
     _ = work._git(hostless, "config", "--local", "--unset", f"{work.NOTE_SECTION}.home")
     work.write_note(hostless, "clone", {"host": "Riordens-MacBook-Air.local"})
-    for path in (old, hostless):
-        assert work.home_of(work._config_values(path, "--local")) == "rio-air"
+    assert [work.home_of(work._config_values(path, "--local")) for path in (old, hostless)] == [
+        "rio-air",
+        "rio-air",
+    ]
     _age(old)
     assert work.main(["rm", "spike-old-home"]) == 0
     [grave] = work.tombstones(repo)
@@ -5985,18 +6206,30 @@ def _make_replica(path: Path, home: str = "rio-mac") -> None:
     work.write_note(path, "clone", {"replica": "true", "home": home})
 
 
+@pytest.mark.parametrize(
+    ("command", "verb"),
+    [
+        ("save", "save"),
+        ("land", "land"),
+        ("rm", "remove (or `rm --discard`, which drops the replica alone)"),
+    ],
+    ids=["save", "land", "rm"],
+)
 def test_save_land_and_rm_refuse_a_replica_and_name_its_home(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
+    command: str,
+    verb: str,
 ) -> None:
     path = _new("spike-replica")
     _ = _write(path / "gone.txt", "edited on the replica\n")
     _make_replica(path)
-    for command in ("save", "land", "rm"):
-        assert work.main([command, "spike-replica"]) == 1
-        error = capsys.readouterr().err
-        assert "spike-replica is a replica of rio-mac's copy" in error
-        assert "fleet_sync.py handoff spike-replica" in error
+    _ = capsys.readouterr()
+    assert work.main([command, "spike-replica"]) == 1
+    assert capsys.readouterr().err == (
+        f"work: spike-replica is a replica of rio-mac's copy: {verb} it on rio-mac, or move its "
+        "home here first (`uv run python docs/fleet/scripts/fleet_sync.py handoff spike-replica`)\n"
+    )
     assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
     assert "save-1" not in _pins(repo).get("spike-replica", {})
     _age(path)

@@ -656,8 +656,49 @@ def test_lease_syncs_a_new_copy_once_reuses_it_with_its_edits_and_fresh_resyncs_
 
 
 @pytest.mark.parametrize(
-    "how",
+    (
+        "bound_before",
+        "released",
+        "role",
+        "fresh",
+        "planted_kept",
+        "target_syncs",
+    ),
     [
+        (
+            False,
+            [],
+            "perf-1",
+            False,
+            False,
+            1,
+        ),
+        (
+            True,
+            ["slot-2 review/pkg/a.py/perf-1"],
+            "perf-2",
+            False,
+            False,
+            2,
+        ),
+        (
+            True,
+            [],
+            "perf-1",
+            True,
+            False,
+            2,
+        ),
+        (
+            True,
+            [],
+            "perf-1",
+            False,
+            True,
+            1,
+        ),
+    ],
+    ids=[
         "first-bind",
         "rebind",
         "fresh",
@@ -667,7 +708,13 @@ def test_lease_syncs_a_new_copy_once_reuses_it_with_its_edits_and_fresh_resyncs_
 def test_a_resync_removes_its_copies_proof_state_and_leaves_every_other_copies(
     layout: workspace.Layout,
     syncs: _Syncs,
-    how: str,
+    *,
+    bound_before: bool,
+    released: list[str],
+    role: str,
+    fresh: bool,
+    planted_kept: bool,
+    target_syncs: int,
 ) -> None:
     # A proof killed mid-mutation leaves a marker that refuses every later proof in its copy;
     # a resync mirrors the shared tree's bytes over that mutation, so the marker goes with it.
@@ -675,44 +722,34 @@ def test_a_resync_removes_its_copies_proof_state_and_leaves_every_other_copies(
         pass
     kept = _plant_proof_state(other.directory)
     target = layout.slot_dir("slot-2")
-    if how != "first-bind":
+    if bound_before:
         with workspace.lease(layout, _address("perf-1")):
             pass
-    if how == "rebind":
-        assert workspace.release(layout, "pkg/a.py", roles=["perf-1"]) == [
-            "slot-2 review/pkg/a.py/perf-1",
-        ]
+    releasing: list[str] = []
+    if released:
+        releasing = workspace.release(layout, "pkg/a.py", roles=["perf-1"])
     planted = _plant_proof_state(target)
-    role = "perf-2" if how == "rebind" else "perf-1"
 
-    with workspace.lease(layout, _address(role), fresh=how == "fresh") as held:
+    with workspace.lease(layout, _address(role), fresh=fresh) as held:
         pass
 
+    assert releasing == released
     assert held.directory == target
-    assert planted.exists() is (how == "reuse")
-    assert syncs.count(target) == (1 if how in {"first-bind", "reuse"} else 2)
+    assert planted.exists() is planted_kept
+    assert syncs.count(target) == target_syncs
     assert (kept / prove_failability.ACTIVE_MARKER_NAME).is_file()
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        "restored",
-        "two-restored",
-        "pristine-missing",
-        "unreadable-marker",
-        "copy-root",
-    ],
-)
+@pytest.mark.parametrize("venv_count", [1, 2], ids=["restored", "two-restored"])
 def test_a_resync_restores_a_killed_proofs_venv_mutation_before_it_drops_the_marker(
     layout: workspace.Layout,
     syncs: _Syncs,
-    case: str,
+    venv_count: int,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # The mirror keeps ``.venv``, so a killed proof's mutation there survives the resync: the
     # marker's pristine copy is its only restore source and goes only once every file it names
-    # there is restored. A marker that cannot be honoured is kept, never a failed resync.
+    # there is restored.
     del syncs
     with workspace.lease(layout, _address("perf-1")) as held:
         pass
@@ -721,7 +758,7 @@ def test_a_resync_restores_a_killed_proofs_venv_mutation_before_it_drops_the_mar
     pristine = state / prove_failability.PRISTINE_DIRECTORY_NAME
     venv_files = [
         _write(copy / ".venv" / "lib" / "site" / f"mod{index}.py", "mutated\n")
-        for index in range(2 if case == "two-restored" else 1)
+        for index in range(venv_count)
     ]
     package_file = _write(copy / PACKAGE / "core.py", "MUTATED\n")
     files = [
@@ -729,16 +766,62 @@ def test_a_resync_restores_a_killed_proofs_venv_mutation_before_it_drops_the_mar
         for path in venv_files
     ]
     for path in venv_files:
-        if case != "pristine-missing":
-            _write(pristine / f"{path.name}.pristine", "original\n")
+        _write(pristine / f"{path.name}.pristine", "original\n")
     _write(pristine / "core.py.pristine", "CORE = 2\n")
     files.append(
         {"mutated_file": str(package_file), "restore_from": str(pristine / "core.py.pristine")},
     )
-    if case == "copy-root":
+    _write(state / prove_failability.ACTIVE_MARKER_NAME, json.dumps({"files": files}))
+    capsys.readouterr()
+
+    with workspace.lease(layout, _address("perf-1"), fresh=True):
+        pass
+
+    assert capsys.readouterr().err == ""
+    assert package_file.read_text(encoding="utf-8") == "CORE = 2\n"
+    assert _statuses(layout) == {"slot-1": "ready"}
+    assert [path.read_text(encoding="utf-8") for path in venv_files] == [
+        "original\n",
+    ] * venv_count
+    assert not state.exists()
+
+
+@pytest.mark.parametrize(
+    ("pristine_written", "names_the_copy_root", "marker_readable"),
+    [(False, False, True), (True, False, False), (True, True, True)],
+    ids=["pristine-missing", "unreadable-marker", "copy-root"],
+)
+def test_a_resync_keeps_a_killed_proofs_marker_it_cannot_honour_and_names_it(
+    layout: workspace.Layout,
+    syncs: _Syncs,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    pristine_written: bool,
+    names_the_copy_root: bool,
+    marker_readable: bool,
+) -> None:
+    # A marker whose pristine copy is gone, that does not parse, or that names the copy root
+    # is kept with a one-line note, never a failed resync: the tree's own files are mirrored
+    # back all the same, and the ``.venv`` file it names stays as the proof left it.
+    del syncs
+    with workspace.lease(layout, _address("perf-1")) as held:
+        pass
+    copy = held.directory.resolve()
+    state = prove_failability.tree_state_directory(copy)
+    pristine = state / prove_failability.PRISTINE_DIRECTORY_NAME
+    venv_file = _write(copy / ".venv" / "lib" / "site" / "mod0.py", "mutated\n")
+    package_file = _write(copy / PACKAGE / "core.py", "MUTATED\n")
+    files = [
+        {"mutated_file": str(venv_file), "restore_from": str(pristine / "mod0.py.pristine")},
+        {"mutated_file": str(package_file), "restore_from": str(pristine / "core.py.pristine")},
+    ]
+    if pristine_written:
+        _write(pristine / "mod0.py.pristine", "original\n")
+    _write(pristine / "core.py.pristine", "CORE = 2\n")
+    if names_the_copy_root:
         files.append({"mutated_file": str(copy), "restore_from": str(pristine / "x")})
     marker = state / prove_failability.ACTIVE_MARKER_NAME
-    _write(marker, "{not json" if case == "unreadable-marker" else json.dumps({"files": files}))
+    _write(marker, json.dumps({"files": files}) if marker_readable else "{not json")
     capsys.readouterr()
 
     with workspace.lease(layout, _address("perf-1"), fresh=True):
@@ -747,19 +830,11 @@ def test_a_resync_restores_a_killed_proofs_venv_mutation_before_it_drops_the_mar
     err = capsys.readouterr().err
     assert package_file.read_text(encoding="utf-8") == "CORE = 2\n"
     assert _statuses(layout) == {"slot-1": "ready"}
-    if case in {"restored", "two-restored"}:
-        assert [path.read_text(encoding="utf-8") for path in venv_files] == [
-            "original\n",
-        ] * len(venv_files)
-        assert not state.exists()
-        assert err == ""
-    else:
-        assert marker.is_file()
-        assert err.startswith(f"workspace: kept live-mutation marker {marker}: ")
-        assert err.count("\n") == 1
-        assert "Traceback" not in err
-        if case == "pristine-missing":
-            assert venv_files[0].read_text(encoding="utf-8") == "mutated\n"
+    assert marker.is_file()
+    assert err.startswith(f"workspace: kept live-mutation marker {marker}: ")
+    assert err.count("\n") == 1
+    assert "Traceback" not in err
+    assert venv_file.read_text(encoding="utf-8") == "mutated\n"
 
 
 @pytest.mark.parametrize("kind", ["symlink", "other-owner"])
@@ -867,13 +942,18 @@ def test_a_manifest_gone_when_the_lease_reads_it_with_every_file_of_the_copy_res
     assert _statuses(layout) == {"slot-1": "ready"}
 
 
-@pytest.mark.parametrize("fresh", [False, True], ids=["first-sync", "fresh-sync"])
+@pytest.mark.parametrize(
+    ("fresh", "sync_count"),
+    [(False, 1), (True, 2)],
+    ids=["first-sync", "fresh-sync"],
+)
 def test_a_sync_that_dies_part_way_resyncs_on_the_next_run(
     layout: workspace.Layout,
     syncs: list[Path],
     monkeypatch: pytest.MonkeyPatch,
     *,
     fresh: bool,
+    sync_count: int,
 ) -> None:
     if fresh:
         with workspace.lease(layout, _address("perf-1")):
@@ -897,7 +977,7 @@ def test_a_sync_that_dies_part_way_resyncs_on_the_next_run(
 
     assert left == {"slot-1": "syncing"}
     assert syncs[-1] == held.directory
-    assert len(syncs) == (2 if fresh else 1)
+    assert len(syncs) == sync_count
     assert _statuses(layout) == {"slot-1": "ready"}
 
 
@@ -1272,17 +1352,21 @@ def test_runs_started_during_the_first_sync_reuse_its_copy_and_every_edit_since(
 ) -> None:
     actors.run("A", pauses=("sync",))
     assert actors.reached("A", "sync")
+    reached: list[bool] = []
     for name in queued:
         actors.run(name)
-        assert actors.reached(name, "bound")
+        reached.append(actors.reached(name, "bound"))
     actors.go("A", "sync")
 
     codes = [actors.finish(name)[0] for name in ["A", *queued]]
 
+    assert reached == [True] * len(queued)
     assert codes == [0] * (1 + len(queued))
     assert [actors.synced(name) for name in queued] == [False] * len(queued)
-    for name in queued:
-        assert "A" in cast("list[str]", cast("dict[str, object]", actors.ran(name))["seen"])
+    assert [
+        "A" in cast("list[str]", cast("dict[str, object]", actors.ran(name))["seen"])
+        for name in queued
+    ] == [True] * len(queued)
     assert _edits(layout.slot_dir("slot-1")) == sorted(["A", *queued])
     assert _statuses(layout) == {"slot-1": "ready"}
 
@@ -1340,43 +1424,78 @@ def test_an_edit_at_the_printed_path_survives_a_run_started_during_paths_sync(
 
 
 @pytest.mark.parametrize(
-    "after",
-    [[], ["C"], ["C", "D"]],
+    (
+        "after",
+        "bound",
+        "edits",
+        "ran_c",
+        "ran_d",
+        "statuses",
+    ),
+    [
+        (
+            [],
+            {"slot-1": None},
+            [],
+            None,
+            None,
+            {None},
+        ),
+        (
+            ["C"],
+            {"slot-1": "review/pkg/c.py/perf-1"},
+            ["C", "worker"],
+            {"slot": "slot-1", "seen": []},
+            None,
+            {"ready"},
+        ),
+        (
+            ["C", "D"],
+            {"slot-1": "review/pkg/c.py/perf-1", "slot-2": _ADDRESS},
+            ["C", "worker"],
+            {"slot": "slot-1", "seen": []},
+            {"slot": "slot-2", "seen": []},
+            {"ready"},
+        ),
+    ],
     ids=["left-free", "taken-by-another", "address-moved"],
 )
 def test_a_run_whose_copy_is_released_while_it_waits_refuses_and_never_runs(
     layout: workspace.Layout,
     actors: _Actors,
+    *,
     after: list[str],
+    bound: dict[str, str | None],
+    edits: list[str],
+    ran_c: object,
+    ran_d: object,
+    statuses: set[str | None],
 ) -> None:
     actors.run("B", pauses=("bound",))
     assert actors.reached("B", "bound")
     released = workspace.release(layout, "pkg/a.py")
+    finished: list[int] = []
     if "C" in after:
         actors.run("C", "review/pkg/c.py/perf-1")
-        assert actors.finish("C")[0] == 0
+        finished.append(actors.finish("C")[0])
         _ = _write(layout.slot_dir("slot-1") / "worker.edit", "kept\n")
     if "D" in after:
         actors.run("D")
-        assert actors.finish("D")[0] == 0
+        finished.append(actors.finish("D")[0])
     actors.go("B", "bound")
 
     code, out, err = actors.finish("B")
 
+    assert finished == [0] * len(after)
     assert released == ["slot-1 review/pkg/a.py/perf-1"]
     assert (code, out, err) == (workspace.REFUSED, "", _refusal(_ADDRESS, "slot-1"))
     assert actors.ran("B") is None
     assert not actors.synced("B")
-    assert _bound_to(layout) == {
-        "slot-1": "review/pkg/c.py/perf-1" if after else None,
-        **({"slot-2": _ADDRESS} if "D" in after else {}),
-    }
-    if after:
-        assert _edits(layout.slot_dir("slot-1")) == ["C", "worker"]
-        assert actors.ran("C") == {"slot": "slot-1", "seen": []}
-        assert set(_statuses(layout).values()) == {"ready"}
-    if "D" in after:
-        assert actors.ran("D") == {"slot": "slot-2", "seen": []}
+    assert _bound_to(layout) == bound
+    assert _edits(layout.slot_dir("slot-1")) == edits
+    assert actors.ran("C") == ran_c
+    assert actors.ran("D") == ran_d
+    assert set(_statuses(layout).values()) == statuses
 
 
 def test_a_run_whose_address_holds_its_copy_again_runs_in_that_binding(
@@ -1953,17 +2072,23 @@ def test_a_state_file_an_older_version_left_moves_to_the_state_home_with_its_slo
     }
 
 
-@pytest.mark.parametrize("run_first", [True, False])
-def test_a_marker_file_becomes_the_directory_and_gc_removes_either(
+def test_a_flow_lease_turns_a_marker_file_into_the_directory_and_gc_removes_it(
     layout: workspace.Layout,
-    *,
-    run_first: bool,
 ) -> None:
     marker = _write(layout.flow_dir / workspace.MARKER_NAME, "{}")
-    if run_first:
-        with workspace.flow_lease(layout) as marked:
-            assert marked
-        assert marker.is_dir()
+    with workspace.flow_lease(layout) as marked:
+        pass
+    became_directory = marker.is_dir()
+
+    workspace.gc(layout)
+
+    assert marked
+    assert became_directory
+    assert not layout.flow_dir.exists()
+
+
+def test_gc_removes_a_marker_left_as_a_file(layout: workspace.Layout) -> None:
+    _ = _write(layout.flow_dir / workspace.MARKER_NAME, "{}")
 
     workspace.gc(layout)
 
@@ -4454,24 +4579,29 @@ def test_prove_runs_its_command_in_its_cell(
     assert [run.env.get("FAKESHOP_SHARDED") for run in started] == [sharded]
 
 
-@pytest.mark.parametrize(("fresh", "kept"), [(False, True), (True, False)], ids=["reuse", "fresh"])
+@pytest.mark.parametrize(
+    ("flags", "kept", "sync_count"),
+    [((), True, 1), (("--fresh",), False, 2)],
+    ids=["reuse", "fresh"],
+)
 @pytest.mark.usefixtures("started")
 def test_prove_reuses_its_copy_with_its_edits_and_fresh_resyncs_it(
     layout: workspace.Layout,
     syncs: _Syncs,
     tmp_path: Path,
     *,
-    fresh: bool,
+    flags: tuple[str, ...],
     kept: bool,
+    sync_count: int,
 ) -> None:
     manifest = _write(tmp_path / "proofs.json", "{}\n")
     assert _prove(manifest) == 0
     edit = _write(layout.slot_dir("slot-1") / "edit.txt", "kept\n")
 
-    assert _prove(manifest, *(["--fresh"] if fresh else [])) == 0
+    assert _prove(manifest, *flags) == 0
 
     assert edit.exists() is kept
-    assert syncs == [layout.slot_dir("slot-1")] * (2 if fresh else 1)
+    assert syncs == [layout.slot_dir("slot-1")] * sync_count
 
 
 @pytest.mark.parametrize("name", ["missing.json", "folder"], ids=["missing", "directory"])
@@ -4559,9 +4689,9 @@ def test_run_refuses_a_tool_missing_from_path_before_its_header(
 ) -> None:
     folder = tmp_path / "bin"
     folder.mkdir()
-    for tool in tools:
-        real = shutil.which(tool)
-        assert real is not None
+    reals = {tool: shutil.which(tool) for tool in tools}
+    assert None not in reals.values(), reals
+    for tool, real in reals.items():
         _write(folder / tool, f'#!/bin/sh\nexec {real} "$@"\n').chmod(0o755)
 
     def for_flow(flow: str) -> workspace.Layout:
@@ -5374,19 +5504,16 @@ def test_a_command_whose_stdout_reader_is_gone_ends_with_its_own_code(
     assert (returncode, err) == (code, "")
 
 
-@pytest.mark.parametrize("gone", ["before-the-header", "after-the-header"])
-def test_a_run_whose_stderr_reader_is_gone_runs_its_command_and_ends_with_its_code(
+def test_a_run_whose_stderr_reader_is_gone_before_the_header_ends_with_its_commands_code(
     layout: workspace.Layout,
     actors: _Actors,
     stand_in_uv: Path,
     tmp_path: Path,
-    gone: str,
 ) -> None:
-    # ``workspace.py run ... 2>&1 | head`` with ``head`` gone before the header, or after it and
-    # before the footer: the command runs all the same and its code is the run's.
+    # ``workspace.py run ... 2>&1 | head`` with ``head`` gone before the header: the command
+    # runs all the same and its code is the run's.
     ran, release = tmp_path / "ran", tmp_path / "release"
-    if gone == "before-the-header":
-        release.touch()
+    release.touch()
     actors.start(
         "A",
         "run",
@@ -5400,23 +5527,53 @@ def test_a_run_whose_stderr_reader_is_gone_runs_its_command_and_ends_with_its_co
         bin=str(stand_in_uv),
         real_stream=True,
         cli=True,
-        gone=("stderr",) if gone == "before-the-header" else (),
+        gone=("stderr",),
     )
     process = actors.processes["A"]
-    if gone == "after-the-header":
-        assert process.stderr is not None
-        stderr: IO[str] = process.stderr
-        header: list[str] = []
-        for line in stderr:
-            header.append(line)
-            if line.startswith("  log "):
-                break
-        assert header[0].startswith("workspace run ")
-        assert header[-1].startswith("  log ")
-        stderr.close()
-        release.touch()
 
     assert process.wait(timeout=_LOADED_WAIT) == 7
+    assert ran.read_text(encoding="utf-8") == "ran"
+    assert _run_record(layout)["exit"] == 7
+
+
+def test_a_run_whose_stderr_reader_goes_after_the_header_ends_with_its_commands_code(
+    layout: workspace.Layout,
+    actors: _Actors,
+    stand_in_uv: Path,
+    tmp_path: Path,
+) -> None:
+    # ``workspace.py run ... 2>&1 | head`` with ``head`` gone after the header and before the
+    # footer: the command runs all the same and its code is the run's.
+    ran, release = tmp_path / "ran", tmp_path / "release"
+    actors.start(
+        "A",
+        "run",
+        _ADDRESS,
+        "--",
+        sys.executable,
+        "-c",
+        _RAN,
+        str(ran),
+        str(release),
+        bin=str(stand_in_uv),
+        real_stream=True,
+        cli=True,
+        gone=(),
+    )
+    process = actors.processes["A"]
+    assert process.stderr is not None
+    stderr: IO[str] = process.stderr
+    header: list[str] = []
+    for line in stderr:
+        header.append(line)
+        if line.startswith("  log "):
+            break
+    stderr.close()
+    release.touch()
+
+    assert process.wait(timeout=_LOADED_WAIT) == 7
+    assert header[0].startswith("workspace run ")
+    assert header[-1].startswith("  log ")
     assert ran.read_text(encoding="utf-8") == "ran"
     assert _run_record(layout)["exit"] == 7
 
@@ -5483,34 +5640,44 @@ def test_an_in_process_stream_closes_the_pipes_it_read(
     _assert_pipes_closed(started_commands)
 
 
-@pytest.mark.parametrize("failure", ["interrupt", "no-thread"])
 def test_an_interrupted_stream_kills_its_command_and_closes_the_pipes(
     tmp_path: Path,
     started_commands: list[subprocess.Popen[bytes]],
     monkeypatch: pytest.MonkeyPatch,
-    failure: str,
 ) -> None:
-    error: type[BaseException] = KeyboardInterrupt
-    if failure == "interrupt":
-        _interrupt_the_first_wait(monkeypatch)
-    else:
-        # The second reader thread cannot start: the first is already reading.
-        real = threading.Thread.start
-        starts: list[threading.Thread] = []
-
-        def start(self: threading.Thread) -> None:
-            starts.append(self)
-            if len(starts) == 2:
-                raise RuntimeError("can't start new thread")
-            real(self)
-
-        monkeypatch.setattr(threading.Thread, "start", start)
-        error = RuntimeError
-
     # Left running, the command would hold the run's leases; closing the pipes would wait on it.
-    with pytest.raises(error, match=None if failure == "interrupt" else "can't start new thread"):
+    _interrupt_the_first_wait(monkeypatch)
+
+    with pytest.raises(KeyboardInterrupt) as raised:
         _ = _stream_in_process(tmp_path, "import time; print('up', flush=True); time.sleep(15)")
 
+    assert raised.type is KeyboardInterrupt
+    _assert_pipes_closed(started_commands)
+    assert started_commands[0].returncode == -signal.SIGKILL
+
+
+def test_a_stream_whose_second_reader_cannot_start_kills_its_command_and_closes_the_pipes(
+    tmp_path: Path,
+    started_commands: list[subprocess.Popen[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The second reader thread cannot start: the first is already reading. Left running, the
+    # command would hold the run's leases; closing the pipes would wait on it.
+    real = threading.Thread.start
+    starts: list[threading.Thread] = []
+
+    def start(self: threading.Thread) -> None:
+        starts.append(self)
+        if len(starts) == 2:
+            raise RuntimeError("can't start new thread")
+        real(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+
+    with pytest.raises(RuntimeError) as raised:
+        _ = _stream_in_process(tmp_path, "import time; print('up', flush=True); time.sleep(15)")
+
+    assert (raised.type, raised.value.args) == (RuntimeError, ("can't start new thread",))
     _assert_pipes_closed(started_commands)
     assert started_commands[0].returncode == -signal.SIGKILL
 
@@ -5528,14 +5695,8 @@ def test_a_stream_with_no_byte_stdout_starts_no_command(
     assert started_commands == []
 
 
-@pytest.mark.parametrize("ending", ["normal", "interrupted"])
-def test_a_slow_reader_is_joined_before_the_pipes_close(
-    tmp_path: Path,
-    started_commands: list[subprocess.Popen[bytes]],
-    monkeypatch: pytest.MonkeyPatch,
-    ending: str,
-) -> None:
-    # A reader still copying when the pipes close loses the rest of the output.
+def _slow_pumps(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Make every reader sleep before it copies; return the list each appends to as it ends."""
     real = workspace._pump
     ended: list[int] = []
 
@@ -5552,15 +5713,39 @@ def test_a_slow_reader_is_joined_before_the_pipes_close(
             ended.append(1)
 
     monkeypatch.setattr(workspace, "_pump", slow)
-    if ending == "interrupted":
-        _interrupt_the_first_wait(monkeypatch)
-        with pytest.raises(KeyboardInterrupt):
-            _ = _stream_in_process(tmp_path, "import time; time.sleep(15)")
-        assert started_commands[0].returncode == -signal.SIGKILL
-    else:
-        assert _stream_in_process(tmp_path, "print('x' * 99)") == workspace.Finished(0)
-        assert (tmp_path / "run.log").stat().st_size == len("header\n") + 100
+    return ended
 
+
+def test_a_slow_reader_is_joined_before_the_pipes_close_on_a_normal_end(
+    tmp_path: Path,
+    started_commands: list[subprocess.Popen[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A reader still copying when the pipes close loses the rest of the output.
+    ended = _slow_pumps(monkeypatch)
+
+    finished = _stream_in_process(tmp_path, "print('x' * 99)")
+
+    assert finished == workspace.Finished(0)
+    assert (tmp_path / "run.log").stat().st_size == len("header\n") + 100
+    assert ended == [1, 1]
+    _assert_pipes_closed(started_commands)
+
+
+def test_a_slow_reader_is_joined_before_the_pipes_close_on_an_interrupt(
+    tmp_path: Path,
+    started_commands: list[subprocess.Popen[bytes]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A reader still copying when the pipes close loses the rest of the output.
+    ended = _slow_pumps(monkeypatch)
+    _interrupt_the_first_wait(monkeypatch)
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        _ = _stream_in_process(tmp_path, "import time; time.sleep(15)")
+
+    assert raised.type is KeyboardInterrupt
+    assert started_commands[0].returncode == -signal.SIGKILL
     assert ended == [1, 1]
     _assert_pipes_closed(started_commands)
 

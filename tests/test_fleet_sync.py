@@ -380,24 +380,27 @@ def _setup_error(fleet: Fleet, *args: str) -> str:
     return captured.err
 
 
+@pytest.mark.parametrize("command", [("sync",), ("handoff", NAME)], ids=["sync", "handoff"])
 def test_sync_and_handoff_refuse_on_a_host_no_row_names_and_status_still_reports(
     fleet: Fleet,
+    command: tuple[str, ...],
 ) -> None:
     """Only a listed machine writes records naming itself; reading needs no row."""
     copy = _new()
     _age(copy)
     fleet.monkeypatch.setenv(fleet_rules.MACHINE_ENV, "stranger")
-    for command in (["sync"], ["handoff", NAME]):
-        error = _setup_error(fleet, *command)
-        assert "this machine is 'stranger' ($DSF_MACHINE_ID)" in error
-        assert "listed: a, b" in error
+    assert _setup_error(fleet, *command) == (
+        "fleet_sync: not a fleet machine: this machine is 'stranger' ($DSF_MACHINE_ID), which "
+        "no row of the machine list names (listed: a, b); give the host its row's name, add its "
+        "row, or set $DSF_MACHINE_ID to the row's name\n"
+    )
     assert not (fleet.repo_b / ".work" / "clones" / NAME).exists()
     assert fleet.run("status")[0] == 0
 
 
-def test_a_typed_machine_name_selects_its_row_through_its_aliases_case_and_domain() -> None:
-    """``--machine``/``--to`` take the label, ssh, row or id as typed, or any stored-name form."""
-    rows = [
+def _typed_name_rows() -> list[fleet_rules.Machine]:
+    """Return the one-row machine list the typed-name rows read: ``rio-air`` with one alias."""
+    return [
         fleet_rules.Machine(
             name="rio-air",
             ssh="air-ssh",
@@ -408,35 +411,72 @@ def test_a_typed_machine_name_selects_its_row_through_its_aliases_case_and_domai
             aliases=("riordens-macbook-air",),
         ),
     ]
-    listed = fleet_sync.Machine("rio-air", "air-ssh", "macos", local=False, row="rio-air")
-    unlisted = fleet_sync.Machine("x", "x", "linux", local=False, row="", labels=("x",))
-    for typed in (
-        "rio-air",
-        "air-ssh",
-        "Rio-Air.lan",
-        "Riordens-MacBook-Air.local",
-    ):
-        assert fleet_sync._named_by(listed, typed, rows), typed
-    assert fleet_sync._named_by(unlisted, "X.tail0.ts.net", rows)
-    for typed in (
-        "rio-ubu",
-        "x",
-        "",
-        " ",
-        ".",
-    ):
-        assert not fleet_sync._named_by(listed, typed, rows), typed
-    for typed in ("", " "):
-        assert not fleet_sync._named_by(unlisted, typed, rows), typed
 
 
-def test_an_empty_machine_filter_selects_no_peer(fleet: Fleet) -> None:
+def _typed_name_machine(kind: str) -> fleet_sync.Machine:
+    """Return the listed ``rio-air`` peer, or an unlisted peer ``x`` reached by its label."""
+    if kind == "listed":
+        return fleet_sync.Machine("rio-air", "air-ssh", "macos", local=False, row="rio-air")
+    return fleet_sync.Machine("x", "x", "linux", local=False, row="", labels=("x",))
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed"),
+    [
+        ("listed", "rio-air"),
+        ("listed", "air-ssh"),
+        ("listed", "Rio-Air.lan"),
+        ("listed", "Riordens-MacBook-Air.local"),
+        ("unlisted", "X.tail0.ts.net"),
+    ],
+    ids=[
+        "row",
+        "ssh",
+        "case-and-domain",
+        "alias-case-and-domain",
+        "unlisted-label-domain",
+    ],
+)
+def test_a_typed_machine_name_selects_its_row_through_its_aliases_case_and_domain(
+    kind: str,
+    typed: str,
+) -> None:
+    """``--machine``/``--to`` take the label, ssh, row or id as typed, or any stored-name form."""
+    assert fleet_sync._named_by(_typed_name_machine(kind), typed, _typed_name_rows()) is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed"),
+    [
+        ("listed", "rio-ubu"),
+        ("listed", "x"),
+        ("listed", ""),
+        ("listed", " "),
+        ("listed", "."),
+        ("unlisted", ""),
+        ("unlisted", " "),
+    ],
+    ids=[
+        "listed-other-row",
+        "listed-other-label",
+        "listed-empty",
+        "listed-blank",
+        "listed-dot",
+        "unlisted-empty",
+        "unlisted-blank",
+    ],
+)
+def test_a_typed_name_of_another_machine_or_none_selects_nothing(kind: str, typed: str) -> None:
+    """Another machine's name, an empty or blank value, or a bare dot names no machine."""
+    assert fleet_sync._named_by(_typed_name_machine(kind), typed, _typed_name_rows()) is False
+
+
+@pytest.mark.parametrize("typed", ["", " "], ids=["empty", "blank"])
+def test_an_empty_machine_filter_selects_no_peer(fleet: Fleet, typed: str) -> None:
     """``--machine ""`` never matches an unlisted peer's empty row."""
     _ = fleet.machine("c")
-    for typed in ("", " "):
-        here, others = fleet_sync.find_machines(SCRIPTS, [typed])
-        assert here.row == "a"
-        assert others == [], typed
+    here, others = fleet_sync.find_machines(SCRIPTS, [typed])
+    assert (here.row, others) == ("a", [])
 
 
 def test_handoff_to_a_machine_typed_with_a_domain_and_another_case(fleet: Fleet) -> None:
@@ -586,16 +626,30 @@ def test_a_busy_home_is_read_but_a_replica_a_process_works_in_is_left_alone(
     assert not (replica / "later.txt").exists()
 
 
+@pytest.mark.parametrize(
+    ("command", "verb"),
+    [
+        ("save", "save"),
+        ("land", "land"),
+        ("rm", "remove (or `rm --discard`, which drops the replica alone)"),
+    ],
+    ids=["save", "land", "rm"],
+)
 def test_save_land_and_rm_on_a_replica_refuse_and_name_the_home(
     fleet: Fleet,
     capsys: pytest.CaptureFixture[str],
+    command: str,
+    verb: str,
 ) -> None:
     _age(_new())
     assert fleet.run("sync", "--copy", NAME)[0] == 0
     fleet.at_b()
-    for command in (["save", NAME], ["land", NAME], ["rm", NAME]):
-        assert work.main(command) == 1
-        assert f"{NAME} is a replica of a's copy" in capsys.readouterr().err
+    _ = capsys.readouterr()
+    assert work.main([command, NAME]) == 1
+    assert capsys.readouterr().err == (
+        f"work: {NAME} is a replica of a's copy: {verb} it on a, or move its home here first "
+        f"(`uv run python docs/fleet/scripts/fleet_sync.py handoff {NAME}`)\n"
+    )
 
 
 def test_handoff_moves_the_home_and_the_old_home_takes_the_new_homes_edits(fleet: Fleet) -> None:
@@ -801,13 +855,8 @@ def _cut_short(patch: pytest.MonkeyPatch, only: Sequence[str]) -> None:
     patch.setattr(fleet_sync, "rsync", cut)
 
 
-@pytest.mark.parametrize("after", ["nothing", "edit", "commit"])
-def test_a_sync_cut_short_is_completed_next_run_unless_the_replica_was_worked_in_after_it(
-    fleet: Fleet,
-    after: str,
-) -> None:
-    copy = _new()
-    _age(copy)
+def _sync_cut_short_after_the_first_file(fleet: Fleet, copy: Path) -> Path:
+    """Sync ``copy``, edit two files at home, cut the next sync short after the first; return the replica."""
     assert fleet.run("sync", "--copy", NAME)[0] == 0
     replica = fleet.repo_b / ".work" / "clones" / NAME
     _ = _write(copy / "first.txt", "home edit\n")
@@ -821,20 +870,50 @@ def test_a_sync_cut_short_is_completed_next_run_unless_the_replica_was_worked_in
     assert (replica / "first.txt").exists()
     assert not (replica / "second.txt").exists()
     assert _note(replica)["syncing"] == "true"
+    return replica
+
+
+def test_a_sync_cut_short_is_completed_next_run(fleet: Fleet) -> None:
+    """A replica nobody worked in since a cut-short sync is finished by the next sync."""
+    copy = _new()
+    _age(copy)
+    replica = _sync_cut_short_after_the_first_file(fleet, copy)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 0, document
+    assert (replica / "second.txt").exists()
+    assert not any(key.startswith("syncing") for key in _note(replica))
+
+
+@pytest.mark.parametrize("after", ["edit", "commit"])
+def test_a_replica_worked_in_after_a_cut_short_sync_is_a_conflict_and_never_completed(
+    fleet: Fleet,
+    after: str,
+) -> None:
+    """An edit or a commit in the replica after a cut-short sync stops the next sync there.
+
+    The commit is held twice in series: ``CopyInfo.may_be_unchanged``'s ``HEAD`` clause at
+    planning and ``Doubts.vouched``'s ``HEAD`` clause in ``vouch`` and the agent's check.
+    """
+    copy = _new()
+    _age(copy)
+    replica = _sync_cut_short_after_the_first_file(fleet, copy)
     if after == "edit":
         _ = _write(replica / "first.txt", "replica edit\n")
-    elif after == "commit":
+    else:
         _ = _git_out(replica, "commit", "-q", "--allow-empty", "-m", "replica commit")
     code, document = fleet.run("sync", "--copy", NAME)
-    if after == "nothing":
-        assert code == 0, document
-        assert (replica / "second.txt").exists()
-        assert not any(key.startswith("syncing") for key in _note(replica))
-        return
     assert code == 1
-    [(result, _subject, detail)] = [row for row in _results(document) if row[1] == NAME]
-    assert result == "conflict"
-    assert "has commits or edits since its last sync" in detail
+    assert [row for row in _results(document) if row[1] == NAME] == [
+        (
+            "conflict",
+            NAME,
+            (
+                f"its replica on b has commits or edits since its last sync; nothing overwritten: "
+                f"both changed: `work.py save {NAME}` on a, take the replica's edits as a patch "
+                "there by hand, then hand off"
+            ),
+        ),
+    ]
     assert not (replica / "second.txt").exists()
 
 
@@ -932,8 +1011,27 @@ def test_work_done_in_a_replica_during_its_transfer_is_never_marked_synced(
     assert (replica / "race.txt").exists() is (race == "edit")
 
 
-@pytest.mark.parametrize("then", ["sync", "handoff"])
-def test_a_home_save_a_cut_short_sync_copied_is_no_replica_edit(fleet: Fleet, then: str) -> None:
+@pytest.mark.parametrize(
+    ("then", "replica_after"),
+    [
+        (("sync", "--copy", NAME), "true"),
+        (
+            (
+                "handoff",
+                NAME,
+                "--to",
+                "b",
+            ),
+            "false",
+        ),
+    ],
+    ids=["sync", "handoff"],
+)
+def test_a_home_save_a_cut_short_sync_copied_is_no_replica_edit(
+    fleet: Fleet,
+    then: tuple[str, ...],
+    replica_after: str,
+) -> None:
     copy = _new()
     _age(copy)
     assert fleet.run("sync", "--copy", NAME)[0] == 0
@@ -975,22 +1073,11 @@ def test_a_home_save_a_cut_short_sync_copied_is_no_replica_edit(fleet: Fleet, th
     code, document = fleet.run("status", "--copy", NAME)
     [entry] = [json_object(item) for item in json_list(document, "copies")]
     assert json_object(entry, "replicas") == {"b": "syncing"}
-    args = (
-        ["sync", "--copy", NAME]
-        if then == "sync"
-        else [
-            "handoff",
-            NAME,
-            "--to",
-            "b",
-        ]
-    )
-    code, document = fleet.run(*args)
+    code, document = fleet.run(*then)
     assert code == 0, document
     assert (replica / "second.txt").exists()
     assert not any(key.startswith("syncing") for key in _note(replica))
-    if then == "handoff":
-        assert _note(replica)["replica"] == "false"
+    assert _note(replica)["replica"] == replica_after
 
 
 def test_a_home_that_saves_a_file_again_after_a_transfer_copied_its_save_completes_next_run(
@@ -1137,43 +1224,20 @@ def test_a_replica_removed_off_its_home_leaves_no_tombstone(fleet: Fleet) -> Non
     assert (fleet.repo_b / ".work" / "clones" / NAME).is_dir()
 
 
-@pytest.mark.parametrize("old_copy", ["tombstoned", "lost"])
-def test_a_new_copy_reusing_a_replicas_name_never_overwrites_that_replica(
+def test_a_new_copy_reusing_a_tombstoned_copies_name_replaces_its_replica_through_the_trash(
     fleet: Fleet,
-    old_copy: str,
 ) -> None:
+    """The old copy's removal record trashes its replica first; the next sync replicates the new copy."""
     old = _new()
     _ = _write(old / "old.txt", "earlier work\n")
     _age(old)
     assert fleet.run("sync", "--copy", NAME)[0] == 0
     replica = fleet.repo_b / ".work" / "clones" / NAME
     trash = fleet.repo_b / ".work" / "trash"
-    if old_copy == "tombstoned":
-        assert work.main(["rm", NAME, "--discard"]) == 0
-    else:
-        work.delete_tree(fleet.repo_a / ".work")
+    assert work.main(["rm", NAME, "--discard"]) == 0
     new = _new()
     _age(new)
     code, document = fleet.run("sync", "--copy", NAME)
-    if old_copy == "lost":
-        assert code == 1, document
-        assert any(
-            result == "conflict" and "a replica of an earlier one" in detail
-            for result, _s, detail in _results(document)
-        )
-        assert (replica / "old.txt").read_text(encoding="utf-8") == "earlier work\n"
-        assert not trash.exists() or not list(trash.iterdir())
-        with pytest.raises(fleet_sync.FleetError, match="replica of an earlier copy"):
-            _ = fleet_sync.agent_prepare(
-                fleet.repo_b,
-                NAME,
-                "clone",
-                "a",
-                work._head(new),
-                work.content_tree(new),
-                _note(new),
-            )
-        return
     assert code == 0, document
     assert not replica.exists()
     (kept,) = trash.iterdir()
@@ -1184,6 +1248,51 @@ def test_a_new_copy_reusing_a_replicas_name_never_overwrites_that_replica(
     assert ("synced", NAME, "synced a -> b") in _results(document)
     assert not (replica / "old.txt").exists()
     assert work.copy_identity(_note(replica)) == work.copy_identity(_note(new))
+
+
+def test_a_new_copy_reusing_a_lost_copies_name_never_overwrites_that_replica(
+    fleet: Fleet,
+) -> None:
+    """With no removal record for the old copy its replica is a conflict, kept untouched."""
+    old = _new()
+    _ = _write(old / "old.txt", "earlier work\n")
+    _age(old)
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    replica = fleet.repo_b / ".work" / "clones" / NAME
+    trash = fleet.repo_b / ".work" / "trash"
+    work.delete_tree(fleet.repo_a / ".work")
+    new = _new()
+    _age(new)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 1, document
+    assert [row for row in _results(document) if row[0] == "conflict"] == [
+        (
+            "conflict",
+            NAME,
+            (
+                "a holds a new copy under the name, b a replica of an earlier one its home left "
+                "no tombstone for (maybe the last copy of that work): nothing overwritten; take "
+                f"what it holds, then `work.py rm --discard {NAME}` on b (kept in .work/trash) "
+                "and sync again"
+            ),
+        ),
+    ]
+    assert (replica / "old.txt").read_text(encoding="utf-8") == "earlier work\n"
+    assert not trash.exists() or not list(trash.iterdir())
+    with pytest.raises(fleet_sync.FleetError) as excinfo:
+        _ = fleet_sync.agent_prepare(
+            fleet.repo_b,
+            NAME,
+            "clone",
+            "a",
+            work._head(new),
+            work.content_tree(new),
+            _note(new),
+        )
+    assert type(excinfo.value) is fleet_sync.FleetError
+    assert str(excinfo.value) == (
+        f"{NAME} here is a replica of an earlier copy under that name; not overwritten"
+    )
 
 
 def test_gc_on_a_former_home_never_removes_the_landed_copy_it_now_holds_as_a_replica(
@@ -1351,19 +1460,31 @@ def test_fetch_pins_refuses_an_unknown_source_copy_or_invalid_name(
 
 
 @pytest.mark.parametrize(
-    ("where", "lock"),
+    ("where", "lock", "expected"),
     [
-        ("local", "fleet"),
-        ("peer", "fleet"),
-        ("local", "land"),
-        ("peer", "land"),
+        ("local", "fleet", "another fleet_sync run"),
+        ("peer", "fleet", "another fleet_sync run"),
+        ("local", "land", "land is in progress"),
+        ("peer", "land", "land is in progress"),
+    ],
+    ids=[
+        "local-fleet",
+        "peer-fleet",
+        "local-land",
+        "peer-land",
     ],
 )
 def test_fetch_pins_respects_existing_fleet_and_land_locks(
     fleet: Fleet,
     where: str,
     lock: str,
+    expected: str,
 ) -> None:
+    """A held fleet or land lock on either side refuses the fetch and fetches no pin.
+
+    A peer's land is held twice in series: its probe (``agent_probe``'s ``land_busy``) and
+    its hold's ``_take_fleet_lock``.
+    """
     fleet.at_b()
     _ = _new()
     fleet.at_a()
@@ -1372,7 +1493,6 @@ def test_fetch_pins_respects_existing_fleet_and_land_locks(
     with hold:
         code, document = fleet.run("fetch-pins", NAME, "--machine", "b")
     assert code == 1
-    expected = "another fleet_sync run" if lock == "fleet" else "land is in progress"
     assert any(expected in detail for _result, _subject, detail in _results(document))
     assert work.pins(fleet.repo_a) == {}
 
@@ -1473,25 +1593,8 @@ def test_a_name_holding_an_earlier_copies_saves_gets_no_replica_and_keeps_them(
     assert work.pins(fleet.repo_a)[NAME] == work.pins(fleet.repo_b)[NAME] == {"save-1": first}
 
 
-@pytest.mark.parametrize("replica", ["clean", "edited"])
-def test_a_save_of_unchanged_content_stays_the_copies_own_after_a_handoff(
-    fleet: Fleet,
-    replica: str,
-) -> None:
-    copy = _new()
-    _ = _write(copy / "saved.txt", "saved work\n")
-    assert work.main(["save", NAME]) == 0
-    _age(copy)
-    assert fleet.run("sync", "--copy", NAME)[0] == 0
-    assert work.main(["save", NAME]) == 0
-    held = fleet.repo_b / ".work" / "clones" / NAME
-    if replica == "clean":
-        code, document = fleet.run("sync", "--copy", NAME)
-        assert ("synced", NAME, "synced a -> b") in _results(document), document
-        assert "save-2" in work.recorded_pins(_note(held))
-    else:
-        _ = _write(held / "mistake.txt", "edited on the replica\n")
-        _age(held)
+def _hand_off_and_keep_both_saves(fleet: Fleet, copy: Path, held: Path) -> None:
+    """Hand the copy to b; b's note owns both saves and a's discarded replica follows b."""
     code, document = fleet.run("handoff", NAME, "--to", "b")
     assert code == 0, document
     assert set(work.recorded_pins(_note(held))) == {work.START_PIN, "save-1", "save-2"}
@@ -1500,6 +1603,40 @@ def test_a_save_of_unchanged_content_stays_the_copies_own_after_a_handoff(
     code, document = fleet.run("sync", "--copy", NAME)
     assert code == 0, document
     assert _note(copy)["home"] == "b"
+
+
+def test_a_save_of_unchanged_content_stays_the_copies_own_after_a_handoff_of_a_clean_replica(
+    fleet: Fleet,
+) -> None:
+    """A second save a sync carried to a clean replica is the copy's own after the handoff."""
+    copy = _new()
+    _ = _write(copy / "saved.txt", "saved work\n")
+    assert work.main(["save", NAME]) == 0
+    _age(copy)
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    assert work.main(["save", NAME]) == 0
+    held = fleet.repo_b / ".work" / "clones" / NAME
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 0, document
+    assert ("synced", NAME, "synced a -> b") in _results(document), document
+    assert "save-2" in work.recorded_pins(_note(held))
+    _hand_off_and_keep_both_saves(fleet, copy, held)
+
+
+def test_a_save_of_unchanged_content_stays_the_copies_own_after_a_handoff_of_an_edited_replica(
+    fleet: Fleet,
+) -> None:
+    """A second save no sync carried to an edited replica is the copy's own after the handoff."""
+    copy = _new()
+    _ = _write(copy / "saved.txt", "saved work\n")
+    assert work.main(["save", NAME]) == 0
+    _age(copy)
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    assert work.main(["save", NAME]) == 0
+    held = fleet.repo_b / ".work" / "clones" / NAME
+    _ = _write(held / "mistake.txt", "edited on the replica\n")
+    _age(held)
+    _hand_off_and_keep_both_saves(fleet, copy, held)
 
 
 def test_handoff_carries_a_home_save_no_sync_carried_to_the_promoted_machine(
@@ -1584,10 +1721,11 @@ def test_sync_repairs_a_clean_replicas_missing_landing_marker_without_carrying_g
     assert (note["gated"], note["gatedat"]) == (tree, "2")
     for key in fleet_sync.LANDING_MARKER:
         _ = _git_out(copy, "config", "--local", "--unset", f"{work.NOTE_SECTION}.{key}")
-    for _run in range(2):
-        code, document = fleet.run("sync", "--copy", NAME)
-        assert code == 0, document
-        assert ("fresh", NAME, "replica on b is fresh") in _results(document)
+    runs = [fleet.run("sync", "--copy", NAME) for _run in range(2)]
+    fresh = ("fresh", NAME, "replica on b is fresh")
+    assert [(code, fresh in _results(document)) for code, document in runs] == [(0, True)] * 2, (
+        runs
+    )
     assert work.recorded_pins(_note(replica)) == pins
     assert {key: _note(replica)[key] for key in fleet_sync.LANDING_MARKER} == {
         key: note[key] for key in fleet_sync.LANDING_MARKER
@@ -1613,28 +1751,33 @@ def _land_commit_and_hand_off(fleet: Fleet) -> Path:
     return replica
 
 
-@pytest.mark.parametrize("work_since", ["edit", "delete"])
+def _text_or_none(path: Path) -> str | None:
+    """Return the text at ``path``, or ``None`` where no file is."""
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+@pytest.mark.parametrize(
+    "work_since",
+    ["one\nTWO\nthree\n", None],
+    ids=["edit", "delete"],
+)
 def test_a_handed_off_copy_lands_its_work_since_its_landing_on_the_new_home(
     fleet: Fleet,
     capsys: pytest.CaptureFixture[str],
-    work_since: str,
+    work_since: str | None,
 ) -> None:
     home = _land_commit_and_hand_off(fleet)
     note = _note(home)
     assert (note["home"], note["replica"]) == ("b", "false")
     assert note["landed"]
     fleet.at_b()
-    if work_since == "edit":
-        _ = _write(home / "landed.txt", "one\nTWO\nthree\n")
-    else:
+    if work_since is None:
         (home / "landed.txt").unlink()
+    else:
+        _ = _write(home / "landed.txt", work_since)
     _ = capsys.readouterr()
     assert work.main(["land", NAME]) == 0, capsys.readouterr().err
-    landed = fleet.repo_b / "landed.txt"
-    if work_since == "edit":
-        assert landed.read_text(encoding="utf-8") == "one\nTWO\nthree\n"
-    else:
-        assert not landed.exists()
+    assert _text_or_none(fleet.repo_b / "landed.txt") == work_since
 
 
 def test_a_copy_older_than_its_pin_record_still_owns_its_saves(fleet: Fleet) -> None:
@@ -1665,9 +1808,8 @@ def test_pins_gc_drops_are_buried_on_every_machine_and_the_name_is_free_again(
     assert {"landed", "landed-copy"} <= set(work.pins(fleet.repo_b)[NAME])
     assert work.main(["gc"]) == 0
     assert NAME not in work.pins(fleet.repo_a)
-    for _run in range(2):
-        code, document = fleet.run("sync", "--copy", NAME)
-        assert code == 0, document
+    runs = [fleet.run("sync", "--copy", NAME) for _run in range(2)]
+    assert [code for code, _document in runs] == [0, 0], runs
     assert NAME not in work.pins(fleet.repo_a)
     assert NAME not in work.pins(fleet.repo_b)
     assert not (fleet.repo_b / ".work" / "clones" / NAME).exists()
@@ -2090,11 +2232,9 @@ def test_a_stem_a_peer_name_still_uses_is_skipped_there_and_its_file_never_reviv
     assert work.discover(repo_c)[sibling].form == "pins"
     fleet.at_a()
     assert work.main(["rm", NAME, "--evidence"]) == 0
-    for _run in range(2):
-        code, document = fleet.run("sync", "--copy", NAME)
-        assert code == 0, document
-        kept = ("note", NAME, f"evidence kept on c: {sibling} still use it here")
-        assert kept in _results(document)
+    runs = [fleet.run("sync", "--copy", NAME) for _run in range(2)]
+    kept = ("note", NAME, f"evidence kept on c: {sibling} still use it here")
+    assert [(code, kept in _results(document)) for code, document in runs] == [(0, True)] * 2, runs
     assert not _evidence(fleet.repo_a).exists()
     assert not _evidence(fleet.repo_b).exists()
     assert (_evidence(repo_c) / "f.txt").is_file()
@@ -2139,12 +2279,37 @@ def test_a_file_changed_on_the_peer_after_the_delete_is_kept_reported_and_return
 
 
 @pytest.mark.parametrize(
-    ("size", "mtime", "outcome"),
+    (
+        "size",
+        "mtime",
+        "held_after",
+        "kept",
+    ),
     [
-        (0, 0, "trashed"),
-        (1, 0, "kept"),
-        (0, 1, "kept"),
-        (0, -1, "kept"),
+        (
+            0,
+            0,
+            False,
+            [],
+        ),
+        (
+            1,
+            0,
+            True,
+            [[NAME, "f.txt"]],
+        ),
+        (
+            0,
+            1,
+            True,
+            [[NAME, "f.txt"]],
+        ),
+        (
+            0,
+            -1,
+            True,
+            [[NAME, "f.txt"]],
+        ),
     ],
     ids=[
         "equal",
@@ -2157,8 +2322,15 @@ def test_the_state_match_is_exact_on_size_and_second_mtime(
     fleet: Fleet,
     size: int,
     mtime: int,
-    outcome: str,
+    *,
+    held_after: bool,
+    kept: list[list[str]],
 ) -> None:
+    """Only a file in exactly the recorded size and whole-second mtime is trashed.
+
+    Another state is held twice in series: ``move_evidence_file``'s check before the rename
+    and its check after it, which puts the file back.
+    """
     fleet.at_b()
     held = _write(_evidence(fleet.repo_b) / "f.txt", "proof\n")
     os.utime(held, (1_700_000_000.4, 1_700_000_000.4))
@@ -2168,8 +2340,7 @@ def test_the_state_match_is_exact_on_size_and_second_mtime(
     )
     assert work.write_evidence_tombstone(fleet.repo_b, grave)
     answer = _apply(fleet.repo_b)
-    assert ("kept" if held.exists() else "trashed") == outcome
-    assert answer["kept"] == ([] if outcome == "trashed" else [[NAME, "f.txt"]])
+    assert (held.exists(), answer["kept"]) == (held_after, kept)
 
 
 def test_a_hand_deleted_file_comes_back_with_a_note_and_a_wiped_evidence_folder_removes_nothing(
@@ -2260,10 +2431,18 @@ def test_clock_skew_between_machines_does_not_change_the_outcome(fleet: Fleet) -
     os.utime(new, (time.time() + year, time.time() + year))
     os.utime(other, (time.time() - 2 * year, time.time() - 2 * year))
     size, mtime = work.file_state(other.lstat())
-    for removed_at in (time.time() + 10 * year, time.time() - 10 * year):
-        grave = _grave(NAME, {"old.txt": old, "new.txt": new}, whole=False, removed_at=removed_at)
-        grave = dataclasses.replace(grave, files=(*grave.files, ("other.txt", size + 1, mtime)))
-        assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    graves = [
+        _grave(NAME, {"old.txt": old, "new.txt": new}, whole=False, removed_at=removed_at)
+        for removed_at in (time.time() + 10 * year, time.time() - 10 * year)
+    ]
+    written = [
+        work.write_evidence_tombstone(
+            fleet.repo_b,
+            dataclasses.replace(grave, files=(*grave.files, ("other.txt", size + 1, mtime))),
+        )
+        for grave in graves
+    ]
+    assert written == [True, True]
     _ = _apply(fleet.repo_b)
     assert not old.exists()
     assert not new.exists()
@@ -2445,8 +2624,7 @@ def test_an_emptied_stem_folder_goes_and_one_left_holding_unrecorded_or_unsynced
     _ = _write(mixed / "new.txt", "made after the delete\n")
     python = _write(unsynced / ".venv" / "bin" / "python", "venv\n")
     cache = _write(unsynced / "sub" / "__pycache__" / "m.cpython-314.pyc", "cache")
-    for grave in graves:
-        assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    assert [work.write_evidence_tombstone(fleet.repo_b, grave) for grave in graves] == [True] * 3
     answer = _apply(fleet.repo_b)
     assert answer["trashed"] == {"fix-i1-clean": 1, "lead-merge": 1, "sol-review": 1}
     assert (answer["remaining"], answer["leftover"]) == (
@@ -2457,12 +2635,18 @@ def test_an_emptied_stem_folder_goes_and_one_left_holding_unrecorded_or_unsynced
     assert sorted(path.name for path in mixed.iterdir()) == ["new.txt"]
     assert python.read_text(encoding="utf-8") == "venv\n"
     assert cache.is_file()
-    for stem in ("fix-i1-clean", "lead-merge", "sol-review"):
-        (entry,) = _evidence_trash(fleet.repo_b, stem)
-        assert sorted(path.relative_to(entry).as_posix() for path in entry.rglob("*")) == [
-            "proofs",
-            "proofs/f.txt",
+    trashed = {
+        stem: [
+            sorted(path.relative_to(entry).as_posix() for path in entry.rglob("*"))
+            for entry in _evidence_trash(fleet.repo_b, stem)
         ]
+        for stem in ("fix-i1-clean", "lead-merge", "sol-review")
+    }
+    assert trashed == {
+        "fix-i1-clean": [["proofs", "proofs/f.txt"]],
+        "lead-merge": [["proofs", "proofs/f.txt"]],
+        "sol-review": [["proofs", "proofs/f.txt"]],
+    }
     again = _apply(fleet.repo_b)
     assert (again["trashed"], again["remaining"], again["leftover"]) == ({}, {}, {})
 
@@ -2478,8 +2662,7 @@ def test_a_whole_record_leaves_a_stem_folder_it_moved_no_recorded_file_from(
         _grave("lead-merge", {"f.txt": _write(reused / "f.txt", "proof\n")}),
         _grave("sol-review", {"f.txt": _write(venv_only / "f.txt", "proof\n")}),
     ]
-    for grave in graves:
-        assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    assert [work.write_evidence_tombstone(fleet.repo_b, grave) for grave in graves] == [True] * 2
     shutil.rmtree(reused)
     reused.mkdir()
     (venv_only / "f.txt").unlink()
@@ -2551,8 +2734,8 @@ def test_one_apply_preserves_both_recorded_versions_of_a_recreated_file(
     staged = _write(evidence / "saving.txt", "second, longer\n")
     _ = staged.replace(held)
     second = _grave(NAME, {"f.txt": held}, whole=False, removed_at=now + 1)
-    for grave in (first, second):
-        assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    written = [work.write_evidence_tombstone(fleet.repo_b, grave) for grave in (first, second)]
+    assert written == [True, True]
     initial, later = work.evidence_tombstones(fleet.repo_b)
     texts = {first.file_name: "first\n", second.file_name: "second, longer\n"}
     _ = _write(staged, texts[initial.file_name]).replace(held)
@@ -2711,12 +2894,37 @@ def test_an_old_copies_record_never_exempts_a_later_copies_saved_pins(fleet: Fle
 
 
 @pytest.mark.parametrize(
-    ("identity", "pinned", "outcome"),
+    (
+        "identity",
+        "pinned",
+        "kept",
+        "skipped",
+    ),
     [
-        ("i1", "owned", "trashed"),
-        ("", "owned", "kept"),
-        ("i1", "fewer", "kept"),
-        ("i1", "moved", "kept"),
+        (
+            "i1",
+            "owned",
+            False,
+            {},
+        ),
+        (
+            "",
+            "owned",
+            True,
+            {NAME: f"{NAME} still use it here"},
+        ),
+        (
+            "i1",
+            "fewer",
+            True,
+            {NAME: f"{NAME} still use it here"},
+        ),
+        (
+            "i1",
+            "moved",
+            True,
+            {NAME: f"{NAME} still use it here"},
+        ),
     ],
     ids=[
         "its-own-pins",
@@ -2729,7 +2937,9 @@ def test_a_removed_copies_name_is_exempt_only_while_it_holds_the_pins_the_record
     fleet: Fleet,
     identity: str,
     pinned: str,
-    outcome: str,
+    *,
+    kept: bool,
+    skipped: dict[str, str],
 ) -> None:
     copy = _new()
     _ = _write(copy / "saved.txt", "saved\n")
@@ -2754,9 +2964,7 @@ def test_a_removed_copies_name_is_exempt_only_while_it_holds_the_pins_the_record
     )
     assert work.write_evidence_tombstone(fleet.repo_a, grave)
     answer = _apply(fleet.repo_a)
-    assert ("kept" if proof.exists() else "trashed") == outcome
-    if outcome == "kept":
-        assert answer["skipped"] == {NAME: f"{NAME} still use it here"}
+    assert (proof.exists(), answer["skipped"]) == (kept, skipped)
 
 
 def test_a_stop_raised_during_an_apply_moves_nothing_of_the_next_stem(
@@ -2766,8 +2974,11 @@ def test_a_stop_raised_during_an_apply_moves_nothing_of_the_next_stem(
     fleet.at_b()
     first = _write(_evidence(fleet.repo_b, "lead-merge") / "f.txt", "proof\n")
     second = _write(_evidence(fleet.repo_b, "sol-review") / "f.txt", "proof\n")
-    for stem, held in (("lead-merge", first), ("sol-review", second)):
-        assert work.write_evidence_tombstone(fleet.repo_b, _grave(stem, {"f.txt": held}))
+    written = [
+        work.write_evidence_tombstone(fleet.repo_b, _grave(stem, {"f.txt": held}))
+        for stem, held in (("lead-merge", first), ("sol-review", second))
+    ]
+    assert written == [True, True]
     move = work.move_evidence_file
 
     def stopping(
@@ -2871,20 +3082,32 @@ def test_the_timer_lists_tombstone_ids_alone_and_moves_no_body_both_machines_hol
     held = _write(_evidence(fleet.repo_a) / "f.txt", "proof\n")
     grave = _grave(NAME, {"f.txt": held}, whole=False)
     tombstone = _tombstone("spike-fleet-gone")
-    for repo in (fleet.repo_a, fleet.repo_b):
-        assert work.write_evidence_tombstone(repo, grave)
-        assert work.write_tombstone(repo, tombstone)
+    written = [
+        (work.write_evidence_tombstone(repo, grave), work.write_tombstone(repo, tombstone))
+        for repo in (fleet.repo_a, fleet.repo_b)
+    ]
+    assert written == [(True, True)] * 2
     seen = _record_calls(monkeypatch)
     code, document = fleet.run("sync", "--timer")
     assert code == 0, document
     inventories = [call for call in seen if call.args[0] == "inventory"]
-    assert sorted(call.machine for call in inventories) == ["a", "b"]
-    for call in inventories:
-        assert {"--ids", "--no-evidence"} <= set(call.args)
-        answer = json_object(json_loads(call.stdout.decode()))
-        assert answer["evidence"] == {}
-        assert answer["tombstones"] == {tombstone.file_name: tombstone.removed_at}
-        assert answer["evidence_tombstones"] == {grave.file_name: grave.removed_at}
+    answers = [
+        (
+            call.machine,
+            {"--ids", "--no-evidence"} <= set(call.args),
+            {
+                key: json_object(json_loads(call.stdout.decode()))[key]
+                for key in ("evidence", "tombstones", "evidence_tombstones")
+            },
+        )
+        for call in sorted(inventories, key=lambda call: call.machine)
+    ]
+    listed = {
+        "evidence": {},
+        "tombstones": {tombstone.file_name: tombstone.removed_at},
+        "evidence_tombstones": {grave.file_name: grave.removed_at},
+    }
+    assert answers == [("a", True, listed), ("b", True, listed)]
     assert [call for call in seen if call.args[0].startswith(("tombstones-", "evidence-"))] == []
 
 
@@ -2901,8 +3124,10 @@ def test_a_missing_tombstone_body_moves_by_id_both_ways_and_reaches_the_planning
     assert work.write_evidence_tombstone(fleet.repo_b, theirs)
     assert work.write_tombstone(fleet.repo_b, from_b)
     assert work.write_tombstone(fleet.repo_a, from_a)
-    for repo in (fleet.repo_a, fleet.repo_b):
-        assert work.write_tombstone(repo, both)
+    assert [work.write_tombstone(repo, both) for repo in (fleet.repo_a, fleet.repo_b)] == [
+        True,
+        True,
+    ]
     seen = _record_calls(monkeypatch)
     code, document = fleet.run("sync", "--timer")
     assert code == 0, document
@@ -2941,8 +3166,8 @@ def test_a_tombstone_body_that_does_not_match_its_id_is_refused_by_the_run(
 ) -> None:
     """A peer sending another record's body under an id writes nothing and fails the pair."""
     first, second = _tombstone("spike-fleet-one"), _tombstone("spike-fleet-two")
-    for tombstone in (first, second):
-        assert work.write_tombstone(fleet.repo_b, tombstone)
+    written = [work.write_tombstone(fleet.repo_b, tombstone) for tombstone in (first, second)]
+    assert written == [True, True]
     call = fleet_sync.Endpoint.call
 
     def swapping(
@@ -3036,18 +3261,20 @@ def test_a_record_gc_deleted_never_comes_back_from_a_machine_that_still_holds_it
         "spike-fleet-old",
         removed_at=time.time() - work.TOMBSTONE_RETENTION_SECONDS - day,
     )
-    for repo in (fleet.repo_a, fleet.repo_b):
-        assert work.write_evidence_tombstone(repo, expired)
-        assert work.write_tombstone(repo, old)
+    written = [
+        (work.write_evidence_tombstone(repo, expired), work.write_tombstone(repo, old))
+        for repo in (fleet.repo_a, fleet.repo_b)
+    ]
+    assert written == [(True, True)] * 2
     fleet.at_b()
     assert work.main(["gc"]) == 0
     assert _records(fleet.repo_b) == (set(), set())
     fleet.at_a()
     seen = _record_calls(monkeypatch)
-    for _run in range(2):
-        code, document = fleet.run("sync", "--timer")
-        assert code == 0, document
-        assert _records(fleet.repo_b) == (set(), set())
+    runs = [(fleet.run("sync", "--timer"), _records(fleet.repo_b)) for _run in range(2)]
+    assert [(code, records) for (code, _document), records in runs] == [
+        (0, (set(), set())),
+    ] * 2, runs
     assert [call for call in seen if call.args[0].startswith(("tombstones-", "evidence-"))] == []
     fleet.at_b()
     document = {"tombstones": [old.as_json()], "evidence_tombstones": [expired.as_json()]}
@@ -3071,19 +3298,21 @@ def test_an_inventory_by_id_stays_one_size_however_many_files_or_pins_a_record_l
         _ = _write(evidence / "proofs" / f"run-{index:04}" / "out.txt", f"{index}\n")
     files = {rel: evidence / rel for rel in work.evidence_files(evidence)}
     sizes: list[tuple[int, int]] = []
+    written: list[bool] = []
     for count in (1, 1000):
         for folder in ("tombstones", "evidence-tombstones"):
             shutil.rmtree(fleet.repo_b / ".work" / folder, ignore_errors=True)
         if kind == "evidence":
             listed = dict(sorted(files.items())[:count])
             record = _grave("lead-merge", listed, removed_at=1_700_000_000.0)
-            assert work.write_evidence_tombstone(fleet.repo_b, record)
+            written.append(work.write_evidence_tombstone(fleet.repo_b, record))
         else:
             tombstone = _tombstone("spike-fleet-gone", removed_at=1_700_000_000.0, pins=count)
-            assert work.write_tombstone(fleet.repo_b, tombstone)
+            written.append(work.write_tombstone(fleet.repo_b, tombstone))
         body = len(json.dumps(fleet_sync.agent_inventory(fleet.repo_b, [], evidence=False)))
         ids = fleet_sync.agent_inventory(fleet.repo_b, [], ids=True, evidence=False)
         sizes.append((body, len(json.dumps(ids))))
+    assert written == [True, True]
     (small_body, small_ids), (large_body, large_ids) = sizes
     assert large_body > small_body * 10
     assert large_ids == small_ids
@@ -3366,46 +3595,86 @@ def test_a_timer_run_whose_lock_stays_held_notes_the_pins_and_still_fast_forward
     assert ("note", "sync", expected) in _results(document), document
 
 
-@pytest.mark.parametrize("lock", ["fleet", "land"])
-@pytest.mark.parametrize("flags", [(), ("--machine", "b")])
+@pytest.mark.parametrize(
+    (
+        "lock",
+        "expected",
+        "flags",
+        "noted",
+    ),
+    [
+        (
+            "fleet",
+            "another fleet_sync run holds",
+            (),
+            False,
+        ),
+        (
+            "land",
+            "land is in progress",
+            (),
+            False,
+        ),
+        (
+            "fleet",
+            "another fleet_sync run holds",
+            ("--machine", "b"),
+            True,
+        ),
+        (
+            "land",
+            "land is in progress",
+            ("--machine", "b"),
+            True,
+        ),
+    ],
+    ids=[
+        "fleet-every-peer",
+        "land-every-peer",
+        "fleet-named-peer",
+        "land-named-peer",
+    ],
+)
 def test_the_timer_fast_forwards_main_from_a_peer_whose_lock_is_held(
     fleet: Fleet,
     lock: str,
+    expected: str,
     flags: tuple[str, ...],
+    *,
+    noted: bool,
 ) -> None:
+    """A busy peer is still a main source; only a peer the run names is also noted as busy."""
     ahead = _commit(fleet.repo_b, "new.txt", "from b\n")
     hold = fleet_sync.holding(fleet.repo_b) if lock == "fleet" else work.land_lock(fleet.repo_b)
     with hold:
         code, document = fleet.run("sync", "--timer", *flags)
     assert code == 0, document
-    expected = "another fleet_sync run holds" if lock == "fleet" else "land is in progress"
     assert expected in str(_machines(document)["b"]["reason"])
     assert _main(fleet.repo_a) == ahead
-    if flags:
-        assert any(
-            result == "note" and subject == "machine" and expected in detail
-            for result, subject, detail in _results(document)
-        ), document
+    notes = [
+        detail
+        for result, subject, detail in _results(document)
+        if result == "note" and subject == "machine" and expected in detail
+    ]
+    assert bool(notes) is noted, document
 
 
-@pytest.mark.parametrize("during", ["nothing", "stop"])
-def test_a_timer_run_waits_for_its_lock_and_carries_the_pins_once_it_frees(
+def _timer_run_through_a_held_lock(
     fleet: Fleet,
-    during: str,
-) -> None:
-    """A lock freed during the wait carries the pins; a stop written during it carries none."""
+    *,
+    stopped: bool,
+) -> tuple[int, dict[object, object], list[Path]]:
+    """Run ``sync --timer`` while a thread holds a's lock; free it (``stopped``: stop first) in the wait.
+
+    Returns the run's exit, its document and the lock tries the wait refused.
+    """
     fleet.monkeypatch.setattr(fleet_sync, "LOCK_POLL", 0.05)
-    _save()
-    before = _main(fleet.repo_a)
-    _ = _commit(fleet.repo_b, "new.txt", "from b\n")
     held, release = threading.Event(), threading.Event()
 
     def hold() -> None:
         with fleet_sync.holding(fleet.repo_a):
             held.set()
             _ = release.wait(30)
-
-    stopped = during == "stop"
 
     def free() -> None:
         if stopped:
@@ -3421,16 +3690,35 @@ def test_a_timer_run_waits_for_its_lock_and_carries_the_pins_once_it_frees(
     finally:
         release.set()
         holder.join(30)
+    return code, document, refused
+
+
+def test_a_timer_run_waits_for_its_lock_and_carries_the_pins_once_it_frees(fleet: Fleet) -> None:
+    """A lock freed during the wait carries the pins, with no busy row."""
+    _save()
+    _ = _commit(fleet.repo_b, "new.txt", "from b\n")
+    code, document, refused = _timer_run_through_a_held_lock(fleet, stopped=False)
     assert code == 0, document
     assert refused
     assert not [row for row in _results(document) if "another fleet_sync run" in row[2]]
-    if stopped:
-        assert NAME not in work.pins(fleet.repo_b)
-        assert _main(fleet.repo_a) == before
-        detail = "the fleet is stopped (during the wait): no pins carried"
-        assert ("note", "sync", detail) in _results(document), document
-    else:
-        assert work.pins(fleet.repo_b)[NAME] == work.pins(fleet.repo_a)[NAME]
+    assert work.pins(fleet.repo_b)[NAME] == work.pins(fleet.repo_a)[NAME]
+
+
+def test_a_stop_written_during_a_timer_runs_lock_wait_carries_no_pins_and_no_main(
+    fleet: Fleet,
+) -> None:
+    """A stop written while the timer waits for its lock carries neither the pins nor main."""
+    _save()
+    before = _main(fleet.repo_a)
+    _ = _commit(fleet.repo_b, "new.txt", "from b\n")
+    code, document, refused = _timer_run_through_a_held_lock(fleet, stopped=True)
+    assert code == 0, document
+    assert refused
+    assert not [row for row in _results(document) if "another fleet_sync run" in row[2]]
+    assert NAME not in work.pins(fleet.repo_b)
+    assert _main(fleet.repo_a) == before
+    detail = "the fleet is stopped (during the wait): no pins carried"
+    assert ("note", "sync", detail) in _results(document), document
 
 
 @pytest.mark.parametrize("flags", [(), ("--main-only",), ("--pins-only",)])
@@ -3495,12 +3783,43 @@ def test_a_peer_whose_lock_is_taken_after_its_probe_is_a_note_for_the_timer_alon
 
 
 @pytest.mark.parametrize(
-    ("wait", "oversleep", "expected_sleeps"),
+    (
+        "wait",
+        "oversleep",
+        "expected_sleeps",
+        "expected_tries",
+    ),
     [
-        (0.0, 0.0, []),
-        (0.25, 0.0, [0.25]),
-        (1.25, 0.0, [1.0, 0.25]),
-        (0.25, 1.0, [0.25]),
+        (
+            0.0,
+            0.0,
+            [],
+            [0.0],
+        ),
+        (
+            0.25,
+            0.0,
+            [0.25],
+            [0.0],
+        ),
+        (
+            1.25,
+            0.0,
+            [1.0, 0.25],
+            [0.0, 1.0],
+        ),
+        (
+            0.25,
+            1.0,
+            [0.25],
+            [0.0],
+        ),
+    ],
+    ids=[
+        "no-wait",
+        "freed-in-the-wait",
+        "freed-after-one-poll",
+        "overslept-past-the-deadline",
     ],
 )
 def test_a_lock_freed_at_the_deadline_is_not_retried(
@@ -3508,6 +3827,7 @@ def test_a_lock_freed_at_the_deadline_is_not_retried(
     wait: float,
     oversleep: float,
     expected_sleeps: list[float],
+    expected_tries: list[float],
 ) -> None:
     now = 0.0
     sleeps: list[float] = []
@@ -3534,8 +3854,7 @@ def test_a_lock_freed_at_the_deadline_is_not_retried(
             patch.setattr(fleet_sync, "_take_fleet_lock", try_lock)
             with pytest.raises(fleet_sync.BusyError), fleet_sync.holding(fleet.repo_a, wait):
                 pytest.fail("a lock freed at the deadline must be left for the next run")
-    assert sleeps == expected_sleeps
-    assert tries == ([0.0, 1.0] if wait == 1.25 else [0.0])
+    assert (sleeps, tries) == (expected_sleeps, expected_tries)
 
 
 def test_one_run_per_machine_and_none_during_a_land(fleet: Fleet) -> None:
@@ -3820,22 +4139,31 @@ class _ShortHoldPeer(fleet_sync.Endpoint):
         ]
 
 
-@pytest.mark.parametrize("renewals", ["every 0.1s", "none"])
 def test_a_run_renews_its_hold_so_a_pair_longer_than_the_hold_lifetime_keeps_it(
     fleet: Fleet,
-    renewals: str,
 ) -> None:
-    """Renewed, a pair three times the hold's lifetime keeps it; unrenewed, its writes are refused."""
-    renewed = renewals != "none"
-    fleet.monkeypatch.setattr(fleet_sync, "HOLD_RENEW_EVERY", 0.1 if renewed else 60.0)
+    """Renewed every 0.1 s, a pair three times the hold's lifetime keeps it; the lock frees after."""
+    fleet.monkeypatch.setattr(fleet_sync, "HOLD_RENEW_EVERY", 0.1)
     peer = _ShortHoldPeer("b", "b", "b-ssh", repo=str(fleet.repo_b))
     with peer.hold("local") as token:
         time.sleep(1.5)
-        if renewed:
+        fleet_sync.check_token(fleet.repo_b, token)
+    with fleet_sync.holding(fleet.repo_b):
+        pass
+
+
+def test_an_unrenewed_hold_past_its_lifetime_refuses_the_pairs_writes(fleet: Fleet) -> None:
+    """With no renewal inside the pair, a hold past its lifetime ends and a write under it is refused."""
+    fleet.monkeypatch.setattr(fleet_sync, "HOLD_RENEW_EVERY", 60.0)
+    peer = _ShortHoldPeer("b", "b", "b-ssh", repo=str(fleet.repo_b))
+    with peer.hold("local") as token:
+        time.sleep(1.5)
+        with pytest.raises(fleet_sync.FleetError) as excinfo:
             fleet_sync.check_token(fleet.repo_b, token)
-        else:
-            with pytest.raises(fleet_sync.FleetError, match="not part of the fleet_sync run"):
-                fleet_sync.check_token(fleet.repo_b, token)
+    assert type(excinfo.value) is fleet_sync.FleetError
+    assert str(excinfo.value) == (
+        "this write is not part of the fleet_sync run holding this machine's lock"
+    )
     with fleet_sync.holding(fleet.repo_b):
         pass
 
@@ -4092,24 +4420,32 @@ def test_schedule_prints_by_default_and_installs_only_when_asked(
     assert ran == fleet_sync.schedule_commands(fleet_sync.schedule_files(home, 60))
 
 
-def test_a_stopped_fleet_refuses_sync_and_fetch_pins(
-    fleet: Fleet,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    fleet_sync.write_stop(fleet.repo_a, "runaway sync")
-    assert fleet_sync.stop_reason(fleet.repo_a) == "runaway sync"
-    for command in (
-        ["sync", "--pins-only"],
-        [
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("sync", "--pins-only"),
+        (
             "fetch-pins",
             NAME,
             "--machine",
             "b",
-        ],
-    ):
-        _ = capsys.readouterr()
-        assert fleet_sync.main([*command, "--remote-scripts", SCRIPTS]) == 2
-        assert "the fleet is stopped (runaway sync)" in capsys.readouterr().err
+        ),
+    ],
+    ids=["sync", "fetch-pins"],
+)
+def test_a_stopped_fleet_refuses_sync_and_fetch_pins(
+    fleet: Fleet,
+    capsys: pytest.CaptureFixture[str],
+    command: tuple[str, ...],
+) -> None:
+    fleet_sync.write_stop(fleet.repo_a, "runaway sync")
+    assert fleet_sync.stop_reason(fleet.repo_a) == "runaway sync"
+    _ = capsys.readouterr()
+    assert fleet_sync.main([*command, "--remote-scripts", SCRIPTS]) == 2
+    assert capsys.readouterr().err == (
+        "fleet_sync: the fleet is stopped (runaway sync); "
+        "`python3 docs/fleet/scripts/fleet_stop.py resume` restarts it on every machine\n"
+    )
 
 
 def test_a_machine_that_meets_a_stopped_peer_stops_itself(fleet: Fleet) -> None:

@@ -460,42 +460,89 @@ def _payload(path: Path | str, cwd: Path | None = None, tool: str = "Edit") -> d
     return result
 
 
-def test_dot_segments_symlinks_missing_parents_and_a_missing_cwd_are_refused(
+def _refusal(root: Path, relative: str) -> str:
+    """The edit hook's refusal of ``relative``, a shared-checkout path under ``root``."""
+    return (
+        f"Refused: {relative} is in the shared checkout ({root.resolve()}), which no agent "
+        f"edits directly. {guard._COPY_HOWTO} Only docs/bug_hunt/*.md and CHANGELOGTODO.md "
+        "are edited in place."
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "relative"),
+    [
+        ("pkg/../pkg/module.py", "pkg/module.py"),
+        ("alias/module.py", "pkg/module.py"),
+        (".work/escape/module.py", "pkg/module.py"),
+        ("new/parent/new.py", "new/parent/new.py"),
+    ],
+    ids=[
+        "dot-segments",
+        "symlinked-folder",
+        "symlink-out-of-work",
+        "missing-parents",
+    ],
+)
+def test_dot_segments_symlinks_and_missing_parents_are_refused(
     tracked_shared: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    relative: str,
 ) -> None:
+    """Each spelling is read as the path the write reaches, and that path is refused."""
     root = tracked_shared
     (root / "pkg").mkdir()
     _ = (root / "pkg" / "module.py").write_text("VALUE = 1\n")
     (root / "alias").symlink_to(root / "pkg", target_is_directory=True)
     (root / ".work" / "escape").symlink_to(root / "pkg", target_is_directory=True)
-    for name in (
-        "pkg/../pkg/module.py",
-        "alias/module.py",
-        ".work/escape/module.py",
-        "new/parent/new.py",
-    ):
-        assert guard.edit_refusal(_payload(root / name), {}) is not None, name
-    monkeypatch.chdir(root)
-    assert guard.edit_refusal(_payload("pkg/module.py"), {}) is not None
+    assert guard.edit_refusal(_payload(root / name), {}) == _refusal(root, relative)
 
 
-def test_copies_harness_worktrees_and_nested_repos_are_allowed(
+def test_a_relative_path_without_a_payload_cwd_is_refused_from_the_hooks_cwd(
     tracked_shared: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name, git_entry in (
+    """A payload naming no ``cwd`` resolves its relative path against the hook's own cwd."""
+    root = tracked_shared
+    (root / "pkg").mkdir()
+    _ = (root / "pkg" / "module.py").write_text("VALUE = 1\n")
+    monkeypatch.chdir(root)
+    assert guard.edit_refusal(_payload("pkg/module.py"), {}) == _refusal(root, "pkg/module.py")
+
+
+@pytest.mark.parametrize(
+    ("name", "git_entry"),
+    [
         (".work/clones/fix-copy", "directory"),
         (".work/worktrees/fix-copy", "file"),
         (".claude/worktrees/harness", "file"),
         ("vendor/nested", "directory"),
-    ):
-        root = tracked_shared / name
-        root.mkdir(parents=True)
-        if git_entry == "file":
-            _ = (root / ".git").write_text("gitdir: unused\n")
-        else:
-            (root / ".git").mkdir()
-        assert guard.edit_refusal(_payload(root / "module.py"), {}) is None
+    ],
+    ids=[
+        "clone",
+        "worktree",
+        "harness-worktree",
+        "nested-repo",
+    ],
+)
+def test_copies_harness_worktrees_and_nested_repos_are_allowed(
+    tracked_shared: Path,
+    name: str,
+    git_entry: str,
+) -> None:
+    """A folder holding its own ``.git`` is no shared checkout, so its files are writable.
+
+    The ``clone`` row's ``.git`` is an empty folder, which git reads as no repository, so
+    two guards hold it in series: ``shared_root`` stopping at the copy's own ``.git``, and
+    the shared checkout ignoring ``.work/`` (``is_ignored``) were the walk to go on.
+    """
+    root = tracked_shared / name
+    root.mkdir(parents=True)
+    if git_entry == "file":
+        _ = (root / ".git").write_text("gitdir: unused\n")
+    else:
+        (root / ".git").mkdir()
+    assert guard.edit_refusal(_payload(root / "module.py"), {}) is None
 
 
 def _system_hook(cwd: Path, raw: str) -> subprocess.CompletedProcess[str]:

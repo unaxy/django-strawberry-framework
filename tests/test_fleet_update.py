@@ -386,33 +386,66 @@ def test_osv_scanner_is_pinned_in_the_versions_file_not_in_personal() -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "problem"),
+    ("change", "message"),
     [
-        ({"node": None}, "no pin for node"),
-        ({"rustc": "1.0.0"}, "rustc is no tool"),
-        ({"grok": "1.0.70"}, "grok has no versioned installer"),
-        ({"uv": "latest"}, "uv needs an exact release"),
-        ({"uv": "0.13.7; true"}, "neither 'latest' nor an exact release"),
-        ({"node": "v26.13.1 && true"}, "neither 'latest' nor an exact release"),
-        ({"codex": "0.167"}, None),
-        ({"codex": "0.167.2-alpha"}, "neither 'latest' nor an exact release"),
+        ({"node": None}, "{path}: no pin for node"),
+        ({"rustc": "1.0.0"}, "{path}: rustc is no tool this script installs"),
+        ({"grok": "1.0.70"}, "{path}: grok has no versioned installer: pin it 'latest'"),
+        ({"uv": "latest"}, "{path}: uv needs an exact release, not 'latest'"),
+        (
+            {"uv": "0.13.7; true"},
+            (
+                "cannot read the pins: {path}: uv's version '0.13.7; true' is neither 'latest' "
+                "nor an exact release"
+            ),
+        ),
+        (
+            {"node": "v26.13.1 && true"},
+            (
+                "cannot read the pins: {path}: node's version 'v26.13.1 && true' is neither "
+                "'latest' nor an exact release"
+            ),
+        ),
+        (
+            {"codex": "0.167.2-alpha"},
+            (
+                "cannot read the pins: {path}: codex's version '0.167.2-alpha' is neither "
+                "'latest' nor an exact release"
+            ),
+        ),
+    ],
+    ids=[
+        "missing-pin",
+        "unknown-tool",
+        "vendor-tool-versioned",
+        "versioned-tool-latest",
+        "uv-shell-suffix",
+        "node-shell-suffix",
+        "pre-release",
     ],
 )
 def test_a_versions_file_out_of_step_with_the_tools_is_refused(
     tmp_path: Path,
     change: Mapping[str, str | None],
-    problem: str | None,
+    message: str,
 ) -> None:
+    """Each disagreement with :data:`TOOLS` or the release grammar refuses, naming the file."""
     pinned: dict[str, str | None] = {**PINS, **change}
     path = tmp_path / "versions.json"
     _ = path.write_text(
         json.dumps({"versions": {k: v for k, v in pinned.items() if v is not None}}),
     )
-    if problem is None:
-        assert fleet_update.pins(path)[next(iter(change))] == next(iter(change.values()))
-        return
-    with pytest.raises(fleet_update.UpdateError, match=problem):
+    with pytest.raises(fleet_update.UpdateError) as refused:
         _ = fleet_update.pins(path)
+    assert refused.type is fleet_update.UpdateError
+    assert str(refused.value) == message.format(path=path)
+
+
+def test_a_versions_file_pinning_a_two_part_release_is_read(tmp_path: Path) -> None:
+    """An exact release needs no third part: ``0.167`` pins as written."""
+    path = tmp_path / "versions.json"
+    _ = path.write_text(json.dumps({"versions": {**PINS, "codex": "0.167"}}))
+    assert fleet_update.pins(path)["codex"] == "0.167"
 
 
 def test_an_unreadable_versions_file_is_exit_2(
@@ -723,9 +756,11 @@ def test_apply_runs_each_latest_tools_installer_every_time(
 ) -> None:
     box = _box(tmp_path, monkeypatch)
     rows = _rows(fleet_update.apply(box.host, PINS))
-    for key, url in fleet_setup.VENDOR_INSTALLERS.items():
-        assert any(fleet_setup.vendor_lines(url)[0] in script for script in box.scripts)
-        assert rows[key].status == "updated"
+    ran = {
+        key: (rows[key].status, any(fleet_setup.vendor_lines(url)[0] in s for s in box.scripts))
+        for key, url in fleet_setup.VENDOR_INSTALLERS.items()
+    }
+    assert ran == dict.fromkeys(("muse", "grok", "agy"), ("updated", True))
 
 
 def test_apply_never_downgrades_claude_code_past_its_pin(
@@ -783,12 +818,12 @@ def test_apply_rereads_npm_and_codex_after_switching_the_default_node(
     rows = _rows(fleet_update.apply(box.host, PINS))
     assert rows["node"].status == "updated"
     assert box.alias == PINS["node"]
-    for key, version in switched.items():
-        assert (rows[key].status, rows[key].installed, rows[key].detail) == (
-            "updated",
-            _bare(PINS[key]),
-            f"from {version}",
-        )
+    assert {
+        key: (rows[key].status, rows[key].installed, rows[key].detail) for key in switched
+    } == {
+        "npm": ("updated", _bare(PINS["npm"]), "from 11.19.1"),
+        "codex": ("updated", _bare(PINS["codex"]), "from 0.1.0"),
+    }
     scripts = [
         script for script in box.scripts if "nvm install " in script or "npm install -g " in script
     ]
@@ -811,15 +846,22 @@ def test_node_whose_alias_alone_drifted_gets_the_alias_and_no_install(
     assert not any("nvm install" in script for script in box.scripts)
 
 
-@pytest.mark.parametrize("mode", ["install-fails", "reads-back-wrong"])
+@pytest.mark.parametrize(
+    ("mode", "detail"),
+    [
+        ("install-fails", "pre-commit: download failed"),
+        ("reads-back-wrong", "still 4.0.0 after the install (behind)"),
+    ],
+    ids=["install-fails", "reads-back-wrong"],
+)
 def test_an_install_that_does_not_reach_the_pin_is_failed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
+    detail: str,
 ) -> None:
-    failing = mode == "install-fails"
     box = _box(tmp_path, monkeypatch, {**AT_PINS, "pre-commit": "4.0.0"})
-    if failing:
+    if mode == "install-fails":
         box.fail_install.add("pre-commit")
     else:
 
@@ -829,10 +871,7 @@ def test_an_install_that_does_not_reach_the_pin_is_failed(
 
         box.after_install = undo
     row = _rows(fleet_update.apply(box.host, PINS))["pre-commit"]
-    assert row.status == "failed"
-    assert row.detail == (
-        "pre-commit: download failed" if failing else "still 4.0.0 after the install (behind)"
-    )
+    assert (row.status, row.detail) == ("failed", detail)
 
 
 def test_linux_apply_runs_exactly_the_three_sudo_commands_without_a_prompt(
@@ -1348,18 +1387,24 @@ def _bash(line: str, home: Path, path: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.parametrize(
+    ("package", "pin"),
+    [("npm", PINS["npm"]), ("@openai/codex", PINS["codex"])],
+    ids=["npm", "codex"],
+)
 def test_a_global_npm_install_runs_under_the_default_node_whatever_node_path_holds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    package: str,
+    pin: str,
 ) -> None:
     _real_processes(monkeypatch)
     bins = _nvm_home(tmp_path, NEW_NODE)
     # The apply process's PATH: the old node first, from the PATH block read before the new existed.
     stale = f"{bins[OLD_NODE]}:/usr/bin:/bin"
-    for package, pin in (("npm", PINS["npm"]), ("@openai/codex", PINS["codex"])):
-        ran = _bash(fleet_setup.npm_global_lines(package, pin)[0], tmp_path, stale)
-        assert ran.returncode == 0, ran.stderr
-        assert ran.stdout == f"{bins[NEW_NODE] / 'npm'} install -g {package}@{pin}\n"
+    ran = _bash(fleet_setup.npm_global_lines(package, pin)[0], tmp_path, stale)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == f"{bins[NEW_NODE] / 'npm'} install -g {package}@{pin}\n"
 
 
 def test_a_fresh_box_installs_node_without_a_default_alias(
@@ -1438,9 +1483,11 @@ def test_the_fleet_path_is_the_block_over_the_system_path_whoever_asks(
     assert str(bins[NEW_NODE]) in older[1:]
 
 
+@pytest.mark.parametrize("caller", ["stale-node", "timer"])
 def test_shadows_read_the_fleet_path_not_the_callers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caller: str,
 ) -> None:
     host, bins = _fleet_home(tmp_path, monkeypatch)
     home = host.box.home
@@ -1448,9 +1495,9 @@ def test_shadows_read_the_fleet_path_not_the_callers(
     _ = _executable(bins[NEW_NODE] / "codex")  # nvm's own
     _ = _executable(home / ".local" / "bin" / "codex")  # a real shadow, off the timer's PATH
     wanted = [("codex shadow", "~/.local/bin/codex")]
-    for caller in (f"{bins[OLD_NODE]}:/usr/bin:/bin", TIMER_PATH):
-        monkeypatch.setenv("PATH", caller)
-        assert _in_home(fleet_update.shadows(host, _bare(NEW_NODE))) == wanted
+    paths = {"stale-node": f"{bins[OLD_NODE]}:/usr/bin:/bin", "timer": TIMER_PATH}
+    monkeypatch.setenv("PATH", paths[caller])
+    assert _in_home(fleet_update.shadows(host, _bare(NEW_NODE))) == wanted
     newest = home / ".nvm" / "versions" / "node" / "v99.0.0" / "bin"
     newest.mkdir(parents=True)
     rows = fleet_update.shadows(host, _bare(NEW_NODE))
@@ -1585,8 +1632,11 @@ def test_apply_brings_missing_reference_sources_with_the_setup_line_builders(
         },
     )
     rows = _rows(fleet_update.apply(box.host, PINS))
-    for key in ("strawberry-django", "django-graphene-filters", "graphene-django"):
-        assert (rows[key].status, rows[key].detail) == ("updated", "from nothing"), key
+    sources = ("strawberry-django", "django-graphene-filters", "graphene-django")
+    assert {key: (rows[key].status, rows[key].detail) for key in sources} == dict.fromkeys(
+        sources,
+        ("updated", "from nothing"),
+    )
     references = box.scripts[-3:]
     assert fleet_setup.strawberry_django_lines(PINS["strawberry-django"], "")[0] in references[0]
     assert fleet_setup.filters_lines(PINS["django-graphene-filters"])[0] in references[1]

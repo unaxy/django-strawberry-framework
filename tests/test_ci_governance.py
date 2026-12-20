@@ -136,14 +136,16 @@ def test_no_job_grants_repository_write(path: Path) -> None:
     install.
     """
     workflow = load_workflow(path)
-    for name, job in workflow_jobs(workflow).items():
-        permissions = job.get("permissions")
-        if not is_object_dict(permissions):
-            continue
-        assert permissions.get("contents") != "write", (
-            f"{path.name}: job {name!r} grants contents: write; no CI job here "
-            "pushes to the repository"
-        )
+    writers = [
+        name
+        for name, job in workflow_jobs(workflow).items()
+        if is_object_dict(permissions := job.get("permissions"))
+        and permissions.get("contents") == "write"
+    ]
+    assert writers == [], (
+        f"{path.name}: jobs {writers!r} grant contents: write; no CI job here "
+        "pushes to the repository"
+    )
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -155,15 +157,15 @@ def test_every_job_declares_a_timeout(path: Path) -> None:
     a runner for GitHub's six-hour default.
     """
     workflow = load_workflow(path)
-    for name, job in workflow_jobs(workflow).items():
-        if "uses" in job:
-            # A reusable-workflow call cannot set timeout-minutes; the timeout
-            # belongs to the jobs inside the called workflow.
-            continue
-        timeout = job.get("timeout-minutes")
-        problem = f"{path.name}: job {name!r} has no positive timeout-minutes (got {timeout!r})"
-        assert isinstance(timeout, int), problem
-        assert timeout > 0, problem
+    # A reusable-workflow call (``uses``) cannot set timeout-minutes; the timeout
+    # belongs to the jobs inside the called workflow.
+    unbounded = {
+        name: job.get("timeout-minutes")
+        for name, job in workflow_jobs(workflow).items()
+        if "uses" not in job
+        and not (isinstance(timeout := job.get("timeout-minutes"), int) and timeout > 0)
+    }
+    assert unbounded == {}, f"{path.name}: jobs without a positive timeout-minutes: {unbounded!r}"
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -177,13 +179,14 @@ def test_every_job_declares_a_runner(path: Path) -> None:
     ``timeout-minutes`` still satisfies that row.
     """
     workflow = load_workflow(path)
-    for name, job in workflow_jobs(workflow).items():
-        if "uses" in job:
-            # A reusable-workflow call names no runner; the called workflow's own
-            # jobs declare theirs, exactly as they declare their timeouts.
-            continue
-        runs_on = job.get("runs-on")
-        assert runs_on, f"{path.name}: job {name!r} declares no runs-on (got {runs_on!r})"
+    # A reusable-workflow call (``uses``) names no runner; the called workflow's
+    # own jobs declare theirs, exactly as they declare their timeouts.
+    unscheduled = {
+        name: job.get("runs-on")
+        for name, job in workflow_jobs(workflow).items()
+        if "uses" not in job and not job.get("runs-on")
+    }
+    assert unscheduled == {}, f"{path.name}: jobs declaring no runs-on: {unscheduled!r}"
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -195,23 +198,23 @@ def test_every_external_action_is_pinned_to_a_full_commit_sha(path: Path) -> Non
     reference GitHub offers.
     """
     workflow = load_workflow(path)
-    for name, job in workflow_jobs(workflow).items():
-        for index, step in enumerate(job_steps(job)):
-            uses = step.get("uses")
-            if not uses:
-                continue
-            assert isinstance(uses, str), (
-                f"{path.name}: job {name!r} step {index} 'uses' is {uses!r}"
+    unpinned = [
+        (name, index, uses)
+        for name, job in workflow_jobs(workflow).items()
+        for index, step in enumerate(job_steps(job))
+        if (uses := step.get("uses"))
+        and not (
+            isinstance(uses, str)
+            and (
+                uses.startswith(LOCAL_ACTION_PREFIX)
+                or FULL_SHA.match(uses.partition("@")[2]) is not None
             )
-            if uses.startswith(LOCAL_ACTION_PREFIX):
-                continue
-            _, separator, reference = uses.partition("@")
-            assert separator, f"{path.name}: job {name!r} step {index} 'uses: {uses}' has no ref"
-            assert FULL_SHA.match(reference), (
-                f"{path.name}: job {name!r} step {index} pins {uses!r} to a "
-                "mutable ref; use a full 40-character commit SHA with a "
-                "trailing '# vX.Y.Z' comment"
-            )
+        )
+    ]
+    assert unpinned == [], (
+        f"{path.name}: (job, step, uses) {unpinned!r} pin no full commit SHA; use a full "
+        "40-character commit SHA with a trailing '# vX.Y.Z' comment"
+    )
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -220,18 +223,20 @@ def test_pinned_actions_keep_a_readable_version_comment(path: Path) -> None:
 
     Asserted against the raw text, because YAML parsing discards comments.
     """
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("- uses:") and not stripped.startswith("uses:"):
-            continue
-        _, _, value = stripped.partition("uses:")
-        value = value.strip()
-        if value.startswith(LOCAL_ACTION_PREFIX):
-            continue
-        _, separator, reference = value.partition("@")
-        if not separator or not FULL_SHA.match(reference.split()[0].strip('"')):
-            continue
-        assert "#" in value, f"{path.name}: SHA-pinned {value!r} has no version comment"
+    values = [
+        line.strip().partition("uses:")[2].strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith(("- uses:", "uses:"))
+    ]
+    uncommented = [
+        value
+        for value in values
+        if not value.startswith(LOCAL_ACTION_PREFIX)
+        and (reference := value.partition("@")[2])
+        and FULL_SHA.match(reference.split()[0].strip('"'))
+        and "#" not in value
+    ]
+    assert uncommented == [], f"{path.name}: SHA-pinned {uncommented!r} carry no version comment"
 
 
 @pytest.mark.parametrize("path", WORKFLOW_PATHS, ids=WORKFLOW_IDS)
@@ -244,19 +249,20 @@ def test_checkout_steps_do_not_persist_credentials(path: Path) -> None:
     compromised dependency.
     """
     workflow = load_workflow(path)
-    for name, job in workflow_jobs(workflow).items():
-        for index, step in enumerate(job_steps(job)):
-            uses = step.get("uses") or ""
-            assert isinstance(uses, str), (
-                f"{path.name}: job {name!r} step {index} 'uses' is {uses!r}"
-            )
-            if not uses.startswith("actions/checkout@"):
-                continue
-            options = yaml_mapping(step.get("with"))
-            assert options.get("persist-credentials") is False, (
-                f"{path.name}: job {name!r} step {index} checks out without "
-                "'persist-credentials: false'"
-            )
+    persisting = [
+        (name, index)
+        for name, job in workflow_jobs(workflow).items()
+        for index, step in enumerate(job_steps(job))
+        if not isinstance(uses := step.get("uses") or "", str)
+        or (
+            uses.startswith("actions/checkout@")
+            and yaml_mapping(step.get("with")).get("persist-credentials") is not False
+        )
+    ]
+    assert persisting == [], (
+        f"{path.name}: (job, step) {persisting!r} name no string 'uses' or check out "
+        "without 'persist-credentials: false'"
+    )
 
 
 def _workflow_image_references(path: Path) -> list[re.Match[str]]:
@@ -282,11 +288,12 @@ def test_container_images_are_pinned_by_digest(path: Path) -> None:
     alike -- with comments stripped first, so prose naming a tag is not mistaken
     for a reference that actually starts a container.
     """
-    for match in _workflow_image_references(path):
-        name, reference = match.group(1), match.group(2)
-        assert reference.startswith("@sha256:"), (
-            f"{path.name}: image {name}{reference} is tag-pinned; pin it by @sha256: digest"
-        )
+    tagged = [
+        match.group(0)
+        for match in _workflow_image_references(path)
+        if not match.group(2).startswith("@sha256:")
+    ]
+    assert tagged == [], f"{path.name}: images {tagged!r} are tag-pinned; pin each by @sha256:"
 
 
 def test_dependabot_covers_python_and_github_actions() -> None:
@@ -4101,7 +4108,7 @@ def _ruff_format(
     )
 
 
-@pytest.mark.parametrize("mode", ["check", "write", "stdin"])
+@pytest.mark.parametrize("mode_args", [["--check"], []], ids=["check", "write"])
 @pytest.mark.parametrize(
     ("relative", "text"),
     RUFF_EXCLUDED_FILES,
@@ -4111,25 +4118,47 @@ def test_ruff_format_skips_an_excluded_file_named_explicitly(
     tmp_path: Path,
     relative: str,
     text: str,
-    mode: str,
+    mode_args: list[str],
 ) -> None:
     """A path ruff's config excludes stays unformatted when it is named, not only when walked.
 
     Fenced Python in a ``.md`` is verbatim example content and a ``hunt-ws/`` tree is
     evidence kept as found. A directory run skips both through ``exclude`` /
     ``extend-exclude``; ``force-exclude`` makes a named path (a touched-paths format
-    run) and ``--stdin-filename`` skip them too.
+    run) skip them too, checked or written.
     """
     path = tmp_path / relative
     path.parent.mkdir(parents=True)
     path.write_text(text, encoding="utf-8")
-    if mode == "stdin":
-        result = _ruff_format(tmp_path, "--stdin-filename", relative, "-", stdin=text)
-        assert (result.returncode, result.stdout) == (0, text), result.stderr
-        return
-    result = _ruff_format(tmp_path, *(["--check"] if mode == "check" else []), relative)
+
+    result = _ruff_format(tmp_path, *mode_args, relative)
+
     assert result.returncode == 0, result.stdout + result.stderr
     assert path.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize(
+    ("relative", "text"),
+    RUFF_EXCLUDED_FILES,
+    ids=[relative for relative, _ in RUFF_EXCLUDED_FILES],
+)
+def test_ruff_format_echoes_an_excluded_stdin_filename_unchanged(
+    tmp_path: Path,
+    relative: str,
+    text: str,
+) -> None:
+    """``--stdin-filename`` naming an excluded path echoes the text back unformatted.
+
+    ``force-exclude`` binds the stdin spelling as it binds a named path
+    (``test_ruff_format_skips_an_excluded_file_named_explicitly``).
+    """
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+
+    result = _ruff_format(tmp_path, "--stdin-filename", relative, "-", stdin=text)
+
+    assert (result.returncode, result.stdout) == (0, text), result.stderr
 
 
 def test_ruff_format_still_checks_a_named_python_file(tmp_path: Path) -> None:

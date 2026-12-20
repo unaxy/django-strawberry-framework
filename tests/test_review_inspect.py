@@ -220,14 +220,16 @@ def test_meta_call_filter_matches_attribute_access_not_substring(
 
 
 @pytest.mark.parametrize(
-    ("extra", "expect_notice"),
-    [((), True), (("--no-cap",), False)],
+    ("extra", "expect_notice", "rows"),
+    [((), True, 50), (("--no-cap",), False, 60)],
+    ids=["capped", "no-cap"],
 )
 def test_capped_sections_print_the_total_and_no_cap_lists_every_row(
     tmp_path: Path,
     extra: tuple[str, ...],
     *,
     expect_notice: bool,
+    rows: int,
 ) -> None:
     source = "".join(f"value_{index} = model._meta\n" for index in range(60))
     _target, out_dir = _run(tmp_path, *extra, source=source)
@@ -235,7 +237,7 @@ def test_capped_sections_print_the_total_and_no_cap_lists_every_row(
     markers = overview.split("## Django / ORM markers", 1)[1].split("## Calls of interest", 1)[0]
 
     assert ("(10 more not shown; 60 total" in markers) is expect_notice
-    assert markers.count("`_meta` in") == (50 if expect_notice else 60)
+    assert markers.count("`_meta` in") == rows
 
 
 def test_json_header_carries_the_git_blob_id(tmp_path: Path, document: _JSONDocument) -> None:

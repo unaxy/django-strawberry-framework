@@ -112,10 +112,8 @@ def test_a_second_row_for_one_anchor_fails_naming_it(
     assert _run(tmp_path, csv_body) == 1
     out = capsys.readouterr().out
     assert "Rows repeating an anchor in" in out
-    for row in repeats:
-        assert row in out
-    for row in kept:
-        assert row not in out
+    assert [row for row in repeats if row not in out] == []
+    assert [row for row in kept if row in out] == []
 
 
 def _spec(body: str, docs: str = "", ext: str = "") -> str:
@@ -134,18 +132,29 @@ def _row(
     docs: str = "",
     ext: str = "",
 ) -> object:
-    """One auto-link row: ``linked`` is the body after the write, None when nothing is written."""
-    return pytest.param(body, linked, term, anchor, docs, ext, id=row_id)
+    """One auto-link row: ``linked`` is the body after the write, None when nothing is written.
+
+    The row carries what ``auto_link_terms`` must answer, ``(written, skipped, spec after)``:
+    the term written and its definition added under ``docs/``, or the term skipped and the
+    spec unchanged.
+    """
+    expected: tuple[list[str], list[str], str]
+    if linked is None:
+        expected = ([], [term], _spec(body, docs, ext))
+    else:
+        ref_id = f"glossary-{anchor.replace('_', '-')}"
+        expected = ([term], [], _spec(linked, f"[{ref_id}]: GLOSSARY.md#{anchor}\n{docs}", ext))
+    return pytest.param(body, term, anchor, docs, ext, expected, id=row_id)
 
 
 @pytest.mark.parametrize(
     (
         "body",
-        "linked",
         "term",
         "anchor",
         "docs",
         "ext",
+        "expected",
     ),
     [
         # Inline constructs a term link may not overlap or cut.
@@ -523,27 +532,21 @@ def _row(
 def test_auto_link_writes_the_first_open_mention(
     tmp_path: Path,
     body: str,
-    linked: str | None,
     term: str,
     anchor: str,
     docs: str,
     ext: str,
+    expected: tuple[list[str], list[str], str],
 ) -> None:
+    """The first mention a link may land on is linked; a term with none is skipped untouched."""
     spec = tmp_path / "spec-999-example-0_0_9.md"
     glossary = tmp_path / "GLOSSARY.md"
     _ = glossary.write_text(f"## {term}\n\nBody.\n", encoding="utf-8")
-    before = _spec(body, docs, ext)
-    _ = spec.write_text(before, encoding="utf-8")
+    _ = spec.write_text(_spec(body, docs, ext), encoding="utf-8")
 
     written, skipped = check_spec_glossary.auto_link_terms(spec, glossary, [(term, anchor)])
 
-    after = spec.read_text(encoding="utf-8")
-    if linked is None:
-        assert (written, skipped, after) == ([], [term], before)
-    else:
-        ref_id = f"glossary-{anchor.replace('_', '-')}"
-        expected = _spec(linked, f"[{ref_id}]: GLOSSARY.md#{anchor}\n{docs}", ext)
-        assert (written, skipped, after) == ([term], [], expected)
+    assert (written, skipped, spec.read_text(encoding="utf-8")) == expected
 
 
 DEF = f"[{REF_ID}]: GLOSSARY.md#{ANCHOR}\n"
@@ -708,10 +711,13 @@ def test_a_link_counts_only_where_it_renders(
     *,
     counts: bool,
 ) -> None:
-    assert _check(tmp_path, body) == (0 if counts else 1)
+    code = _check(tmp_path, body)
     out = capsys.readouterr().out
-    assert ("OK: 1 terms" in out) is counts
-    assert (f"{TERM} (anchor: {ANCHOR})" in out) is not counts
+    assert (code, "OK: 1 terms" in out, f"{TERM} (anchor: {ANCHOR})" in out) == (
+        int(not counts),
+        counts,
+        not counts,
+    )
 
 
 def test_auto_link_cli_links_an_open_mention(

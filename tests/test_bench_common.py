@@ -371,27 +371,27 @@ def test_memory_db_name_is_a_shared_cache_uri_per_alias(tmp_path: Path) -> None:
     assert name != _bench_common.memory_db_name("shard_b")
 
 
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "tracked",
-        "memory",
-        "scratch",
-        "postgres",
-    ],
-)
-def test_tracked_database_is_refused_and_other_names_pass(tmp_path: Path, shape: str) -> None:
-    """Only the tracked fixture path is refused; each allowed namespace has its own control."""
-    if shape == "tracked":
-        with pytest.raises(RuntimeError, match="tracked fixture"):
-            _bench_common.assert_not_tracked_db(_bench_common.TRACKED_DB)
-    else:
-        names = {
-            "memory": _bench_common.memory_db_name("default"),
-            "scratch": tmp_path / "db.sqlite3",
-            "postgres": "fakeshop",
-        }
-        assert _bench_common.assert_not_tracked_db(names[shape]) is None
+def test_the_tracked_database_is_refused() -> None:
+    """The tracked fixture path is refused, naming the path it was given."""
+    tracked = _bench_common.TRACKED_DB
+    with pytest.raises(RuntimeError) as refused:
+        _bench_common.assert_not_tracked_db(tracked)
+    assert refused.type is RuntimeError
+    assert str(refused.value) == (
+        f"database NAME {tracked} is the tracked fixture {tracked}; a measurement "
+        "must never open it."
+    )
+
+
+@pytest.mark.parametrize("shape", ["memory", "scratch", "postgres"])
+def test_a_database_name_other_than_the_tracked_fixture_passes(tmp_path: Path, shape: str) -> None:
+    """Each allowed namespace passes: only the tracked fixture path is refused."""
+    names = {
+        "memory": _bench_common.memory_db_name("default"),
+        "scratch": tmp_path / "db.sqlite3",
+        "postgres": "fakeshop",
+    }
+    assert _bench_common.assert_not_tracked_db(names[shape]) is None
 
 
 def test_package_outside_the_running_tree_is_refused(tmp_path: Path) -> None:
@@ -584,16 +584,25 @@ def test_root_row_count_reads_the_first_list_or_connection(
     assert _bench_common.root_row_count(data) == expected
 
 
-@pytest.mark.parametrize("shape", ["object", "omitted", "array"])
-def test_parse_variables_accepts_an_object_and_refuses_other_json(shape: str) -> None:
-    """Variables accept an object or omission and refuse a JSON array independently."""
-    if shape == "object":
-        assert _bench_common.parse_variables('{"first": 2}') == {"first": 2}
-    elif shape == "omitted":
-        assert _bench_common.parse_variables(None) is None
-    else:
-        with pytest.raises(TypeError, match="JSON object"):
-            _bench_common.parse_variables("[1, 2]")
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [('{"first": 2}', {"first": 2}), (None, None)],
+    ids=["object", "omitted"],
+)
+def test_parse_variables_accepts_an_object_or_omission(
+    raw: str | None,
+    expected: dict[str, object] | None,
+) -> None:
+    """Variables are a JSON object, or absent."""
+    assert _bench_common.parse_variables(raw) == expected
+
+
+def test_parse_variables_refuses_json_that_is_no_object() -> None:
+    """A JSON array is refused, naming the type it parsed to."""
+    with pytest.raises(TypeError) as refused:
+        _bench_common.parse_variables("[1, 2]")
+    assert refused.type is TypeError
+    assert str(refused.value) == "--variables must be a JSON object, got list"
 
 
 def test_importtime_parser_reads_times_names_and_depth(

@@ -1028,24 +1028,40 @@ def test_without_a_scratch_root_every_run_against_one_tree_shares_its_temporary_
         / f"{prove_failability.DEFAULT_SCRATCH_DIRECTORY_PREFIX}-{os.getuid()}"
         / prove_failability._tree_namespace()
     )
+    codes: list[int] = []
     documents: list[dict[str, object]] = []
+    headers: list[str] = []
     for run in range(2):
         _four_failing_rows(monkeypatch)
         output = tmp_path / f"run-{run}.json"
-
-        assert prove_failability.main([str(_manifest(tmp_path)), "--json", str(output)]) == 0
-
+        codes.append(prove_failability.main([str(_manifest(tmp_path)), "--json", str(output)]))
         documents.append(_json_object(output.read_text(encoding="utf-8")))
-        header = capsys.readouterr().err
-        assert f"scratch root: {namespace}" in header
-        assert "under the system temporary directory (no scratch root given)" in header
-    for document in documents:
-        assert document["scratch_root"] == str(namespace)
-        assert document["scratch_root_given"] is None
-        assert document["state_directory"] == str(state_directory)
-        assert document["active_marker"] == str(
-            state_directory / prove_failability.ACTIVE_MARKER_NAME,
+        headers.append(capsys.readouterr().err)
+
+    assert codes == [0, 0]
+    assert [
+        (
+            f"scratch root: {namespace}" in header,
+            "under the system temporary directory (no scratch root given)" in header,
         )
+        for header in headers
+    ] == [(True, True)] * 2
+    assert [
+        (
+            document["scratch_root"],
+            document["scratch_root_given"],
+            document["state_directory"],
+            document["active_marker"],
+        )
+        for document in documents
+    ] == [
+        (
+            str(namespace),
+            None,
+            str(state_directory),
+            str(state_directory / prove_failability.ACTIVE_MARKER_NAME),
+        ),
+    ] * 2
     assert sorted(path.name for path in namespace.iterdir()) == [
         prove_failability.PRISTINE_DIRECTORY_NAME,
         prove_failability.PROBE_DIRECTORY_NAME,
@@ -1359,23 +1375,36 @@ def test_a_label_that_claims_no_path_or_the_right_one_is_accepted(
     assert prove_failability.load_manifest(_manifest(tmp_path, label=label))[0][0].label == label
 
 
-@pytest.mark.parametrize("path_form", ["absolute", "top-level"])
-def test_an_absolute_leading_path_and_a_top_level_one_are_both_read_as_path_claims(
+def test_an_absolute_leading_path_naming_the_target_is_read_as_its_path_claim(
     fake_repo: Path,
     tmp_path: Path,
-    path_form: str,
 ) -> None:
-    """Resolve absolute same-target and top-level different-target claims independently."""
-    if path_form == "absolute":
-        absolute = str((fake_repo / "package" / "views.py").resolve())
-        entries, _ = prove_failability.load_manifest(
-            _manifest(tmp_path, label=f"{absolute}::gate"),
-        )
-        assert entries[0].relative_target == "package/views.py"
-    else:
-        (fake_repo / "conftest.py").write_text(SOURCE, encoding="utf-8")
-        with pytest.raises(prove_failability.ManifestError, match="is not the mutation target"):
-            prove_failability.load_manifest(_manifest(tmp_path, label="conftest.py::gate"))
+    """An absolute label path that resolves to the mutation target is accepted as that claim."""
+    absolute = str((fake_repo / "package" / "views.py").resolve())
+
+    entries, _ = prove_failability.load_manifest(_manifest(tmp_path, label=f"{absolute}::gate"))
+
+    assert entries[0].relative_target == "package/views.py"
+
+
+def test_a_top_level_leading_path_naming_another_file_is_refused_as_not_the_target(
+    fake_repo: Path,
+    tmp_path: Path,
+) -> None:
+    """A top-level ``conftest.py::gate`` label is a path claim, refused when it is not the target."""
+    (fake_repo / "conftest.py").write_text(SOURCE, encoding="utf-8")
+
+    with pytest.raises(prove_failability.ManifestError) as raised:
+        prove_failability.load_manifest(_manifest(tmp_path, label="conftest.py::gate"))
+
+    assert raised.type is prove_failability.ManifestError
+    assert str(raised.value) == (
+        "'conftest.py::gate': the label's leading path 'conftest.py' is not the mutation "
+        "target 'package/views.py'. The label is what a reader of the record takes for the "
+        "file whose boundary was removed, so a label naming one file while the bytes land in "
+        "another is a false record. Correct whichever is wrong, or drop the path prefix and "
+        "label the entry by bare symbol."
+    )
 
 
 @pytest.mark.parametrize(
@@ -1793,8 +1822,7 @@ def test_exit_five_reads_as_a_wrong_scope_and_every_other_code_as_a_broken_run(
         scratch_root,
     ).invalid_count_reason
     assert reason is not None
-    for message in expected:
-        assert message in reason
+    assert [message for message in expected if message not in reason] == []
     assert forbidden not in reason
 
 
@@ -2602,13 +2630,19 @@ def _run_logs(tmp_path: Path) -> list[str]:
     return sorted(f"{path.name[:3]}-{path.stem.rsplit('-', 1)[-1]}" for path in runs.glob("*.log"))
 
 
-@pytest.mark.parametrize("phase", ["baseline", "mutant"])
+@pytest.mark.parametrize(
+    ("phase", "logs", "scopes"),
+    [("baseline", [], ["baseline"]), ("mutant", ["001-baseline"], ["baseline", "mutant"])],
+    ids=["baseline", "mutant"],
+)
 @pytest.mark.parametrize("signum", STOP_SIGNALS, ids=[signum.name for signum in STOP_SIGNALS])
 def test_a_stop_signal_to_the_run_alone_restores_the_tree_and_ends_the_whole_scope(
     fake_repo: Path,
     tmp_path: Path,
     signum: signal.Signals,
     phase: str,
+    logs: list[str],
+    scopes: list[str],
 ) -> None:
     # The signal reaches the run's process and nothing else - ``kill``, ``timeout``, a
     # harness stopping a background shell - so the scope's processes get no signal of
@@ -2630,10 +2664,8 @@ def test_a_stop_signal_to_the_run_alone_restores_the_tree_and_ends_the_whole_sco
     assert f"stopped by {signum.name}" in error
     assert (fake_repo / "package" / "views.py").read_text(encoding="utf-8") == SOURCE
     # The cut-short run writes no log: it measured nothing. A baseline stop never mutates.
-    assert _run_logs(tmp_path) == ([] if phase == "baseline" else ["001-baseline"])
-    assert _scopes_started(tmp_path) == (
-        ["baseline"] if phase == "baseline" else ["baseline", "mutant"]
-    )
+    assert _run_logs(tmp_path) == logs
+    assert _scopes_started(tmp_path) == scopes
     assert scope_ended
 
 
@@ -3022,8 +3054,7 @@ def test_killing_a_scope_that_already_ended_raises_nothing(state: str) -> None:
     with subprocess.Popen([sys.executable, "-c", ""], start_new_session=True, text=True) as scope:
         if state == "reaped":
             _ = os.waitpid(scope.pid, 0)
-        else:
-            assert _poll(lambda: not _is_running(scope.pid))
+        assert _poll(lambda: not _is_running(scope.pid))
         prove_failability._STOP.scope = scope
         try:
             prove_failability._signal_scope(signal.SIGKILL)
@@ -3354,31 +3385,41 @@ def test_a_declared_set_names_missing_and_undeclared_rows(
 
 
 @pytest.mark.usefixtures("fake_repo")
-@pytest.mark.parametrize("broken", [False, True], ids=["preserved", "unexpected-failure"])
-def test_an_empty_declaration_is_a_behaviour_preservation_proof(
+def test_an_empty_declaration_with_nothing_failing_is_a_behaviour_preservation_proof(
     scratch_root: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    broken: bool,
 ) -> None:
-    failed = ("tests/test_x.py::test_a",) if broken else ()
-    result = _run_with_expectation(
-        tmp_path,
-        scratch_root,
-        monkeypatch,
-        [],
-        failed=failed,
-        code=1 if broken else 0,
-    )
-    assert result.failed_count == len(failed)
+    result = _run_with_expectation(tmp_path, scratch_root, monkeypatch, [], failed=(), code=0)
+
+    assert result.failed_count == 0
+    assert result.expectation is not None
+    assert result.expectation.unexpected == ()
+    assert prove_failability._exit_code([result]) == 0
+    assert result.is_weakly_pinned is False
+    assert "behaviour preserved" in prove_failability._verdict(result)
+    assert "why 0" not in prove_failability.render_report([result])
+
+
+@pytest.mark.usefixtures("fake_repo")
+def test_an_empty_declaration_with_a_failing_row_is_an_unmet_expectation(
+    scratch_root: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = ("tests/test_x.py::test_a",)
+
+    result = _run_with_expectation(tmp_path, scratch_root, monkeypatch, [], failed=failed, code=1)
+
+    assert result.failed_count == 1
     assert result.expectation is not None
     assert result.expectation.unexpected == failed
-    assert prove_failability._exit_code([result]) == int(broken)
-    if not broken:
-        assert result.is_weakly_pinned is False
-        assert "behaviour preserved" in prove_failability._verdict(result)
-        assert "why 0" not in prove_failability.render_report([result])
+    assert result.is_expectation_unmet is True
+    assert prove_failability._verdict(result) == (
+        "**EXPECTATION NOT MET - revision-needed** (failing but not declared: "
+        "`tests/test_x.py::test_a`)"
+    )
+    assert prove_failability._exit_code([result]) == 1
 
 
 @pytest.mark.usefixtures("fake_repo")
@@ -3609,8 +3650,15 @@ def test_a_row_isolation_proof_names_every_extra_failing_row(
 
 @pytest.mark.usefixtures("fake_repo")
 @pytest.mark.parametrize(
-    "elsewhere",
-    [False, True],
+    ("failed", "baseline_failed", "extra"),
+    [
+        ((), (), ""),
+        (
+            (OTHER_ROW,),
+            (COUNT_ROW,),
+            f"; it was already failing before the mutation; extra failing rows: `{OTHER_ROW}`",
+        ),
+    ],
     ids=["no-failure", "baseline-and-other-failure"],
 )
 def test_a_row_isolation_proof_whose_declared_row_passes_is_not_met(
@@ -3618,19 +3666,16 @@ def test_a_row_isolation_proof_whose_declared_row_passes_is_not_met(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    elsewhere: bool,
+    failed: tuple[str, ...],
+    baseline_failed: tuple[str, ...],
+    extra: str,
 ) -> None:
     result = _run_isolating(
         tmp_path,
         scratch_root,
         monkeypatch,
-        failed=(OTHER_ROW,) if elsewhere else (),
-        baseline_failed=(COUNT_ROW,) if elsewhere else (),
-    )
-    extra = (
-        f"; it was already failing before the mutation; extra failing rows: `{OTHER_ROW}`"
-        if elsewhere
-        else ""
+        failed=failed,
+        baseline_failed=baseline_failed,
     )
     assert prove_failability._verdict(result) == (
         f"**ROW ISOLATION NOT MET - revision-needed** (declared row not failing: `{COUNT_ROW}`{extra})"
@@ -3736,11 +3781,26 @@ def test_every_site_is_live_during_the_mutant_run_and_every_file_is_restored(
         "package/views.py",
         "package/other.py",
     ]
-    for record, text in zip(result.files, (SOURCE, OTHER_SOURCE), strict=True):
-        blob = prove_failability.git_blob_id(text.encode("utf-8"))
-        assert record.blob_before == record.blob_after == blob
-        assert record.blob_mutated != blob
-        assert record.diff.startswith(f"--- a/{record.relative_target}")
+    blobs = [
+        prove_failability.git_blob_id(text.encode("utf-8")) for text in (SOURCE, OTHER_SOURCE)
+    ]
+    assert [
+        (
+            record.blob_before,
+            record.blob_after,
+            record.blob_mutated != blob,
+            record.diff.startswith(f"--- a/{record.relative_target}"),
+        )
+        for record, blob in zip(result.files, blobs, strict=True)
+    ] == [
+        (
+            blob,
+            blob,
+            True,
+            True,
+        )
+        for blob in blobs
+    ]
     assert result.restore_proof.count("filecmp.cmp(shallow=False) True") == 2
     assert entry.relative_targets == ("package/views.py", "package/other.py")
     report = prove_failability.render_report([result])
@@ -4024,8 +4084,8 @@ def _reverse_patch_entry(
 
 
 @pytest.mark.parametrize(
-    "explicit_target",
-    [False, True],
+    "fields",
+    [{}, {"target": "package/views.py"}],
     ids=["derived-target", "explicit-target"],
 )
 def test_a_reverse_patch_restores_the_pre_image_while_the_scope_runs(
@@ -4033,8 +4093,7 @@ def test_a_reverse_patch_restores_the_pre_image_while_the_scope_runs(
     scratch_root: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    explicit_target: bool,
+    fields: dict[str, str],
 ) -> None:
     views = fake_repo / "package" / "views.py"
     patch = _patch_file(tmp_path, PRE_IMAGE, SOURCE)
@@ -4049,7 +4108,6 @@ def test_a_reverse_patch_restores_the_pre_image_while_the_scope_runs(
 
     monkeypatch.setattr(prove_failability, "_run_scope", fake_run_scope)
 
-    fields = {"target": "package/views.py"} if explicit_target else {}
     entry = _reverse_patch_entry(tmp_path, patch, **fields)
     result = prove_failability.execute_entry(entry, scratch_root)
 

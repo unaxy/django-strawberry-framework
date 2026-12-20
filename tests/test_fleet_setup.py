@@ -381,9 +381,19 @@ def test_verify_asks_plain_ssh_for_every_tool() -> None:
 
 
 @pytest.mark.parametrize(
-    ("output", "absent", "code"),
+    (
+        "output",
+        "absent",
+        "code",
+        "verdict",
+    ),
     [
-        ("\n".join(f"/some/bin/{tool}" for tool in fleet_setup.SSH_TOOLS), [], 0),
+        (
+            "\n".join(f"/some/bin/{tool}" for tool in fleet_setup.SSH_TOOLS),
+            [],
+            0,
+            "ok      every tool on PATH",
+        ),
         (
             "/l/bin/uv\n/usr/bin/git\n/usr/bin/python3",
             [
@@ -393,8 +403,10 @@ def test_verify_asks_plain_ssh_for_every_tool() -> None:
                 "gh",
             ],
             1,
+            "missing node, claude, codex, gh",
         ),
     ],
+    ids=["every-tool", "four-missing"],
 )
 def test_verify_names_each_tool_a_non_interactive_ssh_misses(
     monkeypatch: pytest.MonkeyPatch,
@@ -402,19 +414,19 @@ def test_verify_names_each_tool_a_non_interactive_ssh_misses(
     output: str,
     absent: list[str],
     code: int,
+    verdict: str,
 ) -> None:
     asked: list[tuple[str | None, str]] = []
 
     def fake(host: str | None, command: str, **_options: object) -> tuple[int, str]:
         asked.append((host, command))
-        return (1 if absent else 0), output
+        return code, output
 
     monkeypatch.setattr(fleet_setup, "on", fake)
     assert fleet_setup.missing_tools(output) == absent
     assert fleet_setup.check_tools("box") == code
     assert asked == [("box", fleet_setup.tools_command())]
-    expected = f"missing {', '.join(absent)}" if absent else "ok      every tool on PATH"
-    assert capsys.readouterr().out.splitlines()[-1] == expected
+    assert capsys.readouterr().out.splitlines()[-1] == verdict
 
 
 # -- reference sources ------------------------------------------------------------------------
@@ -672,45 +684,64 @@ def test_a_clean_detached_clone_behind_the_pin_is_moved_to_it(
     assert fleet_setup.filters_status(home, "v1.1.0", git) == ("ok", "")
 
 
+_FILTERS_FOLDER = f"~/{fleet_setup.PROJECTS}/{fleet_setup.FILTERS_DIR}"
+
+
 @pytest.mark.parametrize(
-    "shape",
+    ("shape", "refusal", "status"),
     [
-        "branch",
-        "changes",
-        "origin",
-        "not-a-checkout",
+        ("branch", "is on a branch (a working checkout)", "behind"),
+        ("changes", "has local changes", "behind"),
+        ("origin", f"has another origin than {fleet_setup.FILTERS_URL}", "differs"),
     ],
+    ids=["branch", "changes", "origin"],
 )
 def test_a_clone_someone_works_in_is_never_changed(
     tmp_path: Path,
     origin: Path,
     shape: str,
+    refusal: str,
+    status: str,
 ) -> None:
+    """A working clone fails the step naming why, keeping its files and its commit."""
     home = tmp_path / "home"
     home.mkdir()
     clone = _clone(home)
-    if shape == "not-a-checkout":
-        clone.mkdir(parents=True)
-        _ = (clone / "notes.txt").write_text("mine\n")
-    else:
-        _ = _git(home, "clone", "-q", str(origin), str(clone))
-        _ = _git(clone, "reset", "-q", "--hard", "v1.0.0")
-        if shape != "branch":
-            _ = _git(clone, "checkout", "-q", "--detach")
-        if shape == "changes":
-            _ = (clone / "a.txt").write_text("edited\n")
-        if shape == "origin":
-            _ = _git(clone, "remote", "set-url", "origin", "https://example.com/other/repo.git")
+    _ = _git(home, "clone", "-q", str(origin), str(clone))
+    _ = _git(clone, "reset", "-q", "--hard", "v1.0.0")
+    if shape != "branch":
+        _ = _git(clone, "checkout", "-q", "--detach")
+    if shape == "changes":
+        _ = (clone / "a.txt").write_text("edited\n")
+    if shape == "origin":
+        _ = _git(clone, "remote", "set-url", "origin", "https://example.com/other/repo.git")
     before = {**_tree(clone)}
-    head = _head(home) if shape != "not-a-checkout" else ""
+    head = _head(home)
     completed = _lines(fleet_setup.filters_lines("v1.1.0", str(origin)), home)
-    assert completed.returncode != 0
-    assert "left as it is" in completed.stderr
+    assert (completed.returncode, completed.stderr) == (
+        1,
+        f"{_FILTERS_FOLDER} {refusal}; left as it is\n",
+    )
     assert _tree(clone) == before
-    if head:
-        assert _head(home) == head
-    status, _detail = fleet_setup.filters_status(home, "v1.1.0", _box_git(home))
-    assert status == ("behind" if shape in {"branch", "changes"} else "differs")
+    assert _head(home) == head
+    assert fleet_setup.filters_status(home, "v1.1.0", _box_git(home))[0] == status
+
+
+def test_a_folder_that_is_no_checkout_is_never_changed(tmp_path: Path, origin: Path) -> None:
+    """A plain folder at the clone's path fails the step naming it and keeps its files."""
+    home = tmp_path / "home"
+    home.mkdir()
+    clone = _clone(home)
+    clone.mkdir(parents=True)
+    _ = (clone / "notes.txt").write_text("mine\n")
+    before = {**_tree(clone)}
+    completed = _lines(fleet_setup.filters_lines("v1.1.0", str(origin)), home)
+    assert (completed.returncode, completed.stderr) == (
+        1,
+        f"{_FILTERS_FOLDER} is not a git checkout of its own; left as it is\n",
+    )
+    assert _tree(clone) == before
+    assert fleet_setup.filters_status(home, "v1.1.0", _box_git(home))[0] == "differs"
 
 
 def test_a_working_clone_past_the_pin_is_present_and_names_its_changes(
@@ -916,8 +947,9 @@ def test_a_mac_never_walks_the_folders_macos_guards_with_a_privacy_prompt(
 ) -> None:
     home = Path("/home/someone")
     fixed = fleet_setup.pruned_folders(home, system)
-    for name in fleet_setup.MACOS_PRIVATE_FOLDERS:
-        assert (home / name in fixed) is not entered
+    assert {name: home / name in fixed for name in fleet_setup.MACOS_PRIVATE_FOLDERS} == (
+        dict.fromkeys(fleet_setup.MACOS_PRIVATE_FOLDERS, not entered)
+    )
     assert home / "Library" in fixed
 
 

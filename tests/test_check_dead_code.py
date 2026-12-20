@@ -151,13 +151,13 @@ def test_vulture_alone_reports_the_quoted_names(tmp_path: Path) -> None:
     )
 
     assert alone.returncode == 3
-    for name in (
+    quoted = (
         "Decimal",
         "Fraction",
         "Number",
         "UUID",
-    ):
-        assert f"unused import '{name}'" in alone.stdout
+    )
+    assert [name for name in quoted if f"unused import '{name}'" not in alone.stdout] == []
 
 
 def test_an_import_named_nowhere_is_still_reported(
