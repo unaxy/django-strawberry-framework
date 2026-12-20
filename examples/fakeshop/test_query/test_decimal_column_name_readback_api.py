@@ -183,36 +183,27 @@ def _probe_read_back(named_decimal_table: list[bytes], amount: str) -> Decimal |
     return expected
 
 
+_FLAVORS = pytest.mark.parametrize("flavor", ["model", "form", "serializer"])
 _OPERATIONS = pytest.mark.parametrize(
-    ("operation", "added", "stored_after"),
-    [("create", 1, ["stored"]), ("update", 0, [])],
+    ("operation", "added", "stored_label"),
+    [("create", 1, "stored"), ("update", 0, "written")],
     ids=["create", "update"],
 )
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", ["model", "form", "serializer"])
-@_OPERATIONS
-@pytest.mark.parametrize("amount", [_FIT, _BOUNDARY], ids=["fitting", "boundary"])
-def test_named_decimal_readback_matches_the_real_column_over_http(
+def _assert_written_as_read_back(
     named_decimal_table: list[bytes],
     flavor: str,
     operation: str,
-    added: int,
-    stored_after: list[str],
     amount: str,
+    expected: Decimal,
+    added: int,
+    stored_label: str,
 ) -> None:
-    """A value the named converter reads back is written and answered as read back, in every flavor.
+    """Write ``amount`` beside or over a ``stored`` row; it answers and stores ``expected``.
 
-    ``update`` rewrites the stored row; ``create`` adds a row beside it. Whether this
-    SQLite engine reads the value back, and as what (the fitting ``12.50`` exactly), is
-    Django's own answer, asked first; where it cannot, the row is
-    ``test_named_decimal_readback_the_column_cannot_render_is_refused_over_http``.
+    ``update`` rewrites the stored row under its own key; ``create`` adds a row beside it.
     """
-    assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES
-    expected = _probe_read_back(named_decimal_table, amount)
-    if expected is None:
-        pytest.skip("this SQLite engine cannot read the boundary back")
     stored = _NamedDecimal.objects.create(label="stored", amount=Decimal(_FIT))
     count_before = _NamedDecimal.objects.count()
     schema = _schema(flavor, operation)
@@ -223,15 +214,68 @@ def test_named_decimal_readback_matches_the_real_column_over_http(
         "data": {"write": {"result": {"label": "written", "amount": str(expected)}, "errors": []}},
     }
     assert _NamedDecimal.objects.count() == count_before + added
-    written = _NamedDecimal.objects.get(label="written")
-    assert written.amount == expected
-    assert list(_NamedDecimal.objects.filter(label="stored").values_list("label", flat=True)) == (
-        stored_after
+    assert _NamedDecimal.objects.get(label="written").amount == expected
+    assert _NamedDecimal.objects.get(pk=saved_pk(stored)).label == stored_label
+
+
+@pytest.mark.django_db(transaction=True)
+@_FLAVORS
+@_OPERATIONS
+def test_named_decimal_fitting_value_is_written_as_read_back_over_http(
+    named_decimal_table: list[bytes],
+    flavor: str,
+    operation: str,
+    added: int,
+    stored_label: str,
+) -> None:
+    """A fitting value reads back through the named converter as sent and is written, in every flavor."""
+    assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES
+    assert _probe_read_back(named_decimal_table, _FIT) == Decimal(_FIT)
+    _assert_written_as_read_back(
+        named_decimal_table,
+        flavor,
+        operation,
+        _FIT,
+        Decimal(_FIT),
+        added,
+        stored_label,
     )
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", ["model", "form", "serializer"])
+@_FLAVORS
+@_OPERATIONS
+def test_named_decimal_readback_matches_the_real_column_over_http(
+    named_decimal_table: list[bytes],
+    flavor: str,
+    operation: str,
+    added: int,
+    stored_label: str,
+) -> None:
+    """A boundary the named converter reads back is written and answered as read back, in every flavor.
+
+    Whether this SQLite engine reads the boundary back, and as what, is Django's own
+    answer, asked first and independent of the package guard; where it cannot, the row is
+    ``test_named_decimal_readback_the_column_cannot_render_is_refused_over_http``, so the
+    guard's verdict is held to Django's on every engine.
+    """
+    assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES
+    expected = _probe_read_back(named_decimal_table, _BOUNDARY)
+    if expected is None:
+        pytest.skip("this SQLite engine cannot read the boundary back")
+    _assert_written_as_read_back(
+        named_decimal_table,
+        flavor,
+        operation,
+        _BOUNDARY,
+        expected,
+        added,
+        stored_label,
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@_FLAVORS
 @pytest.mark.parametrize("operation", ["create", "update"])
 def test_named_decimal_readback_the_column_cannot_render_is_refused_over_http(
     named_decimal_table: list[bytes],
@@ -241,7 +285,9 @@ def test_named_decimal_readback_the_column_cannot_render_is_refused_over_http(
     """A boundary the named converter cannot read back is the field's error, writing nothing.
 
     Whether this SQLite engine reads the boundary back is Django's own answer, asked
-    first; where it can, the row is
+    first; it cannot where SQLite renders a REAL with 15 significant digits
+    (``100000000000000.0``, past ``max_digits``). Where it can (17 digits,
+    ``99999999999999.984``), the row is
     ``test_named_decimal_readback_matches_the_real_column_over_http``.
     """
     assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES

@@ -1556,7 +1556,11 @@ def test_a_reverse_alias_holds_a_huge_decimal_to_one_past_its_integer_target(
     """A decimal far below the key answers as one past the end of the key's range.
 
     The related lookup lacks integer-column overflow handling. Ask the same one-past wire
-    value for its backend-owned outcome rather than assuming it matches no rows.
+    value for its backend-owned outcome rather than assuming it matches no rows. The hold
+    (``django_strawberry_framework/utils/errors.py::integer_past_range``) is what lets the
+    request finish: without it Django's ``int()`` of the decimal never returns, a hang
+    rather than a red row, and a change inside the hold reaches the one-past value the
+    same way, so the row is pinned by completing with the one-past answer.
     """
     _ = _child_pk_after_seed()
     schema = _reverse_alias_schema(late_alias=late_alias)
@@ -2515,7 +2519,8 @@ def test_a_projected_temporal_leaf_binds_a_shipped_filter_as_its_child_does(
 ) -> None:
     """A projected shipped temporal filter binds as its child: a year-0 date is refused.
 
-    The child's ``method=`` twin is never asked, its identity method keeping every row:
+    A projected ``method=`` leaf is never bind-asked: the same year-0 date reaches the
+    child's method, which keeps every row it approves,
     ``test_a_projected_consumer_method_reads_its_approval_table_only_when_filtering``.
     """
     payload, sqls = _projected_partner_payload("instant_day_of", record_compiled_sql)
