@@ -1632,7 +1632,6 @@ def _pin_seeded_same_pk_item_pair(pk_base: int) -> None:
 
 
 def _login_products_writer(*codenames: str) -> Client:
-    create_users(1)
     user = User.objects.get(username="staff_1")
     for codename in codenames:
         user.user_permissions.add(
@@ -1663,6 +1662,7 @@ def test_mutation_write_pins_locate_write_and_refetch_to_the_write_alias() -> No
     """Locate, update, relation and returned row all stay on the write alias's same-PK twin."""
     seed_data(2, db_alias="default")
     seed_data(2, db_alias="shard_b")
+    create_users(1)
     _pin_seeded_same_pk_item_pair(90001)
     client = _login_products_writer("change_item", "view_category")
     with override_settings(
@@ -1703,6 +1703,7 @@ def test_custom_nodeid_mutation_resolves_real_pk_on_write_alias() -> None:
     """
     seed_data(1, db_alias="default")
     seed_data(1, db_alias="shard_b")
+    create_users(1)
     registry.clear()
     category_pk = 92021
     updated: dict[str, int] = {}
@@ -1819,6 +1820,7 @@ def test_model_uniqueness_validation_uses_write_alias_without_changing_either_tw
     """A name collision is refused by pre-write validation on shard_b; both twins stay unchanged."""
     seed_data(2, db_alias="default")
     seed_data(2, db_alias="shard_b")
+    create_users(1)
     _pin_seeded_same_pk_item_pair(90011)
     sibling = product_models.Item.objects.using("shard_b").exclude(pk=90011).order_by("pk").first()
     assert sibling is not None
@@ -2567,6 +2569,7 @@ def test_a_primary_replica_router_refuses_the_validation_django_routes_to_the_re
     """
     seed_data(1, db_alias="default")
     seed_data(1, db_alias="shard_b")
+    create_users(1)
     client, document = _replica_write_request(field, arguments)
 
     payload, statements = _post_under_replica_router(document, client)
@@ -2654,6 +2657,7 @@ def test_a_primary_replica_router_lands_a_write_whose_reads_stay_on_the_write_al
     """
     seed_data(1, db_alias="default")
     seed_data(1, db_alias="shard_b")
+    create_users(1)
     client, document = _replica_write_request(field, arguments)
 
     payload, statements = _post_under_replica_router(document, client)

@@ -428,8 +428,14 @@ def _event_loop_running() -> bool:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("resolver_colour", ["sync", "async"])
+@pytest.mark.parametrize(
+    "document",
+    ["{ branches { name } }", "{ branches(limit: 5) { name } }"],
+    ids=["unwindowed", "windowed"],
+)
 async def test_async_list_field_windows_a_both_protocols_source_synchronously(
     resolver_colour: str,
+    document: str,
 ) -> None:
     """A ``DjangoListField`` source offering both protocols is read through its synchronous one.
 
@@ -466,13 +472,11 @@ async def test_async_list_field_windows_a_both_protocols_source_synchronously(
         )
 
     schema = DjangoSchema(query=_BothProtocolsListQuery, config=strawberry_config())
-    for document in ("{ branches { name } }", "{ branches(limit: 5) { name } }"):
-        reads.clear()
-        payload = await _post_async(schema, document)
-        assert "errors" not in payload, payload
-        names = [json_at(row, "name") for row in json_list(payload, "data", "branches")]
-        assert names == ["sync-row"], document
-        assert reads == [("sync", True)], document
+
+    payload = await _post_async(schema, document)
+
+    assert payload == {"data": {"branches": [{"name": "sync-row"}]}}, payload
+    assert reads == [("sync", True)], reads
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1189,24 +1193,53 @@ async def test_async_generator_cleanup_and_finally_witness() -> None:
         await source.aclose()
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("arguments", "reason"),
-    [
-        ("limit: 0", None),
-        ("offset: 1", "order_required"),
-        ("orderBy: [{ city: ASC }]", "queryset_required"),
+_ITERATOR_OFFSET_REFUSAL: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": (
+                "Invalid argument 'offset' on branches: non-zero offset (1) requires an active "
+                "ordering via 'orderBy' or model 'Meta.ordering'."
+            ),
+            "locations": [{"line": 1, "column": 3}],
+            "path": ["branches"],
+            "extensions": {
+                "code": "LIST_ARGUMENT_INVALID",
+                "argument": "offset",
+                "reason": "order_required",
+                "value": 1,
+            },
+        },
     ],
-    ids=["limit-zero", "offset-refusal", "ordering-refusal"],
-)
-async def test_async_iterator_aclose_witness_on_limit_zero_and_rejection(
+}
+_ITERATOR_ORDERING_REFUSAL: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": (
+                "Invalid argument 'orderBy' on branches: an ordering argument requires a "
+                "QuerySet source."
+            ),
+            "locations": [{"line": 1, "column": 3}],
+            "path": ["branches"],
+            "extensions": {
+                "code": "LIST_ARGUMENT_INVALID",
+                "argument": "orderBy",
+                "reason": "queryset_required",
+            },
+        },
+    ],
+}
+
+
+async def _closable_branches_payload(
+    branches: list[library_models.Branch],
     arguments: str,
-    reason: str | None,
-) -> None:
-    branches = [
-        await sync_to_async(library_models.Branch.objects.create)(name=f"B{i}", city="Boston")
-        for i in range(3)
-    ]
+) -> tuple[JSONObject, list[_ClosableAsyncIterator]]:
+    """Post ``branches(<arguments>)`` over a fresh closable iterator per request.
+
+    Returns the payload and every source the request constructed.
+    """
     created: list[_ClosableAsyncIterator] = []
 
     def _resolver(_root: object, _info: strawberry.Info[object, object]) -> _ClosableAsyncIterator:
@@ -1223,15 +1256,46 @@ async def test_async_iterator_aclose_witness_on_limit_zero_and_rejection(
 
     schema = DjangoSchema(query=_ItQuery, config=strawberry_config())
     payload = await _post_async(schema, "{ branches(" + arguments + ") { name } }")
-    if reason is None:
-        assert payload == {"data": {"branches": []}}
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        assert json_at(payload, "errors", 0, "extensions", "reason") == reason
-    assert len(created) == 1, "this request must construct its own source"
-    assert created[0].aclose_called == 1
-    assert created[0].next_count == 0
+    return payload, created
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_iterator_aclose_witness_on_limit_zero() -> None:
+    """``limit: 0`` answers an empty list and closes the source it never advanced."""
+    branches = [
+        await sync_to_async(library_models.Branch.objects.create)(name=f"B{i}", city="Boston")
+        for i in range(3)
+    ]
+
+    payload, created = await _closable_branches_payload(branches, "limit: 0")
+
+    assert payload == {"data": {"branches": []}}, payload
+    assert [(source.aclose_called, source.next_count) for source in created] == [(1, 0)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ("offset: 1", _ITERATOR_OFFSET_REFUSAL),
+        ("orderBy: [{ city: ASC }]", _ITERATOR_ORDERING_REFUSAL),
+    ],
+    ids=["offset-refusal", "ordering-refusal"],
+)
+async def test_async_iterator_aclose_witness_on_rejection(
+    arguments: str,
+    expected: JSONObject,
+) -> None:
+    """A refused argument answers its envelope and closes the source it never advanced."""
+    branches = [
+        await sync_to_async(library_models.Branch.objects.create)(name=f"B{i}", city="Boston")
+        for i in range(3)
+    ]
+
+    payload, created = await _closable_branches_payload(branches, arguments)
+
+    assert payload == expected, payload
+    assert [(source.aclose_called, source.next_count) for source in created] == [(1, 0)]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1844,22 +1908,37 @@ def _case_ordering_over(condition: models.Q) -> tuple[models.Case]:
     )
 
 
+_ASYNC_SHELF_OFFSET_REFUSAL: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": (
+                "Invalid argument 'offset' on shelves: non-zero offset (1) requires an active "
+                "ordering via 'orderBy' or model 'Meta.ordering'."
+            ),
+            "locations": [{"line": 1, "column": 3}],
+            "path": ["shelves"],
+            "extensions": {
+                "code": "LIST_ARGUMENT_INVALID",
+                "argument": "offset",
+                "reason": "order_required",
+                "value": 1,
+            },
+        },
+    ],
+}
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("ordering", "served"),
-    [
-        ((ProjectF("code"),), False),
-        ((ProjectName("code"),), False),
-        ((models.F("code"),), True),
-    ],
-    ids=["reference-subclass", "name-that-resolves", "reference"],
+    "ordering",
+    [(ProjectF("code"),), (ProjectName("code"),)],
+    ids=["reference-subclass", "name-that-resolves"],
 )
 async def test_async_offset_reads_a_term_by_the_form_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
     ordering: _ModelOrdering,
-    *,
-    served: bool,
 ) -> None:
     """The async coloring refuses a term resolving to ``Random()``, as the sync one does."""
     await _seed_three_shelves_async()
@@ -1868,31 +1947,33 @@ async def test_async_offset_reads_a_term_by_the_form_it_resolves_into(
 
     payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == [], shelf_sql
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
+    assert payload == _ASYNC_SHELF_OFFSET_REFUSAL, payload
+    assert shelf_sql == [], shelf_sql
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_offset_pages_a_plain_reference_term(
+    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """``F`` itself backs the async offset as it backs the sync one."""
+    await _seed_three_shelves_async()
+    monkeypatch.setattr(library_models.Shelf._meta, "ordering", (models.F("code"),))
+    shelf_sql = record_compiled_sql("library_shelf")
+
+    payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
+
+    assert payload == {"data": {"shelves": [{"code": "Bravo-1"}]}}, payload
+    assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("condition", "served"),
-    [(_ProjectQ(code__gt="A"), False), (models.Q(code__gt="A"), True)],
-    ids=["predicate-subclass", "predicate"],
-)
 async def test_async_offset_reads_a_conditional_predicate_by_what_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
-    condition: models.Q,
-    *,
-    served: bool,
 ) -> None:
     """The async coloring compiles a ``When`` condition to what it resolves into as well.
 
@@ -1900,19 +1981,37 @@ async def test_async_offset_reads_a_conditional_predicate_by_what_it_resolves_in
     ordering the ``Case`` compiles, refused on either side of the pipeline.
     """
     await _seed_three_shelves_async()
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", _case_ordering_over(condition))
+    monkeypatch.setattr(
+        library_models.Shelf._meta,
+        "ordering",
+        _case_ordering_over(_ProjectQ(code__gt="A")),
+    )
     shelf_sql = record_compiled_sql("library_shelf")
 
     payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == [], shelf_sql
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
+    assert payload == _ASYNC_SHELF_OFFSET_REFUSAL, payload
+    assert shelf_sql == [], shelf_sql
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_offset_pages_a_conditional_order_over_a_plain_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A conditional ordering over ``Q`` itself pages under the async coloring."""
+    await _seed_three_shelves_async()
+    monkeypatch.setattr(
+        library_models.Shelf._meta,
+        "ordering",
+        _case_ordering_over(models.Q(code__gt="A")),
+    )
+    shelf_sql = record_compiled_sql("library_shelf")
+
+    payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
+
+    assert payload == {"data": {"shelves": [{"code": "Bravo-1"}]}}, payload
+    assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert "CASE WHEN" in statement, statement
@@ -2396,8 +2495,7 @@ async def test_async_holder_branches_a_malformed_apply_async_result_names_its_ow
     assert payload["data"] is None
     message = json_str(payload, "errors", 0, "message")
     assert message.startswith(message_start), message
-    for substring in substrings:
-        assert substring in message, message
+    assert [substring for substring in substrings if substring not in message] == [], message
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2616,6 +2714,23 @@ class _FrozenAsyncContextView(AsyncDjangoGraphQLView[FrozenContext, None]):
         return FrozenContext(request, response)
 
 
+async def _context_attributes_after(schema: DjangoSchema, query: str) -> set[str]:
+    """Serve ``query`` on the capturing async view and return the context's attribute names.
+
+    Asserts the request succeeded and the consumer marker set before execution
+    survived by identity.
+    """
+    marker = object()
+    _CONTEXT_CAPTURE.clear()
+    _CONTEXT_CAPTURE["marker"] = marker
+    payload = await _post_async(schema, query, view_class=_CapturingAsyncContextView)
+    assert "errors" not in payload, payload
+    context = _CONTEXT_CAPTURE["context"]
+    assert isinstance(context, MarkedContext), context
+    assert context.consumer_marker is marker
+    return set(vars(context))
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("control_query", "ordered_query"),
@@ -2636,18 +2751,10 @@ async def test_async_ordering_leaves_the_consumer_context_exactly_as_found(
     await sync_to_async(library_models.Genre.objects.create)(name="Fiction")
     schema = build_context_schema()
 
-    observed: dict[str, set[str]] = {}
-    for label, query in (("control", control_query), ("ordered", ordered_query)):
-        marker = object()
-        _CONTEXT_CAPTURE.clear()
-        _CONTEXT_CAPTURE["marker"] = marker
-        payload = await _post_async(schema, query, view_class=_CapturingAsyncContextView)
-        assert "errors" not in payload, (label, payload)
-        context = _CONTEXT_CAPTURE["context"]
-        assert isinstance(context, MarkedContext), context
-        assert context.consumer_marker is marker
-        observed[label] = set(vars(context))
-    assert observed["ordered"] == observed["control"], observed
+    control = await _context_attributes_after(schema, control_query)
+    ordered = await _context_attributes_after(schema, ordered_query)
+
+    assert ordered == control, (ordered, control)
 
 
 @pytest.mark.django_db(transaction=True)

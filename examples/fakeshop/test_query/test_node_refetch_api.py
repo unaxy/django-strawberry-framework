@@ -48,7 +48,7 @@ import gc
 import logging
 import warnings
 import zoneinfo
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping
 from decimal import Decimal
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated
@@ -247,8 +247,11 @@ def _published_type(schema: DjangoSchema, name: str) -> type[DjangoType]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("root", ["primary", "secondary"])
-def test_global_id_for_mints_the_type_name_id_each_type_emits(root: str) -> None:
+@pytest.mark.parametrize(
+    ("root", "type_name"),
+    [("primary", "PrimaryNode"), ("secondary", "SecondaryNode")],
+)
+def test_global_id_for_mints_the_type_name_id_each_type_emits(root: str, type_name: str) -> None:
     """Under ``globalid_strategy="type"`` the helper mints exactly the id the type emits over HTTP.
 
     The payload slot is the emitting type's GraphQL name, so the two types over one
@@ -259,24 +262,27 @@ def test_global_id_for_mints_the_type_name_id_each_type_emits(root: str) -> None
     assert row is not None
     schema = _multi_type_schema(row)
     primary_id, secondary_id = _emitted_type_ids(schema, row)
-    emitted, type_name = (
-        (primary_id, "PrimaryNode") if root == "primary" else (secondary_id, "SecondaryNode")
-    )
+    emitted = {"primary": primary_id, "secondary": secondary_id}[root]
     assert emitted == global_id_for(_published_type(schema, type_name), saved_pk(row))
     assert relay.GlobalID.from_id(emitted).type_name == type_name
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("root", ["primary", "secondary"])
-def test_type_name_ids_refetch_as_the_concrete_type_that_emitted_them(root: str) -> None:
+@pytest.mark.parametrize(
+    ("root", "expected_type"),
+    [("primary", "PrimaryNode"), ("secondary", "SecondaryNode")],
+)
+def test_type_name_ids_refetch_as_the_concrete_type_that_emitted_them(
+    root: str,
+    expected_type: str,
+) -> None:
     """Two types for one model round-trip their distinct emitted type-name IDs."""
     services.seed_data(1)
     row = Category.objects.order_by("pk").first()
     assert row is not None
     schema = _multi_type_schema(row)
     primary_id, secondary_id = _emitted_type_ids(schema, row)
-    expected_type = "PrimaryNode" if root == "primary" else "SecondaryNode"
-    expected_id = primary_id if root == "primary" else secondary_id
+    expected_id = {"primary": primary_id, "secondary": secondary_id}[root]
     payload = _post(
         schema,
         """
@@ -840,13 +846,8 @@ def test_a_node_id_naming_a_model_property_is_emitted_but_not_filterable_on_refe
     ), logged
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("literal", ["emitted", "uncoercible"])
-def test_a_datetime_node_id_resolves_only_a_coercible_literal(literal: str) -> None:
-    """The actual datetime NodeID accepts its emitted value and rejects invalid text before SQL."""
-    services.seed_data(1)
-    row = Category.objects.order_by("pk").first()
-    assert row is not None
+def _created_date_node_schema(row: Category) -> tuple[DjangoSchema, type[DjangoType]]:
+    """``CategoryNode`` keyed by its ``created_date`` column, publishing ``row`` as ``category``."""
 
     class CategoryNode(DjangoType):
         created_date: relay.NodeID[str]
@@ -862,26 +863,63 @@ def test_a_datetime_node_id_resolves_only_a_coercible_literal(literal: str) -> N
         category: Category = strawberry.field(graphql_type=CategoryNode, resolver=lambda: row)
 
     finalize_django_types()
-    schema = DjangoSchema(query=Query, config=strawberry_config(), types=[CategoryNode])
-    emitted = _post(schema, "{ category { id } }")
-    assert "errors" not in emitted, emitted
-    gid = json_str(emitted, "data", "category", "id")
-    if literal == "uncoercible":
-        gid = global_id_for(CategoryNode, "not-a-datetime")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        types=[CategoryNode],
+    ), CategoryNode
+
+
+def _created_date_refetch(schema: DjangoSchema, gid: str) -> tuple[JSONObject, list[str]]:
+    """Refetch ``gid`` through ``node``; the payload and the ``products_category`` reads."""
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
             "query ($id: ID!) { node(id: $id) { __typename } }",
             variables={"id": gid},
         )
-    node: JSONObject | None = {"__typename": "CategoryNode"} if literal == "emitted" else None
-    assert payload == {"data": {"node": node}}
     category_reads = [
         entry["sql"]
         for entry in captured.captured_queries
         if 'FROM "products_category"' in entry["sql"]
     ]
-    assert len(category_reads) == (1 if literal == "emitted" else 0), category_reads
+    return payload, category_reads
+
+
+@pytest.mark.django_db
+def test_a_datetime_node_id_resolves_its_emitted_literal() -> None:
+    """The actual datetime NodeID refetches the row from the id its type emitted, in one read."""
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    schema, _node_type = _created_date_node_schema(row)
+    emitted = _post(schema, "{ category { id } }")
+    assert "errors" not in emitted, emitted
+
+    payload, category_reads = _created_date_refetch(
+        schema,
+        json_str(emitted, "data", "category", "id"),
+    )
+
+    assert payload == {"data": {"node": {"__typename": "CategoryNode"}}}
+    assert len(category_reads) == 1, category_reads
+
+
+@pytest.mark.django_db
+def test_a_datetime_node_id_answers_an_uncoercible_literal_null_before_sql() -> None:
+    """An id whose datetime NodeID text no datetime parses is ``null`` with no category read."""
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    schema, node_type = _created_date_node_schema(row)
+
+    payload, category_reads = _created_date_refetch(
+        schema,
+        global_id_for(node_type, "not-a-datetime"),
+    )
+
+    assert payload == {"data": {"node": None}}
+    assert category_reads == []
 
 
 @pytest.mark.django_db
@@ -1111,9 +1149,17 @@ def _spelled_answer(model: type[Model], spelled: str, root: str) -> JSONObject:
 
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite NOCASE collation")
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("spelled", ["abc", "ABC", "Abc"])
+@pytest.mark.parametrize(
+    ("spelled", "answer"),
+    [("abc", {"name": "stored"}), ("ABC", None), ("Abc", None)],
+    ids=["stored", "upper", "title"],
+)
 @pytest.mark.parametrize("root", ["node", "nodes"])
-def test_refetch_finds_a_text_key_by_its_value_not_its_collation(root: str, spelled: str) -> None:
+def test_refetch_finds_a_text_key_by_its_value_not_its_collation(
+    root: str,
+    spelled: str,
+    answer: JSONObject | None,
+) -> None:
     """Only the stored value answers; a match the column's collation adds is ``null``.
 
     Django's own ``filter(pk=...)`` finds the row for every spelling, so the ``null``
@@ -1123,7 +1169,6 @@ def test_refetch_finds_a_text_key_by_its_value_not_its_collation(root: str, spel
     with _key_table(model, "abc"):
         assert model._default_manager.filter(pk=spelled).exists()
         payload = _spelled_answer(model, spelled, root)
-    answer = {"name": "stored"} if spelled == "abc" else None
     assert payload == {"data": {root: answer if root == "node" else [answer]}}
 
 
@@ -1311,20 +1356,19 @@ _NAIVE_ZONE = "America/New_York"
 @override_settings(TIME_ZONE=_NAIVE_ZONE)
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("spelled", "found"),
+    ("spelled", "row"),
     [
-        pytest.param("2024-01-01T08:00:00", True, id="naive-iso-t"),
-        pytest.param("2024-01-01 08:00:00", True, id="naive-iso-space"),
-        pytest.param("2024-01-01", False, id="date-only-is-midnight"),
-        pytest.param("2024-01-01T13:00:00", False, id="naive-utc-wall-clock"),
+        pytest.param("2024-01-01T08:00:00", {"name": "stored"}, id="naive-iso-t"),
+        pytest.param("2024-01-01 08:00:00", {"name": "stored"}, id="naive-iso-space"),
+        pytest.param("2024-01-01", None, id="date-only-is-midnight"),
+        pytest.param("2024-01-01T13:00:00", None, id="naive-utc-wall-clock"),
     ],
 )
 @pytest.mark.parametrize("root", ["node", "nodes"])
 def test_refetch_reads_a_naive_datetime_key_in_the_default_time_zone(
     spelled: str,
     root: str,
-    *,
-    found: bool,
+    row: JSONObject | None,
 ) -> None:
     """A naive datetime id names the instant Django's lookup binds: its wall clock in ``TIME_ZONE``.
 
@@ -1336,7 +1380,6 @@ def test_refetch_reads_a_naive_datetime_key_in_the_default_time_zone(
     stored = datetime.datetime(2024, 1, 1, 8, tzinfo=zoneinfo.ZoneInfo(_NAIVE_ZONE))
     with _key_table(model, stored):
         payload = _spelled_answer(model, spelled, root)
-    row: object = {"name": "stored"} if found else None
     assert payload == {"data": {root: row if root == "node" else [row]}}
 
 
@@ -2179,20 +2222,13 @@ def test_sync_node_refetch_refuses_an_async_consumer_resolve_nodes_and_closes_it
     )
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("flavor", "executor"),
-    [("sync", "sync"), ("async", "async")],
-)
-@pytest.mark.parametrize("target", ["shown", "withheld"])
-async def test_node_refetch_serves_a_contract_keeping_consumer_batch(
+async def _refetch_through_a_contract_keeping_batch(
     flavor: str,
     executor: str,
-    target: str,
-) -> None:
-    """An override returning one row or ``None`` per id answers ``node`` with it, both executors."""
-    await sync_to_async(services.seed_data)(2)
-    shown, withheld = [row async for row in Category.objects.order_by("pk")[:2]]
+    shown: Category,
+    row: Category,
+) -> JSONObject:
+    """Refetch ``row`` through ``category(id:)`` on a type whose batch override shows ``shown`` only."""
     visible = {str(saved_pk(shown)): shown}
     node_type = _batch_override_type(
         lambda ids: [visible.get(node_id) for node_id in ids],
@@ -2203,15 +2239,48 @@ async def test_node_refetch_serves_a_contract_keeping_consumer_batch(
         node_type | None,
         DjangoNodeField(node_type),
     )
-    row = shown if target == "shown" else withheld
-    payload = await _post_with(
+    return await _post_with(
         executor,
         schema,
         "query ($id: ID!) { category(id: $id) { __typename name } }",
         {"id": global_id_for(node_type, saved_pk(row))},
     )
-    expected = {"__typename": "CategoryNode", "name": shown.name} if target == "shown" else None
-    assert payload == {"data": {"category": expected}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("flavor", "executor"),
+    [("sync", "sync"), ("async", "async")],
+)
+async def test_node_refetch_serves_a_contract_keeping_consumer_batch(
+    flavor: str,
+    executor: str,
+) -> None:
+    """An override returning one row per id answers ``node`` with that row, both executors."""
+    await sync_to_async(services.seed_data)(2)
+    shown, _withheld = [row async for row in Category.objects.order_by("pk")[:2]]
+
+    payload = await _refetch_through_a_contract_keeping_batch(flavor, executor, shown, shown)
+
+    assert payload == {"data": {"category": {"__typename": "CategoryNode", "name": shown.name}}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("flavor", "executor"),
+    [("sync", "sync"), ("async", "async")],
+)
+async def test_node_refetch_answers_null_where_a_contract_keeping_consumer_batch_returns_none(
+    flavor: str,
+    executor: str,
+) -> None:
+    """An override returning ``None`` for an id answers ``node`` with ``null``, both executors."""
+    await sync_to_async(services.seed_data)(2)
+    shown, withheld = [row async for row in Category.objects.order_by("pk")[:2]]
+
+    payload = await _refetch_through_a_contract_keeping_batch(flavor, executor, shown, withheld)
+
+    assert payload == {"data": {"category": None}}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2399,51 +2468,96 @@ def _two_schemas_over_one_registry(
     )
 
 
+def _post_for(executor: str) -> Callable[..., Awaitable[JSONObject]]:
+    """The awaitable ``_post`` for ``executor``: the async view, or the sync view in a thread."""
+    return _post_async if executor == "async" else sync_to_async(_post)
+
+
+async def _emitted_row_id(executor: str, schema: DjangoSchema) -> str:
+    """The id ``schema``'s ``emittedRow`` emits."""
+    emitted = await _post_for(executor)(schema, "{ emittedRow { id } }")
+    return json_str(emitted, "data", "emittedRow", "id")
+
+
+async def _assert_schema_b_serves_its_own_id(
+    executor: str,
+    schema_b: DjangoSchema,
+    other_id: str,
+    row: Category,
+    calls: list[str | list[str]],
+) -> None:
+    """Schema B serves its id through the recording ``resolve_nodes``, so the record can fill."""
+    served = await _post_for(executor)(schema_b, _ONE_NODES, variables={"ids": [other_id]})
+    assert served == {"data": {"nodes": [{"__typename": "OtherNode"}]}}, served
+    assert calls == [[str(saved_pk(row))]]
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("field", ["node", "nodes"])
 @pytest.mark.parametrize("executor", ["sync", "async"])
 async def test_an_id_another_schema_emitted_is_refused_before_any_resolver_runs(
     executor: str,
-    field: str,
 ) -> None:
-    """Schema B's id posted to schema A is ``GLOBALID_INVALID``; no ``OtherNode`` resolver runs.
+    """Schema B's id posted to schema A's ``node`` is ``GLOBALID_INVALID``; no resolver runs.
 
-    ``node`` refuses the id and its uncoercible spelling alike; ``nodes`` refuses a batch
-    holding it beside A's own id as a whole field. B itself serves the id through the
-    recording overrides, so an empty record on A means A never dispatched.
+    ``node`` refuses the id and its uncoercible spelling alike. B itself serves the id
+    through the recording overrides, so an empty record on A means A never dispatched.
     """
     await sync_to_async(services.seed_data)(1)
     row = await Category.objects.order_by("pk").afirst()
     assert row is not None
     calls: list[str | list[str]] = []
     schema_a, schema_b = _two_schemas_over_one_registry(row, calls)
-    post = _post_async if executor == "async" else sync_to_async(_post)
-    emitted = await post(schema_b, "{ emittedRow { id } }")
-    other_id = json_str(emitted, "data", "emittedRow", "id")
+    other_id = await _emitted_row_id(executor, schema_b)
     assert relay.GlobalID.from_id(other_id).type_name == "OtherNode"
-    shown_id = json_str(await post(schema_a, "{ emittedRow { id } }"), "data", "emittedRow", "id")
-    if field == "node":
-        variables: dict[str, object] = {
-            "id": other_id,
-            "bad": str(relay.GlobalID("OtherNode", "abc")),
-        }
-        payload = await post(schema_a, _TWO_NODES, variables=variables)
-        expected: JSONObject = {
-            "data": {"node": None, "bad": None},
-            "errors": [
-                _unpublished_refusal("OtherNode", "node", 31),
-                _unpublished_refusal("OtherNode", "bad", 60),
-            ],
-        }
-    else:
-        variables = {"ids": [shown_id, other_id]}
-        payload = await post(schema_a, _ONE_NODES, variables=variables)
-        expected = {"data": None, "errors": [_unpublished_refusal("OtherNode", "nodes", 24)]}
-    assert payload == expected, payload
+
+    payload = await _post_for(executor)(
+        schema_a,
+        _TWO_NODES,
+        variables={"id": other_id, "bad": str(relay.GlobalID("OtherNode", "abc"))},
+    )
+
+    assert payload == {
+        "data": {"node": None, "bad": None},
+        "errors": [
+            _unpublished_refusal("OtherNode", "node", 31),
+            _unpublished_refusal("OtherNode", "bad", 60),
+        ],
+    }, payload
     assert calls == []
-    served = await post(schema_b, _ONE_NODES, variables={"ids": [other_id]})
-    assert served == {"data": {"nodes": [{"__typename": "OtherNode"}]}}, served
-    assert calls == [[str(saved_pk(row))]]
+    await _assert_schema_b_serves_its_own_id(executor, schema_b, other_id, row, calls)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+async def test_a_batch_holding_an_id_another_schema_emitted_is_refused_before_any_resolver_runs(
+    executor: str,
+) -> None:
+    """Schema A's ``nodes`` refuses a batch holding B's id beside A's own as a whole field.
+
+    The refusal is ``GLOBALID_INVALID`` and no ``OtherNode`` resolver runs; B itself serves
+    the id through the recording overrides, so an empty record on A means A never dispatched.
+    """
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    calls: list[str | list[str]] = []
+    schema_a, schema_b = _two_schemas_over_one_registry(row, calls)
+    other_id = await _emitted_row_id(executor, schema_b)
+    assert relay.GlobalID.from_id(other_id).type_name == "OtherNode"
+    shown_id = await _emitted_row_id(executor, schema_a)
+
+    payload = await _post_for(executor)(
+        schema_a,
+        _ONE_NODES,
+        variables={"ids": [shown_id, other_id]},
+    )
+
+    assert payload == {
+        "data": None,
+        "errors": [_unpublished_refusal("OtherNode", "nodes", 24)],
+    }, payload
+    assert calls == []
+    await _assert_schema_b_serves_its_own_id(executor, schema_b, other_id, row, calls)
 
 
 @pytest.mark.django_db
@@ -3097,28 +3211,38 @@ def _typed_query(field: str, annotation: object, target: type[DjangoType]) -> ty
     )
 
 
+def _typed_field_annotated_item_schema(
+    field: str,
+    calls: list[str],
+) -> tuple[strawberry.Schema, type[DjangoType], type[DjangoType]]:
+    """A plain ``strawberry.Schema`` whose ``field`` targets ``CatNode`` but is annotated ``ItemNode``."""
+    cat = _hiding_type("CatNode", Category, calls)
+    item = _hiding_type("ItemNode", Item, calls)
+    query = _typed_query(field, _annotated(field, item), cat)
+    finalize_django_types()
+    return strawberry.Schema(query=query, config=strawberry_config(), types=[cat]), cat, item
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("field", ["node", "nodes"])
+@pytest.mark.parametrize(
+    ("field", "column", "refused_data"),
+    [("node", 20, {"node": None}), ("nodes", 24, None)],
+    ids=["node", "nodes"],
+)
 def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_targets_ids(
     field: str,
+    column: int,
+    refused_data: JSONObject | None,
 ) -> None:
     """Under a plain ``strawberry.Schema`` a typed field annotated ``ItemNode`` answers only refusals.
 
     ``DjangoSchema`` refuses ``DjangoNodeField(CatNode)`` annotated ``ItemNode`` at
     construction; ``strawberry.Schema`` builds it. An ``ItemNode`` id is then the typed
-    mismatch, with no statement or hook; a ``nodes`` batch holding a ``CatNode`` id beside
-    it fails the whole field at the target's id.
+    mismatch, with no statement or hook.
     """
     services.seed_data(1)
     calls: list[str] = []
-    cat = _hiding_type("CatNode", Category, calls)
-    item = _hiding_type("ItemNode", Item, calls)
-    query = _typed_query(field, _annotated(field, item), cat)
-    finalize_django_types()
-    schema = strawberry.Schema(query=query, config=strawberry_config(), types=[cat])
-    column = 20 if field == "node" else 24
-    refused_data: object = {"node": None} if field == "node" else None
-    cat_ids = _row_ids(cat, Category)
+    schema, _cat, item = _typed_field_annotated_item_schema(field, calls)
     item_id = _row_ids(item, Item)["visible"]
     payload, statements = _counted_post(schema, *_refetch_document(field, item_id))
     assert payload == {
@@ -3132,12 +3256,30 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
         ],
     }, payload
     assert tables_named(statements, *app_tables()) == [], statements
-    if field == "nodes":
-        batch = _post(schema, _ONE_NODES, variables={"ids": [cat_ids["visible"], item_id]})
-        assert batch == {
-            "data": None,
-            "errors": [_unreturnable_refusal("products.category", "nodes", 24)],
-        }, batch
+    assert calls == []
+
+
+@pytest.mark.django_db
+def test_strawberry_schema_typed_nodes_refuses_a_batch_holding_its_targets_id_at_the_target() -> (
+    None
+):
+    """A ``nodes`` batch holding a ``CatNode`` id beside an ``ItemNode`` id fails the whole field.
+
+    Under a plain ``strawberry.Schema`` the typed ``DjangoNodesField(CatNode)`` annotated
+    ``ItemNode`` refuses at the target's id (``GLOBALID_INVALID``), with no hook.
+    """
+    services.seed_data(1)
+    calls: list[str] = []
+    schema, cat, item = _typed_field_annotated_item_schema("nodes", calls)
+    cat_id = _row_ids(cat, Category)["visible"]
+    item_id = _row_ids(item, Item)["visible"]
+
+    batch = _post(schema, _ONE_NODES, variables={"ids": [cat_id, item_id]})
+
+    assert batch == {
+        "data": None,
+        "errors": [_unreturnable_refusal("products.category", "nodes", 24)],
+    }, batch
     assert calls == []
 
 

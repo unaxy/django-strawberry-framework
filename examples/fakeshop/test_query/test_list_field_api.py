@@ -650,49 +650,86 @@ def test_holder_offset_refuses_an_order_only_the_resolver_applied() -> None:
     assert [q for q in ctx.captured_queries if "library_branch" in q["sql"]] == []
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("grouped", [True, False], ids=["grouped", "ungrouped"])
-def test_holder_offset_on_a_grouped_source_does_not_ride_the_model_default(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    grouped: bool,
-) -> None:
-    """A grouped source does not carry the model's ``Meta.ordering``, so it backs no offset.
+_BRANCHES_OFFSET_REFUSAL: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": (
+                "Invalid argument 'offset' on branches: non-zero offset (1) requires an active "
+                "ordering via 'orderBy' or model 'Meta.ordering'."
+            ),
+            "locations": [{"line": 1, "column": 3}],
+            "path": ["branches"],
+            "extensions": {
+                "code": "LIST_ARGUMENT_INVALID",
+                "argument": "offset",
+                "reason": "order_required",
+                "value": 1,
+            },
+        },
+    ],
+}
 
-    Django compiles no model default into an aggregate query (``QuerySet.ordered``
-    is ``False`` there), so the resolver's ``annotate(Count(...))`` leaves the
-    window with no order to page through and a positive offset is refused before
-    any branch statement runs. The ungrouped control over the same stable default
-    is served.
-    """
-    _seed_three_branches()
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("name",))
 
-    def _branches(_root: object, _info: object) -> models.QuerySet[library_models.Branch]:
-        branches = library_models.Branch.objects.all()
-        return branches.annotate(shelf_count=models.Count("shelves")) if grouped else branches
+def _branches_offset_page(
+    resolver: ListResolver,
+) -> tuple[JSONObject, list[str]]:
+    """Post ``branches(offset: 1, limit: 1)`` over ``resolver`` and return it with its branch SQL."""
 
     @strawberry.type
     class _GroupedQuery:
         branches: list[library_schema.BranchType] = DjangoListField(
             library_schema.BranchType,
-            resolver=list_resolver(_branches),
+            resolver=resolver,
         )
 
     schema = DjangoSchema(query=_GroupedQuery, config=strawberry_config())
     with CaptureQueriesContext(connection) as ctx:
         payload = _post_sync(schema, "{ branches(offset: 1, limit: 1) { name } }")
     branch_sql = [q["sql"] for q in ctx.captured_queries if "library_branch" in q["sql"]]
+    return payload, branch_sql
 
-    if not grouped:
-        assert payload == {"data": {"branches": [{"name": "Bravo"}]}}, payload
-        assert len(branch_sql) == 1, branch_sql
-        return
-    assert payload["data"] is None, payload
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
+
+@pytest.mark.django_db
+def test_holder_offset_on_a_grouped_source_does_not_ride_the_model_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grouped source does not carry the model's ``Meta.ordering``, so it backs no offset.
+
+    Django compiles no model default into an aggregate query (``QuerySet.ordered``
+    is ``False`` there), so the resolver's ``annotate(Count(...))`` leaves the
+    window with no order to page through and a positive offset is refused before
+    any branch statement runs.
+    """
+    _seed_three_branches()
+    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("name",))
+
+    payload, branch_sql = _branches_offset_page(
+        list_resolver(
+            lambda _root, _info: library_models.Branch.objects.annotate(
+                shelf_count=models.Count("shelves"),
+            ),
+        ),
+    )
+
+    assert payload == _BRANCHES_OFFSET_REFUSAL, payload
+    assert branch_sql == [], branch_sql
+
+
+@pytest.mark.django_db
+def test_holder_offset_on_an_ungrouped_source_rides_the_model_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ungrouped source keeps the model's stable ``Meta.ordering``, which backs the offset."""
+    _seed_three_branches()
+    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("name",))
+
+    payload, branch_sql = _branches_offset_page(
+        list_resolver(lambda _root, _info: library_models.Branch.objects.all()),
+    )
+
+    assert payload == {"data": {"branches": [{"name": "Bravo"}]}}, payload
+    assert len(branch_sql) == 1, branch_sql
 
 
 _ABSTRACT_SEED_REFUSAL = (
@@ -1151,43 +1188,62 @@ def _case_ordering_over(condition: models.Q) -> _ModelOrdering:
     )
 
 
+_SHELF_OFFSET_REFUSAL: JSONObject = {
+    "data": None,
+    "errors": [
+        {
+            "message": (
+                "Invalid argument 'offset' on shelves: non-zero offset (1) requires an active "
+                "ordering via 'orderBy' or model 'Meta.ordering'."
+            ),
+            "locations": [{"line": 3, "column": 3}],
+            "path": ["shelves"],
+            "extensions": {
+                "code": "LIST_ARGUMENT_INVALID",
+                "argument": "offset",
+                "reason": "order_required",
+                "value": 1,
+            },
+        },
+    ],
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("ordering", "served"),
-    [
-        ((ProjectF("code"),), False),
-        ((ProjectName("code"),), False),
-        ((models.F("code"),), True),
-    ],
-    ids=["reference-subclass", "name-that-resolves", "reference"],
+    "ordering",
+    [(ProjectF("code"),), (ProjectName("code"),)],
+    ids=["reference-subclass", "name-that-resolves"],
 )
 def test_holder_offset_reads_a_term_by_the_form_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     ordering: _ModelOrdering,
-    *,
-    served: bool,
 ) -> None:
     """A term is judged by what Django resolves it into, not by the name it carries.
 
     ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` asks a term
     for ``resolve_expression`` before it reads anything as a string, so a subclass
     of ``F`` and a ``str`` subclass carrying that method each order by what the
-    method returns - here ``Random()`` - and are refused as a random order, while
-    ``F`` itself still pages.
+    method returns - here ``Random()`` - and are refused as a random order before
+    any shelf statement runs.
     """
     _seed_three_shelves()
 
     payload, shelf_sql = _shelf_offset_page(monkeypatch, ordering, ("name",))
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == []
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
-    assert len(shelf_sql) == 1
+    assert payload == _SHELF_OFFSET_REFUSAL, payload
+    assert shelf_sql == [], shelf_sql
+
+
+@pytest.mark.django_db
+def test_holder_offset_pages_a_plain_reference_term(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``F`` itself resolves to its column, so a model default built from it backs the offset."""
+    _seed_three_shelves()
+
+    payload, shelf_sql = _shelf_offset_page(monkeypatch, (models.F("code"),), ("name",))
+
+    assert payload == {"data": {"shelves": [{"code": "Bravo-1"}]}}, payload
+    assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert RANDOM_ORDER_SQL not in statement, statement
@@ -1195,41 +1251,44 @@ def test_holder_offset_reads_a_term_by_the_form_it_resolves_into(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("condition", "served"),
-    [
-        (_ProjectQ(code__gt="A"), False),
-        (models.Q(_ProjectPair(("code__gt", "A"))), False),
-        (models.Q(code__gt="A"), True),
-    ],
-    ids=["predicate-subclass", "pair-subclass", "predicate"],
+    "condition",
+    [_ProjectQ(code__gt="A"), models.Q(_ProjectPair(("code__gt", "A")))],
+    ids=["predicate-subclass", "pair-subclass"],
 )
 def test_holder_offset_reads_a_conditional_predicate_by_what_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     condition: models.Q,
-    *,
-    served: bool,
 ) -> None:
     """A ``When`` compiles whatever its condition resolves to, subclass or not.
 
     A subclass of ``Q`` resolving to ``Random()``, and a ``tuple`` subclass child
     whose own ``__iter__`` unpacks into a comparison against ``Random()``, each put
-    a random value into the ordering the ``Case`` compiles and are refused, while
-    the same conditional ordering over ``Q`` itself pages as a comparison between a
-    column and a literal.
+    a random value into the ordering the ``Case`` compiles and are refused before
+    any shelf statement runs.
     """
     _seed_three_shelves()
 
     payload, shelf_sql = _shelf_offset_page(monkeypatch, _case_ordering_over(condition), ("name",))
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == []
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
-    assert len(shelf_sql) == 1
+    assert payload == _SHELF_OFFSET_REFUSAL, payload
+    assert shelf_sql == [], shelf_sql
+
+
+@pytest.mark.django_db
+def test_holder_offset_pages_a_conditional_order_over_a_plain_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conditional ordering over ``Q`` itself compares a column with a literal and pages."""
+    _seed_three_shelves()
+
+    payload, shelf_sql = _shelf_offset_page(
+        monkeypatch,
+        _case_ordering_over(models.Q(code__gt="A")),
+        ("name",),
+    )
+
+    assert payload == {"data": {"shelves": [{"code": "Bravo-1"}]}}, payload
+    assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert "CASE WHEN" in statement, statement
@@ -1237,41 +1296,46 @@ def test_holder_offset_reads_a_conditional_predicate_by_what_it_resolves_into(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("nested", "served"),
-    [(models.Q(code__lt="Z", coin__gt=0.5), False), (models.Q(code__lt="Z", code__gte="B"), True)],
-    ids=["nested-random", "nested-columns"],
-)
 def test_holder_offset_reads_a_predicate_nested_inside_a_predicate(
     monkeypatch: pytest.MonkeyPatch,
-    nested: models.Q,
-    *,
-    served: bool,
 ) -> None:
     """A predicate's child can be another predicate, and it carries the same SQL.
 
     Django keeps a combined ``Q`` whose own connector differs as a child node
     rather than flattening it, so a comparison written one bracket deeper is
     compiled at that depth - the random alias inside it orders the rows exactly as
-    it would at the top level, while columns inside it still page.
+    it would at the top level and is refused before any shelf statement runs.
     """
     _seed_three_shelves()
 
     payload, shelf_sql = _shelf_offset_page(
         monkeypatch,
-        _case_ordering_over(models.Q(code__gt="A") | nested),
+        _case_ordering_over(models.Q(code__gt="A") | models.Q(code__lt="Z", coin__gt=0.5)),
         ("name",),
         resolver=lambda _root, _info: library_models.Shelf.objects.alias(coin=Random()),
     )
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == []
-        return
+    assert payload == _SHELF_OFFSET_REFUSAL, payload
+    assert shelf_sql == [], shelf_sql
+
+
+@pytest.mark.django_db
+def test_holder_offset_pages_columns_nested_inside_a_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Columns compared one predicate deeper still page, beside the random alias the source holds."""
+    _seed_three_shelves()
+
+    payload, shelf_sql = _shelf_offset_page(
+        monkeypatch,
+        _case_ordering_over(models.Q(code__gt="A") | models.Q(code__lt="Z", code__gte="B")),
+        ("name",),
+        resolver=lambda _root, _info: library_models.Shelf.objects.alias(coin=Random()),
+    )
+
     assert "errors" not in payload, payload
-    assert len(shelf_sql) == 1
+    assert len(json_list(payload, "data", "shelves")) == 1, payload
+    assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert "CASE WHEN" in statement, statement
@@ -2248,6 +2312,7 @@ def test_shipped_branches_an_order_permission_denial_precedes_the_order_requirem
 
 @pytest.mark.django_db
 def test_shipped_branches_aggregate_order_no_distinct_in_sql() -> None:
+    """A to-many ``orderBy`` term pages distinct branches without a ``SELECT DISTINCT``."""
     create_users(1)
     client = _staff_client()
     for i in range(3):
@@ -2272,9 +2337,8 @@ def test_shipped_branches_aggregate_order_no_distinct_in_sql() -> None:
     assert len(rows) == 2
     assert len({json_at(r, "name") for r in rows}) == 2
 
-    # Verify no SELECT DISTINCT was injected into SQL
-    for q in ctx.captured_queries:
-        assert "DISTINCT" not in q["sql"].upper()
+    distinct_sql = [q["sql"] for q in ctx.captured_queries if "DISTINCT" in q["sql"].upper()]
+    assert distinct_sql == [], distinct_sql
 
 
 @pytest.mark.django_db
@@ -2669,8 +2733,7 @@ def test_holder_branches_a_malformed_apply_sync_result_names_its_own_defect(
     assert payload["data"] is None
     message = json_str(payload, "errors", 0, "message")
     assert message.startswith(message_start), message
-    for substring in substrings:
-        assert substring in message, message
+    assert [substring for substring in substrings if substring not in message] == [], message
     branch_sql = [q["sql"] for q in ctx.captured_queries if "library_branch" in q["sql"].lower()]
     assert len(branch_sql) == resolver_queries, branch_sql
 
@@ -2680,9 +2743,14 @@ class _InstanceHints(dict[str, models.Model]):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("using", [None, "default"])
+@pytest.mark.parametrize(
+    ("using", "routed_as_the_hint"),
+    [(None, [True]), ("default", [])],
+    ids=["unrouted", "explicit-alias"],
+)
 def test_holder_branches_order_by_keeps_a_dict_subclass_hints_object_the_source_carries(
     using: str | None,
+    routed_as_the_hint: list[bool],
 ) -> None:
     """An ordered source keeps the very hints object ``db_manager(hints=...)`` gave it.
 
@@ -2726,11 +2794,7 @@ def test_holder_branches_order_by_keeps_a_dict_subclass_hints_object_the_source_
     )
 
     assert payload == {"data": {"branches": [{"name": "Bravo"}, {"name": "Alpha"}]}}, payload
-    if using is None:
-        assert len(routed_instances) == 1
-        assert routed_instances[0] is bravo
-    else:
-        assert routed_instances == []
+    assert [instance is bravo for instance in routed_instances] == routed_as_the_hint
 
 
 class _UpperConverter(NameConverter):
@@ -3675,6 +3739,23 @@ class _FrozenContextView(DjangoGraphQLView[FrozenContext, None]):
         return FrozenContext(request, response)
 
 
+def _context_attributes_after(schema: DjangoSchema, query: str, client: Client) -> set[str]:
+    """Serve ``query`` on the capturing view and return the context's attribute names.
+
+    Asserts the request succeeded and the consumer marker set before execution
+    survived by identity.
+    """
+    marker = object()
+    _CONTEXT_CAPTURE.clear()
+    _CONTEXT_CAPTURE["marker"] = marker
+    payload = _post_sync(schema, query, client=client, view_class=_CapturingContextView)
+    assert "errors" not in payload, payload
+    context = _CONTEXT_CAPTURE["context"]
+    assert isinstance(context, MarkedContext), context
+    assert context.consumer_marker is marker
+    return set(vars(context))
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("control_query", "ordered_query"),
@@ -3699,18 +3780,10 @@ def test_holder_ordering_leaves_the_consumer_context_exactly_as_found(
     library_models.Genre.objects.create(name="Fiction")
     schema = build_context_schema()
 
-    observed: dict[str, set[str]] = {}
-    for label, query in (("control", control_query), ("ordered", ordered_query)):
-        marker = object()
-        _CONTEXT_CAPTURE.clear()
-        _CONTEXT_CAPTURE["marker"] = marker
-        payload = _post_sync(schema, query, client=client, view_class=_CapturingContextView)
-        assert "errors" not in payload, (label, payload)
-        context = _CONTEXT_CAPTURE["context"]
-        assert isinstance(context, MarkedContext), context
-        assert context.consumer_marker is marker
-        observed[label] = set(vars(context))
-    assert observed["ordered"] == observed["control"], observed
+    control = _context_attributes_after(schema, control_query, client)
+    ordered = _context_attributes_after(schema, ordered_query, client)
+
+    assert ordered == control, (ordered, control)
 
 
 @pytest.mark.django_db
@@ -3820,14 +3893,14 @@ def test_holder_membership_card_list_elides_patron_id_to_one_query() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("field_name", "hidden_name"),
-    [("primaryPatrons", "from-primary"), ("publicPatrons", "from-secondary")],
+    ("field_name", "served_names"),
+    [("primaryPatrons", ["from-secondary", "kept"]), ("publicPatrons", ["from-primary", "kept"])],
     ids=["primary", "secondary"],
 )
 def test_holder_list_field_uses_the_named_targets_queryset(
     monkeypatch: pytest.MonkeyPatch,
     field_name: str,
-    hidden_name: str,
+    served_names: list[str],
 ) -> None:
     """The field target's ``get_queryset`` runs; the other type on the model does not."""
     library_models.Patron.objects.create(name="from-primary", email="a@example.com")
@@ -3875,11 +3948,8 @@ def test_holder_list_field_uses_the_named_targets_queryset(
         f"{{ {field_name} {{ name }} }}",
     )
     assert "errors" not in payload, payload
-    names = [json_at(row, "name") for row in json_list(payload, "data", field_name)]
-    assert "kept" in names
-    assert hidden_name not in names
-    other = "from-secondary" if hidden_name == "from-primary" else "from-primary"
-    assert other in names
+    names = sorted(json_str(row, "name") for row in json_list(payload, "data", field_name))
+    assert names == served_names, payload
 
 
 @pytest.mark.django_db

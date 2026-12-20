@@ -2100,19 +2100,21 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     (`test_holder_offset_accepts_a_conditional_order_over_a_column_alias_predicate` and its
     async twin) is served
     with the raised low mark and no random function. A random alias compared one predicate
-    deeper is refused while the same nesting over columns is served
-    (`test_holder_offset_reads_a_predicate_nested_inside_a_predicate`).
+    deeper is refused (`test_holder_offset_reads_a_predicate_nested_inside_a_predicate`) while
+    the same nesting over columns is served
+    (`test_holder_offset_pages_columns_nested_inside_a_predicate`).
 
     Terms that compile SQL of their own, through `Meta.ordering` alone:
     `test_holder_offset_serves_an_order_whatever_sql_its_terms_compile` serves a project
     expression class, a subclass of `Lower` and `Lower("code")` alike. The reference forms:
     `test_holder_offset_reads_a_term_by_the_form_it_resolves_into` refuses a subclass of `F`
     and a `str` subclass carrying `resolve_expression`, each resolving to `Random()`, beside
-    `F("code")` served, and
+    `F("code")` served (`test_holder_offset_pages_a_plain_reference_term`), and
     `test_holder_offset_reads_a_conditional_predicate_by_what_it_resolves_into` refuses a
     subclass of `Q` and a `tuple` child resolving to a `Random()` comparison inside a `Case` /
-    `When`, beside a plain `Q` served. The async colour carries the two reference rows with
-    their `test_async_offset_` twins.
+    `When`, beside a plain `Q` served
+    (`test_holder_offset_pages_a_conditional_order_over_a_plain_predicate`). The async colour
+    carries the four reference rows with their `test_async_offset_` twins.
 26. `test_async_deadline_rejection_closes_the_source_it_never_advanced`: a live async request
     whose deadline expires after its resolver has obtained an async-only source closes that
     source exactly once and advances it zero times, for the default window and for `limit: 0`
@@ -2193,7 +2195,8 @@ evaluating sync resolver safe (Decision 5) - and an `async def` consumer returni
 (`test_async_limit_alone_windows_without_order_by`), async-generator and async-only iterable
 bounds (`test_async_http_partial_async_generator_resolver_is_bounded`,
 `test_async_generator_cleanup_and_finally_witness`,
-`test_async_iterator_aclose_witness_on_limit_zero_and_rejection`), and serialized
+`test_async_iterator_aclose_witness_on_limit_zero`,
+`test_async_iterator_aclose_witness_on_rejection`), and serialized
 source-shape/order errors. Positive offset over an async-only source appears here only as the
 `order_required` rejection Decision 8 requires; its accepted arithmetic is pinned against the
 bounding helper in [`tests/test_resource_policy.py`][test-resource-policy]
@@ -2205,7 +2208,8 @@ generator that has never been advanced does NOT enter its body: neither its setu
 and advancing the generator to make it observable would destroy the zero-consumption guarantee
 those same rows prove. The tests therefore separate two facts. That `aclose()` WAS INVOKED is
 proven with a custom async iterator whose own `aclose()` increments a counter, asserted beside
-zero `__anext__` calls (`test_async_iterator_aclose_witness_on_limit_zero_and_rejection`).
+zero `__anext__` calls (`test_async_iterator_aclose_witness_on_limit_zero`,
+`test_async_iterator_aclose_witness_on_rejection`).
 That a generator BODY FINALIZED is proven with a real async generator only after at least one
 item has been requested (`test_async_generator_cleanup_and_finally_witness`), and natural
 exhaustion leaves `aclose` uncalled

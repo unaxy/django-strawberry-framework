@@ -760,20 +760,25 @@ def _introspect_field_types(type_name: str) -> dict[str, JSONObject]:
 
 
 @pytest.mark.parametrize("field_name", ["signedBig", "unsignedBig"], ids=["signed", "unsigned"])
-@pytest.mark.parametrize("nullable", [False, True], ids=["required", "nullable"])
+@pytest.mark.parametrize(
+    ("type_name", "expected"),
+    [
+        (
+            "ScalarSpecimenType",
+            {"name": None, "kind": "NON_NULL", "ofType": {"name": "BigInt", "kind": "SCALAR"}},
+        ),
+        ("NullableScalarSpecimenType", {"name": "BigInt", "kind": "SCALAR", "ofType": None}),
+    ],
+    ids=["required", "nullable"],
+)
 def test_scalar_specimen_introspects_bigint_scalar_for_both_fields(
     field_name: str,
-    *,
-    nullable: bool,
+    type_name: str,
+    expected: JSONObject,
 ) -> None:
     """Each signedness and column nullability publishes its own precise BigInt wrapper."""
-    type_name = "NullableScalarSpecimenType" if nullable else "ScalarSpecimenType"
     fields = _introspect_field_types(type_name)
-    expected = (
-        {"name": "BigInt", "kind": "SCALAR", "ofType": None}
-        if nullable
-        else {"name": None, "kind": "NON_NULL", "ofType": {"name": "BigInt", "kind": "SCALAR"}}
-    )
+
     assert fields[field_name] == expected
 
 

@@ -656,12 +656,23 @@ def test_generated_two_column_forward_link_id_selection_joins_the_parent() -> No
     assert 'JOIN "products_lnkparent"' in sql[0]
 
 
+def _parent_children(row: object) -> tuple[object, list[str]]:
+    """One pair row's parent label and the leaves its parent's reverse relation returns."""
+    parent = require(_at(row, "parent"), is_object_dict)
+    related = next(value for key, value in parent.items() if key != "label")
+    return parent["label"], [_leaf(node) for node in _related_nodes(related)]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("relation", "queries"),
+    ("relation", "queries", "siblings"),
     [
-        ("pairChildren { name }", 2),
-        ("pairChildrenConnection(first: 2) { edges { node { name } } }", 1 + 4),
+        ("pairChildren { name }", 2, {"pa": ["a1", "a2", "a3"], "pb": ["b1"]}),
+        (
+            "pairChildrenConnection(first: 2) { edges { node { name } } }",
+            1 + 4,
+            {"pa": ["a1", "a2"], "pb": ["b1"]},
+        ),
     ],
     ids=["reverse_list", "reverse_connection"],
 )
@@ -669,6 +680,7 @@ def test_generated_two_column_forward_link_id_selection_joins_the_parent() -> No
 def test_generated_two_column_forward_link_round_trips_through_the_reverse_side(
     relation: str,
     queries: int,
+    siblings: dict[str, list[str]],
 ) -> None:
     """Forward over the link and back through its reverse side returns each parent's children.
 
@@ -677,24 +689,18 @@ def test_generated_two_column_forward_link_round_trips_through_the_reverse_side(
     parent row.
     """
     data, sql = _run_generated(f"{{ pairs {{ name parent {{ label {relation} }} }} }}")
-    siblings = {"pa": ["a1", "a2", "a3"], "pb": ["b1"]}
-    for row in _list_at(data, "pairs"):
-        parent = _at(row, "parent")
-        assert is_object_dict(parent)
-        related = next(value for key, value in parent.items() if key != "label")
-        expected = siblings[require(parent["label"], is_str)]
-        if not is_list(related):
-            expected = expected[:2]
-        assert [_leaf(node) for node in _related_nodes(related)] == expected
+    assert [_parent_children(row) for row in _list_at(data, "pairs")] == [
+        (label, siblings[label]) for _name, label in _PAIR_PARENTS
+    ]
     assert statement_counts(sql) == {"products_lnkpairchild": queries}
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("parent_hook", "queries"),
+    ("parent_hook", "queries", "joined"),
     [
-        (False, {"products_lnkoptionalpairchild": 1}),
-        (True, {"products_lnkoptionalpairchild": 1, "products_lnkparent": 1}),
+        (False, {"products_lnkoptionalpairchild": 1}, True),
+        (True, {"products_lnkoptionalpairchild": 1, "products_lnkparent": 1}, False),
     ],
     ids=["select_related", "prefetch"],
 )
@@ -703,12 +709,14 @@ def test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_n
     *,
     parent_hook: bool,
     queries: dict[str, int],
+    joined: bool,
 ) -> None:
     """A ``null=True`` link over nullable carriers is null wherever no parent matches.
 
     Both carriers ``NULL``, one carrier ``NULL`` and carriers matching no parent
     all resolve ``null`` and keep their row: the join is an outer join, and the
-    prefetch leaves the unmatched rows without a parent.
+    prefetch, which joins no parent into the child query, leaves the unmatched rows
+    without a parent.
     """
     data, sql = _run_generated(
         "{ pairs { name parent { label } } }",
@@ -725,8 +733,7 @@ def test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_n
         ("o4", None),
     ]
     assert statement_counts(sql) == queries
-    if not parent_hook:
-        assert 'LEFT OUTER JOIN "products_lnkparent"' in sql[0]
+    assert ('LEFT OUTER JOIN "products_lnkparent"' in sql[0]) is joined, sql
 
 
 def _unregistered_pair_filter_schema() -> DjangoSchema:

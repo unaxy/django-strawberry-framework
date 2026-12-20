@@ -99,10 +99,12 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    app_tables,
     json_at,
     json_list,
     json_str,
     response_json,
+    statement_table,
     table_reads,
     tables_named,
 )
@@ -736,28 +738,8 @@ def _relation_rows(served: object, field: str, *, node: bool) -> list[object]:
     return [json_at(edge, "node") for edge in json_list(served, f"{field}Connection", "edges")]
 
 
-@pytest.mark.parametrize("shape", ["list", "connection"])
-@pytest.mark.parametrize("target", ["plain", "sync-hook", "async-hook"])
-@pytest.mark.parametrize("executor", ["sync", "async"])
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db(transaction=True)
-def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
-    executor: str,
-    target: str,
-    shape: str,
-) -> None:
-    """An unprefetched reverse FK whose ``to_field`` key the root deferred loads the key, then the rows.
-
-    The list field and its ``<field>Connection`` sibling build the manager, which
-    reloads the key, in one worker hop under async, then run the target's hook
-    (``"Hidden"`` stays off the wire). The sync executor refuses an ``async def`` hook
-    after the reload.
-    """
-    node = shape == "connection"
-    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
-    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Lent volume")
-    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Hidden")
-    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+def _deferred_key_lending_schema(row: models.Branch, target: str, *, node: bool) -> DjangoSchema:
+    """Serve ``row`` through a ``branches`` root whose loans' type is ``target``-hooked."""
     loan_type = _local_type(
         "OrdinaryLoanType",
         models.InterlibraryLoan,
@@ -776,39 +758,109 @@ def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
             graphql_type=list[branch_type],
         )
 
-    schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+    return DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+@pytest.mark.parametrize("shape", ["list", "connection"])
+@pytest.mark.parametrize(
+    ("executor", "target", "titles"),
+    [
+        pytest.param("sync", "plain", ["Hidden", "Lent volume"], id="sync-plain"),
+        pytest.param("sync", "sync-hook", ["Lent volume"], id="sync-sync-hook"),
+        pytest.param("async", "plain", ["Hidden", "Lent volume"], id="async-plain"),
+        pytest.param("async", "sync-hook", ["Lent volume"], id="async-sync-hook"),
+        pytest.param("async", "async-hook", ["Lent volume"], id="async-async-hook"),
+    ],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
+    executor: str,
+    target: str,
+    titles: list[str],
+    shape: str,
+) -> None:
+    """An unprefetched reverse FK whose ``to_field`` key the root deferred loads the key, then the rows.
+
+    The list field and its ``<field>Connection`` sibling build the manager, which
+    reloads the key, in one worker hop under async, then run the target's hook
+    (``"Hidden"`` stays off the wire): one ``library_branch`` read, then the loans.
+    """
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
+    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Lent volume")
+    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Hidden")
+    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+    node = shape == "connection"
+    schema = _deferred_key_lending_schema(row, target, node=node)
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     selection = _relation_selection("loansLent", "title", node=node)
     with _completed_selects() as sql:
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
-    if target == "async-hook" and executor == "sync":
-        reader = (
-            "A connection field runs its synchronous pipeline"
-            if node
-            else "A generated relation resolver reads its target type's get_queryset"
-        )
-        refusal = (
-            "OrdinaryLoanType.get_queryset returned a coroutine in a sync resolver context. "
-            f"{reader} under schema.execute_sync(), which cannot await an async get_queryset "
-            "hook; run the operation with await schema.execute() (or the async view), or redefine "
-            "get_queryset as a sync method."
-        )
-        path = ["branches", 0, "loansLentConnection" if node else "loansLent"]
-        assert [
-            (json_at(error, "message"), json_at(error, "path"))
-            for error in json_list(payload, "errors")
-        ] == [(refusal, path)]
-        tables: tuple[str, ...] = ("library_branch",)
-    else:
-        [served] = json_list(payload, "data", "branches")
-        rows = _relation_rows(served, "loansLent", node=node)
-        titles = sorted(json_str(loan, "title") for loan in rows)
-        assert titles == (["Hidden"] if target == "plain" else []) + ["Lent volume"]
-        assert payload.get("errors") is None, payload
-        tables = ("library_branch", "library_interlibraryloan")
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert payload.get("errors") is None, payload
+    [served] = json_list(payload, "data", "branches")
+    rows = _relation_rows(served, "loansLent", node=node)
+    assert sorted(json_str(loan, "title") for loan in rows) == titles
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        "library_interlibraryloan",
+    ], sql
+
+
+@pytest.mark.parametrize(
+    ("shape", "reader", "field"),
+    [
+        pytest.param(
+            "list",
+            "A generated relation resolver reads its target type's get_queryset",
+            "loansLent",
+            id="list",
+        ),
+        pytest.param(
+            "connection",
+            "A connection field runs its synchronous pipeline",
+            "loansLentConnection",
+            id="connection",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_the_sync_executor_refuses_an_async_hook_after_a_deferred_to_field_key_reloads(
+    shape: str,
+    reader: str,
+    field: str,
+) -> None:
+    """The sync executor reloads the deferred key, then refuses the target's ``async def`` hook.
+
+    The refusal is at the relation's path and no loan is read.
+    """
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
+    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Lent volume")
+    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Hidden")
+    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+    node = shape == "connection"
+    schema = _deferred_key_lending_schema(row, "async-hook", node=node)
+    selection = _relation_selection("loansLent", "title", node=node)
+    with _completed_selects() as sql:
+        payload = _MOUNT.payload(schema, f"{{ branches {{ {selection} }} }}")
+
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "OrdinaryLoanType.get_queryset returned a coroutine in a sync resolver "
+                    f"context. {reader} under schema.execute_sync(), which cannot await an "
+                    "async get_queryset hook; run the operation with await schema.execute() "
+                    "(or the async view), or redefine get_queryset as a sync method."
+                ),
+                "locations": [{"line": 1, "column": 14}],
+                "path": ["branches", 0, field],
+            },
+        ],
+    }
+    assert [statement_table(statement) for statement in sql] == ["library_branch"], sql
 
 
 @pytest.mark.parametrize("shape", ["list", "connection"])
@@ -860,41 +912,14 @@ def test_hooked_generic_relation_on_a_cold_content_type_cache_reads_over_http(
     assert payload.get("errors") is None, payload
     [served] = json_list(payload, "data", "branches")
     assert [json_str(tag, "tag") for tag in _relation_rows(served, "tags", node=node)] == ["kept"]
-    tables = ("django_content_type", "library_taggeditem")
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert [statement_table(statement) for statement in sql] == [
+        "django_content_type",
+        "library_taggeditem",
+    ], sql
 
 
-@pytest.mark.parametrize("executor", ["sync", "async"])
-@pytest.mark.parametrize("mode", ["warn", "raise"])
-@pytest.mark.parametrize("key", ["loaded", "deferred"])
-@pytest.mark.parametrize("shape", ["null-key", "keyed"])
-@pytest.mark.parametrize("target", ["plain", "hook"])
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db(transaction=True)
-def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
-    executor: str,
-    mode: str,
-    key: str,
-    shape: str,
-    target: str,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A reverse FK whose loaded ``to_field`` key is NULL answers ``[]`` with no query and no report.
-
-    Django's related manager answers ``none()`` for a NULL key, so the read runs no
-    statement, through the target's ``get_queryset`` too. A keyed branch's unprefetched
-    read queries and is reported, and so is a deferred key, which the manager reloads
-    with a query of its own (reported before it runs, so ``"raise"`` runs none).
-    """
-    hook = target == "hook"
-    deferred = key == "deferred"
-    keyed = shape == "keyed"
-    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1" if keyed else None)
-    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Lent")
-    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Hidden")
-    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
-    row = branches.get(pk=branch.pk)
+def _strict_lending_schema(row: models.Branch, *, mode: str, hook: bool) -> DjangoSchema:
+    """Serve ``row``'s ``loansLent`` list unplanned under ``mode``; a ``hook`` hides ``"Hidden"``."""
 
     class OrdinaryLoanType(DjangoType):
         class Meta:
@@ -929,12 +954,171 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
         )
 
     optimizer = DjangoOptimizerExtension(strictness=mode)
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=Query,
         config=strawberry_config(),
         extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
+
+
+_REPORTED = ["Potential N+1 on loans_lent"]
+
+
+@pytest.mark.parametrize(
+    (
+        "mode",
+        "key",
+        "shape",
+        "target",
+        "warnings",
+        "titles",
+        "branch_reads",
+        "loan_reads",
+    ),
+    [
+        pytest.param(
+            "warn",
+            "loaded",
+            "null-key",
+            "plain",
+            [],
+            [],
+            0,
+            0,
+            id="warn-loaded-null-plain",
+        ),
+        pytest.param(
+            "warn",
+            "loaded",
+            "null-key",
+            "hook",
+            [],
+            [],
+            0,
+            0,
+            id="warn-loaded-null-hook",
+        ),
+        pytest.param(
+            "warn",
+            "loaded",
+            "keyed",
+            "plain",
+            _REPORTED,
+            ["Hidden", "Lent"],
+            0,
+            1,
+            id="warn-loaded-keyed-plain",
+        ),
+        pytest.param(
+            "warn",
+            "loaded",
+            "keyed",
+            "hook",
+            _REPORTED,
+            ["Lent"],
+            0,
+            1,
+            id="warn-loaded-keyed-hook",
+        ),
+        pytest.param(
+            "warn",
+            "deferred",
+            "null-key",
+            "plain",
+            _REPORTED,
+            [],
+            1,
+            0,
+            id="warn-deferred-null-plain",
+        ),
+        pytest.param(
+            "warn",
+            "deferred",
+            "null-key",
+            "hook",
+            _REPORTED,
+            [],
+            1,
+            0,
+            id="warn-deferred-null-hook",
+        ),
+        pytest.param(
+            "warn",
+            "deferred",
+            "keyed",
+            "plain",
+            _REPORTED,
+            ["Hidden", "Lent"],
+            1,
+            1,
+            id="warn-deferred-keyed-plain",
+        ),
+        pytest.param(
+            "warn",
+            "deferred",
+            "keyed",
+            "hook",
+            _REPORTED,
+            ["Lent"],
+            1,
+            1,
+            id="warn-deferred-keyed-hook",
+        ),
+        pytest.param(
+            "raise",
+            "loaded",
+            "null-key",
+            "plain",
+            [],
+            [],
+            0,
+            0,
+            id="raise-loaded-null-plain",
+        ),
+        pytest.param(
+            "raise",
+            "loaded",
+            "null-key",
+            "hook",
+            [],
+            [],
+            0,
+            0,
+            id="raise-loaded-null-hook",
+        ),
+    ],
+)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
+    *,
+    executor: str,
+    mode: str,
+    key: str,
+    shape: str,
+    target: str,
+    warnings: list[str],
+    titles: list[str],
+    branch_reads: int,
+    loan_reads: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reverse FK whose loaded ``to_field`` key is NULL answers ``[]`` with no query and no report.
+
+    Django's related manager answers ``none()`` for a NULL key, so the read runs no
+    statement, through the target's ``get_queryset`` too, under either strictness. Under
+    ``"warn"`` a keyed branch's unprefetched read queries and is reported, and so is a
+    deferred key, which the manager reloads with a query of its own.
+    """
+    keyed = shape == "keyed"
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1" if keyed else None)
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if key == "deferred" else models.Branch.objects
+    row = branches.get(pk=branch.pk)
+    schema = _strict_lending_schema(row, mode=mode, hook=target == "hook")
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
@@ -942,58 +1126,76 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
     ):
         payload = post(schema, "{ branches { loansLent { title } } }")
 
-    reported = keyed or deferred
-    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
-    assert warnings == (["Potential N+1 on loans_lent"] if reported and mode == "warn" else [])
-    if reported and mode == "raise":
-        assert [
-            (json_at(error, "message"), json_at(error, "path"))
-            for error in json_list(payload, "errors")
-        ] == [("Unplanned N+1: loans_lent", ["branches", 0, "loansLent"])]
-        assert tables_named(sql, "library_branch", "library_interlibraryloan") == [], sql
-        return
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == warnings, reported
     assert payload.get("errors") is None, payload
     [served] = json_list(payload, "data", "branches")
-    titles = sorted(json_str(loan, "title") for loan in json_list(served, "loansLent"))
-    assert titles == (([] if hook else ["Hidden"]) + ["Lent"] if keyed else [])
+    assert sorted(json_str(loan, "title") for loan in json_list(served, "loansLent")) == titles
     # The deferred key's reload, then the loans read when the key is set.
     assert table_reads(sql, "library_branch", "library_interlibraryloan") == {
-        "library_branch": int(deferred),
-        "library_interlibraryloan": int(keyed),
+        "library_branch": branch_reads,
+        "library_interlibraryloan": loan_reads,
     }, sql
 
 
-@pytest.mark.parametrize("executor", ["sync", "async"])
-@pytest.mark.parametrize("mode", ["warn", "raise"])
-@pytest.mark.parametrize("key", ["loaded-null", "deferred"])
+@pytest.mark.parametrize(
+    ("key", "shape"),
+    [("loaded", "keyed"), ("deferred", "null-key"), ("deferred", "keyed")],
+    ids=["loaded-keyed", "deferred-null", "deferred-keyed"],
+)
 @pytest.mark.parametrize("target", ["plain", "hook"])
+@pytest.mark.parametrize("executor", ["sync", "async"])
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
-def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager_over_http(
+def test_strictness_raise_refuses_a_reverse_fk_read_that_would_query_over_http(
     executor: str,
-    mode: str,
-    key: str,
     target: str,
+    key: str,
+    shape: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An unplanned ``<field>Connection`` is reported before its manager is built.
+    """Under ``"raise"`` a keyed or deferred reverse FK is refused at its path before any read.
 
-    The connection's per-parent read probes no instance, so a loaded NULL ``to_field``
-    key is reported as a deferred one is. The report goes first: ``"raise"`` refuses with
-    no query (the deferred key's reload included), ``"warn"`` logs, then the deferred key
-    reloads and the rows are read; a NULL key's ``none()`` reads nothing.
+    The refusal comes before the deferred key's reload too: no statement names the branch
+    or loan table, and nothing is logged as a warning.
     """
-    deferred = key == "deferred"
-    branch = models.Branch.objects.create(
-        name="Lending branch",
-        isil="ISIL-1" if deferred else None,
-    )
-    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Lent")
-    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Hidden")
-    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
+    keyed = shape == "keyed"
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1" if keyed else None)
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if key == "deferred" else models.Branch.objects
     row = branches.get(pk=branch.pk)
-    hook = "sync-hook" if target == "hook" else "plain"
-    _ = _local_type("OrdinaryLoanType", models.InterlibraryLoan, "title", hook, node=True)
+    schema = _strict_lending_schema(row, mode="raise", hook=target == "hook")
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = post(schema, "{ branches { loansLent { title } } }")
+
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == [], reported
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Unplanned N+1: loans_lent",
+                "locations": [{"line": 1, "column": 14}],
+                "path": ["branches", 0, "loansLent"],
+            },
+        ],
+    }
+    assert tables_named(sql, "library_branch", "library_interlibraryloan") == [], sql
+
+
+def _strict_lending_connection_schema(
+    row: models.Branch,
+    *,
+    mode: str,
+    target: str,
+) -> DjangoSchema:
+    """Serve ``row``'s ``loansLentConnection`` unplanned under ``mode`` over a ``target`` loan type."""
+    _ = _local_type("OrdinaryLoanType", models.InterlibraryLoan, "title", target, node=True)
     branch_type = _local_type("OrdinaryBranchType", models.Branch, "loans_lent", node=True)
     finalize_django_types()
 
@@ -1005,12 +1207,70 @@ def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager
         )
 
     optimizer = DjangoOptimizerExtension(strictness=mode)
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=Query,
         config=strawberry_config(),
         extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
+
+
+_UNPLANNED_CONNECTION = "loans_lent (not window-planned; resolving per-parent)"
+
+
+@pytest.mark.parametrize(
+    (
+        "key",
+        "target",
+        "titles",
+        "statements",
+    ),
+    [
+        pytest.param("loaded-null", "plain", [], [], id="loaded-null-plain"),
+        pytest.param("loaded-null", "sync-hook", [], [], id="loaded-null-hook"),
+        pytest.param(
+            "deferred",
+            "plain",
+            ["Hidden", "Lent"],
+            ["library_branch", "library_interlibraryloan"],
+            id="deferred-plain",
+        ),
+        pytest.param(
+            "deferred",
+            "sync-hook",
+            ["Lent"],
+            ["library_branch", "library_interlibraryloan"],
+            id="deferred-hook",
+        ),
+    ],
+)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager_over_http(
+    executor: str,
+    key: str,
+    target: str,
+    titles: list[str],
+    statements: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unplanned ``<field>Connection`` is reported under ``"warn"`` before its manager is built.
+
+    The connection's per-parent read probes no instance, so a loaded NULL ``to_field``
+    key is reported as a deferred one is. The report goes first: the deferred key then
+    reloads and the rows are read; a NULL key's ``none()`` reads nothing.
+    """
+    deferred = key == "deferred"
+    branch = models.Branch.objects.create(
+        name="Lending branch",
+        isil="ISIL-1" if deferred else None,
+    )
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
+    row = branches.get(pk=branch.pk)
+    schema = _strict_lending_connection_schema(row, mode="warn", target=target)
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     selection = _relation_selection("loansLent", "title", node=True)
     with (
@@ -1019,25 +1279,64 @@ def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager
     ):
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
-    flagged = "loans_lent (not window-planned; resolving per-parent)"
-    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
-    assert warnings == ([f"Potential N+1 on {flagged}"] if mode == "warn" else [])
-    if mode == "raise":
-        assert [
-            (json_at(error, "message"), json_at(error, "path"))
-            for error in json_list(payload, "errors")
-        ] == [(f"Unplanned N+1: {flagged}", ["branches", 0, "loansLentConnection"])]
-        assert not sql
-        return
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == [f"Potential N+1 on {_UNPLANNED_CONNECTION}"], reported
     assert payload.get("errors") is None, payload
     [served] = json_list(payload, "data", "branches")
-    titles = sorted(
+    served_titles = [
         json_str(loan, "title") for loan in _relation_rows(served, "loansLent", node=True)
+    ]
+    assert sorted(served_titles) == titles
+    assert [statement_table(statement) for statement in sql] == statements, sql
+
+
+@pytest.mark.parametrize("key", ["loaded-null", "deferred"])
+@pytest.mark.parametrize("target", ["plain", "sync-hook"])
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_strictness_raise_refuses_a_reverse_fk_connection_before_it_builds_the_manager_over_http(
+    executor: str,
+    target: str,
+    key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Under ``"raise"`` an unplanned ``<field>Connection`` is refused before any statement.
+
+    The report goes before the manager is built, so a loaded NULL key is refused as a
+    deferred one is, the deferred key's reload never runs, and nothing is logged.
+    """
+    deferred = key == "deferred"
+    branch = models.Branch.objects.create(
+        name="Lending branch",
+        isil="ISIL-1" if deferred else None,
     )
-    assert titles == ((["Hidden"] if hook == "plain" else []) + ["Lent"] if deferred else [])
-    tables = ("library_branch", "library_interlibraryloan") if deferred else ()
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
+    row = branches.get(pk=branch.pk)
+    schema = _strict_lending_connection_schema(row, mode="raise", target=target)
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    selection = _relation_selection("loansLent", "title", node=True)
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = post(schema, f"{{ branches {{ {selection} }} }}")
+
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == [], reported
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": f"Unplanned N+1: {_UNPLANNED_CONNECTION}",
+                "locations": [{"line": 1, "column": 14}],
+                "path": ["branches", 0, "loansLentConnection"],
+            },
+        ],
+    }
+    assert tables_named(sql, *app_tables("library")) == [], sql
 
 
 _LENT_TITLES = ["Lent volume", "Second volume"]
@@ -1181,8 +1480,23 @@ _CONSUMER_MANAGER_ROUTES = (
     "prefetch",
     "type-hook",
 )
+#: The statements each route reads: the key's reload, then the loans, after the branch
+#: root when the parent type's ``get_queryset`` deferred the key.
+_CONSUMER_MANAGER_STATEMENTS = {
+    "defer": ["library_branch", "library_interlibraryloan"],
+    "only": ["library_branch", "library_interlibraryloan"],
+    "prefetch": ["library_branch", "library_interlibraryloan"],
+    "type-hook": ["library_branch", "library_branch", "library_interlibraryloan"],
+}
 _CONSUMER_MANAGER_CASES = [
-    pytest.param(field, kind, route, executor, id=f"{field}-{kind}-{route}-{executor}")
+    pytest.param(
+        field,
+        kind,
+        route,
+        executor,
+        _CONSUMER_MANAGER_STATEMENTS[route],
+        id=f"{field}-{kind}-{route}-{executor}",
+    )
     for executor, kinds in (("async", ("def", "async-def")), ("sync", ("def",)))
     for field in ("list", "connection")
     for kind in kinds
@@ -1196,6 +1510,7 @@ _CONSUMER_MANAGER_CASES = [
         "kind",
         "route",
         "executor",
+        "statements",
     ),
     _CONSUMER_MANAGER_CASES,
 )
@@ -1206,6 +1521,7 @@ def test_consumer_resolver_returning_a_related_manager_over_a_deferred_key_reads
     kind: str,
     route: str,
     executor: str,
+    statements: list[str],
 ) -> None:
     """A consumer ``resolver=`` returning a deferred branch's ``loans_lent`` reads its loans.
 
@@ -1234,25 +1550,44 @@ def test_consumer_resolver_returning_a_related_manager_over_a_deferred_key_reads
 
     assert payload.get("errors") is None, payload
     assert sorted(_lent_rows(payload, prefix, connection_field=connection_field)) == _LENT_TITLES
-    tables = (*(("library_branch",) if route == "type-hook" else ()), "library_branch")
-    tables = (*tables, "library_interlibraryloan")
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert [statement_table(statement) for statement in sql] == statements, sql
+
+
+def _lent_page(*titles: str) -> JSONObject:
+    """The ``lent`` connection page serving ``titles`` in order."""
+    return {"edges": [{"node": {"title": title}} for title in titles]}
 
 
 @pytest.mark.parametrize(
     (
         "arguments",
         "selection",
-        "titles",
-        "total",
+        "answer",
+        "loan_reads",
     ),
     [
-        pytest.param('(filter: { title: { exact: "Lent volume" } })', "", ["Lent volume"], None),
-        pytest.param("(orderBy: [{ title: DESC }])", "", ["Second volume", "Lent volume"], None),
-        pytest.param("", " totalCount", ["Lent volume", "Second volume"], 2),
+        pytest.param(
+            '(filter: { title: { exact: "Lent volume" } })',
+            "",
+            _lent_page("Lent volume"),
+            1,
+            id="filter",
+        ),
+        pytest.param(
+            "(orderBy: [{ title: DESC }])",
+            "",
+            _lent_page("Second volume", "Lent volume"),
+            1,
+            id="orderBy",
+        ),
+        pytest.param(
+            "",
+            " totalCount",
+            {**_lent_page("Lent volume", "Second volume"), "totalCount": 2},
+            2,
+            id="totalCount",
+        ),
     ],
-    ids=["filter", "orderBy", "totalCount"],
 )
 @pytest.mark.parametrize("executor", ["sync", "async"])
 @pytest.mark.usefixtures("private_registry")
@@ -1261,12 +1596,13 @@ def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
     executor: str,
     arguments: str,
     selection: str,
-    titles: list[str],
-    total: int | None,
+    answer: JSONObject,
+    loan_reads: int,
 ) -> None:
     """``filter:``, ``orderBy:`` and ``totalCount`` run over a deferred branch's ``loans_lent``.
 
-    The coerced manager's queryset takes the sidecars; ``totalCount`` adds its count.
+    The coerced manager's queryset takes the sidecars after the key's reload;
+    ``totalCount`` adds its count statement.
     """
     branch = _seed_lending_branch()
     loan_type = make_django_type(
@@ -1289,13 +1625,11 @@ def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
             f"lent{arguments} {{ edges {{ node {{ title }} }}{selection} }}",
         )
 
-    assert payload.get("errors") is None, payload
-    assert _lent_rows(payload, prefix, connection_field=True) == titles
-    if total is not None:
-        assert json_at(payload, "data", "rows", 0, "lent", "totalCount") == total
-    tables = ("library_branch", *["library_interlibraryloan"] * (2 if total else 1))
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert payload == {"data": {"rows": [{"lent": answer}]}}, payload
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        *["library_interlibraryloan"] * loan_reads,
+    ], sql
 
 
 def _lent_loan_type(branch: models.Branch, *, hidden_lender: bool) -> type[DjangoType]:
@@ -1344,7 +1678,30 @@ def _root_loans_lent_resolver(branch: models.Branch, kind: str) -> Callable[...,
     return loans_async if kind == "async-def" else loans
 
 
-@pytest.mark.parametrize("lender", ["unselected", "hidden"])
+@pytest.mark.parametrize(
+    (
+        "hidden_lender",
+        "document",
+        "answer",
+        "statements",
+    ),
+    [
+        pytest.param(
+            False,
+            "{ lent { title } }",
+            [{"title": title} for title in _LENT_TITLES],
+            ["library_branch", "library_interlibraryloan"],
+            id="unselected",
+        ),
+        pytest.param(
+            True,
+            "{ lent { title lender { name } } }",
+            [{"title": title, "lender": None} for title in _LENT_TITLES],
+            ["library_branch", "library_interlibraryloan", "library_branch"],
+            id="hidden",
+        ),
+    ],
+)
 @pytest.mark.parametrize(
     ("kind", "executor"),
     [("def", "sync"), ("def", "async"), ("async-def", "async")],
@@ -1352,9 +1709,13 @@ def _root_loans_lent_resolver(branch: models.Branch, kind: str) -> Callable[...,
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_over_http(
+    *,
     kind: str,
     executor: str,
-    lender: str,
+    hidden_lender: bool,
+    document: str,
+    answer: list[JSONObject],
+    statements: list[str],
 ) -> None:
     """A plain root returning a deferred branch's ``loans_lent`` is optimized and read.
 
@@ -1365,8 +1726,7 @@ def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_ov
     through its type's ``get_queryset``, which hides the branch, in one more statement.
     """
     branch = _seed_lending_branch()
-    hidden = lender == "hidden"
-    loan_type = _lent_loan_type(branch, hidden_lender=hidden)
+    loan_type = _lent_loan_type(branch, hidden_lender=hidden_lender)
     lent = strawberry.field(resolver=_root_loans_lent_resolver(branch, kind))
     query = strawberry.type(
         type("Query", (), {"__annotations__": {"lent": list[loan_type]}, "lent": lent}),
@@ -1381,25 +1741,16 @@ def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_ov
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     with _completed_selects() as sql:
-        payload = post(
-            schema,
-            "{ lent { title lender { name } } }" if hidden else "{ lent { title } }",
-        )
+        payload = post(schema, document)
 
-    rows = [
-        {"title": title, "lender": None} if hidden else {"title": title} for title in _LENT_TITLES
-    ]
-    assert payload == {"data": {"lent": rows}}
-    tables = (
-        "library_branch",
-        "library_interlibraryloan",
-        *(["library_branch"] if hidden else []),
-    )
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert payload == {"data": {"lent": answer}}
+    assert [statement_table(statement) for statement in sql] == statements, sql
 
 
-@pytest.mark.parametrize("optimizer", ["off", "on"])
+@pytest.mark.parametrize(
+    ("optimizer", "lender_reads"),
+    [pytest.param("off", 2 * len(_LENT_TITLES), id="off"), pytest.param("on", 1, id="on")],
+)
 @pytest.mark.parametrize(
     ("kind", "executor"),
     [("def", "sync"), ("def", "async"), ("async-def", "async")],
@@ -1410,6 +1761,7 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
     kind: str,
     executor: str,
     optimizer: str,
+    lender_reads: int,
 ) -> None:
     """A root ``DjangoListField`` ``resolver=`` over ``loans_lent`` reads ``lender`` via its hook.
 
@@ -1436,10 +1788,11 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
         payload = post(schema, "{ lent { title lender { name } } }")
 
     assert payload == {"data": {"lent": [{"title": t, "lender": None} for t in _LENT_TITLES]}}
-    lenders = 1 if optimizer == "on" else 2 * len(_LENT_TITLES)
-    tables = ("library_branch", "library_interlibraryloan", *["library_branch"] * lenders)
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        "library_interlibraryloan",
+        *["library_branch"] * lender_reads,
+    ], sql
 
 
 class _ReadingLoanManager(BaseManager[models.InterlibraryLoan]):
@@ -1463,12 +1816,20 @@ def _reading_loan_manager() -> _ReadingLoanManager:
 
 
 @pytest.mark.parametrize(
-    ("surface", "titles"),
+    ("surface", "answer"),
     [
-        pytest.param("list", ["Lent volume"], id="list"),
-        pytest.param("connection", ["Lent volume"], id="connection"),
-        pytest.param("root", ["Lent volume", "Second volume"], id="root"),
-        pytest.param("hook", ["Second volume", "Lent volume"], id="hook"),
+        pytest.param("list", [{"title": "Lent volume"}], id="list"),
+        pytest.param("connection", _lent_page("Lent volume"), id="connection"),
+        pytest.param(
+            "root",
+            [{"title": "Lent volume"}, {"title": "Second volume"}],
+            id="root",
+        ),
+        pytest.param(
+            "hook",
+            [{"title": "Second volume"}, {"title": "Lent volume"}],
+            id="hook",
+        ),
     ],
 )
 @pytest.mark.parametrize("executor", ["sync", "async"])
@@ -1476,7 +1837,7 @@ def _reading_loan_manager() -> _ReadingLoanManager:
 @pytest.mark.django_db(transaction=True)
 def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     surface: str,
-    titles: list[str],
+    answer: JSONObject | list[JSONObject],
     executor: str,
 ) -> None:
     """A manager subclassing ``BaseManager`` outside ``Manager`` is a manager source on every route.
@@ -1505,16 +1866,16 @@ def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     )
     finalize_django_types()
 
-    def lent(root: object, info: strawberry.Info[object, object]) -> object:
+    def reading_manager(root: object, info: strawberry.Info[object, object]) -> object:
         del root, info
         return _reading_loan_manager()
 
     field: object = (
-        DjangoConnectionField(loan_type, resolver=lent)
+        DjangoConnectionField(loan_type, resolver=reading_manager)
         if surface == "connection"
-        else strawberry.field(resolver=lent)
+        else strawberry.field(resolver=reading_manager)
         if surface == "root"
-        else DjangoListField(loan_type, resolver=None if surface == "hook" else lent)
+        else DjangoListField(loan_type, resolver=None if surface == "hook" else reading_manager)
     )
     annotation = DjangoConnection[loan_type] if surface == "connection" else list[loan_type]
     query = strawberry.type(
@@ -1532,11 +1893,7 @@ def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
     arguments = "" if surface == "root" else "(orderBy: [{ title: DESC }])"
     payload = post(schema, f"{{ lent{arguments} {{ {selection} }} }}")
 
-    rows: list[JSONObject] = [{"title": title} for title in titles]
-    lent_answer: JSONObject | list[JSONObject] = (
-        {"edges": [{"node": row} for row in rows]} if surface == "connection" else rows
-    )
-    assert payload == {"data": {"lent": lent_answer}}, payload
+    assert payload == {"data": {"lent": answer}}, payload
 
 
 @pytest.mark.parametrize(
@@ -1591,6 +1948,8 @@ def test_get_queryset_returning_a_related_manager_over_a_deferred_key_reads_over
         payload = post(schema, "{ lent { title } }")
 
     assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
-    tables = ("library_branch", "library_branch", "library_interlibraryloan")
-    assert len(sql) == len(tables)
-    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        "library_branch",
+        "library_interlibraryloan",
+    ], sql

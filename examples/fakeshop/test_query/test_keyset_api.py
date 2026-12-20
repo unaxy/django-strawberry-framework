@@ -209,6 +209,16 @@ def _titles(connection_payload: object) -> list[str]:
     return [json_str(edge, "node", "title") for edge in json_list(connection_payload, "edges")]
 
 
+def _page_shape(connection_payload: object) -> tuple[list[str], object, object, object]:
+    """A page's titles, ``totalCount``, ``hasNextPage`` and ``hasPreviousPage``."""
+    return (
+        _titles(connection_payload),
+        json_at(connection_payload, "totalCount"),
+        json_at(connection_payload, "pageInfo", "hasNextPage"),
+        json_at(connection_payload, "pageInfo", "hasPreviousPage"),
+    )
+
+
 @pytest.mark.django_db
 def test_root_keyset_first_page_orders_by_cursor_field() -> None:
     """The declared ``cursor_field`` IS the connection's default order (newest-first)."""
@@ -365,14 +375,45 @@ def test_root_keyset_backward_pagination() -> None:
         ["Astro #3", "Bot #3"],
         ["Astro #5", "Astro #4"],
     ]
+    served: list[tuple[list[str], object, object, object]] = []
     before = None
-    for index, expected in enumerate(expected_pages):
+    for _ in expected_pages:
         page = _root_page(last=2, before=before)
-        assert _titles(page) == expected
-        assert json_at(page, "totalCount") == 8
-        assert json_at(page, "pageInfo", "hasPreviousPage") is (index < 3)
-        assert json_at(page, "pageInfo", "hasNextPage") is (index > 0)
+        served.append(
+            (
+                _titles(page),
+                json_at(page, "totalCount"),
+                json_at(page, "pageInfo", "hasPreviousPage"),
+                json_at(page, "pageInfo", "hasNextPage"),
+            ),
+        )
         before = json_at(page, "pageInfo", "startCursor")
+    assert served == [
+        (
+            expected_pages[0],
+            8,
+            True,
+            False,
+        ),
+        (
+            expected_pages[1],
+            8,
+            True,
+            True,
+        ),
+        (
+            expected_pages[2],
+            8,
+            True,
+            True,
+        ),
+        (
+            expected_pages[3],
+            8,
+            False,
+            True,
+        ),
+    ]
 
 
 #: Mixed cursor pages over ``_seed_periodicals``'s root order (Astro #5, #4, #3,
@@ -1188,13 +1229,15 @@ def test_nested_keyset_omitted_first_caps_at_relay_max_results() -> None:
     ]
     assert len(issue_sql) == 1, issue_sql
     assert "ROW_NUMBER()" in issue_sql[0].upper(), issue_sql
-    assert set(first_pages) == {"First journal", "Second journal"}
-    for name, width in [("First journal", 105), ("Second journal", 104)]:
-        page = first_pages[name]
-        assert _titles(page) == [f"{name} #{number}" for number in range(width, width - 100, -1)]
-        assert json_at(page, "totalCount") == width
-        assert json_at(page, "pageInfo", "hasNextPage") is True
-        assert json_at(page, "pageInfo", "hasPreviousPage") is False
+    assert {name: _page_shape(page) for name, page in first_pages.items()} == {
+        name: (
+            [f"{name} #{number}" for number in range(width, width - 100, -1)],
+            width,
+            True,
+            False,
+        )
+        for name, width in [("First journal", 105), ("Second journal", 104)]
+    }
 
     # The later-created journal's #104 cursor also lies after the earlier
     # journal's #104 row under the mixed (-number, id) value order.
@@ -1208,13 +1251,15 @@ def test_nested_keyset_omitted_first_caps_at_relay_max_results() -> None:
     ]
     assert len(issue_sql) == 1, issue_sql
     assert "ROW_NUMBER()" in issue_sql[0].upper(), issue_sql
-    assert set(after_pages) == {"First journal", "Second journal"}
-    for name, width in [("First journal", 105), ("Second journal", 104)]:
-        page = after_pages[name]
-        assert _titles(page) == [f"{name} #{number}" for number in range(103, 3, -1)]
-        assert json_at(page, "totalCount") == width
-        assert json_at(page, "pageInfo", "hasNextPage") is True
-        assert json_at(page, "pageInfo", "hasPreviousPage") is True
+    assert {name: _page_shape(page) for name, page in after_pages.items()} == {
+        name: (
+            [f"{name} #{number}" for number in range(103, 3, -1)],
+            width,
+            True,
+            True,
+        )
+        for name, width in [("First journal", 105), ("Second journal", 104)]
+    }
 
 
 @pytest.mark.django_db
@@ -1726,13 +1771,13 @@ def test_nested_keyset_window_pages_under_the_hook_order(
         json_at(first, "A", "pageInfo", "hasNextPage"),
         json_at(second, "A", "pageInfo", "hasNextPage"),
     ] == [True, False]
-    for captured in (first_captured, second_captured):
-        assert len(_table_statements(captured, _parent_table(shape))) == 1, (
-            captured.captured_queries
-        )
-        assert len(_table_statements(captured, _child_table(shape))) == 1, (
-            captured.captured_queries
-        )
+    assert [
+        [
+            len(_table_statements(captured, _parent_table(shape))),
+            len(_table_statements(captured, _child_table(shape))),
+        ]
+        for captured in (first_captured, second_captured)
+    ] == [[1, 1], [1, 1]], (first_captured.captured_queries, second_captured.captured_queries)
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2357,11 +2402,13 @@ def test_reversed_hook_nested_window_pages_under_the_reversed_order(
     assert [_labels(shape, json_at(first, "B")), _labels(shape, json_at(second, "B"))] == list(
         b_pages,
     )
-    for captured in (first_captured, second_captured):
-        assert [
+    assert [
+        [
             len(_table_statements(captured, _parent_table(shape))),
             len(_table_statements(captured, _child_table(shape))),
-        ] == [1, 1], captured.captured_queries
+        ]
+        for captured in (first_captured, second_captured)
+    ] == [[1, 1], [1, 1]], (first_captured.captured_queries, second_captured.captured_queries)
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -2776,12 +2823,17 @@ def test_raw_extra_hook_term_compiles_as_django_compiles_it(shape: str, spelling
     with CaptureQueriesContext(connection) as last_window_captured:
         _ = _nested_hook_pages(shape, _post_holder(planned, last_query))
     forward_page = f"ORDER BY {forward}, {pk} ASC"
-    for statement in [
+    forward_statements = [
         *_ordered_statements(first_captured, shape),
         *_ordered_statements(last_captured, shape),
         *_ordered_statements(unplanned_captured, shape),
-    ]:
-        assert f"{forward_page} LIMIT" in statement, statement
+    ]
+    assert [f"{forward_page} LIMIT" in statement for statement in forward_statements] == [
+        True,
+        True,
+        True,
+        True,
+    ], forward_statements
     [reversed_page] = _ordered_statements(reversed_captured, shape)
     assert f"ORDER BY {backward}, {pk} DESC LIMIT" in reversed_page, reversed_page
     # A ``Window`` spells an ascending column term without ``ASC``, so the window
@@ -3189,12 +3241,13 @@ def test_one_relation_name_windowed_twice_keeps_each_windows_cursor_vocabulary()
     assert [[json_at(edge, "cursor") for edge in json_list(page, "edges")] for page in first] == [
         [json_at(edge, "cursor") for edge in json_list(page, "edges")] for page in unplanned
     ]
-    for captured in (first_captured, second_captured):
-        statements = [
+    assert [
+        [
             len(_table_statements(captured, "library_deskshift")),
             len(_table_statements(captured, "scalars_scalarspecimen")),
         ]
-        assert statements == [1, 2], captured.captured_queries
+        for captured in (first_captured, second_captured)
+    ] == [[1, 2], [1, 2]], (first_captured.captured_queries, second_captured.captured_queries)
 
 
 @pytest.mark.usefixtures("private_registry")

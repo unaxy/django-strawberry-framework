@@ -212,11 +212,9 @@ def _assert_parity(
     query: str,
     *,
     tables: tuple[str, ...] = _SHELF_BOOKS,
-    expect_lateral: bool = True,
-    count_free: bool = False,
     schemas: tuple[strawberry.Schema, strawberry.Schema] | None = None,
 ) -> tuple[JSONObject | None, list[dict[str, str]]]:
-    """Execute under both strategies; pin identical data and the lateral cost.
+    """Execute under both strategies; pin identical data, the lateral cost and a real lateral.
 
     The lateral run's cost is ``tables``: each statement's own table, in order, so every
     statement is accounted for by the table it reads.
@@ -250,17 +248,13 @@ def _assert_parity(
     assert _canonical(lateral.data) == _canonical(windowed.data)
     assert _statement_tables(captured) == list(tables), captured_sql(captured)
     statements = _application_selects(captured)
-    executed_sql = " ".join(entry["sql"] for entry in captured)
-    if expect_lateral:
-        assert "CROSS JOIN LATERAL" in executed_sql
-    else:
-        # ``expect_lateral=False`` means the shape must NOT have paid a
-        # lateral (or any window) query before falling back - absence is
-        # asserted, not merely unchecked.
-        assert "CROSS JOIN LATERAL" not in executed_sql
-    if count_free:
-        assert "_dst_total_count" not in executed_sql
+    assert "CROSS JOIN LATERAL" in _joined_sql(statements), statements
     return windowed.data, statements
+
+
+def _joined_sql(statements: list[dict[str, str]]) -> str:
+    """Every statement's SQL, space-joined, for a token read anywhere in the run."""
+    return " ".join(entry["sql"] for entry in statements)
 
 
 _CHEAP_PAGE = "edges { cursor node { title } } pageInfo { hasPreviousPage startCursor }"
@@ -282,39 +276,43 @@ _OVERSHOOT_CURSOR = to_base64("arrayconnection", "49")
 
 
 @pytest.mark.parametrize(
-    ("arguments", "page", "count_free"),
+    ("arguments", "page", "counted"),
     [
-        pytest.param("(first: 2)", _CHEAP_PAGE, True, id="first-2-count-free"),
-        pytest.param("(first: 2)", _FULL_PAGE, False, id="first-2-full"),
-        pytest.param("(first: 0)", _FULL_PAGE, False, id="first-0-marker"),
+        pytest.param("(first: 2)", _CHEAP_PAGE, False, id="first-2-count-free"),
+        pytest.param("(first: 2)", _FULL_PAGE, True, id="first-2-full"),
+        pytest.param("(first: 0)", _FULL_PAGE, True, id="first-0-marker"),
         pytest.param(
             f'(first: 2, after: "{_MID_CURSOR}")',
             _FULL_PAGE,
-            False,
+            True,
             id="after-mid",
         ),
         pytest.param(
             f'(first: 2, after: "{_OVERSHOOT_CURSOR}")',
             _FULL_PAGE,
-            False,
+            True,
             id="after-overshoot",
         ),
-        pytest.param("(last: 2)", _FULL_PAGE, False, id="last-2"),
-        pytest.param("", _FULL_PAGE, False, id="unbounded"),
+        pytest.param("(last: 2)", _FULL_PAGE, True, id="last-2"),
+        pytest.param("", _FULL_PAGE, True, id="unbounded"),
     ],
 )
 def test_reverse_fk_parity_across_pagination_shapes(
     arguments: str,
     page: str,
     *,
-    count_free: bool,
+    counted: bool,
 ) -> None:
-    """Every reverse-FK pagination shape: identical data, two queries, real lateral."""
+    """Every reverse-FK pagination shape: identical data, two queries, real lateral.
+
+    The lateral window carries the ``_dst_total_count`` annotation exactly when the
+    page selects ``totalCount``.
+    """
     _seed_library()
-    data, _ = _assert_parity(
+    data, statements = _assert_parity(
         f"{{ shelves {{ id booksConnection{arguments} {{ {page} }} }} }}",
-        count_free=count_free,
     )
+    assert ("_dst_total_count" in _joined_sql(statements)) is counted, statements
     assert data is not None
     assert len(json_list(data, "shelves")) == 3  # including the childless shelf C.
 
@@ -357,12 +355,10 @@ def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
     ):
         response = _post(lateral, query)
     assert response.errors is None
-    shelves = json_list(response.data, "shelves")
-    assert len(shelves) == parents
-    for shelf in shelves:
-        assert [
-            json_at(edge, "node", "title") for edge in json_list(shelf, "booksConnection", "edges")
-        ] == ["book-0", "book-1"]
+    assert [
+        [json_at(edge, "node", "title") for edge in json_list(shelf, "booksConnection", "edges")]
+        for shelf in json_list(response.data, "shelves")
+    ] == [["book-0", "book-1"]] * parents
     assert _statement_tables(captured) == list(_SHELF_BOOKS), captured_sql(captured)
     statements = _application_selects(captured)
     assert "CROSS JOIN LATERAL" in statements[1]["sql"]
@@ -392,7 +388,8 @@ def test_count_free_has_next_page_parity_across_shapes(arguments: str) -> None:
     """
     _seed_library()
     query = f"{{ shelves {{ id code booksConnection{arguments} {{ {_NEXT_PAGE_PROBE} }} }} }}"
-    _assert_parity(query, count_free=True)
+    _data, statements = _assert_parity(query)
+    assert "_dst_total_count" not in _joined_sql(statements), statements
 
 
 def test_next_page_probe_parity_is_count_free() -> None:
@@ -408,7 +405,8 @@ def test_next_page_probe_parity_is_count_free() -> None:
     """
     _seed_library()
     query = f"{{ shelves {{ id code booksConnection(first: 2) {{ {_NEXT_PAGE_PROBE} }} }} }}"
-    data, captured = _assert_parity(query, count_free=True)
+    data, captured = _assert_parity(query)
+    assert "_dst_total_count" not in _joined_sql(captured), captured
     assert "COUNT(" not in captured[1]["sql"].upper()
     assert data is not None
     assert len(json_list(data, "shelves")) == 3  # including the childless shelf C.
@@ -439,7 +437,8 @@ def test_next_page_probe_parity_childless_no_edges_shape() -> None:
     # not the shape under test (the no-``edges`` invariant is on the nested
     # connection's selection, which stays ``pageInfo``-only).
     query = "{ shelves { id code booksConnection(first: 2) { pageInfo { hasNextPage } } } }"
-    data, _ = _assert_parity(query, count_free=True)
+    data, statements = _assert_parity(query)
+    assert "_dst_total_count" not in _joined_sql(statements), statements
     assert data is not None
     flags = {
         json_at(shelf, "code"): json_at(shelf, "booksConnection", "pageInfo", "hasNextPage")
@@ -513,8 +512,8 @@ def test_divergent_alias_parity_one_lateral_per_response_key() -> None:
     data, captured = _assert_parity(
         query,
         tables=(*_SHELF_BOOKS, "library_book"),
-        count_free=True,
     )
+    assert "_dst_total_count" not in _joined_sql(captured), captured
     executed_sql = " ".join(entry["sql"] for entry in captured)
     assert "COUNT(" not in executed_sql.upper()
     assert data is not None
@@ -550,9 +549,9 @@ def test_divergent_alias_total_count_sibling_keeps_count_on_both_laterals() -> N
     # outer select) and would satisfy a global count even if the sibling
     # window regressed to the probe.
     window_sqls = [entry["sql"] for entry in captured if "CROSS JOIN LATERAL" in entry["sql"]]
-    assert len(window_sqls) == 2
-    for window_sql in window_sqls:
-        assert "_dst_total_count" in window_sql
+    assert ["_dst_total_count" in window_sql for window_sql in window_sqls] == [True, True], (
+        window_sqls
+    )
     assert data is not None
     by_code = {json_at(shelf, "code"): shelf for shelf in json_list(data, "shelves")}
     assert json_at(by_code, "A", "a", "pageInfo", "hasNextPage") is True
@@ -940,10 +939,9 @@ def _assert_keyset_parity(
     assert _statement_tables(captured) == list(_PERIODICAL_ISSUES), captured_sql(captured)
     statements = _application_selects(captured)
     executed_sql = " ".join(entry["sql"] for entry in captured)
-    if expect_lateral:
-        assert "CROSS JOIN LATERAL" in executed_sql
-    else:
-        assert "CROSS JOIN LATERAL" not in executed_sql
+    # ``expect_lateral=False``: the shape must NOT have paid a lateral query
+    # before falling back - absence is asserted, not merely unchecked.
+    assert ("CROSS JOIN LATERAL" in executed_sql) is expect_lateral, executed_sql
     return lateral.data, statements
 
 
@@ -1299,9 +1297,25 @@ def test_deferring_child_hook_takes_the_lateral_path_with_parity() -> None:
 
 
 @pytest.mark.skipif(DJANGO_VERSION < (6, 1), reason="Django 6.1 added fetch modes")
-@pytest.mark.parametrize("peer_mode", [False, True], ids=("default", "fetch-peers"))
-def test_lateral_preserves_djangos_fetch_mode(*, peer_mode: bool) -> None:
-    """Peer loading uses the windowed iterator and batches the deferred field reads."""
+@pytest.mark.parametrize(
+    ("peer_mode", "subtitle_reads", "lateral_runs"),
+    [(False, 4, True), (True, 1, False)],
+    ids=("default", "fetch-peers"),
+)
+def test_lateral_preserves_djangos_fetch_mode(
+    *,
+    peer_mode: bool,
+    subtitle_reads: int,
+    lateral_runs: bool,
+) -> None:
+    """Peer loading uses the windowed iterator and batches the deferred field reads.
+
+    Under the default fetch mode each deferred ``subtitle`` loads on its own (four
+    reads) and the lateral schema runs ``CROSS JOIN LATERAL``; under
+    ``FETCH_PEERS`` one read loads every page row's subtitle and the lateral
+    schema serves through the windowed iterator. The windowed schema never runs a
+    lateral.
+    """
     branch = Branch.objects.create(name="central")
     for code in ("A", "B"):
         shelf = Shelf.objects.create(code=code, branch=branch)
@@ -1318,21 +1332,22 @@ def test_lateral_preserves_djangos_fetch_mode(*, peer_mode: bool) -> None:
     }
     """
     windowed, lateral = _deferring_schemas(peer_mode=peer_mode)
-    payloads: list[dict[str, list[object]]] = []
-    for schema, expect_lateral in ((windowed, False), (lateral, not peer_mode)):
+    responses: list[Response] = []
+    observed: list[tuple[int, bool]] = []
+    for schema in (windowed, lateral):
         with CaptureQueriesContext(db_connection) as captured:
-            response = _post(schema, query)
-        assert response.errors is None
-        payloads.append(_canonical(response.data))
+            responses.append(_post(schema, query))
         statements = [entry["sql"] for entry in _application_selects(captured)]
-        subtitle_reads = [
+        reads = [
             sql
             for sql in statements
             if 'FROM "library_book"' in sql and '"library_book"."subtitle"' in sql
         ]
-        assert len(subtitle_reads) == (1 if peer_mode else 4)
-        assert any("CROSS JOIN LATERAL" in sql for sql in statements) is expect_lateral
+        observed.append((len(reads), any("CROSS JOIN LATERAL" in sql for sql in statements)))
 
+    assert [response.errors for response in responses] == [None, None]
+    assert observed == [(subtitle_reads, False), (subtitle_reads, lateral_runs)]
+    payloads = [_canonical(response.data) for response in responses]
     assert payloads[0] == payloads[1]
     subtitles = [
         json_at(edge, "node", "displaySubtitle")
@@ -1482,9 +1497,9 @@ def test_single_parent_fast_path_pages_identically_to_lateral() -> None:
     shelf = Shelf.objects.create(code="A", branch=branch)
     for index in range(5):
         Book.objects.create(title=f"a{index}", shelf=shelf)
-    data, _ = _assert_parity(
+    data, statements = _assert_parity(
         f"{{ shelves {{ id booksConnection(first: 2) {{ {_CHEAP_PAGE} }} }} }}",
-        count_free=True,
     )
+    assert "_dst_total_count" not in _joined_sql(statements), statements
     assert data is not None
     assert len(json_list(data, "shelves")) == 1

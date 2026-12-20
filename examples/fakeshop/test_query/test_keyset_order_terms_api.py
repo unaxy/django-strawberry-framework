@@ -73,21 +73,22 @@ def _names(page: JSONObject) -> list[str]:
     return [json_str(edge, "node", "name") for edge in json_list(page, "edges")]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("spelling", ["flat", "nested"])
-@pytest.mark.parametrize("hides", [True, False], ids=["hiding-target", "identity-target"])
-def test_related_keyset_order_respects_the_target_visibility_contract(
-    *,
-    hides: bool,
-    spelling: str,
-) -> None:
-    """Flat and nested related order reject hiding targets and seek by both accepted terms."""
-    public = Periodical.objects.create(name="public")
-    secret = Periodical.objects.create(name="secret")
-    Issue.objects.create(periodical=public, number=1, title="Public early issue")
-    Issue.objects.create(periodical=public, number=3, title="Public later issue")
-    Issue.objects.create(periodical=secret, number=2, title="Hidden issue")
+def _related_order_query(spelling: str) -> str:
+    """One-row ``issues`` page ordered by the periodical's name (``flat`` or ``nested``), then number."""
+    term = "periodicalName: ASC" if spelling == "flat" else "periodical: { name: ASC }"
+    return (
+        "query ($after: String) { issues(first: 1, after: $after, orderBy: [{ "
+        + term
+        + " }, { number: DESC }]) { edges { node { title } } "
+        + "pageInfo { hasNextPage endCursor } } }"
+    )
 
+
+def _related_order_schema(*, hides: bool) -> DjangoSchema:
+    """A keyset ``issues`` connection ordering through ``periodical``, whose type hides ``secret``.
+
+    ``hides=False`` declares the periodical type with no ``get_queryset`` at all.
+    """
     attrs: dict[str, object] = {}
     if hides:
 
@@ -126,26 +127,66 @@ def test_related_keyset_order_respects_the_target_visibility_contract(
     class Query:
         issues = DjangoConnectionField(issue_type)
 
-    schema = DjangoSchema(query=Query, config=strawberry_config())
-    term = "periodicalName: ASC" if spelling == "flat" else "periodical: { name: ASC }"
-    query = (
-        "query ($after: String) { issues(first: 1, after: $after, orderBy: [{ "
-        + term
-        + " }, { number: DESC }]) { edges { node { title } } "
-        + "pageInfo { hasNextPage endCursor } } }"
-    )
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", ["flat", "nested"])
+def test_related_keyset_order_through_a_hiding_target_is_refused_as_nullable(
+    spelling: str,
+) -> None:
+    """Flat and nested related keyset order through a type that hides rows is refused.
+
+    A hidden related row orders as missing, so ``periodical__name`` is nullable
+    and cannot anchor a keyset cursor: the connection answers the refusal at its
+    own path and serves no page.
+    """
+    public = Periodical.objects.create(name="public")
+    secret = Periodical.objects.create(name="secret")
+    Issue.objects.create(periodical=public, number=1, title="Public early issue")
+    Issue.objects.create(periodical=public, number=3, title="Public later issue")
+    Issue.objects.create(periodical=secret, number=2, title="Hidden issue")
+    schema = _related_order_schema(hides=True)
+
+    payload = _post(schema, _related_order_query(spelling))
+
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "This connection uses keyset cursors (Meta.cursor_field), which require "
+                    "non-nullable ordering columns; 'periodical__name' is nullable: it is read "
+                    "through a relation whose type hides rows, and a hidden related row orders "
+                    "as missing. Order by a non-nullable column or paginate under the default "
+                    "order."
+                ),
+                "locations": [{"line": 1, "column": 26}],
+                "path": ["issues"],
+            },
+        ],
+    }, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", ["flat", "nested"])
+def test_related_keyset_order_through_a_target_hiding_no_rows_seeks_by_both_terms(
+    spelling: str,
+) -> None:
+    """Flat and nested related keyset order through a hook-free type pages every row once.
+
+    The periodical name then the issue number anchor the cursor: each one-row page's
+    ``endCursor`` seeks past both terms, so the three issues come back in that order.
+    """
+    public = Periodical.objects.create(name="public")
+    secret = Periodical.objects.create(name="secret")
+    Issue.objects.create(periodical=public, number=1, title="Public early issue")
+    Issue.objects.create(periodical=public, number=3, title="Public later issue")
+    Issue.objects.create(periodical=secret, number=2, title="Hidden issue")
+    schema = _related_order_schema(hides=False)
+    query = _related_order_query(spelling)
+
     payload = _post(schema, query)
-    if hides:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        assert json_at(payload, "errors", 0, "path") == ["issues"]
-        assert json_str(payload, "errors", 0, "message") == (
-            "This connection uses keyset cursors (Meta.cursor_field), which require "
-            "non-nullable ordering columns; 'periodical__name' is nullable: it is read "
-            "through a relation whose type hides rows, and a hidden related row orders "
-            "as missing. Order by a non-nullable column or paginate under the default order."
-        )
-        return
     assert "errors" not in payload, payload
     first = json_object(payload, "data", "issues")
     assert json_at(first, "edges") == [{"node": {"title": "Public later issue"}}]

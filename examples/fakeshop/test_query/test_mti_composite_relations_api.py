@@ -31,7 +31,6 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
-    json_at,
     json_list,
     json_str,
     response_json,
@@ -119,17 +118,44 @@ def _assert_mti_cost(statements: list[str], *, tag_reads: int) -> None:
 _MTI_TAGS_QUERY = "{ shops { name tags { name } } }"
 
 
+_DJANGO_REUSES_ANCESTOR_PREFETCH = django.VERSION >= (6, 0)
+_ANCESTOR_PREFETCH_ONLY = pytest.mark.skipif(
+    not _DJANGO_REUSES_ANCESTOR_PREFETCH,
+    reason="Django below 6.0 queries a child's M2M instead of reusing its ancestor prefetch",
+)
+
+
 @pytest.mark.parametrize(
-    ("hide_prefix", "first_shop_tags"),
+    ("hide_prefix", "first_shop_tags", "tag_reads"),
     [
-        pytest.param(None, ["Alpha", "Beta", "Hidden"], id="no-visibility-hook"),
-        pytest.param("Hidden", ["Alpha", "Beta"], id="unplanned-visibility-reread"),
+        pytest.param(
+            None,
+            ["Alpha", "Beta", "Hidden"],
+            1,
+            id="no-visibility-hook-ancestor-reused",
+            marks=pytest.mark.skipif(
+                not _DJANGO_REUSES_ANCESTOR_PREFETCH,
+                reason="Django below 6.0 queries a child's M2M instead of its ancestor prefetch",
+            ),
+        ),
+        pytest.param(
+            None,
+            ["Alpha", "Beta", "Hidden"],
+            3,
+            id="no-visibility-hook-queried-again",
+            marks=pytest.mark.skipif(
+                _DJANGO_REUSES_ANCESTOR_PREFETCH,
+                reason="Django 6.0 and later reuse the ancestor prefetch",
+            ),
+        ),
+        pytest.param("Hidden", ["Alpha", "Beta"], 3, id="unplanned-visibility-reread"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 async def test_async_forward_m2m_reads_an_mti_ancestor_prefetch_over_http(
     hide_prefix: str | None,
     first_shop_tags: list[str],
+    tag_reads: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """An ancestor-served list remains async-safe, and a hook rechecks only its hidden rows.
@@ -156,16 +182,12 @@ async def test_async_forward_m2m_reads_an_mti_ancestor_prefetch_over_http(
         payload = await _post_async(schema, _MTI_TAGS_QUERY)
 
         assert payload == _expected_shops(first_shop_tags)
-        tag_reads = 3 if hide_prefix is not None or django.VERSION < (6, 0) else 1
         _assert_mti_cost(statements, tag_reads=tag_reads)
     finally:
         await sync_to_async(drop_mti_tag_tables)(*models_in_order)
 
 
-@pytest.mark.skipif(
-    django.VERSION < (6, 0),
-    reason="Django below 6.0 queries a child's M2M instead of reusing its ancestor prefetch",
-)
+@_ANCESTOR_PREFETCH_ONLY
 @pytest.mark.django_db(transaction=True)
 def test_sync_forward_m2m_reuses_the_mti_ancestor_prefetch_over_http() -> None:
     """Both shops serve exact ordered tags with one shared tag read and no per-child requery."""
@@ -185,23 +207,43 @@ def test_sync_forward_m2m_reuses_the_mti_ancestor_prefetch_over_http() -> None:
         drop_mti_tag_tables(*models_in_order)
 
 
-@pytest.mark.skipif(
-    django.VERSION < (6, 0),
-    reason="Django below 6.0 queries a child's M2M instead of reusing its ancestor prefetch",
+@_ANCESTOR_PREFETCH_ONLY
+@pytest.mark.parametrize(
+    (
+        "mode",
+        "hide_prefix",
+        "warnings",
+        "first_shop_tags",
+        "tag_reads",
+    ),
+    [
+        pytest.param("warn", None, [], ["Alpha", "Beta", "Hidden"], 1, id="warn-no-hook"),
+        pytest.param("raise", None, [], ["Alpha", "Beta", "Hidden"], 1, id="raise-no-hook"),
+        pytest.param(
+            "warn",
+            "Hidden",
+            ["Potential N+1 on tags"] * 2,
+            ["Alpha", "Beta"],
+            3,
+            id="warn-hook",
+        ),
+    ],
 )
-@pytest.mark.parametrize("mode", ["warn", "raise"])
-@pytest.mark.parametrize("hide_prefix", [None, "Hidden"], ids=["no-hook", "hook"])
 @pytest.mark.django_db(transaction=True)
 def test_strictness_reports_an_mti_ancestor_served_m2m_only_when_its_read_queries_over_http(
     mode: str,
     hide_prefix: str | None,
+    warnings: list[str],
+    first_shop_tags: list[str],
+    tag_reads: int,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An unplanned M2M the ancestor's prefetch serves is reported only when its read queries.
 
-    Without a target hook the served rows run no query and nothing is reported. A
-    ``get_queryset`` hook re-reads each parent's tags through the boundary, one query per
-    parent, and each is reported.
+    Without a target hook the served rows run no query and nothing is reported under
+    ``"warn"`` or ``"raise"``. A ``get_queryset`` hook re-reads each parent's tags
+    through the boundary, one query per parent, and under ``"warn"`` each is reported
+    while the hook's rows are served.
     """
     tag_model, place_model, shop_model = declare_mti_tag_models()
     models_in_order = (tag_model, place_model, shop_model)
@@ -223,19 +265,55 @@ def test_strictness_reports_an_mti_ancestor_served_m2m_only_when_its_read_querie
         ):
             payload = _post(schema, _MTI_TAGS_QUERY)
 
-        hook = hide_prefix is not None
-        warnings = [m for m in caplog.messages if m.startswith("Potential N+1 on ")]
-        assert warnings == (["Potential N+1 on tags"] * 2 if hook and mode == "warn" else [])
-        if hook and mode == "raise":
-            # The default error policy masks the ``OptimizerError`` message.
-            assert [json_at(error, "path") for error in json_list(payload, "errors")] == [
-                ["shops", 0, "tags"],
-            ]
-            return
-        assert payload == _expected_shops(
-            ["Alpha", "Beta"] if hook else ["Alpha", "Beta", "Hidden"],
+        assert [m for m in caplog.messages if m.startswith("Potential N+1 on ")] == warnings
+        assert payload == _expected_shops(first_shop_tags)
+        _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=tag_reads)
+    finally:
+        drop_mti_tag_tables(*models_in_order)
+
+
+@_ANCESTOR_PREFETCH_ONLY
+@pytest.mark.django_db(transaction=True)
+def test_strictness_raise_refuses_an_mti_ancestor_served_m2m_a_target_hook_re_reads_over_http(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Under ``"raise"`` a hook's per-parent re-read of an ancestor-served M2M is refused.
+
+    The ``get_queryset`` hook re-reads the first shop's tags through the boundary, so the
+    optimizer raises at that field: the default error policy masks the ``OptimizerError``
+    to its policy message at ``shops[0].tags``, the whole response ``data`` is null and no
+    warning is logged.
+    """
+    tag_model, place_model, shop_model = declare_mti_tag_models()
+    models_in_order = (tag_model, place_model, shop_model)
+    create_mti_tag_tables(*models_in_order)
+    try:
+        seed_mti_tags(tag_model, shop_model)
+        schema = mti_tag_schema(
+            tag_model,
+            place_model,
+            shop_model,
+            hide_prefix="Hidden",
+            strictness="raise",
+            run_async=False,
         )
-        _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=3 if hook else 1)
+
+        with caplog.at_level("WARNING", logger="django_strawberry_framework"):
+            payload = _post(schema, _MTI_TAGS_QUERY)
+
+        assert [m for m in caplog.messages if m.startswith("Potential N+1 on ")] == []
+        correlation_id = json_str(payload, "errors", 0, "extensions", "correlationId")
+        assert payload == {
+            "data": None,
+            "errors": [
+                {
+                    "message": "An unexpected error occurred.",
+                    "locations": [{"line": 1, "column": 16}],
+                    "path": ["shops", 0, "tags"],
+                    "extensions": {"correlationId": correlation_id},
+                },
+            ],
+        }
     finally:
         drop_mti_tag_tables(*models_in_order)
 
@@ -324,14 +402,26 @@ def test_composite_parent_reverse_connection_falls_back_per_parent_over_http() -
         parent_sql = _selects_from(statements, "products_rpcompositeparent")
         child_sql = _selects_from(statements, "products_rpcompositechild")
         assert len(parent_sql) == 1, statements
-        assert len(child_sql) == 2, statements
-        for sql in child_sql:
-            assert "ROW_NUMBER" not in sql.upper(), sql
-            assert "COUNT(" not in sql.upper(), sql
-            assert "LIMIT 3" in sql.upper(), sql
-            where = sql.split(" WHERE ", 1)[1]
-            assert '"parent_tenant_id"' in where, sql
-            assert '"parent_code"' in where, sql
+        # Each child read: no window, no count, the page-plus-one limit, both carriers
+        # in its WHERE.
+        assert [
+            (
+                "ROW_NUMBER" in sql.upper(),
+                "COUNT(" in sql.upper(),
+                "LIMIT 3" in sql.upper(),
+                '"parent_tenant_id"' in sql.split(" WHERE ", 1)[1],
+                '"parent_code"' in sql.split(" WHERE ", 1)[1],
+            )
+            for sql in child_sql
+        ] == [
+            (
+                False,
+                False,
+                True,
+                True,
+                True,
+            ),
+        ] * 2, child_sql
 
 
 _COMPOSITE_UPDATE = (
@@ -401,11 +491,14 @@ def test_composite_key_create_reports_django_duplicate_before_insert_over_http()
         " createComposite(data: $d) { result { label } errors { field codes } } }"
     )
     with relation_fixture_tables(connection):
-        for code, label in (("X", "first"), ("Y", "second")):
-            written = _post(schema, document, {"d": {"tenantId": 1, "code": code, "label": label}})
-            assert written == {
-                "data": {"createComposite": {"result": {"label": label}, "errors": []}},
-            }
+        written = [
+            _post(schema, document, {"d": {"tenantId": 1, "code": code, "label": label}})
+            for code, label in (("X", "first"), ("Y", "second"))
+        ]
+        assert written == [
+            {"data": {"createComposite": {"result": {"label": label}, "errors": []}}}
+            for label in ("first", "second")
+        ]
 
         with CaptureQueriesContext(connection) as captured:
             duplicate = _post(

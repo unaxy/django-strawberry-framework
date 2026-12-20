@@ -685,7 +685,6 @@ def _user_who_can_add_categories() -> User:
     to grant the permission explicitly - the same way ``test_products_api.py``
     does - or it fails on authorization rather than on its own subject.
     """
-    create_users(1)
     user = User.objects.get(username="view_category_1")
     user.user_permissions.add(
         Permission.objects.get(codename="add_category", content_type__app_label="products"),
@@ -1194,6 +1193,7 @@ def test_csrf_is_enforced_on_a_cookie_authenticated_graphql_mutation(
     ``django_strawberry_framework/views.py::DjangoGraphQLView.run``. The correct token's
     write is ``test_a_cookie_authenticated_graphql_mutation_carrying_its_csrf_token_writes``.
     """
+    create_users(1)
     client = _csrf_session_client()
     name = f"zzz_csrf_cat_{token_mode}"
 
@@ -1207,6 +1207,7 @@ def test_csrf_is_enforced_on_a_cookie_authenticated_graphql_mutation(
 @pytest.mark.django_db(transaction=True)
 def test_a_cookie_authenticated_graphql_mutation_carrying_its_csrf_token_writes() -> None:
     """The ``csrftoken`` cookie's value echoed in ``X-CSRFToken`` passes CSRF and the write runs."""
+    create_users(1)
     client = _csrf_session_client()
     name = "zzz_csrf_cat_correct"
 
@@ -1836,6 +1837,7 @@ def test_an_over_cap_mutation_is_rejected_before_any_parse_or_schema_execution()
     only the positive direction shows both instruments work, which is what turns
     the empty lists into evidence.
     """
+    create_users(1)
     user = _user_who_can_add_categories()
 
     over_name = "zzz_cap_rejected_cat"

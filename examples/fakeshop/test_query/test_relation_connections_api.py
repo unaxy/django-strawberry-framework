@@ -514,15 +514,15 @@ def test_a_refusal_the_target_hook_decides_is_not_replayed_for_another_caller(
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
-        "mode",
+        "arguments",
         "expected_titles",
         "has_next",
         "has_previous",
     ),
     [
-        pytest.param("first", ["a", "b"], True, False, id="first-page"),
+        pytest.param("first: 2", ["a", "b"], True, False, id="first-page"),
         pytest.param(
-            "overrun",
+            "first: 10",
             [
                 "a",
                 "b",
@@ -533,11 +533,11 @@ def test_a_refusal_the_target_hook_decides_is_not_replayed_for_another_caller(
             False,
             id="overrun",
         ),
-        pytest.param("after", ["b", "c"], True, True, id="continuation"),
+        pytest.param('first: 2, after: "{cursor}"', ["b", "c"], True, True, id="continuation"),
     ],
 )
 def test_fast_path_wire_parity_with_pipeline(
-    mode: str,
+    arguments: str,
     expected_titles: list[str],
     *,
     has_next: bool,
@@ -547,7 +547,8 @@ def test_fast_path_wire_parity_with_pipeline(
 
     The core parity matrix: the fast path (optimizer installed, window consumed)
     and the per-parent pipeline (no optimizer) must produce byte-identical wire
-    results across forward windows, overruns, and ``after:`` continuation.
+    results across forward windows, overruns, and ``after:`` continuation (whose
+    ``{cursor}`` is the first page's minted ``endCursor``).
     """
     _seed_window_books(
         [
@@ -558,14 +559,10 @@ def test_fast_path_wire_parity_with_pipeline(
         ],
     )
     schema = _genres_list_schema(optimizer=True)
-    args = "first: 10" if mode == "overrun" else "first: 2"
-    if mode == "after":
-        prior = _exec(schema, "{ objs { booksConnection(first: 1) { pageInfo { endCursor } } } }")
-        cursor = json_at(prior.data, "objs", 0, "booksConnection", "pageInfo", "endCursor")
-        assert isinstance(cursor, str)
-        args += f', after: "{cursor}"'
+    prior = _exec(schema, "{ objs { booksConnection(first: 1) { pageInfo { endCursor } } } }")
+    cursor = json_at(prior.data, "objs", 0, "booksConnection", "pageInfo", "endCursor")
     selection = (
-        f"booksConnection({args}) {{ edges {{ cursor node {{ title }} }} "
+        f"booksConnection({arguments.format(cursor=cursor)}) {{ edges {{ cursor node {{ title }} }} "
         f"pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }}"
     )
     query = f"{{ objs {{ {selection} }} }}"
@@ -876,23 +873,26 @@ def test_fast_path_non_pk_ordering_applies_explicit_deterministic_order_by() -> 
         # The outer query (after the row-number filter) must order by the FULL
         # deterministic tuple - title AND the pk tiebreaker. Without the explicit
         # `queryset.order_by`, Django still propagates the single Meta.ordering
-        # column. Resolve the selected aliases back to the actual model columns,
-        # then require title followed by the primary key rather than any two terms.
+        # column. Resolve the selected aliases back to the model's own ``title`` and
+        # ``id`` columns, then require title followed by the primary key rather than
+        # any two terms.
         tail = window_sql.upper().split('"_DST_ROW_NUMBER" <=')[-1]
         assert "ORDER BY" in tail, window_sql
         outer_order = tail.split("ORDER BY", 1)[-1]
-        aliases: list[str] = []
-        for field in (OConnPost._meta.get_field("title"), OConnPost._meta.pk):
-            assert isinstance(field, djmodels.Field)
-            column = field.column
-            assert isinstance(column, str)
-            selected = (
-                f"{db_connection.ops.quote_name(OConnPost._meta.db_table)}."
-                f"{db_connection.ops.quote_name(column)} AS "
+        table = db_connection.ops.quote_name(OConnPost._meta.db_table)
+        matches = [
+            re.search(
+                re.escape(f"{table}.{db_connection.ops.quote_name(column)} AS ") + r'"([^"]+)"',
+                window_sql,
             )
-            match = re.search(re.escape(selected) + r'"([^"]+)"', window_sql)
-            assert match is not None, window_sql
-            aliases.append(db_connection.ops.quote_name(match[1]).upper())
+            for column in ("title", "id")
+        ]
+        aliases = [
+            db_connection.ops.quote_name(match[1]).upper()
+            for match in matches
+            if match is not None
+        ]
+        assert len(aliases) == 2, window_sql
         assert outer_order.strip() == f"{aliases[0]} ASC, {aliases[1]} ASC", window_sql
 
         registry.clear()
@@ -1959,16 +1959,19 @@ def test_documents_without_a_nested_sidecar_variable_share_the_plan_cache(case: 
     optimizer, schema = _sidecar_variable_schema("off")
     template, values = _SHARED_PLAN_DOCUMENTS[case]
     document = template.replace("ROOT_ORDER", _argument_type(schema, "Query", "books", "orderBy"))
+    errors: list[object] = []
     infos: list[tuple[int, int, int]] = []
     with _MOUNT.serving(schema):
         for value in values:
             result = TestClient().query(
                 document,
-                {} if value is _OMITTED else {"s": value},
+                _sidecar_variables(value),
+                assert_no_errors=False,
                 url="/graphql-relation-connections/",
             )
-            assert result.errors is None, result.errors
+            errors.append(result.errors)
             infos.append(optimizer.cache_info())
+    assert errors == [None, None]
     (first_hits, first_misses, first_size), (second_hits, second_misses, second_size) = infos
     assert first_misses == first_size >= 1
     assert (second_misses, second_size) == (first_misses, first_size)
@@ -1989,6 +1992,7 @@ def test_a_variable_inside_a_nested_filter_literal_shares_one_plan() -> None:
         f"booksConnection(first: 1, filter: {{ title: {{ exact: $c }} }}) {_NESTED_SELECTION} "
         "} }"
     )
+    pages: list[set[object]] = []
     infos: list[tuple[int, int, int]] = []
     with _MOUNT.serving(schema):
         for title in ("banana", "apple", "avocado"):
@@ -1997,13 +2001,14 @@ def test_a_variable_inside_a_nested_filter_literal_shares_one_plan() -> None:
                 {"c": title},
                 url="/graphql-relation-connections/",
             )
-            assert result.data is not None
-            genres = json_list(result.data, "objs")
-            pages = {
-                json_at(genre, "booksConnection", "edges", 0, "node", "title") for genre in genres
-            }
-            assert pages == {title}
+            pages.append(
+                {
+                    json_at(genre, "booksConnection", "edges", 0, "node", "title")
+                    for genre in json_list(result.data, "objs")
+                },
+            )
             infos.append(optimizer.cache_info())
+    assert pages == [{"banana"}, {"apple"}, {"avocado"}]
     (_, misses, size), *later = infos
     assert misses == size >= 1
     assert [(later_misses, later_size) for _, later_misses, later_size in later] == [
@@ -2935,7 +2940,13 @@ async def test_one_optimizer_on_two_schemas_plans_each_schemas_own_window_async(
     first_cap: int,
     second_cap: int,
 ) -> None:
-    """The asynchronous view keys its cached plans by the executing schema too."""
+    """The asynchronous view keys its cached plans by the executing schema too.
+
+    Two guards keep the windows apart here, each alone: the plan-cache key holds the
+    operation's connection cap and the executing schema's token
+    (``django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._build_cache_key``),
+    and the two schemas differ in both.
+    """
     await sync_to_async(_seed_window_books)(_CAPPED_TITLES)
     optimizer, (first, second) = await sync_to_async(_genres_schemas_sharing_one_optimizer)(
         "raise",
@@ -2944,15 +2955,16 @@ async def test_one_optimizer_on_two_schemas_plans_each_schemas_own_window_async(
     )
     children = record_compiled_sql('FROM "library_book"')
 
-    pages: list[object] = []
-    for schema in (first, second):
-        result = await _exec_async(schema, _CAPPED_BOOKS)
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        _assert_same_partitions(result.data)
-        pages.append(json_at(result.data, "objs", 0, "booksConnection"))
+    first_result = await _exec_async(first, _CAPPED_BOOKS)
+    second_result = await _exec_async(second, _CAPPED_BOOKS)
 
-    assert pages == [_capped_page(first_cap), _capped_page(second_cap)]
+    assert (first_result.errors, second_result.errors) == (None, None)
+    _assert_same_partitions(first_result.data)
+    _assert_same_partitions(second_result.data)
+    assert [
+        json_at(first_result.data, "objs", 0, "booksConnection"),
+        json_at(second_result.data, "objs", 0, "booksConnection"),
+    ] == [_capped_page(first_cap), _capped_page(second_cap)]
     assert len(children) == 2, children
     assert all("ROW_NUMBER() OVER" in sql.upper() for sql in children), children
     assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (0, 2)
@@ -3082,12 +3094,22 @@ def test_one_optimizer_on_two_schemas_reads_each_schemas_published_names(
     optimizer, default, swapped = _books_schemas_sharing_one_optimizer(strictness)
     schemas = {"default": default, "swapped": swapped}
 
+    observed: list[tuple[object, int]] = []
     for name in order:
         with CaptureQueriesContext(db_connection) as captured:
             result = _exec(schemas[name], f"{{ books {{ {field} }} }}")
-        prefix = _PUBLISHED_COLUMNS[name, field]
-        assert result.data == {"books": [{field: f"{prefix}{index}"} for index in range(3)]}
-        assert len(_table_selects(captured, "library_book")) == 1
+        observed.append((result.data, len(_table_selects(captured, "library_book"))))
+    assert observed == [
+        (
+            {
+                "books": [
+                    {field: f"{_PUBLISHED_COLUMNS[name, field]}{index}"} for index in range(3)
+                ],
+            },
+            1,
+        )
+        for name in order
+    ]
     assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (0, 2)
 
 
@@ -3104,11 +3126,21 @@ async def test_one_optimizer_on_two_schemas_reads_each_schemas_published_names_a
     schemas = {"default": default, "swapped": swapped}
     books = record_compiled_sql('FROM "library_book"')
 
+    observed: list[tuple[object, object]] = []
     for name in order:
         result = await _exec_async(schemas[name], "{ books { title } }")
-        assert result.errors is None, result.errors
-        prefix = _PUBLISHED_COLUMNS[name, "title"]
-        assert result.data == {"books": [{"title": f"{prefix}{index}"} for index in range(3)]}
+        observed.append((result.errors, result.data))
+    assert observed == [
+        (
+            None,
+            {
+                "books": [
+                    {"title": f"{_PUBLISHED_COLUMNS[name, 'title']}{index}"} for index in range(3)
+                ],
+            },
+        )
+        for name in order
+    ]
     assert len(books) == 2, books
     assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (0, 2)
 

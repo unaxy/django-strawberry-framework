@@ -40,8 +40,6 @@ from graphql_client import (
     SchemaMount,
     assert_graphql_success,
     graphql_payload,
-    json_at,
-    json_list,
     json_object,
     response_json,
 )
@@ -263,7 +261,13 @@ _MODES = pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.django_db(transaction=True)
 @_MODES
 @pytest.mark.parametrize("surface", list(_PROXY_SURFACES))
-@pytest.mark.parametrize("hooked", [False, True], ids=["plain-root", "hooked-root"])
+@pytest.mark.parametrize(
+    ("hooked", "root"),
+    [
+        pytest.param(False, "plain", id="plain-root"),
+        pytest.param(True, "hooked", id="hooked-root"),
+    ],
+)
 @pytest.mark.parametrize(
     "set_model",
     [Branch, ProxyBranch],
@@ -271,6 +275,7 @@ _MODES = pytest.mark.parametrize("mode", ["sync", "async"])
 )
 def test_a_proxy_root_reads_its_own_visibility_on_a_path_re_entering_its_table(
     set_model: type[Branch],
+    root: str,
     *,
     hooked: bool,
     surface: str,
@@ -287,7 +292,7 @@ def test_a_proxy_root_reads_its_own_visibility_on_a_path_re_entering_its_table(
     _branch_world()
     schema = _proxy_root_schema(set_model, hooked=hooked)
     field, arguments, expected = _PROXY_SURFACES[surface]
-    assert _names(schema, field, arguments, mode) == expected["hooked" if hooked else "plain"]
+    assert _names(schema, field, arguments, mode) == expected[root]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -625,16 +630,8 @@ def _ordered_expected(names: Sequence[str], universe: Sequence[str]) -> JSONObje
     }
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mode", ["async", "sync"], ids=["awaited", "sync-refusal"])
-@pytest.mark.parametrize("many", [False, True], ids=["to-one", "to-many"])
-def test_consumer_related_order_awaits_an_async_only_target_or_refuses_the_sync_context(
-    *,
-    many: bool,
-    mode: str,
-) -> None:
-    """The async target changes the order; the same wire request on a sync consumer names the misuse."""
-    _order_world()
+def _async_only_order_schema(*, many: bool, mode: str) -> tuple[DjangoSchema, str]:
+    """A related order over a ``Shelf`` type whose ``get_queryset`` is ``async def``."""
 
     async def hide_secret(
         _cls: type[DjangoType],
@@ -667,21 +664,58 @@ def test_consumer_related_order_awaits_an_async_only_target_or_refuses_the_sync_
         path.replace("__", "_"),
         mode=mode,
     )
-    payload = _ordering_payload(schema, label, mode)
-    if mode == "async":
-        names = ["g-mmm", "g-secret"] if many else ["on-mmm", "on-secret"]
-        assert payload == _ordered_expected(names, list(reversed(names))), payload
-    else:
-        assert json_at(payload, "data") is None, payload
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1, payload
-        assert json_at(errors[0], "path") == ["rows"], payload
-        assert json_at(errors[0], "message") == (
-            "AsyncOrderShelf.get_queryset returned a coroutine in a sync resolver context. "
-            "A related order term reads its target type's get_queryset; await "
-            "OrderSet.apply_async from an async resolver instead, or redefine get_queryset "
-            "as a sync method."
-        ), payload
+    return schema, label
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("many", "names"),
+    [
+        pytest.param(False, ["on-mmm", "on-secret"], id="to-one"),
+        pytest.param(True, ["g-mmm", "g-secret"], id="to-many"),
+    ],
+)
+def test_consumer_related_order_awaits_an_async_only_target(
+    names: list[str],
+    *,
+    many: bool,
+) -> None:
+    """An async consumer's related order term awaits the target's async ``get_queryset``.
+
+    The hidden ``secret`` shelf sorts last under ``DESC_NULLS_LAST``, so the target's
+    visibility changes the order.
+    """
+    _order_world()
+    schema, label = _async_only_order_schema(many=many, mode="async")
+    payload = _ordering_payload(schema, label, "async")
+    assert payload == _ordered_expected(names, list(reversed(names))), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("many", [False, True], ids=["to-one", "to-many"])
+def test_consumer_related_order_over_an_async_only_target_refuses_the_sync_context(
+    *,
+    many: bool,
+) -> None:
+    """The same related order term on a sync consumer is refused, naming the misuse."""
+    _order_world()
+    schema, label = _async_only_order_schema(many=many, mode="sync")
+    payload = _ordering_payload(schema, label, "sync")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "AsyncOrderShelf.get_queryset returned a coroutine in a sync resolver "
+                    "context. A related order term reads its target type's get_queryset; await "
+                    "OrderSet.apply_async from an async resolver instead, or redefine "
+                    "get_queryset as a sync method."
+                ),
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["rows"],
+            },
+        ],
+    }, payload
 
 
 @pytest.mark.django_db

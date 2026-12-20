@@ -552,13 +552,29 @@ def _rows(names: Sequence[str]) -> JSONObject:
     return {"data": {"rows": [{"name": name} for name in names]}}
 
 
+def _visible_rows(case: _Case) -> Sequence[str]:
+    return case.visible
+
+
+def _hiding_rows(case: _Case) -> Sequence[str]:
+    return case.hiding
+
+
+#: ``(walk, the rows a _CASES row answers on it)``: unwalked and through a ``RelatedFilter``
+#: hop its ``visible`` rows, under a type hiding the named row its ``hiding`` rows.
+_UNWALKED = pytest.param("unwalked", _visible_rows, id="unwalked")
+_RELATED_FILTER = pytest.param("related-filter", _visible_rows, id="related-filter")
+_HIDING = pytest.param("hiding", _hiding_rows, id="hiding")
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
+@pytest.mark.parametrize(("walk", "rows_of"), [_UNWALKED, _RELATED_FILTER, _HIDING])
 @pytest.mark.parametrize("direct", [False, True], ids=["apply-sync", "form"])
 @pytest.mark.parametrize("name", list(_CASES))
 def test_a_key_override_runs_once_as_declared_and_matches_only_visible_named_rows(
     name: str,
     walk: str,
+    rows_of: Callable[[_Case], Sequence[str]],
     *,
     direct: bool,
 ) -> None:
@@ -574,15 +590,14 @@ def test_a_key_override_runs_once_as_declared_and_matches_only_visible_named_row
     _CALLS.clear()
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, case.key.label, variables)
-    expected = case.hiding if walk == "hiding" else case.visible
-    assert payload == _rows(expected), payload
+    assert payload == _rows(rows_of(case)), payload
     assert _received(case) == _CALLS
     sql = captured_sql(queries)
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("walk", ["unwalked", "hiding"])
+@pytest.mark.parametrize(("walk", "rows_of"), [_UNWALKED, _HIDING])
 @pytest.mark.parametrize(
     "name",
     [
@@ -595,6 +610,7 @@ def test_a_key_override_runs_once_as_declared_and_matches_only_visible_named_row
 def test_an_async_key_override_runs_once_as_declared_and_matches_only_visible_named_rows(
     name: str,
     walk: str,
+    rows_of: Callable[[_Case], Sequence[str]],
 ) -> None:
     """``apply_async`` answers as ``apply_sync`` does, the override called once."""
     _world()
@@ -603,7 +619,7 @@ def test_an_async_key_override_runs_once_as_declared_and_matches_only_visible_na
     variables: JSONObject = {"where": {"probe": case.value()}}
     _CALLS.clear()
     payload = _post(schema, case.key.label, variables, transport="async")
-    assert payload == _rows(case.hiding if walk == "hiding" else case.visible), payload
+    assert payload == _rows(rows_of(case)), payload
     assert _received(case) == _CALLS
 
 
@@ -1566,14 +1582,73 @@ def _answer(payload: JSONObject) -> Sequence[str] | str:
     return [str(json_at(row, "name")) for row in json_list(payload, "data", "rows")]
 
 
+def _refusal(message: str) -> JSONObject:
+    """The envelope a refused ``rows`` field answers: its own message, located and pathed."""
+    return {
+        "data": None,
+        "errors": [
+            {"message": message, "locations": [{"line": 1, "column": 24}], "path": ["rows"]},
+        ],
+    }
+
+
+def _unwalked_answer(shape: _Unnamed) -> Sequence[str] | str:
+    return shape.unwalked
+
+
+def _walked_answer(shape: _Unnamed) -> Sequence[str] | str:
+    return shape.walked
+
+
+def _hiding_answer(shape: _Unnamed) -> Sequence[str] | str:
+    return shape.hiding
+
+
+def _unwalked_call(shape: _Unnamed) -> tuple[str, str, str]:
+    return shape.received
+
+
+def _walked_call(shape: _Unnamed) -> tuple[str, str, str]:
+    return shape.walked_received
+
+
+#: ``(walk, the answer an _UNNAMED row gives on it, the call it records, whether it walks)``.
+_UNNAMED_UNWALKED = pytest.param(
+    "unwalked",
+    _unwalked_answer,
+    _unwalked_call,
+    False,
+    id="unwalked",
+)
+_UNNAMED_RELATED_FILTER = pytest.param(
+    "related-filter",
+    _walked_answer,
+    _walked_call,
+    True,
+    id="related-filter",
+)
+_UNNAMED_HIDING = pytest.param("hiding", _hiding_answer, _walked_call, True, id="hiding")
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
+@pytest.mark.parametrize(
+    (
+        "walk",
+        "answer_of",
+        "call_of",
+        "walked",
+    ),
+    [_UNNAMED_UNWALKED, _UNNAMED_RELATED_FILTER, _UNNAMED_HIDING],
+)
 @pytest.mark.parametrize("direct", [False, True], ids=["apply-sync", "form"])
 @pytest.mark.parametrize("name", list(_UNNAMED))
 def test_a_key_override_whose_value_names_no_row_runs_over_the_visible_related_rows(
     name: str,
     walk: str,
+    answer_of: Callable[[_Unnamed], Sequence[str] | str],
+    call_of: Callable[[_Unnamed], tuple[str, str, str]],
     *,
+    walked: bool,
     direct: bool,
 ) -> None:
     """A value naming no row of the target runs as declared through the visible related rows.
@@ -1597,24 +1672,31 @@ def test_a_key_override_whose_value_names_no_row_runs_over_the_visible_related_r
     _CALLS.clear()
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, shape.key.label, {"where": where})
-    answer = {"unwalked": shape.unwalked, "related-filter": shape.walked, "hiding": shape.hiding}
-    assert _answer(payload) == answer[walk], payload
+    answer = answer_of(shape)
+    assert _answer(payload) == answer, payload
     # A walked leaf the request leaves out is asked first whether it constrains
     # (``FilterSet._absent_leaf_applies``), then applied; ``apply_sync`` reads a ``null``
     # as left out.
     absent = value is _ABSENT or (value is None and not direct)
-    received = shape.received if walk == "unwalked" else shape.walked_received
-    assert [received] * (2 if absent and walk != "unwalked" else 1) == _CALLS
+    assert [call_of(shape)] * (1 + int(absent and walked)) == _CALLS
     root_table, read_table = shape.key.model._meta.db_table, _UNNAMED_READ_TABLE[name]
     sql = captured_sql(queries)
     assert table_reads(sql, root_table, read_table) == {
-        root_table: int(shape.runs_root and not isinstance(answer[walk], str)),
+        root_table: int(shape.runs_root and not isinstance(answer, str)),
         read_table: shape.reads * len(_CALLS) + shape.cleans,
     }, sql
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("walk", ["unwalked", "hiding"])
+@pytest.mark.parametrize(
+    (
+        "walk",
+        "answer_of",
+        "call_of",
+        "walked",
+    ),
+    [_UNNAMED_UNWALKED, _UNNAMED_HIDING],
+)
 @pytest.mark.parametrize(
     "name",
     [
@@ -1641,6 +1723,10 @@ def test_a_key_override_whose_value_names_no_row_runs_over_the_visible_related_r
 def test_an_async_key_override_whose_value_names_no_row_runs_over_the_visible_related_rows(
     name: str,
     walk: str,
+    answer_of: Callable[[_Unnamed], Sequence[str] | str],
+    call_of: Callable[[_Unnamed], tuple[str, str, str]],
+    *,
+    walked: bool,
 ) -> None:
     """``apply_async`` runs a value naming no row as ``apply_sync`` does."""
     _world()
@@ -1655,10 +1741,9 @@ def test_an_async_key_override_whose_value_names_no_row_runs_over_the_visible_re
     where: JSONObject = {} if value is _ABSENT else {"probe": value}
     _CALLS.clear()
     payload = _post(schema, shape.key.label, {"where": where}, transport="async")
-    assert _answer(payload) == (shape.unwalked if walk == "unwalked" else shape.hiding), payload
+    assert _answer(payload) == answer_of(shape), payload
     absent = value is _ABSENT or value is None
-    received = shape.received if walk == "unwalked" else shape.walked_received
-    assert [received] * (2 if absent and walk != "unwalked" else 1) == _CALLS
+    assert [call_of(shape)] * (1 + int(absent and walked)) == _CALLS
 
 
 def _visible_shelf_node(walk: str) -> None:
@@ -1685,10 +1770,19 @@ def _visible_shelf_node(walk: str) -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
+@pytest.mark.parametrize(
+    ("walk", "rows", "received"),
+    [
+        pytest.param("unwalked", ["beta"], "shelves", id="unwalked"),
+        pytest.param("related-filter", ["beta"], "shelves_visible", id="related-filter"),
+        pytest.param("hiding", [], "shelves_visible", id="hiding"),
+    ],
+)
 @pytest.mark.parametrize("direct", [False, True], ids=["apply-sync", "form"])
 def test_a_global_id_default_compares_an_off_key_node_id_through_the_visible_relation(
     walk: str,
+    rows: list[str],
+    received: str,
     *,
     direct: bool,
 ) -> None:
@@ -1714,8 +1808,7 @@ def test_a_global_id_default_compares_an_off_key_node_id_through_the_visible_rel
     _CALLS.clear()
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, "name", {"where": {"probe": ""}})
-    assert _answer(payload) == ([] if walk == "hiding" else ["beta"]), payload
-    received = "shelves" if walk == "unwalked" else "shelves_visible"
+    assert _answer(payload) == rows, payload
     assert [(received, "str", "Branch")] == _CALLS
     sql = captured_sql(queries)
     assert table_reads(sql, "library_branch", "library_shelf") == {
@@ -1736,10 +1829,17 @@ _THROUGH_SHELVES: dict[str, list[str]] = {
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("arm", [False, True], ids=["flat", "and-arm"])
+@pytest.mark.parametrize(
+    ("arm", "aliases"),
+    [
+        pytest.param(False, ["genres_visible"], id="flat"),
+        pytest.param(True, ["genres_visible", "genres_visible_2"], id="and-arm"),
+    ],
+)
 @pytest.mark.parametrize("scope", list(_THROUGH_SHELVES))
 def test_a_key_override_default_through_a_declared_hop_over_two_relations_reads_visible_rows(
     scope: str,
+    aliases: list[str],
     *,
     arm: bool,
 ) -> None:
@@ -1793,7 +1893,6 @@ def test_a_key_override_default_through_a_declared_hop_over_two_relations_reads_
     with CaptureQueriesContext(connection) as queries:
         payload = _post(schema, "name", {"where": where})
     assert _answer(payload) == _THROUGH_SHELVES[scope], payload
-    aliases = ["genres_visible", "genres_visible_2"] if arm else ["genres_visible"]
     assert [(alias, "QuerySet", "Branch") for alias in aliases] == _CALLS
     # Each call reads its default rows; then the root query.
     sql = captured_sql(queries)
@@ -1813,6 +1912,8 @@ def test_a_key_override_default_through_a_declared_hop_over_two_relations_reads_
 
 #: The parents the override's default keeps, in ``name DESC`` page order, per walk.
 _PAGED_PARENTS = {"unwalked": ["delta", "beta", "alpha"], "hiding": ["beta", "alpha"]}
+#: The relation alias the override's one call receives, per walk.
+_PAGED_RECEIVED = {"unwalked": "shelves", "hiding": "shelves_visible"}
 _PAGED_DOCUMENT = (
     "query { rows(filter: {probe: {exact: []}}, orderBy: [{name: DESC}], first: 1%s) "
     "{ totalCount edges { cursor node { name } } pageInfo { hasNextPage } } }"
@@ -1919,8 +2020,7 @@ def test_a_key_override_default_pages_counts_and_orders_its_visible_parents(
     edge = json_object(json_at(page, "edges", 0))
     assert json_at(edge, "node", "name") == expected[index], payload
     assert json_at(page, "pageInfo", "hasNextPage") == (index < len(expected) - 1), payload
-    received = "shelves" if walk == "unwalked" else "shelves_visible"
-    assert [(received, "QuerySet", "Branch")] == _CALLS
+    assert [(_PAGED_RECEIVED[walk], "QuerySet", "Branch")] == _CALLS
     # The default rows, then the count and the page.
     sql = captured_sql(queries)
     assert table_reads(sql, "library_shelf", "library_branch") == {
@@ -2022,8 +2122,10 @@ def test_a_to_many_view_through_a_key_no_round_trip_reaches_keeps_its_inner_join
         if (match := introduced.search(query["sql"])) is not None
     ]
     assert joined, queries.captured_queries
-    for sql, spelled in joined:
-        assert sql.index(f"{spelled} ON") < sql.index(f"{spelled}."), sql
+    referenced_before_joined = [
+        sql for sql, spelled in joined if sql.index(f"{spelled} ON") > sql.index(f"{spelled}.")
+    ]
+    assert referenced_before_joined == [], referenced_before_joined
 
 
 def _round_trip_model_meta(table: str) -> type[object]:
@@ -2161,20 +2263,47 @@ def _round_trip_visible_shelf_type() -> None:
     _ = ShelfRows
 
 
+#: The sources whose shelf reaches a visible alternate branch, per source key shape: a
+#: composite source's peers sharing one key column with ``visible-has`` reach it too.
+_ROUND_TRIP_HAS: dict[str, list[str]] = {
+    "parent-link-pk": ["visible-has"],
+    "independent-child-pk": ["visible-has"],
+    "composite-pk": ["visible-has", "visible-has-peer-sequence", "visible-has-peer-tenant"],
+}
+#: ``(empty selection read, source key shape) -> rows``: read as no related row, the sources
+#: whose shelf reaches no visible alternate branch; read as some, the ``_ROUND_TRIP_HAS`` rows.
+_ROUND_TRIP_ANSWERS: dict[tuple[str, str], list[str]] = {
+    ("none", "parent-link-pk"): ["hidden-first", "visible-none"],
+    ("none", "independent-child-pk"): ["hidden-first", "visible-none"],
+    ("none", "composite-pk"): ["hidden-first", "visible-none"],
+    ("has", "parent-link-pk"): _ROUND_TRIP_HAS["parent-link-pk"],
+    ("has", "independent-child-pk"): _ROUND_TRIP_HAS["independent-child-pk"],
+    ("has", "composite-pk"): _ROUND_TRIP_HAS["composite-pk"],
+}
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("kind", ["parent-link-pk", "independent-child-pk", "composite-pk"])
 @pytest.mark.parametrize("transport", ["sync", "form", "async"])
-@pytest.mark.parametrize("supplied", [True, False], ids=["empty", "absent"])
+@pytest.mark.parametrize(
+    ("supplied", "calls"),
+    [pytest.param(True, 1, id="empty"), pytest.param(False, 2, id="absent")],
+)
 @pytest.mark.parametrize("answer", ["none", "has"])
 def test_a_round_trip_matches_the_declaring_sources_full_identity_over_http(
     round_trip_source_tables: dict[str, type[Model]],
     kind: str,
     transport: str,
+    calls: int,
     *,
     supplied: bool,
     answer: str,
 ) -> None:
-    """An inherited or composite source sees the right visible first relation and no duplicates."""
+    """An inherited or composite source sees the right visible first relation and no duplicates.
+
+    A supplied empty selection calls the override once; an absent one is asked first whether
+    it constrains, then applied.
+    """
     model = round_trip_source_tables[kind]
     _round_trip_source_rows(model, kind)
     _round_trip_visible_shelf_type()
@@ -2208,25 +2337,41 @@ def test_a_round_trip_matches_the_declaring_sources_full_identity_over_http(
     )
     _CALLS.clear()
     payload = _post(schema, "title", {"where": where}, transport=transport)
-    expected = (
-        ["hidden-first", "visible-none"]
-        if answer == "none"
-        else ["visible-has"]
-        if kind != "composite-pk"
-        else ["visible-has", "visible-has-peer-sequence", "visible-has-peer-tenant"]
-    )
-    assert _answer(payload) == expected, payload
-    count = 1 if supplied else 2
-    assert [("alt_branches_visible", "QuerySet", model.__name__)] * count == _CALLS
+    assert _answer(payload) == _ROUND_TRIP_ANSWERS[answer, kind], payload
+    assert [("alt_branches_visible", "QuerySet", model.__name__)] * calls == _CALLS
+
+
+#: ``(choice, source key shape) -> rows``: a named branch and a default naming it answer the
+#: sources reaching it; the excluded default answers the others.
+_RETAINED_ANSWERS: dict[tuple[str, str], list[str]] = {
+    ("named", "independent-child-pk"): _ROUND_TRIP_HAS["independent-child-pk"],
+    ("named", "composite-pk"): _ROUND_TRIP_HAS["composite-pk"],
+    ("default-path", "independent-child-pk"): _ROUND_TRIP_HAS["independent-child-pk"],
+    ("default-path", "composite-pk"): _ROUND_TRIP_HAS["composite-pk"],
+    ("excluded-default", "independent-child-pk"): ["hidden-first", "visible-none"],
+    ("excluded-default", "composite-pk"): ["hidden-first", "visible-none"],
+}
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("kind", ["independent-child-pk", "composite-pk"])
-@pytest.mark.parametrize("mode", ["named", "default-path", "excluded-default"])
+@pytest.mark.parametrize(
+    ("mode", "received"),
+    [
+        pytest.param("named", ("shelf__alt_branches", "list"), id="named"),
+        pytest.param("default-path", ("alt_branches_visible", "QuerySet"), id="default-path"),
+        pytest.param(
+            "excluded-default",
+            ("alt_branches_visible", "QuerySet"),
+            id="excluded-default",
+        ),
+    ],
+)
 def test_a_round_trip_retains_named_and_default_relation_key_answers_over_http(
     round_trip_source_tables: dict[str, type[Model]],
     kind: str,
     mode: str,
+    received: tuple[str, str],
 ) -> None:
     """The identity turn also leaves named choices and the override's own path/exclude intact."""
     model = round_trip_source_tables[kind]
@@ -2252,16 +2397,8 @@ def test_a_round_trip_retains_named_and_default_relation_key_answers_over_http(
     schema = _schema(filterset, model, "title")
     _CALLS.clear()
     payload = _post(schema, "title", {"where": {"probe": values}})
-    visible = (
-        ["visible-has"]
-        if kind != "composite-pk"
-        else ["visible-has", "visible-has-peer-sequence", "visible-has-peer-tenant"]
-    )
-    expected = ["hidden-first", "visible-none"] if mode == "excluded-default" else visible
-    assert _answer(payload) == expected, payload
-    received_name = field_name if mode == "named" else "alt_branches_visible"
-    received_value = "list" if mode == "named" else "QuerySet"
-    assert [(received_name, received_value, model.__name__)] == _CALLS
+    assert _answer(payload) == _RETAINED_ANSWERS[mode, kind], payload
+    assert [(*received, model.__name__)] == _CALLS
 
 
 def _through_path_models(
@@ -2501,13 +2638,6 @@ def _through_key_refusal(root: type[Model], relation: str, key: str) -> str:
     )
 
 
-def _refused_key(shape: str, direction: str) -> str:
-    """The through key a ``ForeignObject`` refusal names: the ``ForeignObject`` read first."""
-    if shape.startswith("one-column-"):
-        return shape.removeprefix("one-column-")
-    return "target" if direction == "reverse" or shape.startswith("repeated-") else "source"
-
-
 def _through_path_root(
     source: type[Model],
     target: type[Model],
@@ -2526,34 +2656,65 @@ def _through_path_root(
         "direction",
         "spelling",
         "transport",
+        "key",
     ),
     [
         *(
-            pytest.param(shape, direction, spelling, "sync", id=f"{shape}-{direction}-{spelling}")
+            pytest.param(
+                shape,
+                direction,
+                spelling,
+                "sync",
+                key,
+                id=f"{shape}-{direction}-{spelling}",
+            )
             for shape in ("multicolumn", "composite-through")
-            for direction in ("forward", "reverse")
+            for direction, key in (("forward", "source"), ("reverse", "target"))
             for spelling in ("declared", "override")
         ),
-        pytest.param("repeated-remote", "forward", "override", "sync", id="repeated-remote"),
-        pytest.param("one-column-target", "forward", "declared", "sync", id="one-column-target"),
-        pytest.param("one-column-source", "reverse", "declared", "sync", id="one-column-source"),
-        pytest.param("multicolumn", "forward", "declared", "async", id="async-declared"),
-        pytest.param("multicolumn", "reverse", "override", "async", id="async-override"),
+        pytest.param(
+            "repeated-remote",
+            "forward",
+            "override",
+            "sync",
+            "target",
+            id="repeated-remote",
+        ),
+        pytest.param(
+            "one-column-target",
+            "forward",
+            "declared",
+            "sync",
+            "target",
+            id="one-column-target",
+        ),
+        pytest.param(
+            "one-column-source",
+            "reverse",
+            "declared",
+            "sync",
+            "source",
+            id="one-column-source",
+        ),
+        pytest.param("multicolumn", "forward", "declared", "async", "source", id="async-declared"),
+        pytest.param("multicolumn", "reverse", "override", "async", "target", id="async-override"),
     ],
 )
 def test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_runs(
     through_path_tables: tuple[type[Model], type[Model], type[Model]],
-    shape: str,
     direction: str,
     spelling: str,
     transport: str,
+    key: str,
 ) -> None:
     """A walk under a hiding target refuses a ``ForeignObject`` through key where it joins it.
 
     A value naming a row is correlated by ``ForeignKey`` (``optimizer/predicates.py::related_rows_exist``),
     a one-column ``ForeignObject`` included; an override's empty value reads the relation's
     through rows restricted to visible targets (``FilterSet._relation_view``), which no one
-    key column joins for a key of several columns.
+    key column joins for a key of several columns. The refusal names the ``ForeignObject``
+    read first: the one-column key itself, else the key onto the walk's source, or onto the
+    target where the walk runs in reverse or repeats a target column.
     """
     source, target, _link = through_path_tables
     root, endpoint, relation = _through_path_root(source, target, direction)
@@ -2567,8 +2728,11 @@ def test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_run
     endpoint._default_manager.create(name="visible", key_a=10, key_b=20)
     value = [] if spelling == "override" else _pks(endpoint, "name", "visible")
     payload = _post(schema, "name", {"where": {relation: value}}, transport=transport)
-    key = _refused_key(shape, direction)
     assert _answer(payload) == _through_key_refusal(root, relation, key), payload
+
+
+#: ``direction -> (the through key onto the rows it filters, the one onto the rows it reaches)``.
+_SIDES = {"forward": ("source", "target"), "reverse": ("target", "source")}
 
 
 def _split_through_refusal(
@@ -2577,7 +2741,7 @@ def _split_through_refusal(
     shape: str,
     direction: str,
 ) -> str:
-    near, far = ("source", "target") if direction == "forward" else ("target", "source")
+    near, far = _SIDES[direction]
     near_model, far_model = ("ThroughPathBase", "ThroughPathLink")
     if shape == "siblings":
         near_model, far_model = (f"ThroughPath{side.title()}Parent" for side in (near, far))
@@ -2605,7 +2769,7 @@ def _split_through_refusal(
                 ("inherited-source", "forward"),
                 ("inherited-target", "reverse"),
             )
-            for spelling in ("declared", "override", "unconstrained")
+            for spelling in ("declared", "override")
         ),
         pytest.param("inherited-source", "forward", "declared", "async", id="async-declared"),
         pytest.param("inherited-target", "reverse", "override", "async", id="async-override"),
@@ -2626,28 +2790,175 @@ def test_a_walk_across_a_through_model_whose_keys_split_levels_is_refused_where_
     Under a hiding target a value naming a row correlates the through rows
     (``optimizer/predicates.py::related_rows_exist``) and an override's empty value joins
     them restricted to visible targets (``FilterSet._relation_view``), and so does a request
-    naming a ``RelatedFilter`` branch over it: each is refused. A declared choice left empty
-    constrains nothing, walks no through row and answers.
+    naming a ``RelatedFilter`` branch over it: each is refused.
     """
     source, target, link = through_path_tables
     _through_path_world(source, target, link)
     root, endpoint, relation = _through_path_root(source, target, direction)
     _through_path_node(endpoint)
-    filters = _through_path_filters(
-        root,
-        endpoint,
-        relation,
-        "declared" if spelling == "unconstrained" else spelling,
-    )
+    filters = _through_path_filters(root, endpoint, relation, spelling)
     schema = _schema(filters, root, "name", transport=transport)
     named = "visible" if direction == "forward" else "vis-owner"
     value = _pks(endpoint, "name", named) if spelling == "declared" else []
     where: JSONObject = {"hop": {"name": named}} if spelling == "related" else {relation: value}
     payload = _post(schema, "name", {"where": where}, transport=transport)
-    expected: object = _split_through_refusal(root, relation, shape, direction)
-    if spelling == "unconstrained":
-        expected = sorted(root._default_manager.values_list("name", flat=True))
-    assert _answer(payload) == expected, payload
+    assert payload == _refusal(_split_through_refusal(root, relation, shape, direction)), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("shape", "direction"),
+    [
+        pytest.param("inherited-source", "forward", id="inherited-source-forward"),
+        pytest.param("inherited-target", "reverse", id="inherited-target-reverse"),
+    ],
+)
+def test_a_walk_across_a_through_model_whose_keys_split_levels_answers_a_declared_choice_left_empty(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    direction: str,
+) -> None:
+    """A declared choice left empty over a split-level through constrains nothing and answers.
+
+    Under the same hiding target that refuses a named value, an empty declared choice walks
+    no through row, so every row the set filters answers.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    _through_path_node(endpoint)
+    filters = _through_path_filters(root, endpoint, relation, "declared")
+    schema = _schema(filters, root, "name")
+    payload = _post(schema, "name", {"where": {relation: []}})
+    assert _answer(payload) == sorted(root._default_manager.values_list("name", flat=True)), (
+        payload
+    )
+
+
+#: ``(id, shape, spelling, target type, transport, the owners a hidden target's key answers)``:
+#: a walk under a hiding target answers none, a ``method=`` filter and an open target the
+#: hidden target's owner.
+_THROUGH_JOINS: list[tuple[str, str, str, str, str, list[str]]] = [
+    (
+        "plain-generated",
+        "plain",
+        "generated",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "plain-declared",
+        "plain",
+        "declared",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "plain-declared-async",
+        "plain",
+        "declared",
+        "hiding",
+        "async",
+        [],
+    ),
+    (
+        "lazy-generated",
+        "lazy",
+        "generated",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "proxy-declared",
+        "proxy",
+        "declared",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "one-level-generated",
+        "one-level",
+        "generated",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "one-level-declared-async",
+        "one-level",
+        "declared",
+        "hiding",
+        "async",
+        [],
+    ),
+    (
+        "inherited-source-method",
+        "inherited-source",
+        "method",
+        "hiding",
+        "sync",
+        ["hid-owner"],
+    ),
+    (
+        "inherited-target-method",
+        "inherited-target",
+        "method",
+        "hiding",
+        "sync",
+        ["hid-owner"],
+    ),
+    (
+        "near-generated",
+        "inherited-target",
+        "generated",
+        "hiding",
+        "sync",
+        [],
+    ),
+    (
+        "near-declared-async",
+        "inherited-target",
+        "declared",
+        "hiding",
+        "async",
+        [],
+    ),
+    (
+        "inherited-source-open",
+        "inherited-source",
+        "generated",
+        "open",
+        "sync",
+        ["hid-owner"],
+    ),
+    (
+        "inherited-target-open",
+        "inherited-target",
+        "declared",
+        "open",
+        "async",
+        ["hid-owner"],
+    ),
+    (
+        "multicolumn-open",
+        "multicolumn",
+        "declared",
+        "open",
+        "sync",
+        ["hid-owner"],
+    ),
+    (
+        "composite-open-async",
+        "composite-through",
+        "declared",
+        "open",
+        "async",
+        ["hid-owner"],
+    ),
+]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2657,32 +2968,35 @@ def test_a_walk_across_a_through_model_whose_keys_split_levels_is_refused_where_
         "spelling",
         "node",
         "transport",
+        "named",
+        "expected",
     ),
     [
-        pytest.param("plain", "generated", "hiding", "sync", id="plain-generated"),
-        pytest.param("plain", "declared", "hiding", "sync", id="plain-declared"),
-        pytest.param("plain", "declared", "hiding", "async", id="plain-declared-async"),
-        pytest.param("lazy", "generated", "hiding", "sync", id="lazy-generated"),
-        pytest.param("proxy", "declared", "hiding", "sync", id="proxy-declared"),
-        pytest.param("one-level", "generated", "hiding", "sync", id="one-level-generated"),
-        pytest.param("one-level", "declared", "hiding", "async", id="one-level-declared-async"),
-        pytest.param("inherited-source", "method", "hiding", "sync", id="inherited-source-method"),
-        pytest.param("inherited-target", "method", "hiding", "sync", id="inherited-target-method"),
-        pytest.param("inherited-target", "generated", "hiding", "sync", id="near-generated"),
-        pytest.param("inherited-target", "declared", "hiding", "async", id="near-declared-async"),
-        pytest.param("inherited-source", "generated", "open", "sync", id="inherited-source-open"),
-        pytest.param("inherited-target", "declared", "open", "async", id="inherited-target-open"),
-        pytest.param("multicolumn", "declared", "open", "sync", id="multicolumn-open"),
-        pytest.param("composite-through", "declared", "open", "async", id="composite-open-async"),
+        *(
+            pytest.param(
+                shape,
+                spelling,
+                node,
+                transport,
+                "visible",
+                ["vis-owner"],
+                id=f"visible-{case}",
+            )
+            for case, shape, spelling, node, transport, _hidden in _THROUGH_JOINS
+        ),
+        *(
+            pytest.param(shape, spelling, node, transport, "hidden", hidden, id=f"hidden-{case}")
+            for case, shape, spelling, node, transport, hidden in _THROUGH_JOINS
+        ),
     ],
 )
-@pytest.mark.parametrize("named", ["visible", "hidden"])
 def test_a_through_model_the_walk_joins_or_a_method_filter_answers_over_http(
     through_path_tables: tuple[type[Model], type[Model], type[Model]],
     spelling: str,
     node: str,
     transport: str,
     named: str,
+    expected: list[str],
 ) -> None:
     """Every through table the walk joins answers; so does a filter that never walks one.
 
@@ -2703,8 +3017,6 @@ def test_a_through_model_the_walk_joins_or_a_method_filter_answers_over_http(
         {"where": {"targets": _pks(target, "name", named)}},
         transport=transport,
     )
-    shown = spelling == "method" or node == "open"
-    expected = {"visible": ["vis-owner"], "hidden": ["hid-owner"] if shown else []}[named]
     assert _answer(payload) == expected, payload
 
 
@@ -2823,7 +3135,7 @@ def test_a_through_key_an_ancestor_of_the_through_model_declares_joins_the_relat
             ),
         )
     }
-    sides = ("source", "target") if direction == "forward" else ("target", "source")
+    sides = _SIDES[direction]
     for name, reached in (
         ("n-both", "visible"),
         ("n-both", "hidden"),
@@ -2847,47 +3159,66 @@ def test_a_through_key_an_ancestor_of_the_through_model_declares_joins_the_relat
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("shape", "direction", "branch"),
+    (
+        "shape",
+        "direction",
+        "hiding",
+        "own",
+    ),
     [
-        pytest.param("inherited-source", "forward", "unused", id="unused-no-target-type"),
-        pytest.param("inherited-source", "forward", "unused-hiding", id="unused-hiding"),
-        pytest.param("inherited-target", "reverse", "unused-hiding", id="reverse-unused-hiding"),
-        pytest.param("inherited-source", "forward", "used", id="used-no-target-type"),
+        pytest.param(
+            "inherited-source",
+            "forward",
+            False,
+            "vis-owner",
+            id="unused-no-target-type",
+        ),
+        pytest.param("inherited-source", "forward", True, "vis-owner", id="unused-hiding"),
+        pytest.param("inherited-target", "reverse", True, "visible", id="reverse-unused-hiding"),
     ],
 )
 def test_a_related_filter_across_a_split_level_through_builds_and_answers_its_set_over_http(
     through_path_tables: tuple[type[Model], type[Model], type[Model]],
     direction: str,
-    branch: str,
+    own: str,
+    *,
+    hiding: bool,
 ) -> None:
     """A ``RelatedFilter`` across a split-level through builds; only a walk under hiding refuses.
 
-    A request filtering another field answers with or without a hiding target type, and a
-    request naming the branch with no type registered for its target answers the set's own
-    refusal of an unscoped branch.
+    A request filtering another field answers with or without a hiding target type.
     """
     source, target, link = through_path_tables
     _through_path_world(source, target, link)
     root, endpoint, relation = _through_path_root(source, target, direction)
-    if branch == "unused-hiding":
+    if hiding:
         _through_path_node(endpoint)
     schema = _schema(_through_path_filters(root, endpoint, relation, "related"), root, "name")
-    named = "visible" if direction == "forward" else "vis-owner"
-    own = "vis-owner" if direction == "forward" else "visible"
-    used = branch == "used"
-    where: JSONObject = {"hop": {"name": named}} if used else {"name": own}
-    payload = _post(schema, "name", {"where": where})
-    expected: object = [own]
-    if used:
-        expected = (
-            "FilterSet ThroughPathFilters: related filter branch 'hop' is active in the filter "
-            "input (nested, or walked by a flat leaf) but no DjangoType is registered for its "
-            f"target model {endpoint.__name__}. The branch's visibility scoping runs the target "
-            "type's get_queryset (spec-027 Decision 8); skipping it would silently return "
-            "unfiltered rows. Register a DjangoType for the target model or remove the "
-            "RelatedFilter."
-        )
-    assert _answer(payload) == expected, payload
+    payload = _post(schema, "name", {"where": {"name": own}})
+    assert _answer(payload) == [own], payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", ["inherited-source"])
+def test_a_related_filter_across_a_split_level_through_refuses_a_branch_with_no_target_type(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+) -> None:
+    """A request naming the branch with no type registered for its target is the set's refusal.
+
+    The set refuses an unscoped branch before any walk over the split-level through.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    schema = _schema(_through_path_filters(source, target, "targets", "related"), source, "name")
+    payload = _post(schema, "name", {"where": {"hop": {"name": "visible"}}})
+    assert payload == _refusal(
+        "FilterSet ThroughPathFilters: related filter branch 'hop' is active in the filter "
+        "input (nested, or walked by a flat leaf) but no DjangoType is registered for its "
+        f"target model {target.__name__}. The branch's visibility scoping runs the target "
+        "type's get_queryset (spec-027 Decision 8); skipping it would silently return "
+        "unfiltered rows. Register a DjangoType for the target model or remove the "
+        "RelatedFilter.",
+    ), payload
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3318,10 +3649,30 @@ def _stock_names(attrs: dict[str, object], rows: QuerySet[Model], value: object)
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("hidden", [False, True], ids=["visible", "hidden"])
-@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+@pytest.mark.parametrize(
+    (
+        "excluded",
+        "hidden",
+        "stock_rows",
+        "expected",
+    ),
+    [
+        pytest.param(False, False, ["native-owner"], ["native-owner"], id="include-visible"),
+        pytest.param(False, True, ["native-owner"], [], id="include-hidden"),
+        pytest.param(True, False, ["selected-owner"], ["selected-owner"], id="exclude-visible"),
+        pytest.param(
+            True,
+            True,
+            ["selected-owner"],
+            ["native-owner", "selected-owner"],
+            id="exclude-hidden",
+        ),
+    ],
+)
 def test_stock_choice_uses_configured_native_predicate_over_http(
     code_choice_tables: dict[str, type[Model]],
+    stock_rows: list[str],
+    expected: list[str],
     *,
     hidden: bool,
     excluded: bool,
@@ -3356,9 +3707,7 @@ def test_stock_choice_uses_configured_native_predicate_over_http(
     assert [read_attr(row, "pk") for row in list_of(cleaned)] == [
         read_attr(selected_target, "pk"),
     ]
-    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == (
-        ["selected-owner"] if excluded else ["native-owner"]
-    )
+    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == stock_rows
     child = type(
         "ConfiguredChoiceChild",
         (FilterSet,),
@@ -3369,23 +3718,37 @@ def test_stock_choice_uses_configured_native_predicate_over_http(
     rows_node(target, (lambda rows: rows.exclude(name="native-target")) if hidden else None)
     schema = _schema(filters, owner, "name")
     payload = _post(schema, "name", {"where": {"probe": [7]}})
-    expected = (
-        ["native-owner", "selected-owner"]
-        if hidden and excluded
-        else []
-        if hidden
-        else ["selected-owner"]
-        if excluded
-        else ["native-owner"]
-    )
     assert _answer(payload) == expected, payload
 
 
+_SELF_EXCLUDED = ["selected-owner", "target-eight", "target-seven"]
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("hidden", [False, True], ids=["visible", "hidden"])
-@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+@pytest.mark.parametrize(
+    (
+        "excluded",
+        "hidden",
+        "stock_rows",
+        "expected",
+    ),
+    [
+        pytest.param(False, False, ["native-owner"], ["native-owner"], id="include-visible"),
+        pytest.param(False, True, ["native-owner"], [], id="include-hidden"),
+        pytest.param(True, False, _SELF_EXCLUDED, _SELF_EXCLUDED, id="exclude-visible"),
+        pytest.param(
+            True,
+            True,
+            _SELF_EXCLUDED,
+            ["native-owner", *_SELF_EXCLUDED],
+            id="exclude-hidden",
+        ),
+    ],
+)
 def test_stock_self_m2m_choice_uses_native_configured_predicate_over_http(
     code_choice_tables: dict[str, type[Model]],
+    stock_rows: list[str],
+    expected: list[str],
     *,
     hidden: bool,
     excluded: bool,
@@ -3416,9 +3779,7 @@ def test_stock_self_m2m_choice_uses_native_configured_predicate_over_http(
     assert raw.is_valid(), raw.errors
     cleaned = call_method(read_attr(raw.form, "cleaned_data"), "__getitem__", "probe")
     assert [read_attr(row, "pk") for row in list_of(cleaned)] == [read_attr(selected_target, "pk")]
-    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == (
-        ["selected-owner", "target-eight", "target-seven"] if excluded else ["native-owner"]
-    )
+    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == stock_rows
     child = type(
         "SelfConfiguredChoiceChild",
         (FilterSet,),
@@ -3434,25 +3795,32 @@ def test_stock_self_m2m_choice_uses_native_configured_predicate_over_http(
     filters = type("SelfConfiguredChoiceFilters", (FilterSet,), dict(attrs))
     schema = _schema(filters, target, "name")
     payload = _post(schema, "name", {"where": {"probe": [7]}})
-    expected = (
-        [
-            "native-owner",
-            "selected-owner",
-            "target-eight",
-            "target-seven",
-        ]
-        if hidden and excluded
-        else []
-        if hidden
-        else ["selected-owner", "target-eight", "target-seven"]
-        if excluded
-        else ["native-owner"]
-    )
     assert _answer(payload) == expected, payload
 
 
+#: ``(walk, excluded) -> periodicals`` the request answers: the stock rows wherever the
+#: issue the comparison names stays visible; hiding issue 7, the inclusion matches none and
+#: the exclusion every periodical.
+_REVERSE_KEY_ANSWERS: dict[tuple[str, bool], list[str]] = {
+    ("unwalked", False): ["native"],
+    ("unwalked", True): ["other", "selected"],
+    ("related-filter", False): ["native"],
+    ("related-filter", True): ["other", "selected"],
+    ("hiding-another-issue", False): ["native"],
+    ("hiding-another-issue", True): ["other", "selected"],
+    ("hiding-the-compared-issue", False): [],
+    ("hiding-the-compared-issue", True): ["native", "other", "selected"],
+}
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+@pytest.mark.parametrize(
+    ("excluded", "stock"),
+    [
+        pytest.param(False, ["native"], id="include"),
+        pytest.param(True, ["other", "selected"], id="exclude"),
+    ],
+)
 @pytest.mark.parametrize(
     "walk",
     [
@@ -3480,6 +3848,7 @@ def test_stock_self_m2m_choice_uses_native_configured_predicate_over_http(
 def test_a_reverse_key_choice_answers_what_django_filter_compares_walked_or_not(
     to_field_name: str | None,
     walk: str,
+    stock: list[str],
     *,
     excluded: bool,
 ) -> None:
@@ -3514,8 +3883,7 @@ def test_a_reverse_key_choice_answers_what_django_filter_compares_walked_or_not(
         ),
         "Meta": type("Meta", (), {"model": models.Periodical, "fields": ["name"]}),
     }
-    stock = _stock_names(attrs, models.Periodical.objects.all(), value)
-    assert stock == (["other", "selected"] if excluded else ["native"])
+    assert _stock_names(attrs, models.Periodical.objects.all(), value) == stock
     if walk == "related-filter":
         child = type(
             "IssueChoiceChild",
@@ -3530,9 +3898,7 @@ def test_a_reverse_key_choice_answers_what_django_filter_compares_walked_or_not(
     filters = type("IssueChoiceFilters", (FilterSet,), attrs)
     schema = _schema(filters, models.Periodical, "name")
     payload = _post(schema, "name", {"where": {"probe": value}})
-    if walk == "hiding-the-compared-issue":
-        stock = ["native", "other", "selected"] if excluded else []
-    assert _answer(payload) == stock, payload
+    assert _answer(payload) == _REVERSE_KEY_ANSWERS[walk, excluded], payload
 
 
 @pytest.mark.django_db(transaction=True)

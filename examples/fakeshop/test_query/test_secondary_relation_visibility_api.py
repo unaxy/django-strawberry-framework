@@ -21,7 +21,14 @@ from django.db import connection
 from django.db.models import QuerySet
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, post_graphql, response_json
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    captured_sql,
+    post_graphql,
+    response_json,
+    statement_table,
+)
 from strawberry import relay
 from strawberry.types import Info
 from typing_extensions import override
@@ -148,33 +155,51 @@ def _staff_client() -> Client:
 _OPTIMIZER = pytest.mark.parametrize("optimizer", [False, True], ids=["resolver", "optimizer"])
 
 
+_ANONYMOUS_SECONDARY_DATA: JSONObject = {
+    "data": {
+        "branches": [
+            {"name": "Central", "shelves": [{"code": "A-1", "branch": {"name": "Central"}}]},
+        ],
+        "books": [
+            {"title": "Kindred", "shelf": {"code": "A-1", "branch": {"name": "Central"}}},
+            {"title": "Hidden", "shelf": None},
+        ],
+    },
+}
+
+
 @_OPTIMIZER
 @pytest.mark.django_db
 def test_anonymous_secondary_relations_apply_the_secondary_rule(*, optimizer: bool) -> None:
-    """The secondary hides the secret shelf from both relation directions for an anonymous viewer.
+    """The secondary hides the secret shelf from both relation directions for an anonymous viewer."""
+    _seed()
 
-    Planned, the read is four statements: each root, and each shelf ``Prefetch``
-    carrying the secondary's rule and the branch join only the secondary publishes.
+    payload = _post(_schema(optimizer=optimizer), _SECONDARY_QUERY)
+
+    assert payload == _ANONYMOUS_SECONDARY_DATA
+
+
+@pytest.mark.django_db
+def test_planned_secondary_relations_read_each_root_and_one_shelf_prefetch_apiece() -> None:
+    """Planned, the anonymous read is each root and one shelf ``Prefetch`` per relation.
+
+    Each ``Prefetch`` carries the secondary's rule and the branch join only the secondary
+    publishes, so no shelf or branch is loaded per row.
     """
     _seed()
-    schema = _schema(optimizer=optimizer)
+    schema = _schema(optimizer=True)
 
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, _SECONDARY_QUERY)
 
-    assert payload == {
-        "data": {
-            "branches": [
-                {"name": "Central", "shelves": [{"code": "A-1", "branch": {"name": "Central"}}]},
-            ],
-            "books": [
-                {"title": "Kindred", "shelf": {"code": "A-1", "branch": {"name": "Central"}}},
-                {"title": "Hidden", "shelf": None},
-            ],
-        },
-    }
-    if optimizer:
-        assert len(captured.captured_queries) == 4, captured.captured_queries
+    assert payload == _ANONYMOUS_SECONDARY_DATA
+    sql = captured_sql(captured)
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        "library_shelf",
+        "library_book",
+        "library_shelf",
+    ], sql
 
 
 @_OPTIMIZER
@@ -273,39 +298,54 @@ def _connection_schema(*, optimizer: bool) -> DjangoSchema:
     )
 
 
+_SECONDARY_CONNECTION_QUERY = (
+    "{ branches { shelves { code booksConnection(first: 5) { edges { node { title } } } } } }"
+)
+_SECONDARY_CONNECTION_DATA: JSONObject = {
+    "data": {
+        "branches": [
+            {
+                "shelves": [
+                    {
+                        "code": "A-1",
+                        "booksConnection": {"edges": [{"node": {"title": "Kindred"}}]},
+                    },
+                    {"code": "S-1", "booksConnection": {"edges": [{"node": {"title": "Hidden"}}]}},
+                ],
+            },
+        ],
+    },
+}
+
+
 @_OPTIMIZER
 @pytest.mark.django_db
-def test_secondary_connection_below_an_override_is_window_planned(*, optimizer: bool) -> None:
-    """A connection only the published secondary synthesizes pages its rows below the override.
+def test_secondary_connection_below_an_override_pages_its_rows(*, optimizer: bool) -> None:
+    """A connection only the published secondary synthesizes pages its rows below the override."""
+    _seed()
 
-    Planned, it is one window statement beside the branch root and the shelf ``Prefetch``.
+    payload = _post(_connection_schema(optimizer=optimizer), _SECONDARY_CONNECTION_QUERY)
+
+    assert payload == _SECONDARY_CONNECTION_DATA
+
+
+@pytest.mark.django_db
+def test_secondary_connection_below_an_override_is_window_planned() -> None:
+    """Planned, the secondary's connection is one window statement.
+
+    It runs beside the branch root and the shelf ``Prefetch``, never one page per shelf.
     """
     _seed()
-    schema = _connection_schema(optimizer=optimizer)
+    schema = _connection_schema(optimizer=True)
 
     with CaptureQueriesContext(connection) as captured:
-        payload = _post(
-            schema,
-            "{ branches { shelves { code booksConnection(first: 5) { edges { node { title } } } } } }",
-        )
+        payload = _post(schema, _SECONDARY_CONNECTION_QUERY)
 
-    assert payload == {
-        "data": {
-            "branches": [
-                {
-                    "shelves": [
-                        {
-                            "code": "A-1",
-                            "booksConnection": {"edges": [{"node": {"title": "Kindred"}}]},
-                        },
-                        {
-                            "code": "S-1",
-                            "booksConnection": {"edges": [{"node": {"title": "Hidden"}}]},
-                        },
-                    ],
-                },
-            ],
-        },
-    }
-    if optimizer:
-        assert len(captured.captured_queries) == 3, captured.captured_queries
+    assert payload == _SECONDARY_CONNECTION_DATA
+    sql = captured_sql(captured)
+    assert [statement_table(statement) for statement in sql] == [
+        "library_branch",
+        "library_shelf",
+        "library_book",
+    ], sql
+    assert "ROW_NUMBER" in sql[2], sql

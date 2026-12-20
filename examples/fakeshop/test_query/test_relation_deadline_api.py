@@ -315,24 +315,49 @@ def _written_books() -> int:
     return library_models.Book.objects.filter(title="rd-write-book").count()
 
 
+@pytest.mark.django_db
+def test_a_deadline_that_ends_after_the_write_commits_a_payload_with_no_relation_hop() -> None:
+    """A generated mutation's payload with no relation hop has nothing left to check and commits.
+
+    The write pipeline's check passes and the row is written; the budget then ends before
+    the payload is completed. ``rd-write-unspent`` is the control: the same selection with
+    nothing spending the budget commits too.
+    """
+    variables = {"d": _book_input()}
+    unspent = response_json(
+        post_graphql(_CREATE_BOOK % "", variables=variables, url="/rd-write-unspent/"),
+    )
+    assert "errors" not in unspent, unspent
+    assert _written_books() == 1
+    library_models.Book.objects.filter(title="rd-write-book").delete()
+
+    payload = response_json(
+        post_graphql(_CREATE_BOOK % "", variables=variables, url="/rd-write-spent/"),
+    )
+
+    assert payload == {
+        "data": {"createBookViaCustomInput": {"node": {"title": "rd-write-book"}, "errors": []}},
+    }
+    assert _written_books() == 1
+
+
 @pytest.mark.parametrize(
     ("selection", "hop"),
-    [("", None), ("shelf { code }", "shelf"), ("genres { name }", "genres")],
-    ids=["no-hop-commits", "forward-fk-rolls-back", "many-side-rolls-back"],
+    [("shelf { code }", "shelf"), ("genres { name }", "genres")],
+    ids=["forward-fk", "many-side"],
 )
 @pytest.mark.django_db
 def test_a_deadline_that_ends_after_the_write_fails_the_payload_hop_and_rolls_the_write_back(
     selection: str,
-    hop: str | None,
+    hop: str,
 ) -> None:
     """A relation hop in a generated mutation's payload checks the budget too.
 
     The write pipeline's check passes and the row is written; the budget then ends
-    before the payload is completed. A payload with no relation hop has nothing
-    left to check and commits. A forward FK hop and a many-side hop each reject at
-    the hop's own path, past the written node, and the mutation's new error rolls
-    the write back. ``rd-write-unspent`` is the
-    control: the same selection with nothing spending the budget commits whole.
+    before the payload is completed. A forward FK hop and a many-side hop each reject at
+    the hop's own path, past the written node, and the mutation's new error rolls the
+    write back. ``rd-write-unspent`` is the control: the same selection with nothing
+    spending the budget commits whole.
     """
     variables = {"d": _book_input()}
     unspent = response_json(
@@ -345,16 +370,28 @@ def test_a_deadline_that_ends_after_the_write_fails_the_payload_hop_and_rolls_th
     payload = response_json(
         post_graphql(_CREATE_BOOK % selection, variables=variables, url="/rd-write-spent/"),
     )
-    if hop is None:
-        assert "errors" not in payload, payload
-        assert json_object(payload, "data", "createBookViaCustomInput", "node") == {
-            "title": "rd-write-book",
-        }
-        assert _written_books() == 1
-    else:
-        _deadline_rejection(payload)
-        assert json_list(payload, "errors", 0, "path") == ["createBookViaCustomInput", "node", hop]
-        assert _written_books() == 0
+
+    assert payload == {
+        "data": {"createBookViaCustomInput": {"node": None, "errors": []}},
+        "errors": [
+            {
+                "message": (
+                    "Request exceeds the execution_deadline_seconds resource bound: the "
+                    "operation exceeded its configured execution deadline (60 seconds) before "
+                    "this field reached the database (61 charged, 60 allowed)."
+                ),
+                "locations": [{"line": 1, "column": 75}],
+                "path": ["createBookViaCustomInput", "node", hop],
+                "extensions": {
+                    "code": "RESOURCE_LIMIT_EXCEEDED",
+                    "bound": "execution_deadline_seconds",
+                    "limit": 60,
+                    "charged": 61,
+                },
+            },
+        ],
+    }
+    assert _written_books() == 0
 
 
 @pytest.mark.django_db(transaction=True)
