@@ -175,19 +175,21 @@ def _resolve_relation_target(
 ) -> DjangoTypeDefinition | None:
     """Return one relation target's ``DjangoTypeDefinition``; ``None`` when none is registered.
 
-    The owner definition's ``related_target_for`` already resolved the child
-    definition, and its ``origin`` is the target class, so every later decision
-    about the target - the ``get_queryset`` downgrade, the child visibility
-    model, the declared cursor vocabulary - spends this one resolution instead
+    The owner definition's ``published_relation_target`` already resolved the child
+    definition (the type the owner publishes the relation as: the registered target,
+    or the secondary an annotation override names), and its ``origin`` is the target
+    class, so every later decision about the target - the ``get_queryset``
+    downgrade, the child visibility model, the child level's field map and hints,
+    the declared cursor vocabulary - spends this one resolution instead
     of asking the target class again at request time; a target whose metadata
     changes between two such reads is exactly the threat the one-definition
     rule exists for. The unresolved-relation fallback stays registry-only: the
     registry's definition for the related model's registered type.
     """
     if definition is not None:
-        resolved = definition.related_target_for(django_name)
+        resolved = definition.published_relation_target(django_name)
         if resolved is not None:
-            return resolved[0]
+            return resolved
     related_model = django_field.related_model
     origin = None if related_model is None else registry.get(related_model)
     return None if origin is None else registry.get_definition(origin)
@@ -1177,6 +1179,7 @@ def plan_connection_relation(
         info,
         runtime_paths,
         base_queryset=base_queryset,
+        target_definition=target_definition,
     )
     # GenericRelation morph predicate: NOT injected at plan time. The window
     # partitions by the child ``object_id`` column alone, so the parent's morph

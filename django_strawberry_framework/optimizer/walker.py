@@ -107,9 +107,8 @@ def plan_optimizations(
     (``origin``). Threaded into the root ``_walk_selections`` call so the
     root ``_resolve_field_map(...)`` uses that type's ``field_map`` /
     ``optimizer_hints`` instead of ``registry.get(model)`` (which
-    returns the primary). Nested relation traversal ignores it -
-    nested ``_walk_selections`` calls leave ``source_type`` ``None`` so
-    nested targets continue to route through the primary.
+    returns the primary). Each nested level is planned against the type its
+    parent publishes the relation as (``nested_planner.py::_resolve_relation_target``).
     """
     # The operation decides once, here, whether the plan may introduce a
     # projection: only a ``QUERY`` (or a walk with no resolve info) turns a
@@ -169,9 +168,9 @@ def _resolve_field_map(
     the call comes from ``plan_optimizations`` - that type's field_map /
     optimizer_hints are used so a secondary-return resolver plans
     against the secondary's metadata rather than the primary's.
-    Nested ``_walk_selections`` calls leave ``source_type`` ``None``,
-    which routes through ``registry.get(model)`` and resolves nested
-    relation targets to the primary (the spec-018 nested contract).
+    Nested ``_walk_selections`` calls pass the relation target the parent
+    publishes (the primary, or the secondary an annotation override names);
+    ``None`` (no registered target) routes through ``registry.get(model)``.
 
     Map values are ``FieldMeta`` on both paths.
     """
@@ -392,13 +391,12 @@ def _walk_selections(
     hinted ``Prefetch``'s rebase. A reverse relation whose ``related_query_name``
     differs from its accessor spells one JOIN hop two ways.
 
-    ``source_type`` is set only on the root invocation from
-    ``plan_optimizations`` so the resolver's actual Strawberry return
-    type drives the root ``_resolve_field_map`` lookup. Recursive
-    nested calls (``_plan_select_relation`` and
-    ``_build_prefetch_child_queryset_from_base`` below) intentionally omit it so
-    nested relation targets keep routing through ``registry.get(model)``
-    and resolve to the primary type.
+    ``source_type`` on the root invocation from ``plan_optimizations`` is the
+    resolver's actual Strawberry return type, which drives the root
+    ``_resolve_field_map`` lookup. Recursive nested calls
+    (``_plan_select_relation`` and ``_build_prefetch_child_queryset_from_base``
+    below) pass the relation target the parent level resolved, so a relation an
+    annotation override publishes as a secondary type plans that type's level.
 
     Every writer records its columns whatever the operation; whether the plan
     may introduce a projection is ``plan.introduce_projection``, read where the
@@ -440,9 +438,8 @@ def _walk_selections(
             continue
         # Resolve generated connection names against the active definition before
         # visiting model fields (spec-033 Decision 3). A supplied concrete return
-        # type owns the entry-level metadata. Recursive levels use the registered
-        # primary type, so a connection declared only on a secondary is outside
-        # recursive recognition.
+        # type owns the entry-level metadata, and a recursive level the type its
+        # parent publishes the relation as.
         relation_field_name = relation_connections.get(python_name)
         if relation_field_name is not None:
             _plan_connection_relation(
@@ -594,6 +591,7 @@ def _plan_select_relation(
             info=info,
             runtime_prefixes=runtime_paths,
             lookup_prefix=f"{lookup_prefix}{instance_accessor(django_field)}__",
+            source_type=None if target_definition is None else target_definition.origin,
         )
         # A reverse one-to-one JOIN (an MTI parent link included) has no column
         # on this row, so a selection that reads no column of the related row
@@ -671,6 +669,7 @@ def _plan_prefetch_relation(
             info,
             target_definition=target_definition,
         ),
+        target_definition=target_definition,
     )
     nested_keys = tuple(k for k in plan.planned_resolver_keys if k not in prior_planned)
     record_path_resolver_keys(
@@ -753,6 +752,7 @@ def _build_prefetch_child_queryset_from_base(
     runtime_paths: tuple[tuple[str, ...], ...],
     *,
     base_queryset: QuerySet[models.Model],
+    target_definition: DjangoTypeDefinition | None,
 ) -> QuerySet[models.Model]:
     """Apply the child optimization plan to an already-built base queryset.
 
@@ -760,7 +760,9 @@ def _build_prefetch_child_queryset_from_base(
     base queryset is built once by the caller, then every child-plan writer
     operates on that single value. Nested connections classify that base before
     this helper runs so unsafe manager or hook shapes fall back before
-    projection or window planning can touch them.
+    projection or window planning can touch them. ``target_definition`` is the
+    relation target the caller resolved, whose field map and hints plan the
+    child level.
     """
     child_plan = OptimizationPlan(introduce_projection=parent_plan.introduce_projection)
     _walk_selections(
@@ -770,6 +772,7 @@ def _build_prefetch_child_queryset_from_base(
         prefix="",
         info=info,
         runtime_prefixes=runtime_paths,
+        source_type=None if target_definition is None else target_definition.origin,
     )
     _ensure_connector_only_fields(child_plan, relation_field, base_queryset=base_queryset)
     # The base is a consumer queryset too (the target type's hook, its default

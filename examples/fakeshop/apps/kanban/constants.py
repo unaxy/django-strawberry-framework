@@ -261,6 +261,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_scalars_filter_api.py",
     "examples/fakeshop/test_query/test_scalars_mutation_api.py",
     "examples/fakeshop/test_query/test_schema_composition_api.py",
+    "examples/fakeshop/test_query/test_secondary_relation_visibility_api.py",
     "examples/fakeshop/test_query/test_serializer_runtime_api.py",
     "examples/fakeshop/test_query/test_serializer_validator_bind_api.py",
     "examples/fakeshop/test_query/test_serializer_validator_bind_sharded_api.py",

@@ -9,12 +9,15 @@ from django.core.exceptions import FieldDoesNotExist
 from graphql import GraphQLError, assert_name
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
+from strawberry.types.base import get_object_definition
+from strawberry.types.lazy_type import LazyType
 from strawberry.utils.str_converters import to_camel_case
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
+from django_strawberry_framework.utils.typing import peel_strawberry_containers
 
 from .relay import _STRAWBERRY_RESOLVE_ID, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
 
@@ -221,6 +224,11 @@ class DjangoTypeDefinition:
         repr=False,
         compare=False,
     )
+    _published_target_cache: dict[str, DjangoTypeDefinition | None] = field(
+        default_factory=dict,
+        repr=False,
+        compare=False,
+    )
     # Per-instance memoization of ``has_custom_id_resolver_for``. Values are
     # keyed by (concrete model primary-key field name, whether that key is a
     # relation), the two inputs the answer depends on, and include negative
@@ -282,6 +290,40 @@ class DjangoTypeDefinition:
         if cache_ok:
             self._related_target_cache[field_name] = result
         return result
+
+    def published_relation_target(self, field_name: str) -> DjangoTypeDefinition | None:
+        """Return the definition of the type ``origin`` publishes relation ``field_name`` as.
+
+        An annotation override may publish a relation as a secondary ``DjangoType`` of
+        its related model (``Meta.primary``). The relation serves that type's rows, so
+        its ``get_queryset``, field map and optimizer hints answer for the relation in
+        the generated resolver and in the optimizer's nested planning alike. Every
+        other relation answers with ``related_target_for``'s registered target, and so
+        does an override read before Strawberry has decorated ``origin``; the answer
+        is cached once the registry is finalized and ``origin`` is decorated.
+        """
+        if field_name in self._published_target_cache:
+            return self._published_target_cache[field_name]
+        resolved = self.related_target_for(field_name)
+        target = None if resolved is None else resolved[0]
+        strawberry_definition = get_object_definition(self.origin)
+        if (
+            target is None
+            or field_name not in self.consumer_annotated_relation_fields
+            or strawberry_definition is None
+            or not registry.is_finalized()
+        ):
+            return target
+        published_field = strawberry_definition.get_field(field_name)
+        if published_field is not None:
+            _depth, leaf = peel_strawberry_containers(published_field.type)
+            if isinstance(leaf, LazyType):
+                leaf = leaf.resolve_type()
+            published = registry.get_definition(leaf)
+            if published is not None and published.model is target.model:
+                target = published
+        self._published_target_cache[field_name] = target
+        return target
 
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:
         """Return whether ``origin`` resolves its id from something other than ``pk_name``.

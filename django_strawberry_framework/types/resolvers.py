@@ -540,22 +540,32 @@ def _make_relation_resolver(
     # GraphQL-surface / optimizer-key vocabulary. They diverge for reverse
     # relations without ``related_name``.
     accessor_name = instance_accessor(field)
-    field_meta = require_instance(
+    parent_definition = require_instance(
         registry.get_definition(parent_type),
         DjangoTypeDefinition,
-    ).field_map[field.name]
+    )
+    field_meta = parent_definition.field_map[field.name]
     kind = field_meta.relation_kind
-    # The registered target type whose custom ``get_queryset`` this resolver applies.
-    # Optimizer prefetch planning applies it to the child querysets of relations it
-    # PLANS and to a consumer ``Prefetch`` it seals there; anything else (no optimizer,
-    # an unplanned relation, a consumer's own unsealed cache) has not passed through it
-    # (``_optimizer_scoped_relation`` draws that line). Identity hooks stay on the
-    # fast path, keeping prefetched-cache behaviour; ``get_definition(None)`` is ``None``.
+    # The type whose custom ``get_queryset`` this resolver applies: the type
+    # ``parent_type`` publishes the relation as (``published_relation_target``: the
+    # registered target, or the secondary an annotation override names). Optimizer
+    # prefetch planning applies the same type's hook to the child querysets of
+    # relations it PLANS and to a consumer ``Prefetch`` it seals there; anything else
+    # (no optimizer, an unplanned relation, a consumer's own unsealed cache) has not
+    # passed through it (``_optimizer_scoped_relation`` draws that line). Identity
+    # hooks stay on the fast path, keeping prefetched-cache behaviour. Read once, at
+    # the first call: the published annotation exists only once Strawberry has
+    # decorated ``parent_type``, after this resolver is attached.
     related_model = field_meta.related_model
-    visibility_type = None if related_model is None else registry.get(related_model)
-    target_definition = registry.get_definition(visibility_type)
-    if target_definition is None or not target_definition.has_custom_get_queryset:
-        visibility_type = None
+    hook_types: list[type[DjangoType] | None] = []
+
+    def visibility_type() -> "type[DjangoType] | None":
+        if not hook_types:
+            target = parent_definition.published_relation_target(field_name)
+            hook_types.append(
+                target.origin if target is not None and target.has_custom_get_queryset else None,
+            )
+        return hook_types[0]
 
     if field_meta.is_many_side:
         # A related manager keys its ``prefetch_related`` result by its own cache
@@ -644,11 +654,12 @@ def _make_relation_resolver(
             # the instance does not own (from Django 6.0 a many-to-many manager also
             # answers from the prefetch of an MTI ancestor the instance was reached
             # through) - is re-read through the boundary rather than trusted.
-            if visibility_type is not None and (
+            hook_type = visibility_type()
+            if hook_type is not None and (
                 cached is None or not _optimizer_scoped_relation(info, parent_type, field_name)
             ):
                 read_source = partial(manager_source, root, info, rows_served=False)
-                return _visible_many_rows(read_source, visibility_type, info)
+                return _visible_many_rows(read_source, hook_type, info)
             if cached is not None:
                 # The cache entry is a queryset holding the rows Django
                 # fetched, so the prefetched path costs no query whichever
@@ -674,13 +685,14 @@ def _make_relation_resolver(
         # custom hook, or the optimizer planned the relation, whose rows arrive already
         # scoped; else it is re-checked through the hook. Strictness says nothing about
         # what the optimizer planned, so the scoped set decides in every mode.
+        hook_type = visibility_type()
         if (
-            visibility_type is None
+            hook_type is None
             or related is None
             or _optimizer_scoped_relation(info, parent_type, field_name, precomputed_key=key)
         ):
             return related
-        return _visible_related_object(related, visibility_type, info)
+        return _visible_related_object(related, hook_type, info)
 
     def read_single(
         root: object,

@@ -45,7 +45,7 @@ The definition carries no primary flag. Routing decisions read the registry (`pr
 
 ## Decision 9 — Optimizer origin-type propagation
 
-- **An origin hint on `registry.get(model)` rejected.** The registry should not need to know about Strawberry types beyond the registered set, and the nested-relation path wants the primary lookup as it is; a parameter only the root path uses would invite call-site confusion. Threading the origin through the walker keeps the contract inside the optimizer.
+- **An origin hint on `registry.get(model)` rejected.** The registry should not need to know about Strawberry types beyond the registered set, and a nested relation's target is the type its parent publishes the relation as, which the owner's definition answers; a parameter on the registry lookup would invite call-site confusion. Threading the origin through the walker keeps the contract inside the optimizer.
 - **`source_type` enters at `plan_optimizations`, not deeper.** `plan_optimizations` is the walker's public entry point; a caller reaching past it to `_walk_selections` would have to re-derive the root-walk arguments the entry point derives once (the plan's operation-scoped `introduce_projection`, the runtime prefixes, the plan `finalize()` handoff).
 - **No `source_type` on `_selected_scalar_names`.** It is reached only from `_plan_select_relation`, whose model argument is `django_field.related_model` for nested FK-id elision; a root origin there would make a nested step plan against the root's field map.
 - **No nested extension-cache path.** `_plan_cache` is root-only and `_get_or_build_plan` is its sole insertion site, so the `origin` slot always holds the concrete root origin in production; `None` is for direct or test-only callers.
