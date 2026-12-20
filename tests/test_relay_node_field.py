@@ -3,8 +3,9 @@
 Consumer refetch over HTTP lives in
 ``examples/fakeshop/test_query/test_library_api.py`` (shipped model-label
 refetch) and ``examples/fakeshop/test_query/test_node_refetch_api.py`` (consumer
-type-name routing, shared rows and lazy proxies, custom NodeID columns,
-alternate primary-key spellings and override return contracts).
+type-name routing, the hook a ``type+model`` type-name id reads, shared rows and
+lazy proxies, custom NodeID columns, alternate primary-key spellings and override
+return contracts).
 
 This module owns construction/finalize refusal (``DjangoSchema``'s check of a
 typed field's annotation against its target included), class cache and private
@@ -19,9 +20,6 @@ over HTTP on function-local models in ``test_node_refetch_api.py``, as do the
 sync-misuse messages whose exception classes stay here. The NodeID over a
 queryset annotation refetches live on ``SeriesType``
 (``test_library_api.py::test_library_series_node_refetches_by_its_annotated_handle``).
-Fakeshop ships no ``type+model`` secondary, so the hook a ``type+model``
-type-name id reads (its named type's, where the emitted model-label id reads the
-primary's) is pinned here on function-local types.
 """
 
 import re
@@ -43,7 +41,6 @@ from strawberry.schema_directive import Location as DirectiveLocation
 from strawberry.schema_directive import schema_directive
 from strawberry.types.base import get_object_definition
 from strawberry.types.cast import TYPE_CAST_ATTRIBUTE
-from typing_extensions import override
 
 import django_strawberry_framework
 import django_strawberry_framework.relay as relay_module
@@ -709,106 +706,6 @@ def test_strawberry_schema_builds_a_typed_field_that_djangoschema_refuses(field:
         match=r"returns ItemNode, which cannot return a CatNode row",
     ):
         DjangoSchema(query=query, config=strawberry_config(), types=[cat])
-
-
-def _type_model_category_nodes(hidden_pk: object) -> tuple[type[DjangoType], type[DjangoType]]:
-    """A primary ``type+model`` Category node hiding ``hidden_pk`` and a hookless secondary."""
-
-    class HidingCategoryNode(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-            interfaces = (relay.Node,)
-            primary = True
-            globalid_strategy = "type+model"
-
-        @classmethod
-        @override
-        def get_queryset(cls, queryset: QuerySet[Category], info: object) -> QuerySet[Category]:
-            return queryset.exclude(pk=hidden_pk)
-
-    class HooklessCategoryNode(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-            interfaces = (relay.Node,)
-            globalid_strategy = "type+model"
-
-    return HidingCategoryNode, HooklessCategoryNode
-
-
-_TYPE_MODEL_SELECTION = (
-    "__typename ... on HooklessCategoryNode { name } ... on HidingCategoryNode { name }"
-)
-
-
-@pytest.mark.django_db
-def test_a_type_model_secondary_type_name_id_runs_its_own_hook_not_the_primarys() -> None:
-    """Under ``type+model`` a type-name id reads its named type's hook; the emitted id the primary's.
-
-    The primary hides one row; the hookless secondary declares none. The
-    secondary's type-name id of that row decodes to the secondary and serves
-    it through ``node``, while the model-label id the secondary emits decodes to
-    the primary and answers ``null``.
-    """
-    services.seed_data(1)
-    hidden = Category.objects.order_by("pk").first()
-    assert hidden is not None
-    hidden_pk = saved_pk(hidden)
-    hiding, hookless = _type_model_category_nodes(hidden_pk)
-    schema = _schema_with(
-        "node",
-        relay.Node | None,
-        DjangoNodeField(),
-        extra_types=(hiding, hookless),
-    )
-    emitted = global_id_for(hookless, hidden_pk)
-    assert emitted == _gid("products.category", hidden_pk)
-    named = _gid("HooklessCategoryNode", hidden_pk)
-
-    result = schema.execute_sync(
-        f'{{ named: node(id: "{named}") {{ {_TYPE_MODEL_SELECTION} }} '
-        f'emitted: node(id: "{emitted}") {{ {_TYPE_MODEL_SELECTION} }} }}',
-    )
-
-    assert result.errors is None, result.errors
-    assert result.data == {
-        "named": {"__typename": "HooklessCategoryNode", "name": hidden.name},
-        "emitted": None,
-    }
-
-
-@pytest.mark.django_db
-def test_a_type_model_secondary_type_name_id_in_a_nodes_batch_runs_its_own_hook() -> None:
-    """In one ``nodes`` batch a type-name id reads its named type's hook; the emitted id the primary's.
-
-    The same two ids as ``test_a_type_model_secondary_type_name_id_runs_its_own_hook_not_the_primarys``
-    in one batch: the secondary's type-name id serves the hidden row, the
-    model-label id it emits answers ``null`` at its position.
-    """
-    services.seed_data(1)
-    hidden = Category.objects.order_by("pk").first()
-    assert hidden is not None
-    hidden_pk = saved_pk(hidden)
-    hiding, hookless = _type_model_category_nodes(hidden_pk)
-    schema = _schema_with(
-        "nodes",
-        list[relay.Node | None],
-        DjangoNodesField(),
-        extra_types=(hiding, hookless),
-    )
-    emitted = global_id_for(hookless, hidden_pk)
-    assert emitted == _gid("products.category", hidden_pk)
-    named = _gid("HooklessCategoryNode", hidden_pk)
-
-    result = schema.execute_sync(
-        f'{{ nodes(ids: ["{named}", "{emitted}"]) {{ {_TYPE_MODEL_SELECTION} }} }}',
-    )
-
-    assert result.errors is None, result.errors
-    assert result.data == {
-        "nodes": [{"__typename": "HooklessCategoryNode", "name": hidden.name}, None],
-    }
 
 
 # ---------------------------------------------------------------------------

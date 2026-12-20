@@ -546,7 +546,7 @@ def test_the_policy_round_trips_on_a_writable_context(
     """A writable context holds the published mirror, read back after the operation ended.
 
     The frozen context's fail-closed read is
-    ``test_the_policy_round_trips_or_fails_closed_on_every_context_shape``.
+    ``test_a_frozen_context_fails_closed_to_the_package_default_policy``.
     """
     context = context_factory()
     policy = ResourcePolicy(max_depth=3)
@@ -556,7 +556,7 @@ def test_the_policy_round_trips_on_a_writable_context(
     assert policy_from_info(SimpleNamespace(context=context)) == policy
 
 
-def test_the_policy_round_trips_or_fails_closed_on_every_context_shape() -> None:
+def test_a_frozen_context_fails_closed_to_the_package_default_policy() -> None:
     """A frozen context cannot hold the published mirror, and still gets a BOUNDED policy.
 
     The policy is read after its operation ended, so the mirror is all that

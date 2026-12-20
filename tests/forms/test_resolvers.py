@@ -73,6 +73,7 @@ from apps.products.services import seed_data
 from apps.scalars import models as scalars_models
 from asgiref.sync import async_to_sync
 from django import forms
+from django.contrib.postgres.validators import ArrayMaxLengthValidator
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.core.files.base import File
 from django.core.files.storage import FileSystemStorage
@@ -6425,8 +6426,8 @@ def test_modelform_split_array_field_create_omitting_it_writes_the_column_defaul
     A create binds no key for the omitted field, so the widget reports it omitted and the
     column's ``default`` (``["d"]``) fills it. The prefixed rows are held by the package
     binding the form under its prefixed keys alone; the unprefixed rows hold the same payload
-    where the widget's own omission check reads the bare name, which no binding mutation of
-    the package moves.
+    through Django's own ``SplitArrayWidget.value_omitted_from_data``, which reads the part
+    keys ``tags_0`` to ``tags_2`` a create binds nothing under.
     """
     column, form_field = _array_column_and_field("text-column-default")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
@@ -6443,9 +6444,18 @@ def test_modelform_split_array_field_create_omitting_it_writes_the_column_defaul
         assert list(model_class._base_manager.values_list("title", "tags")) == [("Made", ["d"])]
 
 
+def _array_too_long_messages(items: int, limit: int) -> list[str]:
+    """Django's own ``ArrayMaxLengthValidator`` messages for ``items`` elements past ``limit``."""
+    try:
+        ArrayMaxLengthValidator(limit)(list(range(items)))
+    except ValidationError as refused:
+        return refused.messages
+    raise AssertionError((items, limit))
+
+
 _TAGS_TOO_LONG_ERROR = {
     "field": "tags",
-    "messages": ["List contains 4 items, it should contain no more than 3."],
+    "messages": _array_too_long_messages(4, 3),
     "codes": ["max_length"],
     "path": ["tags"],
 }
@@ -6897,7 +6907,7 @@ def test_modelform_multi_widget_field_omitted_keeps_the_stored_value(
 
 _JSON_TOO_LONG_ERROR = {
     "field": "tags",
-    "messages": ["List contains 3 items, it should contain no more than 2."],
+    "messages": _array_too_long_messages(3, 2),
     "codes": ["max_length"],
     "path": ["tags"],
 }
@@ -7111,7 +7121,7 @@ def test_omitted_field_whose_initial_passes_the_split_widgets_size_is_refused(
             "errors": [
                 {
                     "field": "tags",
-                    "messages": ["List contains 2 items, it should contain no more than 1."],
+                    "messages": _array_too_long_messages(2, 1),
                     "codes": ["max_length"],
                     "path": ["tags"],
                 },

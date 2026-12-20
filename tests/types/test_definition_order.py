@@ -784,12 +784,12 @@ def test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alik
 
     with pytest.raises(ConfigurationError) as exc:
         _ = _camel_collide_set_schema(CamelCollideSetModel, family, strawberry_config())
-    message = str(exc.value)
-    assert message.startswith(f"{input_type}: fields 'foo_bar' and 'fooBar' both publish ")
-    assert "'fooBar'" in message
-    assert message.endswith(
-        f"{family_label} 'CamelCollide{family.title()}' generates them from members 'foo_bar' "
-        "and 'fooBar'. Drop one via Meta.fields / Meta.exclude.",
+    assert exc.type is ConfigurationError
+    assert str(exc.value) == (
+        f"{input_type}: fields 'foo_bar' and 'fooBar' both publish the GraphQL field name "
+        "'fooBar' under this schema's name converter, so one would silently replace the "
+        f"other. {family_label} 'CamelCollide{family.title()}' generates them from members "
+        "'foo_bar' and 'fooBar'. Drop one via Meta.fields / Meta.exclude."
     )
 
     schema = _camel_collide_set_schema(

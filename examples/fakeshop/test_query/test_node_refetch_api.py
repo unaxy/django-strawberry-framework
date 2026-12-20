@@ -4,7 +4,9 @@ The shipped library schema owns ordinary model-label refetch, mixed model batche
 hidden/missing holes, and default hook fetch modes. These holders add type-name
 routing over two types for one model (a refetched row reached again through a relation,
 whatever type the relation returns, answers as the same walk from a root field does,
-and the id routes a type declaring its own ``is_type_of`` too), shared-row consumer overrides,
+the id routes a type declaring its own ``is_type_of`` too, and under ``type+model`` a
+secondary's type-name id runs that type's ``get_queryset`` while the model-label id it
+emits runs the primary's), shared-row consumer overrides,
 custom NodeID columns, canonical key spellings, iterable override returns and
 deferred-column peer loads. Every valid ordinary id is emitted over HTTP or minted with
 global_id_for; alternate spellings and uncoercible literals are deliberate input probes.
@@ -299,6 +301,114 @@ def test_type_name_ids_refetch_as_the_concrete_type_that_emitted_them(
     )
     assert payload == {
         "data": {"node": {"id": expected_id, "__typename": expected_type, "name": row.name}},
+    }
+
+
+def _type_model_category_nodes(hidden_pk: object) -> tuple[type[DjangoType], type[DjangoType]]:
+    """A primary ``type+model`` Category node hiding ``hidden_pk`` and a hookless secondary."""
+
+    def get_queryset(
+        cls: type[DjangoType],
+        queryset: QuerySet[Category],
+        info: strawberry.Info[object, object],
+    ) -> QuerySet[Category]:
+        del cls, info
+        return queryset.exclude(pk=hidden_pk)
+
+    hiding = make_django_type(
+        "HidingCategoryNode",
+        Category,
+        ("id", "name"),
+        meta_extra={"primary": True, "globalid_strategy": "type+model"},
+        namespace_extra={"get_queryset": classmethod(get_queryset)},
+    )
+    hookless = make_django_type(
+        "HooklessCategoryNode",
+        Category,
+        ("id", "name"),
+        meta_extra={"globalid_strategy": "type+model"},
+    )
+    return hiding, hookless
+
+
+_TYPE_MODEL_SELECTION = (
+    "__typename ... on HooklessCategoryNode { name } ... on HidingCategoryNode { name }"
+)
+
+
+@pytest.mark.django_db
+def test_a_type_model_secondary_type_name_id_runs_its_own_hook_not_the_primarys() -> None:
+    """Under ``type+model`` a type-name id reads its named type's hook; the emitted id the primary's.
+
+    The primary hides one row; the hookless secondary declares none. The secondary's
+    type-name id of that row (an accepted alternate spelling, sent as an input probe)
+    decodes to the secondary and ``node`` serves it, while the model-label id the
+    secondary emits decodes to the primary and answers ``null``.
+    """
+    services.seed_data(1)
+    hidden = Category.objects.order_by("pk").first()
+    assert hidden is not None
+    hidden_pk = saved_pk(hidden)
+    hiding, hookless = _type_model_category_nodes(hidden_pk)
+    schema = _schema_with(
+        "node",
+        relay.Node | None,
+        DjangoNodeField(),
+        extra_types=(hiding, hookless),
+    )
+    emitted = global_id_for(hookless, hidden_pk)
+    named = str(relay.GlobalID("HooklessCategoryNode", str(hidden_pk)))
+
+    payload = _post(
+        schema,
+        f"query ($named: ID!, $emitted: ID!) {{ named: node(id: $named) "
+        f"{{ {_TYPE_MODEL_SELECTION} }} emitted: node(id: $emitted) "
+        f"{{ {_TYPE_MODEL_SELECTION} }} }}",
+        variables={"named": named, "emitted": emitted},
+    )
+
+    assert relay.GlobalID.from_id(emitted) == relay.GlobalID("products.category", str(hidden_pk))
+    assert payload == {
+        "data": {
+            "named": {"__typename": "HooklessCategoryNode", "name": hidden.name},
+            "emitted": None,
+        },
+    }
+
+
+@pytest.mark.django_db
+def test_a_type_model_secondary_type_name_id_in_a_nodes_batch_runs_its_own_hook() -> None:
+    """In one ``nodes`` batch a type-name id reads its named type's hook; the emitted id the primary's.
+
+    The same two ids as ``test_a_type_model_secondary_type_name_id_runs_its_own_hook_not_the_primarys``
+    in one batch: the secondary's type-name id serves the hidden row, the model-label id
+    it emits answers ``null`` at its position.
+    """
+    services.seed_data(1)
+    hidden = Category.objects.order_by("pk").first()
+    assert hidden is not None
+    hidden_pk = saved_pk(hidden)
+    hiding, hookless = _type_model_category_nodes(hidden_pk)
+    schema = _schema_with(
+        "nodes",
+        list[relay.Node | None],
+        DjangoNodesField(),
+        extra_types=(hiding, hookless),
+    )
+    emitted = global_id_for(hookless, hidden_pk)
+    named = str(relay.GlobalID("HooklessCategoryNode", str(hidden_pk)))
+
+    payload = _post(
+        schema,
+        f"query ($ids: [ID!]!) {{ nodes(ids: $ids) {{ {_TYPE_MODEL_SELECTION} }} }}",
+        variables={"ids": [named, emitted]},
+    )
+
+    assert relay.GlobalID.from_id(emitted) == relay.GlobalID("products.category", str(hidden_pk))
+    assert payload == {
+        "data": {
+            "nodes": [{"__typename": "HooklessCategoryNode", "name": hidden.name}, None],
+        },
     }
 
 

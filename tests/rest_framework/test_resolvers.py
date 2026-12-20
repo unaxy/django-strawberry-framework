@@ -5116,44 +5116,54 @@ def test_serializer_together_condition_value_is_held_only_where_drf_queries(
 @_NATIVE_DURATION
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("operation", "amount", "queries"),
-    [
-        pytest.param("update", None, [True, False], id="update-unchanged"),
-        pytest.param("update", 1, [True, False], id="update-same"),
-        pytest.param("update", 2, [True, False], id="update-changed"),
-        pytest.param("create", 1, [True], id="create"),
-    ],
+    "amount",
+    [None, 1, 2],
+    ids=["update-unchanged", "update-same", "update-changed"],
 )
 def test_serializer_together_condition_value_an_interval_binds_is_written(
-    operation: str,
     amount: int | None,
-    queries: list[bool],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On PostgreSQL the condition's ``span`` is written whether or not DRF queries it.
+    """On PostgreSQL an update's condition ``span`` is written whether or not DRF queries it.
 
     PostgreSQL binds an ``interval``, so the duration past 64 bits of microseconds a
-    ``condition_fields`` validator binds is never held; a create still always queries.
+    ``condition_fields`` validator binds is never held, whichever updates the installed
+    DRF checks. The create, which always queries, is
+    ``test_serializer_together_condition_value_an_interval_a_create_queries_is_written``.
     """
     monkeypatch.setitem(SCALAR_MAP, models.DurationField, str)
 
-    parent_model, other_model, write = _condition_root_schema(operation, amount)
+    parent_model, other_model, write = _condition_root_schema("update", amount)
     with model_tables(parent_model), model_tables(other_model):
-        twin, row = (
-            (
-                saved_pk(parent_model._default_manager.create(amount=1)),
-                saved_pk(parent_model._default_manager.create(amount=1)),
-            )
-            if operation == "update"
-            else (None, None)
-        )
+        twin = saved_pk(parent_model._default_manager.create(amount=1))
+        row = saved_pk(parent_model._default_manager.create(amount=1))
 
-        fitting, queried = write(_FITS_64_BITS, twin)
+        fitting, _ = write(_FITS_64_BITS, twin)
         payload, _ = write(_PAST_64_BITS, row)
 
     assert json_at(fitting, "errors") == []
+    assert json_at(payload, "errors") == []
 
-    assert queried in queries
+
+@_NATIVE_DURATION
+@pytest.mark.django_db(transaction=True)
+def test_serializer_together_condition_value_an_interval_a_create_queries_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On PostgreSQL a create's condition ``span`` is bound in DRF's query and written.
+
+    A create always runs the ``condition_fields`` validator's query; PostgreSQL binds the
+    duration past 64 bits of microseconds as an ``interval``, so it is never held.
+    """
+    monkeypatch.setitem(SCALAR_MAP, models.DurationField, str)
+
+    parent_model, other_model, write = _condition_root_schema("create", 1)
+    with model_tables(parent_model), model_tables(other_model):
+        fitting, queried = write(_FITS_64_BITS, None)
+        payload, _ = write(_PAST_64_BITS, None)
+
+    assert json_at(fitting, "errors") == []
+    assert queried is True
     assert json_at(payload, "errors") == []
 
 

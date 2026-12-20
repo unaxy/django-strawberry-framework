@@ -254,9 +254,9 @@ def test_inherited_meta_target_rejected_at_construction(
     )
 
 
-def test_a_redeclared_meta_target_is_a_concrete_mutation() -> None:
-    """A subclass declaring its own ``Meta`` is registered and constructs a mutation field."""
-    redeclared = type(
+def _redeclared_create_item() -> type[DjangoMutation]:
+    """A subclass of a registered ``create`` mutation declaring its own ``Meta``."""
+    declared = type(
         "CreateItemRedeclared",
         (_create_item_parent(),),
         {
@@ -271,10 +271,38 @@ def test_a_redeclared_meta_target_is_a_concrete_mutation() -> None:
             ),
         },
     )
+    assert issubclass(declared, DjangoMutation)
+    return declared
+
+
+def test_a_redeclared_meta_target_is_a_concrete_mutation() -> None:
+    """A subclass declaring its own ``Meta`` is registered and constructs a mutation field."""
+    redeclared = _redeclared_create_item()
 
     assert "_mutation_meta" in redeclared.__dict__
     assert redeclared in iter_mutations()
     assert DjangoMutationField(redeclared) is not None
+
+
+def test_a_redeclared_meta_target_drained_by_registry_clear_is_refused() -> None:
+    """A concrete mutation ``registry.clear()`` drained keeps its snapshot yet is refused.
+
+    The drained class still carries ``_mutation_meta`` but is no longer a declaration of
+    the current registry lifecycle, so the field refuses it by name.
+    """
+    redeclared = _redeclared_create_item()
+    registry.clear()
+
+    assert redeclared._mutation_meta is not None
+    assert redeclared not in iter_mutations()
+    with pytest.raises(ConfigurationError) as excinfo:
+        DjangoMutationField(redeclared)
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "DjangoMutationField target CreateItemRedeclared is not registered for finalization "
+        "in the current registry lifecycle. Declare the mutation after the most recent "
+        "registry.clear()."
+    )
 
 
 class _ByNameMutationMetaclass(DjangoMutationMetaclass):

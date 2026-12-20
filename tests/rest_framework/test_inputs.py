@@ -2319,24 +2319,45 @@ def test_resolve_injected_field_specs_unknown_field_raises_configuration_error()
         resolve_injected_field_specs(S, field_map, ("non_existent",), operation_kind=CREATE)
 
 
+def _name_optional_name_input(
+    serializer: type[DRFSerializer],
+    specs: tuple[InputFieldSpec, ...],
+) -> str:
+    """The create input name ``serializer`` takes over ``specs`` with ``name`` declared optional."""
+    return serializer_input_type_name(
+        serializer,
+        CREATE,
+        is_full_shape=False,
+        field_specs=specs,
+        optional_fields=frozenset({"name"}),
+    )
+
+
+def _plain_partial_input_name(
+    _serializer: type[DRFSerializer],
+    _specs: tuple[InputFieldSpec, ...],
+) -> str:
+    """The stable partial input name every already-optional update shape takes."""
+    return "ItemSerPartialInput"
+
+
 @pytest.mark.parametrize(
-    ("operation", "input_name_pattern", "category_default"),
+    ("operation", "expected_name", "category_default"),
     [
-        ("create", r"ItemSer\w*OptionalFields\w*Input", MISSING),
-        ("update", r"ItemSerPartialInput", UNSET),
+        pytest.param("create", _name_optional_name_input, MISSING, id="create"),
+        pytest.param("update", _plain_partial_input_name, UNSET, id="update"),
     ],
-    ids=["create", "update"],
 )
 def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     operation: str,
-    input_name_pattern: str,
+    expected_name: Callable[[type[DRFSerializer], tuple[InputFieldSpec, ...]], str],
     category_default: object,
 ) -> None:
     """A one-shot public optional_fields declaration survives validation and finalization.
 
-    The create input's name carries the ``OptionalFields`` token the surviving declaration
-    contributes (its digests are the package's own encoding, never pinned); the update
-    input, every field already optional, is the plain partial input.
+    The create input takes the name the package's own ``serializer_input_type_name``
+    gives its fields with ``name`` declared optional, so the declaration reached the
+    name; the update input, every field already optional, is the plain partial input.
     """
     register_products_types()
     serializer_cls = _item_serializer()
@@ -2356,7 +2377,8 @@ def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     assert fields["name"].default_value is UNSET
     assert is_optional(fields["category_id"]) is (category_default is UNSET)
     assert fields["category_id"].default_value is category_default
-    assert re.fullmatch(input_name_pattern, input_cls.__name__), input_cls.__name__
+    specs = tuple(ConsumerMutation._input_field_specs)
+    assert input_cls.__name__ == expected_name(serializer_cls, specs)
 
 
 def test_injected_choice_field_resolves_under_its_operation_name() -> None:

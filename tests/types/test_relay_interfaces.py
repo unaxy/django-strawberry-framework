@@ -3234,8 +3234,8 @@ def test_decode_with_schema_refuses_a_name_published_as_no_relay_node(
 ) -> None:
     """A published name that is not a Relay-Node ``DjangoType`` is refused with the registry's miss text.
 
-    Under the default converter the message is the one a schema-less decode gives
-    for the same name.
+    Its agreement with a schema-less decode under the default converter is
+    ``test_decode_under_the_default_converter_refuses_as_a_schema_less_decode``.
     """
     category_node = _type_strategy_node("CategoryNode")
     plain = type(

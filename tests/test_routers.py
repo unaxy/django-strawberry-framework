@@ -141,7 +141,9 @@ import pytest
 import strawberry
 from asgiref.typing import (
     ASGIReceiveCallable,
+    ASGIReceiveEvent,
     ASGISendCallable,
+    ASGISendEvent,
     HTTPScope,
     WebSocketScope,
 )
@@ -2741,6 +2743,24 @@ async def test_default_websocket_url_pattern_admits_the_bare_and_trailing_slash_
     assert handshake == (True, "graphql-transport-ws")
 
 
+async def _channels_no_route_message(path: str) -> str:
+    """The refusal Channels' own ``URLRouter`` raises when no route matches ``path``."""
+
+    async def _unreceived() -> ASGIReceiveEvent:
+        raise AssertionError(path)
+
+    async def _unsent(_event: ASGISendEvent) -> None:
+        raise AssertionError(path)
+
+    scope = websocket_scope()
+    scope["path"] = path
+    try:
+        await URLRouter([])(scope, _unreceived, _unsent)
+    except ValueError as refused:
+        return str(refused)
+    raise AssertionError(path)
+
+
 @pytest.mark.parametrize(
     "path",
     ["/graphql-admin", "/graphqlanything", "/graphql/extra"],
@@ -2751,8 +2771,8 @@ async def test_default_websocket_url_pattern_matches_exactly(path: str) -> None:
     """Spec-046 Decision 4, behavioral half: the default pattern is exact.
 
     ``r"^graphql/?$"`` is anchored at both ends, so every extension of the path
-    raises Channels' ``ValueError("No route found for path ...")`` out of the
-    ``URLRouter``, naming the path with its leading slash stripped. The reject
+    raises out of the ``URLRouter`` the ``ValueError`` Channels' own router raises for
+    a path no route matches, read from an empty ``URLRouter``. The reject
     direction uses ``send_input`` + ``wait()`` rather than ``connect()``:
     ``connect()`` would sit out its whole timeout before re-raising the application
     task's exception. The admitted spellings are
@@ -2768,7 +2788,7 @@ async def test_default_websocket_url_pattern_matches_exactly(path: str) -> None:
         headers=[(b"host", b"testserver"), (b"origin", b"http://testserver")],
         subprotocols=["graphql-transport-ws"],
     )
-    message = f"No route found for path {path.removeprefix('/')!r}."
+    message = await _channels_no_route_message(path)
     await communicator.send_input({"type": "websocket.connect"})
     with pytest.raises(ValueError, match=rf"\A{re.escape(message)}\Z") as excinfo:
         await communicator.wait(timeout=10)
@@ -7173,6 +7193,9 @@ async def test_an_unhashable_operation_id_is_refused_and_the_connection_ends(
 ) -> None:
     """An unhashable operation id cannot crash the connection task.
 
+    The ``TypeError`` it raises is a refusal because ``_CLIENT_FRAME_SHAPE_ESCAPES``
+    in ``consumers.py`` holds ``TypeError``.
+
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
@@ -7194,6 +7217,9 @@ async def test_a_non_mapping_payload_is_refused_and_the_connection_ends_properly
 ) -> None:
     """A non-mapping payload is a refusal, not a dead loop.
 
+    The ``TypeError`` it raises is a refusal because ``_CLIENT_FRAME_SHAPE_ESCAPES``
+    in ``consumers.py`` holds ``TypeError``.
+
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
@@ -7214,7 +7240,9 @@ async def test_a_missing_payload_is_refused_per_protocol(subprotocol: str) -> No
     Uncontained, the two protocols disagree here: transport-ws's own
     ``except KeyError`` turns a missing payload into its 4400 refusal, while the
     legacy loop would crash with a raw ``KeyError('payload')`` and go silent. The
-    containment gives the refusal the same shape on both.
+    containment gives the refusal the same shape on both: the legacy id is held by
+    ``_CLIENT_FRAME_SHAPE_ESCAPES`` in ``consumers.py`` holding ``KeyError``, and the
+    transport-ws id, upstream's own refusal, is the contrast no package line holds.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
