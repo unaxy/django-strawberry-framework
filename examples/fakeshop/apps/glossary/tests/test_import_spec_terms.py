@@ -254,9 +254,8 @@ def test_import_spec_terms_check_names_a_one_column_difference(
 
     message = _check_failure(tmp_path)
 
-    assert "1 glossary sync difference(s)" in message
-    for clause in clauses:
-        assert clause in message
+    expected = ["1 glossary sync difference(s)", *clauses]
+    assert [fragment for fragment in expected if fragment not in message] == [], message
 
 
 @pytest.mark.django_db
@@ -429,8 +428,7 @@ def test_import_spec_terms_check_names_every_planning_error(
 
     message = _check_failure(tmp_path)
 
-    for fragment in expected:
-        assert fragment in message
+    assert [fragment for fragment in expected if fragment not in message] == [], message
 
 
 @pytest.mark.django_db
@@ -650,20 +648,8 @@ def test_import_spec_terms_reaps_mentions_at_a_path_no_done_card_plans(
     _check(tmp_path)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "flag",
-    [pytest.param("--check", id="check"), pytest.param("--dry-run", id="dry-run")],
-)
-@pytest.mark.parametrize(
-    "drift",
-    [pytest.param("difference", id="difference"), pytest.param("orphan", id="orphan")],
-)
-def test_import_spec_terms_read_only_modes_write_nothing(
-    tmp_path: Path,
-    flag: str,
-    drift: str,
-) -> None:
+def _drift(tmp_path: Path, drift: str) -> None:
+    """Sync one term, then drift it: a changed CSV row or an orphan mention row."""
     (term,) = _terms("djangotype")
     _make_done_card_with_spec(SPEC_PATH)
     _write_terms_csv(tmp_path, SPEC_PATH, [("DjangoType", "djangotype", "Old.")])
@@ -676,12 +662,35 @@ def test_import_spec_terms_read_only_modes_write_nothing(
             term=term,
             term_text="DjangoType",
         )
+
+
+_DRIFTS = [pytest.param("difference", id="difference"), pytest.param("orphan", id="orphan")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("drift", _DRIFTS)
+def test_import_spec_terms_check_refuses_drift_and_writes_nothing(
+    tmp_path: Path,
+    drift: str,
+) -> None:
+    _drift(tmp_path, drift)
     before = _snapshot()
 
-    if flag == "--check":
-        _ = _check_failure(tmp_path)
-    else:
-        assert "1 difference(s) to write" in _run(tmp_path, flag)
+    assert "1 glossary sync difference(s)" in _check_failure(tmp_path)
+
+    assert _snapshot() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("drift", _DRIFTS)
+def test_import_spec_terms_dry_run_lists_drift_and_writes_nothing(
+    tmp_path: Path,
+    drift: str,
+) -> None:
+    _drift(tmp_path, drift)
+    before = _snapshot()
+
+    assert "1 difference(s) to write" in _run(tmp_path, "--dry-run")
 
     assert _snapshot() == before
 

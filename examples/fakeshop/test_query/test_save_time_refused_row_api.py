@@ -78,8 +78,8 @@ from graphql_client import (
     SchemaMount,
     graphql_payload,
     json_at,
-    json_list,
     response_json,
+    statement_table,
 )
 from typing_extensions import override
 
@@ -716,39 +716,18 @@ def test_an_integrity_error_from_a_cause_never_raised_is_the_envelope(flavor: st
     assert _held_rows() == before
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("flavor", ["modelform-create", "modelform-update"])
-@pytest.mark.parametrize(
-    ("swallow", "escape", "expected"),
-    [
-        pytest.param(
-            "stale_valueerror",
-            "other_save",
-            _ENVELOPE,
-            id="stale-valueerror-other-save",
-        ),
-        pytest.param("savepoint", "other_valueerror", None, id="savepoint-other-valueerror"),
-        pytest.param(
-            "stale_valueerror",
-            "other_valueerror",
-            None,
-            id="stale-valueerror-other-valueerror",
-        ),
-    ],
-)
-def test_a_modelform_failure_after_its_rows_swallowed_save_is_not_that_row(
-    flavor: str,
-    swallow: str,
-    escape: str,
-    expected: list[dict[str, object]] | None,
-) -> None:
-    """The ``ModelForm`` names a column only of ``form.instance``'s own failed save.
+def _raised(flavor: str, message: str) -> JSONObject:
+    """The payload of ``flavor``'s write whose exception propagated as raised with ``message``."""
+    root, document = _DOCUMENTS[flavor]
+    location = {"line": 1, "column": document.index(root) + 1}
+    return {
+        "data": None,
+        "errors": [{"message": message, "locations": [location], "path": [root]}],
+    }
 
-    The form's own save died and was swallowed, by an ``IntegrityError`` or by a
-    ``ValueError`` before any statement (its ``item`` key is not a number), and another
-    write then fails. Another model's ``IntegrityError`` is the envelope; another
-    model's ``ValueError`` propagates as raised, never re-keyed as the row's ``null``.
-    """
+
+def _modelform_payload(flavor: str, swallow: str, escape: str) -> tuple[str, JSONObject]:
+    """Post ``flavor``'s form write whose own save is swallowed, then another write fails."""
     seed_data(1)
     variables = _variables(flavor)
     _SCENARIO.update(swallow=swallow, escape=escape)
@@ -759,13 +738,45 @@ def test_a_modelform_failure_after_its_rows_swallowed_save_is_not_that_row(
             variables=variables,
             url="/graphql-refused-row/",
         )
-    if expected is None:
-        assert json_at(payload, "data") is None
-        [error] = json_list(payload, "errors")
-        assert "expected a number but got 'not-a-key'" in str(json_at(error, "message"))
-    else:
-        assert "errors" not in payload, payload
-        assert json_at(payload, "data", root) == {"result": None, "errors": expected}
+    return root, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", ["modelform-create", "modelform-update"])
+def test_a_modelform_failure_after_its_rows_swallowed_save_is_not_that_row(flavor: str) -> None:
+    """The ``ModelForm`` names a column only of ``form.instance``'s own failed save.
+
+    The form's own save died before any statement, its ``item`` key not a number, and was
+    swallowed; another model's write is then refused: that ``IntegrityError`` is the
+    envelope, never re-keyed as the row's ``null``. Another model's ``ValueError`` after a
+    swallowed save propagates as raised
+    (``test_another_models_value_error_after_a_modelforms_swallowed_save_propagates``).
+    """
+    root, payload = _modelform_payload(flavor, "stale_valueerror", "other_save")
+    assert payload == {"data": {root: {"result": None, "errors": _ENVELOPE}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", ["modelform-create", "modelform-update"])
+@pytest.mark.parametrize(
+    "swallow",
+    [
+        pytest.param("savepoint", id="savepoint"),
+        pytest.param("stale_valueerror", id="stale-valueerror"),
+    ],
+)
+def test_another_models_value_error_after_a_modelforms_swallowed_save_propagates(
+    flavor: str,
+    swallow: str,
+) -> None:
+    """Another model's ``ValueError`` after the form's swallowed save propagates as raised.
+
+    The form's own save died and was swallowed, by an ``IntegrityError`` in a savepoint or
+    by a ``ValueError`` before any statement, and another model's key then refuses its
+    value: that ``ValueError`` is the top-level error, never re-keyed as the row's ``null``.
+    """
+    _, payload = _modelform_payload(flavor, swallow, "other_valueerror")
+    assert payload == _raised(flavor, "Field 'id' expected a number but got 'not-a-key'.")
 
 
 @pytest.mark.django_db
@@ -796,26 +807,71 @@ def test_a_sibling_hold_refused_inside_the_rows_save(
     assert answer == {"answer": {"result": None, "errors": expected}}
 
 
+#: The tables a write's INSERT statements name.
+_HOLD = ["products_itemhold"]
+_HOLD_AND_CATEGORY = ["products_category", "products_itemhold"]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("flavor", "failure", "expected"),
+    (
+        "flavor",
+        "failure",
+        "expected",
+        "inserted",
+    ),
     [
-        pytest.param("model-create", "other-write", _ENVELOPE, id="model-other-write"),
-        pytest.param("modelform-create", "other-write", _ENVELOPE, id="form-other-write"),
-        pytest.param("serializer-create", "other-write", _ENVELOPE, id="serializer-other-write"),
-        pytest.param("model-create", "manual", _ENVELOPE, id="manual-receiver-error"),
-        pytest.param("model-create", "unchanged", _ENVELOPE, id="unchanged-row-control"),
-        pytest.param("model-create", "same-row", _NULL_ITEM, id="model-nested-refusal"),
-        pytest.param("modelform-create", "same-row", _NULL_ITEM, id="form-nested-refusal"),
-        pytest.param("serializer-create", "same-row", _NULL_ITEM, id="serializer-nested-refusal"),
+        pytest.param(
+            "model-create",
+            "other-write",
+            _ENVELOPE,
+            _HOLD_AND_CATEGORY,
+            id="model-other-write",
+        ),
+        pytest.param(
+            "modelform-create",
+            "other-write",
+            _ENVELOPE,
+            _HOLD_AND_CATEGORY,
+            id="form-other-write",
+        ),
+        pytest.param(
+            "serializer-create",
+            "other-write",
+            _ENVELOPE,
+            _HOLD_AND_CATEGORY,
+            id="serializer-other-write",
+        ),
+        pytest.param("model-create", "manual", _ENVELOPE, _HOLD, id="manual-receiver-error"),
+        pytest.param(
+            "model-create",
+            "unchanged",
+            _ENVELOPE,
+            _HOLD_AND_CATEGORY,
+            id="unchanged-row-control",
+        ),
+        pytest.param("model-create", "same-row", _NULL_ITEM, _HOLD, id="model-nested-refusal"),
+        pytest.param("modelform-create", "same-row", _NULL_ITEM, _HOLD, id="form-nested-refusal"),
+        pytest.param(
+            "serializer-create",
+            "same-row",
+            _NULL_ITEM,
+            _HOLD,
+            id="serializer-nested-refusal",
+        ),
     ],
 )
 def test_startup_post_save_failure_reads_only_the_attempt_that_failed(
     flavor: str,
     failure: str,
     expected: list[dict[str, object]],
+    inserted: list[str],
 ) -> None:
-    """An earlier receiver cannot turn a completed INSERT into its transient null refusal."""
+    """An earlier receiver cannot turn a completed INSERT into its transient null refusal.
+
+    The hold's INSERT ran in every case, and the category INSERT the receiver attempts
+    where it writes another row: the tables ``inserted`` names, and no other.
+    """
     seed_data(1)
     item = product_models.Item.objects.earliest("pk")
     variables = _variables(flavor, item=item.pk)
@@ -867,14 +923,12 @@ def test_startup_post_save_failure_reads_only_the_attempt_that_failed(
     assert list(product_models.Category.objects.order_by("pk").values_list("name", flat=True)) == (
         categories
     )
-    inserts = [
-        query["sql"]
+    inserted_tables = {
+        statement_table(query["sql"])
         for query in queries.captured_queries
         if query["sql"].lstrip().upper().startswith("INSERT")
-    ]
-    assert any("products_itemhold" in statement for statement in inserts)
-    if failure in {"other-write", "unchanged"}:
-        assert any("products_category" in statement for statement in inserts)
+    }
+    assert sorted(inserted_tables) == inserted
 
 
 @pytest.mark.django_db
@@ -908,12 +962,64 @@ def test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope(
     assert _held_rows() == before
 
 
+def _post_under_a_failing_startup_receiver(flavor: str, failure: str) -> JSONObject:
+    """Post ``flavor``'s write under a startup ``post_save`` receiver failing as ``failure``.
+
+    The receiver runs before the request's save recorders, clears ``item`` in memory and
+    fails: it raises a ``DataError``, a ``ValueError`` or a ``ValidationError``, or saves the
+    row again in a savepoint, swallows that save's refusal and raises an
+    ``IntegrityError``. Nothing the receiver attempted is written.
+    """
+    seed_data(1)
+    item = product_models.Item.objects.earliest("pk")
+    variables = _variables(flavor, item=item.pk)
+    before = _held_rows()
+
+    def startup_receiver(instance: Model, **kwargs: object) -> None:
+        del kwargs
+        _clear_item(instance)
+        if failure == "data-error":
+            raise DataError(_AUDIT_FAILED)
+        if failure == "value-error":
+            raise ValueError(_AUDIT_FAILED)
+        if failure == "validation-error":
+            raise ValidationError(_REJECTED, code="rejected")
+        try:
+            with transaction.atomic():
+                instance.save()
+        except IntegrityError:
+            pass
+        raise IntegrityError(_AUDIT_FAILED)
+
+    post_save.connect(startup_receiver, sender=product_models.ItemHold, weak=False)
+    _, document = _DOCUMENTS[flavor]
+    try:
+        with _MOUNT.serving(_schema()):
+            payload = graphql_payload(document, variables=variables, url="/graphql-refused-row/")
+    finally:
+        _ = post_save.disconnect(startup_receiver, sender=product_models.ItemHold)
+    assert _held_rows() == before
+    return payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["data-error", "value-error"])
+def test_a_startup_post_save_receiver_failure_answers_as_raised(failure: str) -> None:
+    """A receiver connected at startup fails after the row's INSERT: never the row's ``null``.
+
+    It runs before the request's save recorders, clears ``item`` in memory and raises a
+    ``DataError`` or ``ValueError``, which propagates as raised, nothing written. A
+    ``ValidationError`` or an ``IntegrityError`` it raises is an envelope
+    (``test_a_startup_post_save_receiver_validation_or_integrity_failure_is_its_envelope``).
+    """
+    payload = _post_under_a_failing_startup_receiver("modelform-create", failure)
+    assert payload == _raised("modelform-create", _AUDIT_FAILED)
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("flavor", "failure", "expected"),
     [
-        pytest.param("modelform-create", "data-error", None, id="form-data-error"),
-        pytest.param("modelform-create", "value-error", None, id="form-value-error"),
         pytest.param(
             "modelform-create",
             "validation-error",
@@ -940,53 +1046,21 @@ def test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope(
         ),
     ],
 )
-def test_a_startup_post_save_receiver_failure_answers_as_raised(
+def test_a_startup_post_save_receiver_validation_or_integrity_failure_is_its_envelope(
     flavor: str,
     failure: str,
-    expected: list[dict[str, object]] | None,
+    expected: list[dict[str, object]],
 ) -> None:
-    """A receiver connected at startup fails after the row's INSERT: never the row's ``null``.
+    """A startup receiver's ``ValidationError`` or ``IntegrityError`` is never the row's ``null``.
 
-    It runs before the request's save recorders, clears ``item`` in memory and fails: a
-    ``DataError`` or ``ValueError`` propagates, a ``ValidationError`` is the field-error
-    envelope, and an ``IntegrityError`` raised after a nested save of the row refused and
-    swallowed in a savepoint is the ``"__all__"`` ``constraint`` envelope.
+    The receiver runs after the row's INSERT and clears ``item``: its ``ValidationError`` is
+    the field-error envelope, and an ``IntegrityError`` raised after a nested save of the
+    row refused and swallowed in a savepoint is the ``"__all__"`` ``constraint`` envelope,
+    nothing written.
     """
-    seed_data(1)
-    item = product_models.Item.objects.earliest("pk")
-    variables = _variables(flavor, item=item.pk)
-    before = _held_rows()
-
-    def startup_receiver(instance: Model, **kwargs: object) -> None:
-        del kwargs
-        _clear_item(instance)
-        if failure == "data-error":
-            raise DataError(_AUDIT_FAILED)
-        if failure == "value-error":
-            raise ValueError(_AUDIT_FAILED)
-        if failure == "validation-error":
-            raise ValidationError(_REJECTED, code="rejected")
-        try:
-            with transaction.atomic():
-                instance.save()
-        except IntegrityError:
-            pass
-        raise IntegrityError(_AUDIT_FAILED)
-
-    post_save.connect(startup_receiver, sender=product_models.ItemHold, weak=False)
-    root, document = _DOCUMENTS[flavor]
-    try:
-        with _MOUNT.serving(_schema()):
-            payload = graphql_payload(document, variables=variables, url="/graphql-refused-row/")
-    finally:
-        _ = post_save.disconnect(startup_receiver, sender=product_models.ItemHold)
-    if expected is None:
-        assert json_at(payload, "data") is None
-        [error] = json_list(payload, "errors")
-        assert json_at(error, "message") == _AUDIT_FAILED
-    else:
-        assert payload == {"data": {root: {"result": None, "errors": expected}}}
-    assert _held_rows() == before
+    root, _ = _DOCUMENTS[flavor]
+    payload = _post_under_a_failing_startup_receiver(flavor, failure)
+    assert payload == {"data": {root: {"result": None, "errors": expected}}}
 
 
 @pytest.mark.django_db(transaction=True)

@@ -224,7 +224,6 @@ def _seed_keys(source: type[Model]) -> tuple[str | int, str | int]:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("admitted", [False, True], ids=["refused", "admitted-control"])
 @pytest.mark.parametrize(
     (
         "source",
@@ -289,28 +288,64 @@ def test_raw_declared_key_forms_refuse_values_the_stored_key_cannot_clean(
     field: str,
     bad: JSONValue,
     message: str,
-    *,
-    admitted: bool,
 ) -> None:
-    """Raw JSON reaches the unbound set's column-cleaning form, including relation-valued keys."""
+    """Raw JSON reaches the unbound set's column-cleaning form, including relation-valued keys.
+
+    A value the stored key cannot clean is the whole request's ``FILTER_INVALID`` error,
+    keyed to the raw form field. The stored key each form admits is
+    ``test_raw_declared_key_forms_admit_a_stored_key``.
+    """
+    with _key_tables(source):
+        _ = _seed_keys(source)
+        payload = _post(
+            _forms_schema(source),
+            "query($where: JSON!) { rows(where: $where) { key } }",
+            {"where": {field: bad}},
+        )
+
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["rows"],
+                "extensions": {
+                    "code": "FILTER_INVALID",
+                    "errors": {field: [{"message": message, "code": "invalid"}]},
+                },
+            },
+        ],
+    }, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("source", "field"),
+    [
+        pytest.param(_DecimalKeyed, "pk_span", id="decimal-range"),
+        pytest.param(_DecimalKeyed, "pk_among", id="decimal-list"),
+        pytest.param(_UuidKeyed, "pk_span", id="uuid-range"),
+        pytest.param(_UuidKeyed, "pk_among", id="uuid-list"),
+        pytest.param(_UuidKeyedProfile, "pk_among", id="uuid-relation-valued-key-list"),
+        pytest.param(models.LendingDesk, "pk_span", id="mti-key-range"),
+        pytest.param(models.PatronProfile, "pk_among", id="integer-relation-valued-key-list"),
+    ],
+)
+def test_raw_declared_key_forms_admit_a_stored_key(source: type[Model], field: str) -> None:
+    """A stored key, as a one-key range or list, cleans through the raw form and matches its row.
+
+    The other seeded key must not match.
+    """
     with _key_tables(source):
         first, _other = _seed_keys(source)
-        control: JSONValue = (
+        sent: JSONValue = (
             {"range": {"start": first, "end": first}} if field == "pk_span" else [str(first)]
         )
         payload = _post(
             _forms_schema(source),
             "query($where: JSON!) { rows(where: $where) { key } }",
-            {"where": {field: control if admitted else bad}},
+            {"where": {field: sent}},
         )
-        if admitted:
-            assert payload == {"data": {"rows": [{"key": str(first)}]}}, payload
-        else:
-            assert payload["data"] is None, payload
-            assert len(json_list(payload, "errors")) == 1, payload
-            error = json_object(payload, "errors", 0)
-            assert error["path"] == ["rows"], payload
-            assert error["extensions"] == {
-                "code": "FILTER_INVALID",
-                "errors": {field: [{"message": message, "code": "invalid"}]},
-            }, payload
+
+    assert payload == {"data": {"rows": [{"key": str(first)}]}}, payload

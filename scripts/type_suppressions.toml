@@ -152,7 +152,7 @@
 "examples/fakeshop/drf_serializers.py::ModelSerializerBase.Meta" = { reportIncompatibleVariableOverride = 1 }
 "examples/fakeshop/test_query/test_connection_pagination_api.py::_TenantScopedGenreQuerySet.query" = { reportIncompatibleVariableOverride = 1 }
 "examples/fakeshop/test_query/test_debug_extension_api.py::install_probe_schema.Query.broken_non_null" = { reportReturnType = 1 }
-"examples/fakeshop/test_query/test_form_construction_api.py::test_request_scoped_form_queryset_controls_relation_acceptance.CategoryPickForm.__init__" = { reportMissingSuperCall = 1 }
+"examples/fakeshop/test_query/test_form_construction_api.py::_category_pick_schema.CategoryPickForm.__init__" = { reportMissingSuperCall = 1 }
 "examples/fakeshop/test_query/test_globalid_naming_api.py::shadowing_child_schema.ChildCategoryNode.Meta" = { reportIncompatibleVariableOverride = 1 }
 "examples/fakeshop/test_query/test_library_api.py::_unplanned_relation_holder_schema.HolderOwnLoanType.book" = { reportAny = 1 }
 "examples/fakeshop/test_query/test_library_shapes_api.py::_hold.Query.parents" = { reportAny = 1 }

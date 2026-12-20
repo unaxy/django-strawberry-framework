@@ -125,30 +125,41 @@ _BOOK_UPDATE = (
 )
 
 
+#: Marks a ``genres`` value the update sends as the Relay id list of the ``Selected genre``.
+_SEND_SELECTED = "selected"
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "value",
+    ("stored", "sent", "members"),
     [
-        "omitted",
-        "supplied",
-        "empty-list",
-        "explicit-null",
+        pytest.param("Selected genre", {}, ["Selected genre"], id="omitted"),
+        pytest.param(
+            "Previous genre",
+            {"genres": _SEND_SELECTED},
+            ["Selected genre"],
+            id="supplied",
+        ),
+        pytest.param("Selected genre", {"genres": []}, [], id="empty-list"),
+        pytest.param("Selected genre", {"genres": None}, [], id="explicit-null"),
     ],
 )
-def test_form_m2m_name_keys_preserve_omission_and_obey_explicit_replacement(value: str) -> None:
+def test_form_m2m_name_keys_preserve_omission_and_obey_explicit_replacement(
+    stored: str,
+    sent: dict[str, object],
+    members: list[str],
+) -> None:
     """An omitted name-keyed set survives, a supplied set replaces, and either empty shape clears."""
     book = _book()
     selected = models.Genre.objects.create(name="Selected genre")
-    previous = models.Genre.objects.create(name="Previous genre")
-    book.genres.add(previous if value == "supplied" else selected)
+    _ = models.Genre.objects.create(name="Previous genre")
+    book.genres.add(models.Genre.objects.get(name=stored))
     schema, book_type, genre_type = _book_schema()
-    data: dict[str, object] = {"title": "Renamed"}
-    if value == "supplied":
-        data["genres"] = [global_id_for(genre_type, selected.pk)]
-    elif value == "empty-list":
-        data["genres"] = []
-    elif value == "explicit-null":
-        data["genres"] = None
+    selected_ids = [global_id_for(genre_type, selected.pk)]
+    data: dict[str, object] = {
+        "title": "Renamed",
+        **{key: selected_ids if value == _SEND_SELECTED else value for key, value in sent.items()},
+    }
 
     payload = _post(
         schema,
@@ -158,9 +169,7 @@ def test_form_m2m_name_keys_preserve_omission_and_obey_explicit_replacement(valu
     assert payload == {"data": {"updateBook": {"node": {"title": "Renamed"}, "errors": []}}}
     book.refresh_from_db()
     assert book.title == "Renamed"
-    assert list(book.genres.order_by("pk").values_list("pk", flat=True)) == (
-        [] if value in {"empty-list", "explicit-null"} else [selected.pk]
-    )
+    assert list(book.genres.order_by("pk").values_list("name", flat=True)) == members
     assert book.shelf_id == models.Shelf.objects.get().pk
     assert list(models.Genre.objects.order_by("pk").values_list("name", flat=True)) == [
         "Selected genre",
@@ -169,8 +178,15 @@ def test_form_m2m_name_keys_preserve_omission_and_obey_explicit_replacement(valu
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("value", ["omitted", "supplied"])
-def test_form_m2m_member_with_an_empty_name_is_preserved_or_attached(value: str) -> None:
+@pytest.mark.parametrize(
+    ("value", "genre_reads", "locked_reads"),
+    [pytest.param("omitted", 3, 0, id="omitted"), pytest.param("supplied", 4, 1, id="supplied")],
+)
+def test_form_m2m_member_with_an_empty_name_is_preserved_or_attached(
+    value: str,
+    genre_reads: int,
+    locked_reads: int,
+) -> None:
     """An empty form key names a real M2M member, omitted or supplied.
 
     An omitted ``genres`` cleans its initial, the stored members (three genre reads); a
@@ -194,14 +210,13 @@ def test_form_m2m_member_with_an_empty_name_is_preserved_or_attached(value: str)
     book.refresh_from_db()
     assert book.title == "Renamed"
     assert list(book.genres.values_list("pk", flat=True)) == [empty.pk]
-    genre_reads = [
+    reads = [
         query["sql"]
         for query in captured.captured_queries
         if query["sql"].lstrip().upper().startswith("SELECT")
         and 'FROM "library_genre"' in query["sql"]
     ]
-    expected = 3 if value == "omitted" else 4 + post_lock_rereads(1)
-    assert len(genre_reads) == expected, genre_reads
+    assert len(reads) == genre_reads + post_lock_rereads(locked_reads), reads
 
 
 def _hiding_genre_book_schema() -> tuple[DjangoSchema, type[DjangoType], type[DjangoType]]:
@@ -254,23 +269,14 @@ def _hiding_genre_book_schema() -> tuple[DjangoSchema, type[DjangoType], type[Dj
     return _schema(Mutation), ShelfNode, GenreNode
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("member", ["hidden", "visible"])
-def test_form_relay_m2m_member_the_target_hook_hides_is_refused(member: str) -> None:
-    """A Relay ``GlobalID`` M2M member the target type hides is the ``genres`` relation error.
-
-    The form's multi-relation decode checks every member against ``GenreNode.get_queryset``:
-    a hidden genre answers the relation's ``invalid`` error keyed ``genres`` and no book is
-    written. ``[visible]`` is the must-not control: the same request over a visible genre
-    attaches it.
-    """
+def _create_book_with_relay_genre(name: str) -> tuple[JSONObject, models.Genre]:
+    """Create a book over a hook hiding ``Hidden*`` genres, sending the genre ``name``."""
     shelf = models.Shelf.objects.create(
         code="Relay hidden shelf",
         branch=models.Branch.objects.create(name="Relay hidden branch"),
     )
-    genre = models.Genre.objects.create(name="Hidden genre" if member == "hidden" else "Shown")
+    genre = models.Genre.objects.create(name=name)
     schema, shelf_type, genre_type = _hiding_genre_book_schema()
-
     payload = _post(
         schema,
         "mutation($d: BookFormInput!){ createBook(data:$d){ node{ title } "
@@ -283,17 +289,33 @@ def test_form_relay_m2m_member_the_target_hook_hides_is_refused(member: str) -> 
             },
         },
     )
+    return payload, genre
 
-    if member == "hidden":
-        assert payload == {
-            "data": {"createBook": {"node": None, "errors": [_relation_error("genres")]}},
-        }
-        assert not models.Book.objects.exists()
-    else:
-        assert payload == {
-            "data": {"createBook": {"node": {"title": "Relay member"}, "errors": []}},
-        }
-        assert list(models.Book.objects.get().genres.values_list("pk", flat=True)) == [genre.pk]
+
+@pytest.mark.django_db
+def test_form_relay_m2m_member_the_target_hook_hides_is_refused() -> None:
+    """A Relay ``GlobalID`` M2M member the target type hides is the ``genres`` relation error.
+
+    The form's multi-relation decode checks every member against ``GenreNode.get_queryset``:
+    a hidden genre answers the relation's ``invalid`` error keyed ``genres`` and no book is
+    written. The same request over a visible genre attaches it
+    (``test_form_relay_m2m_member_the_target_hook_shows_is_attached``).
+    """
+    payload, _ = _create_book_with_relay_genre("Hidden genre")
+    assert payload == {
+        "data": {"createBook": {"node": None, "errors": [_relation_error("genres")]}},
+    }
+    assert not models.Book.objects.exists()
+
+
+@pytest.mark.django_db
+def test_form_relay_m2m_member_the_target_hook_shows_is_attached() -> None:
+    """A Relay ``GlobalID`` M2M member the target type shows is attached to the created book."""
+    payload, genre = _create_book_with_relay_genre("Shown")
+    assert payload == {
+        "data": {"createBook": {"node": {"title": "Relay member"}, "errors": []}},
+    }
+    assert list(models.Book.objects.get().genres.values_list("pk", flat=True)) == [genre.pk]
 
 
 @pytest.mark.django_db
@@ -415,20 +437,23 @@ def _loan_schema() -> tuple[DjangoSchema, type[DjangoType], type[DjangoType]]:
     return _schema(Mutation), LoanNode, PatronNode
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("value", ["omitted", "supplied", "missing"])
-def test_form_fk_name_key_preserves_omission_and_checks_a_supplied_target(value: str) -> None:
-    """An omitted name-keyed FK survives, a supplied FK changes, and a missing target writes nothing."""
+def _update_loan(
+    patron_offset: int | None,
+) -> tuple[JSONObject, models.Loan, list[str]]:
+    """Update a ``Previous patron`` loan's note, ``patronId`` naming ``Selected patron``'s pk.
+
+    ``patron_offset`` ``None`` omits ``patronId``; otherwise it is added to that pk. Returns the
+    payload, the refreshed loan and the ``UPDATE`` statements naming ``library_loan``.
+    """
     book = _book()
     previous = models.Patron.objects.create(name="Previous patron")
     selected = models.Patron.objects.create(name="Selected patron")
     loan = models.Loan.objects.create(book=book, patron=previous, note="Original")
     schema, loan_type, patron_type = _loan_schema()
     data: dict[str, object] = {"note": "Renamed"}
-    if value != "omitted":
+    if patron_offset is not None:
         assert selected.pk is not None
-        target_pk = selected.pk + 1000 if value == "missing" else selected.pk
-        data["patronId"] = global_id_for(patron_type, target_pk)
+        data["patronId"] = global_id_for(patron_type, selected.pk + patron_offset)
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
@@ -436,23 +461,44 @@ def test_form_fk_name_key_preserves_omission_and_checks_a_supplied_target(value:
             "node{ note } errors{ field messages codes path } } }",
             {"id": global_id_for(loan_type, loan.pk), "d": data},
         )
-    expected: JSONObject = (
-        {"node": None, "errors": [_relation_error("patronId")]}
-        if value == "missing"
-        else {"node": {"note": "Renamed"}, "errors": []}
-    )
-    assert payload == {"data": {"updateLoan": expected}}
     loan.refresh_from_db()
-    assert loan.note == ("Original" if value == "missing" else "Renamed")
-    assert read_attr(loan, "patron_id") == (selected.pk if value == "supplied" else previous.pk)
     assert read_attr(loan, "book_id") == book.pk
-    if value == "missing":
-        assert not [
-            query["sql"]
-            for query in captured.captured_queries
-            if query["sql"].lstrip().upper().startswith("UPDATE")
-            and '"library_loan"' in query["sql"]
-        ]
+    updates = [
+        query["sql"]
+        for query in captured.captured_queries
+        if query["sql"].lstrip().upper().startswith("UPDATE") and '"library_loan"' in query["sql"]
+    ]
+    return payload, loan, updates
+
+
+@pytest.mark.django_db
+def test_form_fk_name_key_omitted_keeps_the_stored_relation() -> None:
+    """An omitted name-keyed FK survives a note-only update."""
+    payload, loan, _ = _update_loan(None)
+    assert payload == {"data": {"updateLoan": {"node": {"note": "Renamed"}, "errors": []}}}
+    assert loan.note == "Renamed"
+    assert loan.patron.name == "Previous patron"
+
+
+@pytest.mark.django_db
+def test_form_fk_name_key_supplied_changes_the_relation() -> None:
+    """A supplied name-keyed FK replaces the stored relation."""
+    payload, loan, _ = _update_loan(0)
+    assert payload == {"data": {"updateLoan": {"node": {"note": "Renamed"}, "errors": []}}}
+    assert loan.note == "Renamed"
+    assert loan.patron.name == "Selected patron"
+
+
+@pytest.mark.django_db
+def test_form_fk_name_key_naming_a_missing_target_writes_nothing() -> None:
+    """A supplied name-keyed FK no row holds is the ``patronId`` relation error, no loan update."""
+    payload, loan, updates = _update_loan(1000)
+    assert payload == {
+        "data": {"updateLoan": {"node": None, "errors": [_relation_error("patronId")]}},
+    }
+    assert loan.note == "Original"
+    assert loan.patron.name == "Previous patron"
+    assert updates == [], updates
 
 
 def _shelf_schema(*, read_bound_initial: bool) -> tuple[DjangoSchema, type[DjangoType]]:
@@ -565,36 +611,48 @@ def _pick_schema() -> tuple[DjangoSchema, type[DjangoType]]:
     return _schema(Mutation), GenreNode
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("value", ["saved", "missing"])
-def test_plain_form_relation_decode_refusal_skips_the_write_and_returns_not_ok(value: str) -> None:
-    """A valid relation reaches the consumer write; a missing one returns its field error first."""
+def _pick_genre(pk_offset: int) -> tuple[JSONObject, list[str]]:
+    """Pick the ``Picked genre``'s pk plus ``pk_offset`` through a plain form.
+
+    Its ``perform_mutate`` stores a branch named after the picked genre. Returns the payload
+    and the ``INSERT`` statements naming ``library_branch``.
+    """
     genre = models.Genre.objects.create(name="Picked genre")
     schema, genre_type = _pick_schema()
     assert genre.pk is not None
-    pk = genre.pk + 1000 if value == "missing" else genre.pk
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
             "mutation($d: PickFormInput!){ pick(data:$d){ ok errors{ field messages codes path } } }",
-            {"d": {"genreId": global_id_for(genre_type, pk)}},
+            {"d": {"genreId": global_id_for(genre_type, genre.pk + pk_offset)}},
         )
-    expected: JSONObject = (
-        {"ok": False, "errors": [_relation_error("genreId")]}
-        if value == "missing"
-        else {"ok": True, "errors": []}
-    )
-    assert payload == {"data": {"pick": expected}}
-    assert list(models.Branch.objects.values_list("name", flat=True)) == (
-        [] if value == "missing" else [genre.name]
-    )
     inserts = [
         query["sql"]
         for query in captured.captured_queries
         if query["sql"].lstrip().upper().startswith("INSERT")
         and '"library_branch"' in query["sql"]
     ]
-    assert len(inserts) == int(value == "saved"), inserts
+    return payload, inserts
+
+
+@pytest.mark.django_db
+def test_plain_form_saved_relation_reaches_the_consumer_write() -> None:
+    """A saved relation reaches the plain form's ``perform_mutate``, which writes once."""
+    payload, inserts = _pick_genre(0)
+    assert payload == {"data": {"pick": {"ok": True, "errors": []}}}
+    assert list(models.Branch.objects.values_list("name", flat=True)) == ["Picked genre"]
+    assert len(inserts) == 1, inserts
+
+
+@pytest.mark.django_db
+def test_plain_form_relation_decode_refusal_skips_the_write_and_returns_not_ok() -> None:
+    """A missing relation returns its field error and ``ok: false`` before any write."""
+    payload, inserts = _pick_genre(1000)
+    assert payload == {
+        "data": {"pick": {"ok": False, "errors": [_relation_error("genreId")]}},
+    }
+    assert list(models.Branch.objects.values_list("name", flat=True)) == []
+    assert inserts == [], inserts
 
 
 def _printing_schema(*, hides_empty: bool) -> DjangoSchema:
@@ -641,48 +699,78 @@ def _printing_schema(*, hides_empty: bool) -> DjangoSchema:
     return _schema(Mutation)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("member", ["hidden-empty", "visible-empty", "visible-text"])
-def test_form_raw_text_m2m_members_are_decoded_even_when_the_key_is_empty(member: str) -> None:
-    """An empty ISBN element is decoded like text: hidden refuses, visible attaches, never clears."""
+_SHOWN_ISBN = "9780000000268"
+
+
+def _create_printing_bound_with(
+    isbn: str,
+    *,
+    hides_empty: bool,
+) -> tuple[JSONObject, CaptureQueriesContext]:
+    """Create a printing of the shown edition, ``boundWith`` the edition keyed ``isbn``.
+
+    Stores an edition keyed ``""`` and one keyed ``_SHOWN_ISBN``; with ``hides_empty`` the
+    edition type's hook hides the empty key. Returns the payload and the captured queries.
+    """
     publisher = models.Publisher.objects.create(name="Form publisher", house_code="FORM")
-    empty = models.Edition.objects.create(isbn_13="", isbn_10="0000000000", publisher=publisher)
-    shown = models.Edition.objects.create(isbn_13="9780000000268", publisher=publisher)
-    schema = _printing_schema(hides_empty=member == "hidden-empty")
-    selected = shown.pk if member == "visible-text" else empty.pk
+    _ = models.Edition.objects.create(isbn_13="", isbn_10="0000000000", publisher=publisher)
+    _ = models.Edition.objects.create(isbn_13=_SHOWN_ISBN, publisher=publisher)
+    schema = _printing_schema(hides_empty=hides_empty)
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
             "mutation($d: PrintingFormInput!){ createPrinting(data:$d){ "
             "node{ runSize } errors{ field messages codes path } } }",
-            {"d": {"editionId": shown.pk, "runSize": 1, "boundWith": [selected]}},
+            {"d": {"editionId": _SHOWN_ISBN, "runSize": 1, "boundWith": [isbn]}},
         )
-    expected: JSONObject = (
-        {"node": None, "errors": [_relation_error("boundWith")]}
-        if member == "hidden-empty"
-        else {"node": {"runSize": 1}, "errors": []}
-    )
-    assert payload == {"data": {"createPrinting": expected}}
-    assert list(models.Printing.objects.values_list("run_size", "edition_id")) == (
-        [] if member == "hidden-empty" else [(1, shown.pk)]
-    )
+    return payload, captured
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("isbn", ["", _SHOWN_ISBN], ids=["visible-empty", "visible-text"])
+def test_form_raw_text_m2m_members_are_decoded_even_when_the_key_is_empty(isbn: str) -> None:
+    """An empty ISBN element is decoded like text: a visible one attaches, never clears."""
+    payload, _ = _create_printing_bound_with(isbn, hides_empty=False)
+    assert payload == {"data": {"createPrinting": {"node": {"runSize": 1}, "errors": []}}}
+    assert list(models.Printing.objects.values_list("run_size", "edition_id")) == [
+        (1, _SHOWN_ISBN),
+    ]
     assert list(
         models.Printing.bound_with.through.objects.values_list("edition_id", flat=True),
-    ) == ([] if member == "hidden-empty" else [selected])
-    if member == "hidden-empty":
-        reads = [
-            query["sql"]
-            for query in captured.captured_queries
-            if query["sql"].lstrip().upper().startswith("SELECT")
-            and 'FROM "library_edition"' in query["sql"]
-        ]
-        assert len(reads) == 2 + post_lock_rereads(1), reads
-        assert not [
-            query["sql"]
-            for query in captured.captured_queries
-            if query["sql"].lstrip().upper().startswith("INSERT")
-            and '"library_printing"' in query["sql"]
-        ]
+    ) == [isbn]
+
+
+@pytest.mark.django_db
+def test_form_raw_text_m2m_member_with_a_hidden_empty_key_is_refused() -> None:
+    """An empty ISBN element the target hook hides is the ``boundWith`` error, nothing written.
+
+    The decode reads the edition table twice (plus the post-lock re-read where rows lock)
+    and inserts no printing.
+    """
+    payload, captured = _create_printing_bound_with("", hides_empty=True)
+    assert payload == {
+        "data": {"createPrinting": {"node": None, "errors": [_relation_error("boundWith")]}},
+    }
+    assert list(models.Printing.objects.values_list("run_size", "edition_id")) == []
+    assert (
+        list(
+            models.Printing.bound_with.through.objects.values_list("edition_id", flat=True),
+        )
+        == []
+    )
+    reads = [
+        query["sql"]
+        for query in captured.captured_queries
+        if query["sql"].lstrip().upper().startswith("SELECT")
+        and 'FROM "library_edition"' in query["sql"]
+    ]
+    assert len(reads) == 2 + post_lock_rereads(1), reads
+    assert not [
+        query["sql"]
+        for query in captured.captured_queries
+        if query["sql"].lstrip().upper().startswith("INSERT")
+        and '"library_printing"' in query["sql"]
+    ]
 
 
 def _nullable_relation_cleaning(

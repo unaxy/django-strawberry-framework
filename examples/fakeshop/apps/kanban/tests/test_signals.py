@@ -82,13 +82,19 @@ def test_done_card_requires_glossary_link_on_save() -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["delete", "move"], ids=["delete", "move"])
-def test_done_card_last_glossary_link_cannot_be_deleted_or_moved(operation: str) -> None:
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [("delete", "Cannot delete"), ("move", "Cannot move")],
+    ids=["delete", "move"],
+)
+def test_done_card_last_glossary_link_cannot_be_deleted_or_moved(
+    operation: str,
+    message: str,
+) -> None:
     card = _make_card(number=1, title="Protected glossary", status="done")
     link = card.glossary_links.get()
     if operation == "move":
         link.card = _make_card(number=2, title="Other card")
-    message = "Cannot delete" if operation == "delete" else "Cannot move"
     action = link.delete if operation == "delete" else partial(link.save, update_fields=["card"])
     with pytest.raises(ValidationError, match=message), transaction.atomic():
         action()

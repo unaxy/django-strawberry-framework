@@ -273,14 +273,37 @@ class _Cell:
         self.settings = dict(settings or {})
         self.database_zone = database_zone
 
-    def outcome(self, flavor: str) -> str:
-        """The outcome ``flavor`` answers on the database the suite runs on."""
-        sqlite, postgresql = self.outcomes[flavor]
-        return postgresql if connection.vendor == "postgresql" else sqlite
-
 
 def _every(sqlite: str, postgresql: str) -> dict[str, tuple[str, str]]:
     return dict.fromkeys(_FLAVORS, (sqlite, postgresql))
+
+
+def _on_backend(vendor: str) -> pytest.MarkDecorator:
+    """Run a row only on ``vendor``, whose own answer the row pins (read at collection)."""
+    return pytest.mark.skipif(
+        connection.vendor != vendor,
+        reason=f"pins the answer {vendor} gives",
+    )
+
+
+def _per_backend(
+    case_id: str,
+    sqlite: tuple[object, ...] | None,
+    postgresql: tuple[object, ...] | None,
+) -> list[object]:
+    """The rows one case adds to a table: one where both databases answer alike, else one each.
+
+    ``None`` leaves that database out of the table, its answer being the twin test's; a row
+    naming one database carries that database's skip mark.
+    """
+    if sqlite is not None and sqlite == postgresql:
+        return [pytest.param(*sqlite, id=case_id)]
+    answers = {"sqlite": sqlite, "postgresql": postgresql}
+    return [
+        pytest.param(*values, id=f"{case_id}-{vendor}", marks=_on_backend(vendor))
+        for vendor, values in answers.items()
+        if values is not None
+    ]
 
 
 _CELLS = {
@@ -361,13 +384,53 @@ _CELLS = {
     ),
 }
 
-_GRID = [
-    pytest.param(flavor, operation, name, id=f"{flavor}-{operation}-{name}")
-    for name, cell in _CELLS.items()
-    for flavor in _FLAVORS
-    if flavor in cell.outcomes
-    for operation in ("create", "update")
-]
+
+def _temporal_row(
+    flavor: str,
+    operation: str,
+    name: str,
+    outcome: str | None,
+    *,
+    stored: bool,
+) -> tuple[object, ...] | None:
+    """The table row ``outcome`` adds: ``None`` when it belongs to the other verdict's table.
+
+    A refusal row is ``(flavor, operation, name, outcome)``, a stored row
+    ``(flavor, operation, name)``.
+    """
+    if outcome is None or (outcome == _STORED) is not stored:
+        return None
+    return (
+        (flavor, operation, name)
+        if stored
+        else (
+            flavor,
+            operation,
+            name,
+            outcome,
+        )
+    )
+
+
+def _temporal_grid(*, stored: bool) -> list[object]:
+    """The grid's rows whose outcome on a database is, or is not, a stored write.
+
+    The connection's own ``TIME_ZONE`` is a SQLite / MySQL / Oracle setting PostgreSQL refuses
+    under ``USE_TZ``, so a cell naming one has no PostgreSQL row.
+    """
+    rows: list[object] = []
+    for name, cell in _CELLS.items():
+        for flavor, (sqlite, postgresql) in cell.outcomes.items():
+            on_postgresql = None if cell.database_zone is not None else postgresql
+            for operation in ("create", "update"):
+                rows.extend(
+                    _per_backend(
+                        f"{flavor}-{operation}-{name}",
+                        _temporal_row(flavor, operation, name, sqlite, stored=stored),
+                        _temporal_row(flavor, operation, name, on_postgresql, stored=stored),
+                    ),
+                )
+    return rows
 
 
 def _document(flavor: str, operation: str) -> tuple[str, str]:
@@ -414,20 +477,21 @@ def _variables(
     return {"id": str(specimen.pk), "data": {field: cell.value}}
 
 
-def _expected(
+#: The message and code each refused outcome answers.
+_REFUSALS = {
+    _REFUSED: (_UNSTORABLE, "invalid"),
+    _OVERFLOW: ("Datetime value out of range.", "overflow"),
+}
+
+
+def _refusal(
     flavor: str,
     root: str,
     outcome: str,
     cell: _Cell,
-    label: str,
-) -> dict[str, object]:
-    if outcome == _STORED:
-        return {"data": {root: {"result": {"label": label}, "errors": []}}}
-    message, code = (
-        (_UNSTORABLE, "invalid")
-        if outcome == _REFUSED
-        else ("Datetime value out of range.", "overflow")
-    )
+) -> JSONObject:
+    """The payload refusing the cell's input field with ``outcome``'s error, the result ``null``."""
+    message, code = _REFUSALS[outcome]
     field = _input_name(flavor, cell.field)
     error = {
         "field": field,
@@ -438,72 +502,116 @@ def _expected(
     return {"data": {root: {"result": None, "errors": [error]}}}
 
 
-def _assert_rows(
-    operation: str,
-    outcome: str,
-    specimen: models.ScalarSpecimen | None,
-    cell: _Cell,
-) -> None:
-    """A refusal writes nothing: no created row, the updated row's stored values kept.
+def _temporal_rows() -> list[tuple[object, ...]]:
+    """Every ``ScalarSpecimen``'s label and temporal columns, by label."""
+    return list(
+        models.ScalarSpecimen.objects.order_by("label").values_list(
+            "label",
+            "occurred_at",
+            "occurred_time",
+        ),
+    )
+
+
+def _kept_rows(specimen: models.ScalarSpecimen | None) -> list[tuple[object, ...]]:
+    """The rows a refusal leaves: none after a create, the seeded row's values after an update."""
+    return [] if specimen is None else [("stored", _STORED_AT, _STORED_TIME)]
+
+
+#: Each temporal input's column and the value the seeded row holds in it.
+_SEEDED_COLUMNS: dict[str, tuple[str, object]] = {
+    "occurredAt": ("occurred_at", _STORED_AT),
+    "occurredTime": ("occurred_time", _STORED_TIME),
+}
+
+
+def _rewritten_rows(cell: _Cell) -> list[tuple[object, bool]]:
+    """Each row's label and whether the cell's column holds a value other than the seeded one.
 
     Read under the suite's own settings, after the cell's configuration is restored.
     """
-    labels = list(models.ScalarSpecimen.objects.order_by("label").values_list("label", flat=True))
-    if operation == "create":
-        assert labels == (["written"] if outcome == _STORED else []), labels
-        return
-    assert specimen is not None
-    assert labels == ["stored"], labels
-    stored = models.ScalarSpecimen.objects.values("occurred_at", "occurred_time").get(
-        pk=specimen.pk,
+    column, seeded = _SEEDED_COLUMNS[cell.field]
+    rows: list[tuple[object, object]] = list(
+        models.ScalarSpecimen.objects.order_by("label").values_list("label", column),
     )
-    if outcome != _STORED:
-        assert stored == {"occurred_at": _STORED_AT, "occurred_time": _STORED_TIME}, stored
-        return
-    column = "occurred_at" if cell.field == "occurredAt" else "occurred_time"
-    original = _STORED_AT if column == "occurred_at" else _STORED_TIME
-    assert stored[column] != original, stored
+    return [(label, value != seeded) for label, value in rows]
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(("flavor", "operation", "name"), _GRID)
+@pytest.mark.parametrize(
+    (
+        "flavor",
+        "operation",
+        "name",
+        "outcome",
+    ),
+    _temporal_grid(stored=False),
+)
 def test_temporal_value_the_database_cannot_store_is_the_field_error(
     flavor: str,
     operation: str,
     name: str,
+    outcome: str,
 ) -> None:
     """Each flavor refuses a datetime or time the database cannot store as the field's error.
 
     The refusal is the in-band ``invalid`` ``FieldError`` keyed to the input field, the
     result slot ``null``, nothing created and an updated row's stored values kept, on
     every flavor, create and update. On PostgreSQL a UTC offset of 16:00 or more either
-    way, or a time's offset carrying a fraction of a second, is refused too. A value the
-    database stores (``in-range``, the serializer's naive projection under
-    ``USE_TZ = False``, the serializer's projection of an aware datetime onto the current
-    time zone, which drops any offset, and on PostgreSQL an aware time whose offset it
-    accepts) is written, and DRF's own ``overflow`` answer for an aware datetime it cannot
-    project onto the current time zone stands. The serializer flavor answers that
-    ``overflow`` error for every datetime DRF cannot place: a naive one made aware under a
-    non-UTC ``TIME_ZONE`` and an aware one projected onto UTC under ``USE_TZ = False``,
-    outside years 1..9999. The connection's own ``TIME_ZONE`` is a
-    SQLite / MySQL / Oracle setting, so that cell runs on SQLite only.
+    way, or a time's offset carrying a fraction of a second, is refused too. DRF's own
+    ``overflow`` answer for an aware datetime it cannot project onto the current time zone
+    stands, and the serializer flavor answers that ``overflow`` error for every datetime DRF
+    cannot place: a naive one made aware under a non-UTC ``TIME_ZONE`` and an aware one
+    projected onto UTC under ``USE_TZ = False``, outside years 1..9999. The connection's
+    own ``TIME_ZONE`` is a SQLite / MySQL / Oracle setting, so that cell runs on SQLite
+    only. The values each database stores are
+    ``test_temporal_value_the_database_stores_is_written``'s rows.
     """
     cell = _CELLS[name]
-    if cell.database_zone is not None and connection.vendor == "postgresql":
-        pytest.skip("DATABASES TIME_ZONE is refused under USE_TZ on PostgreSQL")
     specimen = None if operation == "create" else _seed()
     root, document = _document(flavor, operation)
     with _configured(cell.settings, cell.database_zone):
         payload = response_json(
             post_graphql(document, variables=_variables(flavor, operation, cell, specimen)),
         )
-    outcome = cell.outcome(flavor)
+
+    assert payload == _refusal(flavor, root, outcome, cell)
+    assert _temporal_rows() == _kept_rows(specimen)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("flavor", "operation", "name"), _temporal_grid(stored=True))
+def test_temporal_value_the_database_stores_is_written(
+    flavor: str,
+    operation: str,
+    name: str,
+) -> None:
+    """Each flavor writes a datetime or time the database stores, with empty ``errors``.
+
+    ``in-range``, the serializer's naive projection under ``USE_TZ = False``, the
+    serializer's projection of an aware datetime onto the current time zone, which drops any
+    offset, a datetime offset of 16:00 or more on SQLite, which projects it onto UTC, and on
+    PostgreSQL an aware time whose offset it accepts are written: the created row, or the
+    updated row's column, holds a value other than the seeded one.
+    """
+    cell = _CELLS[name]
+    specimen = None if operation == "create" else _seed()
+    root, document = _document(flavor, operation)
+    with _configured(cell.settings, cell.database_zone):
+        payload = response_json(
+            post_graphql(document, variables=_variables(flavor, operation, cell, specimen)),
+        )
     label = "written" if operation == "create" else "stored"
 
-    assert payload == _expected(flavor, root, outcome, cell, label)
-    _assert_rows(operation, outcome, specimen, cell)
+    assert payload == {"data": {root: {"result": {"label": label}, "errors": []}}}
+    assert _rewritten_rows(cell) == [(label, True)]
 
 
+#: The renamed input's aware time: SQLite cannot store it, PostgreSQL stores its wall clock.
+_RENAMED_AWARE_TIME = "09:30:00+02:00"
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite refuses an aware time")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
 def test_serializer_temporal_refusal_is_keyed_to_the_renamed_input(operation: str) -> None:
@@ -511,30 +619,54 @@ def test_serializer_temporal_refusal_is_keyed_to_the_renamed_input(operation: st
 
     ``clockTime`` writes ``occurred_time`` (DRF's ``source="occurred_time"``): an aware time
     SQLite cannot store is the ``invalid`` error under ``clockTime``, never under the column
-    name, with nothing written, and a naive time sent the same way is stored in the column.
-    PostgreSQL stores the aware time too, its offset being one the server accepts.
+    name, with nothing written.
     """
     specimen = None if operation == "create" else _seed()
     root, document = _document("serializer", operation)
-    refused = _Cell("occurredTime", "09:30:00+02:00", _every(_REFUSED, _STORED))
+    cell = _Cell("occurredTime", _RENAMED_AWARE_TIME, _every(_REFUSED, _STORED))
     payload = response_json(
-        post_graphql(document, variables=_variables("serializer", operation, refused, specimen)),
+        post_graphql(document, variables=_variables("serializer", operation, cell, specimen)),
     )
-    outcome = refused.outcome("serializer")
+
+    assert payload == _refusal("serializer", root, _REFUSED, cell)
+    assert _temporal_rows() == _kept_rows(specimen)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    ("sent", "written"),
+    [
+        pytest.param("11:15:00", datetime.time(11, 15), id="naive"),
+        pytest.param(
+            _RENAMED_AWARE_TIME,
+            datetime.time(9, 30),
+            id="aware-postgresql",
+            marks=_on_backend("postgresql"),
+        ),
+    ],
+)
+def test_serializer_renamed_temporal_input_writes_its_column(
+    operation: str,
+    sent: str,
+    written: datetime.time,
+) -> None:
+    """A time sent to the renamed ``clockTime`` is stored in ``occurred_time``.
+
+    A naive time is stored on every database, and PostgreSQL stores an aware one too, its
+    offset being one the server accepts, keeping its wall clock.
+    """
+    specimen = None if operation == "create" else _seed()
+    root, document = _document("serializer", operation)
+    cell = _Cell("occurredTime", sent, _every(_STORED, _STORED))
+    payload = response_json(
+        post_graphql(document, variables=_variables("serializer", operation, cell, specimen)),
+    )
     label = "written" if operation == "create" else "stored"
 
-    assert payload == _expected("serializer", root, outcome, refused, label)
-    if outcome == _REFUSED:
-        assert json_at(payload, "data", root, "errors", 0, "field") == "clockTime"
-    _assert_rows(operation, outcome, specimen, refused)
-
-    stored = _Cell("occurredTime", "11:15:00", _every(_STORED, _STORED))
-    models.ScalarSpecimen.objects.filter(label="written").delete()
-    written = response_json(
-        post_graphql(document, variables=_variables("serializer", operation, stored, specimen)),
-    )
-    assert written == _expected("serializer", root, _STORED, stored, label)
-    assert models.ScalarSpecimen.objects.get(label=label).occurred_time == datetime.time(11, 15)
+    assert payload == {"data": {root: {"result": {"label": label}, "errors": []}}}
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_time"))
+    assert rows == [(label, written)]
 
 
 #: A zero whose written exponent PostgreSQL's ``numeric_in`` refuses ("value overflows
@@ -618,73 +750,129 @@ _PRICE_CARRIED_PAST_THE_COLUMN = "9999999999999999.9999"
 _PRICE_STORED_AS_AN_INTEGER = "9999999999999995.0000"
 
 
+def _price_rows() -> list[tuple[object, ...]]:
+    """Every ``ScalarSpecimen``'s label and ``price``."""
+    return list(models.ScalarSpecimen.objects.values_list("label", "price"))
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="pins how SQLite stores a decimal")
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize(
-    ("price", "sqlite_reads_back", "read_back"),
+    "price",
     [
-        pytest.param(_PRICE_CARRIED_PAST_THE_COLUMN, False, None, id="carried-past-the-column"),
+        pytest.param(_PRICE_CARRIED_PAST_THE_COLUMN, id="carried-past-the-column"),
         pytest.param(
             _PRICE_STORED_AS_AN_INTEGER,
-            django.VERSION >= (6, 1),
-            Decimal("9999999999999996.0000"),
             id="stored-as-an-integer",
+            marks=pytest.mark.skipif(
+                django.VERSION >= (6, 1),
+                reason="Django 6.1 reads the stored integer back exactly",
+            ),
         ),
     ],
 )
-def test_decimal_sqlite_cannot_read_back_is_the_field_error(
-    operation: str,
-    price: str,
-    *,
-    sqlite_reads_back: bool,
-    read_back: Decimal | None,
-) -> None:
+def test_decimal_sqlite_cannot_read_back_is_the_field_error(operation: str, price: str) -> None:
     """A decimal SQLite stores as a value the re-fetch cannot read back is the field's error.
 
     ``price``'s ``DecimalValidator`` passes each value, which SQLite stores as an integer or
     the nearest double. The re-fetch would read it back through Django's converter, which
     quantizes it to the column's digits and raises ``InvalidOperation`` for a digit the
-    double carried into, a masked top-level error with the write rolled back. The write
+    double carried into (``9999999999999999.9999`` stored as ``10000000000000000``, and on
+    Django 5.2 / 6.0, which round an integer to 15 digits, ``9999999999999995.0000`` stored
+    as ``9999999999999996``), a masked top-level error with the write rolled back. The write
     decode answers ``price``'s ``invalid`` error instead, nothing created and an updated
-    row's ``price`` kept. A value the converter reads back is written, as is every value on
-    PostgreSQL, whose ``numeric`` keeps the decimal's own digits.
+    row's ``price`` kept. The values a database reads back are
+    ``test_decimal_the_database_reads_back_is_written``'s rows.
     """
     root, payload, specimen = _write_price(operation, price)
 
-    rows = list(models.ScalarSpecimen.objects.values_list("label", "price"))
-    if connection.vendor == "sqlite" and not sqlite_reads_back:
-        assert payload == _field_refusal(root, "price", _UNSTORABLE)
-        assert rows == ([] if specimen is None else [("stored", _STORED_PRICE)])
-        return
+    assert payload == _field_refusal(root, "price", _UNSTORABLE)
+    assert _price_rows() == ([] if specimen is None else [("stored", _STORED_PRICE)])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    ("price", "read_back"),
+    [
+        pytest.param(
+            _PRICE_CARRIED_PAST_THE_COLUMN,
+            Decimal(_PRICE_CARRIED_PAST_THE_COLUMN),
+            id="carried-past-the-column-postgresql",
+            marks=_on_backend("postgresql"),
+        ),
+        pytest.param(
+            _PRICE_STORED_AS_AN_INTEGER,
+            Decimal(_PRICE_STORED_AS_AN_INTEGER),
+            id="stored-as-an-integer-postgresql",
+            marks=_on_backend("postgresql"),
+        ),
+        pytest.param(
+            _PRICE_STORED_AS_AN_INTEGER,
+            Decimal("9999999999999996.0000"),
+            id="stored-as-an-integer-sqlite",
+            marks=[
+                _on_backend("sqlite"),
+                pytest.mark.skipif(
+                    django.VERSION < (6, 1),
+                    reason="Django 5.2 / 6.0 round the stored integer to 15 digits",
+                ),
+            ],
+        ),
+    ],
+)
+def test_decimal_the_database_reads_back_is_written(
+    operation: str,
+    price: str,
+    read_back: Decimal,
+) -> None:
+    """A decimal the re-fetch reads back is written and stored as the database keeps it.
+
+    PostgreSQL's ``numeric`` keeps the decimal's own digits. SQLite stores
+    ``9999999999999995.0000`` as the integer ``9999999999999996``, which Django 6.1 reads
+    back exactly.
+    """
+    root, payload, specimen = _write_price(operation, price)
     label = "written" if specimen is None else "stored"
+
     assert payload == {"data": {root: {"result": {"label": label}, "errors": []}}}
-    stored = Decimal(price) if connection.vendor == "postgresql" else read_back
-    assert rows == [(label, stored)]
+    assert _price_rows() == [(label, read_back)]
 
 
 _MOUNT = SchemaMount(__name__, "graphql/", async_route="graphql-async/")
 urlpatterns = _MOUNT.urlpatterns
 
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("flavor", "name"),
-    [
-        pytest.param("model", "before-year-one", id="model"),
-        pytest.param("form", "past-year-9999", id="form"),
-        pytest.param("serializer", "aware-time", id="serializer"),
-        pytest.param("model", "datetime-offset-16", id="model-utc-offset"),
-    ],
+#: ``(flavor, cell name, id)``: the grid cells the async pipeline writes.
+_ASYNC_CELLS = (
+    ("model", "before-year-one", "model"),
+    ("form", "past-year-9999", "form"),
+    ("serializer", "aware-time", "serializer"),
+    ("model", "datetime-offset-16", "model-utc-offset"),
 )
-async def test_async_write_holds_the_same_temporal_rule(flavor: str, name: str) -> None:
-    """The async pipeline answers a temporal value the database cannot store the same way.
 
-    Each flavor's async surface runs the sync write body under ``sync_to_async``, so the
-    create over ``/graphql-async/`` is the same field error with nothing written (an
-    aware time whose offset PostgreSQL accepts stores there, and a datetime offset of
-    16:00, which SQLite projects onto UTC, stores on SQLite).
+
+def _create_row(row: tuple[object, ...] | None) -> tuple[object, ...] | None:
+    """A grid row without its operation, every async row being a create."""
+    return None if row is None else (row[0], *row[2:])
+
+
+def _async_grid(*, stored: bool) -> list[object]:
+    """The async cells' rows whose outcome on a database is, or is not, a stored write.
+
+    A refusal row is ``(flavor, name, outcome)``, a stored row ``(flavor, name)``.
     """
-    cell = _CELLS[name]
+    rows: list[object] = []
+    for flavor, name, case_id in _ASYNC_CELLS:
+        sqlite, postgresql = _CELLS[name].outcomes[flavor]
+        sqlite_row = _temporal_row(flavor, "create", name, sqlite, stored=stored)
+        postgresql_row = _temporal_row(flavor, "create", name, postgresql, stored=stored)
+        rows.extend(_per_backend(case_id, _create_row(sqlite_row), _create_row(postgresql_row)))
+    return rows
+
+
+async def _async_create(flavor: str, cell: _Cell) -> tuple[str, JSONObject]:
+    """Create through ``flavor``'s async surface over ``/graphql-async/``: root and payload."""
     root, document = _document(flavor, "create")
     with _MOUNT.serving(config_schema.schema):
         result = await AsyncTestClient().query(
@@ -693,11 +881,44 @@ async def test_async_write_holds_the_same_temporal_rule(flavor: str, name: str) 
             assert_no_errors=False,
             url="/graphql-async/",
         )
-    payload = response_json(result.response)
-    outcome = cell.outcome(flavor)
+    return root, response_json(result.response)
 
-    assert payload == _expected(flavor, root, outcome, cell, "written")
-    await sync_to_async(_assert_rows)("create", outcome, None, cell)
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("flavor", "name", "outcome"), _async_grid(stored=False))
+async def test_async_write_holds_the_same_temporal_rule(
+    flavor: str,
+    name: str,
+    outcome: str,
+) -> None:
+    """The async pipeline answers a temporal value the database cannot store the same way.
+
+    Each flavor's async surface runs the sync write body under ``sync_to_async``, so the
+    create over ``/graphql-async/`` is the same field error with nothing
+    written. The async writes each database stores are
+    ``test_async_write_stores_what_the_database_stores``'s rows.
+    """
+    cell = _CELLS[name]
+    root, payload = await _async_create(flavor, cell)
+
+    assert payload == _refusal(flavor, root, outcome, cell)
+    assert await sync_to_async(_temporal_rows)() == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("flavor", "name"), _async_grid(stored=True))
+async def test_async_write_stores_what_the_database_stores(flavor: str, name: str) -> None:
+    """The async pipeline writes a temporal value the database stores.
+
+    An aware time whose offset PostgreSQL accepts stores there, and a datetime offset of
+    16:00, which SQLite projects onto UTC, stores on SQLite: the create over
+    ``/graphql-async/`` writes the row.
+    """
+    cell = _CELLS[name]
+    root, payload = await _async_create(flavor, cell)
+
+    assert payload == {"data": {root: {"result": {"label": "written"}, "errors": []}}}
+    assert await sync_to_async(_rewritten_rows)(cell) == [("written", True)]
 
 
 #: The split-stamp form surfaces: create and update root fields and their input types.
@@ -814,24 +1035,21 @@ def _field_refusal(root: str, field: str, message: str) -> JSONObject:
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize(
-    ("zone", "sent", "outcome"),
+    ("zone", "sent"),
     [
-        pytest.param("UTC", "0001-01-01T00:30:00+01:00", _REFUSED, id="utc-before-year-one"),
-        pytest.param("UTC", "9999-12-31T23:30:00-01:00", _REFUSED, id="utc-past-year-9999"),
+        pytest.param("UTC", "0001-01-01T00:30:00+01:00", id="utc-before-year-one"),
+        pytest.param("UTC", "9999-12-31T23:30:00-01:00", id="utc-past-year-9999"),
         pytest.param(
             "America/New_York",
             "0001-01-01T00:30:00+00:00",
-            _REFUSED,
             id="new-york-year-one-in-utc",
         ),
-        pytest.param("UTC", "0001-01-01T00:30:00+00:00", _STORED, id="utc-year-one-in-utc"),
     ],
 )
 def test_split_datetime_the_current_time_zone_cannot_present_is_the_field_error(
     operation: str,
     zone: str,
     sent: str,
-    outcome: str,
 ) -> None:
     """A datetime whose wall clock in the current time zone leaves years 1..9999 is refused.
 
@@ -839,38 +1057,52 @@ def test_split_datetime_the_current_time_zone_cannot_present_is_the_field_error(
     date and time, which it cannot do for one whose wall clock there falls in year 0 or
     10000: the ``occurredAt`` ``invalid`` ``FieldError`` ("Enter a value the current time
     zone can represent."), nothing created and an updated row kept, even for
-    ``0001-01-01T00:30:00+00:00``, which the database stores under ``UTC``.
+    ``0001-01-01T00:30:00+00:00``, which the database stores under ``UTC``
+    (``test_split_datetime_the_current_time_zone_presents_is_written``).
     """
     with override_settings(TIME_ZONE=zone):
         root, payload, specimen = _split_write(operation, {"occurredAt": sent})
-    label = "written" if operation == "create" else "stored"
-    sent_at = datetime.datetime.fromisoformat(sent)
-    stored = outcome == _STORED
 
-    if stored:
-        assert payload == {
-            "data": {
-                root: {"result": {"label": label, "occurredAt": sent}, "errors": []},
-            },
-        }
-    else:
-        assert payload == _field_refusal(root, "occurredAt", _UNREPRESENTABLE_IN_ZONE)
+    assert payload == _field_refusal(root, "occurredAt", _UNREPRESENTABLE_IN_ZONE)
     rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
-    if specimen is None:
-        assert rows == ([(label, sent_at)] if stored else []), rows
-    else:
-        assert rows == [(label, sent_at if stored else _STORED_AT)], rows
+    assert rows == ([] if specimen is None else [("stored", _STORED_AT)]), rows
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("year", [2024, 2050])
-def test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error(
-    year: int,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A consumer's signed 32-bit epoch widget can overflow on a valid current-zone datetime."""
-    stamp = _SENT_AT.replace(year=year)
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_split_datetime_the_current_time_zone_presents_is_written(operation: str) -> None:
+    """A year-one datetime whose wall clock ``UTC`` presents is split and stored.
+
+    Under ``UTC`` the wall clock of ``0001-01-01T00:30:00+00:00`` stays in year 1, so the
+    split widget splits it and the create or update stores it.
+    """
+    sent = "0001-01-01T00:30:00+00:00"
+    with override_settings(TIME_ZONE="UTC"):
+        root, payload, _specimen = _split_write(operation, {"occurredAt": sent})
+    label = "written" if operation == "create" else "stored"
+
+    assert payload == {
+        "data": {root: {"result": {"label": label, "occurredAt": sent}, "errors": []}},
+    }
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
+    assert rows == [(label, datetime.datetime.fromisoformat(sent))], rows
+
+
+#: The create the epoch-widget holder mount posts.
+_EPOCH_DOCUMENT = (
+    "mutation Write($data: EpochFormInput!) { createEpoch(data: $data) "
+    "{ result { label occurredAt } errors { field messages codes path } } }"
+)
+
+
+def _epoch_write(
+    stamp: datetime.datetime,
+) -> tuple[JSONObject, list[datetime.datetime], list[OverflowError]]:
+    """Create ``stamp`` through a consumer's signed 32-bit epoch split widget on a holder mount.
+
+    Returns the payload, every value the widget's ``decompress`` was handed and every
+    ``OverflowError`` it raised.
+    """
     decompressed: list[datetime.datetime] = []
     widget_errors: list[OverflowError] = []
 
@@ -925,44 +1157,83 @@ def test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration
         types=[EpochNode],
         config=strawberry_config(),
     )
-    document = (
-        "mutation Write($data: EpochFormInput!) { createEpoch(data: $data) "
-        "{ result { label occurredAt } errors { field messages codes path } } }"
-    )
-    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
     with _MOUNT.serving(schema, USE_TZ=True, TIME_ZONE="UTC"), timezone.override("UTC"):
         payload = response_json(
             post_graphql(
-                document,
+                _EPOCH_DOCUMENT,
                 variables={"data": {**_CREATE_DATA, "occurredAt": stamp.isoformat()}},
             ),
         )
+    return payload, decompressed, widget_errors
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A consumer's signed 32-bit epoch widget can overflow on a valid current-zone datetime.
+
+    ``2050`` is past the widget's 32-bit epoch while ``UTC`` presents it, so the widget's
+    ``OverflowError`` is a ``ConfigurationError`` chained to it and naming the widget's part
+    keys, masked over HTTP with nothing written, after one widget call. The in-range epoch is
+    ``test_a_custom_widget_on_an_in_range_datetime_writes_it``.
+    """
+    stamp = _SENT_AT.replace(year=2050)
+    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
+
+    payload, decompressed, widget_errors = _epoch_write(stamp)
+    correlation_id = json_at(payload, "errors", 0, "extensions", "correlationId")
 
     assert decompressed == [stamp]
-    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
-    if year == 2024:
-        assert payload == {
-            "data": {
-                "createEpoch": {
-                    "result": {"label": "written", "occurredAt": stamp.isoformat()},
-                    "errors": [],
-                },
+    assert list(models.ScalarSpecimen.objects.values_list("label", "occurred_at")) == []
+    assert isinstance(correlation_id, str), payload
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "An unexpected error occurred.",
+                "locations": [{"line": 1, "column": _EPOCH_DOCUMENT.index("createEpoch") + 1}],
+                "path": ["createEpoch"],
+                "extensions": {"correlationId": correlation_id},
             },
-        }
-        assert rows == [("written", stamp)]
-        assert widget_errors == []
-    else:
-        assert rows == []
-        assert payload["data"] is None
-        assert json_at(payload, "errors", 0, "message") == "An unexpected error occurred."
-        [logged] = [
-            record.exc_info[1]
-            for record in caplog.records
-            if record.name == "django_strawberry_framework" and record.exc_info is not None
-        ]
-        assert isinstance(logged, ConfigurationError), logged
-        assert logged.__cause__ is widget_errors[0]
-        assert "'occurred_at_0', 'occurred_at_1'" in str(logged)
+        ],
+    }
+    [logged] = [
+        record.exc_info[1]
+        for record in caplog.records
+        if record.name == "django_strawberry_framework" and record.exc_info is not None
+    ]
+    assert isinstance(logged, ConfigurationError), logged
+    assert logged.__cause__ is widget_errors[0]
+    assert "'occurred_at_0', 'occurred_at_1'" in str(logged)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_a_custom_widget_on_an_in_range_datetime_writes_it() -> None:
+    """A consumer's signed 32-bit epoch widget splits an in-range datetime, which is stored.
+
+    ``2024`` fits the widget's epoch: one widget call, no ``OverflowError``, and the create
+    writes the datetime sent.
+    """
+    stamp = _SENT_AT.replace(year=2024)
+
+    payload, decompressed, widget_errors = _epoch_write(stamp)
+
+    assert decompressed == [stamp]
+    assert payload == {
+        "data": {
+            "createEpoch": {
+                "result": {"label": "written", "occurredAt": stamp.isoformat()},
+                "errors": [],
+            },
+        },
+    }
+    assert list(models.ScalarSpecimen.objects.values_list("label", "occurred_at")) == [
+        ("written", stamp),
+    ]
+    assert widget_errors == []
 
 
 @pytest.mark.django_db
@@ -1035,24 +1306,10 @@ def test_a_disabled_split_datetime_ignores_a_datetime_the_zone_cannot_present() 
 _YEAR_ONE_IN_UTC = datetime.datetime(1, 1, 1, 0, 30, tzinfo=datetime.timezone.utc)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("zone", "outcome"),
-    [
-        pytest.param("America/New_York", _REFUSED, id="new-york"),
-        pytest.param("UTC", _STORED, id="utc"),
-    ],
-)
-def test_split_update_omitting_a_stored_datetime_the_zone_cannot_present_is_the_field_error(
-    zone: str,
-    outcome: str,
-) -> None:
-    """An update omitting ``occurredAt`` over a stored value the zone cannot split is refused.
+def _update_omitting_split_datetime(zone: str) -> tuple[str, JSONObject]:
+    """Rename a row storing ``_YEAR_ONE_IN_UTC`` through the split form under ``zone``.
 
-    The update binds the stored ``0001-01-01T00:30:00+00:00`` through the split widget like
-    a value sent, so under ``America/New_York``, where its wall clock falls in year 0, the
-    update is the ``occurredAt`` ``invalid`` ``FieldError`` and the row is kept: the caller
-    supplies a valid replacement in the same request. Under ``UTC`` the update keeps it.
+    The update omits ``occurredAt``; returns the root field and the payload.
     """
     specimen = _seed()
     models.ScalarSpecimen.objects.filter(pk=specimen.pk).update(occurred_at=_YEAR_ONE_IN_UTC)
@@ -1063,16 +1320,41 @@ def test_split_update_omitting_a_stored_datetime_the_zone_cannot_present_is_the_
     )
     variables = {"id": str(specimen.pk), "data": {"label": "renamed"}}
     with override_settings(TIME_ZONE=zone):
-        payload = response_json(post_graphql(document, variables=variables))
-    kept = outcome == _STORED
+        return update_field, response_json(post_graphql(document, variables=variables))
 
-    if kept:
-        result = {"label": "renamed", "occurredAt": _YEAR_ONE_IN_UTC.isoformat()}
-        assert payload == {"data": {update_field: {"result": result, "errors": []}}}
-    else:
-        assert payload == _field_refusal(update_field, "occurredAt", _UNREPRESENTABLE_IN_ZONE)
+
+@pytest.mark.django_db
+def test_split_update_omitting_a_stored_datetime_the_zone_cannot_present_is_the_field_error() -> (
+    None
+):
+    """An update omitting ``occurredAt`` over a stored value the zone cannot split is refused.
+
+    The update binds the stored ``0001-01-01T00:30:00+00:00`` through the split widget like
+    a value sent, so under ``America/New_York``, where its wall clock falls in year 0, the
+    update is the ``occurredAt`` ``invalid`` ``FieldError`` and the row is kept: the caller
+    supplies a valid replacement in the same request. Under ``UTC`` the update keeps it
+    (``test_split_update_omitting_a_stored_datetime_the_zone_presents_keeps_it``).
+    """
+    update_field, payload = _update_omitting_split_datetime("America/New_York")
+
+    assert payload == _field_refusal(update_field, "occurredAt", _UNREPRESENTABLE_IN_ZONE)
     rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
-    assert rows == [("renamed" if kept else "stored", _YEAR_ONE_IN_UTC)], rows
+    assert rows == [("stored", _YEAR_ONE_IN_UTC)], rows
+
+
+@pytest.mark.django_db
+def test_split_update_omitting_a_stored_datetime_the_zone_presents_keeps_it() -> None:
+    """Under ``UTC`` an update omitting ``occurredAt`` keeps a stored year-one datetime.
+
+    The stored ``0001-01-01T00:30:00+00:00`` splits under ``UTC``, so the update renames the
+    row and keeps the datetime.
+    """
+    update_field, payload = _update_omitting_split_datetime("UTC")
+
+    result = {"label": "renamed", "occurredAt": _YEAR_ONE_IN_UTC.isoformat()}
+    assert payload == {"data": {update_field: {"result": result, "errors": []}}}
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
+    assert rows == [("renamed", _YEAR_ONE_IN_UTC)], rows
 
 
 #: The day-instant form surface: create and update root fields and their input types.
@@ -1108,19 +1390,8 @@ def _day_instant_write(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(
-    ("zone", "day", "stored_day"),
-    [
-        pytest.param("America/New_York", "0001-01-01", None, id="new-york-year-one"),
-        pytest.param("UTC", "0001-01-01", "0001-01-01", id="utc-year-one"),
-        pytest.param("America/New_York", "2021-06-15", "2021-06-14", id="new-york-in-range"),
-    ],
-)
 def test_clean_hook_datetime_the_date_column_cannot_store_is_the_field_error(
     operation: str,
-    zone: str,
-    day: str,
-    stored_day: str | None,
 ) -> None:
     """A ``clean_<field>`` hook's aware datetime whose date leaves years 1..9999 is refused.
 
@@ -1129,26 +1400,46 @@ def test_clean_hook_datetime_the_date_column_cannot_store_is_the_field_error(
     Django's own conversion of it inside ``is_valid()`` would raise ``OverflowError`` where
     that date falls in year 0 (``0001-01-01`` under ``America/New_York``), so the mutation is
     the ``occurredOn`` ``invalid`` ``FieldError`` ("Enter a value the database can
-    represent.") before that conversion, with nothing created and an updated row kept. Under
-    ``UTC`` the date is stored, and an in-range day is stored as its date in the default time
-    zone (``2021-06-14``).
+    represent.") before that conversion, with nothing created and an updated row kept. The
+    dates stored are ``test_clean_hook_datetime_the_date_column_stores_is_written``'s rows.
+    """
+    with override_settings(TIME_ZONE="America/New_York"):
+        root, payload, specimen = _day_instant_write(operation, "0001-01-01")
+
+    assert payload == _field_refusal(root, "occurredOn", _UNSTORABLE)
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_on"))
+    assert rows == ([] if specimen is None else [("stored", datetime.date(2020, 1, 2))]), rows
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    ("zone", "day", "stored_day"),
+    [
+        pytest.param("UTC", "0001-01-01", "0001-01-01", id="utc-year-one"),
+        pytest.param("America/New_York", "2021-06-15", "2021-06-14", id="new-york-in-range"),
+    ],
+)
+def test_clean_hook_datetime_the_date_column_stores_is_written(
+    operation: str,
+    zone: str,
+    day: str,
+    stored_day: str,
+) -> None:
+    """A ``clean_<field>`` hook's aware datetime is stored as its date in the default time zone.
+
+    Under ``UTC`` the midnight of ``0001-01-01`` is stored as that date, and under
+    ``America/New_York`` the midnight UTC of an in-range day is stored as the day before.
     """
     with override_settings(TIME_ZONE=zone):
-        root, payload, specimen = _day_instant_write(operation, day)
+        root, payload, _specimen = _day_instant_write(operation, day)
     label = "written" if operation == "create" else "stored"
 
-    if stored_day is None:
-        assert payload == _field_refusal(root, "occurredOn", _UNSTORABLE)
-    else:
-        assert payload == {
-            "data": {root: {"result": {"label": label, "occurredOn": stored_day}, "errors": []}},
-        }
+    assert payload == {
+        "data": {root: {"result": {"label": label, "occurredOn": stored_day}, "errors": []}},
+    }
     rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_on"))
-    if stored_day is not None:
-        expected = [(label, datetime.date.fromisoformat(stored_day))]
-    else:
-        expected = [] if specimen is None else [(label, specimen.occurred_on)]
-    assert rows == expected, rows
+    assert rows == [(label, datetime.date.fromisoformat(stored_day))], rows
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1344,51 +1635,88 @@ _MODEL_CREATE_SUCCESS: JSONObject = {
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-def test_omitting_empty_value_default_field_succeeds_on_create_and_update(operation: str) -> None:
-    """Create and update leave an omitted JSON default out of client-input validation."""
-    specimen = None if operation == "create" else _seed()
-    root, document = _document("model", operation)
-    variables: dict[str, object] = (
-        {"data": _CREATE_DATA} if specimen is None else {"id": str(specimen.pk), "data": {}}
-    )
-    label = "written" if operation == "create" else "stored"
+def test_omitting_empty_value_default_field_succeeds_on_create() -> None:
+    """A create leaves an omitted JSON default out of client-input validation.
 
-    response = post_graphql(document, variables=variables)
+    ``payload`` takes its ``{}`` default, which client-input validation would refuse as blank.
+    """
+    root, document = _document("model", "create")
+
+    response = post_graphql(document, variables={"data": _CREATE_DATA})
 
     assert response.status_code == 200
-    assert response_json(response) == {"data": {root: {"result": {"label": label}, "errors": []}}}
-    assert list(models.ScalarSpecimen.objects.values_list("label", "payload")) == [(label, {})]
-    if specimen is not None:
-        assert models.ScalarSpecimen.objects.get().pk == specimen.pk
+    assert response_json(response) == {
+        "data": {root: {"result": {"label": "written"}, "errors": []}},
+    }
+    assert list(models.ScalarSpecimen.objects.values_list("label", "payload")) == [
+        ("written", {}),
+    ]
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
+def test_omitting_empty_value_default_field_succeeds_on_update() -> None:
+    """An update leaves an omitted JSON default out of client-input validation.
+
+    The seeded row keeps its ``{}`` ``payload`` and is the row updated: no other row exists.
+    """
+    specimen = _seed()
+    root, document = _document("model", "update")
+
+    response = post_graphql(document, variables={"id": str(specimen.pk), "data": {}})
+
+    assert response.status_code == 200
+    assert response_json(response) == {
+        "data": {root: {"result": {"label": "stored"}, "errors": []}},
+    }
+    assert list(models.ScalarSpecimen.objects.values_list("pk", "label", "payload")) == [
+        (specimen.pk, "stored", {}),
+    ]
+
+
+#: A naive ``occurredAt`` and the instant it names in ``America/New_York``.
+_NAIVE_SENT = "2021-06-15T09:30:00"
+_NAIVE_AT_NEW_YORK = datetime.datetime(2021, 6, 15, 13, 30, tzinfo=datetime.timezone.utc)
+
+
+@pytest.mark.django_db
 @override_settings(USE_TZ=True, TIME_ZONE="UTC")
 @timezone.override(ZoneInfo("America/New_York"))
-def test_naive_datetime_input_is_made_timezone_aware_on_create_and_update(operation: str) -> None:
-    """Both writes store a naive datetime at the current zone's instant without a warning."""
-    specimen = None if operation == "create" else _seed()
-    root, document = _document("model", operation)
-    value = "2021-06-15T09:30:00"
-    variables = (
-        {"data": {**_CREATE_DATA, "occurredAt": value}}
-        if specimen is None
-        else {"id": str(specimen.pk), "data": {"occurredAt": value}}
+def test_naive_datetime_input_is_made_timezone_aware_on_create() -> None:
+    """A create stores a naive datetime at the current zone's instant without a warning."""
+    root, document = _document("model", "create")
+
+    response = post_graphql(
+        document,
+        variables={"data": {**_CREATE_DATA, "occurredAt": _NAIVE_SENT}},
     )
-    label = "written" if operation == "create" else "stored"
+
+    assert response.status_code == 200
+    assert response_json(response) == {
+        "data": {root: {"result": {"label": "written"}, "errors": []}},
+    }
+    assert list(models.ScalarSpecimen.objects.values_list("label", "occurred_at")) == [
+        ("written", _NAIVE_AT_NEW_YORK),
+    ]
+
+
+@pytest.mark.django_db
+@override_settings(USE_TZ=True, TIME_ZONE="UTC")
+@timezone.override(ZoneInfo("America/New_York"))
+def test_naive_datetime_input_is_made_timezone_aware_on_update() -> None:
+    """An update stores a naive datetime at the current zone's instant on the row it updates."""
+    specimen = _seed()
+    root, document = _document("model", "update")
+    variables = {"id": str(specimen.pk), "data": {"occurredAt": _NAIVE_SENT}}
 
     response = post_graphql(document, variables=variables)
 
     assert response.status_code == 200
-    assert response_json(response) == {"data": {root: {"result": {"label": label}, "errors": []}}}
-    expected = datetime.datetime(2021, 6, 15, 13, 30, tzinfo=datetime.timezone.utc)
-    assert list(models.ScalarSpecimen.objects.values_list("label", "occurred_at")) == [
-        (label, expected),
+    assert response_json(response) == {
+        "data": {root: {"result": {"label": "stored"}, "errors": []}},
+    }
+    assert list(models.ScalarSpecimen.objects.values_list("pk", "label", "occurred_at")) == [
+        (specimen.pk, "stored", _NAIVE_AT_NEW_YORK),
     ]
-    if specimen is not None:
-        assert models.ScalarSpecimen.objects.get().pk == specimen.pk
 
 
 @pytest.mark.django_db
@@ -2478,11 +2806,6 @@ class _UniqueCell:
         self.stored = stored
         self.settings = dict(settings or {})
 
-    def outcome(self) -> str:
-        """The outcome on the database the suite runs on."""
-        sqlite, postgresql = self.outcomes
-        return postgresql if connection.vendor == "postgresql" else sqlite
-
     def stored_value(self) -> object:
         """The column value a stored write reads back.
 
@@ -2552,9 +2875,20 @@ _UNIQUE_CELLS = {
 }
 
 
+def _unique_grid(*, stored: bool) -> list[object]:
+    """The ``_UNIQUE_CELLS`` names whose outcome on a database is, or is not, a stored write."""
+    rows: list[object] = []
+    for name, cell in _UNIQUE_CELLS.items():
+        sqlite, postgresql = (
+            (name,) if (outcome == _STORED) is stored else None for outcome in cell.outcomes
+        )
+        rows.extend(_per_backend(name, sqlite, postgresql))
+    return rows
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize("name", list(_UNIQUE_CELLS))
+@pytest.mark.parametrize("name", _unique_grid(stored=False))
 def test_value_a_uniqueness_check_would_bind_is_the_field_error(operation: str, name: str) -> None:
     """A value the database cannot store is refused before a uniqueness check binds it.
 
@@ -2569,38 +2903,57 @@ def test_value_a_uniqueness_check_would_bind_is_the_field_error(operation: str, 
     updated row kept. ``amount`` is unique among active rows, and SQLite stores
     ``9999999999999999.9999`` as ``10000000000000000``, which the re-fetch could not read back
     into ``DecimalField(20, 4)``: the form and the serializer refuse it before that
-    constraint's check binds it. PostgreSQL stores the aware time, the decimal and, under
-    ``USE_TZ = False``, the aware datetime. A naive time, a
-    naive datetime under ``USE_TZ = False`` and an in-range hook instant are stored. A stored
-    write's payload and row carry what Django's own write of the sent value reads back on that
-    database, or the hook's instant.
+    constraint's check binds it. On PostgreSQL the serializer's instant past year 9999 is held
+    by two guards in series: the write decode
+    (``django_strawberry_framework/utils/errors.py::unstorable_value``) and the validator
+    query's bind guard (``django_strawberry_framework/utils/query_bind.py::guard_query``).
+    The values each database stores are
+    ``test_value_a_uniqueness_check_binds_is_written``'s rows.
     """
     cell = _UNIQUE_CELLS[name]
     specimen = None if operation == "create" else _unique_seed()
-    column, parse = _UNIQUE_COLUMNS[cell.field]
     with override_settings(**cell.settings):
-        stored = None if cell.outcome() == _REFUSED else cell.stored_value()
         root, payload = _unique_write(
             _UNIQUE_FLAVORS[cell.flavor],
             specimen,
             cell.field,
             cell.value,
         )
-        if cell.outcome() == _REFUSED:
-            assert payload == _field_refusal(root, cell.field, _UNSTORABLE)
-        else:
-            assert json_at(payload, "data", root, "errors") == [], payload
-            wire = json_at(payload, "data", root, "result", cell.field)
-            assert isinstance(wire, str), payload
-            assert parse(wire) == stored
-            assert (
-                object_result(getattr, models.UniqueScalarSpecimen.objects.get(), column) == stored
-            )
+        assert payload == _field_refusal(root, cell.field, _UNSTORABLE)
 
-    if cell.outcome() == _REFUSED:
-        _assert_nothing_written(specimen)
-    else:
-        assert models.UniqueScalarSpecimen.objects.count() == 1
+    _assert_nothing_written(specimen)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize("name", _unique_grid(stored=True))
+def test_value_a_uniqueness_check_binds_is_written(operation: str, name: str) -> None:
+    """A value the database stores passes the uniqueness check that binds it and is written.
+
+    PostgreSQL stores the aware time, the decimal SQLite would store past its digits and,
+    under ``USE_TZ = False``, the aware datetime. A naive time, a naive datetime under
+    ``USE_TZ = False`` and an in-range hook instant are stored on every database. The payload
+    and the row carry what Django's own write of the sent value reads back on that database,
+    or the hook's instant.
+    """
+    cell = _UNIQUE_CELLS[name]
+    specimen = None if operation == "create" else _unique_seed()
+    column, parse = _UNIQUE_COLUMNS[cell.field]
+    with override_settings(**cell.settings):
+        stored = cell.stored_value()
+        root, payload = _unique_write(
+            _UNIQUE_FLAVORS[cell.flavor],
+            specimen,
+            cell.field,
+            cell.value,
+        )
+        assert json_at(payload, "data", root, "errors") == [], payload
+        wire = json_at(payload, "data", root, "result", cell.field)
+        assert isinstance(wire, str), payload
+        assert parse(wire) == stored
+        assert object_result(getattr, models.UniqueScalarSpecimen.objects.get(), column) == stored
+
+    assert models.UniqueScalarSpecimen.objects.count() == 1
 
 
 def _native_numeric_accepts(wire: str) -> bool:
@@ -2661,11 +3014,30 @@ def _amount_select_decimal_spellings() -> Generator[list[tuple[str, ...]], None,
         yield observed
 
 
+#: ``(wire, accepted_from)``: a zero's spelling and the first server major version whose
+#: ``numeric`` stores it (``None``: none does).
 _NUMERIC_ZERO_ENDPOINTS = [
     pytest.param("0E+1073741822", 14, id="below-endpoint"),
     pytest.param("0E+1073741823", 16, id="at-endpoint"),
     pytest.param("0E+1073741824", None, id="past-endpoint"),
 ]
+
+#: The spellings some server version stores.
+_NUMERIC_ZERO_ENDPOINTS_STORED = _NUMERIC_ZERO_ENDPOINTS[:2]
+
+
+def _server_stores(accepted_from: int | None) -> bool:
+    """Whether the PostgreSQL server the suite runs on is ``accepted_from`` or later."""
+    return accepted_from is not None and connection.get_database_version()[0] >= accepted_from
+
+
+#: The ``createUniqueScalarSpecimenViaUnboundedAmountSerializer`` root and input type.
+_UNBOUNDED_AMOUNT_SERIALIZER = (
+    "createUniqueScalarSpecimenViaUnboundedAmountSerializer",
+    "UniqueScalarSpecimenUnboundedAmountSerializerInput",
+    "",
+    "",
+)
 
 
 @pytest.mark.pg
@@ -2680,26 +3052,46 @@ def test_form_decimal_postgresql_numeric_endpoint_under_a_conditional_constraint
     """The real server controls the form's endpoint answer before its constraint query.
 
     ``amount`` is unique among active rows (a conditional ``UniqueConstraint``), whose check
-    inside ``is_valid()`` binds the sent value. A refused spelling is ``amount``'s
-    ``invalid`` error, while a spelling the native ORM stores succeeds.
+    inside ``is_valid()`` binds the sent value. A spelling the server refuses, as the native
+    ORM finds, is ``amount``'s ``invalid`` error with nothing written. A server storing the
+    spelling skips the row: ``test_form_decimal_postgresql_numeric_endpoint_the_server_stores_is_written``
+    runs it there.
     """
-    accepted = accepted_from is not None and connection.get_database_version()[0] >= accepted_from
-    assert _native_numeric_accepts(wire) is accepted
+    if _server_stores(accepted_from):
+        pytest.skip("this server stores the spelling")
+    assert _native_numeric_accepts(wire) is False
     specimen = None if operation == "create" else _unique_seed()
-    root, payload = _unique_write(
-        _UNIQUE_FLAVORS["form"],
-        specimen,
-        "amount",
-        wire,
-    )
+    root, payload = _unique_write(_UNIQUE_FLAVORS["form"], specimen, "amount", wire)
 
-    if accepted:
-        assert json_at(payload, "data", root, "errors") == [], payload
-        assert Decimal(str(json_at(payload, "data", root, "result", "amount"))) == 0
-        assert [row[3] for row in _unique_rows()] == [Decimal(0)]
-    else:
-        assert payload == _field_refusal(root, "amount", _UNSTORABLE)
-        _assert_nothing_written(specimen)
+    assert payload == _field_refusal(root, "amount", _UNSTORABLE)
+    _assert_nothing_written(specimen)
+
+
+@pytest.mark.pg
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(("wire", "accepted_from"), _NUMERIC_ZERO_ENDPOINTS_STORED)
+def test_form_decimal_postgresql_numeric_endpoint_the_server_stores_is_written(
+    operation: str,
+    wire: str,
+    accepted_from: int,
+) -> None:
+    """A zero's spelling the server stores passes the form's constraint query and is written.
+
+    The native ORM stores the spelling as zero, and so does the form. A server refusing the
+    spelling skips the row:
+    ``test_form_decimal_postgresql_numeric_endpoint_under_a_conditional_constraint`` runs it
+    there.
+    """
+    if not _server_stores(accepted_from):
+        pytest.skip("this server refuses the spelling")
+    assert _native_numeric_accepts(wire) is True
+    specimen = None if operation == "create" else _unique_seed()
+    root, payload = _unique_write(_UNIQUE_FLAVORS["form"], specimen, "amount", wire)
+
+    assert json_at(payload, "data", root, "errors") == [], payload
+    assert Decimal(str(json_at(payload, "data", root, "result", "amount"))) == 0
+    assert [row[3] for row in _unique_rows()] == [Decimal(0)]
 
 
 @pytest.mark.pg
@@ -2711,32 +3103,42 @@ def test_serializer_decimal_postgresql_numeric_endpoint_with_a_digitless_field(
 ) -> None:
     """A digitless field accepts each spelling; the server decides its storage boundary.
 
-    The native ORM control is independent of the framework's numeric predicate. An
-    accepted spelling reaches the explicit two-field validator and stores zero; a refused
-    spelling is the field's error with no row written.
+    The native ORM control is independent of the framework's numeric predicate. A spelling
+    the server refuses is the field's error with no row written. A server storing the
+    spelling skips the row:
+    ``test_serializer_decimal_postgresql_numeric_endpoint_the_server_stores_is_written`` runs
+    it there.
     """
-    accepted = accepted_from is not None and connection.get_database_version()[0] >= accepted_from
-    assert _native_numeric_accepts(wire) is accepted
-    root = "createUniqueScalarSpecimenViaUnboundedAmountSerializer"
-    _, payload = _unique_write(
-        (
-            root,
-            "UniqueScalarSpecimenUnboundedAmountSerializerInput",
-            "",
-            "",
-        ),
-        None,
-        "amount",
-        wire,
-    )
+    if _server_stores(accepted_from):
+        pytest.skip("this server stores the spelling")
+    assert _native_numeric_accepts(wire) is False
+    root, payload = _unique_write(_UNBOUNDED_AMOUNT_SERIALIZER, None, "amount", wire)
 
-    if accepted:
-        assert json_at(payload, "data", root, "errors") == [], payload
-        assert Decimal(str(json_at(payload, "data", root, "result", "amount"))) == 0
-        assert [row[3] for row in _unique_rows()] == [Decimal(0)]
-    else:
-        assert payload == _field_refusal(root, "amount", _UNSTORABLE)
-        _assert_nothing_written(None)
+    assert payload == _field_refusal(root, "amount", _UNSTORABLE)
+    _assert_nothing_written(None)
+
+
+@pytest.mark.pg
+@pytest.mark.django_db
+@pytest.mark.parametrize(("wire", "accepted_from"), _NUMERIC_ZERO_ENDPOINTS_STORED)
+def test_serializer_decimal_postgresql_numeric_endpoint_the_server_stores_is_written(
+    wire: str,
+    accepted_from: int,
+) -> None:
+    """A spelling the server stores reaches the explicit two-field validator and stores zero.
+
+    A server refusing the spelling skips the row:
+    ``test_serializer_decimal_postgresql_numeric_endpoint_with_a_digitless_field`` runs it
+    there.
+    """
+    if not _server_stores(accepted_from):
+        pytest.skip("this server refuses the spelling")
+    assert _native_numeric_accepts(wire) is True
+    root, payload = _unique_write(_UNBOUNDED_AMOUNT_SERIALIZER, None, "amount", wire)
+
+    assert json_at(payload, "data", root, "errors") == [], payload
+    assert Decimal(str(json_at(payload, "data", root, "result", "amount"))) == 0
+    assert [row[3] for row in _unique_rows()] == [Decimal(0)]
 
 
 @pytest.mark.pg
@@ -2818,16 +3220,6 @@ class _NestedCell:
         self.column = column
         self.stored_time = stored_time
 
-    def outcome(self) -> str:
-        """The outcome on the database the suite runs on."""
-        sqlite, postgresql = self.outcomes
-        return postgresql if connection.vendor == "postgresql" else sqlite
-
-    def bind_count(self) -> int:
-        """The statements binding ``column`` the write runs on the database the suite runs on."""
-        sqlite, postgresql = self.binds
-        return postgresql if connection.vendor == "postgresql" else sqlite
-
     def bound(self, statements: Sequence[str]) -> list[str]:
         """The SELECTs among ``statements`` comparing the specimen table's ``column``."""
         quote = connection.ops.quote_name
@@ -2869,34 +3261,34 @@ _NESTED_CELLS = {
 }
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("name", list(_NESTED_CELLS))
-def test_nested_value_a_uniqueness_validator_cannot_bind_is_the_item_field_error(
-    name: str,
-) -> None:
-    """A nested item's value its uniqueness validator cannot bind is the item field's error.
+def _nested_grid(*, stored: bool) -> list[object]:
+    """The ``(name, binds)`` rows whose outcome on a database is, or is not, a stored write."""
+    rows: list[object] = []
+    for name, cell in _NESTED_CELLS.items():
+        sqlite, postgresql = (
+            (name, binds) if (outcome == _STORED) is stored else None
+            for outcome, binds in zip(cell.outcomes, cell.binds, strict=True)
+        )
+        rows.extend(_per_backend(name, sqlite, postgresql))
+    return rows
 
-    ``createScalarSpecimenTagWithUniqueSpecimens`` validates each ``specimens`` item through
-    ``UniqueScalarSpecimenSerializer``, whose ``UniqueValidator`` / ``UniqueTogetherValidator``
-    bind ``openedTime`` and ``openedAt`` in a query inside ``is_valid()``. On SQLite the
-    ``validate_opened_at`` instant past year 9999 in UTC raises ``OverflowError`` there, which
-    DRF's ``qs_exists`` does not catch; it is ``specimens.1.openedAt``'s ``invalid``
-    ``FieldError`` instead, no tag and no specimen written. PostgreSQL binds that instant, so
-    the serializer's own ``create()`` writes it. An aware time binds as the reading of a failed
-    query as no duplicate expects (Django's ``ValueError``), so it reaches ``create()``,
-    which stores its wall clock with the offset dropped; an in-range instant and a naive
-    time are written too. SQLite runs no uniqueness query for the aware time, whose bind
-    Django refuses before the statement. Only the statements comparing the sent field's
-    column are counted: the validators DRF derives for the model's other constraints (the
-    conditional ``amount`` one) differ between DRF releases.
+
+#: The bundle create whose second specimen carries the value under test.
+_NESTED_DOCUMENT = (
+    "mutation Write($second: UniqueScalarSpecimenSerializerInput!) {"
+    " createScalarSpecimenTagWithUniqueSpecimens("
+    f'data: {{ label: "tag", specimens: [{_FIRST_NESTED_SPECIMEN}, $second] }}'
+    ") { result { label } errors { field messages codes path } } }"
+)
+_NESTED_ROOT = "createScalarSpecimenTagWithUniqueSpecimens"
+
+
+def _nested_write(cell: _NestedCell) -> tuple[JSONObject, list[str]]:
+    """Create the bundle with ``cell``'s value on the second specimen: payload and bind SQL.
+
+    The statements are the SELECTs comparing the specimen table's column the cell's field
+    writes.
     """
-    cell = _NESTED_CELLS[name]
-    document = (
-        "mutation Write($second: UniqueScalarSpecimenSerializerInput!) {"
-        " createScalarSpecimenTagWithUniqueSpecimens("
-        f'data: {{ label: "tag", specimens: [{_FIRST_NESTED_SPECIMEN}, $second] }}'
-        ") { result { label } errors { field messages codes path } } }"
-    )
     second = {
         "label": "second",
         "openedTime": "08:30:00",
@@ -2906,79 +3298,152 @@ def test_nested_value_a_uniqueness_validator_cannot_bind_is_the_item_field_error
         cell.field: cell.value,
     }
     with CaptureQueriesContext(connection) as queries:
-        payload = response_json(post_graphql(document, variables={"second": second}))
+        payload = response_json(post_graphql(_NESTED_DOCUMENT, variables={"second": second}))
+    return payload, cell.bound([query["sql"] for query in queries.captured_queries])
 
-    root = "createScalarSpecimenTagWithUniqueSpecimens"
+
+def _nested_rows() -> tuple[list[tuple[object, ...]], list[str]]:
+    """The specimens' labels and times, by label, and the tags' labels."""
     specimens = list(
         models.UniqueScalarSpecimen.objects.order_by("label").values_list("label", "opened_time"),
     )
-    tags = list(models.ScalarSpecimenTag.objects.values_list("label", flat=True))
-    if cell.outcome() == _REFUSED:
-        path = ["specimens", "1", cell.field]
-        assert payload == {
-            "data": {
-                root: {
-                    "result": None,
-                    "errors": [
-                        {
-                            "field": ".".join(path),
-                            "messages": [_UNSTORABLE],
-                            "codes": ["invalid"],
-                            "path": path,
-                        },
-                    ],
-                },
+    return specimens, list(models.ScalarSpecimenTag.objects.values_list("label", flat=True))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("name", "binds"), _nested_grid(stored=False))
+def test_nested_value_a_uniqueness_validator_cannot_bind_is_the_item_field_error(
+    name: str,
+    binds: int,
+) -> None:
+    """A nested item's value its uniqueness validator cannot bind is the item field's error.
+
+    ``createScalarSpecimenTagWithUniqueSpecimens`` validates each ``specimens`` item through
+    ``UniqueScalarSpecimenSerializer``, whose ``UniqueValidator`` / ``UniqueTogetherValidator``
+    bind ``openedTime`` and ``openedAt`` in a query inside ``is_valid()``. On SQLite the
+    ``validate_opened_at`` instant past year 9999 in UTC raises ``OverflowError`` there, which
+    DRF's ``qs_exists`` does not catch; it is ``specimens.1.openedAt``'s ``invalid``
+    ``FieldError`` instead, no tag and no specimen written, with only the first specimen's
+    value bound. Only the statements comparing the sent field's column are counted: the
+    validators DRF derives for the model's other constraints (the conditional ``amount`` one)
+    differ between DRF releases. The values each database writes are
+    ``test_nested_value_its_uniqueness_validator_binds_is_written``'s rows.
+    """
+    cell = _NESTED_CELLS[name]
+
+    payload, bound = _nested_write(cell)
+
+    path = ["specimens", "1", cell.field]
+    assert payload == {
+        "data": {
+            _NESTED_ROOT: {
+                "result": None,
+                "errors": [
+                    {
+                        "field": ".".join(path),
+                        "messages": [_UNSTORABLE],
+                        "codes": ["invalid"],
+                        "path": path,
+                    },
+                ],
             },
-        }
-        assert (specimens, tags) == ([], [])
-    else:
-        assert payload == {"data": {root: {"result": {"label": "tag"}, "errors": []}}}
-        assert specimens == [("first", datetime.time(8)), ("second", cell.stored_time)]
-        assert tags == ["tag"]
-    statements = [query["sql"] for query in queries.captured_queries]
-    assert len(cell.bound(statements)) == cell.bind_count(), statements
+        },
+    }
+    assert _nested_rows() == ([], [])
+    assert len(bound) == binds, bound
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("name", "binds"), _nested_grid(stored=True))
+def test_nested_value_its_uniqueness_validator_binds_is_written(name: str, binds: int) -> None:
+    """A nested item's value the database binds reaches the serializer's own ``create()``.
+
+    PostgreSQL binds the ``validate_opened_at`` instant past year 9999 in UTC, so ``create()``
+    writes it. An aware time binds as the reading of a failed query as no duplicate expects
+    (Django's ``ValueError``), so it reaches ``create()``, which stores its wall clock with
+    the offset dropped; SQLite runs no uniqueness query for it, whose bind Django refuses
+    before the statement. An in-range instant and a naive time are written too, each with
+    its exact count of statements comparing the sent field's column.
+    """
+    cell = _NESTED_CELLS[name]
+
+    payload, bound = _nested_write(cell)
+
+    assert payload == {"data": {_NESTED_ROOT: {"result": {"label": "tag"}, "errors": []}}}
+    assert _nested_rows() == ([("first", datetime.time(8)), ("second", cell.stored_time)], ["tag"])
+    assert len(bound) == binds, bound
+
+
+#: The bundle create whose one specimen takes its ``label`` from a read-only default.
+_READ_ONLY_DEFAULT_DOCUMENT = (
+    "mutation Write($openedAt: DateTime!) {"
+    " createScalarSpecimenTagWithReadOnlyLabelSpecimens(data: {"
+    ' label: "tag", specimens: [{ openedAt: $openedAt, openedTime: "08:30:00",'
+    ' amount: "2.0000", active: true }]'
+    " }) { result { label } errors { field messages codes path } } }"
+)
+_READ_ONLY_DEFAULT_ROOT = "createScalarSpecimenTagWithReadOnlyLabelSpecimens"
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="PostgreSQL binds the instant")
+@pytest.mark.django_db
+def test_nested_read_only_default_pair_refuses_an_instant_sqlite_cannot_bind() -> None:
+    """A read-only default completes the pair DRF queries; the refused value is field keyed.
+
+    The ``validate_opened_at`` instant past year 9999 in UTC, paired with the item's
+    read-only ``label`` default, is ``specimens.0.openedAt``'s ``invalid`` ``FieldError`` on
+    SQLite, no tag and no specimen written. The instants written are
+    ``test_nested_uniqueness_uses_read_only_default_before_binding``'s rows.
+    """
+    payload = response_json(
+        post_graphql(_READ_ONLY_DEFAULT_DOCUMENT, variables={"openedAt": "9999-12-31T23:30:00"}),
+    )
+
+    assert payload == {
+        "data": {
+            _READ_ONLY_DEFAULT_ROOT: {
+                "result": None,
+                "errors": [
+                    {
+                        "field": "specimens.0.openedAt",
+                        "messages": [_UNSTORABLE],
+                        "codes": ["invalid"],
+                        "path": ["specimens", "0", "openedAt"],
+                    },
+                ],
+            },
+        },
+    }
+    assert list(models.ScalarSpecimenTag.objects.values_list("label", flat=True)) == []
+    assert list(models.UniqueScalarSpecimen.objects.values_list("label", flat=True)) == []
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("opened_at", "refused"),
-    [("9999-12-31T23:30:00", True), ("2021-06-15T09:30:00", False)],
+    "opened_at",
+    [
+        pytest.param(
+            "9999-12-31T23:30:00",
+            id="past-year-9999-postgresql",
+            marks=_on_backend("postgresql"),
+        ),
+        pytest.param("2021-06-15T09:30:00", id="in-range"),
+    ],
 )
-def test_nested_uniqueness_uses_read_only_default_before_binding(
-    opened_at: str,
-    *,
-    refused: bool,
-) -> None:
-    """A read-only default completes the pair DRF queries; the refused value is field keyed."""
-    document = (
-        "mutation Write($openedAt: DateTime!) {"
-        " createScalarSpecimenTagWithReadOnlyLabelSpecimens(data: {"
-        ' label: "tag", specimens: [{ openedAt: $openedAt, openedTime: "08:30:00",'
-        ' amount: "2.0000", active: true }]'
-        " }) { result { label } errors { field messages codes path } } }"
+def test_nested_uniqueness_uses_read_only_default_before_binding(opened_at: str) -> None:
+    """A read-only default completes the pair DRF queries, and the item is written.
+
+    The item's ``label`` takes its read-only default before the ``unique_together`` query
+    binds the pair; an in-range instant, and on PostgreSQL the instant past year 9999 in
+    UTC, are written under that default.
+    """
+    payload = response_json(
+        post_graphql(_READ_ONLY_DEFAULT_DOCUMENT, variables={"openedAt": opened_at}),
     )
-    payload = response_json(post_graphql(document, variables={"openedAt": opened_at}))
-    root = "createScalarSpecimenTagWithReadOnlyLabelSpecimens"
-    if refused and connection.vendor == "sqlite":
-        assert payload == {
-            "data": {
-                root: {
-                    "result": None,
-                    "errors": [
-                        {
-                            "field": "specimens.0.openedAt",
-                            "messages": [_UNSTORABLE],
-                            "codes": ["invalid"],
-                            "path": ["specimens", "0", "openedAt"],
-                        },
-                    ],
-                },
-            },
-        }
-        assert not models.ScalarSpecimenTag.objects.exists()
-        assert not models.UniqueScalarSpecimen.objects.exists()
-    else:
-        assert payload == {"data": {root: {"result": {"label": "tag"}, "errors": []}}}
-        assert list(models.UniqueScalarSpecimen.objects.values_list("label", flat=True)) == [
-            "defaulted",
-        ]
+
+    assert payload == {
+        "data": {_READ_ONLY_DEFAULT_ROOT: {"result": {"label": "tag"}, "errors": []}},
+    }
+    assert list(models.UniqueScalarSpecimen.objects.values_list("label", flat=True)) == [
+        "defaulted",
+    ]

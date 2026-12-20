@@ -220,35 +220,80 @@ def _item_schema(
     return _schema(Mutation), CategoryNode
 
 
+_OVERRIDE_CREATE = (
+    "mutation($d: ItemInput!){ createItem(data:$d){ "
+    "node{ name category{ name } } errors{ field messages codes path } } }"
+)
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("visibility", ["visible", "hidden", "missing"])
-def test_relation_input_override_keeps_visibility_and_existence_validation(
-    visibility: str,
-) -> None:
-    """A consumer input override still resolves the category through its declared target hook."""
+def test_relation_input_override_resolves_a_visible_category() -> None:
+    """A consumer input override writes a category its declared target hook shows."""
     seed_data(0)
-    (category,) = categories_from_seed(("Override category", visibility == "hidden"))
+    (category,) = categories_from_seed(("Override category", False))
+    schema, category_type = _item_schema(
+        input_override=_CategoryRelationOverride,
+        hide_private=True,
+    )
+    payload = _post(
+        schema,
+        _OVERRIDE_CREATE,
+        {
+            "d": {
+                "name": "Override item",
+                "categoryId": global_id_for(category_type, category.pk),
+            },
+        },
+    )
+    assert payload == {
+        "data": {
+            "createItem": {
+                "node": {"name": "Override item", "category": {"name": category.name}},
+                "errors": [],
+            },
+        },
+    }
+    assert list(product_models.Item.objects.values_list("name", "category_id")) == [
+        ("Override item", category.pk),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("private", "pk_offset"),
+    [pytest.param(True, 0, id="hidden"), pytest.param(False, 1000, id="missing")],
+)
+def test_relation_input_override_keeps_visibility_and_existence_validation(
+    *,
+    private: bool,
+    pk_offset: int,
+) -> None:
+    """A consumer input override still refuses a category its target hook hides or no row holds.
+
+    The relation decodes through ``CategoryNode.get_queryset``: a private category and a key
+    no row holds are both the ``categoryId`` relation error, and no item is written.
+    """
+    seed_data(0)
+    (category,) = categories_from_seed(("Override category", private))
     schema, category_type = _item_schema(
         input_override=_CategoryRelationOverride,
         hide_private=True,
     )
     assert category.pk is not None
-    pk = category.pk + 1000 if visibility == "missing" else category.pk
     payload = _post(
         schema,
-        "mutation($d: ItemInput!){ createItem(data:$d){ "
-        "node{ name category{ name } } errors{ field messages codes path } } }",
-        {"d": {"name": "Override item", "categoryId": global_id_for(category_type, pk)}},
+        _OVERRIDE_CREATE,
+        {
+            "d": {
+                "name": "Override item",
+                "categoryId": global_id_for(category_type, category.pk + pk_offset),
+            },
+        },
     )
-    expected: JSONObject = (
-        {"node": {"name": "Override item", "category": {"name": category.name}}, "errors": []}
-        if visibility == "visible"
-        else {"node": None, "errors": [_error("categoryId")]}
-    )
-    assert payload == {"data": {"createItem": expected}}
-    assert list(product_models.Item.objects.values_list("name", "category_id")) == (
-        [("Override item", category.pk)] if visibility == "visible" else []
-    )
+    assert payload == {
+        "data": {"createItem": {"node": None, "errors": [_error("categoryId")]}},
+    }
+    assert list(product_models.Item.objects.values_list("name", "category_id")) == []
 
 
 @pytest.mark.django_db
@@ -376,18 +421,16 @@ def _shelf() -> library_models.Shelf:
     return library_models.Shelf.objects.create(code="S1", branch=branch)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("member", ["visible", "hidden", "mixed"])
-def test_m2m_relay_members_are_checked_against_the_target_visibility(member: str) -> None:
-    """One hidden id refuses the entire client set, while a visible set is attachable."""
+def _write_book_with_genres(*names: str) -> JSONObject:
+    """Create a book over a hook hiding the ``Secret`` genre, sending the genres ``names``."""
     shelf = _shelf()
-    visible = library_models.Genre.objects.create(name="Visible")
-    hidden = library_models.Genre.objects.create(name="Secret")
+    _ = library_models.Genre.objects.create(name="Visible")
+    _ = library_models.Genre.objects.create(name="Secret")
     schema, _, genre_type, shelf_type = _book_schema(hide_secret=True)
     assert genre_type is not None
     assert shelf_type is not None
-    members = {"visible": [visible], "hidden": [hidden], "mixed": [visible, hidden]}[member]
-    payload = _post(
+    members = [library_models.Genre.objects.get(name=name) for name in names]
+    return _post(
         schema,
         "mutation($d: BookGenresShelfTitleInput!){ write(data:$d){ "
         "node{ title } errors{ field messages codes path } } }",
@@ -399,20 +442,36 @@ def test_m2m_relay_members_are_checked_against_the_target_visibility(member: str
             },
         },
     )
-    assert payload == {
-        "data": {
-            "write": (
-                {"node": {"title": "Requested"}, "errors": []}
-                if member == "visible"
-                else {"node": None, "errors": [_error("genres")]}
-            ),
-        },
-    }
-    assert list(library_models.Book.objects.values_list("title", flat=True)) == (
-        ["Requested"] if member == "visible" else []
-    )
-    assert list(library_models.Book.genres.through.objects.values_list("genre_id", flat=True)) == (
-        [visible.pk] if member == "visible" else []
+
+
+@pytest.mark.django_db
+def test_m2m_relay_members_the_target_shows_are_attached() -> None:
+    """A Relay member set the target type's hook shows is attached to the created book."""
+    payload = _write_book_with_genres("Visible")
+    assert payload == {"data": {"write": {"node": {"title": "Requested"}, "errors": []}}}
+    assert list(library_models.Book.objects.values_list("title", flat=True)) == ["Requested"]
+    assert list(
+        library_models.Book.genres.through.objects.values_list("genre__name", flat=True),
+    ) == ["Visible"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "names",
+    [
+        pytest.param(("Secret",), id="hidden"),
+        pytest.param(("Visible", "Secret"), id="mixed"),
+    ],
+)
+def test_m2m_relay_members_are_checked_against_the_target_visibility(
+    names: tuple[str, ...],
+) -> None:
+    """One hidden id refuses the entire client set: the ``genres`` error, no book, no member."""
+    payload = _write_book_with_genres(*names)
+    assert payload == {"data": {"write": {"node": None, "errors": [_error("genres")]}}}
+    assert list(library_models.Book.objects.values_list("title", flat=True)) == []
+    assert (
+        list(library_models.Book.genres.through.objects.values_list("genre_id", flat=True)) == []
     )
 
 
@@ -647,6 +706,70 @@ def _edition_schema(config: StrawberryConfig) -> DjangoSchema:
     return _schema(Mutation, config=config)
 
 
+_EDITION_WRITE = (
+    "mutation($d: EditionInput!){ write(data:$d){ result{ __typename } errors{ field "
+    "path codes } } }"
+)
+
+
+def _edition_naming_schema(
+    naming: str,
+) -> tuple[DjangoSchema, library_models.Publisher, tuple[str, str, str], str]:
+    """``(schema, publisher, consumer names, generated publisher id)`` under ``naming``.
+
+    Stores the ``978-dup`` edition first and asserts ``EditionInput`` publishes the consumer
+    fields and the generated ``publisher`` relation under the configuration's names.
+    """
+    publisher = library_models.Publisher.objects.create(name="P-Unnamed", house_code="PU")
+    library_models.Edition.objects.create(isbn_13="978-dup", publisher=publisher)
+    config, published, _, (publisher_id, _) = _config(naming)
+    schema = _edition_schema(config)
+    introspection = _post(schema, '{ __type(name: "EditionInput") { inputFields { name } } }')
+    assert {
+        json_at(field, "name")
+        for field in json_list(introspection, "data", "__type", "inputFields")
+    } == {*published, "imprint", publisher_id}
+    return schema, publisher, published, publisher_id
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("naming", ["default", "snake", "custom"])
+def test_consumer_and_generated_fields_write_under_the_executing_schemas_names(
+    naming: str,
+) -> None:
+    """A valid edition sent under the executing schema's names writes every named column.
+
+    The generated ``publisher`` relation and the unnamed consumer ``isbn_10`` and
+    ``publisher_2_id`` fields, sent under the names the converter published, are stored.
+    """
+    schema, publisher, published, publisher_id = _edition_naming_schema(naming)
+    isbn_13, isbn_10, publisher_2_id = published
+    payload = _post(
+        schema,
+        _EDITION_WRITE,
+        {
+            "d": {
+                publisher_id: publisher.pk,
+                isbn_13: "978-valid",
+                isbn_10: "0-00",
+                publisher_2_id: publisher.pk,
+            },
+        },
+    )
+    assert payload == {
+        "data": {"write": {"result": {"__typename": "EditionNode"}, "errors": []}},
+    }
+    written = library_models.Edition.objects.get(pk="978-valid")
+    assert (
+        written.isbn_10,
+        read_attr(written, "publisher_id"),
+        read_attr(written, "publisher_2_id"),
+    ) == ("0-00", publisher.pk, publisher.pk)
+    assert list(
+        library_models.Edition.objects.order_by("pk").values_list("isbn_13", flat=True),
+    ) == ["978-dup", "978-valid"]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("naming", ["default", "snake", "custom"])
 @pytest.mark.parametrize(
@@ -656,7 +779,6 @@ def _edition_schema(config: StrawberryConfig) -> DjangoSchema:
         "null",
         "relation",
         "save",
-        "valid",
     ],
 )
 def test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema(
@@ -667,64 +789,39 @@ def test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema(
 
     The generated ``publisher`` relation is sent under the name the schema's converter
     published (``publisherId``, ``publisher_id``, ``n_publisherId``), and each decode,
-    validation and save refusal is keyed to that schema's published input name.
+    validation and save refusal is keyed to that schema's published input name, with no
+    edition written. The explicit ``null`` on the ``blank=True`` ``isbn_10`` is held by two
+    guards in series: the decode refusal
+    (``django_strawberry_framework/mutations/resolvers.py::_explicit_null_error``) and, past
+    it, the failed INSERT's naming
+    (``django_strawberry_framework/utils/write_values.py::refused_as_prepared``).
     """
-    publisher = library_models.Publisher.objects.create(name="P-Unnamed", house_code="PU")
-    library_models.Edition.objects.create(isbn_13="978-dup", publisher=publisher)
-    config, published, _, (publisher_id, _) = _config(naming)
-    schema = _edition_schema(config)
+    schema, publisher, published, publisher_id = _edition_naming_schema(naming)
     isbn_13, isbn_10, publisher_2_id = published
-    introspection = _post(schema, '{ __type(name: "EditionInput") { inputFields { name } } }')
-    assert {
-        json_at(field, "name")
-        for field in json_list(introspection, "data", "__type", "inputFields")
-    } == {*published, "imprint", publisher_id}
     data, field, code = {
         "unique": ({isbn_13: "978-dup"}, isbn_13, "unique"),
         "null": ({isbn_13: "978-null", isbn_10: None}, isbn_10, "null"),
         "relation": ({isbn_13: "978-rel", publisher_2_id: 999999}, publisher_2_id, "invalid"),
         "save": ({isbn_13: "978-save", isbn_10: "0-00"}, isbn_10, "refused"),
-        "valid": (
-            {isbn_13: "978-valid", isbn_10: "0-00", publisher_2_id: publisher.pk},
-            isbn_10,
-            "",
-        ),
     }[refusal]
-    document = (
-        "mutation($d: EditionInput!){ write(data:$d){ result{ __typename } errors{ field "
-        "path codes } } }"
-    )
     variables = {"d": {publisher_id: publisher.pk, **data}}
+    # Setup only: the save refusal is a ``pre_save`` receiver connected around the post.
     if refusal == "save":
         with _refuse_save(library_models.Edition, "isbn_10"):
-            payload = _post(schema, document, variables)
+            payload = _post(schema, _EDITION_WRITE, variables)
     else:
-        payload = _post(schema, document, variables)
-    if refusal == "valid":
-        assert payload == {
-            "data": {"write": {"result": {"__typename": "EditionNode"}, "errors": []}},
-        }
-        written = library_models.Edition.objects.get(pk="978-valid")
-        assert (
-            written.isbn_10,
-            read_attr(written, "publisher_id"),
-            read_attr(written, "publisher_2_id"),
-        ) == ("0-00", publisher.pk, publisher.pk)
-        expected_keys = ["978-dup", "978-valid"]
-    else:
-        assert payload == {
-            "data": {
-                "write": {
-                    "result": None,
-                    "errors": [{"field": field, "path": [field], "codes": [code]}],
-                },
+        payload = _post(schema, _EDITION_WRITE, variables)
+    assert payload == {
+        "data": {
+            "write": {
+                "result": None,
+                "errors": [{"field": field, "path": [field], "codes": [code]}],
             },
-        }
-        expected_keys = ["978-dup"]
-    assert (
-        list(library_models.Edition.objects.order_by("pk").values_list("isbn_13", flat=True))
-        == expected_keys
-    )
+        },
+    }
+    assert list(
+        library_models.Edition.objects.order_by("pk").values_list("isbn_13", flat=True),
+    ) == ["978-dup"]
 
 
 def _printing_schema(config: StrawberryConfig) -> DjangoSchema:
@@ -760,26 +857,22 @@ def _printing_schema(config: StrawberryConfig) -> DjangoSchema:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("naming", ["default", "snake", "custom"])
-@pytest.mark.parametrize("width", [1, 2], ids=["at-bound", "over-bound"])
-def test_unnamed_raw_relation_list_is_charged_before_any_write(naming: str, width: int) -> None:
-    """Raw ISBN relation lists keep their relation budget under every naming configuration.
+def _post_bound_with(naming: str, bound_with: list[str]) -> tuple[JSONObject, list[str]]:
+    """Create a printing over ``978-a`` binding ``bound_with`` under ``naming``.
 
-    The generated ``edition`` relation and the consumer ``bound_with`` list are both
-    sent under the executing schema's names; the budget charges the list by its input
-    attr, so every configuration refuses the over-bound list before any write.
+    Returns the payload and the ``INSERT`` / ``UPDATE`` statements naming the printing table;
+    the schema's ``max_relation_ids_per_mutation`` is 1.
     """
     publisher = library_models.Publisher.objects.create(name="P-Bound", house_code="PB")
     for isbn in ("978-a", "978-b"):
         library_models.Edition.objects.create(isbn_13=isbn, publisher=publisher)
-    config, _, bound_with, (_, edition_id) = _config(naming)
+    config, _, bound_with_name, (_, edition_id) = _config(naming)
     schema = _printing_schema(config)
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             schema,
             "mutation($d: PrintingInput!){ write(data:$d){ result{ id } errors{ field } } }",
-            {"d": {edition_id: "978-a", bound_with: ["978-a", "978-b"][:width]}},
+            {"d": {edition_id: "978-a", bound_with_name: bound_with}},
         )
     table = connection.ops.quote_name(library_models.Printing._meta.db_table)
     writes = [
@@ -787,32 +880,54 @@ def test_unnamed_raw_relation_list_is_charged_before_any_write(naming: str, widt
         for row in captured
         if row["sql"].lstrip().upper().startswith(("INSERT ", "UPDATE ")) and table in row["sql"]
     ]
-    if width == 1:
-        written = library_models.Printing.objects.get()
-        assert payload == {"data": {"write": {"result": {"id": written.pk}, "errors": []}}}
-        assert written.edition_id == "978-a"
-        assert list(written.bound_with.values_list("pk", flat=True)) == ["978-a"]
-        assert len(writes) == 1, writes
-    else:
-        assert payload == {
-            "data": None,
-            "errors": [
-                {
-                    "message": (
-                        "Request exceeds the max_relation_ids_per_mutation resource bound: one mutation "
-                        "field carries more relation ids than the policy allows (2 charged, 1 allowed)."
-                    ),
-                    "extensions": {
-                        "code": "RESOURCE_LIMIT_EXCEEDED",
-                        "bound": "max_relation_ids_per_mutation",
-                        "limit": 1,
-                        "charged": 2,
-                    },
+    return payload, writes
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("naming", ["default", "snake", "custom"])
+def test_unnamed_raw_relation_list_at_its_budget_is_written(naming: str) -> None:
+    """A raw ISBN relation list at the relation budget is written under every naming configuration.
+
+    The generated ``edition`` relation and the consumer ``bound_with`` list, sent under the
+    executing schema's names, store one printing in one write.
+    """
+    payload, writes = _post_bound_with(naming, ["978-a"])
+    written = library_models.Printing.objects.get()
+    assert payload == {"data": {"write": {"result": {"id": written.pk}, "errors": []}}}
+    assert written.edition_id == "978-a"
+    assert list(written.bound_with.values_list("pk", flat=True)) == ["978-a"]
+    assert len(writes) == 1, writes
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("naming", ["default", "snake", "custom"])
+def test_unnamed_raw_relation_list_is_charged_before_any_write(naming: str) -> None:
+    """Raw ISBN relation lists keep their relation budget under every naming configuration.
+
+    The generated ``edition`` relation and the consumer ``bound_with`` list are both
+    sent under the executing schema's names; the budget charges the list by its input
+    attr, so every configuration refuses the over-bound list before any write.
+    """
+    payload, writes = _post_bound_with(naming, ["978-a", "978-b"])
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Request exceeds the max_relation_ids_per_mutation resource bound: one mutation "
+                    "field carries more relation ids than the policy allows (2 charged, 1 allowed)."
+                ),
+                "extensions": {
+                    "code": "RESOURCE_LIMIT_EXCEEDED",
+                    "bound": "max_relation_ids_per_mutation",
+                    "limit": 1,
+                    "charged": 2,
                 },
-            ],
-        }
-        assert writes == [], writes
-        assert not library_models.Printing.objects.exists()
+            },
+        ],
+    }
+    assert writes == [], writes
+    assert not library_models.Printing.objects.exists()
 
 
 @pytest.mark.django_db
@@ -843,19 +958,12 @@ class _JsonGenres:
     genres: JSON | None = strawberry.field(default=UNSET)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "number",
-        "string",
-        "object",
-        "list",
-        "empty-list",
-    ],
-)
-def test_raw_pk_m2m_custom_input_requires_a_list(shape: str) -> None:
-    """An overridden JSON field still binds an M2M list and refuses atoms before saving."""
+def _write_json_genres(shape: str) -> tuple[JSONObject, library_models.Book]:
+    """Update a book holding ``Stored`` with ``genres`` sent as ``shape`` of ``Replacement``.
+
+    The update's ``genres`` is a consumer ``JSON`` field over the raw-pk M2M; it also renames
+    the book ``After``.
+    """
     book = library_models.Book.objects.create(title="Before", shelf=_shelf())
     existing = library_models.Genre.objects.create(name="Stored")
     other = library_models.Genre.objects.create(name="Replacement")
@@ -878,24 +986,41 @@ def test_raw_pk_m2m_custom_input_requires_a_list(shape: str) -> None:
         "errors{ field messages codes path } } }",
         {"id": global_id_for(book_type, book.pk), "d": {"title": "After", "genres": value}},
     )
-    accepted = shape in {"list", "empty-list"}
-    expected: JSONObject = (
-        {"node": {"title": "After"}, "errors": []}
-        if accepted
-        else {"node": None, "errors": [_error("genres")]}
-    )
-    assert payload == {"data": {"write": expected}}
     book.refresh_from_db()
-    assert book.title == ("After" if accepted else "Before")
-    assert list(book.genres.values_list("pk", flat=True)) == (
-        ([other.pk] if shape == "list" else []) if accepted else [existing.pk]
-    )
+    return payload, book
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("case", ["valid", "missing-shelf", "missing-genre"])
-def test_unregistered_raw_relations_validate_existence_without_a_type_hook(case: str) -> None:
-    """Unregistered targets accept saved raw keys and refuse either missing FK or M2M key."""
+@pytest.mark.parametrize(
+    ("shape", "members"),
+    [
+        pytest.param("list", ["Replacement"], id="list"),
+        pytest.param("empty-list", [], id="empty-list"),
+    ],
+)
+def test_raw_pk_m2m_custom_input_binds_a_list(shape: str, members: list[str]) -> None:
+    """An overridden JSON field binds an M2M list: it replaces the stored set, empty clears it."""
+    payload, book = _write_json_genres(shape)
+    assert payload == {"data": {"write": {"node": {"title": "After"}, "errors": []}}}
+    assert book.title == "After"
+    assert list(book.genres.values_list("name", flat=True)) == members
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["number", "string", "object"])
+def test_raw_pk_m2m_custom_input_requires_a_list(shape: str) -> None:
+    """An overridden JSON field refuses an atom or object before saving: the ``genres`` error."""
+    payload, book = _write_json_genres(shape)
+    assert payload == {"data": {"write": {"node": None, "errors": [_error("genres")]}}}
+    assert book.title == "Before"
+    assert list(book.genres.values_list("name", flat=True)) == ["Stored"]
+
+
+def _write_unregistered_relations(
+    shelf_offset: int,
+    genre_offset: int,
+) -> tuple[JSONObject, library_models.Shelf, library_models.Genre]:
+    """Create a book over unregistered targets, its raw keys offset past the saved rows."""
     shelf = _shelf()
     genre = library_models.Genre.objects.create(name="Real")
     schema, _, _, _ = _book_schema(register_targets=False)
@@ -909,30 +1034,57 @@ def test_unregistered_raw_relations_validate_existence_without_a_type_hook(case:
         {
             "d": {
                 "title": "Requested",
-                "shelfId": shelf.pk + (9999 if case == "missing-shelf" else 0),
-                "genres": [genre.pk + (9999 if case == "missing-genre" else 0)],
+                "shelfId": shelf.pk + shelf_offset,
+                "genres": [genre.pk + genre_offset],
             },
         },
     )
-    field = "shelfId" if case == "missing-shelf" else "genres"
-    expected: JSONObject = (
-        {"node": {"title": "Requested"}, "errors": []}
-        if case == "valid"
-        else {"node": None, "errors": [_error(field)]}
-    )
-    assert payload == {"data": {"write": expected}}
-    assert list(library_models.Book.objects.values_list("title", "shelf_id")) == (
-        [("Requested", shelf.pk)] if case == "valid" else []
-    )
-    assert list(library_models.Book.genres.through.objects.values_list("genre_id", flat=True)) == (
-        [genre.pk] if case == "valid" else []
-    )
+    return payload, shelf, genre
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("value_shape", ["invalid", "valid"])
-def test_partial_update_validates_a_scalar_column_whose_name_ends_in_id(value_shape: str) -> None:
-    """A scalar object_id refuses a negative value and accepts a changed positive value."""
+def test_unregistered_raw_relations_accept_saved_keys_without_a_type_hook() -> None:
+    """Unregistered targets accept a saved raw FK key and a saved raw M2M key."""
+    payload, shelf, genre = _write_unregistered_relations(0, 0)
+    assert payload == {"data": {"write": {"node": {"title": "Requested"}, "errors": []}}}
+    assert list(library_models.Book.objects.values_list("title", "shelf_id")) == [
+        ("Requested", shelf.pk),
+    ]
+    assert list(library_models.Book.genres.through.objects.values_list("genre_id", flat=True)) == [
+        genre.pk,
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shelf_offset", "genre_offset", "field"),
+    [
+        pytest.param(9999, 0, "shelfId", id="missing-shelf"),
+        pytest.param(0, 9999, "genres", id="missing-genre"),
+    ],
+)
+def test_unregistered_raw_relations_validate_existence_without_a_type_hook(
+    shelf_offset: int,
+    genre_offset: int,
+    field: str,
+) -> None:
+    """Unregistered targets refuse a missing FK or M2M key as that relation's error, no write."""
+    payload, _, _ = _write_unregistered_relations(shelf_offset, genre_offset)
+    assert payload == {"data": {"write": {"node": None, "errors": [_error(field)]}}}
+    assert list(library_models.Book.objects.values_list("title", "shelf_id")) == []
+    assert (
+        list(library_models.Book.genres.through.objects.values_list("genre_id", flat=True)) == []
+    )
+
+
+def _update_object_id(
+    object_id: int | None,
+) -> tuple[JSONObject, library_models.TaggedItem, library_models.Branch, library_models.Branch]:
+    """Update a tag on ``Scalar connector`` with ``objectId: object_id``.
+
+    ``None`` sends the pk of the second branch, ``Alternate connector``. Returns the payload,
+    the refreshed tag and the two branches.
+    """
     branch = library_models.Branch.objects.create(name="Scalar connector")
     other = library_models.Branch.objects.create(name="Alternate connector")
     assert other.pk != branch.pk
@@ -964,40 +1116,55 @@ def test_partial_update_validates_a_scalar_column_whose_name_ends_in_id(value_sh
         ),
         {
             "id": global_id_for(TaggedItemNode, tagged.pk),
-            "d": {"objectId": -5 if value_shape == "invalid" else other.pk},
+            "d": {"objectId": other.pk if object_id is None else object_id},
         },
     )
-    if value_shape == "valid":
-        assert payload == {"data": {"write": {"node": {"tag": "alpha"}, "errors": []}}}
-    else:
-        assert payload == {
-            "data": {
-                "write": {
-                    "node": None,
-                    "errors": [
-                        {
-                            "field": "objectId",
-                            "messages": ["Ensure this value is greater than or equal to 0."],
-                            "codes": ["min_value"],
-                            "path": ["objectId"],
-                        },
-                    ],
-                },
-            },
-        }
     tagged.refresh_from_db()
-    assert (tagged.tag, tagged.object_id) == (
-        "alpha",
-        branch.pk if value_shape == "invalid" else other.pk,
-    )
+    return payload, tagged, branch, other
+
+
+@pytest.mark.django_db
+def test_partial_update_writes_a_changed_scalar_column_whose_name_ends_in_id() -> None:
+    """A scalar ``object_id`` accepts a changed positive value and stores it."""
+    payload, tagged, branch, other = _update_object_id(None)
+    assert payload == {"data": {"write": {"node": {"tag": "alpha"}, "errors": []}}}
+    assert (tagged.tag, tagged.object_id) == ("alpha", other.pk)
     assert library_models.Branch.objects.get(pk=branch.pk).name == "Scalar connector"
     assert library_models.Branch.objects.get(pk=other.pk).name == "Alternate connector"
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("change", ["explicit-null", "omitted"])
-def test_explicit_null_on_a_nullable_foreign_key_clears_the_stored_relation(change: str) -> None:
-    """A real nullable FK clears on explicit null and stays linked when a scalar update omits it."""
+def test_partial_update_validates_a_scalar_column_whose_name_ends_in_id() -> None:
+    """A scalar ``object_id`` refuses a negative value as its ``min_value`` error, row kept."""
+    payload, tagged, branch, other = _update_object_id(-5)
+    assert payload == {
+        "data": {
+            "write": {
+                "node": None,
+                "errors": [
+                    {
+                        "field": "objectId",
+                        "messages": ["Ensure this value is greater than or equal to 0."],
+                        "codes": ["min_value"],
+                        "path": ["objectId"],
+                    },
+                ],
+            },
+        },
+    }
+    assert (tagged.tag, tagged.object_id) == ("alpha", branch.pk)
+    assert library_models.Branch.objects.get(pk=branch.pk).name == "Scalar connector"
+    assert library_models.Branch.objects.get(pk=other.pk).name == "Alternate connector"
+
+
+def _update_imprint(
+    sent: dict[str, object],
+) -> tuple[library_models.Edition, library_models.Publisher, library_models.Publisher]:
+    """Update an edition's ``imprint`` beside ``sent``; return the refreshed row and publishers.
+
+    The edition links ``publisher`` and the nullable ``publisher_2``. Asserts the write
+    succeeds and reads no publisher row.
+    """
     publisher = library_models.Publisher.objects.create(name="Primary", house_code="PRIMARY")
     other = library_models.Publisher.objects.create(name="Second", house_code="SECOND")
     edition = library_models.Edition.objects.create(
@@ -1039,13 +1206,7 @@ def test_explicit_null_on_a_nullable_foreign_key_clears_the_stored_relation(chan
                 "mutation($id: ID!, $d: EditionImprintPublisher_u2PartialInput!){ write(id:$id, "
                 "data:$d){ result{ imprint } errors{ field messages codes path } } }"
             ),
-            {
-                "id": edition.pk,
-                "d": {
-                    "imprint": "updated",
-                    **({"publisher2Id": None} if change == "explicit-null" else {}),
-                },
-            },
+            {"id": edition.pk, "d": {"imprint": "updated", **sent}},
         )
     assert payload == {"data": {"write": {"result": {"imprint": "updated"}, "errors": []}}}
     publisher_table = connection.ops.quote_name(library_models.Publisher._meta.db_table)
@@ -1058,9 +1219,21 @@ def test_explicit_null_on_a_nullable_foreign_key_clears_the_stored_relation(chan
     edition.refresh_from_db()
     assert edition.imprint == "updated"
     assert read_attr(edition, "publisher_id") == publisher.pk
-    assert read_attr(edition, "publisher_2_id") == (
-        None if change == "explicit-null" else other.pk
-    )
+    return edition, publisher, other
+
+
+@pytest.mark.django_db
+def test_explicit_null_on_a_nullable_foreign_key_clears_the_stored_relation() -> None:
+    """A real nullable FK sent ``null`` clears its stored relation, the other FK kept."""
+    edition, _, _ = _update_imprint({"publisher2Id": None})
+    assert read_attr(edition, "publisher_2_id") is None
+
+
+@pytest.mark.django_db
+def test_a_scalar_update_omitting_a_nullable_foreign_key_keeps_the_stored_relation() -> None:
+    """A real nullable FK a scalar update omits stays linked to its stored row."""
+    edition, _, other = _update_imprint({})
+    assert read_attr(edition, "publisher_2_id") == other.pk
 
 
 def _lock_item_schema(*, select_for_update: bool) -> tuple[DjangoSchema, type[DjangoType]]:
@@ -1192,11 +1365,38 @@ def _sibling_joined_item_schema(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["update", "delete"])
+@pytest.mark.parametrize(
+    (
+        "root",
+        "document",
+        "answered",
+        "stored",
+    ),
+    [
+        pytest.param(
+            "updateItem",
+            'mutation($id: ID!){ updateItem(id: $id, data: {name: "Renamed"}){ '
+            "node{ name } errors{ field } } }",
+            "Renamed",
+            ["Renamed"],
+            id="update",
+        ),
+        pytest.param(
+            "deleteItem",
+            "mutation($id: ID!){ deleteItem(id: $id){ node{ name } errors{ field } } }",
+            "Located",
+            [],
+            id="delete",
+        ),
+    ],
+)
 @pytest.mark.parametrize("select_for_update", [True, False], ids=["locked", "unlocked"])
 def test_a_row_the_hook_yields_twice_is_located_once(
     *,
-    operation: str,
+    root: str,
+    document: str,
+    answered: str,
+    stored: list[str],
     select_for_update: bool,
 ) -> None:
     """An update or delete locates a visible row however many times the hook's join yields it.
@@ -1208,26 +1408,15 @@ def test_a_row_the_hook_yields_twice_is_located_once(
     seed_data(2)
     item = product_models.Item.objects.earliest("pk")
     assert product_models.Item.objects.filter(category_id=item.category_id).count() == 2
+    product_models.Item.objects.filter(pk=item.pk).update(name="Located")
     schema, item_type = _sibling_joined_item_schema(select_for_update=select_for_update)
-    item_id = global_id_for(item_type, item.pk)
 
-    if operation == "update":
-        payload = _post(
-            schema,
-            'mutation($id: ID!){ updateItem(id: $id, data: {name: "Renamed"}){ '
-            "node{ name } errors{ field } } }",
-            {"id": item_id},
-        )
-        assert payload == {"data": {"updateItem": {"node": {"name": "Renamed"}, "errors": []}}}
-        assert product_models.Item.objects.get(pk=item.pk).name == "Renamed"
-    else:
-        payload = _post(
-            schema,
-            "mutation($id: ID!){ deleteItem(id: $id){ node{ name } errors{ field } } }",
-            {"id": item_id},
-        )
-        assert payload == {"data": {"deleteItem": {"node": {"name": item.name}, "errors": []}}}
-        assert not product_models.Item.objects.filter(pk=item.pk).exists()
+    payload = _post(schema, document, {"id": global_id_for(item_type, item.pk)})
+
+    assert payload == {"data": {root: {"node": {"name": answered}, "errors": []}}}
+    assert list(product_models.Item.objects.filter(pk=item.pk).values_list("name", flat=True)) == (
+        stored
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1394,6 +1583,16 @@ def test_permission_and_write_hooks_share_the_request_mutation_instance(transpor
         "get_serializer_kwargs",
         "get_serializer_save_kwargs",
     ]
-    for start, end in ((0, 2), (2, 4), (4, 8)):
-        assert all(holder is calls[start][1] for _, holder in calls[start:end])
-    assert len({id(holder) for _, holder in calls}) == 3
+    holders = [holder for _, holder in calls]
+    # Each call's index of the first call made on its own mutation instance.
+    assert [next(i for i, seen in enumerate(holders) if seen is holder) for holder in holders] == [
+        0,
+        0,
+        2,
+        2,
+        4,
+        4,
+        4,
+        4,
+    ]
+    assert len({id(holder) for holder in holders}) == 3

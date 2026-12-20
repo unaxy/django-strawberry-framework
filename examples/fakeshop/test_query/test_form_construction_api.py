@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+from collections.abc import Callable
 from typing import ClassVar
 
 import pytest
@@ -340,13 +341,13 @@ def test_update_mutations_whose_choice_bases_bind_share_one_published_input(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("provided", "expected"),
-    [(False, None), (True, True)],
+    ("sent", "expected"),
+    [({}, None), ({"flag": True}, True)],
     ids=["omitted", "provided-true"],
 )
 def test_null_boolean_field_omitted_in_mutation_uses_unset_default(
     *,
-    provided: bool,
+    sent: dict[str, object],
     expected: bool | None,
 ) -> None:
     """Omitting a ``NullBooleanField`` in the input succeeds at RUNTIME (the UNSET default).
@@ -388,7 +389,7 @@ def test_null_boolean_field_omitted_in_mutation_uses_unset_default(
     res = _post(
         schema,
         "mutation($d: NullFlagFormInput!){ submit(data:$d){ ok errors{ field messages } } }",
-        variables={"d": {"name": "hi", **({"flag": True} if provided else {})}},
+        variables={"d": {"name": "hi", **sent}},
     )
     assert res == {"data": {"submit": {"ok": True, "errors": []}}}
     assert captured["flag"] is expected
@@ -505,20 +506,12 @@ def test_get_form_only_override_builds_the_form_and_waives_the_required_guard() 
     assert captured["injected"] == "from-get-form"
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("scoped", "inside", "accepted"),
-    [(True, True, True), (True, False, False), (False, False, True)],
-    ids=["scoped-inside", "scoped-outside", "unscoped-outside"],
-)
-def test_request_scoped_form_queryset_controls_relation_acceptance(
-    *,
-    scoped: bool,
-    inside: bool,
-    accepted: bool,
-) -> None:
-    """The bound form's queryset accepts its members and refuses excluded relation IDs."""
-    seed_data(0)
+def _category_pick_schema() -> tuple[DjangoSchema, type[DjangoType]]:
+    """``pickAny`` over every category and ``pickScoped`` over ``Inside`` alone.
+
+    Stores the categories ``Inside`` and ``Outside``; ``pickScoped``'s ``get_form_kwargs``
+    hands the form a queryset of ``Inside``. Returns the schema and the category type.
+    """
     catalog_categories = categories_from_seed(
         ("__fixture_category_0__", False),
         ("__fixture_category_1__", False),
@@ -595,22 +588,62 @@ def test_request_scoped_form_queryset_controls_relation_acceptance(
     )
     outside.refresh_from_db()
     allowed["queryset"] = product_models.Category.objects.filter(pk=saved_pk(allowed_category))
+    return schema, CategoryT
 
-    selected = allowed_category if inside else outside
-    field_name = "pickScoped" if scoped else "pickAny"
-    result = _post(
+
+def _pick(
+    schema: DjangoSchema,
+    category_type: type[DjangoType],
+    field_name: str,
+    name: str,
+) -> dict[str, object]:
+    """Send the Relay id of the category ``name`` through the ``field_name`` pick mutation."""
+    category = product_models.Category.objects.get(name=name)
+    return _post(
         schema,
         f"mutation($d: CategoryPickFormInput!){{ {field_name}(data:$d){{ "
         "ok errors{ field messages codes } } }",
-        variables={"d": {"categoryId": global_id_for(CategoryT, saved_pk(selected))}},
+        variables={"d": {"categoryId": global_id_for(category_type, saved_pk(category))}},
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field_name", "picked"),
+    [("pickScoped", "Inside"), ("pickAny", "Outside")],
+    ids=["scoped-inside", "unscoped-outside"],
+)
+def test_request_scoped_form_queryset_controls_relation_acceptance(
+    *,
+    field_name: str,
+    picked: str,
+) -> None:
+    """The bound form's queryset accepts its members; an unscoped form accepts any category.
+
+    The scoped form refuses the excluded category
+    (``test_request_scoped_form_queryset_refuses_a_relation_outside_it``).
+    """
+    seed_data(0)
+    schema, category_type = _category_pick_schema()
+
+    result = _pick(schema, category_type, field_name, picked)
+
+    assert result == {"data": {field_name: {"ok": True, "errors": []}}}
+
+
+@pytest.mark.django_db
+def test_request_scoped_form_queryset_refuses_a_relation_outside_it() -> None:
+    """A category the request-scoped form queryset excludes is the field's ``invalid_choice``."""
+    seed_data(0)
+    schema, category_type = _category_pick_schema()
+
+    result = _pick(schema, category_type, "pickScoped", "Outside")
+
     assert result == {
         "data": {
-            field_name: {
-                "ok": accepted,
-                "errors": []
-                if accepted
-                else [
+            "pickScoped": {
+                "ok": False,
+                "errors": [
                     {
                         "field": "categoryId",
                         "messages": [
@@ -624,20 +657,13 @@ def test_request_scoped_form_queryset_controls_relation_acceptance(
     }
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("provided", [False, True], ids=["omitted", "provided"])
-def test_required_extra_field_omitted_on_update_is_coercion_error(*, provided: bool) -> None:
-    """A required non-model extra field stays required in the partial input.
+def _confirm_update(
+    data: dict[str, object],
+) -> tuple[dict[str, object], product_models.Item, product_models.Category]:
+    """Update item ``X`` of category ``Cat`` through a ``ModelForm`` with a required ``confirm``.
 
-    Omitting it is a GraphQL coercion error BEFORE the resolver.
-
-    The partial input keeps a required non-model extra field required (it
-    is not a model-backed field forced optional). Because a required generated
-    field carries NO class default, an omitted required field is rejected at
-    variable coercion rather than silently arriving as ``None`` at the resolver and
-    surfacing as an in-band ``FieldError`` (which would mask the missing-input error).
+    Sends ``data``; returns the payload, the refreshed item and its category.
     """
-    seed_data(1)
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
     catalog_items = items_from_seed(catalog_categories[0], ("__fixture_item_0__", False))
     product_models.Entry.objects.filter(item__in=catalog_items).delete()
@@ -697,35 +723,56 @@ def test_required_extra_field_omitted_on_update_is_coercion_error(*, provided: b
         schema,
         "mutation($id: ID!, $d: ConfirmFormPartialInput!){ updateItem(id:$id, data:$d){ "
         "node{ name } errors{ field messages } } }",
-        variables={
-            "id": global_id_for(ItemT, saved_pk(item)),
-            "d": {"name": "Y", **({"confirm": "yes"} if provided else {})},
-        },
+        variables={"id": global_id_for(ItemT, saved_pk(item)), "d": data},
     )
-    if provided:
-        assert res == {"data": {"updateItem": {"node": {"name": "Y"}, "errors": []}}}
-    else:
-        assert res["data"] is None
-        errors = json_list(res, "errors")
-        assert len(errors) == 1
-        error = json_object(errors[0])
-        assert (
-            error["message"] == "Variable '$d' has invalid value: Expected value of type "
-            "'ConfirmFormPartialInput' to include required field 'confirm', found: {'name': 'Y'}."
-        )
     item.refresh_from_db()
-    assert item.name == ("Y" if provided else "X")
-    assert item.category_id == saved_pk(cat)
+    return res, item, cat
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("message", "ok"),
-    [("go", True), ("fail", False)],
-    ids=["valid", "invalid"],
-)
-def test_perform_mutate_override_runs_only_on_success(*, message: str, ok: bool) -> None:
-    """A consumer's perform_mutate hook runs exactly once only after successful validation."""
+def test_required_extra_field_provided_on_update_is_written() -> None:
+    """A partial update sending its required non-model extra field writes the change."""
+    seed_data(1)
+    res, item, cat = _confirm_update({"name": "Y", "confirm": "yes"})
+    assert res == {"data": {"updateItem": {"node": {"name": "Y"}, "errors": []}}}
+    assert (item.name, item.category_id) == ("Y", saved_pk(cat))
+
+
+@pytest.mark.django_db
+def test_required_extra_field_omitted_on_update_is_coercion_error() -> None:
+    """A required non-model extra field stays required in the partial input.
+
+    Omitting it is a GraphQL coercion error BEFORE the resolver.
+
+    The partial input keeps a required non-model extra field required (it
+    is not a model-backed field forced optional). Because a required generated
+    field carries NO class default, an omitted required field is rejected at
+    variable coercion rather than silently arriving as ``None`` at the resolver and
+    surfacing as an in-band ``FieldError`` (which would mask the missing-input error).
+    """
+    seed_data(1)
+    res, item, cat = _confirm_update({"name": "Y"})
+    assert res == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Variable '$d' has invalid value: Expected value of type "
+                    "'ConfirmFormPartialInput' to include required field 'confirm', found: "
+                    "{'name': 'Y'}."
+                ),
+                "locations": [{"line": 1, "column": 20}],
+            },
+        ],
+    }
+    assert (item.name, item.category_id) == ("X", saved_pk(cat))
+
+
+def _submit_contact(message: str) -> tuple[dict[str, object], list[object]]:
+    """Submit ``message`` through a plain form whose ``clean_message`` refuses ``fail``.
+
+    Returns the payload and the messages ``perform_mutate`` received.
+    """
     calls: list[object] = []
 
     class ContactForm(forms.Form):
@@ -757,16 +804,30 @@ def test_perform_mutate_override_runs_only_on_success(*, message: str, ok: bool)
     finalize_django_types()
     schema = _schema(Mutation)
     q = "mutation($d: ContactFormInput!){ submit(data:$d){ ok errors{ field messages codes } } }"
-    result = _post(schema, q, variables={"d": {"message": message}})
+    return _post(schema, q, variables={"d": {"message": message}}), calls
+
+
+@pytest.mark.django_db
+def test_perform_mutate_override_runs_once_after_successful_validation() -> None:
+    """A consumer's ``perform_mutate`` hook runs exactly once on a valid form."""
+    result, calls = _submit_contact("go")
+    assert result == {"data": {"submit": {"ok": True, "errors": []}}}
+    assert calls == ["go"]
+
+
+@pytest.mark.django_db
+def test_perform_mutate_override_never_runs_on_a_refused_form() -> None:
+    """A form its own validation refuses answers ``ok: false`` and never runs ``perform_mutate``."""
+    result, calls = _submit_contact("fail")
     assert result == {
         "data": {
             "submit": {
-                "ok": ok,
-                "errors": [] if ok else [{"field": "message", "messages": ["nope"], "codes": []}],
+                "ok": False,
+                "errors": [{"field": "message", "messages": ["nope"], "codes": []}],
             },
         },
     }
-    assert calls == ([message] if ok else [])
+    assert calls == []
 
 
 @pytest.mark.django_db
@@ -875,27 +936,16 @@ def test_plain_form_passed_deadline_stops_before_perform_mutate_or_any_read() ->
     assert not product_models.Category.objects.filter(name="ExpiredPlainForm").exists()
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("read", "data", "error"),
-    [
-        pytest.param(False, {"city": "After"}, None, id="unread-city"),
-        pytest.param(True, {"city": "After"}, None, id="read-city"),
-        pytest.param(True, {"name": "Renamed"}, "rename_blocked", id="read-rename"),
-    ],
-)
-def test_update_omitting_a_field_after_a_changed_data_read_never_reports_it_changed(
+def _update_branch_reading_changed_data(
     *,
     read: bool,
     data: dict[str, object],
-    error: str | None,
-) -> None:
-    """``changed_data`` in ``clean()`` never names an omitted field, read early or not.
+) -> tuple[dict[str, object], library_models.Branch]:
+    """Update ``Stable branch`` with ``data`` through a form refusing a changed ``name``.
 
-    The form's ``clean()`` refuses a rename when ``"name"`` is in ``changed_data``.
-    Reading ``form.changed_data`` on the built form caches a list computed while the
-    omitted ``name`` was still enabled and unbound; a city-only update still saves. The
-    unread row is the control for the read, and a sent new name the control for the guard.
+    The form's ``clean()`` refuses a rename when ``"name"`` is in ``changed_data``; with
+    ``read`` its ``get_form`` reads ``form.changed_data`` first. Returns the payload and the
+    refreshed branch.
     """
     branch = library_models.Branch.objects.create(name="Stable branch", city="Before")
 
@@ -951,33 +1001,56 @@ def test_update_omitting_a_field_after_a_changed_data_read_never_reports_it_chan
         "node{ name city } errors{ field codes } } }",
         variables={"id": global_id_for(BranchNode, saved_pk(branch)), "d": data},
     )
-    expected: dict[str, object] = (
-        {"node": {"name": "Stable branch", "city": "After"}, "errors": []}
-        if error is None
-        else {"node": None, "errors": [{"field": "name", "codes": [error]}]}
-    )
-    assert result == {"data": {"updateBranch": expected}}
     branch.refresh_from_db()
-    assert (branch.name, branch.city) == (
-        ("Stable branch", "After") if error is None else ("Stable branch", "Before")
-    )
+    return result, branch
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("collision", [False, True], ids=["unique", "collision"])
-def test_narrowed_update_preserves_excluded_required_fk_and_validates_constraint(
+@pytest.mark.parametrize("read", [False, True], ids=["unread-city", "read-city"])
+def test_update_omitting_a_field_after_a_changed_data_read_never_reports_it_changed(
     *,
-    collision: bool,
+    read: bool,
 ) -> None:
-    """A ``Meta.fields``-narrowed update cleans an EXCLUDED required FK from the row.
+    """``changed_data`` in ``clean()`` never names an omitted field, read early or not.
 
-    The ModelForm declares ``('name', 'category')`` while the update mutation
-    narrows the GraphQL input to ``('name',)``. A name-only update must preserve
-    the located row's ``category`` (the bound ModelForm validates ``category`` even
-    though it is off the wire), and the ``unique_item_per_category`` constraint
-    must still validate against that preserved FK.
+    The form's ``clean()`` refuses a rename when ``"name"`` is in ``changed_data``.
+    Reading ``form.changed_data`` on the built form caches a list computed while the
+    omitted ``name`` was still enabled and unbound; a city-only update still saves. The
+    unread row is the control for the read; the guard itself refuses a sent new name
+    (``test_a_changed_data_read_still_names_a_sent_field_changed``).
     """
-    seed_data(2)
+    result, branch = _update_branch_reading_changed_data(read=read, data={"city": "After"})
+    assert result == {
+        "data": {
+            "updateBranch": {"node": {"name": "Stable branch", "city": "After"}, "errors": []},
+        },
+    }
+    assert (branch.name, branch.city) == ("Stable branch", "After")
+
+
+@pytest.mark.django_db
+def test_a_changed_data_read_still_names_a_sent_field_changed() -> None:
+    """A sent new ``name`` is in ``changed_data`` after an early read: the guard refuses it."""
+    result, branch = _update_branch_reading_changed_data(read=True, data={"name": "Renamed"})
+    assert result == {
+        "data": {
+            "updateBranch": {
+                "node": None,
+                "errors": [{"field": "name", "codes": ["rename_blocked"]}],
+            },
+        },
+    }
+    assert (branch.name, branch.city) == ("Stable branch", "Before")
+
+
+def _narrowed_rename(
+    desired_name: str,
+) -> tuple[dict[str, object], product_models.Item, product_models.Category]:
+    """Rename item ``Before`` of ``Cat`` (beside ``Taken``) through a name-only update.
+
+    The ``ModelForm`` declares ``('name', 'category')`` while the update mutation narrows the
+    GraphQL input to ``('name',)``. Returns the payload, the refreshed item and its category.
+    """
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
     catalog_items = items_from_seed(
         catalog_categories[0],
@@ -1045,26 +1118,59 @@ def test_narrowed_update_preserves_excluded_required_fk_and_validates_constraint
     item.refresh_from_db()
 
     product_models.Item.objects.filter(pk=catalog_items[1].pk).update(name="Taken", category=cat)
-    desired_name = "Taken" if collision else "After"
     result = _post(
         schema,
         query,
         variables={"id": global_id_for(ItemT, saved_pk(item)), "d": {"name": desired_name}},
     )
-    assert result.get("errors") is None, result
-    payload = json_object(result, "data", "updateItem")
-    if collision:
-        assert payload["node"] is None
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1
-        error = json_object(errors[0])
-        assert error["field"] == NON_FIELD_ERROR_KEY
-        assert error["messages"] == ["Item with this Category and Name already exists."]
-    else:
-        assert payload == {"node": {"name": "After", "category": {"name": cat.name}}, "errors": []}
     item.refresh_from_db()
-    assert item.name == ("Before" if collision else "After")
-    assert item.category_id == saved_pk(cat)
+    return result, item, cat
+
+
+@pytest.mark.django_db
+def test_narrowed_update_preserves_an_excluded_required_fk() -> None:
+    """A ``Meta.fields``-narrowed update cleans an EXCLUDED required FK from the row.
+
+    The ``ModelForm`` declares ``('name', 'category')`` while the update mutation narrows the
+    GraphQL input to ``('name',)``. A name-only update preserves the located row's
+    ``category``: the bound ``ModelForm`` validates ``category`` though it is off the wire.
+    """
+    seed_data(2)
+    result, item, cat = _narrowed_rename("After")
+    assert result == {
+        "data": {
+            "updateItem": {
+                "node": {"name": "After", "category": {"name": cat.name}},
+                "errors": [],
+            },
+        },
+    }
+    assert (item.name, item.category_id) == ("After", saved_pk(cat))
+
+
+@pytest.mark.django_db
+def test_narrowed_update_validates_the_constraint_against_the_preserved_fk() -> None:
+    """The ``unique_item_per_category`` constraint validates against the preserved FK.
+
+    Renaming to the name a sibling in the same category holds is the non-field error with the
+    row kept, though ``category`` is off the narrowed input.
+    """
+    seed_data(2)
+    result, item, cat = _narrowed_rename("Taken")
+    assert result == {
+        "data": {
+            "updateItem": {
+                "node": None,
+                "errors": [
+                    {
+                        "field": NON_FIELD_ERROR_KEY,
+                        "messages": ["Item with this Category and Name already exists."],
+                    },
+                ],
+            },
+        },
+    }
+    assert (item.name, item.category_id) == ("Before", saved_pk(cat))
 
 
 def _validate_early(form: forms.BaseForm, how: str | None) -> None:
@@ -1087,38 +1193,15 @@ def _early_validation_refusal(mutation: str) -> str:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("shape", "form_prefix", "how"),
-    [
-        pytest.param("update", None, None, id="update-unvalidated"),
-        pytest.param("update", None, "is_valid", id="update-is-valid"),
-        pytest.param("update", None, "errors", id="update-errors-read"),
-        pytest.param("update", None, "add_error", id="update-add-error"),
-        pytest.param("update", None, "render", id="update-render"),
-        pytest.param("update-all", None, "errors", id="update-every-field-errors-read"),
-        pytest.param("create", None, "errors", id="create-errors-read"),
-        pytest.param("create", "b", "errors", id="create-prefixed-errors-read"),
-        pytest.param("create-split", None, "errors", id="create-split-errors-read"),
-        pytest.param("plain", None, "add_error", id="plain-add-error"),
-        pytest.param("plain", "n", "errors", id="plain-prefixed-errors-read"),
-        pytest.param("plain-json", None, "errors", id="plain-json-errors-read"),
-        pytest.param("plain-file", "n", "errors", id="plain-prefixed-file-errors-read"),
-    ],
-)
-def test_a_form_its_get_form_hook_validated_is_refused(
-    *,
+def _post_through_get_form(
     shape: str,
     form_prefix: str | None,
     how: str | None,
-) -> None:
-    """A form ``get_form`` returns already validated is refused on every write flavor.
+) -> tuple[dict[str, object], library_models.Branch, bool, list[object]]:
+    """Write ``shape`` through a ``get_form`` that validates or renders its form ``how``.
 
-    Each early call (``is_valid()``, ``errors``, ``add_error()``, rendering a field) on an
-    update, a create and a plain form, prefixed or not, over one-key, split date-time, JSON
-    and upload fields, is a top-level ``ConfigurationError`` with no row written or changed
-    and no ``perform_mutate``. The unvalidated update is the control, a city-only update that
-    saves.
+    ``Kept branch`` (city ``Before``) is stored first. Returns the payload, the refreshed
+    branch, whether an ``Early`` row was stored and the data ``perform_mutate`` received.
     """
     performed: list[object] = []
     branch = library_models.Branch.objects.create(name="Kept branch", city="Before")
@@ -1230,10 +1313,10 @@ def test_a_form_its_get_form_hook_validated_is_refused(
 
     finalize_django_types()
     schema = _schema(Mutation)
-    mutation, field, selection = {
-        "create": ("CreateRow", "createRow", "node{ __typename }"),
-        "update": ("UpdateRow", "updateRow", "node{ name city }"),
-        "plain": ("SubmitNote", "submitNote", "ok"),
+    field, selection = {
+        "create": ("createRow", "node{ __typename }"),
+        "update": ("updateRow", "node{ name city }"),
+        "plain": ("submitNote", "ok"),
     }[shape.split("-", maxsplit=1)[0]]
     data = {
         "create": '{name:"Early", city:"Town"}',
@@ -1271,17 +1354,61 @@ def test_a_form_its_get_form_hook_validated_is_refused(
         library_models.Branch.objects.filter(name="Early").exists()
         or scalar_models.ScalarSpecimen.objects.filter(label="Early").exists()
     )
-    if how is None:
-        saved: dict[str, object] = {"node": {"name": "Kept branch", "city": "After"}, "errors": []}
-        assert payload == {"data": {field: saved}}
-        assert (branch.name, branch.city) == ("Kept branch", "After")
-        return
+    return payload, branch, stored, performed
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shape", "form_prefix", "how"),
+    [
+        pytest.param("update", None, "is_valid", id="update-is-valid"),
+        pytest.param("update", None, "errors", id="update-errors-read"),
+        pytest.param("update", None, "add_error", id="update-add-error"),
+        pytest.param("update", None, "render", id="update-render"),
+        pytest.param("update-all", None, "errors", id="update-every-field-errors-read"),
+        pytest.param("create", None, "errors", id="create-errors-read"),
+        pytest.param("create", "b", "errors", id="create-prefixed-errors-read"),
+        pytest.param("create-split", None, "errors", id="create-split-errors-read"),
+        pytest.param("plain", None, "add_error", id="plain-add-error"),
+        pytest.param("plain", "n", "errors", id="plain-prefixed-errors-read"),
+        pytest.param("plain-json", None, "errors", id="plain-json-errors-read"),
+        pytest.param("plain-file", "n", "errors", id="plain-prefixed-file-errors-read"),
+    ],
+)
+def test_a_form_its_get_form_hook_validated_is_refused(
+    *,
+    shape: str,
+    form_prefix: str | None,
+    how: str,
+) -> None:
+    """A form ``get_form`` returns already validated is refused on every write flavor.
+
+    Each early call (``is_valid()``, ``errors``, ``add_error()``, rendering a field) on an
+    update, a create and a plain form, prefixed or not, over one-key, split date-time, JSON
+    and upload fields, is a top-level ``ConfigurationError`` with no row written or changed
+    and no ``perform_mutate``. The same ``get_form`` override returning its form unvalidated
+    saves (``test_a_form_its_get_form_hook_returns_unvalidated_is_written``).
+    """
+    payload, branch, stored, performed = _post_through_get_form(shape, form_prefix, how)
+    mutation = {"create": "CreateRow", "update": "UpdateRow", "plain": "SubmitNote"}[
+        shape.split("-", maxsplit=1)[0]
+    ]
     assert payload["data"] is None, payload
     assert [json_object(error)["message"] for error in json_list(payload, "errors")] == [
         _early_validation_refusal(mutation),
     ], payload
     assert (stored, performed) == (False, [])
     assert (branch.name, branch.city) == ("Kept branch", "Before")
+
+
+@pytest.mark.django_db
+def test_a_form_its_get_form_hook_returns_unvalidated_is_written() -> None:
+    """A ``get_form`` override returning its form unvalidated saves the update it builds."""
+    payload, branch, _, _ = _post_through_get_form("update", None, None)
+    assert payload == {
+        "data": {"updateRow": {"node": {"name": "Kept branch", "city": "After"}, "errors": []}},
+    }
+    assert (branch.name, branch.city) == ("Kept branch", "After")
 
 
 @pytest.mark.django_db
@@ -1367,18 +1494,13 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
     assert seen == [expected.get(case, value)]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "order",
-    [
-        pytest.param(("text",), id="text-only"),
-        pytest.param(("text", "parts"), id="text-first"),
-        pytest.param(("parts", "text"), id="parts-first"),
-    ],
-)
-def test_json_presentation_is_stable_across_sibling_declarations(order: tuple[str, ...]) -> None:
-    """Sibling mutations share an input shape and clean JSON with their own widgets."""
-    seen: dict[bool, list[object]] = {False: [], True: []}
+def _sibling_json_declarations(
+    seen: dict[bool, list[object]],
+) -> dict[str, Callable[[], type[DjangoFormMutation]]]:
+    """Declarers of two mutations over ``SiblingJsonForm``, text and two-part ``payload`` widgets.
+
+    Each records its cleaned ``payload`` in ``seen`` under whether it uses the parts widget.
+    """
 
     class TwoTextParts(forms.MultiWidget):
         def __init__(self) -> None:
@@ -1445,43 +1567,68 @@ def test_json_presentation_is_stable_across_sibling_declarations(order: tuple[st
 
         return SplitJsonParts
 
-    declare = {"text": declare_text, "parts": declare_parts}
-    mutations = {name: declare[name]() for name in order}
-    if "parts" in mutations:
+    return {"text": declare_text, "parts": declare_parts}
 
-        @strawberry.type
-        class WithParts:
-            write = DjangoMutationField(mutations["text"])
-            split = DjangoMutationField(mutations["parts"])
 
-        finalize_django_types()
-        schema = _schema(WithParts)
-        parts = _post(
-            schema,
-            "mutation($value: JSON) { split(data:{payload:$value}){ ok errors{ field } } }",
-            {"value": ["north", "south"]},
-        )
-        assert parts == {"data": {"split": {"ok": True, "errors": []}}}
-        assert seen[True] == [["north", "south"]]
-        sdl = schema.as_str()
-        assert sdl.count("input SiblingJsonFormInput {") == 1
-        assert sdl.count("data: SiblingJsonFormInput!") == 2
-    else:
+_WRITE_JSON_TEXT = "mutation($value: JSON) { write(data:{payload:$value}){ ok errors{ field } } }"
 
-        @strawberry.type
-        class TextOnly:
-            write = DjangoMutationField(mutations["text"])
 
-        finalize_django_types()
-        schema = _schema(TextOnly)
+@pytest.mark.django_db
+def test_a_lone_json_text_declaration_cleans_the_json_text_sent() -> None:
+    """A text-widget JSON mutation declared alone cleans the JSON string ``"null"`` as sent."""
+    seen: dict[bool, list[object]] = {False: [], True: []}
+    text = _sibling_json_declarations(seen)["text"]()
 
-    payload = _post(
-        schema,
-        "mutation($value: JSON) { write(data:{payload:$value}){ ok errors{ field } } }",
-        {"value": "null"},
-    )
+    @strawberry.type
+    class TextOnly:
+        write = DjangoMutationField(text)
+
+    finalize_django_types()
+    payload = _post(_schema(TextOnly), _WRITE_JSON_TEXT, {"value": "null"})
+
     assert payload == {"data": {"write": {"ok": True, "errors": []}}}
-    assert seen[False] == ["null"]
+    assert seen == {False: ["null"], True: []}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(("text", "parts"), id="text-first"),
+        pytest.param(("parts", "text"), id="parts-first"),
+    ],
+)
+def test_json_presentation_is_stable_across_sibling_declarations(order: tuple[str, ...]) -> None:
+    """Sibling mutations share an input shape and clean JSON with their own widgets.
+
+    Declared in either order, the two-part sibling cleans the list sent through its parts
+    widget and the text sibling still cleans the JSON string ``"null"`` as sent, both over one
+    published ``SiblingJsonFormInput``.
+    """
+    seen: dict[bool, list[object]] = {False: [], True: []}
+    declare = _sibling_json_declarations(seen)
+    mutations = {name: declare[name]() for name in order}
+
+    @strawberry.type
+    class WithParts:
+        write = DjangoMutationField(mutations["text"])
+        split = DjangoMutationField(mutations["parts"])
+
+    finalize_django_types()
+    schema = _schema(WithParts)
+    parts = _post(
+        schema,
+        "mutation($value: JSON) { split(data:{payload:$value}){ ok errors{ field } } }",
+        {"value": ["north", "south"]},
+    )
+    payload = _post(schema, _WRITE_JSON_TEXT, {"value": "null"})
+
+    assert parts == {"data": {"split": {"ok": True, "errors": []}}}
+    assert payload == {"data": {"write": {"ok": True, "errors": []}}}
+    assert seen == {False: ["null"], True: [["north", "south"]]}
+    sdl = schema.as_str()
+    assert sdl.count("input SiblingJsonFormInput {") == 1
+    assert sdl.count("data: SiblingJsonFormInput!") == 2
 
 
 @pytest.mark.django_db
@@ -1672,9 +1819,47 @@ def test_omitted_callable_initial_is_resolved_once() -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("source", ["omitted", "consumer-edit", "provided"])
-def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(source: str) -> None:
-    """Field normalization alone keeps stored JSON; an explicit hook edit is saved."""
+@pytest.mark.parametrize(
+    (
+        "source",
+        "sent",
+        "cleaned",
+        "stored",
+    ),
+    [
+        pytest.param(
+            "omitted",
+            {},
+            {"flag": "original"},
+            {"flag": "original"},
+            id="omitted",
+        ),
+        pytest.param(
+            "consumer-edit",
+            {},
+            {"flag": "original"},
+            {"flag": "original", "normalized": True, "consumer": True},
+            id="consumer-edit",
+        ),
+        pytest.param(
+            "provided",
+            {"payload": {"flag": "replacement"}},
+            {"flag": "replacement"},
+            {"flag": "replacement", "normalized": True},
+            id="provided",
+        ),
+    ],
+)
+def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(
+    source: str,
+    sent: dict[str, object],
+    cleaned: dict[str, object],
+    stored: dict[str, object],
+) -> None:
+    """Field normalization alone keeps stored JSON; an explicit hook edit is saved.
+
+    The field's ``clean()`` runs once, on the stored value when ``payload`` is omitted.
+    """
     row = scalar_models.NullableScalarSpecimen.objects.create(
         label="Before",
         payload={"flag": "original"},
@@ -1720,26 +1905,17 @@ def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(source: st
 
     finalize_django_types()
     assert registry.get(scalar_models.NullableScalarSpecimen) is SpecimenType
-    data: dict[str, object] = {"label": "After"}
-    if source == "provided":
-        data["payload"] = {"flag": "replacement"}
     payload = _post(
         _schema(Mutation),
         "mutation($id:ID!, $input:SpecimenFormPartialInput!) { update(id:$id,data:$input) "
         "{ result{ label } errors{ field } } }",
-        {"id": str(row.pk), "input": data},
+        {"id": str(row.pk), "input": {"label": "After", **sent}},
     )
     assert payload == {"data": {"update": {"result": {"label": "After"}, "errors": []}}}
     row.refresh_from_db()
     assert row.label == "After"
-    flag = "replacement" if source == "provided" else "original"
-    assert cleaned_inputs == [{"flag": flag}]
-    expected: dict[str, object] = {"flag": flag}
-    if source != "omitted":
-        expected["normalized"] = True
-    if source == "consumer-edit":
-        expected["consumer"] = True
-    assert row.payload == expected
+    assert cleaned_inputs == [cleaned]
+    assert row.payload == stored
 
 
 @pytest.mark.django_db

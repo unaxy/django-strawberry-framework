@@ -227,35 +227,11 @@ def test_payload_of_a_plain_primary_carries_a_nullable_result_slot() -> None:
     assert "shelf" not in fields, fields
 
 
-@pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize(
-    ("input_literal", "written", "message"),
-    [
-        pytest.param("{flag: true}", [True], None, id="true"),
-        pytest.param("{flag: false}", [False], None, id="false"),
-        pytest.param(
-            "{}",
-            [],
-            "Expected value of type 'RequiredFlagFormInput' to include required field 'flag', "
-            "found: {  }.",
-            id="omitted",
-        ),
-        pytest.param(
-            "{flag: null}",
-            [],
-            "Expected value of non-null type 'Boolean!' not to be None.",
-            id="null",
-        ),
-    ],
-)
-def test_a_validating_nullable_boolean_form_field_requires_a_boolean_over_http(
-    input_literal: str,
-    written: list[bool],
-    message: str | None,
-) -> None:
-    """A validating NullBooleanField subclass accepts either boolean and refuses absence or null."""
-    called: list[object] = []
+def _post_required_flag(input_literal: str, called: list[object]) -> JSONObject:
+    """Post ``submitRequired`` over a validating ``NullBooleanField`` subclass; record cleaned flags.
+
+    ``perform_mutate`` appends the form's cleaned ``flag`` to ``called``.
+    """
 
     class RequiredNullableBoolean(forms.NullBooleanField):
         validate = forms.Field.validate
@@ -288,15 +264,75 @@ def test_a_validating_nullable_boolean_form_field_requires_a_boolean_over_http(
             url="/graphql-input/",
         )
     assert response.status_code == 200
-    payload = response_json(response)
+    return response_json(response)
 
-    if message is None:
-        assert payload == {"data": {"submitRequired": {"ok": True, "errors": []}}}
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1, payload
-        assert json_at(payload, "errors", 0, "message") == message, payload
-    assert called == written
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("input_literal", "flag"),
+    [
+        pytest.param("{flag: true}", True, id="true"),
+        pytest.param("{flag: false}", False, id="false"),
+    ],
+)
+def test_a_validating_nullable_boolean_form_field_accepts_either_boolean_over_http(
+    input_literal: str,
+    *,
+    flag: bool,
+) -> None:
+    """A validating NullBooleanField subclass is a required ``Boolean!``: either boolean is cleaned.
+
+    Absence and ``null`` are refused by
+    ``test_a_validating_nullable_boolean_form_field_requires_a_boolean_over_http``.
+    """
+    called: list[object] = []
+
+    payload = _post_required_flag(input_literal, called)
+
+    assert payload == {"data": {"submitRequired": {"ok": True, "errors": []}}}
+    assert called == [flag]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("input_literal", "message", "column"),
+    [
+        pytest.param(
+            "{}",
+            "Expected value of type 'RequiredFlagFormInput' to include required field 'flag', "
+            "found: {  }.",
+            33,
+            id="omitted",
+        ),
+        pytest.param(
+            "{flag: null}",
+            "Expected value of non-null type 'Boolean!' not to be None.",
+            40,
+            id="null",
+        ),
+    ],
+)
+def test_a_validating_nullable_boolean_form_field_requires_a_boolean_over_http(
+    input_literal: str,
+    message: str,
+    column: int,
+) -> None:
+    """A validating NullBooleanField subclass refuses absence or ``null`` before the form runs.
+
+    The input publishes ``flag: Boolean!``, so validation refuses the document: ``data`` is
+    ``null`` and ``perform_mutate`` never runs.
+    """
+    called: list[object] = []
+
+    payload = _post_required_flag(input_literal, called)
+
+    assert payload == {
+        "data": None,
+        "errors": [{"message": message, "locations": [{"line": 1, "column": column}]}],
+    }, payload
+    assert called == []
 
 
 def _holder_payload(schema: strawberry.Schema, document: str) -> JSONObject:
@@ -358,9 +394,30 @@ def test_consumer_scalar_override_skips_default_conversion_over_http() -> None:
 
 
 @pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("target_is_relay", [False, True], ids=["authored", "relay"])
+@pytest.mark.parametrize(
+    ("target_is_relay", "expected"),
+    [
+        pytest.param(
+            False,
+            {
+                "label": (None, _non_null(_scalar("String"))),
+                "targetId": ("Authored key", _non_null(_scalar("String"))),
+            },
+            id="authored",
+        ),
+        pytest.param(
+            True,
+            {
+                "label": ("Authored label", _non_null(_scalar("String"))),
+                "targetId": (None, _non_null(_scalar("ID"))),
+            },
+            id="relay",
+        ),
+    ],
+)
 @isolate_apps("apps.scalars")
 def test_relation_input_naming_does_not_require_a_raw_key_scalar_over_http(
+    expected: dict[str, tuple[str | None, dict[str, object]]],
     *,
     target_is_relay: bool,
 ) -> None:
@@ -453,13 +510,7 @@ def test_relation_input_naming_does_not_require_a_raw_key_scalar_over_http(
         json_str(field, "name"): (json_at(field, "description"), json_object(field, "type"))
         for field in json_list(payload, "data", "__type", "inputFields")
     }
-    assert fields == {
-        "label": ("Authored label" if target_is_relay else None, _non_null(_scalar("String"))),
-        "targetId": (
-            None if target_is_relay else "Authored key",
-            _non_null(_scalar("ID" if target_is_relay else "String")),
-        ),
-    }
+    assert fields == expected
 
 
 @pytest.mark.django_db

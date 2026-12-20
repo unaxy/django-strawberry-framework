@@ -472,9 +472,11 @@ def test_decode_unwraps_choice_enum_to_raw_value() -> None:
 def test_construction_hook_does_not_change_the_generated_input_class_identity() -> None:
     """Identical form field bases share one input class across construction-hook overrides.
 
-    Input class identity is private; runtime scoped-choice acceptance and refusal
-    live in examples/fakeshop/test_query/test_form_construction_api.py::
-    test_request_scoped_form_queryset_controls_relation_acceptance.
+    Input class identity is private; runtime scoped-choice acceptance lives in
+    examples/fakeshop/test_query/test_form_construction_api.py::
+    test_request_scoped_form_queryset_controls_relation_acceptance and its refusal in
+    examples/fakeshop/test_query/test_form_construction_api.py::
+    test_request_scoped_form_queryset_refuses_a_relation_outside_it.
     """
 
     class CategoryT(DjangoType):

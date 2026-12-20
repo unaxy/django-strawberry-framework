@@ -227,9 +227,16 @@ def test_year_the_default_time_zone_cannot_bound_is_the_field_error(flavor: str)
 
 @_SQLITE
 @pytest.mark.django_db
-@pytest.mark.parametrize("flavor", ["model", "form"])
+@pytest.mark.parametrize(
+    ("flavor", "fields"),
+    [
+        pytest.param("model", ["slug"], id="model"),
+        pytest.param("form", ["slug", "edition"], id="form"),
+    ],
+)
 def test_update_omitting_a_stored_unbounded_year_is_the_validated_fields_error(
     flavor: str,
+    fields: list[str],
 ) -> None:
     """An update writing ``slug`` alone over a stored year 9999 under New York answers ``slug``.
 
@@ -242,7 +249,6 @@ def test_update_omitting_a_stored_unbounded_year_is_the_validated_fields_error(
     with timezone.override("America/New_York"):
         root, payload = _write(flavor, "update", {"slug": "renamed"}, row)
 
-    fields = ["slug", "edition"] if flavor == "form" else ["slug"]
     errors = [
         {"field": field, "messages": [_UNBOUNDED_YEAR], "codes": ["invalid"]} for field in fields
     ]
@@ -325,19 +331,32 @@ def test_bounded_year_date_validation_uses_the_write_alias(flavor: str) -> None:
     ) == ["written"]
 
 
+_DJANGO_UNIQUE_FOR_DATE = ("Slug must be unique for Published at date.", "unique_for_date")
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("flavor", list(_FLAVORS))
-def test_second_entry_for_the_date_is_the_date_checks_own_error(flavor: str) -> None:
+@pytest.mark.parametrize(
+    ("flavor", "message", "code"),
+    [
+        pytest.param("model", *_DJANGO_UNIQUE_FOR_DATE, id="model"),
+        pytest.param("form", *_DJANGO_UNIQUE_FOR_DATE, id="form"),
+        pytest.param(
+            "serializer",
+            'This field must be unique for the "published_at" date.',
+            "unique",
+            id="serializer",
+        ),
+    ],
+)
+def test_second_entry_for_the_date_is_the_date_checks_own_error(
+    flavor: str,
+    message: str,
+    code: str,
+) -> None:
     """The guarded date check still finds a duplicate: Django's or DRF's own error on ``slug``."""
     _ = _write(flavor, "create", {"edition": "first", "issue": "june"})
     root, payload = _write(flavor, "create", {"edition": "second", "issue": "july"})
 
-    message = (
-        'This field must be unique for the "published_at" date.'
-        if flavor == "serializer"
-        else "Slug must be unique for Published at date."
-    )
-    code = "unique" if flavor == "serializer" else "unique_for_date"
     assert payload == _refusal(root, "slug", message, code)
     assert _slugs() == ["written"]
 
@@ -397,20 +416,24 @@ def test_span_text_no_timedelta_holds_is_the_field_error(
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="64-bit microsecond binding")
 @pytest.mark.django_db
 @pytest.mark.parametrize("flavor", list(_FLAVORS))
-@pytest.mark.parametrize(
-    ("microseconds", "stored"),
-    [(_MAX_MICROSECONDS, True), (-(2**63), True), (_MAX_MICROSECONDS + 1, False)],
-    ids=["max", "min", "past-max"],
-)
-def test_span_at_the_64_bit_edge(flavor: str, microseconds: int, *, stored: bool) -> None:
-    """A span SQLite binds in 64 bits of microseconds is written; one past it is refused."""
+@pytest.mark.parametrize("microseconds", [_MAX_MICROSECONDS, -(2**63)], ids=["max", "min"])
+def test_span_at_the_64_bit_edge_is_written(flavor: str, microseconds: int) -> None:
+    """A span SQLite binds in 64 bits of microseconds is written on every flavor."""
     span = datetime.timedelta(microseconds=microseconds)
     root, payload = _write(flavor, "create", {"span": duration_string(span)})
 
-    if stored:
-        assert payload == _written(root, "written")
-        assert list(models.DatedEntrySpecimen.objects.values_list("span", flat=True)) == [span]
-        return
+    assert payload == _written(root, "written")
+    assert list(models.DatedEntrySpecimen.objects.values_list("span", flat=True)) == [span]
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="64-bit microsecond binding")
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", list(_FLAVORS))
+def test_span_past_the_64_bit_edge_is_the_field_error(flavor: str) -> None:
+    """A span one microsecond past 64 bits is ``span``'s ``invalid`` error, nothing written."""
+    span = datetime.timedelta(microseconds=_MAX_MICROSECONDS + 1)
+    root, payload = _write(flavor, "create", {"span": duration_string(span)})
+
     assert payload == _refusal(root, "span", _UNSTORABLE, "invalid")
     assert _slugs() == []
 

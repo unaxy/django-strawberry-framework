@@ -9,7 +9,7 @@ from unittest.mock import patch
 import faker.providers.bank as bank_module
 import pytest
 from django.contrib.auth.models import User
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from faker import Faker
 from graphql_client import read_attr
 
@@ -62,13 +62,16 @@ def test_discover_providers_returns_dict_of_methods() -> None:
     # Faker ships with at least a handful of providers; assert structure not exact counts.
     assert isinstance(providers, dict)
     assert len(providers) > 0
-    for short_name, methods in providers.items():
-        assert isinstance(short_name, str)
-        assert "." not in short_name  # locale sub-packages are filtered
-        assert isinstance(methods, list)
-        assert len(methods) > 0
-        for m in methods:
-            assert isinstance(m, str)
+    # Locale sub-packages are filtered, and every provider kept names its string methods.
+    assert {type(short_name) for short_name in providers} == {str}
+    assert {type(methods) for methods in providers.values()} == {list}
+    assert {type(method) for methods in providers.values() for method in methods} == {str}
+    malformed = {
+        short_name: methods
+        for short_name, methods in providers.items()
+        if "." in short_name or not methods
+    }
+    assert malformed == {}
 
 
 def test_discover_providers_handles_module_without_provider_class() -> None:
@@ -354,9 +357,11 @@ def test_seed_cascade_split_builds_the_fixed_privacy_split() -> None:
         "entry_via_private_item": (private_cat, public_cat),
         "entry_via_private_property": (public_cat, private_cat),
     }
-    for entry in Entry.objects.select_related("item__category", "property__category"):
-        role = entry.value.removeprefix("zzz_")
-        assert (entry.item.category, entry.property.category) == hops[role], role
+    stored = {
+        entry.value.removeprefix("zzz_"): (entry.item.category, entry.property.category)
+        for entry in Entry.objects.select_related("item__category", "property__category")
+    }
+    assert stored == hops
 
 
 # ---------------------------------------------------------------------------
@@ -407,16 +412,18 @@ def test_every_named_fixture_helper_seeds_into_one_database() -> None:
     helpers = _named_fixture_helpers()
     assert services.seed_cascade_split in helpers.values(), sorted(helpers)
 
+    failures: dict[str, str] = {}
     for name, helper in sorted(helpers.items()):
         before_count = Category.objects.count()
         try:
-            helper()
-        except IntegrityError as exc:
-            raise AssertionError(f"{name} reuses a name an earlier helper seeded") from exc
-        after_count = Category.objects.count()
-        assert after_count - before_count >= 1, (
-            f"fixture helper {name} did not create a Category in the database"
-        )
+            with transaction.atomic():
+                helper()
+        except IntegrityError:
+            failures[name] = "reuses a name an earlier helper seeded"
+            continue
+        if Category.objects.count() - before_count < 1:
+            failures[name] = "did not create a Category in the database"
+    assert failures == {}
 
     seeded = Category.objects.filter(name__startswith="zzz_").count()
     assert seeded >= len(helpers), (seeded, sorted(helpers))

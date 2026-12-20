@@ -559,39 +559,43 @@ def test_a_column_the_save_writes_null_is_named_whatever_else_the_database_refus
     assert answer == {"result": None, "errors": _NULL_ITEM}
 
 
+def _json_null_variables(flavor: str, swap_field: object, item: int | None) -> JSONObject:
+    """``flavor``'s hold variables, ``reason`` ``null`` over django-extensions' ``JSONField``."""
+    assert callable(swap_field)
+    swap_field("reason", ExtensionsJSONReasonField)
+    return _hold_variables(flavor, item=item, reason=None)
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("item", "expected"),
-    [pytest.param(False, _NULL_ITEM, id="item-refused"), pytest.param(True, None, id="written")],
-)
 @pytest.mark.parametrize("flavor", list(_JSON_DOCUMENTS))
-def test_a_json_column_sending_null_text_is_never_named(
-    flavor: str,
-    *,
-    item: bool,
-    expected: list[dict[str, object]] | None,
-    swap_field: object,
-) -> None:
+def test_a_json_column_sending_null_text_is_never_named(flavor: str, swap_field: object) -> None:
     """An explicit ``null`` on django-extensions' ``null=False`` ``JSONField`` is stored as ``"null"``.
 
     Its preparation sends the JSON text, so the column is never named: an ``item`` the
-    database refuses is named alone, and with an item the row is written with ``reason``
-    ``"null"``.
+    database refuses is named alone, and nothing is written. With an item the row is
+    written (``test_a_json_column_sending_null_text_writes_the_row_with_that_text``).
     """
     seed_data(1)
-    assert callable(swap_field)
-    swap_field("reason", ExtensionsJSONReasonField)
-    pk = product_models.Item.objects.earliest("pk").pk if item else None
-    variables = _hold_variables(flavor, item=pk, reason=None)
+    variables = _json_null_variables(flavor, swap_field, None)
     before = _holds()
     answer = _post(_JSON_DOCUMENTS[flavor], variables)
-    if expected is None:
-        assert answer == {"result": {"id": json_at(answer, "result", "id")}, "errors": []}
-        written = product_models.ItemHold.objects.filter(pk=json_at(answer, "result", "id"))
-        assert list(written.values_list("reason", "item_id")) == [("null", pk)]
-    else:
-        assert answer == {"result": None, "errors": expected}
-        assert _holds() == before
+    assert answer == {"result": None, "errors": _NULL_ITEM}
+    assert _holds() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", list(_JSON_DOCUMENTS))
+def test_a_json_column_sending_null_text_writes_the_row_with_that_text(
+    flavor: str,
+    swap_field: object,
+) -> None:
+    """With an item, the explicit ``null`` on that ``JSONField`` is written as ``"null"``."""
+    seed_data(1)
+    pk = product_models.Item.objects.earliest("pk").pk
+    answer = _post(_JSON_DOCUMENTS[flavor], _json_null_variables(flavor, swap_field, pk))
+    assert answer == {"result": {"id": json_at(answer, "result", "id")}, "errors": []}
+    written = product_models.ItemHold.objects.filter(pk=json_at(answer, "result", "id"))
+    assert list(written.values_list("reason", "item_id")) == [("null", pk)]
 
 
 def _specimen_variables(case: str, operation: str) -> JSONObject:
@@ -639,6 +643,11 @@ _BOOLEAN_REFUSED = [
 _NULL_SCORE = [{"field": "score", "messages": ["This field cannot be null."], "codes": ["null"]}]
 
 
+def _refused(errors: object) -> dict[str, object]:
+    """The answer of a write refused in band with ``errors``, the result ``null``."""
+    return {"result": None, "errors": errors}
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("view", ["sync", "async"])
 @pytest.mark.parametrize(
@@ -646,10 +655,10 @@ _NULL_SCORE = [{"field": "score", "messages": ["This field cannot be null."], "c
     [
         pytest.param("auto-key-create", _AUTO_KEY_REFUSED, id="auto-key-create"),
         pytest.param("auto-key-update", _AUTO_KEY_REFUSED, id="auto-key-update"),
-        pytest.param("decimal-create", _DECIMAL_REFUSED, id="decimal-create"),
-        pytest.param("decimal-update", _DECIMAL_REFUSED, id="decimal-update"),
-        pytest.param("blank-boolean", _BOOLEAN_REFUSED, id="blank-boolean"),
-        pytest.param("blank-own", _NULL_SCORE, id="blank-own"),
+        pytest.param("decimal-create", _refused(_DECIMAL_REFUSED), id="decimal-create"),
+        pytest.param("decimal-update", _refused(_DECIMAL_REFUSED), id="decimal-update"),
+        pytest.param("blank-boolean", _refused(_BOOLEAN_REFUSED), id="blank-boolean"),
+        pytest.param("blank-own", _refused(_NULL_SCORE), id="blank-own"),
     ],
 )
 async def test_another_columns_own_refusal_never_names_an_empty_column(
@@ -690,10 +699,7 @@ async def test_another_columns_own_refusal_never_names_an_empty_column(
         variables = await sync_to_async(_specimen_variables)(case, operation)
     holds, specimens = await sync_to_async(_holds)(), await sync_to_async(_specimens)()
     answer = await _post_over(view, document, variables)
-    if isinstance(expected, dict):
-        assert answer == expected
-    else:
-        assert answer == {"result": None, "errors": expected}
+    assert answer == expected
     assert await sync_to_async(_holds)() == holds
     assert await sync_to_async(_specimens)() == specimens
 
@@ -748,14 +754,33 @@ _NULL_OCCURRED_ON = [
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("view", ["sync", "async"])
 @pytest.mark.parametrize(
-    ("case", "expected"),
+    (
+        "root",
+        "form",
+        "emptied",
+        "expected",
+    ),
     [
-        pytest.param("blank-plus-null", _NULL_SCORE + _NULL_OCCURRED_ON, id="blank-plus-null"),
-        pytest.param("two-blank", _NULL_SCORE + _NULL_PRICE, id="two-blank"),
+        pytest.param(
+            "createBlankScoreNullDate",
+            "BlankScoreNullDateSpecimenForm",
+            "occurredOn",
+            _NULL_SCORE + _NULL_OCCURRED_ON,
+            id="blank-plus-null",
+        ),
+        pytest.param(
+            "createTwoBlank",
+            "TwoBlankSpecimenForm",
+            "price",
+            _NULL_SCORE + _NULL_PRICE,
+            id="two-blank",
+        ),
     ],
 )
 async def test_every_empty_column_is_named_when_one_of_them_refused_the_save(
-    case: str,
+    root: str,
+    form: str,
+    emptied: str,
     expected: list[dict[str, object]],
     view: str,
 ) -> None:
@@ -765,22 +790,11 @@ async def test_every_empty_column_is_named_when_one_of_them_refused_the_save(
     or ``price``'s ``""`` is prepared: that refusal is the save's own, so every empty
     column the row holds is named, in column order, and nothing is written.
     """
-    if case == "blank-plus-null":
-        document = _document(
-            "createBlankScoreNullDate",
-            "BlankScoreNullDateSpecimenForm",
-            update=False,
-        )
-        variables = await sync_to_async(_specimen_variables)("blank", "create")
-        data = variables["d"]
-        assert is_json_object(data)
-        data["occurredOn"] = None
-    else:
-        document = _document("createTwoBlank", "TwoBlankSpecimenForm", update=False)
-        variables = await sync_to_async(_specimen_variables)("blank", "create")
-        data = variables["d"]
-        assert is_json_object(data)
-        data["price"] = None
+    document = _document(root, form, update=False)
+    variables = await sync_to_async(_specimen_variables)("blank", "create")
+    data = variables["d"]
+    assert is_json_object(data)
+    data[emptied] = None
     specimens = await sync_to_async(_specimens)()
     answer = await _post_over(view, document, variables)
     assert answer == {"result": None, "errors": expected}
