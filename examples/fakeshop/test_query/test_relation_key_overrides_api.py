@@ -2820,7 +2820,10 @@ def test_a_walk_across_a_through_model_whose_keys_split_levels_answers_a_declare
     """A declared choice left empty over a split-level through constrains nothing and answers.
 
     Under the same hiding target that refuses a named value, an empty declared choice walks
-    no through row, so every row the set filters answers.
+    no through row, so every row the set filters answers: django-filter's choice skips the
+    empty value, and the walk's ``_constrains_nothing`` check reads that skip as no
+    constraint (``django_strawberry_framework/filters/sets.py::FilterSet._apply_relation_leaf``)
+    before it correlates any through row.
     """
     source, target, link = through_path_tables
     _through_path_world(source, target, link)

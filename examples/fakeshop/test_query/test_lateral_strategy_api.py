@@ -331,7 +331,11 @@ class _BookPrefetchRouter:
 
 @pytest.mark.parametrize("parents", [3, 18])
 def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
-    """Lateral connection pages make two instance-hinted router reads at either page width."""
+    """Lateral connection pages make two instance-hinted router reads at either page width.
+
+    Every shelf's ``first: 2`` page is its first two titles, read through the lateral
+    branch's own ``LIMIT``.
+    """
     branch = Branch.objects.create(name="central")
     for index in range(parents):
         shelf = Shelf.objects.create(code=f"shelf-{index}", branch=branch)
@@ -997,7 +1001,13 @@ def test_keyset_uniform_direction_uses_row_value_seek() -> None:
 
 
 def test_keyset_counted_seek_downgrades_to_windowed_with_pre_seek_totals() -> None:
-    """A ``totalCount`` + ``after`` selection: the lateral strategy runs the qualify-wrapped window."""
+    """A ``totalCount`` + ``after`` selection: the lateral strategy runs the qualify-wrapped window.
+
+    Two guards keep the counted seek off the lateral SQL, each alone: the plan-time
+    downgrade (``django_strawberry_framework/optimizer/lateral_fetch.py::_build_lateral_spec``)
+    and, past it, the fetch-time recognizer declining the counted window's annotations
+    (``django_strawberry_framework/optimizer/lateral_fetch.py::_recognize_lateral_fetch``).
+    """
     issues = _seed_periodicals()
     cursor, schemas = _mint_issue_cursor(issues[3])
     data, captured = _assert_keyset_parity(
