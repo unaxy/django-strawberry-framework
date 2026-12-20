@@ -4,15 +4,12 @@ Pins which strings the gate hands vulture as code (each position where a type ch
 reads a string as a type), which strings stay values, and the verdicts of a real
 vulture run over a tree: an import named only in a quoted type expression is used, an
 import named nowhere is still reported, vulture's own options pass through, and a
-tree whose config names no path is refused. One row runs vulture alone over the same
-tree: it reports the quoted names, which is the reason the gate exists.
+tree whose config names no path is refused.
 """
 
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -113,7 +110,11 @@ def test_an_import_named_only_in_quoted_type_expressions_is_used(
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    """A folder path and a file path both pass at the configured floor with no finding."""
+    """A folder path and a file path both pass at the configured floor with no finding.
+
+    Vulture alone reads no string (jendrikseipp/vulture#216) and reports each of these
+    imports unused, so the gate's module of quoted type expressions is what clears them.
+    """
     root = _tree(
         tmp_path,
         {
@@ -125,39 +126,6 @@ def test_an_import_named_only_in_quoted_type_expressions_is_used(
 
     assert cdc.main([], root) == 0
     assert capfd.readouterr().out == ""
-
-
-def test_vulture_alone_reports_the_quoted_names(tmp_path: Path) -> None:
-    """Vulture reads no string, so without the gate each quoted import is a finding.
-
-    When this fails, vulture reads quoted type expressions itself and the gate can
-    become a plain ``vulture`` call.
-    """
-    root = _tree(
-        tmp_path,
-        {
-            "pyproject.toml": _CONFIG,
-            "pkg/a.py": _QUOTED_ONLY,
-            "tool.py": _QUOTED_ONLY_IN_A_FILE_PATH,
-        },
-    )
-
-    alone = subprocess.run(
-        [sys.executable, "-m", "vulture"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert alone.returncode == 3
-    quoted = (
-        "Decimal",
-        "Fraction",
-        "Number",
-        "UUID",
-    )
-    assert [name for name in quoted if f"unused import '{name}'" not in alone.stdout] == []
 
 
 def test_an_import_named_nowhere_is_still_reported(

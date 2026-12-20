@@ -1460,12 +1460,37 @@ def test_fetch_pins_refuses_an_unknown_source_copy_or_invalid_name(
 
 
 @pytest.mark.parametrize(
-    ("where", "lock", "expected"),
+    (
+        "where",
+        "lock",
+        "result",
+        "detail",
+    ),
     [
-        ("local", "fleet", "another fleet_sync run"),
-        ("peer", "fleet", "another fleet_sync run"),
-        ("local", "land", "land is in progress"),
-        ("peer", "land", "land is in progress"),
+        (
+            "local",
+            "fleet",
+            "failed",
+            "another fleet_sync run holds {lock}; this one skips",
+        ),
+        (
+            "peer",
+            "fleet",
+            "skip",
+            "another fleet_sync run holds its lock",
+        ),
+        (
+            "local",
+            "land",
+            "failed",
+            "a work.py land is in progress; no sync until it ends",
+        ),
+        (
+            "peer",
+            "land",
+            "skip",
+            "a work.py land is in progress there",
+        ),
     ],
     ids=[
         "local-fleet",
@@ -1478,7 +1503,8 @@ def test_fetch_pins_respects_existing_fleet_and_land_locks(
     fleet: Fleet,
     where: str,
     lock: str,
-    expected: str,
+    result: str,
+    detail: str,
 ) -> None:
     """A held fleet or land lock on either side refuses the fetch and fetches no pin.
 
@@ -1493,7 +1519,8 @@ def test_fetch_pins_respects_existing_fleet_and_land_locks(
     with hold:
         code, document = fleet.run("fetch-pins", NAME, "--machine", "b")
     assert code == 1
-    assert any(expected in detail for _result, _subject, detail in _results(document))
+    shown = detail.format(lock=work.work_dir(fleet.repo_a) / work.FLEET_LOCK)
+    assert _results(document) == [(result, NAME, shown)]
     assert work.pins(fleet.repo_a) == {}
 
 
@@ -3248,7 +3275,11 @@ def test_a_record_gc_deleted_never_comes_back_from_a_machine_that_still_holds_it
     fleet: Fleet,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Past its retention a record moves neither way, and no agent imports one."""
+    """Past its retention a record moves neither way, and no agent imports one.
+
+    Two guards hold the timer runs in series: the sender's retention filter (``_carried``)
+    and the importer's expired check (``agent_tombstones_import``).
+    """
     held = _write(_evidence(fleet.repo_a) / "f.txt", "proof\n")
     day = 86400
     expired = _grave(
@@ -3605,25 +3636,25 @@ def test_a_timer_run_whose_lock_stays_held_notes_the_pins_and_still_fast_forward
     [
         (
             "fleet",
-            "another fleet_sync run holds",
+            "another fleet_sync run holds its lock",
             (),
             False,
         ),
         (
             "land",
-            "land is in progress",
+            "a work.py land is in progress there",
             (),
             False,
         ),
         (
             "fleet",
-            "another fleet_sync run holds",
+            "another fleet_sync run holds its lock",
             ("--machine", "b"),
             True,
         ),
         (
             "land",
-            "land is in progress",
+            "a work.py land is in progress there",
             ("--machine", "b"),
             True,
         ),
@@ -3649,14 +3680,14 @@ def test_the_timer_fast_forwards_main_from_a_peer_whose_lock_is_held(
     with hold:
         code, document = fleet.run("sync", "--timer", *flags)
     assert code == 0, document
-    assert expected in str(_machines(document)["b"]["reason"])
+    assert _machines(document)["b"]["reason"] == expected
     assert _main(fleet.repo_a) == ahead
     notes = [
         detail
         for result, subject, detail in _results(document)
-        if result == "note" and subject == "machine" and expected in detail
+        if result == "note" and subject == "machine"
     ]
-    assert bool(notes) is noted, document
+    assert notes == ([expected] if noted else []), document
 
 
 def _timer_run_through_a_held_lock(

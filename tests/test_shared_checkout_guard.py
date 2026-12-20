@@ -532,9 +532,11 @@ def test_copies_harness_worktrees_and_nested_repos_are_allowed(
 ) -> None:
     """A folder holding its own ``.git`` is no shared checkout, so its files are writable.
 
-    The ``clone`` row's ``.git`` is an empty folder, which git reads as no repository, so
-    two guards hold it in series: ``shared_root`` stopping at the copy's own ``.git``, and
-    the shared checkout ignoring ``.work/`` (``is_ignored``) were the walk to go on.
+    Two guards hold the ``clone`` row in series: ``edit_refusal`` answers ``None`` once
+    ``shared_root`` stops at the copy's own ``.git`` (no ``.work`` beside it); were the
+    copy's folder taken as the root instead, ``is_ignored`` asks git about ``module.py``
+    there, and git, reading the row's empty ``.git`` folder as no repository, answers from
+    the shared checkout around it, whose ignore rule covers ``.work/``.
     """
     root = tracked_shared / name
     root.mkdir(parents=True)

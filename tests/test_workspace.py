@@ -787,8 +787,38 @@ def test_a_resync_restores_a_killed_proofs_venv_mutation_before_it_drops_the_mar
 
 
 @pytest.mark.parametrize(
-    ("pristine_written", "names_the_copy_root", "marker_readable"),
-    [(False, False, True), (True, False, False), (True, True, True)],
+    (
+        "pristine_written",
+        "names_the_copy_root",
+        "marker_readable",
+        "reason",
+    ),
+    [
+        (
+            False,
+            False,
+            True,
+            (
+                "{venv} could not be restored from {source}"
+                " ([Errno 2] No such file or directory: '{source}')"
+            ),
+        ),
+        (
+            True,
+            False,
+            False,
+            (
+                "it cannot be read"
+                " (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))"
+            ),
+        ),
+        (
+            True,
+            True,
+            True,
+            "it names {copy}, which is not a file inside {copy}",
+        ),
+    ],
     ids=["pristine-missing", "unreadable-marker", "copy-root"],
 )
 def test_a_resync_keeps_a_killed_proofs_marker_it_cannot_honour_and_names_it(
@@ -799,6 +829,7 @@ def test_a_resync_keeps_a_killed_proofs_marker_it_cannot_honour_and_names_it(
     pristine_written: bool,
     names_the_copy_root: bool,
     marker_readable: bool,
+    reason: str,
 ) -> None:
     # A marker whose pristine copy is gone, that does not parse, or that names the copy root
     # is kept with a one-line note, never a failed resync: the tree's own files are mirrored
@@ -831,9 +862,8 @@ def test_a_resync_keeps_a_killed_proofs_marker_it_cannot_honour_and_names_it(
     assert package_file.read_text(encoding="utf-8") == "CORE = 2\n"
     assert _statuses(layout) == {"slot-1": "ready"}
     assert marker.is_file()
-    assert err.startswith(f"workspace: kept live-mutation marker {marker}: ")
-    assert err.count("\n") == 1
-    assert "Traceback" not in err
+    shown = reason.format(venv=venv_file, source=pristine / "mod0.py.pristine", copy=copy)
+    assert err == f"workspace: kept live-mutation marker {marker}: {shown}\n"
     assert venv_file.read_text(encoding="utf-8") == "mutated\n"
 
 

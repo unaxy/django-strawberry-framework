@@ -1668,7 +1668,13 @@ def test_a_landed_path_main_edited_after_the_copy_moved_onto_it_stays_mains(
     _ = _write(path / "other.txt", "copy\n")
     _ = capsys.readouterr()
     assert work.main(["land", "fix-moved-twice"]) == 0, capsys.readouterr().err
-    assert "not re-applied" not in capsys.readouterr().err
+    assert capsys.readouterr() == (
+        "landed: other.txt\n",
+        (
+            "work: landed 1 path(s); gate it (work.py gate fix-moved-twice), then: "
+            "work.py commit fix-moved-twice -m '...'\n"
+        ),
+    )
     assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == on_main
     assert (repo / "other.txt").read_text(encoding="utf-8") == "copy\n"
 
@@ -5234,8 +5240,19 @@ def test_a_patch_that_does_not_apply_writes_no_path_at_all(
 
 
 @pytest.mark.parametrize(
-    ("moment", "expected_core"),
-    [("detach", "CORE = 2\n"), ("commit", "CORE = 2\n"), ("edit", "CORE = theirs\n")],
+    ("moment", "expected_core", "rolled_back"),
+    [
+        ("detach", "CORE = 2\n", "the shared checkout left main while landing"),
+        ("commit", "CORE = 2\n", "the shared HEAD moved while landing"),
+        (
+            "edit",
+            "CORE = theirs\n",
+            (
+                f"{PACKAGE}/core.py changed while landing; another writer's bytes kept"
+                f" untouched in {PACKAGE}/core.py"
+            ),
+        ),
+    ],
     ids=["detach", "commit", "edit"],
 )
 def test_land_rolls_back_when_the_shared_checkout_moves_while_it_writes(
@@ -5244,6 +5261,7 @@ def test_land_rolls_back_when_the_shared_checkout_moves_while_it_writes(
     capsys: pytest.CaptureFixture[str],
     moment: str,
     expected_core: str,
+    rolled_back: str,
 ) -> None:
     path = _new("fix-moving")
     _ = _write(path / "gone.txt", "from copy\n")
@@ -5269,8 +5287,9 @@ def test_land_rolls_back_when_the_shared_checkout_moves_while_it_writes(
         return done
 
     monkeypatch.setattr(work, "put_path", moving)
+    _ = capsys.readouterr()
     assert work.main(["land", "fix-moving"]) == 1
-    assert "rolled back" in capsys.readouterr().err
+    assert capsys.readouterr().err == f"work: rolled back: {rolled_back}\n"
     assert (repo / "gone.txt").read_text(encoding="utf-8") == "to delete\n"
     assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == expected_core
     assert "landed" not in work.locate(repo, "fix-moving").note
