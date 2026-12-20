@@ -2783,6 +2783,32 @@ def visible_related_object(
     return None if still_visible is not None and pk_of(obj) not in still_visible else obj
 
 
+def names_visible_row(
+    related_model: type[models.Model],
+    lookup: dict[str, object],
+    info: object,
+    async_recourse: str,
+) -> bool:
+    """Report whether ``lookup`` matches a row of ``related_model`` the request may see.
+
+    The visibility read of a link written through its carrier columns (a forward
+    ``ForeignObject`` that is not a ``ForeignKey``): ``lookup`` maps each target column
+    to the value its carrier holds. The rows are those ``visible_related_object`` reads
+    (``related_visibility_queryset_or_default``: the related primary's ``get_queryset``,
+    or the default manager when no primary is registered), with the same write-pipeline
+    alias pin, relation-target row lock and post-lock visibility re-read, so a hidden row
+    and a missing row answer alike.
+    """
+    queryset = related_visibility_queryset_or_default(related_model, info, async_recourse)
+    pks: list[object] = list(
+        pipeline_scoped_queryset(queryset, related_model)
+        .filter(**lookup)
+        .values_list("pk", flat=True),
+    )
+    still_visible = pipeline_rows_visible_after_lock(queryset, related_model, pks)
+    return bool(pks) if still_visible is None else any(pk in still_visible for pk in pks)
+
+
 @overload
 async def apply_type_visibility_async(
     type_cls: type[DjangoType],

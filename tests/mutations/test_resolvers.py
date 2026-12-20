@@ -3127,18 +3127,31 @@ def _link_model(name: str) -> type[Model]:
 
 def _build_link_child_schema(
     child_model: type[Model],
+    hidden_label: str | None = None,
 ) -> tuple[strawberry.Schema, type[DjangoType]]:
     """Primaries over ``LnkParent`` and ``child_model`` + all-fields create / update mutations.
 
     The child type exposes every field, its generated ``parent`` relation
     included; the mutations name no ``Meta.fields``, so their inputs carry the
-    link's carrier columns as scalars and no relation input.
+    link's carrier columns as scalars and no relation input. ``hidden_label``
+    names a parent the parent primary's ``get_queryset`` hides.
     """
-    type(
-        "LnkParentT",
-        (DjangoType, relay.Node),
-        {"Meta": type("Meta", (), {"model": _link_models.LnkParent, "fields": ("id", "label")})},
-    )
+    parent_namespace: dict[str, object] = {
+        "Meta": type("Meta", (), {"model": _link_models.LnkParent, "fields": ("id", "label")}),
+    }
+    if hidden_label is not None:
+
+        def get_queryset(
+            cls: type[DjangoType],
+            queryset: QuerySet[_link_models.LnkParent],
+            info: strawberry.Info,
+            **kwargs: object,
+        ) -> QuerySet[_link_models.LnkParent]:
+            del cls, info, kwargs
+            return queryset.exclude(label=hidden_label)
+
+        parent_namespace["get_queryset"] = classmethod(get_queryset)
+    type("LnkParentT", (DjangoType, relay.Node), parent_namespace)
     child_type = type(
         "LnkChildT",
         (DjangoType, relay.Node),
@@ -3232,6 +3245,131 @@ def test_all_fields_mutation_writes_a_foreign_object_through_its_carriers(
         assert updated.data["updateChild"]["errors"] == []
         assert updated.data["updateChild"]["node"]["parent"] == {"label": "pc"}
         assert read_attr(child_model.objects.get(pk=saved_pk(row)), "parent") == parents["pc"]
+
+
+_CARRIER_REFUSAL_ROWS: list[
+    tuple[str, str, Callable[[dict[str, _link_models.LnkParent]], dict[str, object]]]
+] = [
+    ("LnkPairChild", "create", lambda p: {"pTenant": p["pb"].tenant, "pCode": p["pb"].code}),
+    ("LnkPairChild", "create", lambda _p: {"pTenant": 9, "pCode": "Z"}),
+    ("LnkPairChild", "update", lambda p: {"pTenant": p["pb"].tenant}),
+    ("LnkColumnChild", "create", lambda p: {"pId": saved_pk(p["pb"])}),
+    ("LnkColumnChild", "create", lambda p: {"pId": saved_pk(p["pc"]) + 1000}),
+    ("LnkColumnChild", "update", lambda p: {"pId": saved_pk(p["pb"])}),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("child_name", "operation", "carriers"),
+    _CARRIER_REFUSAL_ROWS,
+    ids=[
+        "two_column_create_hidden",
+        "two_column_create_missing",
+        "two_column_partial_update_hidden",
+        "one_column_create_hidden",
+        "one_column_create_missing",
+        "one_column_update_hidden",
+    ],
+)
+def test_carriers_naming_a_hidden_or_missing_parent_are_refused(
+    child_name: str,
+    operation: str,
+    carriers: Callable[[dict[str, _link_models.LnkParent]], dict[str, object]],
+) -> None:
+    """Carrier columns naming a row the target type hides are the relation ``FieldError``.
+
+    ``pb`` is hidden. A missing parent answers alike, so the refusal tells no hidden
+    row apart from a missing one. The two-column partial update sends ``pTenant``
+    alone: with the row's stored ``pCode`` (``"A"``) it names ``pb``. The error keys
+    to each carrier the request sent, and nothing is written.
+    """
+    child_model = _link_model(child_name)
+    schema, child_type = _build_link_child_schema(child_model, hidden_label="pb")
+    payload = "node { name } errors { field messages }"
+    with _link_models.link_fixture_tables(connection):
+        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
+        sent = carriers(parents)
+        if operation == "create":
+            result = schema.execute_sync(
+                f"mutation($d: {child_name}Input!) {{ createChild(data: $d) {{ {payload} }} }}",
+                variable_values={"d": {"name": "new", **sent}},
+            )
+            slot = "createChild"
+        else:
+            row = child_model.objects.get(name="a1")
+            result = schema.execute_sync(
+                f"mutation($id: ID!, $d: {child_name}PartialInput!) "
+                f"{{ updateChild(id: $id, data: $d) {{ {payload} }} }}",
+                variable_values={"id": global_id_for(child_type, saved_pk(row)), "d": sent},
+            )
+            slot = "updateChild"
+        assert result.errors is None, result.errors
+        assert result.data is not None
+        assert result.data[slot] == {
+            "node": None,
+            "errors": [
+                {"field": name, "messages": [f"Invalid id for relation {name!r}."]}
+                for name in sent
+            ],
+        }
+        assert read_attr(child_model.objects.get(name="a1"), "parent") == parents["pa"]
+        assert not child_model.objects.filter(name="new").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_carrier_writes_naming_a_visible_parent_or_sending_no_carrier_are_kept() -> None:
+    """A partial carrier naming a visible parent, and a write sending no carrier.
+
+    ``pb`` is hidden. ``pCode="B"`` with ``a1``'s stored ``pTenant`` (``1``) names the
+    visible ``pc``; renaming ``b1``, whose stored carriers name the hidden ``pb``, sends
+    no carrier and attaches nothing.
+    """
+    schema, child_type = _build_link_child_schema(_link_models.LnkPairChild, hidden_label="pb")
+    update = (
+        "mutation($id: ID!, $d: LnkPairChildPartialInput!) "
+        "{ updateChild(id: $id, data: $d) { node { name } errors { field messages } } }"
+    )
+    with _link_models.link_fixture_tables(connection):
+        a1 = _link_models.LnkPairChild.objects.get(name="a1")
+        b1 = _link_models.LnkPairChild.objects.get(name="b1")
+        moved = schema.execute_sync(
+            update,
+            variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": {"pCode": "B"}},
+        )
+        renamed = schema.execute_sync(
+            update,
+            variable_values={"id": global_id_for(child_type, saved_pk(b1)), "d": {"name": "b9"}},
+        )
+        assert moved.errors is None, moved.errors
+        assert moved.data == {"updateChild": {"node": {"name": "a1"}, "errors": []}}
+        assert renamed.errors is None, renamed.errors
+        assert renamed.data == {"updateChild": {"node": {"name": "b9"}, "errors": []}}
+        assert _link_models.LnkPairChild.objects.get(name="a1").parent.label == "pc"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_null_carrier_names_no_parent_and_is_kept() -> None:
+    """A link whose other carrier stays ``NULL`` names no row, so nothing is checked.
+
+    ``o3`` stores ``p_code`` as ``NULL``; sending ``pTenant=2`` (``pb``'s tenant, and
+    ``pb`` is hidden) leaves the link naming no row, which is no attach.
+    """
+    schema, child_type = _build_link_child_schema(
+        _link_models.LnkOptionalPairChild,
+        hidden_label="pb",
+    )
+    with _link_models.link_fixture_tables(connection):
+        o3 = _link_models.LnkOptionalPairChild.objects.get(name="o3")
+        result = schema.execute_sync(
+            "mutation($id: ID!, $d: LnkOptionalPairChildPartialInput!) "
+            "{ updateChild(id: $id, data: $d) { node { name } errors { field messages } } }",
+            variable_values={"id": global_id_for(child_type, saved_pk(o3)), "d": {"pTenant": 2}},
+        )
+        assert result.errors is None, result.errors
+        assert result.data == {"updateChild": {"node": {"name": "o3"}, "errors": []}}
+        o3.refresh_from_db()
+        assert (o3.p_tenant, o3.p_code) == (2, None)
 
 
 def _build_link_key_schema(

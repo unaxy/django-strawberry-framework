@@ -158,6 +158,7 @@ from django_strawberry_framework.utils.errors import (
     integrity_error_field_errors,
     model_field_error_names,
     null_field_error,
+    relation_field_error,
     unstorable_value,
     unstorable_value_errors,
     validation_error_to_field_errors,
@@ -176,9 +177,14 @@ from django_strawberry_framework.utils.querysets import (
     initial_queryset,
     model_for,
     names_row,
+    names_visible_row,
     sync_pipeline_recourse,
 )
-from django_strawberry_framework.utils.relations import is_row_key_column
+from django_strawberry_framework.utils.relations import (
+    carrier_backed_link,
+    is_model_class,
+    is_row_key_column,
+)
 from django_strawberry_framework.utils.typing import (
     object_result,
     published_argument_wire_name,
@@ -1214,6 +1220,12 @@ def _model_decode_step(
     and constraint checks keep co-members of a provided field and read their current
     row values, including changes from the model-wide ``clean()``.
 
+    A forward ``ForeignObject`` that is not a ``ForeignKey`` is written through its
+    carrier columns, which decode as scalars; once the row holds them, each such link a
+    sent carrier belongs to is read through its target's visibility
+    (``_hidden_carrier_link_errors``), so a permitted writer can never attach a row they
+    could not see through carriers either.
+
     Specs with kind ``EXCLUDED`` are the spec-040 Decision 6 exclusion seam (the register
     flavor's ``password``): those provided attrs are captured OUT of the model
     construction by the EXCLUDED handler (the raw value never becomes a model
@@ -1239,6 +1251,15 @@ def _model_decode_step(
         target = instance
         for attr, value in scalar_and_fk_attrs.items():
             setattr(target, attr, value)
+    carrier_errors = _hidden_carrier_link_errors(
+        target,
+        scalar_and_fk_attrs.keys(),
+        info,
+        specs=specs,
+        model_fields=model_fields,
+    )
+    if carrier_errors:
+        return StepFailure(carrier_errors)
 
     # FK attrs map back through the bind-time index (``category_id`` -> ``category``); a blind
     # ``_id`` suffix strip would mangle a scalar such as ``library.TaggedItem.object_id``, so its
@@ -1252,6 +1273,46 @@ def _model_decode_step(
         checks=_unprovided_exclude(model, provided),
     )
     return _ModelDecoded(target, m2m_assignments, exclude, excluded_values)
+
+
+def _hidden_carrier_link_errors(
+    target: models.Model,
+    sent_attrs: AbstractSet[str],
+    info: Info[object, object],
+    *,
+    specs: Sequence[InputFieldSpec],
+    model_fields: ModelFieldIndex,
+) -> list[FieldError]:
+    """Return the relation ``FieldError`` of each carrier-written link naming no visible row.
+
+    A forward ``ForeignObject`` that is not a ``ForeignKey`` has no input of its own: the
+    input writes its carrier columns as the scalars they are (spec-036 Decision 6). Every
+    such link of ``target``'s model that a sent carrier belongs to is read from the
+    carriers ``target`` now holds, the sent ones with the stored ones a partial update
+    keeps, so a link a single sent carrier completes is read whole. A link with a
+    ``NULL`` carrier names no row and is not read. Otherwise the carriers must name a row
+    the target's visibility admits (``utils/querysets.py::names_visible_row``); a hidden
+    or missing row is the uniform ``relation_field_error`` on each carrier the request
+    sent, as a relation id naming one is, once per carrier however many refused links share it.
+    """
+    sent: dict[object, str] = {
+        model_fields[spec.input_attr]: spec.graphql_name
+        for spec in specs
+        if spec.input_attr in sent_attrs
+    }
+    refused: dict[str, None] = {}
+    for field in type(target)._meta.get_fields():
+        link = carrier_backed_link(field)
+        if link is None or sent.keys().isdisjoint(link.carriers):
+            continue
+        values = [read_attr(target, attname) for attname in link.carrier_attnames]
+        if any(value is None for value in values):
+            continue
+        lookup = dict(zip(link.target_attnames, values, strict=True))
+        related_model = require(read_attr(field, "related_model", None), is_model_class)
+        if not names_visible_row(related_model, lookup, info, _MUTATION_ASYNC_RECOURSE):
+            refused.update(dict.fromkeys(sent[c] for c in link.carriers if c in sent))
+    return [relation_field_error(name) for name in refused]
 
 
 def _model_write_step(
