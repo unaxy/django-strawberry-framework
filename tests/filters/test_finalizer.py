@@ -3686,7 +3686,9 @@ def test_an_unserved_set_into_a_locked_target_behind_flat_false_constructs_and_f
 
     A ``flat=False`` declaration copies nothing, so the parent constructs and filters at
     every construction, while the target raises django-filter's own ``TypeError`` at its own
-    construction, as any set the schema does not serve does.
+    construction, as any set the schema does not serve does. No package code is on that
+    path (``BaseFilterSet.__init__`` deep-copies ``base_filters``): the ``TypeError`` is the
+    control that the target holds the lock the enabled sibling refuses.
     """
     if typed:
         _plain_relay_free_type(Shelf, ("id", "code"), "ShelfType")

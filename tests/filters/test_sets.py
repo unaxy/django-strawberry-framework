@@ -116,17 +116,11 @@ from django_filters.widgets import SuffixedMultiWidget
 from graphql import GraphQLError
 from graphql_client import captured_sql, statement_counts
 from strategy_schemas import make_django_type
-from strawberry import relay
 from typing_extensions import override
 
 from django_strawberry_framework import (
-    DjangoConnection,
-    DjangoConnectionField,
-    DjangoSchema,
     DjangoType,
-    ErrorPolicy,
     finalize_django_types,
-    strawberry_config,
 )
 from django_strawberry_framework.exceptions import ConfigurationError, PathResolutionError
 from django_strawberry_framework.filters import (
@@ -10822,13 +10816,6 @@ def test_filter_hop_hook_reads_every_target_row_in_the_default_manager_class(
     assert set(seen) == {(queryset_class, ("aa-ok", "zz-hidden"))}
 
 
-_SHAPE_MARK_FIELD_ERROR = (
-    "Cannot resolve keyword 'shape_mark' into field. Choices are: alt_branches, books, branch, "
-    "branch_id, circulation_desk, code, code_length, condition, id, shelf_labels, tier, topic, "
-    "topic_length"
-)
-
-
 def _shape_mark_annotating_hook(
     _cls: type[DjangoType],
     queryset: QuerySet[models.Model],
@@ -10866,7 +10853,7 @@ def test_declared_hop_reads_no_default_manager_annotation(
     ``Shelf``'s default manager annotates ``shape_mark``, which a declared
     ``ShelfFilter.shape_mark`` names. A read starting at ``Shelf`` answers it; a
     declared hop seeds every shelf as Django's join reads them, so the hop raises
-    Django's own ``FieldError``, as ``Book.objects.filter(shelf__shape_mark=1)`` does.
+    Django's own ``FieldError``, the one ``Shelf._base_manager.filter(shape_mark=1)`` raises.
     ``test_declared_hop_reads_the_annotation_its_types_get_queryset_adds`` holds the
     column a ``get_queryset`` adds.
     """
@@ -10875,6 +10862,8 @@ def test_declared_hop_reads_no_default_manager_annotation(
     library_models.Book.objects.create(title="B-PUB", shelf=shelf)
     _ = make_django_type("MarkedShelfType", library_models.Shelf, ("id",), node=False)
     marked_shelf, marked_book = _marked_book_filter()
+    with pytest.raises(FieldError) as unannotated:
+        _ = library_models.Shelf._base_manager.filter(shape_mark=1)
 
     with default_manager_shape(library_models.Shelf, "annotating", "shape_mark"):
         at_root = marked_shelf.apply_sync(
@@ -10892,8 +10881,7 @@ def test_declared_hop_reads_no_default_manager_annotation(
                 ),
             )
     assert root_codes == ["aa-ok"]
-    assert excinfo.type is FieldError
-    assert str(excinfo.value) == _SHAPE_MARK_FIELD_ERROR
+    assert (excinfo.type, str(excinfo.value)) == (FieldError, str(unannotated.value))
 
 
 @pytest.mark.django_db
@@ -16098,14 +16086,17 @@ def test_a_lookup_crossing_a_relation_walks_the_path_django_walks() -> None:
 def test_a_crossing_leaf_keeps_its_declared_pair_wherever_it_is_read() -> None:
     """The package never rewrites the filter: every consumer read sees the declared pair.
 
-    The class's declaration, its published table, an instance's copy and the label
-    django-filter derives from them read ``("shelf", "tier__in")``; only the package's
-    own reads walk ``("shelf__tier", "in")``.
+    The class's declaration, its published table, an instance's copy (after the instance
+    built its rows, whose walk applies the walked pair to a copy of its own,
+    ``filters/sets.py::_rebound_terminal``) and the label django-filter derives from them
+    read ``("shelf", "tier__in")``; only the package's own reads walk ``("shelf__tier", "in")``.
     """
+    _hide(library_models.Shelf, topic="secret")
     instance = _CrossingBookFilter(
         data={"tiers": "1"},
         queryset=library_models.Book.objects.none(),
     )
+    _ = instance.qs
     reads = {
         "declared": _CrossingBookFilter.declared_filters["tiers"],
         "published": _CrossingBookFilter.base_filters["tiers"],
@@ -18309,7 +18300,7 @@ _ARM_PERMISSION_VERSUS_BRANCH_CASES = [
 @pytest.mark.parametrize("mode", ["sync", "async_sync_hooks", "async_only_hooks"])
 def test_an_arm_branch_error_answers_before_a_permission_denial_on_both_colors(
     filter_input: dict[str, object],
-    expected: tuple[str | None, list[str]],
+    expected: tuple[str, list[str]],
     mode: str,
 ) -> None:
     """Every arm's related branches derive before the permission pass, on both colors.
@@ -18318,8 +18309,8 @@ def test_an_arm_branch_error_answers_before_a_permission_denial_on_both_colors(
     rejected ``branch`` ``name`` in an arm, whose ``FILTER_INVALID`` answers
     first on ``apply_sync`` and on ``apply_async`` with a sync or an async-only
     ``BranchType.get_queryset`` (spec-027 Decision 8: visibility scoping before the
-    permission checks).
-    The gate alone answers its denial, a ``GraphQLError`` with no code.
+    permission checks). The gate's own denial, with no rejected branch, is
+    ``test_an_arm_permission_denial_alone_answers_its_denial_on_both_colors``.
     """
     filter_set = _arm_error_order_filter(mode, gated=True)
     code, keys = expected
@@ -20630,7 +20621,11 @@ def test_a_walked_choice_leaf_reading_its_value_as_no_null_test_runs_as_cleaned(
     every choice as no constraint (django-filter's ``is_noop``): the sentinel as the only
     choice besides none, or the sentinel and every book a ``queryset=`` narrower than the
     relation admits. Either constrains nothing, so every shelf matches, a shelf holding only
-    a book outside that ``queryset=`` included.
+    a book outside that ``queryset=`` included. Two guards of
+    ``filters/sets.py::_null_sentinel_reading`` hold the sentinel alone in series: the
+    comparison returning its seed (``is_noop``) skips the leaf, and a comparison adding no
+    lookup is no null test, so the leaf runs as cleaned and django-filter's own ``is_noop``
+    skips it.
     """
     _ = _declare_hiding_types()
     pks = _null_sentinel_world()
@@ -21075,15 +21070,15 @@ def _nested_sliced_branch_filter() -> type[FilterSet]:
     return NestedSlicedBranchFilter
 
 
-_NESTED_SLICE_ROWS = [
-    pytest.param("S-open", ["Home"], ["Home"], id="inside-visible"),
-    pytest.param("S-secret", [], ["Home"], id="inside-hidden"),
-    pytest.param("S-secret-only", [], [], id="outside-slice"),
-]
-
-
 @pytest.mark.django_db
-@pytest.mark.parametrize(("code", "anonymous", "staff"), _NESTED_SLICE_ROWS)
+@pytest.mark.parametrize(
+    ("code", "anonymous", "staff"),
+    [
+        pytest.param("S-open", ["Home"], ["Home"], id="inside-visible"),
+        pytest.param("S-secret", [], ["Home"], id="inside-hidden"),
+        pytest.param("S-secret-only", [], [], id="outside-slice"),
+    ],
+)
 def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_holds(
     code: str,
     anonymous: list[str],
@@ -21093,8 +21088,7 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
 
     The slice holds the first two shelves (``S-open`` and the hidden ``S-secret``): a shelf
     past it matches nothing for any viewer, and one in it only as the viewer sees it, on
-    ``apply_sync``; ``test_a_nested_branch_through_a_sliced_queryset_answers_its_rows_over_graphql``
-    holds a served GraphQL ``filter:``.
+    ``apply_sync``.
     """
     _ = _declare_hiding_types()
     branch_filter = _nested_sliced_branch_filter()
@@ -21111,70 +21105,6 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
         for viewer in ("anonymous", "staff")
     }
     assert answers == {"anonymous": anonymous, "staff": staff}
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(("code", "anonymous", "staff"), _NESTED_SLICE_ROWS)
-def test_a_nested_branch_through_a_sliced_queryset_answers_its_rows_over_graphql(
-    code: str,
-    anonymous: list[str],
-    staff: list[str],
-) -> None:
-    """A served ``filter:`` through a sliced nested branch answers the rows the slice holds."""
-    _ = _declare_hiding_types()
-    branch_filter = _nested_sliced_branch_filter()
-    branch_node = type(
-        "NestedSlicedBranchNode",
-        (DjangoType,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {
-                    "model": library_models.Branch,
-                    "fields": ("id", "name"),
-                    "interfaces": (relay.Node,),
-                    "filterset_class": branch_filter,
-                },
-            ),
-        },
-    )
-    query = strawberry.type(
-        type(
-            "Query",
-            (),
-            {
-                "__annotations__": {"rows": DjangoConnection[branch_node]},
-                "rows": DjangoConnectionField(branch_node),
-            },
-        ),
-    )
-    finalize_django_types()
-    schema = DjangoSchema(
-        query=query,
-        config=strawberry_config(),
-        error_policy=ErrorPolicy(enabled=False),
-    )
-    _ = _raw_head_world()
-
-    query_text = (
-        f'{{ rows(filter: {{shelves: {{code: {{exact: "{code}"}}}}}}) '
-        "{ edges { node { name } } } }"
-    )
-    results = {
-        viewer: schema.execute_sync(
-            query_text,
-            context_value=_RequestContext(_viewer_request(viewer)),
-        )
-        for viewer in ("anonymous", "staff")
-    }
-    assert {viewer: result.errors for viewer, result in results.items()} == dict.fromkeys(
-        results,
-    )
-    assert {viewer: result.data for viewer, result in results.items()} == {
-        viewer: {"rows": {"edges": [{"node": {"name": name}} for name in expected]}}
-        for viewer, expected in (("anonymous", anonymous), ("staff", staff))
-    }
 
 
 def _books() -> QuerySet[library_models.Book]:

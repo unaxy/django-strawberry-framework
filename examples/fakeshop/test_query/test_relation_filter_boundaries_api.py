@@ -29,10 +29,12 @@ from graphql_client import (
     graphql_payload,
     tables_named,
 )
+from strawberry import relay
 from strawberry.scalars import JSON
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoConnectionField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -507,6 +509,27 @@ def _user_is_staff(info: object) -> bool:
     return isinstance(user, AbstractUser) and user.is_staff
 
 
+def _declare_hiding_shelf() -> type[DjangoType]:
+    """Register a ``Shelf`` type hiding ``topic="secret"`` shelves from non-staff viewers."""
+
+    class HidingShelf(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: django_models.QuerySet[models.Shelf],
+            info: strawberry.Info[object, object],
+            **kwargs: object,
+        ) -> django_models.QuerySet[models.Shelf]:
+            return queryset if _user_is_staff(info) else queryset.exclude(topic="secret")
+
+    return HidingShelf
+
+
 def _crossing_schema(*, declares_branch: bool) -> DjangoSchema:
     class ShelfLeaf(FilterSet):
         class Meta:
@@ -541,21 +564,7 @@ def _crossing_schema(*, declares_branch: bool) -> DjangoSchema:
             model = models.Branch
             fields = ("name",)
 
-    class HidingShelf(DjangoType):
-        class Meta:
-            model = models.Shelf
-            fields = ("code",)
-
-        @classmethod
-        @override
-        def get_queryset(
-            cls,
-            queryset: django_models.QuerySet[models.Shelf],
-            info: strawberry.Info[object, object],
-            **kwargs: object,
-        ) -> django_models.QuerySet[models.Shelf]:
-            return queryset if _user_is_staff(info) else queryset.exclude(topic="secret")
-
+    hiding_shelf = _declare_hiding_shelf()
     shelf_set = DeclaringShelfSet if declares_branch else BareShelfSet
 
     @strawberry.type
@@ -565,7 +574,7 @@ def _crossing_schema(*, declares_branch: bool) -> DjangoSchema:
             shelves = shelf_set.apply_sync(where, models.Shelf.objects.order_by("pk"), info)
             return [shelf.code for shelf in shelves]
 
-    return _schema(Query, (BranchTarget, HidingShelf))
+    return _schema(Query, (BranchTarget, hiding_shelf))
 
 
 def _post_codes(schema: DjangoSchema, where: JSONObject, client: Client) -> JSONObject:
@@ -683,4 +692,85 @@ def test_declaration_queryset_bounds_only_a_dotted_key_whose_walk_crosses_it(
     assert {name: _post_codes(schema, where, client) for name, client in viewers.items()} == {
         "anonymous": {"data": {"rows": anonymous}},
         "staff": {"data": {"rows": staff}},
+    }
+
+
+def _sliced_branch_schema() -> DjangoSchema:
+    """``rows``: a branch connection whose ``shelves`` branch reads the first two shelves."""
+
+    class SlicedShelfLeaf(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"code": ["exact"]}
+
+    class SlicedBranchSet(FilterSet):
+        shelves = RelatedFilter(
+            SlicedShelfLeaf,
+            field_name="shelves",
+            queryset=models.Shelf.objects.order_by("pk")[:2],
+        )
+
+        class Meta:
+            model = models.Branch
+            fields = {"name": ["exact"]}
+
+    class SlicedBranchNode(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+            filterset_class = SlicedBranchSet
+
+    hiding_shelf = _declare_hiding_shelf()
+
+    @strawberry.type
+    class Query:
+        rows = DjangoConnectionField(SlicedBranchNode)
+
+    return _schema(Query, (hiding_shelf,))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("code", "anonymous", "staff"),
+    [
+        pytest.param("S-open", ["Home"], ["Home"], id="inside-visible"),
+        pytest.param("S-secret", [], ["Home"], id="inside-hidden"),
+        pytest.param("S-secret-only", [], [], id="outside-slice"),
+    ],
+)
+def test_a_sliced_declaration_queryset_admits_only_the_visible_rows_the_slice_holds(
+    code: str,
+    anonymous: list[str],
+    staff: list[str],
+) -> None:
+    """A served ``filter:`` through a branch whose ``queryset=`` is sliced matches inside the slice.
+
+    The slice holds the first two shelves (``S-open`` and the secret ``S-secret``): a shelf
+    past it matches no branch for any viewer, and one in it only as the viewer sees it.
+    """
+    create_users(1)
+    home = models.Branch.objects.create(name="Home")
+    secret_only = models.Branch.objects.create(name="Secret only")
+    models.Shelf.objects.create(code="S-open", topic="general", branch=home)
+    models.Shelf.objects.create(code="S-secret", topic="secret", branch=home)
+    models.Shelf.objects.create(code="S-secret-only", topic="secret", branch=secret_only)
+    staff_client = Client()
+    staff_client.force_login(get_user_model().objects.get(username="staff_1"))
+    schema = _sliced_branch_schema()
+    document = (
+        f'{{ rows(filter: {{shelves: {{code: {{exact: "{code}"}}}}}}) '
+        "{ edges { node { name } } } }"
+    )
+    viewers = {"anonymous": Client(), "staff": staff_client}
+
+    with _MOUNT.serving(schema):
+        payloads = {
+            name: graphql_payload(document, client=client, url="/graphql-mti-queryset-boundaries/")
+            for name, client in viewers.items()
+        }
+
+    assert payloads == {
+        name: {"data": {"rows": {"edges": [{"node": {"name": branch}} for branch in names]}}}
+        for name, names in (("anonymous", anonymous), ("staff", staff))
     }

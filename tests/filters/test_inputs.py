@@ -5988,7 +5988,6 @@ def test_every_remedy_a_relation_refusal_names_builds(site: str, remedy: str) ->
     the related column past it.
     """
     leaf = _RELATION_LEAVES[site]
-    leaf = _RELATION_LEAVES[site]
     filterset = _relation_remedy_set(leaf, remedy)
     _serve_on_a_column(leaf.model, filterset)
 

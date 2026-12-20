@@ -3932,7 +3932,11 @@ def test_an_unresolved_link_column_raw_key_the_link_cannot_hold_matches_no_row(
     lookup: str,
     wrap: bool,
 ) -> None:
-    """A raw key the link column cannot hold (an embedded NUL in text) matches no row."""
+    """A raw key the link column cannot hold (an embedded NUL in text) matches no row.
+
+    The coercion answers it as no key and the filter matches none
+    (``filters/base.py::_match_none_queryset``), never django-filter's empty-value skip.
+    """
     f = _bound(
         filter_class(field_name=relation, lookup_expr=lookup),
         _link_owner(owner_kind, model),
