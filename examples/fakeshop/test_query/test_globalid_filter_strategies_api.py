@@ -234,37 +234,68 @@ def _accepts(payload: JSONObject, field: str = "rows") -> None:
     assert payload["data"] == {field: [{"name": "Target"}]}, payload
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("emitter", "target", "accepted"),
-    [
-        pytest.param("type", "model", False, id="model-refuses-type-slot"),
-        pytest.param("model", "type", False, id="type-refuses-model-slot"),
-        pytest.param("model", "type+model", True, id="combined-accepts-model-slot"),
-        pytest.param("type", "type+model", True, id="combined-accepts-type-slot"),
-    ],
-)
-def test_globalid_filter_strategy_accepts_only_its_emitted_spellings(
-    emitter: str,
-    target: str,
-    *,
-    accepted: bool,
-) -> None:
-    """The same named Relay target accepts exactly its configured model/type spellings."""
+def _alternate_payload(emitter: str, target: str) -> JSONObject:
+    """Send the id ``emitter``'s strategy mints to ``target``'s filter, after its own id."""
     _branches()
     alternate_id = _emitted_id(_schema(emitter))
     receiving_schema = _schema(target)
     own_id = _emitted_id(receiving_schema)
     _accepts(_filter(receiving_schema, own_id))
+    return _filter(receiving_schema, alternate_id)
 
-    payload = _filter(receiving_schema, alternate_id)
-    if accepted:
-        _accepts(payload)
-    else:
-        assert payload["data"] is None, payload
-        message = json_at(payload, "errors", 0, "message")
-        assert isinstance(message, str), payload
-        assert "GlobalID type mismatch" in message, payload
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "emitter",
+    [
+        pytest.param("model", id="combined-accepts-model-slot"),
+        pytest.param("type", id="combined-accepts-type-slot"),
+    ],
+)
+def test_globalid_filter_strategy_accepts_only_its_emitted_spellings(emitter: str) -> None:
+    """A combined type+model Relay target accepts each spelling either strategy emits.
+
+    A single strategy's refusal of the other's spelling is
+    ``test_globalid_filter_strategy_refuses_the_other_strategys_spelling``.
+    """
+    payload = _alternate_payload(emitter, "type+model")
+    _accepts(payload)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("emitter", "target", "message"),
+    [
+        pytest.param(
+            "type",
+            "model",
+            "GlobalID type mismatch: filter expects library.branch but received BranchStrategyNode",
+            id="model-refuses-type-slot",
+        ),
+        pytest.param(
+            "model",
+            "type",
+            "GlobalID type mismatch: filter expects BranchStrategyNode but received library.branch",
+            id="type-refuses-model-slot",
+        ),
+    ],
+)
+def test_globalid_filter_strategy_refuses_the_other_strategys_spelling(
+    emitter: str,
+    target: str,
+    message: str,
+) -> None:
+    """A single-strategy Relay target refuses the spelling the other strategy emits.
+
+    The mismatch is the decoder's plain refusal, carrying no extensions code.
+    """
+    payload = _alternate_payload(emitter, target)
+    assert payload == {
+        "data": None,
+        "errors": [
+            {"message": message, "locations": [{"line": 1, "column": 24}], "path": ["rows"]},
+        ],
+    }, payload
 
 
 @pytest.mark.django_db
@@ -380,31 +411,59 @@ def _untyped_target_schema() -> DjangoSchema:
     return DjangoSchema(query=Query, config=strawberry_config())
 
 
-@pytest.mark.django_db
-def test_a_globalid_filter_into_a_model_no_type_exposes_compares_the_node_id_alone() -> None:
-    """A GlobalID leaf whose relation ends on an untyped model has no type to check its name by.
-
-    ``Shelf.branch`` leads to ``Branch``, which no ``DjangoType`` exposes, so the walk
-    from the Relay owner resolves no target definition: the schema builds, any type name
-    is accepted, and the node id is compared on the branch key, a node id that key
-    cannot hold answering ``GLOBALID_INVALID``.
-    """
+def _untyped_target_payload(type_name: str, node_id: str | None) -> JSONObject:
+    """Filter shelves by a ``type_name`` id naming ``node_id``, the ``Target`` branch if ``None``."""
     target = models.Branch.objects.create(name="Target", city="Boston")
     sibling = models.Branch.objects.create(name="Sibling", city="Boston")
     models.Shelf.objects.create(code="T-1", branch=target)
     models.Shelf.objects.create(code="S-1", branch=sibling)
-    schema = _untyped_target_schema()
-    query = "query($where: JSON!) { shelves(where: $where) { code } }"
+    value = str(
+        relay.GlobalID(
+            type_name=type_name,
+            node_id=str(target.pk) if node_id is None else node_id,
+        ),
+    )
+    return _post(
+        _untyped_target_schema(),
+        "query($where: JSON!) { shelves(where: $where) { code } }",
+        {"where": {"branch_id": value}},
+    )
 
-    for type_name in ("library.branch", "Unregistered"):
-        value = str(relay.GlobalID(type_name=type_name, node_id=str(target.pk)))
-        payload = _post(schema, query, {"where": {"branch_id": value}})
-        assert payload == {"data": {"shelves": [{"code": "T-1"}]}}, payload
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("type_name", ["library.branch", "Unregistered"])
+def test_a_globalid_filter_into_a_model_no_type_exposes_compares_the_node_id_alone(
+    type_name: str,
+) -> None:
+    """A GlobalID leaf whose relation ends on an untyped model has no type to check its name by.
+
+    ``Shelf.branch`` leads to ``Branch``, which no ``DjangoType`` exposes, so the walk
+    from the Relay owner resolves no target definition: the schema builds, any type name
+    is accepted, and the node id is compared on the branch key.
+    """
+    payload = _untyped_target_payload(type_name, None)
+    assert payload == {"data": {"shelves": [{"code": "T-1"}]}}, payload
+
+
+@pytest.mark.django_db
+def test_a_globalid_filter_into_a_model_no_type_exposes_refuses_what_the_key_cannot_hold() -> None:
+    """A node id the untyped target's key cannot hold answers ``GLOBALID_INVALID``."""
+    payload = _untyped_target_payload("library.branch", "abc")
     malformed = str(relay.GlobalID(type_name="library.branch", node_id="abc"))
-    payload = _post(schema, query, {"where": {"branch_id": malformed}})
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions", "code") == "GLOBALID_INVALID", payload
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    f"Invalid GlobalID: {malformed!r} carries a node id that is not a valid "
+                    "Branch key value."
+                ),
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["shelves"],
+                "extensions": {"code": "GLOBALID_INVALID"},
+            },
+        ],
+    }, payload
 
 
 _GlobalIDFilterClass = type[GlobalIDFilter | GlobalIDMultipleChoiceFilter]
@@ -574,23 +633,16 @@ def test_a_wrapped_filter_owner_runs_once_while_its_native_comparison_names_rela
     assert calls == [models.Branch]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("field_name", ["tags", "vtags"])
-@pytest.mark.parametrize("listed", [False, True], ids=["single", "multiple"])
-@pytest.mark.parametrize("conditioned", [False, True], ids=["unconditioned", "conditioned"])
-def test_a_globalid_filter_through_a_generic_relation_compares_the_tag_key(
-    field_name: str,
-    *,
-    listed: bool,
-    conditioned: bool,
-) -> None:
-    """The reverse of a ``GenericForeignKey`` is a relation Django joins, so it stays filterable.
+class _TaggedWorld(NamedTuple):
+    """The generic-relation schema and the tag ids a branch filter sends through it."""
 
-    A ``TaggedItem`` node id keeps the branch that tag is attached to; a node id the
-    tag's key cannot hold answers ``GLOBALID_INVALID``, naming ``TaggedItem`` through
-    the relation and a filtered alias alike. A conditioned
-    alias keeps Django's own join condition.
-    """
+    schema: DjangoSchema
+    value: str
+    sibling_value: str
+
+
+def _tagged_world(field_name: str, *, listed: bool, conditioned: bool) -> _TaggedWorld:
+    """Tag ``Target`` and ``Sibling`` (``Sibling`` twice) and serve a leaf over ``field_name``."""
     target = models.Branch.objects.create(name="Target", city="Boston")
     sibling = models.Branch.objects.create(name="Sibling", city="Boston")
     models.TaggedItem.objects.create(content_object=sibling, tag="extra")
@@ -601,36 +653,88 @@ def test_a_globalid_filter_through_a_generic_relation_compares_the_tag_key(
         if listed
         else GlobalIDFilter(field_name=field_name)
     )
-    schema = _generic_relation_schema(leaf, conditioned=conditioned)
-    query = "query($where: JSON!) { branches(where: $where) { name } }"
+    return _TaggedWorld(
+        _generic_relation_schema(leaf, conditioned=conditioned),
+        str(relay.GlobalID(type_name="library.taggeditem", node_id=str(tag.pk))),
+        str(relay.GlobalID(type_name="library.taggeditem", node_id=str(sibling_tag.pk))),
+    )
 
-    value = str(relay.GlobalID(type_name="library.taggeditem", node_id=str(tag.pk)))
-    payload = _post(schema, query, {"where": {"tagged": [value] if listed else value}})
+
+def _tagged(world: _TaggedWorld, *values: str, listed: bool) -> JSONObject:
+    """Filter branches by ``values``: a list for a multiple-choice leaf, else the one value."""
+    return _post(
+        world.schema,
+        "query($where: JSON!) { branches(where: $where) { name } }",
+        {"where": {"tagged": list(values) if listed else values[-1]}},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("listed", [False, True], ids=["single", "multiple"])
+@pytest.mark.parametrize(
+    ("field_name", "conditioned", "sibling"),
+    [
+        pytest.param("tags", False, [{"name": "Sibling"}], id="tags-unconditioned"),
+        pytest.param("vtags", False, [{"name": "Sibling"}], id="vtags-unconditioned"),
+        pytest.param("tags", True, [{"name": "Sibling"}], id="tags-conditioned"),
+        pytest.param("vtags", True, [], id="vtags-conditioned"),
+    ],
+)
+def test_a_globalid_filter_through_a_generic_relation_compares_the_tag_key(
+    field_name: str,
+    sibling: list[JSONObject],
+    *,
+    listed: bool,
+    conditioned: bool,
+) -> None:
+    """The reverse of a ``GenericForeignKey`` is a relation Django joins, so it stays filterable.
+
+    A ``TaggedItem`` node id keeps the branch that tag is attached to, through the relation
+    and a filtered alias alike. A conditioned alias keeps Django's own join condition, so
+    the sibling's ``s`` tag matches nothing through it.
+    """
+    world = _tagged_world(field_name, listed=listed, conditioned=conditioned)
+    payload = _tagged(world, world.value, listed=listed)
     assert payload == {"data": {"branches": [{"name": "Target"}]}}, payload
+    payload = _tagged(world, world.sibling_value, listed=listed)
+    assert payload == {"data": {"branches": sibling}}, payload
 
-    sibling_value = str(
-        relay.GlobalID(type_name="library.taggeditem", node_id=str(sibling_tag.pk)),
-    )
-    payload = _post(
-        schema,
-        query,
-        {"where": {"tagged": [sibling_value] if listed else sibling_value}},
-    )
-    expected = [] if conditioned and field_name != "tags" else [{"name": "Sibling"}]
-    assert payload == {"data": {"branches": expected}}, payload
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("field_name", ["tags", "vtags"])
+@pytest.mark.parametrize("conditioned", [False, True], ids=["unconditioned", "conditioned"])
+@pytest.mark.parametrize(
+    ("listed", "index"),
+    [pytest.param(False, "", id="single"), pytest.param(True, " at index 1", id="multiple")],
+)
+def test_a_globalid_filter_through_a_generic_relation_refuses_what_the_tag_key_cannot_hold(
+    field_name: str,
+    index: str,
+    *,
+    listed: bool,
+    conditioned: bool,
+) -> None:
+    """A node id the tag's key cannot hold answers ``GLOBALID_INVALID`` naming ``TaggedItem``.
+
+    A multiple-choice leaf names the member's index.
+    """
+    world = _tagged_world(field_name, listed=listed, conditioned=conditioned)
     malformed = str(relay.GlobalID(type_name="library.taggeditem", node_id="abc"))
-    payload = _post(
-        schema,
-        query,
-        {"where": {"tagged": [value, malformed] if listed else malformed}},
-    )
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions", "code") == "GLOBALID_INVALID", payload
-    message = json_str(json_at(payload, "errors", 0, "message"))
-    assert "not a valid TaggedItem key value" in message, payload
-    if listed:
-        assert "at index 1" in message, payload
+    payload = _tagged(world, world.value, malformed, listed=listed)
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    f"Invalid GlobalID: {malformed!r} carries a node id that is not a valid "
+                    f"TaggedItem key value{index}."
+                ),
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["branches"],
+                "extensions": {"code": "GLOBALID_INVALID"},
+            },
+        ],
+    }, payload
 
 
 def _tagged_object_method_filter() -> type[FilterSet]:
@@ -1010,7 +1114,8 @@ def test_a_model_choice_filter_on_a_generic_foreign_key_filters_through_consumer
     ]
     build, listed = _CONSUMER_GENERIC_CHOICES[name]
     schema = _tagged_item_schema(build(), served=served)
-    value = [saved_pk(target), saved_pk(sibling)] if listed else saved_pk(target)
+    chosen = [target, sibling] if listed else [target]
+    value = [saved_pk(branch) for branch in chosen] if listed else saved_pk(target)
 
     payload = _post(
         schema,
@@ -1018,7 +1123,7 @@ def test_a_model_choice_filter_on_a_generic_foreign_key_filters_through_consumer
         {"where": {"chosen": value}},
     )
 
-    assert _node_pks(payload, "tags") == (tags[:2] if listed else tags[:1]), payload
+    assert _node_pks(payload, "tags") == tags[: len(chosen)], payload
 
 
 @pytest.mark.django_db
@@ -1043,7 +1148,8 @@ def test_a_model_choice_filter_through_a_generic_relation_keeps_the_tagged_rows(
         else ModelChoiceFilter(field_name="tags", queryset=tags)
     )
     schema = _generic_relation_schema(leaf)
-    value = [saved_pk(target_tag), saved_pk(sibling_tag)] if listed else saved_pk(target_tag)
+    chosen = [(target, target_tag), (sibling, sibling_tag)] if listed else [(target, target_tag)]
+    value = [saved_pk(tag) for _branch, tag in chosen] if listed else saved_pk(target_tag)
 
     payload = _post(
         schema,
@@ -1051,8 +1157,7 @@ def test_a_model_choice_filter_through_a_generic_relation_keeps_the_tagged_rows(
         {"where": {"tagged": value}},
     )
 
-    expected = [saved_pk(target), saved_pk(sibling)] if listed else [saved_pk(target)]
-    assert _node_pks(payload, "branches") == expected, payload
+    assert _node_pks(payload, "branches") == [saved_pk(branch) for branch, _tag in chosen], payload
 
 
 class _ObjectIdNumberFilter(NumberFilter):
@@ -1189,10 +1294,15 @@ def test_a_column_filter_past_a_generic_foreign_key_filters_through_consumer_cod
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("field_name", ["content_object", "content_object__name"])
+@pytest.mark.parametrize(
+    ("field_name", "subject"),
+    [("content_object", _COLUMN_GENERIC_SUBJECT), ("content_object__name", _PAST_GENERIC_SUBJECT)],
+    ids=["content_object", "content_object__name"],
+)
 def test_an_unserved_column_filter_on_a_generic_foreign_key_is_refused_at_first_use(
     caplog: pytest.LogCaptureFixture,
     field_name: str,
+    subject: str,
 ) -> None:
     """Applied unbound, the set's first use with a value is refused, logged.
 
@@ -1227,7 +1337,6 @@ def test_an_unserved_column_filter_on_a_generic_foreign_key_is_refused_at_first_
     exc_info = records[0].exc_info
     assert exc_info is not None
     assert type(exc_info[1]) is ConfigurationError, exc_info[1]
-    subject = _COLUMN_GENERIC_SUBJECT if field_name == "content_object" else _PAST_GENERIC_SUBJECT
     assert str(exc_info[1]).startswith(subject.format(kind="CharFilter")), exc_info[1]
 
 
@@ -1718,11 +1827,16 @@ def _isil_branch_shifts() -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("predicate", ["named-path", "self-path"])
+@pytest.mark.parametrize(
+    ("predicate", "paths"),
+    [("named-path", []), ("self-path", ["desk__branch__isil"])],
+    ids=["named-path", "self-path"],
+)
 @pytest.mark.parametrize("driver", ["live", "form"])
 def test_a_consumer_predicate_on_a_walked_key_into_an_off_key_node_id_filters(
     driver: str,
     predicate: str,
+    paths: list[str],
 ) -> None:
     """Past a walked key whose target's ``NodeID`` is no primary key, the predicate reads.
 
@@ -1752,8 +1866,7 @@ def test_a_consumer_predicate_on_a_walked_key_into_an_off_key_node_id_filters(
         edges = json_list(json_object(payload, "data", "shifts"), "edges")
         names = [json_str(edge, "node", "name") for edge in edges]
     assert names == ["shift-Sibling"]
-    expected = ["desk__branch__isil"] if predicate == "self-path" else []
-    assert expected == _PREDICATE_PATHS
+    assert paths == _PREDICATE_PATHS
 
 
 class _BranchKeyChoicePredicate(MultipleChoiceFilter):
@@ -1902,13 +2015,18 @@ def _mean(keys: Mapping[str, int], codes: str) -> dict[str, str]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("meant", _CODED_BRANCHES)
+@pytest.mark.parametrize(
+    ("meant", "kept"),
+    [("Target", ["shift-Target"]), ("Sibling", ["shift-Sibling"]), ("Hidden", [])],
+    ids=list(_CODED_BRANCHES),
+)
 @pytest.mark.parametrize("codes", ["other-keys", "no-keys"])
 @pytest.mark.parametrize("leaf", sorted(_TRANSLATING_KEY_LEAVES))
 def test_a_consumer_leaf_translating_its_choice_filters_its_walked_forward_key(
     leaf: str,
     codes: str,
     meant: str,
+    kept: list[str],
 ) -> None:
     """A code means the branch the consumer's own code translates it to, through visible desks.
 
@@ -1938,8 +2056,7 @@ def test_a_consumer_leaf_translating_its_choice_filters_its_walked_forward_key(
     )
 
     rows = require(bound.qs, is_queryset)
-    expected = [] if meant == "Hidden" else [f"shift-{meant}"]
-    assert [require_instance(row, models.DeskShift).name for row in rows] == expected
+    assert [require_instance(row, models.DeskShift).name for row in rows] == kept
     assert [sent[meant]] == _TRANSLATED
 
 
@@ -1977,11 +2094,29 @@ def _branch_desks() -> dict[str, int]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("meant", _CODED_BRANCHES)
-@pytest.mark.parametrize("predicate", sorted(_TRANSLATING_DESK_PREDICATES))
+@pytest.mark.parametrize(
+    ("predicate", "meant", "kept"),
+    [
+        ("named-path", "Target", ["Target"]),
+        ("named-path", "Sibling", ["Sibling"]),
+        ("named-path", "Hidden", ["Sibling"]),
+        ("self-path", "Target", ["Target"]),
+        ("self-path", "Sibling", ["Sibling"]),
+        ("self-path", "Hidden", []),
+    ],
+    ids=[
+        "named-path-Target",
+        "named-path-Sibling",
+        "named-path-Hidden",
+        "self-path-Target",
+        "self-path-Sibling",
+        "self-path-Hidden",
+    ],
+)
 def test_a_consumer_predicate_translating_its_choice_filters_its_walked_to_many_key(
     predicate: str,
     meant: str,
+    kept: list[str],
 ) -> None:
     """On a to-many key a consumer predicate runs once over the desks the request may see.
 
@@ -2012,11 +2147,7 @@ def test_a_consumer_predicate_translating_its_choice_filters_its_walked_to_many_
     )
 
     rows = require(bound.qs, is_queryset)
-    expected = {"Target": ["Target"], "Sibling": ["Sibling"]}.get(
-        meant,
-        ["Sibling"] if predicate == "named-path" else [],
-    )
-    assert [require_instance(row, models.Branch).name for row in rows] == expected
+    assert [require_instance(row, models.Branch).name for row in rows] == kept
     assert [sent[meant]] == _TRANSLATED
 
 
@@ -3351,20 +3482,51 @@ _ASYNC_KEYED = ["owned-relation-key", "owned-unbound-hop", "foreign-reverse-fore
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("shape", _ASYNC_KEYED)
+@pytest.mark.parametrize("shape", [shape for shape in _ASYNC_KEYED if shape.startswith("owned-")])
 def test_a_relation_key_applied_async_compares_an_annotation_id_only_over_its_types_rows(
     shape: str,
 ) -> None:
-    """``apply_async`` compares ``node_key`` over the primary's rows and refuses it elsewhere.
+    """``apply_async`` compares ``node_key`` over the primary's rows.
 
     So does a leaf ending on ``Book``'s key past a declared hop into a set no type wires.
+    Elsewhere it is ``test_a_relation_key_applied_async_refuses_an_annotation_id_off_its_types_rows``.
     """
     rows = _library()
     world = _keyed_leaf(rows, shape)
 
-    assert _reentry_answer(world, world.accepted, "apply-async") == (
-        _pks(rows.shelves["s1"]) if shape.startswith("owned-") else _KEYED_REFUSAL
+    assert _reentry_answer(world, world.accepted, "apply-async") == _pks(rows.shelves["s1"])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "shape",
+    [shape for shape in _ASYNC_KEYED if not shape.startswith("owned-")],
+)
+def test_a_relation_key_applied_async_refuses_an_annotation_id_off_its_types_rows(
+    shape: str,
+) -> None:
+    """``apply_async`` refuses ``node_key`` across a relation off the primary's rows."""
+    rows = _library()
+    world = _keyed_leaf(rows, shape)
+
+    payload = asyncio.run(
+        _async_post(
+            _reentry_schema(world),
+            "query($where: JSON!) { appliedAsync(where: $where) { id } }",
+            {"where": _nested(world.path, world.value(world.accepted))},
+        ),
     )
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": _KEYED_REFUSAL,
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["appliedAsync"],
+                "extensions": {"code": "GLOBALID_UNVALIDATABLE"},
+            },
+        ],
+    }, payload
 
 
 def _secondary_hop_leaf(rows: _Library, shape: str) -> _Reentry:
@@ -4129,9 +4291,10 @@ def test_an_encode_only_or_non_relay_target_through_a_filtered_relation_alias_is
         recorded,
     )
 
-    for (name, driver), answer in said.items():
-        assert answer == twin.get((name, driver), twin[name, "apply-sync"]), (name, driver)
-        assert (answer.code, answer.statements) == ("GLOBALID_UNVALIDATABLE", ()), answer
+    assert said == {key: twin.get(key, twin[key[0], "apply-sync"]) for key in said}
+    assert {
+        key: (answer.code, answer.statements) for key, answer in said.items()
+    } == dict.fromkeys(said, ("GLOBALID_UNVALIDATABLE", ()))
 
 
 def _junk_key_refusal(target: type[Model], *, typed: bool) -> tuple[str, str]:
@@ -4149,57 +4312,37 @@ def _junk_key_refusal(target: type[Model], *, typed: bool) -> tuple[str, str]:
 
 _PLACED_WORLDS = [
     *(
-        pytest.param(
-            "forward",
-            placement,
-            form,
-            typed,
-            id=f"forward-{placement}-{form}-{'typed' if typed else 'untyped'}",
-        )
+        pytest.param("forward", placement, form, id=f"forward-{placement}-{form}")
         for placement in (_HANDED, _TYPE_HOOK, _FILTER_QUERYSET)
         for form in ("bare", "id")
-        for typed in (True, False)
     ),
+]
+_UNTYPED_PLACED_WORLDS = [
+    *_PLACED_WORLDS,
     *(
-        pytest.param(
-            shape,
-            _FILTER_QUERYSET,
-            form,
-            False,
-            id=f"{shape}-{_FILTER_QUERYSET}-{form}-untyped",
-        )
+        pytest.param(shape, _FILTER_QUERYSET, form, id=f"{shape}-{_FILTER_QUERYSET}-{form}")
         for shape in ("reverse", "many-to-many")
         for form in ("bare", "id")
     ),
 ]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "shape_name",
-        "placement",
-        "form",
-        "typed",
-    ),
-    _PLACED_WORLDS,
-)
-def test_a_global_id_over_an_alias_answers_as_over_its_relation_in_every_placement(
+class _PlacedWorld(NamedTuple):
+    """A world adding the alias at one placement, and the rows its values name."""
+
+    world: _AliasWorld
+    shape: _AliasShape
+    own: Model
+
+
+def _placed_world(
     shape_name: str,
     placement: str,
     form: str,
     *,
     typed: bool,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Wherever the alias is added, its key is coerced over the queryset the filter runs on.
-
-    The queryset handed to the set, the rows type's ``get_queryset`` or the set's own
-    ``filter_queryset`` override adds ``vshelf`` (``vbooks`` and ``vgenres`` under the
-    override): a node id the target's key cannot hold is ``GLOBALID_INVALID`` before any
-    statement, as over the relation, an id of another type a type mismatch where a type
-    exposes the target, and the node id alone compared where none does.
-    """
+) -> _PlacedWorld:
+    """The alias added at ``placement``, its target exposed by a type when ``typed``."""
     rows = _library()
     shape = _ALIAS_SHAPES[shape_name]
     own = _named_row(rows, shape.own)
@@ -4210,20 +4353,70 @@ def test_a_global_id_over_an_alias_answers_as_over_its_relation_in_every_placeme
         lambda: (_alias_target(shape.target, hidden=hidden),) if typed else (),
         placement=placement,
     )
-    junk, refusal = _junk_key_refusal(shape.target, typed=typed)
-    label, wrong = shape.target._meta.label_lower, shape.model._meta.label_lower
+    return _PlacedWorld(world, shape, own)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("shape_name", "placement", "form"), _PLACED_WORLDS)
+def test_a_global_id_over_an_alias_answers_as_over_its_relation_in_every_placement(
+    shape_name: str,
+    placement: str,
+    form: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Wherever the alias is added, its key is coerced over the queryset the filter runs on.
+
+    The queryset handed to the set, the rows type's ``get_queryset`` or the set's own
+    ``filter_queryset`` override adds ``vshelf``: a node id the target's primary key
+    cannot hold is ``GLOBALID_INVALID`` before any statement, as over the relation, and an
+    id of another type a type mismatch, a type exposing the target. Where none does, the
+    rows are
+    ``test_a_global_id_over_an_alias_into_an_untyped_target_compares_the_node_id_alone``.
+    """
+    placed = _placed_world(shape_name, placement, form, typed=True)
+    junk, refusal = _junk_key_refusal(placed.shape.target, typed=True)
+    label, wrong = placed.shape.target._meta.label_lower, placed.shape.model._meta.label_lower
     values = [
         _AliasValue("junk-key", junk, _Said(refusal, "GLOBALID_INVALID", ())),
         _AliasValue(
             "wrong-type",
-            _gid(wrong, own),
-            _Said(_mismatch(label, wrong, listed=False), None, ())
-            if typed
-            else _Said(_joined_pks(shape, own), None, _one_on(shape)),
+            _gid(wrong, placed.own),
+            _Said(_mismatch(label, wrong, listed=False), None, ()),
         ),
     ]
 
-    _assert_alias_answers_as_its_twin(world, values, record_compiled_sql("library_"))
+    _assert_alias_answers_as_its_twin(placed.world, values, record_compiled_sql("library_"))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("shape_name", "placement", "form"), _UNTYPED_PLACED_WORLDS)
+def test_a_global_id_over_an_alias_into_an_untyped_target_compares_the_node_id_alone(
+    shape_name: str,
+    placement: str,
+    form: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Where no type exposes the alias's target, the node id alone is compared, in every placement.
+
+    The queryset handed to the set, the rows type's ``get_queryset`` or the set's own
+    ``filter_queryset`` override adds ``vshelf`` (``vbooks`` and ``vgenres`` under the
+    override): a node id the target's key cannot hold is ``GLOBALID_INVALID`` before any
+    statement, as over the relation, and an id of another type keeps the rows its node id
+    names.
+    """
+    placed = _placed_world(shape_name, placement, form, typed=False)
+    junk, refusal = _junk_key_refusal(placed.shape.target, typed=False)
+    wrong = placed.shape.model._meta.label_lower
+    values = [
+        _AliasValue("junk-key", junk, _Said(refusal, "GLOBALID_INVALID", ())),
+        _AliasValue(
+            "wrong-type",
+            _gid(wrong, placed.own),
+            _Said(_joined_pks(placed.shape, placed.own), None, _one_on(placed.shape)),
+        ),
+    ]
+
+    _assert_alias_answers_as_its_twin(placed.world, values, record_compiled_sql("library_"))
 
 
 _ANNOTATED_WORLDS = [

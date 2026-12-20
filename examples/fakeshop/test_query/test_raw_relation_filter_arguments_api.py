@@ -15,7 +15,7 @@ import strawberry
 from apps.library import models
 from django.db import models as django_models
 from django_filters import BooleanFilter, CharFilter, ModelChoiceFilter, NumberFilter
-from graphql_client import RecordCompiledSql, SchemaMount
+from graphql_client import JSONObject, RecordCompiledSql, SchemaMount
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -312,9 +312,14 @@ def _profile_schema() -> DjangoSchema:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("name", ["open", "secret"])
+@pytest.mark.parametrize(
+    ("name", "rows"),
+    [("open", [{"postalCode": "open"}]), ("secret", [])],
+    ids=["open", "secret"],
+)
 def test_raw_number_pk_argument_uses_the_patron_relation_of_a_profile(
     name: str,
+    rows: list[JSONObject],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A relation-valued model PK follows Patron visibility without filtering Profile roots."""
@@ -333,10 +338,7 @@ def test_raw_number_pk_argument_uses_the_patron_relation_of_a_profile(
     """
     sql = record_compiled_sql()
     assert _post(schema, document, {"patron": saved_pk(patrons[name])}) == {
-        "data": {
-            "rows": [{"postalCode": "open"}] if name == "open" else [],
-            "allProfiles": [{"postalCode": "open"}, {"postalCode": "secret"}],
-        },
+        "data": {"rows": rows, "allProfiles": [{"postalCode": "open"}, {"postalCode": "secret"}]},
     }
     _assert_root_sql(sql, models.PatronProfile)
     filtered = next(statement for statement in sql if "EXISTS" in statement.upper())
@@ -414,9 +416,14 @@ def _genre_schema() -> DjangoSchema:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("name", ["open", "secret"])
+@pytest.mark.parametrize(
+    ("name", "rows"),
+    [("open", [{"name": "open"}]), ("secret", [])],
+    ids=["open", "secret"],
+)
 def test_raw_char_fk_argument_compares_the_stored_to_field_name_over_a_reverse_hop(
     name: str,
+    rows: list[JSONObject],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """Raw CharFilter uses Genre.name, hides the terminal target, and preserves all Genre roots."""
@@ -441,7 +448,7 @@ def test_raw_char_fk_argument_compares_the_stored_to_field_name_over_a_reverse_h
     sql = record_compiled_sql()
     assert _post(schema, document, {"name": name}) == {
         "data": {
-            "rows": [{"name": "open"}] if name == "open" else [],
+            "rows": rows,
             "allGenres": [{"name": genre.name} for genre in (opened, secret, decoy)],
         },
     }

@@ -6,6 +6,7 @@ relation leaves keep their raw-key form behavior rather than Relay conversion.
 """
 
 from functools import wraps
+from typing import NamedTuple
 
 import pytest
 import strawberry
@@ -87,10 +88,16 @@ def _post(schema: DjangoSchema, where: JSONObject, label: str) -> JSONObject:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("served", [False, True], ids=["raw-unserved", "typed-served"])
-def test_a_wrapped_project_field_initializer_supplies_its_own_queryset(*, served: bool) -> None:
-    """Copied Django metadata never hides a project constructor supplying its branch rows."""
+class _WrappedInitializer(NamedTuple):
+    """A shelf set over a ``wraps``-copied field initializer and the labels it was built with."""
+
+    filters: type[FilterSet]
+    selected: models.Branch
+    constructions: list[str | None]
+
+
+def _wrapped_initializer() -> _WrappedInitializer:
+    """Shelves on ``selected`` and ``other``; a branch filter whose field supplies its rows."""
     selected = models.Branch.objects.create(name="selected")
     other = models.Branch.objects.create(name="other")
     models.Shelf.objects.create(branch=selected, code="selected")
@@ -128,44 +135,69 @@ def test_a_wrapped_project_field_initializer_supplies_its_own_queryset(*, served
             model = models.Shelf
             fields = []
 
-    if served:
-
-        class ChoiceShelf(DjangoType):
-            class Meta:
-                model = models.Shelf
-                fields = ("id", "code")
-                interfaces = (relay.Node,)
-                filterset_class = ShelfChoices
-
-        @strawberry.type
-        class Query:
-            rows: DjangoConnection[ChoiceShelf] = DjangoConnectionField(ChoiceShelf)
-
-        finalize_django_types()
-        schema = DjangoSchema(query=Query, config=strawberry_config())
-        assert constructions == []
-        with _MOUNT.serving(schema):
-            payload = graphql_payload(
-                f"{{ rows(filter: {{branch: {{exact: {saved_pk(selected)}}}}}) "
-                "{ edges { node { code } } } }",
-                url="/graphql-raw-relation-form/",
-            )
-        assert payload == {"data": {"rows": {"edges": [{"node": {"code": "selected"}}]}}}
-    else:
-        schema = _schema(ShelfChoices, models.Shelf, "code")
-        assert constructions == []
-        assert _post(schema, {"branch": str(saved_pk(selected))}, "code") == {
-            "data": {
-                "rows": [{"code": "selected"}],
-                "allRows": [{"code": "other"}, {"code": "selected"}],
-            },
-        }
-    assert constructions
+    return _WrappedInitializer(ShelfChoices, selected, constructions)
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("many", [False, True], ids=["exact", "membership"])
-def test_generated_raw_to_field_relation_form_uses_the_targets_primary_key(*, many: bool) -> None:
+def test_a_wrapped_project_field_initializer_supplies_its_own_queryset() -> None:
+    """Copied Django metadata never hides a project constructor supplying its branch rows.
+
+    Applied raw, the field is built only when the request's value is cleaned; served on a
+    connection it is
+    ``test_a_wrapped_project_field_initializer_supplies_its_own_queryset_when_served``.
+    """
+    wrapped = _wrapped_initializer()
+    schema = _schema(wrapped.filters, models.Shelf, "code")
+    assert wrapped.constructions == []
+    assert _post(schema, {"branch": str(saved_pk(wrapped.selected))}, "code") == {
+        "data": {
+            "rows": [{"code": "selected"}],
+            "allRows": [{"code": "other"}, {"code": "selected"}],
+        },
+    }
+    assert wrapped.constructions
+
+
+@pytest.mark.django_db
+def test_a_wrapped_project_field_initializer_supplies_its_own_queryset_when_served() -> None:
+    """A typed connection serving the set builds the field only when a request filters."""
+    wrapped = _wrapped_initializer()
+
+    class ChoiceShelf(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("id", "code")
+            interfaces = (relay.Node,)
+            filterset_class = wrapped.filters
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[ChoiceShelf] = DjangoConnectionField(ChoiceShelf)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    assert wrapped.constructions == []
+    with _MOUNT.serving(schema):
+        payload = graphql_payload(
+            f"{{ rows(filter: {{branch: {{exact: {saved_pk(wrapped.selected)}}}}}) "
+            "{ edges { node { code } } } }",
+            url="/graphql-raw-relation-form/",
+        )
+    assert payload == {"data": {"rows": {"edges": [{"node": {"code": "selected"}}]}}}
+    assert wrapped.constructions
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("many", "names"),
+    [(False, ["ALPHA"]), (True, ["ALPHA", "BETA"])],
+    ids=["exact", "membership"],
+)
+def test_generated_raw_to_field_relation_form_uses_the_targets_primary_key(
+    names: list[str],
+    *,
+    many: bool,
+) -> None:
     """A stored name equal to another genre's key never aliases that genre's identity."""
     alpha = models.Genre.objects.create(name="ALPHA")
     beta = models.Genre.objects.create(name="BETA")
@@ -197,7 +229,7 @@ def test_generated_raw_to_field_relation_form_uses_the_targets_primary_key(*, ma
     )
     assert payload == {
         "data": {
-            "rows": [{"postalCode": name} for name in (["ALPHA", "BETA"] if many else ["ALPHA"])],
+            "rows": [{"postalCode": name} for name in names],
             "allRows": [
                 {"postalCode": name}
                 for name in (
@@ -212,9 +244,14 @@ def test_generated_raw_to_field_relation_form_uses_the_targets_primary_key(*, ma
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("kind", ["exact", "bad-membership", "mixed-membership"])
+@pytest.mark.parametrize(
+    ("kind", "rows"),
+    [("exact", []), ("bad-membership", []), ("mixed-membership", [{"title": "Kept"}])],
+    ids=["exact", "bad-membership", "mixed-membership"],
+)
 def test_generated_raw_relation_form_drops_only_members_the_target_column_cannot_hold(
     kind: str,
+    rows: list[JSONObject],
 ) -> None:
     """Bad keys identify no target while a valid member beside one still selects its own root."""
     branch = models.Branch.objects.create(name="raw form")
@@ -237,8 +274,5 @@ def test_generated_raw_relation_form_drops_only_members_the_target_column_cannot
         }
     payload = _post(_schema(BookShelfFilter, models.Book, "title"), where, "title")
     assert payload == {
-        "data": {
-            "rows": [{"title": "Kept"}] if kind == "mixed-membership" else [],
-            "allRows": [{"title": "Kept"}, {"title": "Other"}],
-        },
+        "data": {"rows": rows, "allRows": [{"title": "Kept"}, {"title": "Other"}]},
     }, payload

@@ -1427,7 +1427,7 @@ def test_integer_in_filter_binds_a_transform_members_uncoerced_by_the_column(
     column: none is coerced through the column's field (which drops every member of a
     temporal column), and one past every integer range is kept for the filter form's bind
     ask, which refuses it over HTTP in
-    ``examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_project_integer_transform_members_bind_as_the_transform_output``.
+    ``examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_project_integer_transform_refuses_a_member_past_its_output_range``.
     """
     qs = _RecordingQs(model=model)
     f = _bound_integer_filter(
@@ -2128,7 +2128,7 @@ def test_a_driver_free_array_member_keeps_upstreams_error_dict(
     Optional ArrayField classification and scalar-column fallback can be asked
     without a PostgreSQL driver. The observable typed refusal of a real array
     element is owned by
-    ``examples/fakeshop/test_query/test_postgres_array_filter_bindability_api.py::test_numeric_array_members_check_the_real_binding_type_and_keep_non_element_parameters``.
+    ``examples/fakeshop/test_query/test_postgres_array_filter_bindability_api.py::test_numeric_array_members_past_the_real_binding_type_are_refused_before_sql``.
     """
     patch_array_field(monkeypatch)
 
@@ -2265,7 +2265,8 @@ def test_membership_wrapper_keeps_the_upstream_name_and_builds_a_fresh_class() -
     """Exact dynamic Python class identity, name and MRO stay construction observations.
 
     Direct scalar rejection and admitted membership run through native HTTP at
-    ``examples/fakeshop/test_query/test_direct_filter_primitives_api.py::test_direct_public_membership_primitives_refuse_scalar_containers``.
+    ``examples/fakeshop/test_query/test_direct_filter_primitives_api.py::test_direct_public_membership_primitives_refuse_scalar_containers``
+    and ``test_direct_public_membership_primitives_admit_a_json_list``.
     """
     wrapped = membership_in_filter_class(_CharInFilter)
     assert wrapped is not membership_in_filter_class(_CharInFilter)
@@ -3681,7 +3682,8 @@ def test_a_standalone_integer_primitive_keeps_parent_and_omission_identity() -> 
     """The absent parent slot and exact queryset identity are Python observations.
 
     Native direct primitive acceptance and scalar refusal are owned by
-    ``examples/fakeshop/test_query/test_direct_filter_primitives_api.py::test_direct_public_membership_primitives_refuse_scalar_containers``.
+    ``examples/fakeshop/test_query/test_direct_filter_primitives_api.py::test_direct_public_membership_primitives_admit_a_json_list``
+    and ``test_direct_public_membership_primitives_refuse_scalar_containers``.
     """
     queryset = models.Shelf.objects.none()
     primitive = IntegerInFilter(field_name="id", lookup_expr="in")

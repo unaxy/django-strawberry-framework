@@ -144,6 +144,20 @@ from tests._cleaned_filter_sets import (
 from tests._idioms import model_tables, respelled_filter, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
+
+#: Rows whose verdict holds where the backend stores a duration natively (PostgreSQL's
+#: ``interval``): a value past the integer-microsecond range binds.
+_NATIVE_DURATIONS = pytest.mark.skipif(
+    not connection.features.has_native_duration_field,
+    reason="the backend stores a duration as integer microseconds",
+)
+
+#: Rows whose verdict holds where the backend stores a duration as integer microseconds
+#: (SQLite): a value past that range cannot bind and is the form's refusal.
+_INTEGER_DURATIONS = pytest.mark.skipif(
+    connection.features.has_native_duration_field,
+    reason="the backend stores a duration natively",
+)
 _CURRENT: dict[str, DjangoSchema | None] = {"schema": None}
 
 
@@ -1452,8 +1466,15 @@ def _raw_integer_membership_schema() -> DjangoSchema:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "shape",
+    ("shape", "names"),
     [
+        ("oversized", []),
+        ("mixed", ["First"]),
+        ("matching", ["First"]),
+        ("empty", []),
+        ("omitted", ["First", "Second", "Unlinked"]),
+    ],
+    ids=[
         "oversized",
         "mixed",
         "matching",
@@ -1463,6 +1484,7 @@ def _raw_integer_membership_schema() -> DjangoSchema:
 )
 def test_raw_generated_integer_membership_remains_restrictive_when_every_member_drops(
     shape: str,
+    names: list[str],
 ) -> None:
     """A raw overflowing member is discarded without widening an empty routed membership."""
     branch = library_models.Branch.objects.create(name="Raw membership")
@@ -1482,13 +1504,6 @@ def test_raw_generated_integer_membership_remains_restrictive_when_every_member_
         "empty": {"genres__id__in": []},
         "omitted": {},
     }
-    names = (
-        ["First"]
-        if shape in {"mixed", "matching"}
-        else ["First", "Second", "Unlinked"]
-        if shape == "omitted"
-        else []
-    )
     payload = _post(
         _raw_integer_membership_schema(),
         "query($where: JSON!) { rows(where: $where) { title } allRows { title } }",
@@ -1543,9 +1558,18 @@ def test_sixteen_inactive_generated_candidates_keep_the_leafless_statement(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("active", ["genres", "loans"])
+@pytest.mark.parametrize(
+    ("key", "title", "inactive_table"),
+    [
+        ("genres__name__icontains", "First", '"library_loan"'),
+        ("loans__note__icontains", "Second", '"library_genre"'),
+    ],
+    ids=["genres", "loans"],
+)
 def test_one_active_generated_candidate_attaches_no_inactive_sibling_predicate(
-    active: str,
+    key: str,
+    title: str,
+    inactive_table: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """Either active generated path attaches one EXISTS and leaves its inactive sibling alone."""
@@ -1554,24 +1578,17 @@ def test_one_active_generated_candidate_attaches_no_inactive_sibling_predicate(
     payload = _post(
         _raw_integer_membership_schema(),
         'query($where: JSON!) { rows(mode: "one-active", where: $where) { title } allRows { title } }',
-        {
-            "where": {
-                "genres__name__icontains"
-                if active == "genres"
-                else "loans__note__icontains": "cardio",
-            },
-        },
+        {"where": {key: "cardio"}},
     )
     assert payload == {
         "data": {
-            "rows": [{"title": "First" if active == "genres" else "Second"}],
+            "rows": [{"title": title}],
             "allRows": [{"title": title} for title in ("First", "Second", "Unlinked")],
         },
     }, payload
     book_sql = [statement for statement in statements if 'FROM "library_book"' in statement]
     assert len(book_sql) == 2, statements
     assert [sql.upper().count("EXISTS") for sql in book_sql] == [1, 0], book_sql
-    inactive_table = '"library_loan"' if active == "genres" else '"library_genre"'
     assert all(inactive_table not in sql for sql in book_sql), book_sql
     assert all("DISTINCT" not in sql.upper() for sql in book_sql), book_sql
 
@@ -1845,10 +1862,7 @@ def _relation_answer(errors: list[str], rows: list[str]) -> JSONObject:
     return {"data": {"relationRows": {"errors": list(errors), "rows": list(rows)}}}
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("parent", ["package", "django-filter"])
-@pytest.mark.parametrize("kind", ["list", "array"])
-@pytest.mark.parametrize(
+_INTEGER_KEYED_RELATIONS = pytest.mark.parametrize(
     "relation",
     [
         "foreign-key",
@@ -1858,17 +1872,33 @@ def _relation_answer(errors: list[str], rows: list[str]) -> JSONObject:
         "reverse-one-to-one",
     ],
 )
+
+
+def _integer_keyed_answer(
+    parent: str,
+    kind: str,
+    relation: str,
+    wire: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str]]:
+    """Send ``wire`` (``{key}`` the relation's own key) as ``f``; its answer and statements."""
+    keys = _relation_world()
+    model, _field_name = _RELATIONS[relation]
+    statements = record_compiled_sql(model._meta.db_table)
+    result = _post_relation(parent, kind, relation, f"f={wire.format(key=keys[relation])}")
+    return result, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parent", ["package", "django-filter"])
+@pytest.mark.parametrize("kind", ["list", "array"])
+@_INTEGER_KEYED_RELATIONS
 @pytest.mark.parametrize(
-    ("wire", "verdict"),
+    "wire",
     [
-        pytest.param("{key}", "matched", id="key"),
-        pytest.param("{key}.0", "matched", id="integral-decimal"),
-        pytest.param(f"{{key}},{_OVERFLOW}", "matched", id="overflow-beside-key"),
-        pytest.param("x", "refused", id="junk"),
-        pytest.param("{key},x", "refused", id="junk-beside-key"),
-        pytest.param(_OVERFLOW, "none", id="overflow"),
-        pytest.param("{key}.5", "none", id="fractional"),
-        pytest.param("2147483000", "unmatched", id="no-such-row"),
+        pytest.param("{key}", id="key"),
+        pytest.param("{key}.0", id="integral-decimal"),
+        pytest.param(f"{{key}},{_OVERFLOW}", id="overflow-beside-key"),
     ],
 )
 def test_a_declared_list_over_an_integer_keyed_relation_cleans_each_raw_element_as_its_key(
@@ -1876,29 +1906,72 @@ def test_a_declared_list_over_an_integer_keyed_relation_cleans_each_raw_element_
     kind: str,
     relation: str,
     wire: str,
-    verdict: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """``?f=`` over a relation itself reads each element as ``<relation>__<target key>`` does.
 
-    An element the key column cannot hold is the form's error (the 400 a
-    ``DjangoFilterBackend`` answers), never a value handed to Django's related lookup,
-    which raises; an ``in`` drops an element past the column's integer range or
-    fractional, which names no row, so a list left empty matches nothing without a query,
-    while a key no row holds is compared like any other.
+    The key, integral or beside an element past the column's integer range (which an
+    ``in`` drops), matches its rows in one statement.
     """
-    keys = _relation_world()
-    model, _field_name = _RELATIONS[relation]
-    statements = record_compiled_sql(model._meta.db_table)
-    result = _post_relation(parent, kind, relation, f"f={wire.format(key=keys[relation])}")
-    expected = {
-        "matched": _relation_answer([], _MATCHED[relation]),
-        "refused": _relation_answer(["f: Enter a number."], []),
-        "none": _relation_answer([], []),
-        "unmatched": _relation_answer([], []),
-    }[verdict]
-    assert result == expected, result
-    assert len(statements) == (1 if verdict in {"matched", "unmatched"} else 0), statements
+    result, statements = _integer_keyed_answer(parent, kind, relation, wire, record_compiled_sql)
+    assert result == _relation_answer([], _MATCHED[relation]), result
+    assert len(statements) == 1, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parent", ["package", "django-filter"])
+@pytest.mark.parametrize("kind", ["list", "array"])
+@_INTEGER_KEYED_RELATIONS
+@pytest.mark.parametrize(
+    ("wire", "reads"),
+    [
+        pytest.param(_OVERFLOW, 0, id="overflow"),
+        pytest.param("{key}.5", 0, id="fractional"),
+        pytest.param("2147483000", 1, id="no-such-row"),
+    ],
+)
+def test_a_declared_list_over_an_integer_keyed_relation_matches_nothing_for_no_rows_key(
+    parent: str,
+    kind: str,
+    relation: str,
+    wire: str,
+    reads: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An element naming no row matches nothing.
+
+    An ``in`` drops an element past the column's integer range or fractional, which names
+    no row, so a list left empty matches nothing without a query, while a key no row holds
+    is compared like any other.
+    """
+    result, statements = _integer_keyed_answer(parent, kind, relation, wire, record_compiled_sql)
+    assert result == _relation_answer([], []), result
+    assert len(statements) == reads, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parent", ["package", "django-filter"])
+@pytest.mark.parametrize("kind", ["list", "array"])
+@_INTEGER_KEYED_RELATIONS
+@pytest.mark.parametrize(
+    "wire",
+    [pytest.param("x", id="junk"), pytest.param("{key},x", id="junk-beside-key")],
+)
+def test_a_declared_list_over_an_integer_keyed_relation_refuses_what_its_key_cannot_hold(
+    parent: str,
+    kind: str,
+    relation: str,
+    wire: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An element the key column cannot hold is the form's error, before any statement.
+
+    It is the 400 a ``DjangoFilterBackend`` answers, never a value handed to Django's
+    related lookup, which raises.
+    """
+    result, statements = _integer_keyed_answer(parent, kind, relation, wire, record_compiled_sql)
+    assert result == _relation_answer(["f: Enter a number."], []), result
+    assert statements == [], statements
 
 
 @pytest.mark.django_db
@@ -2173,77 +2246,37 @@ def _annotation_schema() -> DjangoSchema:
 @pytest.mark.django_db
 @pytest.mark.parametrize(("parent", "mode"), _ANNOTATION_MODES)
 @pytest.mark.parametrize(
-    ("query", "errors", "rows"),
+    ("query", "rows"),
     [
-        pytest.param("lag_among=1 00:00:00", [], ["child"], id="duration-member"),
-        pytest.param(
-            "lag_among=abc",
-            ["lag_among: Enter a valid duration."],
-            [],
-            id="duration-junk",
-        ),
-        pytest.param(
-            "lag_span_0=0&lag_span_1=1 00:00:00",
-            [],
-            ["child"],
-            id="duration-range",
-        ),
-        pytest.param(
-            "lag_span_0=abc",
-            ["lag_span: Enter a valid duration."],
-            [],
-            id="duration-bound-junk",
-        ),
-        pytest.param("kids_among=1", [], ["parent"], id="integer-member"),
-        pytest.param("kids_among=abc", ["kids_among: Enter a number."], [], id="integer-junk"),
-        pytest.param(f"kids_among=0,1.5,{2**63}", [], ["child"], id="integer-members-drop"),
+        pytest.param("lag_among=1 00:00:00", ["child"], id="duration-member"),
+        pytest.param("lag_span_0=0&lag_span_1=1 00:00:00", ["child"], id="duration-range"),
+        pytest.param("kids_among=1", ["parent"], id="integer-member"),
+        pytest.param(f"kids_among=0,1.5,{2**63}", ["child"], id="integer-members-drop"),
         pytest.param(
             f"kids_span_0=1&kids_span_1={2**63}",
-            [],
             ["parent"],
             id="integer-range-past-the-column",
         ),
-        pytest.param(
-            "kids_span_1=abc",
-            ["kids_span: Enter a number."],
-            [],
-            id="integer-bound-junk",
-        ),
-        pytest.param("kids_sent=1,abc", [], ["parent"], id="method-receives-the-text-sent"),
-        pytest.param("kids_span_0=1&kids_span_1=", [], ["parent"], id="integer-range-empty-box"),
+        pytest.param("kids_sent=1,abc", ["parent"], id="method-receives-the-text-sent"),
+        pytest.param("kids_span_0=1&kids_span_1=", ["parent"], id="integer-range-empty-box"),
         pytest.param(
             f"kids_span_0={_PAST_ANY_INTEGER}&kids_span_1=1",
-            [],
             ["child", "parent"],
             id="integer-bound-past-any-integer",
         ),
         pytest.param(
             f"kids_among={_PAST_ANY_INTEGER},1",
-            [],
             ["parent"],
             id="integer-member-past-any-integer",
         ),
-        pytest.param("kids_pair=0,1", [], ["child", "parent"], id="integer-range-list"),
-        pytest.param(
-            "kids_pair=1",
-            ["kids_pair: Range query expects two values."],
-            [],
-            id="integer-range-list-of-one",
-        ),
-        pytest.param("up_among= PARENT ", [], ["parent"], id="text-member-stripped"),
-        pytest.param(
-            "kids_pair=0,1,2",
-            ["kids_pair: Range query expects two values."],
-            [],
-            id="integer-range-list-of-three",
-        ),
+        pytest.param("kids_pair=0,1", ["child", "parent"], id="integer-range-list"),
+        pytest.param("up_among= PARENT ", ["parent"], id="text-member-stripped"),
     ],
 )
 def test_a_raw_value_over_a_queryset_annotation_is_cleaned_as_the_queryset_compares_it(
     parent: str,
     mode: str,
     query: str,
-    errors: list[str],
     rows: list[str],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
@@ -2252,14 +2285,14 @@ def test_a_raw_value_over_a_queryset_annotation_is_cleaned_as_the_queryset_compa
     ``lag`` is a ``DurationField`` expression and ``kids`` a ``Count``, neither a field of
     the model: each value is cleaned by the form field django-filter's ``gte`` filter
     builds for that output, under the package's set and a plain django-filter one alike,
-    so junk is the form's error, an empty box leaves its side open, an integer member
-    naming no row or past any integer drops and a range bound past the column widens, never
-    Django's ``ValueError``, ``ValidationError`` or ``AttributeError``. The package's set
-    answers alike when its own ``filter_queryset`` adds the annotations to unannotated rows
-    before it calls ``super()`` (``late``): each value is cleaned over the queryset the
-    override passes on, its refusal read by ``is_valid()``. A ``method=`` filter over an
-    annotation receives each member as sent: its method, not a lookup of the filter's, reads
-    the value. A refused value runs no statement; rows run one.
+    so an empty box leaves its side open, an integer member naming no row or past any
+    integer drops and a range bound past the column widens, never Django's ``ValueError``,
+    ``ValidationError`` or ``AttributeError``. The package's set answers alike when its own
+    ``filter_queryset`` adds the annotations to unannotated rows before it calls ``super()``
+    (``late``): each value is cleaned over the queryset the override passes on. A
+    ``method=`` filter over an annotation receives each member as sent: its method, not a
+    lookup of the filter's, reads the value. The rows run one statement; junk is
+    ``test_a_raw_junk_value_over_a_queryset_annotation_is_the_forms_error``.
     """
     _annotation_family()
     statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
@@ -2267,8 +2300,55 @@ def test_a_raw_value_over_a_queryset_annotation_is_cleaned_as_the_queryset_compa
         _annotation_schema(),
         _ANNOTATION_ROWS,
         {"parent": parent, "query": query, "mode": mode},
-    ) == {"data": {"annotationRows": {"errors": errors, "rows": rows}}}
-    assert len(statements) == (0 if errors else 1), statements
+    ) == {"data": {"annotationRows": {"errors": [], "rows": rows}}}
+    assert len(statements) == 1, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("parent", "mode"), _ANNOTATION_MODES)
+@pytest.mark.parametrize(
+    ("query", "errors"),
+    [
+        pytest.param("lag_among=abc", ["lag_among: Enter a valid duration."], id="duration-junk"),
+        pytest.param(
+            "lag_span_0=abc",
+            ["lag_span: Enter a valid duration."],
+            id="duration-bound-junk",
+        ),
+        pytest.param("kids_among=abc", ["kids_among: Enter a number."], id="integer-junk"),
+        pytest.param("kids_span_1=abc", ["kids_span: Enter a number."], id="integer-bound-junk"),
+        pytest.param(
+            "kids_pair=1",
+            ["kids_pair: Range query expects two values."],
+            id="integer-range-list-of-one",
+        ),
+        pytest.param(
+            "kids_pair=0,1,2",
+            ["kids_pair: Range query expects two values."],
+            id="integer-range-list-of-three",
+        ),
+    ],
+)
+def test_a_raw_junk_value_over_a_queryset_annotation_is_the_forms_error(
+    parent: str,
+    mode: str,
+    query: str,
+    errors: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Junk over an annotation is the form's error and runs no statement.
+
+    Each value is cleaned by the form field built for the annotation's output, the
+    ``late`` set's refusal read by ``is_valid()``, never Django's ``ValueError``.
+    """
+    _annotation_family()
+    statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
+    assert _post(
+        _annotation_schema(),
+        _ANNOTATION_ROWS,
+        {"parent": parent, "query": query, "mode": mode},
+    ) == {"data": {"annotationRows": {"errors": errors, "rows": []}}}
+    assert statements == [], statements
 
 
 @pytest.mark.django_db
@@ -2388,9 +2468,7 @@ _ANNOTATION_READ = (
 )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("mode", ["handed", "late"])
-@pytest.mark.parametrize(
+_PAST_SQLITE_DURATIONS = pytest.mark.parametrize(
     ("query", "errors"),
     [
         pytest.param(
@@ -2405,6 +2483,12 @@ _ANNOTATION_READ = (
         ),
     ],
 )
+
+
+@pytest.mark.django_db
+@_INTEGER_DURATIONS
+@pytest.mark.parametrize("mode", ["handed", "late"])
+@_PAST_SQLITE_DURATIONS
 def test_a_package_set_asks_the_database_about_an_annotation_value(
     mode: str,
     query: str,
@@ -2416,18 +2500,42 @@ def test_a_package_set_asks_the_database_about_an_annotation_value(
     The value is cleaned as a duration, then bind-asked over the queryset that compares it: the
     handed one, or the one the set's own ``filter_queryset`` passes on. SQLite stores a duration
     as integer microseconds, so the database refuses the value and no statement runs.
-    PostgreSQL's ``interval`` holds every ``timedelta``, so there the value binds and filters,
-    matching no row.
+    PostgreSQL's answer is
+    ``test_a_package_set_binds_an_annotation_duration_a_native_interval_holds``.
     """
     _annotation_family()
     statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
-    sqlite = connection.vendor == "sqlite"
     assert _post(
         _annotation_schema(),
         _ANNOTATION_ROWS,
         {"parent": "package", "query": query, "mode": mode},
-    ) == {"data": {"annotationRows": {"errors": errors if sqlite else [], "rows": []}}}
-    assert len(statements) == (0 if sqlite else 1)
+    ) == {"data": {"annotationRows": {"errors": errors, "rows": []}}}
+    assert statements == [], statements
+
+
+@pytest.mark.django_db
+@_NATIVE_DURATIONS
+@pytest.mark.parametrize("mode", ["handed", "late"])
+@_PAST_SQLITE_DURATIONS
+def test_a_package_set_binds_an_annotation_duration_a_native_interval_holds(
+    mode: str,
+    query: str,
+    errors: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL's ``interval`` holds every ``timedelta``: the value binds and matches no row.
+
+    ``errors`` is the refusal SQLite answers, absent here.
+    """
+    _annotation_family()
+    statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
+    answer = _post(
+        _annotation_schema(),
+        _ANNOTATION_ROWS,
+        {"parent": "package", "query": query, "mode": mode},
+    )
+    assert answer == {"data": {"annotationRows": {"errors": [], "rows": []}}}, errors
+    assert len(statements) == 1, statements
 
 
 @pytest.mark.django_db
@@ -2585,23 +2693,16 @@ def test_a_set_with_no_filter_queryset_override_builds_no_qs_to_validate() -> No
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    (
-        "driver",
-        "query",
-        "refusal",
-        "labels",
-    ),
+    ("driver", "query", "labels"),
     [
-        pytest.param("backend", "1,abc", {"n_among": ["Enter a number."]}, [], id="backend-junk"),
-        pytest.param("filter-view", "1,abc", None, [], id="filter-view-junk"),
-        pytest.param("backend", "1", None, ["parent"], id="backend-member"),
-        pytest.param("filter-view", "1", None, ["parent"], id="filter-view-member"),
+        pytest.param("filter-view", "1,abc", [], id="filter-view-junk"),
+        pytest.param("backend", "1", ["parent"], id="backend-member"),
+        pytest.param("filter-view", "1", ["parent"], id="filter-view-member"),
     ],
 )
 def test_an_override_replacing_a_handed_annotation_cleans_the_value_it_compares(
     driver: str,
     query: str,
-    refusal: JSONObject | None,
     labels: list[str],
 ) -> None:
     """A ``filter_queryset`` override shadowing a handed annotation's name is cleaned over it.
@@ -2609,19 +2710,21 @@ def test_an_override_replacing_a_handed_annotation_cleans_the_value_it_compares(
     ``n`` is handed as a ``JSONField`` annotation, whose output gives the list no cleaner,
     and the override replaces it with a ``Count`` before ``super()``: the set's
     ``is_valid()`` builds ``qs`` and cleans each member as the ``Count`` compares it, so a
-    junk member is refused (DRF's 400 body, the strict ``FilterView``'s empty answer) and a
-    count matches its row.
+    count matches its row and the strict ``FilterView`` answers a junk member with no row.
+    DRF's refusal is
+    ``test_an_override_replacing_a_handed_annotation_refuses_a_junk_member_with_drfs_400``.
     """
     _annotation_family()
-    status, body = _raw_set_answer(Client(), driver, "shadowed-annotation", {"n_among": query})
-    if refusal is not None:
-        assert (status, body) == (400, refusal)
-        return
-    assert status == 200, body
-    ids = [
-        json_int(row, "id") if driver == "backend" else json_int(row) for row in json_list(body)
-    ]
+    ids = _raw_set_ids(Client(), driver, "shadowed-annotation", {"n_among": query})
     assert ids == [saved_pk(models.ScalarSpecimen.objects.get(label=label)) for label in labels]
+
+
+@pytest.mark.django_db
+def test_an_override_replacing_a_handed_annotation_refuses_a_junk_member_with_drfs_400() -> None:
+    """DRF's backend answers a member the override's ``Count`` cannot clean with its 400 body."""
+    _annotation_family()
+    answer = _raw_set_answer(Client(), "backend", "shadowed-annotation", {"n_among": "1,abc"})
+    assert answer == (400, {"n_among": ["Enter a number."]})
 
 
 _NATIVE_BESIDE_LATE = "signed_among=abc&kids_span_0=abc"
@@ -3203,9 +3306,31 @@ _RAW_DURATION_CASES = {
 }
 
 
+def _raw_duration_answer(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str], dict[str, _RawElapsedProbe]]:
+    """Seed one- and two-day rows and send ``case``'s raw query; its errors and rows."""
+    rows = {
+        label: _RawElapsedProbe.objects.create(elapsed=datetime.timedelta(days=days))
+        for label, days in (("one-day", 1), ("two-days", 2))
+    }
+    recorded = record_compiled_sql(_RawElapsedProbe._meta.db_table)
+    result = _post(
+        _raw_elapsed_schema(),
+        "query($query: String!) { rawErrors(query: $query) rawRows(query: $query) { id } }",
+        {"query": _RAW_DURATION_CASES[case].query},
+    )
+    return result, recorded, rows
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("raw_elapsed_table")
-@pytest.mark.parametrize("case", _RAW_DURATION_CASES)
+@_INTEGER_DURATIONS
+@pytest.mark.parametrize(
+    "case",
+    [case for case, selected in _RAW_DURATION_CASES.items() if selected.refused is not None],
+)
 def test_a_raw_duration_past_the_backends_range_is_refused_by_the_form(
     case: str,
     record_compiled_sql: RecordCompiledSql,
@@ -3215,26 +3340,45 @@ def test_a_raw_duration_past_the_backends_range_is_refused_by_the_form(
     On SQLite and MySQL, which bind a duration as its microsecond count, every lookup and
     every member or bound of every generated, declared and django-filter duration filter is
     refused with the message the typed input answers, include and exclude alike; the bare
-    ``.qs`` applies the leaves that cleaned. A native interval takes the value.
+    ``.qs`` applies the leaves that cleaned. A native interval takes the value:
+    ``test_a_raw_duration_a_native_interval_or_the_column_holds_filters_its_rows``.
     """
-    rows = {
-        label: _RawElapsedProbe.objects.create(elapsed=datetime.timedelta(days=days))
-        for label, days in (("one-day", 1), ("two-days", 2))
-    }
     selected = _RAW_DURATION_CASES[case]
-    refused = selected.refused is not None and not connection.features.has_native_duration_field
-    errors = {selected.refused: _UNBINDABLE} if refused and selected.refused else {}
-    labels = selected.bare_rows if refused else selected.native_rows
-    recorded = record_compiled_sql(_RawElapsedProbe._meta.db_table)
-    result = _post(
-        _raw_elapsed_schema(),
-        "query($query: String!) { rawErrors(query: $query) rawRows(query: $query) { id } }",
-        {"query": selected.query},
-    )
+    result, recorded, rows = _raw_duration_answer(case, record_compiled_sql)
     assert result == {
         "data": {
-            "rawErrors": errors,
-            "rawRows": [{"id": saved_pk(rows[label])} for label in labels],
+            "rawErrors": {selected.refused: _UNBINDABLE},
+            "rawRows": [{"id": saved_pk(rows[label])} for label in selected.bare_rows],
+        },
+    }, result
+    assert len(recorded) == 1, recorded
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("raw_elapsed_table")
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, marks=[] if selected.refused is None else [_NATIVE_DURATIONS])
+        for case, selected in _RAW_DURATION_CASES.items()
+    ],
+)
+def test_a_raw_duration_a_native_interval_or_the_column_holds_filters_its_rows(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A raw duration the backend binds filters its rows, with no form error.
+
+    A native interval takes every timedelta; a value within the integer-microsecond range
+    binds on every backend.
+    """
+    result, recorded, rows = _raw_duration_answer(case, record_compiled_sql)
+    assert result == {
+        "data": {
+            "rawErrors": {},
+            "rawRows": [
+                {"id": saved_pk(rows[label])} for label in _RAW_DURATION_CASES[case].native_rows
+            ],
         },
     }, result
     assert len(recorded) == 1, recorded
@@ -3355,6 +3499,11 @@ _WALKED_KEYS: dict[str, tuple[dict[str, str], list[str], list[str]]] = {
 _RAW_DRIVERS = ["direct", "backend", "filter-view"]
 
 
+def _seen_by(viewer: str, anonymous: list[str], staff: list[str]) -> list[str]:
+    """The titles ``viewer`` reads: ``anonymous``'s or ``staff``'s."""
+    return {"anonymous": anonymous, "staff": staff}[viewer]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("viewer", ["anonymous", "staff"])
 @pytest.mark.parametrize("key", sorted(_WALKED_KEYS))
@@ -3381,7 +3530,7 @@ def test_a_raw_set_no_type_names_answers_a_walked_key_as_book_filter(
     books = _shelved_world()
     client = _raw_set_client(viewer)
     query, anonymous, staff = _WALKED_KEYS[key]
-    expected = [books[title] for title in (staff if viewer == "staff" else anonymous)]
+    expected = [books[title] for title in _seen_by(viewer, anonymous, staff)]
 
     assert _raw_set_ids(client, driver, name, query) == expected
     assert _raw_set_ids(client, driver, "book-filter", query) == expected
@@ -3486,7 +3635,7 @@ def test_a_raw_key_over_a_filtered_relation_alias_reads_the_shelves_visibility(
     recorded = record_compiled_sql(library_models.Book._meta.db_table)
 
     assert _raw_set_ids(client, driver, "aliased-shelf", query) == [
-        books[title] for title in (staff if viewer == "staff" else anonymous)
+        books[title] for title in _seen_by(viewer, anonymous, staff)
     ]
     assert len(recorded) == 1, recorded
 
@@ -3510,9 +3659,28 @@ _LATE_ANNOTATION_KEYS: dict[str, tuple[dict[str, str], JSONObject | None, list[s
 }
 
 
+def _late_annotated_family() -> dict[str, models.ScalarSpecimen]:
+    """``parent`` and its ``child``, both kept."""
+    family = {"parent": cleaned_specimen("parent", kept=True)}
+    family["child"] = cleaned_specimen("child", kept=True)
+    family["child"].parent = family["parent"]
+    family["child"].save(update_fields=["parent"])
+    return family
+
+
+_JUNK_LATE_KEYS = sorted(key for key, case in _LATE_ANNOTATION_KEYS.items() if case[1] is not None)
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("key", sorted(_LATE_ANNOTATION_KEYS))
-@pytest.mark.parametrize("driver", _RAW_DRIVERS)
+@pytest.mark.parametrize(
+    ("driver", "key"),
+    [
+        pytest.param(driver, key, id=f"{driver}-{key}")
+        for key, (_query, refusal, _labels) in sorted(_LATE_ANNOTATION_KEYS.items())
+        for driver in _RAW_DRIVERS
+        if refusal is None or driver == "direct"
+    ],
+)
 def test_a_raw_value_over_an_annotation_filter_queryset_adds_is_cleaned_by_every_driver(
     driver: str,
     key: str,
@@ -3520,34 +3688,55 @@ def test_a_raw_value_over_an_annotation_filter_queryset_adds_is_cleaned_by_every
 ) -> None:
     """A value over an annotation the set's own ``filter_queryset`` adds is cleaned per driver.
 
-    The set is handed its model's unannotated rows (``_late_annotated_set``); each junk bound
-    or member is cleaned over the queryset the override passes on and refused as the form's
-    error: DRF's ``DjangoFilterBackend`` answers its 400 body and django-filter's strict
-    ``FilterView`` no row, without a statement, while a consumer's bare ``.qs`` applies the
-    leaves that cleaned in one; never Django's ``ValueError``.
+    The set is handed its model's unannotated rows (``_late_annotated_set``); each bound or
+    member is cleaned over the queryset the override passes on and answers its rows in one
+    statement, and a consumer's bare ``.qs`` applies the leaves that cleaned, a junk one
+    dropped; never Django's ``ValueError``. The form's refusal under DRF and the strict
+    ``FilterView`` is ``test_a_raw_junk_value_over_an_annotation_filter_queryset_adds_is_refused``
+    and ``test_a_raw_junk_value_over_an_annotation_filter_queryset_adds_answers_no_row``.
     """
-    family = {"parent": cleaned_specimen("parent", kept=True)}
-    family["child"] = cleaned_specimen("child", kept=True)
-    family["child"].parent = family["parent"]
-    family["child"].save(update_fields=["parent"])
-    query, refusal, labels = _LATE_ANNOTATION_KEYS[key]
+    family = _late_annotated_family()
+    query, _refusal, labels = _LATE_ANNOTATION_KEYS[key]
     statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
 
-    status, body = _raw_set_answer(Client(), driver, "late-annotation", query)
+    ids = _raw_set_ids(Client(), driver, "late-annotation", query)
 
-    rows = [saved_pk(family[label]) for label in labels]
-    if refusal is not None and driver == "backend":
-        assert (status, body) == (400, refusal)
-    elif refusal is not None and driver == "filter-view":
-        assert (status, body) == (200, [])
-    else:
-        assert status == 200, body
-        ids = [
-            json_int(row, "id") if driver == "backend" else json_int(row)
-            for row in json_list(body)
-        ]
-        assert ids == rows
-    assert len(statements) == (0 if refusal is not None and driver != "direct" else 1), statements
+    assert ids == [saved_pk(family[label]) for label in labels]
+    assert len(statements) == 1, statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("key", _JUNK_LATE_KEYS)
+def test_a_raw_junk_value_over_an_annotation_filter_queryset_adds_is_refused(
+    key: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """DRF's ``DjangoFilterBackend`` answers a junk bound or member with its 400 body, no SQL."""
+    _late_annotated_family()
+    query, refusal, _labels = _LATE_ANNOTATION_KEYS[key]
+    statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
+
+    answer = _raw_set_answer(Client(), "backend", "late-annotation", query)
+
+    assert answer == (400, refusal)
+    assert statements == [], statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("key", _JUNK_LATE_KEYS)
+def test_a_raw_junk_value_over_an_annotation_filter_queryset_adds_answers_no_row(
+    key: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """django-filter's strict ``FilterView`` answers a junk bound or member with no row, no SQL."""
+    _late_annotated_family()
+    query, _refusal, _labels = _LATE_ANNOTATION_KEYS[key]
+    statements = record_compiled_sql(models.ScalarSpecimen._meta.db_table)
+
+    answer = _raw_set_answer(Client(), "filter-view", "late-annotation", query)
+
+    assert answer == (200, [])
+    assert statements == [], statements
 
 
 #: (the set, the refusal its first construction raises)
@@ -4052,7 +4241,7 @@ def test_a_raw_set_ignores_a_flat_false_copy_and_restores_its_own_key(
     client = _raw_set_client(viewer)
     query, by_set = _FLAT_OFF_KEYS[key]
     anonymous, staff = by_set[name]
-    expected = [books[title] for title in (staff if viewer == "staff" else anonymous)]
+    expected = [books[title] for title in _seen_by(viewer, anonymous, staff)]
 
     assert _raw_set_ids(client, driver, name, query) == expected
 

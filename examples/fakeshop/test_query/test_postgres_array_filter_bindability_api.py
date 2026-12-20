@@ -13,7 +13,7 @@ real columns.
 
 import datetime
 import decimal
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 import django_filters
@@ -31,7 +31,6 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     graphql_payload,
-    json_list,
     json_object,
 )
 from strawberry.scalars import JSON
@@ -303,25 +302,34 @@ def _post(consumer: _ArrayConsumer, document: str, variables: JSONObject) -> JSO
         return graphql_payload(document, variables=variables, url="/graphql-array-search/")
 
 
-def _assert_answer(payload: JSONObject, names: list[str] | None, form_key: str) -> None:
-    if names is None:
-        assert payload["data"] is None, payload
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1, payload
-        error = json_object(errors[0])
-        assert error["message"] == "Invalid filter input", payload
-        assert error["path"] == ["rows"], payload
-        assert error["extensions"] == {
-            "code": "FILTER_INVALID",
-            "errors": {form_key: _UNBINDABLE},
-        }, payload
-    else:
-        assert payload == {
-            "data": {
-                "rows": [{"label": name} for name in names],
-                "allRows": [{"label": name} for name in ("Match", "Other")],
+def _assert_answer(payload: JSONObject, names: list[str]) -> None:
+    """Assert ``rows`` answered ``names`` beside the unfiltered ``allRows``."""
+    assert payload == {
+        "data": {
+            "rows": [{"label": name} for name in names],
+            "allRows": [{"label": name} for name in ("Match", "Other")],
+        },
+    }, payload
+
+
+def _assert_refused(
+    payload: JSONObject,
+    form_key: str,
+    errors: Sequence[object],
+    document: str,
+) -> None:
+    """Assert ``payload`` is the one ``FILTER_INVALID`` error refusing ``form_key``."""
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": document.index("rows") + 1}],
+                "path": ["rows"],
+                "extensions": {"code": "FILTER_INVALID", "errors": {form_key: list(errors)}},
             },
-        }, payload
+        ],
+    }, payload
 
 
 #: A generated transform chain's form key -> the ``(head, lookup attr)`` its value is sent
@@ -329,29 +337,27 @@ def _assert_answer(payload: JSONObject, names: list[str] | None, form_key: str) 
 _CHAIN_LOOKUPS = {"tags__len__in": ("tags", "len_in")}
 
 
+_ROWS_DOCUMENT = "query($where: JSON!) { rows(where: $where) { label } allRows { label } }"
+_NOT_A_NUMBER_ERRORS: list[JSONObject] = [{"message": "Enter a number.", "code": "invalid"}]
+
+
+def _numeric_payload(consumer: _ArrayConsumer, form_key: str, value: object) -> JSONObject:
+    """Send ``value`` to ``form_key``, a chained lookup's leaf under its chain's key."""
+    chain = _CHAIN_LOOKUPS.get(form_key)
+    where = {form_key: value} if chain is None else {chain[0]: {chain[1]: value}}
+    return _post(consumer, _ROWS_DOCUMENT, {"where": where})
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("form_key", "value", "names"),
     [
-        pytest.param("prices_after", ["-1e-16384"], None, id="decimal-list-parameter-past-format"),
         pytest.param(
             "prices_after",
             ["-1e-16383"],
             ["Match", "Other"],
             id="decimal-list-parameter-format-edge",
         ),
-        pytest.param("prices_after", ["NaN"], None, id="decimal-element-form-refusal"),
-        pytest.param("counts_contain", ["1", str(2**63)], None, id="contains-past-int64"),
-        pytest.param("counts_are", ["1", str(2**63)], None, id="exact-past-int64"),
-        pytest.param("counts_overlap", [str(-(2**63) - 1)], None, id="overlap-before-int64"),
-        pytest.param("first_count_among", ["1", str(2**63)], None, id="index-past-int64"),
-        pytest.param("first_two_counts", ["1", str(2**63)], None, id="slice-past-int64"),
-        pytest.param("counts_after", [str(2**63)], None, id="list-parameter-past-int64"),
-        pytest.param("counts_contain", ["1", str(2**31)], None, id="contains-past-int32"),
-        pytest.param("counts_after", [str(-(2**31) - 1)], None, id="list-parameter-before-int32"),
-        pytest.param("small_contain", ["1", str(2**15)], None, id="contains-past-int16"),
-        pytest.param("small_after", [str(-(2**15) - 1)], None, id="list-parameter-before-int16"),
-        pytest.param("tags__len__in", [str(2**70)], None, id="text-array-length-past-int64"),
         pytest.param("counts_contain", ["1"], ["Match"], id="contains-member"),
         pytest.param("counts_are", ["1", "2"], ["Match"], id="exact-array"),
         pytest.param("counts_overlap", ["2"], ["Match"], id="overlap-member"),
@@ -383,94 +389,99 @@ def test_numeric_array_members_check_the_real_binding_type_and_keep_non_element_
     array_consumer: _ArrayConsumer,
     form_key: str,
     value: object,
-    names: list[str] | None,
-    record_compiled_sql: RecordCompiledSql,
+    names: list[str],
 ) -> None:
-    """Real array members obey the backend's integer range; len, slice bounds and annotations keep theirs."""
-    statements = record_compiled_sql(array_consumer.table)
-    chain = _CHAIN_LOOKUPS.get(form_key)
-    where = {form_key: value} if chain is None else {chain[0]: {chain[1]: value}}
-    payload = _post(
-        array_consumer,
-        "query($where: JSON!) { rows(where: $where) { label } allRows { label } }",
-        {"where": where},
-    )
-    if form_key == "prices_after" and value == ["NaN"]:
-        assert payload["data"] is None, payload
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1, payload
-        assert json_object(errors[0], "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {"prices_after": [{"message": "Enter a number.", "code": "invalid"}]},
-        }, payload
-    else:
-        _assert_answer(payload, names, form_key)
-    if names is None:
-        assert statements == [], statements
+    """Real array members in the backend's integer range bind; len, slice bounds and annotations keep theirs.
+
+    A member past the range is
+    ``test_numeric_array_members_past_the_real_binding_type_are_refused_before_sql``.
+    """
+    _assert_answer(_numeric_payload(array_consumer, form_key, value), names)
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("form_key", "value", "answer"),
+    ("form_key", "value", "errors"),
     [
-        pytest.param("matrix_contain", [["1", str(2**63)]], None, id="nested-past-int64"),
-        pytest.param("matrix_contain", [["1", str(2**31)]], None, id="nested-past-int32"),
         pytest.param(
-            "matrix_contain",
-            [["abc"]],
-            {"message": "Enter a number.", "code": "invalid"},
-            id="nested-not-a-number",
+            "prices_after",
+            ["-1e-16384"],
+            _UNBINDABLE,
+            id="decimal-list-parameter-past-format",
         ),
+        pytest.param(
+            "prices_after",
+            ["NaN"],
+            _NOT_A_NUMBER_ERRORS,
+            id="decimal-element-form-refusal",
+        ),
+        pytest.param("counts_contain", ["1", str(2**63)], _UNBINDABLE, id="contains-past-int64"),
+        pytest.param("counts_are", ["1", str(2**63)], _UNBINDABLE, id="exact-past-int64"),
+        pytest.param(
+            "counts_overlap",
+            [str(-(2**63) - 1)],
+            _UNBINDABLE,
+            id="overlap-before-int64",
+        ),
+        pytest.param("first_count_among", ["1", str(2**63)], _UNBINDABLE, id="index-past-int64"),
+        pytest.param("first_two_counts", ["1", str(2**63)], _UNBINDABLE, id="slice-past-int64"),
+        pytest.param("counts_after", [str(2**63)], _UNBINDABLE, id="list-parameter-past-int64"),
+        pytest.param("counts_contain", ["1", str(2**31)], _UNBINDABLE, id="contains-past-int32"),
+        pytest.param(
+            "counts_after",
+            [str(-(2**31) - 1)],
+            _UNBINDABLE,
+            id="list-parameter-before-int32",
+        ),
+        pytest.param("small_contain", ["1", str(2**15)], _UNBINDABLE, id="contains-past-int16"),
+        pytest.param(
+            "small_after",
+            [str(-(2**15) - 1)],
+            _UNBINDABLE,
+            id="list-parameter-before-int16",
+        ),
+        pytest.param(
+            "tags__len__in",
+            [str(2**70)],
+            _UNBINDABLE,
+            id="text-array-length-past-int64",
+        ),
+    ],
+)
+def test_numeric_array_members_past_the_real_binding_type_are_refused_before_sql(
+    array_consumer: _ArrayConsumer,
+    form_key: str,
+    value: object,
+    errors: Sequence[object],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A real array member past the backend's integer range, or the decimal format, is refused.
+
+    A decimal element no number spells is its form field's own error; every refusal is
+    keyed to the form field (a chained lookup's full path) before any statement.
+    """
+    statements = record_compiled_sql(array_consumer.table)
+    payload = _numeric_payload(array_consumer, form_key, value)
+    _assert_refused(payload, form_key, errors, _ROWS_DOCUMENT)
+    assert statements == [], statements
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("form_key", "value", "names"),
+    [
         pytest.param("matrix_contain", [[1, 2]], ["Match"], id="nested-members"),
         pytest.param("matrix_contain", [["1"]], ["Match"], id="nested-text-member"),
         pytest.param("matrix_are", [[1, 2]], ["Match"], id="nested-exact"),
         pytest.param("matrix_contain", [1], ["Match"], id="nested-flat-list-of-leaves"),
         pytest.param("matrix_contain", [[[1]]], ["Match"], id="nested-deeper-than-the-column"),
         pytest.param("matrix_among", [[[1, 2]]], ["Match"], id="nested-in"),
-        pytest.param("matrix_among", [1], _INVALID_LIST, id="nested-in-scalar-member"),
-        pytest.param("counts_among", [1], _INVALID_LIST, id="flat-in-scalar-member"),
         pytest.param("counts_among", [[1, 2]], ["Match"], id="flat-in"),
-        pytest.param("matrix_among", [None], _INVALID_LIST, id="nested-in-none-member"),
-        pytest.param("matrix_among", [[[1, [2]]]], _NOT_A_NUMBER, id="nested-in-ragged-member"),
-        pytest.param("matrix_among", [[[[1]]]], _NOT_A_NUMBER, id="nested-in-member-too-deep"),
-        pytest.param("matrix_among", [[[1], 2]], _INVALID_LIST, id="nested-in-row-beside-a-leaf"),
-        pytest.param("matrix_among", [[1]], _INVALID_LIST, id="nested-in-member-too-shallow"),
-        pytest.param("counts_among", [[1], None], _INVALID_LIST, id="flat-in-none-member"),
-        pytest.param(
-            "grid_among",
-            [[[["2021-01-01T00:00:00Z"]]]],
-            {"message": "Enter a valid date/time.", "code": "invalid"},
-            id="nested-datetime-in-list-leaf",
-        ),
-        pytest.param(
-            "grid_among",
-            [[[{"value": "2021-01-01T00:00:00Z"}]]],
-            {"message": "Enter a valid date/time.", "code": "invalid"},
-            id="nested-datetime-in-object-leaf",
-        ),
-        pytest.param(
-            "grid_among",
-            [[["2021-01-01T00:00:00Z", ["2022-01-01T00:00:00Z"]]]],
-            {"message": "Enter a valid date/time.", "code": "invalid"},
-            id="nested-datetime-in-ragged-leaf",
-        ),
         pytest.param(
             "grid_among",
             [[["2021-01-01T00:00:00Z"]]],
             ["Match"],
             id="nested-datetime-in-valid-leaf",
-        ),
-        pytest.param(
-            "grid_contain",
-            [["nope"]],
-            {"message": "Enter a valid date/time.", "code": "invalid"},
-            id="nested-datetime-not-a-datetime",
-        ),
-        pytest.param(
-            "grid_contain",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="nested-datetime-text-offset",
         ),
     ],
 )
@@ -478,38 +489,104 @@ def test_nested_array_members_are_cleaned_as_the_innermost_column(
     array_consumer: _ArrayConsumer,
     form_key: str,
     value: object,
-    answer: list[str] | dict[str, str] | None,
-    record_compiled_sql: RecordCompiledSql,
+    names: list[str],
 ) -> None:
     """A nested array's members are cleaned and asked as its innermost column.
 
-    A JSON ``where`` reaches a nested column the GraphQL input refuses at build. A member
-    the leaf cannot hold is the leaf form field's error, one past an integer leaf's range
-    is unbindable, and a flat list of leaves or a deeper nest compares as PostgreSQL's
-    dimension-blind containment reads it. Each member of an ``in`` over an array column,
-    flat or nested, is one whole array value held to the column's depth: one that is no
-    list, ``None`` included, and a leaf beside a row or a member shallower than the
-    column, is ``invalid_list``; a ragged member or one deeper than the column is the
-    integer leaf's to clean, its ``invalid`` error, before any statement.
+    A JSON ``where`` reaches a nested column the GraphQL input refuses at build. A flat
+    list of leaves or a deeper nest compares as PostgreSQL's dimension-blind containment
+    reads it, and each member of an ``in`` over an array column, flat or nested, is one
+    whole array value held to the column's depth. Refusals are
+    ``test_nested_array_members_the_innermost_column_cannot_hold_are_refused``.
+    """
+    _assert_answer(_post(array_consumer, _ROWS_DOCUMENT, {"where": {form_key: value}}), names)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("form_key", "value", "errors"),
+    [
+        pytest.param("matrix_contain", [["1", str(2**63)]], _UNBINDABLE, id="nested-past-int64"),
+        pytest.param("matrix_contain", [["1", str(2**31)]], _UNBINDABLE, id="nested-past-int32"),
+        pytest.param(
+            "matrix_contain",
+            [["abc"]],
+            [{"message": "Enter a number.", "code": "invalid"}],
+            id="nested-not-a-number",
+        ),
+        pytest.param("matrix_among", [1], [_INVALID_LIST], id="nested-in-scalar-member"),
+        pytest.param("counts_among", [1], [_INVALID_LIST], id="flat-in-scalar-member"),
+        pytest.param("matrix_among", [None], [_INVALID_LIST], id="nested-in-none-member"),
+        pytest.param("matrix_among", [[[1, [2]]]], [_NOT_A_NUMBER], id="nested-in-ragged-member"),
+        pytest.param("matrix_among", [[[[1]]]], [_NOT_A_NUMBER], id="nested-in-member-too-deep"),
+        pytest.param(
+            "matrix_among",
+            [[[1], 2]],
+            [_INVALID_LIST],
+            id="nested-in-row-beside-a-leaf",
+        ),
+        pytest.param("matrix_among", [[1]], [_INVALID_LIST], id="nested-in-member-too-shallow"),
+        pytest.param("counts_among", [[1], None], [_INVALID_LIST], id="flat-in-none-member"),
+        pytest.param(
+            "grid_among",
+            [[[["2021-01-01T00:00:00Z"]]]],
+            [{"message": "Enter a valid date/time.", "code": "invalid"}],
+            id="nested-datetime-in-list-leaf",
+        ),
+        pytest.param(
+            "grid_among",
+            [[[{"value": "2021-01-01T00:00:00Z"}]]],
+            [{"message": "Enter a valid date/time.", "code": "invalid"}],
+            id="nested-datetime-in-object-leaf",
+        ),
+        pytest.param(
+            "grid_among",
+            [[["2021-01-01T00:00:00Z", ["2022-01-01T00:00:00Z"]]]],
+            [{"message": "Enter a valid date/time.", "code": "invalid"}],
+            id="nested-datetime-in-ragged-leaf",
+        ),
+        pytest.param(
+            "grid_contain",
+            [["nope"]],
+            [{"message": "Enter a valid date/time.", "code": "invalid"}],
+            id="nested-datetime-not-a-datetime",
+        ),
+        pytest.param(
+            "grid_contain",
+            ["2021-01-01T00:00:00+16:00"],
+            _UNBINDABLE,
+            id="nested-datetime-text-offset",
+        ),
+    ],
+)
+def test_nested_array_members_the_innermost_column_cannot_hold_are_refused(
+    array_consumer: _ArrayConsumer,
+    form_key: str,
+    value: object,
+    errors: Sequence[object],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A nested member the innermost column cannot hold is refused before any statement.
+
+    A member the leaf cannot hold is the leaf form field's error and one past an integer
+    leaf's range is unbindable. Of an ``in`` member, one that is no list, ``None``
+    included, and a leaf beside a row or a member shallower than the column, is
+    ``invalid_list``; a ragged member or one deeper than the column is the integer leaf's
+    to clean, its ``invalid`` error.
     """
     statements = record_compiled_sql(array_consumer.table)
-    payload = _post(
-        array_consumer,
-        "query($where: JSON!) { rows(where: $where) { label } allRows { label } }",
-        {"where": {form_key: value}},
+    payload = _post(array_consumer, _ROWS_DOCUMENT, {"where": {form_key: value}})
+    _assert_refused(payload, form_key, errors, _ROWS_DOCUMENT)
+    assert statements == [], statements
+
+
+def _temporal_document(surface: str) -> str:
+    """``surface``'s rows by a ``leaf`` and a list of its own scalar, beside ``allRows``."""
+    scalar = "Time" if surface == "clockRows" else "DateTime"
+    return (
+        f"query($leaf: String!, $values: [{scalar}!]!) {{ "
+        f"rows: {surface}(leaf: $leaf, values: $values) {{ label }} allRows {{ label }} }}"
     )
-    if isinstance(answer, dict):
-        assert payload["data"] is None, payload
-        errors = json_list(payload, "errors")
-        assert len(errors) == 1, payload
-        assert json_object(errors[0], "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": {form_key: [answer]},
-        }, payload
-    else:
-        _assert_answer(payload, answer, form_key)
-    if not isinstance(answer, list):
-        assert statements == [], statements
 
 
 @pytest.mark.django_db(transaction=True)
@@ -524,13 +601,6 @@ def test_nested_array_members_are_cleaned_as_the_innermost_column(
         pytest.param(
             "stampRows",
             "grid_contain",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="nested-datetime-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "grid_contain",
             ["2021-01-01T00:00:00Z"],
             ["Match"],
             id="nested-datetime-contains",
@@ -541,84 +611,6 @@ def test_nested_array_members_are_cleaned_as_the_innermost_column(
             ["12:00:00+00:00", "12:00:00"],
             ["Other"],
             id="time-list-dumper-aware-naive",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_contain",
-            ["12:00:00+00:00:01.500000"],
-            None,
-            id="time-contains-fractional-offset",
-        ),
-        pytest.param(
-            "clockRows",
-            "first_clock",
-            ["12:00:00+00:00:01.500000"],
-            None,
-            id="time-index-fractional-offset",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_after",
-            ["12:00:00+00:00:01.500000"],
-            None,
-            id="time-list-parameter-fractional-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "stamps_contain",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-contains-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "stamps_are",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-exact-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "first_stamp",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-index-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "first_two_stamps",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-slice-offset",
-        ),
-        pytest.param(
-            "stampRows",
-            "stamps_after",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-list-parameter-offset",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_contain",
-            ["12:00:00+16:00"],
-            None,
-            id="time-contains-offset",
-        ),
-        pytest.param("clockRows", "first_clock", ["12:00:00+16:00"], None, id="time-index-offset"),
-        pytest.param(
-            "clockRows",
-            "clocks_after",
-            ["12:00:00+16:00"],
-            None,
-            id="time-list-parameter-offset",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_after",
-            ["12:00:00", "12:00:00+01:00"],
-            None,
-            id="time-list-dumper-naive-aware",
         ),
         pytest.param(
             "stampRows",
@@ -671,20 +663,135 @@ def test_temporal_arrays_check_each_scalar_and_the_real_psycopg_list_parameter(
     surface: str,
     leaf: str,
     values: list[str],
-    names: list[str] | None,
+    names: list[str],
+) -> None:
+    """Time and DateTime scalar arrays the real driver prepares filter their rows.
+
+    A value its preparation refuses is
+    ``test_temporal_arrays_the_real_psycopg_preparation_refuses_are_refused_before_sql``.
+    """
+    payload = _post(array_consumer, _temporal_document(surface), {"leaf": leaf, "values": values})
+    _assert_answer(payload, names)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("surface", "leaf", "values"),
+    [
+        pytest.param(
+            "stampRows",
+            "grid_contain",
+            ["2021-01-01T00:00:00+16:00"],
+            id="nested-datetime-offset",
+        ),
+        pytest.param(
+            "clockRows",
+            "clocks_contain",
+            ["12:00:00+00:00:01.500000"],
+            id="time-contains-fractional-offset",
+        ),
+        pytest.param(
+            "clockRows",
+            "first_clock",
+            ["12:00:00+00:00:01.500000"],
+            id="time-index-fractional-offset",
+        ),
+        pytest.param(
+            "clockRows",
+            "clocks_after",
+            ["12:00:00+00:00:01.500000"],
+            id="time-list-parameter-fractional-offset",
+        ),
+        pytest.param(
+            "stampRows",
+            "stamps_contain",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-contains-offset",
+        ),
+        pytest.param(
+            "stampRows",
+            "stamps_are",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-exact-offset",
+        ),
+        pytest.param(
+            "stampRows",
+            "first_stamp",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-index-offset",
+        ),
+        pytest.param(
+            "stampRows",
+            "first_two_stamps",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-slice-offset",
+        ),
+        pytest.param(
+            "stampRows",
+            "stamps_after",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-list-parameter-offset",
+        ),
+        pytest.param("clockRows", "clocks_contain", ["12:00:00+16:00"], id="time-contains-offset"),
+        pytest.param("clockRows", "first_clock", ["12:00:00+16:00"], id="time-index-offset"),
+        pytest.param(
+            "clockRows",
+            "clocks_after",
+            ["12:00:00+16:00"],
+            id="time-list-parameter-offset",
+        ),
+        pytest.param(
+            "clockRows",
+            "clocks_after",
+            ["12:00:00", "12:00:00+01:00"],
+            id="time-list-dumper-naive-aware",
+        ),
+    ],
+)
+def test_temporal_arrays_the_real_psycopg_preparation_refuses_are_refused_before_sql(
+    array_consumer: _ArrayConsumer,
+    surface: str,
+    leaf: str,
+    values: list[str],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """Time and DateTime scalar arrays reach the real driver preparation, before any row fetch."""
-    scalar = "Time" if surface == "clockRows" else "DateTime"
-    document = (
+    """Time and DateTime scalar arrays reach the real driver preparation, before any row fetch.
+
+    An offset of 16 hours, a fractional-second offset, or a list parameter the driver's list
+    dumper cannot prepare as one type is unbindable, keyed to the leaf.
+    """
+    document = _temporal_document(surface)
+    statements = record_compiled_sql(array_consumer.table)
+    payload = _post(array_consumer, document, {"leaf": leaf, "values": values})
+    _assert_refused(payload, leaf, _UNBINDABLE, document)
+    assert statements == [], statements
+
+
+def _server_bound_payload(
+    consumer: _ArrayConsumer,
+    monkeypatch: pytest.MonkeyPatch,
+    document: str,
+    variables: JSONObject,
+) -> JSONObject:
+    """Post ``document`` over a connection reopened with ``server_side_binding``."""
+    options = json_object(read_attr(connection, "settings_dict"), "OPTIONS")
+    # Django selects cursor_factory when it opens the connection. Reconnect under the actual
+    # option instead of changing only the validator's view of an already-open client cursor.
+    connection.close()
+    with monkeypatch.context() as configured:
+        configured.setitem(options, "server_side_binding", value=True)
+        try:
+            return _post(consumer, document, variables)
+        finally:
+            # Restore the default connection policy before the model fixture drops its table.
+            connection.close()
+
+
+def _scalar_document(surface: str, scalar: str) -> str:
+    return (
         f"query($leaf: String!, $values: [{scalar}!]!) {{ "
         f"rows: {surface}(leaf: $leaf, values: $values) {{ label }} allRows {{ label }} }}"
     )
-    statements = record_compiled_sql(array_consumer.table)
-    payload = _post(array_consumer, document, {"leaf": leaf, "values": values})
-    _assert_answer(payload, names, leaf)
-    if names is None:
-        assert statements == [], statements
 
 
 @pytest.mark.django_db(transaction=True)
@@ -738,14 +845,6 @@ def test_temporal_arrays_check_each_scalar_and_the_real_psycopg_list_parameter(
             id="nested-datetime-offset",
         ),
         pytest.param(
-            "stampRows",
-            "stamps_after",
-            "DateTime",
-            ["2021-01-01T00:00:00+16:00"],
-            None,
-            id="datetime-list-parameter-stays-text",
-        ),
-        pytest.param(
             "clockRows",
             "clocks_contain",
             "Time",
@@ -760,22 +859,6 @@ def test_temporal_arrays_check_each_scalar_and_the_real_psycopg_list_parameter(
             ["12:00:00+00:00:01.500000"],
             [],
             id="time-index-offset",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_after",
-            "Time",
-            ["12:00:00+00:00:01.500000"],
-            None,
-            id="time-list-parameter-stays-text",
-        ),
-        pytest.param(
-            "clockRows",
-            "clocks_after",
-            "Time",
-            ["12:00:00", "12:00:00+01:00"],
-            None,
-            id="mixed-list-dumper-naive-aware",
         ),
         pytest.param(
             "clockRows",
@@ -801,26 +884,72 @@ def test_server_bound_array_parameters_follow_the_actual_driver_protocol(
     leaf: str,
     scalar: str,
     values: list[str],
-    names: list[str] | None,
+    names: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Scalar binary parameters are distinct from text-bound list elements under actual server cursors."""
-    options = json_object(read_attr(connection, "settings_dict"), "OPTIONS")
-    # Django selects cursor_factory when it opens the connection. Reconnect under the actual
-    # option instead of changing only the validator's view of an already-open client cursor.
-    connection.close()
-    with monkeypatch.context() as configured:
-        configured.setitem(options, "server_side_binding", value=True)
-        try:
-            document = (
-                f"query($leaf: String!, $values: [{scalar}!]!) {{ "
-                f"rows: {surface}(leaf: $leaf, values: $values) {{ label }} allRows {{ label }} }}"
-            )
-            payload = _post(array_consumer, document, {"leaf": leaf, "values": values})
-            _assert_answer(payload, names, leaf)
-        finally:
-            # Restore the default connection policy before the model fixture drops its table.
-            connection.close()
+    """Scalar binary parameters are distinct from text-bound list elements under actual server cursors.
+
+    A list element the server-bound protocol cannot carry is
+    ``test_server_bound_array_parameters_the_driver_cannot_carry_are_refused``.
+    """
+    payload = _server_bound_payload(
+        array_consumer,
+        monkeypatch,
+        _scalar_document(surface, scalar),
+        {"leaf": leaf, "values": values},
+    )
+    _assert_answer(payload, names)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "surface",
+        "leaf",
+        "scalar",
+        "values",
+    ),
+    [
+        pytest.param(
+            "stampRows",
+            "stamps_after",
+            "DateTime",
+            ["2021-01-01T00:00:00+16:00"],
+            id="datetime-list-parameter-stays-text",
+        ),
+        pytest.param(
+            "clockRows",
+            "clocks_after",
+            "Time",
+            ["12:00:00+00:00:01.500000"],
+            id="time-list-parameter-stays-text",
+        ),
+        pytest.param(
+            "clockRows",
+            "clocks_after",
+            "Time",
+            ["12:00:00", "12:00:00+01:00"],
+            id="mixed-list-dumper-naive-aware",
+        ),
+    ],
+)
+def test_server_bound_array_parameters_the_driver_cannot_carry_are_refused(
+    array_consumer: _ArrayConsumer,
+    surface: str,
+    leaf: str,
+    scalar: str,
+    values: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under actual server cursors a text-bound list element the driver cannot carry is refused."""
+    document = _scalar_document(surface, scalar)
+    payload = _server_bound_payload(
+        array_consumer,
+        monkeypatch,
+        document,
+        {"leaf": leaf, "values": values},
+    )
+    _assert_refused(payload, leaf, _UNBINDABLE, document)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -854,7 +983,7 @@ def test_raw_array_forms_keep_upstream_csv_and_explicit_empty_membership(
         "allRows { label } }",
         {"parent": parent, "query": query, "where": where},
     )
-    _assert_answer(payload, names, "priced")
+    _assert_answer(payload, names)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -884,4 +1013,4 @@ def test_an_array_filter_override_listing_the_whole_array_lookups_answers_each(
         "allRows { label } }",
         {},
     )
-    _assert_answer(payload, names, "counts")
+    _assert_answer(payload, names)

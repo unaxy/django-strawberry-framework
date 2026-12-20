@@ -159,7 +159,6 @@
 "examples/fakeshop/test_query/test_save_time_refused_row_api.py::_consumer_write" = { B904 = 1 }
 "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::_typed_queryset_path_holder.Query._rows" = { A002 = 1 }
 "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_a_project_lookup_over_an_integer_annotation_receives_the_number_as_sent.Query._rows" = { A002 = 1 }
-"examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_a_reverse_alias_added_only_by_filter_queryset_keeps_its_integer_target.Query._rows" = { A002 = 1 }
 "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_a_typed_decimal_past_an_annotation_only_the_applied_queryset_holds_is_held.Query._rows" = { A002 = 1 }
 "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_project_transform_without_a_backend_range_keeps_its_integer_members" = { PLC0415 = 1 }
 "examples/fakeshop/test_query/test_scalar_predicate_binding_api.py::test_projected_child_lookup_crossing_relations_uses_its_declaring_model.Query._rows" = { A002 = 1 }

@@ -87,7 +87,7 @@ import datetime
 import uuid
 from collections.abc import Iterator, Mapping
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
 import strawberry
@@ -534,47 +534,54 @@ _WINDOW_BOUNDS = {
     "start": ({"start": "10.0000"}, ["mid", "dear"]),
     "end": ({"end": "100.0000"}, ["cheap", "mid"]),
 }
+#: The tiers each window leaves out: what ``not`` keeps.
+_WINDOW_COMPLEMENTS = {"both": ["cheap", "dear"], "start": ["cheap"], "end": ["dear"]}
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("side", list(_WINDOW_BOUNDS))
-@pytest.mark.parametrize(
-    "branch",
-    [
-        "flat",
-        "not",
-        "nested-partner",
-        "flat-partner",
-    ],
-)
-def test_price_window_declared_with_no_lookup_compares_its_bounds_as_a_range(
-    branch: str,
-    side: str,
-) -> None:
+def test_price_window_declared_with_no_lookup_compares_its_bounds_as_a_range(side: str) -> None:
     """``priceWindow: { exact: { start, end } }`` keeps the prices between its bounds.
 
     ``price_window`` is ``RangeFilter(field_name="price")``, django-filter's own spelling: its
     default ``exact`` names the input key, and two bounds compare as a range, a lone one as
-    ``gte`` / ``lte``, flat, as the exact complement under ``not`` and through the
-    ``partner`` relation nested and flat.
+    ``gte`` / ``lte``.
     """
     bounds, labels = _WINDOW_BOUNDS[side]
-    tiers = _seed_price_tiers()
-    window: dict[str, object] = {"priceWindow": {"exact": bounds}}
-    if branch in {"flat", "not"}:
-        if branch == "not":
-            labels = [tier.label for tier in tiers if tier.label not in labels]
-            window = {"not": window}
-        _assert_graphql_data(
-            _BY_FILTER,
-            {"allScalarSpecimens": [{"label": label} for label in labels]},
-            variables={"filter": window},
-        )
-        return
-    for partner in tiers:
+    _seed_price_tiers()
+    _assert_graphql_data(
+        _BY_FILTER,
+        {"allScalarSpecimens": [{"label": label} for label in labels]},
+        variables={"filter": {"priceWindow": {"exact": bounds}}},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("side", list(_WINDOW_BOUNDS))
+def test_price_window_under_not_keeps_the_exact_complement_of_its_range(side: str) -> None:
+    """``not: { priceWindow: ... }`` keeps exactly the tiers the window leaves out."""
+    bounds, _labels = _WINDOW_BOUNDS[side]
+    _seed_price_tiers()
+    _assert_graphql_data(
+        _BY_FILTER,
+        {"allScalarSpecimens": [{"label": label} for label in _WINDOW_COMPLEMENTS[side]]},
+        variables={"filter": {"not": {"priceWindow": {"exact": bounds}}}},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("side", list(_WINDOW_BOUNDS))
+@pytest.mark.parametrize("branch", ["nested-partner", "flat-partner"])
+def test_price_window_through_the_partner_relation_compares_its_bounds_as_a_range(
+    branch: str,
+    side: str,
+) -> None:
+    """Through ``partner``, nested or as the flat ``partnerPriceWindow``, the window holds."""
+    bounds, labels = _WINDOW_BOUNDS[side]
+    for partner in _seed_price_tiers():
         models.NullableScalarSpecimen.objects.create(label=f"of-{partner.label}", partner=partner)
     partnered = (
-        {"partner": window}
+        {"partner": {"priceWindow": {"exact": bounds}}}
         if branch == "nested-partner"
         else {"partnerPriceWindow": {"exact": bounds}}
     )
@@ -801,6 +808,14 @@ def test_price_among_element_the_column_cannot_hold_is_filter_invalid(
 
 
 _UNBINDABLE = {"message": "Enter a value the database can represent.", "code": "invalid"}
+_ON_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="the verdict PostgreSQL's binding gives",
+)
+_OFF_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="the verdict SQLite's binding gives",
+)
 # Aware values the scalar parse and the form clean accept: a datetime whose UTC projection
 # falls in year 0, one whose projection falls in year 10000, and an aware time. SQLite
 # projects an aware datetime onto UTC and refuses an aware time; PostgreSQL binds all three,
@@ -811,143 +826,190 @@ _AWARE_TIME = "09:30:00+00:00"
 _BINDABLE_DATETIME = _DATETIME.isoformat()
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    (
-        "query",
-        "unbindable",
-        "form_key",
-        "postgresql_labels",
-        "bindable",
-        "labels",
-    ),
+class _UnbindableCase(NamedTuple):
+    """A temporal value SQLite cannot bind, the control it binds and each backend's answer."""
+
+    query: str
+    unbindable: dict[str, object]
+    form_key: str
+    postgresql_labels: list[str]
+    bindable: dict[str, object]
+    labels: list[str]
+
+
+_TEMPORAL_UNBINDABLE = pytest.mark.parametrize(
+    "case",
     [
         pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"exact": _BEFORE_YEAR_ONE}},
-            "occurred_at",
-            [],
-            {"occurredAt": {"exact": _BINDABLE_DATETIME}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredAt": {"exact": _BEFORE_YEAR_ONE}},
+                "occurred_at",
+                [],
+                {"occurredAt": {"exact": _BINDABLE_DATETIME}},
+                ["alpha"],
+            ),
             id="exact-before-year-one",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"gt": _PAST_YEAR_9999}},
-            "occurred_at__gt",
-            [],
-            {"occurredAt": {"lt": "9999-12-31T23:00:00+00:00"}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredAt": {"gt": _PAST_YEAR_9999}},
+                "occurred_at__gt",
+                [],
+                {"occurredAt": {"lt": "9999-12-31T23:00:00+00:00"}},
+                ["alpha"],
+            ),
             id="gt-past-year-9999",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"in": [_BINDABLE_DATETIME, _BEFORE_YEAR_ONE]}},
-            "occurred_at__in",
-            ["alpha"],
-            {"occurredAt": {"in": [_BINDABLE_DATETIME]}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredAt": {"in": [_BINDABLE_DATETIME, _BEFORE_YEAR_ONE]}},
+                "occurred_at__in",
+                ["alpha"],
+                {"occurredAt": {"in": [_BINDABLE_DATETIME]}},
+                ["alpha"],
+            ),
             id="in-member",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"range": [_BEFORE_YEAR_ONE, _BINDABLE_DATETIME]}},
-            "occurred_at__range",
-            ["alpha"],
-            {"occurredAt": {"range": ["0001-01-01T00:00:00+00:00", _BINDABLE_DATETIME]}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredAt": {"range": [_BEFORE_YEAR_ONE, _BINDABLE_DATETIME]}},
+                "occurred_at__range",
+                ["alpha"],
+                {"occurredAt": {"range": ["0001-01-01T00:00:00+00:00", _BINDABLE_DATETIME]}},
+                ["alpha"],
+            ),
             id="range-bound",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"occurredTime": {"exact": _AWARE_TIME}},
-            "occurred_time",
-            ["alpha"],
-            {"occurredTime": {"exact": "09:30:00"}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredTime": {"exact": _AWARE_TIME}},
+                "occurred_time",
+                ["alpha"],
+                {"occurredTime": {"exact": "09:30:00"}},
+                ["alpha"],
+            ),
             id="aware-time",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"occurredTime": {"in": ["09:30:00", _AWARE_TIME]}},
-            "occurred_time__in",
-            ["alpha"],
-            {"occurredTime": {"in": ["09:30:00"]}},
-            ["alpha"],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"occurredTime": {"in": ["09:30:00", _AWARE_TIME]}},
+                "occurred_time__in",
+                ["alpha"],
+                {"occurredTime": {"in": ["09:30:00"]}},
+                ["alpha"],
+            ),
             id="aware-time-in-member",
         ),
         pytest.param(
-            _BY_FILTER,
-            {"not": {"occurredAt": {"exact": _BEFORE_YEAR_ONE}}},
-            "not__occurred_at",
-            ["alpha"],
-            {"not": {"occurredAt": {"exact": _BINDABLE_DATETIME}}},
-            [],
+            _UnbindableCase(
+                _BY_FILTER,
+                {"not": {"occurredAt": {"exact": _BEFORE_YEAR_ONE}}},
+                "not__occurred_at",
+                ["alpha"],
+                {"not": {"occurredAt": {"exact": _BINDABLE_DATETIME}}},
+                [],
+            ),
             id="not",
         ),
         pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partner": {"occurredAt": {"lte": _PAST_YEAR_9999}}},
-            "partner__occurred_at__lte",
-            ["of-alpha"],
-            {"partner": {"occurredAt": {"lte": _BINDABLE_DATETIME}}},
-            ["of-alpha"],
+            _UnbindableCase(
+                _BY_NULLABLE_FILTER,
+                {"partner": {"occurredAt": {"lte": _PAST_YEAR_9999}}},
+                "partner__occurred_at__lte",
+                ["of-alpha"],
+                {"partner": {"occurredAt": {"lte": _BINDABLE_DATETIME}}},
+                ["of-alpha"],
+            ),
             id="nested-partner",
         ),
         pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partnerOccurredAt": {"gte": _BEFORE_YEAR_ONE}},
-            "partner__occurred_at__gte",
-            ["of-alpha"],
-            {"partnerOccurredAt": {"gte": _BINDABLE_DATETIME}},
-            ["of-alpha"],
+            _UnbindableCase(
+                _BY_NULLABLE_FILTER,
+                {"partnerOccurredAt": {"gte": _BEFORE_YEAR_ONE}},
+                "partner__occurred_at__gte",
+                ["of-alpha"],
+                {"partnerOccurredAt": {"gte": _BINDABLE_DATETIME}},
+                ["of-alpha"],
+            ),
             id="flat-partner",
         ),
         pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partnerOccurredTime": {"exact": _AWARE_TIME}},
-            "partner__occurred_time",
-            ["of-alpha"],
-            {"partnerOccurredTime": {"exact": "09:30:00"}},
-            ["of-alpha"],
+            _UnbindableCase(
+                _BY_NULLABLE_FILTER,
+                {"partnerOccurredTime": {"exact": _AWARE_TIME}},
+                "partner__occurred_time",
+                ["of-alpha"],
+                {"partnerOccurredTime": {"exact": "09:30:00"}},
+                ["of-alpha"],
+            ),
             id="flat-partner-aware-time",
         ),
     ],
 )
-def test_temporal_value_the_database_cannot_bind_is_filter_invalid(
-    query: str,
-    unbindable: dict[str, object],
-    form_key: str,
-    postgresql_labels: list[str],
-    bindable: dict[str, object],
-    labels: list[str],
-) -> None:
+
+
+def _unbindable_payloads(case: _UnbindableCase) -> tuple[str, JSONObject]:
+    """Seed ``alpha`` and its partner, check ``case``'s bindable control, post its unbindable.
+
+    Returns the query's root field and the unbindable criterion's payload.
+    """
+    alpha = _seed_specimen("alpha")
+    models.NullableScalarSpecimen.objects.create(label="of-alpha", partner=alpha)
+    root = "allScalarSpecimens" if case.query == _BY_FILTER else "allNullableScalarSpecimens"
+    control = response_json(post_graphql(case.query, variables={"filter": case.bindable}))
+    assert control == {"data": {root: [{"label": label} for label in case.labels]}}
+    return root, response_json(post_graphql(case.query, variables={"filter": case.unbindable}))
+
+
+def _filter_invalid(root: str, form_key: str) -> JSONObject:
+    """The whole payload refusing ``form_key``'s value with the unbindable message."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 3, "column": 3}],
+                "path": [root],
+                "extensions": {"code": "FILTER_INVALID", "errors": {form_key: [_UNBINDABLE]}},
+            },
+        ],
+    }
+
+
+@pytest.mark.django_db
+@_OFF_POSTGRESQL
+@_TEMPORAL_UNBINDABLE
+def test_temporal_value_the_database_cannot_bind_is_filter_invalid(case: _UnbindableCase) -> None:
     """A temporal value the database cannot bind is ``FILTER_INVALID`` keyed to its form field.
 
     The value is held to the database the queryset runs on: on SQLite an aware
     datetime whose UTC projection leaves years 1..9999 and an aware time are each
     refused with the package's fixed message, for every member of an ``in`` list and
     every ``range`` bound, flat, under ``not`` and through the ``partner`` relation,
-    nested and flat, never the driver's error. PostgreSQL binds them (their UTC offsets
-    are ones it accepts), so there the same input filters (``postgresql_labels``). A value the
-    database binds filters on both.
+    nested and flat, never the driver's error. A value the database binds filters (the
+    control). PostgreSQL's answer is
+    ``test_temporal_value_sqlite_cannot_bind_filters_on_postgresql``.
     """
-    alpha = _seed_specimen("alpha")
-    models.NullableScalarSpecimen.objects.create(label="of-alpha", partner=alpha)
-    root = "allScalarSpecimens" if query == _BY_FILTER else "allNullableScalarSpecimens"
-    control = response_json(post_graphql(query, variables={"filter": bindable}))
-    payload = response_json(post_graphql(query, variables={"filter": unbindable}))
+    root, payload = _unbindable_payloads(case)
+    assert payload == _filter_invalid(root, case.form_key), payload
 
-    assert control == {"data": {root: [{"label": label} for label in labels]}}
-    if connection.vendor == "postgresql":
-        assert payload == {"data": {root: [{"label": label} for label in postgresql_labels]}}
-        return
-    assert payload["data"] is None, payload
-    (error,) = json_list(payload, "errors")
-    assert json_at(error, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {form_key: [_UNBINDABLE]},
-    }
+
+@pytest.mark.django_db
+@_ON_POSTGRESQL
+@_TEMPORAL_UNBINDABLE
+def test_temporal_value_sqlite_cannot_bind_filters_on_postgresql(case: _UnbindableCase) -> None:
+    """PostgreSQL binds the aware values SQLite refuses (their UTC offsets are ones it accepts).
+
+    There the same input filters (``postgresql_labels``), as a value both bind does.
+    """
+    root, payload = _unbindable_payloads(case)
+    assert payload == {"data": {root: [{"label": label} for label in case.postgresql_labels]}}
 
 
 @pytest.mark.django_db
@@ -2087,124 +2149,132 @@ _TIME_AT_PLUS_16 = "09:30:00+16:00"
 _TIME_AT_HALF_SECOND_OFFSET = "09:30:00+01:00:00.500000"
 
 
+class _OffsetRefusal(NamedTuple):
+    """A UTC offset PostgreSQL refuses, and SQLite's rows for it (``None``: refused there too)."""
+
+    query: str
+    refused: dict[str, object]
+    form_key: str
+    sqlite_labels: list[str] | None
+
+
+_POSTGRESQL_OFFSET_REFUSALS = {
+    "exact-plus-16": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredAt": {"exact": _ALPHA_AT_PLUS_16}},
+        "occurred_at",
+        ["alpha"],
+    ),
+    "gt-minus-23-59": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredAt": {"gt": _BEFORE_ALPHA_AT_MINUS_23_59}},
+        "occurred_at__gt",
+        ["alpha"],
+    ),
+    "in-member": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredAt": {"in": [_BINDABLE_DATETIME, _HOUR_AFTER_ALPHA_AT_PLUS_16]}},
+        "occurred_at__in",
+        ["alpha"],
+    ),
+    "range-bound": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredAt": {"range": [_BEFORE_ALPHA_AT_MINUS_23_59, _BINDABLE_DATETIME]}},
+        "occurred_at__range",
+        ["alpha"],
+    ),
+    "not": _OffsetRefusal(
+        _BY_FILTER,
+        {"not": {"occurredAt": {"exact": _ALPHA_AT_PLUS_16}}},
+        "not__occurred_at",
+        [],
+    ),
+    "or-arm": _OffsetRefusal(
+        _BY_FILTER,
+        {"or": [{"label": {"exact": "beta"}}, {"occurredAt": {"exact": _ALPHA_AT_MINUS_16}}]},
+        "or_1__occurred_at",
+        ["alpha"],
+    ),
+    "nested-partner": _OffsetRefusal(
+        _BY_NULLABLE_FILTER,
+        {"partner": {"occurredAt": {"lte": _ALPHA_AT_PLUS_16}}},
+        "partner__occurred_at__lte",
+        ["of-alpha"],
+    ),
+    "flat-partner": _OffsetRefusal(
+        _BY_NULLABLE_FILTER,
+        {"partnerOccurredAt": {"gte": _ALPHA_AT_MINUS_16}},
+        "partner__occurred_at__gte",
+        ["of-alpha"],
+    ),
+    "time-plus-16": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredTime": {"exact": _TIME_AT_PLUS_16}},
+        "occurred_time",
+        None,
+    ),
+    "time-half-second-offset-in-member": _OffsetRefusal(
+        _BY_FILTER,
+        {"occurredTime": {"in": ["09:30:00", _TIME_AT_HALF_SECOND_OFFSET]}},
+        "occurred_time__in",
+        None,
+    ),
+    "flat-partner-time-plus-16": _OffsetRefusal(
+        _BY_NULLABLE_FILTER,
+        {"partnerOccurredTime": {"exact": _TIME_AT_PLUS_16}},
+        "partner__occurred_time",
+        None,
+    ),
+}
+
+
+def _offset_refusal_payload(case: _OffsetRefusal) -> tuple[str, JSONObject]:
+    """Seed ``alpha`` and its partner and post ``case``'s refused offset."""
+    alpha = _seed_specimen("alpha")
+    models.NullableScalarSpecimen.objects.create(label="of-alpha", partner=alpha)
+    root = "allScalarSpecimens" if case.query == _BY_FILTER else "allNullableScalarSpecimens"
+    return root, response_json(post_graphql(case.query, variables={"filter": case.refused}))
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    (
-        "query",
-        "refused",
-        "form_key",
-        "sqlite_labels",
-    ),
+    "case",
     [
-        pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"exact": _ALPHA_AT_PLUS_16}},
-            "occurred_at",
-            ["alpha"],
-            id="exact-plus-16",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"gt": _BEFORE_ALPHA_AT_MINUS_23_59}},
-            "occurred_at__gt",
-            ["alpha"],
-            id="gt-minus-23-59",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"in": [_BINDABLE_DATETIME, _HOUR_AFTER_ALPHA_AT_PLUS_16]}},
-            "occurred_at__in",
-            ["alpha"],
-            id="in-member",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"occurredAt": {"range": [_BEFORE_ALPHA_AT_MINUS_23_59, _BINDABLE_DATETIME]}},
-            "occurred_at__range",
-            ["alpha"],
-            id="range-bound",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"not": {"occurredAt": {"exact": _ALPHA_AT_PLUS_16}}},
-            "not__occurred_at",
-            [],
-            id="not",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"or": [{"label": {"exact": "beta"}}, {"occurredAt": {"exact": _ALPHA_AT_MINUS_16}}]},
-            "or_1__occurred_at",
-            ["alpha"],
-            id="or-arm",
-        ),
-        pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partner": {"occurredAt": {"lte": _ALPHA_AT_PLUS_16}}},
-            "partner__occurred_at__lte",
-            ["of-alpha"],
-            id="nested-partner",
-        ),
-        pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partnerOccurredAt": {"gte": _ALPHA_AT_MINUS_16}},
-            "partner__occurred_at__gte",
-            ["of-alpha"],
-            id="flat-partner",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"occurredTime": {"exact": _TIME_AT_PLUS_16}},
-            "occurred_time",
-            None,
-            id="time-plus-16",
-        ),
-        pytest.param(
-            _BY_FILTER,
-            {"occurredTime": {"in": ["09:30:00", _TIME_AT_HALF_SECOND_OFFSET]}},
-            "occurred_time__in",
-            None,
-            id="time-half-second-offset-in-member",
-        ),
-        pytest.param(
-            _BY_NULLABLE_FILTER,
-            {"partnerOccurredTime": {"exact": _TIME_AT_PLUS_16}},
-            "partner__occurred_time",
-            None,
-            id="flat-partner-time-plus-16",
-        ),
+        pytest.param(case, marks=[] if case.sqlite_labels is None else [_ON_POSTGRESQL], id=name)
+        for name, case in _POSTGRESQL_OFFSET_REFUSALS.items()
     ],
 )
-def test_utc_offset_postgresql_refuses_is_filter_invalid_there(
-    query: str,
-    refused: dict[str, object],
-    form_key: str,
-    sqlite_labels: list[str] | None,
-) -> None:
+def test_utc_offset_postgresql_refuses_is_filter_invalid_there(case: _OffsetRefusal) -> None:
     """A UTC offset PostgreSQL refuses is ``FILTER_INVALID`` keyed to its form field there.
 
     On PostgreSQL an aware datetime or time whose offset is 16:00 or more either way, or
     (bound as text, as Django's default psycopg cursor binds) carries a fraction of a
     second, is refused with the package's fixed message, for every member of an ``in``
     list and every ``range`` bound, under ``not`` and an ``or`` arm, and through the
-    ``partner`` relation, nested and flat, never the driver's error. SQLite projects the
-    same datetimes onto UTC and filters (``sqlite_labels``); it refuses every aware time
-    (``None``).
+    ``partner`` relation, nested and flat, never the driver's error. SQLite refuses every aware
+    time (``None``) too; its filtered datetimes are
+    ``test_utc_offset_postgresql_refuses_filters_as_its_utc_projection_on_sqlite``.
     """
-    alpha = _seed_specimen("alpha")
-    models.NullableScalarSpecimen.objects.create(label="of-alpha", partner=alpha)
-    root = "allScalarSpecimens" if query == _BY_FILTER else "allNullableScalarSpecimens"
-    payload = response_json(post_graphql(query, variables={"filter": refused}))
+    root, payload = _offset_refusal_payload(case)
+    assert payload == _filter_invalid(root, case.form_key), payload
 
-    if connection.vendor != "postgresql" and sqlite_labels is not None:
-        assert payload == {"data": {root: [{"label": label} for label in sqlite_labels]}}
-        return
-    assert payload["data"] is None, payload
-    (error,) = json_list(payload, "errors")
-    assert json_at(error, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {form_key: [_UNBINDABLE]},
-    }
+
+@pytest.mark.django_db
+@_OFF_POSTGRESQL
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, id=name)
+        for name, case in _POSTGRESQL_OFFSET_REFUSALS.items()
+        if case.sqlite_labels is not None
+    ],
+)
+def test_utc_offset_postgresql_refuses_filters_as_its_utc_projection_on_sqlite(
+    case: _OffsetRefusal,
+) -> None:
+    """SQLite projects the datetimes PostgreSQL refuses onto UTC and filters (``sqlite_labels``)."""
+    root, payload = _offset_refusal_payload(case)
+    assert payload == {"data": {root: [{"label": label} for label in case.sqlite_labels or []]}}
 
 
 # django-filter's own range filters, each declared on ``ScalarSpecimenFilter`` with its

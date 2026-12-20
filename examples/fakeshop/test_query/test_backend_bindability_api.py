@@ -31,8 +31,6 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     graphql_payload,
-    json_at,
-    json_list,
     json_object,
 )
 
@@ -80,10 +78,14 @@ def _where(
     return published_where(schema, python_path, value, input_type=_input(schema, root))
 
 
-def _post(schema: DjangoSchema, root: str, where: JSONObject) -> JSONObject:
-    document = (
+def _document(schema: DjangoSchema, root: str) -> str:
+    return (
         f"query($where: {_input(schema, root).name}!) {{ {root}(filter: $where) {{ id label }} }}"
     )
+
+
+def _post(schema: DjangoSchema, root: str, where: JSONObject) -> JSONObject:
+    document = _document(schema, root)
     if root == "allScalarSpecimens":
         with override_settings(ROOT_URLCONF="config.urls"):
             return graphql_payload(document, variables={"where": where})
@@ -99,15 +101,25 @@ def _expected(root: str, rows: Sequence[models.ScalarSpecimen]) -> JSONObject:
     return {"data": {root: [{"id": saved_pk(row), "label": row.label} for row in rows]}}
 
 
-def _assert_unbindable(payload: JSONObject, root: str, form_key: str) -> None:
-    assert payload["data"] is None, payload
-    assert len(json_list(payload, "errors")) == 1
-    assert json_at(payload, "errors", 0, "path") == [root]
-    assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
-    assert json_at(payload, "errors", 0, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {form_key: _UNBINDABLE},
-    }
+def _assert_unbindable(
+    payload: JSONObject,
+    schema: DjangoSchema,
+    root: str,
+    form_key: str,
+) -> None:
+    """Assert ``payload`` is the one unbindable ``FILTER_INVALID`` error ``_post`` answers."""
+    column = _document(schema, root).index(f" {root}(") + 2
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": column}],
+                "path": [root],
+                "extensions": {"code": "FILTER_INVALID", "errors": {form_key: _UNBINDABLE}},
+            },
+        ],
+    }, payload
 
 
 def _specimen(
@@ -318,52 +330,106 @@ def _assert_no_specimen_sql(sqls: Sequence[str]) -> None:
     assert not [sql for sql in sqls if '"scalars_scalarspecimen"' in sql], sqls
 
 
-def _numeric_request(
+def _numeric_control(schema: DjangoSchema, root: str) -> None:
+    """Seed the three prices and check the in-range control selects the ``1`` row."""
+    _zero, one, _two = _prices()
+    control_path = ("loose_price", "exact") if root == "rows" else ("price", "exact")
+    assert _post(schema, root, _where(schema, root, control_path, "1")) == _expected(root, [one])
+
+
+def _assert_numeric_accepted(
     schema: DjangoSchema,
     root: str,
     case: _NumericCase,
-    one: models.ScalarSpecimen,
     queryset: django_models.QuerySet[models.ScalarSpecimen],
+) -> None:
+    """The backend binds ``case``: its rows are the ones Django's own queryset answers."""
+    _numeric_control(schema, root)
+    expected = _raw_numeric_answer(queryset, case)
+    assert _post(schema, root, _numeric_where(schema, root, case)) == _expected(root, expected)
+
+
+def _assert_numeric_refused(
+    schema: DjangoSchema,
+    root: str,
+    case: _NumericCase,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    control_path = ("loose_price", "exact") if root == "rows" else ("price", "exact")
-    assert _post(schema, root, _where(schema, root, control_path, "1")) == _expected(root, [one])
-    if connection.vendor == "postgresql" and case.refused_on_pg:
-        sqls = record_compiled_sql()
-        payload = _post(schema, root, _numeric_where(schema, root, case))
-        _assert_unbindable(payload, root, case.form_key)
-        _assert_no_specimen_sql(sqls)
-    else:
-        expected = _raw_numeric_answer(queryset, case)
-        assert _post(schema, root, _numeric_where(schema, root, case)) == _expected(root, expected)
+    """The backend cannot bind ``case``: refused under its form key before any specimen SQL."""
+    _numeric_control(schema, root)
+    sqls = record_compiled_sql()
+    payload = _post(schema, root, _numeric_where(schema, root, case))
+    _assert_unbindable(payload, schema, root, case.form_key)
+    _assert_no_specimen_sql(sqls)
+
+
+_ON_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="the verdict PostgreSQL's numeric format gives",
+)
+_OFF_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="the verdict a backend without PostgreSQL's numeric format gives",
+)
+
+
+def _accepted_numeric(names: list[str]) -> list[object]:
+    """``names`` as parameters, each refused on PostgreSQL run only off it."""
+    return [
+        pytest.param(name, marks=[_OFF_POSTGRESQL] if _NUMERIC_CASES[name].refused_on_pg else [])
+        for name in names
+    ]
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("case", _SHIPPED_NUMERIC)
+@pytest.mark.parametrize("case", _accepted_numeric(_SHIPPED_NUMERIC))
 def test_shipped_decimal_filter_families_use_the_executing_backends_numeric_format(
     case: str,
-    record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """Published scalar/list/range inputs preserve numeric spellings until real backend preparation."""
-    _zero, one, _two = _prices()
-    _numeric_request(
+    """Published scalar/list/range inputs preserve numeric spellings until real backend preparation.
+
+    A value the backend binds answers the rows Django's own queryset does; PostgreSQL's
+    refusals are ``test_shipped_decimal_filter_families_refuse_what_postgresql_cannot_format``.
+    """
+    _assert_numeric_accepted(
         _shipped_schema(),
         "allScalarSpecimens",
         _NUMERIC_CASES[case],
-        one,
         models.ScalarSpecimen.objects.all(),
-        record_compiled_sql,
     )
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.parametrize("case", _ANNOTATED_NUMERIC)
-def test_unbounded_decimal_annotation_has_the_same_backend_format_guard(
+@_ON_POSTGRESQL
+@pytest.mark.parametrize(
+    "case",
+    [name for name in _SHIPPED_NUMERIC if _NUMERIC_CASES[name].refused_on_pg],
+)
+def test_shipped_decimal_filter_families_refuse_what_postgresql_cannot_format(
     case: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """A real annotation keeps its unbounded Decimal output while the filter checks the bound value."""
+    """A value past PostgreSQL's numeric format is refused under its form key before SQL."""
+    _assert_numeric_refused(
+        _shipped_schema(),
+        "allScalarSpecimens",
+        _NUMERIC_CASES[case],
+        record_compiled_sql,
+    )
+
+
+def _priced() -> django_models.QuerySet[models.ScalarSpecimen]:
+    """Specimens with ``loose_price``, an unbounded ``Decimal`` annotation of ``price``."""
+    return models.ScalarSpecimen.objects.annotate(
+        loose_price=django_models.ExpressionWrapper(
+            django_models.F("price"),
+            output_field=django_models.DecimalField(max_digits=None, decimal_places=None),
+        ),
+    ).order_by("pk")
+
+
+def _annotated_price_schema() -> DjangoSchema:
+    """A consumer ``rows`` field filtering ``_priced()`` by its ``loose_price`` annotation."""
 
     class AnnotatedPriceFilter(FilterSet):
         loose_price = NumberFilter(field_name="loose_price")
@@ -378,14 +444,6 @@ def test_unbounded_decimal_annotation_has_the_same_backend_format_guard(
             fields = ("id", "label")
             filterset_class = AnnotatedPriceFilter
 
-    def priced() -> django_models.QuerySet[models.ScalarSpecimen]:
-        return models.ScalarSpecimen.objects.annotate(
-            loose_price=django_models.ExpressionWrapper(
-                django_models.F("price"),
-                output_field=django_models.DecimalField(max_digits=None, decimal_places=None),
-            ),
-        ).order_by("pk")
-
     @strawberry.type
     class Query:
         def _rows(
@@ -396,7 +454,7 @@ def test_unbounded_decimal_annotation_has_the_same_backend_format_guard(
                 strawberry.argument(name="filter"),
             ] = None,
         ) -> django_models.QuerySet[models.ScalarSpecimen]:
-            queryset = priced()
+            queryset = _priced()
             return (
                 queryset
                 if where is None
@@ -410,46 +468,126 @@ def test_unbounded_decimal_annotation_has_the_same_backend_format_guard(
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=Query,
         config=strawberry_config(),
         extensions=[lambda: optimizer],
     )
-    _zero, one, _two = _prices()
-    _numeric_request(schema, "rows", _NUMERIC_CASES[case], one, priced(), record_compiled_sql)
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("case", ["tokyo-naive-year-one", "aware-without-tz"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("case", _accepted_numeric(_ANNOTATED_NUMERIC))
+def test_unbounded_decimal_annotation_has_the_same_backend_format_guard(case: str) -> None:
+    """A real annotation keeps its unbounded Decimal output while the filter checks the bound value.
+
+    A value the backend binds answers Django's own rows; PostgreSQL's refusal is
+    ``test_unbounded_decimal_annotation_refuses_what_postgresql_cannot_format``.
+    """
+    _assert_numeric_accepted(_annotated_price_schema(), "rows", _NUMERIC_CASES[case], _priced())
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@_ON_POSTGRESQL
+@pytest.mark.parametrize(
+    "case",
+    [name for name in _ANNOTATED_NUMERIC if _NUMERIC_CASES[name].refused_on_pg],
+)
+def test_unbounded_decimal_annotation_refuses_what_postgresql_cannot_format(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The annotation's filter refuses a value past PostgreSQL's numeric format before SQL."""
+    _assert_numeric_refused(
+        _annotated_price_schema(),
+        "rows",
+        _NUMERIC_CASES[case],
+        record_compiled_sql,
+    )
+
+
+class _ZoneCase(NamedTuple):
+    """One time-zone setting, its stored stamps, a matching control and the value it sends."""
+
+    zone: str
+    use_tz: bool
+    stamp: str
+    other_stamp: str
+    control: str
+    value: str
+    #: The rows (``one``, ``other``) PostgreSQL answers ``value`` with.
+    postgresql_labels: tuple[str, ...]
+
+
+_ZONE_CASES = {
+    "tokyo-naive-year-one": _ZoneCase(
+        zone="Asia/Tokyo",
+        use_tz=True,
+        stamp="2021-06-15T09:30:00+00:00",
+        other_stamp="2021-06-16T09:30:00+00:00",
+        control="2021-06-15T18:30:00",
+        value="0001-01-01T00:00:00",
+        postgresql_labels=(),
+    ),
+    "aware-without-tz": _ZoneCase(
+        zone="UTC",
+        use_tz=False,
+        stamp="2021-06-15T09:30:00",
+        other_stamp="2021-06-16T09:30:00",
+        control="2021-06-15T09:30:00",
+        value="2021-06-15T09:30:00+00:00",
+        postgresql_labels=("one",),
+    ),
+}
+
+
+def _zone_payload(
+    case: _ZoneCase,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str], DjangoSchema, dict[str, models.ScalarSpecimen]]:
+    """Seed two stamps under ``case``'s settings, check its control, post its value."""
+    schema = _shipped_schema()
+    root = "allScalarSpecimens"
+    with override_settings(TIME_ZONE=case.zone, USE_TZ=case.use_tz), timezone.override(case.zone):
+        one = _specimen("one", stamp=datetime.datetime.fromisoformat(case.stamp))
+        other = _specimen("other", stamp=datetime.datetime.fromisoformat(case.other_stamp))
+        assert _post(
+            schema,
+            root,
+            _where(schema, root, ("occurred_at", "exact"), case.control),
+        ) == _expected(root, [one])
+        sqls = record_compiled_sql()
+        payload = _post(schema, root, _where(schema, root, ("occurred_at", "exact"), case.value))
+    return payload, sqls, schema, {"one": one, "other": other}
+
+
+@pytest.mark.django_db
+@_OFF_POSTGRESQL
+@pytest.mark.parametrize("case", _ZONE_CASES)
 def test_shipped_datetime_bindability_reads_the_actual_timezone_settings(
     case: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """The same real occurredAt input honors Tokyo's naive projection and USE_TZ=False aware refusal."""
-    schema = _shipped_schema()
-    root = "allScalarSpecimens"
-    zone = "Asia/Tokyo" if case == "tokyo-naive-year-one" else "UTC"
-    use_tz = case == "tokyo-naive-year-one"
-    with override_settings(TIME_ZONE=zone, USE_TZ=use_tz), timezone.override(zone):
-        stamp = datetime.datetime.fromisoformat(
-            "2021-06-15T09:30:00+00:00" if use_tz else "2021-06-15T09:30:00",
-        )
-        one = _specimen("one", stamp=stamp)
-        other_stamp = datetime.datetime.fromisoformat(
-            "2021-06-16T09:30:00+00:00" if use_tz else "2021-06-16T09:30:00",
-        )
-        _specimen("other", stamp=other_stamp)
-        control = "2021-06-15T18:30:00" if use_tz else "2021-06-15T09:30:00"
-        assert _post(
-            schema,
-            root,
-            _where(schema, root, ("occurred_at", "exact"), control),
-        ) == _expected(root, [one])
-        value = "0001-01-01T00:00:00" if use_tz else "2021-06-15T09:30:00+00:00"
-        sqls = record_compiled_sql()
-        payload = _post(schema, root, _where(schema, root, ("occurred_at", "exact"), value))
-        if connection.vendor == "postgresql":
-            assert payload == _expected(root, [] if use_tz else [one])
-        else:
-            _assert_unbindable(payload, root, "occurred_at")
-            _assert_no_specimen_sql(sqls)
+    """The same real occurredAt input honors Tokyo's naive projection and USE_TZ=False aware refusal.
+
+    SQLite refuses each value before specimen SQL; PostgreSQL's answers are
+    ``test_shipped_datetime_values_bind_on_postgresql_under_the_same_settings``.
+    """
+    payload, sqls, schema, _rows = _zone_payload(_ZONE_CASES[case], record_compiled_sql)
+    _assert_unbindable(payload, schema, "allScalarSpecimens", "occurred_at")
+    _assert_no_specimen_sql(sqls)
+
+
+@pytest.mark.django_db
+@_ON_POSTGRESQL
+@pytest.mark.parametrize("case", _ZONE_CASES)
+def test_shipped_datetime_values_bind_on_postgresql_under_the_same_settings(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL binds both values: year one in Tokyo matches no row, the aware stamp its row."""
+    selected = _ZONE_CASES[case]
+    payload, _sqls, _schema, rows = _zone_payload(selected, record_compiled_sql)
+    kept = [rows[label] for label in selected.postgresql_labels]
+    assert payload == _expected("allScalarSpecimens", kept), payload

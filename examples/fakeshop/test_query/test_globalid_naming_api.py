@@ -434,12 +434,17 @@ _ITEM_WRITES: dict[
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", list(_ITEM_WRITES), ids=list(_ITEM_WRITES))
+@pytest.mark.parametrize(
+    ("flavor", "updates"),
+    [(flavor, flavor.endswith("-update")) for flavor in _ITEM_WRITES],
+    ids=list(_ITEM_WRITES),
+)
 @pytest.mark.usefixtures("renaming_schema")
-def test_item_write_by_emitted_ids_targets_the_named_rows(
-    flavor: str,
-) -> None:
-    """Each flavor writes ``RenamedWidget`` under the category its ``ApiCategoryType`` id names."""
+def test_item_write_by_emitted_ids_targets_the_named_rows(flavor: str, *, updates: bool) -> None:
+    """Each flavor writes ``RenamedWidget`` under the category its ``ApiCategoryType`` id names.
+
+    An update rewrites the item its id names; a create adds a row beside it.
+    """
     seed_data(1)
     create_users(1)
     item = _first_item()
@@ -451,8 +456,7 @@ def test_item_write_by_emitted_ids_targets_the_named_rows(
     assert data == {next(iter(data)): {"errors": []}}
     written = models.Item.objects.get(name="RenamedWidget")
     assert written.category_id == target.pk
-    if flavor.endswith("-update"):
-        assert written.pk == item.pk
+    assert (written.pk == item.pk) is updates
 
 
 @pytest.mark.django_db(transaction=True)

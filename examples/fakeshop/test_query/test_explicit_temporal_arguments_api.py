@@ -29,8 +29,6 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     graphql_payload,
-    json_at,
-    json_list,
     json_object,
 )
 from strawberry import relay
@@ -57,6 +55,16 @@ _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": 
 _NAIVE_DATE_WARNING = pytest.mark.filterwarnings(
     "ignore:DateTimeField .* received a naive datetime:RuntimeWarning",
 )
+_ON_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="the verdict PostgreSQL's binding gives",
+)
+_OFF_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="the verdict SQLite's binding gives",
+)
+#: The row a ``2021-06-15`` date control selects under each zone.
+_CONTROL_MIDNIGHT = {"UTC": ("midnight-utc",), "Asia/Tokyo": ("midnight-tokyo",)}
 
 
 _MOUNT = SchemaMount(__name__, "graphql-calendar-search/")
@@ -417,7 +425,12 @@ def _schema() -> tuple[DjangoSchema, type[DjangoType]]:
     )
 
 
-def _post(schema: DjangoSchema, root: str, arguments: Mapping[str, object]) -> JSONObject:
+def _document(
+    schema: DjangoSchema,
+    root: str,
+    arguments: Mapping[str, object],
+) -> tuple[str, JSONObject]:
+    """The document posting ``arguments`` to ``root`` as ``rows``, and its variables."""
     query = schema._schema.query_type
     assert query is not None
     definition = schema.get_type_by_name(query.name)
@@ -439,6 +452,11 @@ def _post(schema: DjangoSchema, root: str, arguments: Mapping[str, object]) -> J
         f"query({', '.join(definitions)}) {{ rows: {root_name}({', '.join(supplied)}) "
         "{ id label } }"
     )
+    return document, variables
+
+
+def _post(schema: DjangoSchema, root: str, arguments: Mapping[str, object]) -> JSONObject:
+    document, variables = _document(schema, root, arguments)
     with _MOUNT.serving(schema):
         return graphql_payload(
             document,
@@ -466,15 +484,28 @@ def _expected(
     }
 
 
-def _assert_refusal(payload: JSONObject, form_key: str) -> None:
-    assert payload["data"] is None, payload
-    assert len(json_list(payload, "errors")) == 1
-    assert json_at(payload, "errors", 0, "path") == ["rows"]
-    assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
-    assert json_at(payload, "errors", 0, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {form_key: _UNBINDABLE},
-    }
+def _assert_refusal(
+    payload: JSONObject,
+    form_key: str,
+    posted: tuple[DjangoSchema, str, Mapping[str, object]],
+) -> None:
+    """Assert ``payload`` is the one unbindable ``FILTER_INVALID`` error keyed ``form_key``.
+
+    ``posted`` is the ``_post`` call's schema, root and arguments, read for where ``rows``
+    opens in its document.
+    """
+    document, _variables = _document(*posted)
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": document.index("rows:") + 1}],
+                "path": ["rows"],
+                "extensions": {"code": "FILTER_INVALID", "errors": {form_key: _UNBINDABLE}},
+            },
+        ],
+    }, payload
 
 
 def _root_sql(sqls: Sequence[str]) -> list[str]:
@@ -798,13 +829,13 @@ def test_generated_year_csv_search_uses_each_original_date_or_datetime_lookup(
     schema, row_type = _schema()
     selected = _YEAR_SEARCH[case]
     with override_settings(TIME_ZONE="UTC", USE_TZ=True), timezone.override("UTC"):
-        if not selected.labels:
-            assert _post(schema, "year_search", {selected.argument: "2020"}) == _expected(
-                schema,
-                row_type,
-                rows,
-                ("mid-2020",),
-            )
+        # The control: an empty answer below is the value's, not a broken search's.
+        assert _post(schema, "year_search", {"datetime_years_csv": "2020"}) == _expected(
+            schema,
+            row_type,
+            rows,
+            ("mid-2020",),
+        )
         sqls = record_compiled_sql()
         payload = _post(schema, "year_search", {selected.argument: selected.value})
     assert payload == _expected(schema, row_type, rows, selected.labels), payload
@@ -824,7 +855,7 @@ def test_generated_temporal_year_values_are_refused_under_their_original_form_ke
     with override_settings(TIME_ZONE="UTC", USE_TZ=True), timezone.override("UTC"):
         sqls = record_compiled_sql()
         payload = _post(schema, "year_values", selected.arguments)
-    _assert_refusal(payload, selected.form_key)
+    _assert_refusal(payload, selected.form_key, (schema, "year_values", selected.arguments))
     assert _root_sql(sqls) == [], sqls
 
 
@@ -839,13 +870,13 @@ def test_generated_year_arguments_keep_their_bindable_calendar_controls(
     schema, row_type = _schema()
     arguments, labels = _YEAR_ACCEPTED[case]
     with override_settings(TIME_ZONE="UTC", USE_TZ=True), timezone.override("UTC"):
-        if not labels:
-            assert _post(schema, "year_values", {"date_years": ["2020"]}) == _expected(
-                schema,
-                row_type,
-                rows,
-                ("mid-2020",),
-            )
+        # The control: an empty answer below is the value's, not a broken filter's.
+        assert _post(schema, "year_values", {"date_years": ["2020"]}) == _expected(
+            schema,
+            row_type,
+            rows,
+            ("mid-2020",),
+        )
         sqls = record_compiled_sql()
         payload = _post(schema, "year_values", arguments)
     assert payload == _expected(schema, row_type, rows, labels), payload
@@ -865,23 +896,50 @@ def test_a_declared_pk_filter_matches_only_its_integer_key(
     assert len(_root_sql(sqls)) == 1, sqls
 
 
-@pytest.mark.django_db
-@_NAIVE_DATE_WARNING
-def test_a_datetime_year_bound_checks_the_actual_tokyo_projection(
+def _tokyo_year_bound_payload(
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Datetime year one's computed Tokyo bound is refused on SQLite while PostgreSQL binds it."""
+) -> tuple[
+    JSONObject,
+    list[str],
+    DjangoSchema,
+    type[DjangoType],
+    dict[str, scalar_models.ScalarSpecimen],
+]:
+    """Post ``datetime_year_gt: 1`` under Tokyo, its computed bound in year one."""
     rows = _year_rows()
     schema, row_type = _schema()
     with override_settings(TIME_ZONE="Asia/Tokyo", USE_TZ=True), timezone.override("Asia/Tokyo"):
         sqls = record_compiled_sql()
         payload = _post(schema, "year_values", {"datetime_year_gt": "1"})
-    if connection.vendor == "postgresql":
-        assert payload == _expected(schema, row_type, rows, tuple(rows)), payload
-        assert len(_root_sql(sqls)) == 1, sqls
-    else:
-        _assert_refusal(payload, "occurred_at__year__gt")
-        assert _root_sql(sqls) == [], sqls
+    return payload, sqls, schema, row_type, rows
+
+
+@pytest.mark.django_db
+@_NAIVE_DATE_WARNING
+@_OFF_POSTGRESQL
+def test_a_datetime_year_bound_checks_the_actual_tokyo_projection(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Datetime year one's computed Tokyo bound is refused on SQLite before row SQL."""
+    payload, sqls, schema, _row_type, _rows = _tokyo_year_bound_payload(record_compiled_sql)
+    _assert_refusal(
+        payload,
+        "occurred_at__year__gt",
+        (schema, "year_values", {"datetime_year_gt": "1"}),
+    )
+    assert _root_sql(sqls) == [], sqls
+
+
+@pytest.mark.django_db
+@_NAIVE_DATE_WARNING
+@_ON_POSTGRESQL
+def test_a_datetime_year_bound_in_tokyo_binds_on_postgresql(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL binds the same computed Tokyo bound and keeps every row after year one."""
+    payload, sqls, schema, row_type, rows = _tokyo_year_bound_payload(record_compiled_sql)
+    assert payload == _expected(schema, row_type, rows, tuple(rows)), payload
+    assert len(_root_sql(sqls)) == 1, sqls
 
 
 @pytest.mark.django_db
@@ -916,30 +974,60 @@ def test_datetime_arguments_on_date_columns_are_checked_after_upstream_cleaning(
     with override_settings(TIME_ZONE="UTC", USE_TZ=True), timezone.override("UTC"):
         sqls = record_compiled_sql()
         payload = _post(schema, "calendar_dates", selected.arguments)
-    _assert_refusal(payload, selected.form_key)
+    _assert_refusal(payload, selected.form_key, (schema, "calendar_dates", selected.arguments))
     assert _root_sql(sqls) == [], sqls
 
 
 @pytest.mark.django_db
 @_NAIVE_DATE_WARNING
-@pytest.mark.parametrize("case", _OTHER_CROSS_REFUSALS)
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, marks=[] if selected.pg_labels is None else [_OFF_POSTGRESQL])
+        for case, selected in _OTHER_CROSS_REFUSALS.items()
+    ],
+)
 def test_calendar_arguments_obey_their_original_columns_and_date_transforms(
     case: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """Each original cross-kind declaration binds after Django's conversion, or refuses its own key."""
-    rows = _cross_kind_rows()
-    schema, row_type = _schema()
+    """Each original cross-kind declaration the database cannot bind refuses its own key.
+
+    Every case refuses on SQLite; PostgreSQL refuses the date transforms and binds the
+    rest, its rows being
+    ``test_calendar_arguments_bind_after_djangos_conversion_on_postgresql``.
+    """
+    _cross_kind_rows()
+    schema, _row_type = _schema()
     selected = _OTHER_CROSS_REFUSALS[case]
     with override_settings(TIME_ZONE=selected.zone, USE_TZ=True), timezone.override(selected.zone):
         sqls = record_compiled_sql()
         payload = _post(schema, "calendar_dates", selected.arguments)
-    if connection.vendor == "postgresql" and selected.pg_labels is not None:
-        assert payload == _expected(schema, row_type, rows, selected.pg_labels), payload
-        assert len(_root_sql(sqls)) == 1, sqls
-    else:
-        _assert_refusal(payload, selected.form_key)
-        assert _root_sql(sqls) == [], sqls
+    _assert_refusal(payload, selected.form_key, (schema, "calendar_dates", selected.arguments))
+    assert _root_sql(sqls) == [], sqls
+
+
+@pytest.mark.django_db
+@_NAIVE_DATE_WARNING
+@_ON_POSTGRESQL
+@pytest.mark.parametrize(
+    "case",
+    [case for case, selected in _OTHER_CROSS_REFUSALS.items() if selected.pg_labels is not None],
+)
+def test_calendar_arguments_bind_after_djangos_conversion_on_postgresql(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL binds a cross-kind date after Django's conversion and keeps its real rows."""
+    rows = _cross_kind_rows()
+    schema, row_type = _schema()
+    selected = _OTHER_CROSS_REFUSALS[case]
+    assert selected.pg_labels is not None
+    with override_settings(TIME_ZONE=selected.zone, USE_TZ=True), timezone.override(selected.zone):
+        sqls = record_compiled_sql()
+        payload = _post(schema, "calendar_dates", selected.arguments)
+    assert payload == _expected(schema, row_type, rows, selected.pg_labels), payload
+    assert len(_root_sql(sqls)) == 1, sqls
 
 
 @pytest.mark.django_db
@@ -955,25 +1043,29 @@ def test_bindable_calendar_arguments_keep_their_matching_datetime_rows(
     selected = _OTHER_CROSS_ACCEPTED[case]
     assert selected.pg_labels is not None
     with override_settings(TIME_ZONE=selected.zone, USE_TZ=True), timezone.override(selected.zone):
-        if not selected.pg_labels:
-            assert _post(schema, "calendar_dates", {"instant_date": "2021-06-15"}) == _expected(
-                schema,
-                row_type,
-                rows,
-                ("midnight-utc",),
-            )
+        # The control: an empty answer below is the value's, not a broken filter's.
+        assert _post(schema, "calendar_dates", {"instant_date": "2021-06-15"}) == _expected(
+            schema,
+            row_type,
+            rows,
+            _CONTROL_MIDNIGHT[selected.zone],
+        )
         sqls = record_compiled_sql()
         payload = _post(schema, "calendar_dates", selected.arguments)
     assert payload == _expected(schema, row_type, rows, selected.pg_labels), payload
     assert len(_root_sql(sqls)) == 1, sqls
 
 
-@pytest.mark.django_db
-@_NAIVE_DATE_WARNING
-def test_an_empty_consumer_queryset_still_checks_its_date_filter_value(
+_YEAR_ONE_ON_AN_EMPTY_ROOT = {"instant_date": "0001-01-01", "empty_root": True}
+
+
+def _empty_root_payload(
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """A consumer's ``none()`` cannot hide SQLite's refusal of a Tokyo midnight in year one."""
+) -> tuple[JSONObject, list[str], DjangoSchema]:
+    """Post a Tokyo midnight in year one to a consumer root that answers ``none()``.
+
+    A bindable date's control answers the empty root first.
+    """
     _cross_kind_rows()
     schema, _row_type = _schema()
     with override_settings(TIME_ZONE="Asia/Tokyo", USE_TZ=True), timezone.override("Asia/Tokyo"):
@@ -983,15 +1075,31 @@ def test_an_empty_consumer_queryset_still_checks_its_date_filter_value(
             "calendar_dates",
             {"instant_date": "2021-06-15", "empty_root": True},
         ) == {"data": {"rows": []}}
-        payload = _post(
-            schema,
-            "calendar_dates",
-            {"instant_date": "0001-01-01", "empty_root": True},
-        )
-    if connection.vendor == "postgresql":
-        assert payload == {"data": {"rows": []}}, payload
-    else:
-        _assert_refusal(payload, "on_instant")
+        payload = _post(schema, "calendar_dates", _YEAR_ONE_ON_AN_EMPTY_ROOT)
+    return payload, sqls, schema
+
+
+@pytest.mark.django_db
+@_NAIVE_DATE_WARNING
+@_OFF_POSTGRESQL
+def test_an_empty_consumer_queryset_still_checks_its_date_filter_value(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A consumer's ``none()`` cannot hide SQLite's refusal of a Tokyo midnight in year one."""
+    payload, sqls, schema = _empty_root_payload(record_compiled_sql)
+    _assert_refusal(payload, "on_instant", (schema, "calendar_dates", _YEAR_ONE_ON_AN_EMPTY_ROOT))
+    assert _root_sql(sqls) == [], sqls
+
+
+@pytest.mark.django_db
+@_NAIVE_DATE_WARNING
+@_ON_POSTGRESQL
+def test_an_empty_consumer_queryset_answers_no_row_where_postgresql_binds_the_date(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL binds the same date, so the consumer's ``none()`` answers no row and no SQL."""
+    payload, sqls, _schema_used = _empty_root_payload(record_compiled_sql)
+    assert payload == {"data": {"rows": []}}, payload
     assert _root_sql(sqls) == [], sqls
 
 
@@ -1023,25 +1131,46 @@ def test_a_datetime_argument_on_a_time_column_matches_its_cleaned_clock(
     assert len(_root_sql(sqls)) == 1, sqls
 
 
-@pytest.mark.django_db
-def test_a_string_datetime_bound_uses_upstream_fractional_offset_parsing(
+_HALF_SECOND_OFFSET = {"upper_text": "2021-06-15T10:30:00+01:00:00.500000"}
+
+
+def _half_second_offset_payload(
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """The form's half-second offset moves its upper bound before the matching row, or PG refuses it."""
+) -> tuple[
+    JSONObject,
+    list[str],
+    DjangoSchema,
+    type[DjangoType],
+    dict[str, scalar_models.ScalarSpecimen],
+]:
+    """Post an upper bound whose offset carries half a second, after a whole-offset control."""
     rows = _calendar_rows()
     schema, row_type = _schema()
     with override_settings(TIME_ZONE="UTC", USE_TZ=True), timezone.override("UTC"):
         ordinary = _post(schema, "before_text", {"upper_text": "2021-06-15T10:30:00+01:00"})
         assert ordinary == _expected(schema, row_type, rows, ("early", "match")), ordinary
         sqls = record_compiled_sql()
-        payload = _post(
-            schema,
-            "before_text",
-            {"upper_text": "2021-06-15T10:30:00+01:00:00.500000"},
-        )
-    if connection.vendor == "postgresql":
-        _assert_refusal(payload, "taken_between")
-        assert _root_sql(sqls) == [], sqls
-    else:
-        assert payload == _expected(schema, row_type, rows, ("early",)), payload
-        assert len(_root_sql(sqls)) == 1, sqls
+        payload = _post(schema, "before_text", _HALF_SECOND_OFFSET)
+    return payload, sqls, schema, row_type, rows
+
+
+@pytest.mark.django_db
+@_OFF_POSTGRESQL
+def test_a_string_datetime_bound_uses_upstream_fractional_offset_parsing(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The form's half-second offset moves its upper bound before the matching row."""
+    payload, sqls, schema, row_type, rows = _half_second_offset_payload(record_compiled_sql)
+    assert payload == _expected(schema, row_type, rows, ("early",)), payload
+    assert len(_root_sql(sqls)) == 1, sqls
+
+
+@pytest.mark.django_db
+@_ON_POSTGRESQL
+def test_a_string_datetime_bound_with_a_fractional_offset_is_refused_on_postgresql(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """PostgreSQL cannot bind the half-second offset: the bound is refused before row SQL."""
+    payload, sqls, schema, _row_type, _rows = _half_second_offset_payload(record_compiled_sql)
+    _assert_refusal(payload, "taken_between", (schema, "before_text", _HALF_SECOND_OFFSET))
+    assert _root_sql(sqls) == [], sqls

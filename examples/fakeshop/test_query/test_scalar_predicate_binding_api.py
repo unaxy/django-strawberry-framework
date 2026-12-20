@@ -22,7 +22,7 @@ import datetime
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from decimal import Decimal
-from typing import NamedTuple, TypeVar
+from typing import Annotated, NamedTuple, TypeVar
 
 import django_filters
 import pytest
@@ -95,6 +95,7 @@ _MOUNT = SchemaMount(
 )
 urlpatterns = _MOUNT.urlpatterns
 _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": "invalid"}]
+_NOT_A_NUMBER = [{"message": "Enter a number.", "code": "invalid"}]
 _NAIVE_DATE_WARNING = pytest.mark.filterwarnings(
     "ignore:DateTimeField .* received a naive datetime:RuntimeWarning",
 )
@@ -176,15 +177,51 @@ def _expected(labels: Sequence[str]) -> JSONObject:
     return {"data": {"rows": [{"label": label} for label in labels]}}
 
 
-def _refusal(payload: JSONObject, key: str) -> None:
-    assert payload["data"] is None, payload
-    assert len(json_list(payload, "errors")) == 1, payload
-    assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
-    assert json_at(payload, "errors", 0, "path") == ["rows"]
-    assert json_at(payload, "errors", 0, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {key: _UNBINDABLE},
+def _invalid_filter(key: str, errors: Sequence[object], *, column: int) -> JSONObject:
+    """The whole ``FILTER_INVALID`` payload a ``rows`` opened at ``column`` answers."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": column}],
+                "path": ["rows"],
+                "extensions": {"code": "FILTER_INVALID", "errors": {key: list(errors)}},
+            },
+        ],
     }
+
+
+def _globalid_invalid(message: str, *, column: int) -> JSONObject:
+    """The whole ``GLOBALID_INVALID`` payload a ``rows`` opened at ``column`` answers."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": message,
+                "locations": [{"line": 1, "column": column}],
+                "path": ["rows"],
+                "extensions": {"code": "GLOBALID_INVALID"},
+            },
+        ],
+    }
+
+
+def _not_a_key(global_id: str, model_name: str) -> str:
+    """The message refusing ``global_id`` whose node id ``model_name``'s key cannot hold."""
+    return (
+        f"Invalid GlobalID: {global_id!r} carries a node id that is not a valid "
+        f"{model_name} key value."
+    )
+
+
+def _refusal(payload: JSONObject, key: str, *, column: int = 24) -> None:
+    """Assert ``payload`` is the one unbindable ``FILTER_INVALID`` error keyed ``key``.
+
+    ``column`` is where ``rows`` opens in the posted document: ``_post``'s own document
+    without ``times`` by default.
+    """
+    assert payload == _invalid_filter(key, _UNBINDABLE, column=column), payload
 
 
 @pytest.mark.django_db
@@ -453,21 +490,11 @@ class _ChildCustomizingSpecimenFilter(FilterSet):
         return queryset
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("members", "labels"),
-    [
-        pytest.param([str(2**70)], None, id="member-past-int64-refused"),
-        pytest.param(["8", str(2**70)], None, id="mixed-list-refused"),
-        pytest.param(["8", "3"], ("mid-2020", "new-year-2021"), id="in-range-matches"),
-    ],
-)
-def test_project_integer_transform_members_bind_as_the_transform_output(
+def _plus_one_payload(
     members: list[str],
-    labels: tuple[str, ...] | None,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Project integer transforms keep their matching rows and refuse an overflowing member."""
+) -> tuple[JSONObject, list[str]]:
+    """Post ``members`` to a ``plus_one__in`` filter over ``signed_big`` (7 on two rows)."""
     rows = _integer_rows()
     scalar_models.ScalarSpecimen.objects.filter(
         pk__in=[saved_pk(rows["mid-2020"]), saved_pk(rows["new-year-2021"])],
@@ -481,13 +508,35 @@ def test_project_integer_transform_members_bind_as_the_transform_output(
 
         schema = _scalar_holder(PlusOneFilter)
         sqls = record_compiled_sql()
-        payload = _post(schema, {"signed_big": {"plus_one_in": members}})
-    if labels is None:
-        _refusal(payload, "signed_big__plus_one__in")
-        assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
-    else:
-        assert payload == _expected(labels), payload
-        assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+        return _post(schema, {"signed_big": {"plus_one_in": members}}), sqls
+
+
+@pytest.mark.django_db
+def test_project_integer_transform_members_bind_as_the_transform_output(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Project integer transform members in the output's range keep their matching rows."""
+    payload, sqls = _plus_one_payload(["8", "3"], record_compiled_sql)
+    assert payload == _expected(("mid-2020", "new-year-2021")), payload
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "members",
+    [
+        pytest.param([str(2**70)], id="member-past-int64"),
+        pytest.param(["8", str(2**70)], id="mixed-list"),
+    ],
+)
+def test_project_integer_transform_refuses_a_member_past_its_output_range(
+    members: list[str],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A member the transform's ``BigIntegerField`` output cannot hold is refused before SQL."""
+    payload, sqls = _plus_one_payload(members, record_compiled_sql)
+    _refusal(payload, "signed_big__plus_one__in")
+    assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
 @pytest.mark.django_db
@@ -525,30 +574,21 @@ def test_project_transform_without_a_backend_range_keeps_its_integer_members(
                 fields = {"signed_big": ["plus_one_unranged__in"]}
 
         schema = _scalar_holder(UnrangedFilter)
-        if not labels:
-            assert _post(schema, {"signed_big": {"plus_one_unranged_in": ["8"]}}) == _expected(
-                ("mid-2020", "new-year-2021"),
-            )
+        # The in-range control: an empty answer below is the member's, not a broken filter's.
+        assert _post(schema, {"signed_big": {"plus_one_unranged_in": ["8"]}}) == _expected(
+            ("mid-2020", "new-year-2021"),
+        )
         sqls = record_compiled_sql()
         payload = _post(schema, {"signed_big": {"plus_one_unranged_in": members}})
     assert payload == _expected(labels), payload
     assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("years", "labels"),
-    [
-        pytest.param(["2021"], ("new-year-2021", "mid-2021"), id="in-range-matches"),
-        pytest.param([_PAST_INT64], None, id="own-member-past-int64-refused"),
-    ],
-)
-def test_a_queryset_annotations_constant_does_not_refuse_the_filters_year(
+def _annotated_year_payload(
     years: list[str],
-    labels: tuple[str, ...] | None,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Only the filter's own integer member is checked, not its annotation's fixed -1 constant."""
+) -> tuple[JSONObject, list[str]]:
+    """Post ``years`` to a ``day__year__in`` list over a ``Case`` annotation holding ``-1``."""
     _integer_rows()
 
     class AnnotatedYearFilter(FilterSet):
@@ -568,13 +608,27 @@ def test_a_queryset_annotations_constant_does_not_refuse_the_filters_year(
 
     schema = _scalar_holder(AnnotatedYearFilter, annotated)
     sqls = record_compiled_sql()
-    payload = _post(schema, {"day_years_among": {"in_": years}})
-    if labels is None:
-        _refusal(payload, "day_years_among")
-        assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
-    else:
-        assert payload == _expected(labels), payload
-        assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+    return _post(schema, {"day_years_among": {"in_": years}}), sqls
+
+
+@pytest.mark.django_db
+def test_a_queryset_annotations_constant_does_not_refuse_the_filters_year(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Only the filter's own integer member is checked, not its annotation's fixed -1 constant."""
+    payload, sqls = _annotated_year_payload(["2021"], record_compiled_sql)
+    assert payload == _expected(("new-year-2021", "mid-2021")), payload
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+
+
+@pytest.mark.django_db
+def test_a_queryset_annotations_year_refuses_its_own_member_past_int64(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The filter's own member past the 64-bit range is refused before any statement."""
+    payload, sqls = _annotated_year_payload([_PAST_INT64], record_compiled_sql)
+    _refusal(payload, "day_years_among")
+    assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
 class _QuerysetIntegerPathFilter(FilterSet):
@@ -833,7 +887,7 @@ def test_a_typed_decimal_past_a_queryset_paths_year_is_refused_without_being_con
         "query($number: Decimal!) { rows(filter: { %s }) { label } }" % criteria,
         {"number": "-1e999999999999999999"},
     )
-    _refusal(payload, key)
+    _refusal(payload, key, column=28)
     assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
@@ -974,50 +1028,58 @@ def test_a_declared_list_over_an_integer_annotation_compares_its_members_as_its_
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("criteria", "labels"),
+    ("criteria", "labels", "statements"),
     [
         pytest.param(
             'annotatedAmong: { in: ["-1e999999999999999999", "7"] }',
             ("kept",),
+            1,
             id="integer-member-held",
         ),
         pytest.param(
             f'annotatedAmong: {{ in: ["{_PAST_INT64}", "1.5"] }}',
             (),
+            0,
             id="integer-members-naming-no-row-drop",
         ),
         pytest.param(
             f'annotatedSpan: {{ range: {{ start: "{_BEFORE_INT64}", end: "8" }} }}',
             ("kept",),
+            1,
             id="integer-range-below-the-column",
         ),
         pytest.param(
             f'annotatedSpan: {{ range: {{ start: "8", end: "{_PAST_INT64}" }} }}',
             ("child",),
+            1,
             id="integer-range-past-the-column",
         ),
         pytest.param(
             'datedYearsAmong: { yearIn: ["2026"] }',
             ("kept", "child"),
+            1,
             id="transform-member",
         ),
         pytest.param(
             'datedYearsAmong: { yearIn: ["2026.5"] }',
             ("kept", "child"),
+            1,
             id="transform-fraction-as-the-column",
         ),
         pytest.param(
             f'parentsAmong: {{ in: ["{_PAST_INT64}"] }}',
             (),
+            0,
             id="alias-member-naming-no-row-drops",
         ),
-        pytest.param('namesAmong: { in: ["  kept  "] }', ("kept",), id="text-member-stripped"),
-        pytest.param('costsAmong: { in: ["10.50"] }', ("kept",), id="decimal-member"),
+        pytest.param('namesAmong: { in: ["  kept  "] }', ("kept",), 1, id="text-member-stripped"),
+        pytest.param('costsAmong: { in: ["10.50"] }', ("kept",), 1, id="decimal-member"),
     ],
 )
 def test_a_declared_list_or_range_over_a_queryset_path_compares_as_that_queryset_does(
     criteria: str,
     labels: tuple[str, ...],
+    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """Members and bounds over a path only the queryset resolves read its output field.
@@ -1028,7 +1090,8 @@ def test_a_declared_list_or_range_over_a_queryset_path_compares_as_that_queryset
     the range widens, a ``year__in`` over ``d`` compares the transform's integers as the
     column's would (a fraction truncated, as Django truncates it), a list over the alias
     compares its target key, dropping a member past it, and a text member over ``named``
-    (``label``) is stripped as the column's is. Each runs one statement.
+    (``label``) is stripped as the column's is. Each runs one statement, none where every
+    member drops.
     """
     sqls = record_compiled_sql()
     payload = _post_typed_queryset_path(
@@ -1036,24 +1099,46 @@ def test_a_declared_list_or_range_over_a_queryset_path_compares_as_that_queryset
         {},
     )
     assert payload == _expected(labels), payload
-    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == (1 if labels else 0), sqls
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == statements, sqls
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("criteria", "key"),
+    ("criteria", "key", "refusal"),
     [
-        pytest.param('annotatedAmong: { in: ["abc"] }', "annotated_among", id="integer-member"),
+        pytest.param(
+            'annotatedAmong: { in: ["abc"] }',
+            "annotated_among",
+            _NOT_A_NUMBER,
+            id="integer-member",
+        ),
         pytest.param(
             'annotatedSpan: { range: { start: "abc", end: "8" } }',
             "annotated_span",
+            _NOT_A_NUMBER,
             id="integer-bound",
         ),
-        pytest.param('datedYearsAmong: { yearIn: ["abc"] }', "dated_years_among", id="transform"),
-        pytest.param('parentsAmong: { in: ["abc"] }', "parents_among", id="alias-key"),
+        pytest.param(
+            'datedYearsAmong: { yearIn: ["abc"] }',
+            "dated_years_among",
+            _NOT_A_NUMBER,
+            id="transform",
+        ),
+        pytest.param(
+            'parentsAmong: { in: ["abc"] }',
+            "parents_among",
+            _NOT_A_NUMBER,
+            id="alias-key",
+        ),
         pytest.param(
             'costsAmong: { in: ["1e60"] }',
             "costs_among",
+            [
+                {
+                    "message": "Ensure this value is less than or equal to 1e+50.",
+                    "code": "max_value",
+                },
+            ],
             id="decimal-past-the-number-cap",
         ),
     ],
@@ -1061,6 +1146,7 @@ def test_a_declared_list_or_range_over_a_queryset_path_compares_as_that_queryset
 def test_a_value_a_queryset_path_cannot_hold_is_its_form_error(
     criteria: str,
     key: str,
+    refusal: Sequence[object],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A value the path's output cannot hold is its form error, before any statement.
@@ -1075,16 +1161,7 @@ def test_a_value_a_queryset_path_cannot_hold_is_its_form_error(
         "{ rows(filter: { %s }) { label } }" % criteria,
         {},
     )
-    refusal = (
-        {"message": "Ensure this value is less than or equal to 1e+50.", "code": "max_value"}
-        if key == "costs_among"
-        else {"message": "Enter a number.", "code": "invalid"}
-    )
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {key: [refusal]},
-    }
+    assert payload == _invalid_filter(key, refusal, column=3), payload
     assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
@@ -1109,46 +1186,62 @@ def _kept_pk_after_seed() -> str:
     return str(saved_pk(kept))
 
 
+def _tag_node_payload(node_id: str | None) -> JSONObject:
+    """Post a ``tagNode`` id naming ``node_id``, or the tagged ``child``'s tag when ``None``."""
+    _ = _kept_pk_after_seed()
+    tag = scalar_models.ScalarSpecimenTag.objects.create(label="tagged")
+    _ = scalar_models.ScalarSpecimen.objects.filter(label="child").update(tag=tag)
+    global_id = to_base64("Anything", str(saved_pk(tag)) if node_id is None else node_id)
+    return _post_typed_queryset_path(
+        '{ rows(filter: { tagNode: { exact: "%s" } }) { label } }' % global_id,
+        {},
+        _typed_queryset_path_holder(),
+    )
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("node_id", "labels"),
-    [
-        pytest.param("tag", ("child",), id="key"),
-        pytest.param("abc", None, id="junk"),
-        pytest.param(_PAST_INT64, None, id="past-the-key"),
-    ],
-)
-def test_a_global_id_over_a_filtered_relation_alias_is_coerced_through_its_target_key(
-    node_id: str,
-    labels: tuple[str, ...] | None,
-) -> None:
+def test_a_global_id_over_a_filtered_relation_alias_is_coerced_through_its_target_key() -> None:
     """``tagNode`` names an alias into a model no type exposes: its node id is the target key's.
 
     ``vtag`` joins ``tag``, whose ``ScalarSpecimenTag`` no ``DjangoType`` of this schema
     exposes, so the id is coerced through that model's primary key, the column the alias
-    compares: one that key cannot hold is ``GLOBALID_INVALID``, never Django's
-    ``ValueError``.
+    compares, and the tag's key selects the tagged row.
     """
-    _ = _kept_pk_after_seed()
-    tag = scalar_models.ScalarSpecimenTag.objects.create(label="tagged")
-    _ = scalar_models.ScalarSpecimen.objects.filter(label="child").update(tag=tag)
-    global_id = to_base64("Anything", str(saved_pk(tag)) if node_id == "tag" else node_id)
-    schema = _typed_queryset_path_holder()
-    payload = _post_typed_queryset_path(
-        '{ rows(filter: { tagNode: { exact: "%s" } }) { label } }' % global_id,
-        {},
-        schema,
+    payload = _tag_node_payload(None)
+    assert payload == _expected(("child",)), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "node_id",
+    [pytest.param("abc", id="junk"), pytest.param(_PAST_INT64, id="past-the-key")],
+)
+def test_a_global_id_over_a_filtered_relation_alias_refuses_what_its_target_key_cannot_hold(
+    node_id: str,
+) -> None:
+    """A ``tagNode`` id the target key cannot hold is ``GLOBALID_INVALID``, never ``ValueError``."""
+    payload = _tag_node_payload(node_id)
+    expected = _globalid_invalid(
+        _not_a_key(to_base64("Anything", node_id), "ScalarSpecimenTag"),
+        column=3,
     )
-    if labels is not None:
-        assert payload == _expected(labels), payload
-        return
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions") == {"code": "GLOBALID_INVALID"}
+    assert payload == expected, payload
 
 
 def _child_pk_after_seed() -> str:
     _ = _kept_pk_after_seed()
     return str(saved_pk(scalar_models.ScalarSpecimen.objects.get(label="child")))
+
+
+def _offspring_payload(members: list[str]) -> JSONObject:
+    """Post ``members`` to ``offspringAmong``, ``"child"`` standing for the child's key."""
+    child_pk = _child_pk_after_seed()
+    sent = ", ".join(f'"{child_pk if member == "child" else member}"' for member in members)
+    return _post_typed_queryset_path(
+        "{ rows(filter: { offspringAmong: { in: [%s] } }) { label } }" % sent,
+        {},
+        _typed_queryset_path_holder(),
+    )
 
 
 @pytest.mark.django_db
@@ -1158,47 +1251,41 @@ def _child_pk_after_seed() -> str:
         pytest.param(["child"], ("kept",), id="key"),
         pytest.param(["child", "1.5", _PAST_INT64], ("kept",), id="members-naming-no-row-drop"),
         pytest.param([_PAST_INT64], (), id="every-member-drops"),
-        pytest.param(["abc"], None, id="junk"),
     ],
 )
 def test_a_declared_list_over_a_reverse_relation_alias_compares_the_related_key(
     members: list[str],
-    labels: tuple[str, ...] | None,
+    labels: tuple[str, ...],
 ) -> None:
     """``offspringAmong`` names a ``FilteredRelation`` alias of ``children``: the child's key.
 
     The alias is a reverse relation, answered as the model answers ``children``: each member
     is cleaned and compared as the child's primary key, so a member naming no integer row
-    drops and text no number spells is ``Enter a number.``, never Django's ``ValueError``.
+    drops.
     """
-    child_pk = _child_pk_after_seed()
-    sent = ", ".join(f'"{child_pk if member == "child" else member}"' for member in members)
-    payload = _post_typed_queryset_path(
-        "{ rows(filter: { offspringAmong: { in: [%s] } }) { label } }" % sent,
-        {},
-        _typed_queryset_path_holder(),
-    )
-    if labels is not None:
-        assert payload == _expected(labels), payload
-        return
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions") == {
-        "code": "FILTER_INVALID",
-        "errors": {"offspring_among": [{"message": "Enter a number.", "code": "invalid"}]},
-    }
+    payload = _offspring_payload(members)
+    assert payload == _expected(labels), payload
+
+
+@pytest.mark.django_db
+def test_a_declared_list_over_a_reverse_relation_alias_refuses_text_no_number_spells() -> None:
+    """Text no number spells is ``Enter a number.`` for the child's key, never ``ValueError``."""
+    payload = _offspring_payload(["abc"])
+    assert payload == _invalid_filter("offspring_among", _NOT_A_NUMBER, column=3), payload
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("members", "labels"),
+    ("members", "labels", "statements"),
     [
-        pytest.param(["-1e999999999999999999"], (), id="all-extreme-members-drop"),
-        pytest.param(["child", "-1e999999999999999999"], ("kept",), id="valid-and-extreme"),
+        pytest.param(["-1e999999999999999999"], (), 0, id="all-extreme-members-drop"),
+        pytest.param(["child", "-1e999999999999999999"], ("kept",), 1, id="valid-and-extreme"),
     ],
 )
 def test_a_reverse_alias_drops_extreme_negative_members_before_integer_conversion(
     members: list[str],
     labels: tuple[str, ...],
+    statements: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The real reverse alias compares its key without converting an enormous Decimal."""
@@ -1211,8 +1298,7 @@ def test_a_reverse_alias_drops_extreme_negative_members_before_integer_conversio
         _typed_queryset_path_holder(),
     )
     assert payload == _expected(labels), payload
-    if not labels:
-        assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == statements, sqls
 
 
 @pytest.mark.django_db
@@ -1271,37 +1357,39 @@ def test_a_continued_alias_with_implicit_exact_cleans_a_lone_range_bound() -> No
     }
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("leaf", "node_id", "labels"),
-    [
-        pytest.param("parentRefNode", "kept", ("child",), id="key-annotation"),
-        pytest.param("parentRefNode", _PAST_INT64, None, id="key-annotation-past-the-key"),
-    ],
-)
-def test_a_global_id_over_a_queryset_relation_path_is_coerced_through_the_related_key(
-    leaf: str,
-    node_id: str,
-    labels: tuple[str, ...] | None,
-) -> None:
-    """A ``GlobalIDFilter`` with no type to resolve compares its node id on the related key.
-
-    ``parent_ref`` annotates the ``parent`` key: the node id is coerced through the
-    parent's primary key, so one that key cannot hold is ``GLOBALID_INVALID``, as over the
-    model's own relation.
-    """
+def _parent_ref_payload(node_id: str | None) -> JSONObject:
+    """Post a ``parentRefNode`` id naming ``node_id``, or the ``kept`` parent when ``None``."""
     kept_pk = _kept_pk_after_seed()
-    named = kept_pk if node_id == "kept" else node_id
-    payload = _post_typed_queryset_path(
-        '{ rows(filter: { %s: { exact: "%s" } }) { label } }' % (leaf, to_base64("Any", named)),
+    named = kept_pk if node_id is None else node_id
+    return _post_typed_queryset_path(
+        '{ rows(filter: { parentRefNode: { exact: "%s" } }) { label } }' % to_base64("Any", named),
         {},
         _typed_queryset_path_holder(),
     )
-    if labels is not None:
-        assert payload == _expected(labels), payload
-        return
-    assert payload["data"] is None, payload
-    assert json_at(payload, "errors", 0, "extensions") == {"code": "GLOBALID_INVALID"}
+
+
+@pytest.mark.django_db
+def test_a_global_id_over_a_queryset_relation_path_is_coerced_through_the_related_key() -> None:
+    """A ``GlobalIDFilter`` with no type to resolve compares its node id on the related key.
+
+    ``parent_ref`` annotates the ``parent`` key: the node id is coerced through the
+    parent's primary key, so the parent's id selects its child.
+    """
+    payload = _parent_ref_payload(None)
+    assert payload == _expected(("child",)), payload
+
+
+@pytest.mark.django_db
+def test_a_global_id_over_a_queryset_relation_path_refuses_what_the_related_key_cannot_hold() -> (
+    None
+):
+    """A ``parentRefNode`` id past the parent's key is ``GLOBALID_INVALID``, as over the relation."""
+    payload = _parent_ref_payload(_PAST_INT64)
+    expected = _globalid_invalid(
+        _not_a_key(to_base64("Any", _PAST_INT64), "ScalarSpecimen"),
+        column=3,
+    )
+    assert payload == expected, payload
 
 
 #: The refusal of an id over a relation into ``QuerysetPathOutput``, which is no Relay node.
@@ -1366,29 +1454,8 @@ class _LateAnnotationFilter(FilterSet):
         return super().filter_queryset(queryset.annotate(late=F("signed_big")))
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("late_alias", [False, True], ids=["handed", "added-in-filter_queryset"])
-@pytest.mark.parametrize(
-    ("number", "labels"),
-    [
-        pytest.param("child", ("kept",), id="related-key"),
-        pytest.param("0", (), id="missing-key"),
-        pytest.param("-1e999999999999999999", (), id="held-below-key"),
-    ],
-)
-def test_a_reverse_alias_added_only_by_filter_queryset_keeps_its_integer_target(
-    number: str,
-    labels: tuple[str, ...],
-    *,
-    late_alias: bool,
-) -> None:
-    """A reverse alias uses its native related lookup, holding huge decimals to one past.
-
-    The related lookup lacks integer-column overflow handling. Ask the same
-    one-past wire value for its backend-owned outcome rather than assuming it
-    matches no rows; the fitting and missing-key controls retain their rowsets.
-    """
-    child_pk = _child_pk_after_seed()
+def _reverse_alias_schema(*, late_alias: bool) -> DjangoSchema:
+    """A ``childIs`` number over ``offspring``, the ``children`` alias handed or added late."""
 
     class ReverseAliasFilter(FilterSet):
         child_is = django_filters.NumberFilter(field_name="offspring", lookup_expr="exact")
@@ -1414,16 +1481,22 @@ def test_a_reverse_alias_added_only_by_filter_queryset_keeps_its_integer_target(
         def _rows(
             self,
             info: Info[object, object],
-            filter: FilterInput[ReverseAliasFilter],  # noqa: A002 - the GraphQL argument name
+            where: Annotated[
+                FilterInput[ReverseAliasFilter],
+                strawberry.argument(name="filter"),
+            ],
         ) -> QuerySet[scalar_models.ScalarSpecimen]:
             rows = scalar_models.ScalarSpecimen.objects.order_by("pk")
             if not late_alias:
                 rows = rows.alias(offspring=FilteredRelation("children"))
-            return ReverseAliasFilter.apply_sync(filter, rows, info)
+            return ReverseAliasFilter.apply_sync(where, rows, info)
 
         # The local consumer class is resolved now, before Strawberry evaluates
-        # this module's postponed annotations outside the test's local scope.
-        _rows.__annotations__["filter"] = FilterInput[ReverseAliasFilter]
+        # this module's postponed annotations outside the helper's local scope.
+        _rows.__annotations__["where"] = Annotated[
+            FilterInput[ReverseAliasFilter],
+            strawberry.argument(name="filter"),
+        ]
 
         rows: QuerySet[scalar_models.ScalarSpecimen] = strawberry.field(
             resolver=_rows,
@@ -1431,21 +1504,73 @@ def test_a_reverse_alias_added_only_by_filter_queryset_keeps_its_integer_target(
         )
 
     finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+_REVERSE_ALIAS_NUMBER = (
+    "query($number: Decimal!) { rows(filter: { childIs: { exact: $number } }) { label } }"
+)
+_LATE_ALIAS = pytest.mark.parametrize(
+    "late_alias",
+    [False, True],
+    ids=["handed", "added-in-filter_queryset"],
+)
+
+
+@pytest.mark.django_db
+@_LATE_ALIAS
+@pytest.mark.parametrize(
+    ("number", "labels"),
+    [
+        pytest.param("child", ("kept",), id="related-key"),
+        pytest.param("0", (), id="missing-key"),
+    ],
+)
+def test_a_reverse_alias_added_only_by_filter_queryset_keeps_its_integer_target(
+    number: str,
+    labels: tuple[str, ...],
+    *,
+    late_alias: bool,
+) -> None:
+    """A reverse alias uses its native related lookup: the child's key keeps its parent.
+
+    The fitting and missing-key numbers keep their rowsets whether the connection hands
+    the alias or only ``filter_queryset`` adds it.
+    """
+    child_pk = _child_pk_after_seed()
     sent = child_pk if number == "child" else number
-    schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
-    document = (
-        "query($number: Decimal!) { rows(filter: { childIs: { exact: $number } }) { label } }"
-    )
     payload = _post_typed_queryset_path(
-        document,
+        _REVERSE_ALIAS_NUMBER,
         {"number": sent},
+        _reverse_alias_schema(late_alias=late_alias),
+    )
+    assert payload == _expected(labels), payload
+
+
+@pytest.mark.django_db
+@_LATE_ALIAS
+def test_a_reverse_alias_holds_a_huge_decimal_to_one_past_its_integer_target(
+    *,
+    late_alias: bool,
+) -> None:
+    """A decimal far below the key answers as one past the end of the key's range.
+
+    The related lookup lacks integer-column overflow handling. Ask the same one-past wire
+    value for its backend-owned outcome rather than assuming it matches no rows.
+    """
+    _ = _child_pk_after_seed()
+    schema = _reverse_alias_schema(late_alias=late_alias)
+    payload = _post_typed_queryset_path(
+        _REVERSE_ALIAS_NUMBER,
+        {"number": "-1e999999999999999999"},
         schema,
     )
-    if number == "-1e999999999999999999":
-        one_past = _post_typed_queryset_path(document, {"number": str(-(2**63) - 1)}, schema)
-        assert payload == one_past, payload
-    else:
-        assert payload == _expected(labels), payload
+    one_past = _post_typed_queryset_path(
+        _REVERSE_ALIAS_NUMBER,
+        {"number": str(-(2**63) - 1)},
+        schema,
+    )
+    assert payload == one_past, payload
 
 
 @pytest.mark.django_db
@@ -1519,7 +1644,6 @@ _SERVED_LATE_ROWS = (
     "query($where: _LateAnnotationFilterInputType) "
     "{ rows(filter: $where) { edges { node { label } } } }"
 )
-_NOT_A_NUMBER = [{"message": "Enter a number.", "code": "invalid"}]
 
 
 async def _post_served(schema: DjangoSchema, where: JSONObject, transport: str) -> JSONObject:
@@ -1538,6 +1662,19 @@ async def _post_served(schema: DjangoSchema, where: JSONObject, transport: str) 
             url="/graphql-scalar-predicates-async/",
         )
         return response_json(result.response)
+
+
+async def _served_late_payload(
+    where: JSONObject,
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str]]:
+    """Seed ``kept`` and ``child`` and post ``where`` to the served ``late`` set."""
+    await sync_to_async(cleaned_specimen)("kept", kept=True)
+    await sync_to_async(cleaned_specimen)("child", kept=False)
+    schema = await sync_to_async(_served_late_schema)()
+    statements = record_compiled_sql(scalar_models.ScalarSpecimen._meta.db_table)
+    return await _post_served(schema, where, transport), statements
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1574,60 +1711,87 @@ async def _post_served(schema: DjangoSchema, where: JSONObject, transport: str) 
             },
             id="range-list-of-one",
         ),
-        pytest.param({"latePair": {"range": ["1", "8"]}}, ["kept"], id="range-list"),
-        pytest.param({"lateSpan": {"range": {"start": "1", "end": "8"}}}, ["kept"], id="bounds"),
-        pytest.param({"lateSpan": {"range": {"start": "8"}}}, ["child"], id="one-bound"),
-        pytest.param({"lateSpan": {"range": {}}}, ["kept", "child"], id="no-bound"),
-        pytest.param({"lateAmong": {"in": ["900"]}}, ["child"], id="member"),
+    ],
+)
+async def test_a_served_value_over_an_annotation_filter_queryset_adds_refuses_junk_as_its_leaf(
+    transport: str,
+    where: JSONObject,
+    answer: JSONObject,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Junk over ``late``, which only ``filter_queryset`` adds, is ``FILTER_INVALID`` by its leaf.
+
+    The connection hands the set unannotated rows, so the form reads no field for ``late``;
+    each bound and member is cleaned over the queryset the override passes on, as
+    ``signed_big``'s integer: junk is keyed by the leaf, a logical arm's included, before any
+    statement, never a masked error, under ``apply_sync`` and ``apply_async`` alike.
+    """
+    payload, statements = await _served_late_payload(where, transport, record_compiled_sql)
+
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Invalid filter input",
+                "locations": [{"line": 1, "column": 49}],
+                "path": ["rows"],
+                "extensions": {"code": "FILTER_INVALID", "errors": answer},
+            },
+        ],
+    }, payload
+    assert statements == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "labels", "reads"),
+    [
+        pytest.param({"latePair": {"range": ["1", "8"]}}, ["kept"], 1, id="range-list"),
+        pytest.param(
+            {"lateSpan": {"range": {"start": "1", "end": "8"}}},
+            ["kept"],
+            1,
+            id="bounds",
+        ),
+        pytest.param({"lateSpan": {"range": {"start": "8"}}}, ["child"], 1, id="one-bound"),
+        pytest.param({"lateSpan": {"range": {}}}, ["kept", "child"], 1, id="no-bound"),
+        pytest.param({"lateAmong": {"in": ["900"]}}, ["child"], 1, id="member"),
         pytest.param(
             {"lateAmong": {"in": ["-1e999999999999999999", "7"]}},
             ["kept"],
+            1,
             id="member-past-any-integer-drops",
         ),
-        pytest.param({"lateAmong": {"in": []}}, [], id="no-member"),
+        # An empty list matches no row: Django compiles it to no statement at all.
+        pytest.param({"lateAmong": {"in": []}}, [], 0, id="no-member"),
         pytest.param(
             {"or": [{"lateSpan": {"range": {"start": "8"}}}, {"lateAmong": {"in": ["7"]}}]},
             ["kept", "child"],
+            1,
             id="or-arms",
         ),
-        pytest.param({"not": {"lateAmong": {"in": ["7"]}}}, ["child"], id="not-arm"),
+        pytest.param({"not": {"lateAmong": {"in": ["7"]}}}, ["child"], 1, id="not-arm"),
     ],
 )
 async def test_a_served_value_over_an_annotation_filter_queryset_adds_is_cleaned_as_it_compares(
     transport: str,
     where: JSONObject,
-    answer: JSONObject | list[str],
+    labels: list[str],
+    reads: int,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """A served list or range over ``late``, which only ``filter_queryset`` adds, cleans its values.
+    """A served list or range over ``late``, which only ``filter_queryset`` adds, compares it.
 
-    The connection hands the set unannotated rows, so the form reads no field for ``late``;
-    each bound and member is cleaned over the queryset the override passes on, as
-    ``signed_big``'s integer: junk is ``FILTER_INVALID`` keyed by the leaf, a logical arm's
-    included, before any statement, never a masked error; a member past any integer drops; an
-    empty list matches no row; and the rows answer in one statement, under ``apply_sync`` and
-    ``apply_async`` alike.
+    Each bound and member is cleaned over the queryset the override passes on, as
+    ``signed_big``'s integer: a member past any integer drops; an empty list matches no row;
+    and the rows answer in one statement, under ``apply_sync`` and ``apply_async`` alike.
     """
-    await sync_to_async(cleaned_specimen)("kept", kept=True)
-    await sync_to_async(cleaned_specimen)("child", kept=False)
-    schema = await sync_to_async(_served_late_schema)()
-    statements = record_compiled_sql(scalar_models.ScalarSpecimen._meta.db_table)
+    payload, statements = await _served_late_payload(where, transport, record_compiled_sql)
 
-    payload = await _post_served(schema, where, transport)
-
-    if isinstance(answer, dict):
-        assert payload["data"] is None, payload
-        assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
-        assert json_at(payload, "errors", 0, "extensions") == {
-            "code": "FILTER_INVALID",
-            "errors": answer,
-        }
-        assert statements == []
-    else:
-        edges = json_list(payload, "data", "rows", "edges")
-        assert [json_str(edge, "node", "label") for edge in edges] == answer, payload
-        # An empty list matches no row: Django compiles it to no statement at all.
-        assert len(statements) == (1 if answer else 0), statements
+    edges = json_list(payload, "data", "rows", "edges")
+    assert [json_str(edge, "node", "label") for edge in edges] == labels, payload
+    assert len(statements) == reads, statements
 
 
 _YEAR_INTEGER_REFUSALS: dict[str, tuple[JSONObject, str]] = {
@@ -1744,34 +1908,17 @@ def test_declared_year_filters_keep_their_matching_rows_and_exclusion_complement
     assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    (
-        "form",
-        "low_offset",
-        "high_offset",
-        "refused",
-    ),
-    [
-        pytest.param("in", 0, None, False, id="in-min"),
-        pytest.param("in", None, 0, False, id="in-max"),
-        pytest.param("in", -1, None, True, id="in-below-min"),
-        pytest.param("in", None, 1, True, id="in-above-max"),
-        pytest.param("range", 0, 0, False, id="range-min-max"),
-        pytest.param("range", -1, 0, True, id="range-start-below-min"),
-        pytest.param("range", 0, 1, True, id="range-end-above-max"),
-    ],
-)
-def test_declared_year_bounds_follow_the_executing_databases_integer_range(
+def _year_bounds_payload(
     form: str,
     low_offset: int | None,
     high_offset: int | None,
-    *,
-    refused: bool,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """The backend's own endpoints bind, and one beyond either endpoint is refused before SQL."""
-    rows = _integer_rows()
+) -> tuple[JSONObject, list[str]]:
+    """Post the backend's integer endpoints, each moved by its offset, as ``form``'s year bounds.
+
+    An in-range control (``2021``) answers first, so an empty answer is the bound's own.
+    """
+    _integer_rows()
     low, high = connection.ops.integer_field_range("IntegerField")
     assert low is not None
     assert high is not None
@@ -1790,14 +1937,72 @@ def test_declared_year_bounds_follow_the_executing_databases_integer_range(
         ("new-year-2021", "mid-2021"),
     )
     sqls = record_compiled_sql()
-    payload = _post(schema, where)
-    if refused:
-        _refusal(payload, key)
-        assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
-    else:
-        expected = tuple(rows) if form == "range" else ()
-        assert payload == _expected(expected), payload
-        assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+    return _post(schema, where), sqls
+
+
+_EVERY_INTEGER_ROW = (
+    "mid-2019",
+    "mid-2020",
+    "new-year-2021",
+    "mid-2021",
+    "mid-2022",
+    "mid-9998",
+)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "form",
+        "low_offset",
+        "high_offset",
+        "labels",
+    ),
+    [
+        pytest.param("in", 0, None, (), id="in-min"),
+        pytest.param("in", None, 0, (), id="in-max"),
+        pytest.param("range", 0, 0, _EVERY_INTEGER_ROW, id="range-min-max"),
+    ],
+)
+def test_declared_year_bounds_follow_the_executing_databases_integer_range(
+    form: str,
+    low_offset: int | None,
+    high_offset: int | None,
+    labels: tuple[str, ...],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The backend's own integer endpoints bind as year bounds and answer in one statement."""
+    payload, sqls = _year_bounds_payload(form, low_offset, high_offset, record_compiled_sql)
+    assert payload == _expected(labels), payload
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "form",
+        "low_offset",
+        "high_offset",
+        "key",
+    ),
+    [
+        pytest.param("in", -1, None, "day_years_among", id="in-below-min"),
+        pytest.param("in", None, 1, "day_years_among", id="in-above-max"),
+        pytest.param("range", -1, 0, "day_years_span", id="range-start-below-min"),
+        pytest.param("range", 0, 1, "day_years_span", id="range-end-above-max"),
+    ],
+)
+def test_declared_year_bounds_beyond_the_executing_databases_integer_range_are_refused(
+    form: str,
+    low_offset: int | None,
+    high_offset: int | None,
+    key: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A year bound one beyond either backend endpoint is refused before SQL."""
+    payload, sqls = _year_bounds_payload(form, low_offset, high_offset, record_compiled_sql)
+    _refusal(payload, key)
+    assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
 @pytest.fixture
@@ -1877,14 +2082,26 @@ _DURATION_CASES = {
 }
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("duration_table")
-@pytest.mark.parametrize("case", _DURATION_CASES)
-def test_duration_filters_bind_native_intervals_or_refuse_overflowing_microseconds(
+#: Rows whose verdict holds where the backend stores a duration natively (PostgreSQL's
+#: ``interval``): a value past the integer-microsecond range still binds.
+_NATIVE_DURATIONS = pytest.mark.skipif(
+    not connection.features.has_native_duration_field,
+    reason="the backend stores a duration as integer microseconds",
+)
+
+#: Rows whose verdict holds where the backend stores a duration as integer microseconds
+#: (SQLite): a value past that range cannot bind and is refused before any read.
+_INTEGER_DURATIONS = pytest.mark.skipif(
+    connection.features.has_native_duration_field,
+    reason="the backend stores a duration natively",
+)
+
+
+def _duration_payload(
     case: str,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """The same public duration input selects real rows on interval backends and respects integer storage."""
+) -> tuple[JSONObject, list[str], dict[str, _ScalarElapsedProbe]]:
+    """Seed the three durations and post ``case``'s criteria after a one-day control."""
     durations = {
         "negative-edge": datetime.timedelta(days=-106751991),
         "one-day": datetime.timedelta(days=1),
@@ -1908,33 +2125,64 @@ def test_duration_filters_bind_native_intervals_or_refuse_overflowing_microsecon
     assert _post(schema, {"elapsed": {"exact": "1 00:00:00"}}, "id") == {
         "data": {"rows": [{"id": saved_pk(rows["one-day"])}]},
     }
-    selected = _DURATION_CASES[case]
     sqls = record_compiled_sql()
-    payload = _post(schema, selected.where, "id")
-    if selected.refuses_microseconds and not connection.features.has_native_duration_field:
-        _refusal(payload, selected.key)
-        assert _root_sql(sqls, _ScalarElapsedProbe) == [], sqls
-    else:
-        assert payload == {
-            "data": {"rows": [{"id": saved_pk(rows[label])} for label in selected.labels]},
-        }, payload
-        assert len(_root_sql(sqls, _ScalarElapsedProbe)) == 1, sqls
+    return _post(schema, _DURATION_CASES[case].where, "id"), sqls, rows
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("stamp_key_table")
+@pytest.mark.usefixtures("duration_table")
 @pytest.mark.parametrize(
-    "value",
-    [_BEFORE_YEAR_ONE, _MATCH],
-    ids=["date-in-year-0", "date-in-range"],
+    "case",
+    [
+        pytest.param(case, marks=[_NATIVE_DURATIONS] if selected.refuses_microseconds else [])
+        for case, selected in _DURATION_CASES.items()
+    ],
 )
-def test_a_temporal_primary_key_is_checked_through_its_pk_date_transform(
-    value: str,
+def test_duration_filters_bind_native_intervals_or_values_within_integer_microseconds(
+    case: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """The pk alias reaches its actual datetime column and refuses an unrepresentable projected date."""
-    match = datetime.datetime(2021, 6, 15, 9, 30, tzinfo=datetime.timezone.utc)
-    _ScalarStampKeyProbe.objects.create(stamp=match)
+    """A public duration input selects real rows where the executing backend can bind it.
+
+    A value past the integer-microsecond range binds only on an interval backend; its
+    refusal where storage is integer is
+    ``test_duration_filters_refuse_overflowing_microseconds_on_integer_storage``.
+    """
+    payload, sqls, rows = _duration_payload(case, record_compiled_sql)
+    assert payload == {
+        "data": {
+            "rows": [{"id": saved_pk(rows[label])} for label in _DURATION_CASES[case].labels],
+        },
+    }, payload
+    assert len(_root_sql(sqls, _ScalarElapsedProbe)) == 1, sqls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("duration_table")
+@_INTEGER_DURATIONS
+@pytest.mark.parametrize(
+    "case",
+    [case for case, selected in _DURATION_CASES.items() if selected.refuses_microseconds],
+)
+def test_duration_filters_refuse_overflowing_microseconds_on_integer_storage(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A duration past the integer-microsecond range is refused before any read."""
+    payload, sqls, _rows = _duration_payload(case, record_compiled_sql)
+    _refusal(payload, _DURATION_CASES[case].key)
+    assert _root_sql(sqls, _ScalarElapsedProbe) == [], sqls
+
+
+_STAMP_MATCH = datetime.datetime(2021, 6, 15, 9, 30, tzinfo=datetime.timezone.utc)
+
+
+def _stamp_key_payload(
+    value: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> tuple[JSONObject, list[str]]:
+    """Seed two stamp-keyed rows and post ``value`` as the ``pk__date`` of their key."""
+    _ScalarStampKeyProbe.objects.create(stamp=_STAMP_MATCH)
     _ScalarStampKeyProbe.objects.create(
         stamp=datetime.datetime(2022, 6, 15, tzinfo=datetime.timezone.utc),
     )
@@ -1957,13 +2205,29 @@ def test_a_temporal_primary_key_is_checked_through_its_pk_date_transform(
         StampKeyOutput,
     )
     sqls = record_compiled_sql()
-    payload = _post(schema, {"day_of_key": {"date": value}}, "stamp")
-    if value == _BEFORE_YEAR_ONE:
-        _refusal(payload, "day_of_key")
-        assert _root_sql(sqls, _ScalarStampKeyProbe) == [], sqls
-    else:
-        assert payload == {"data": {"rows": [{"stamp": match.isoformat()}]}}, payload
-        assert len(_root_sql(sqls, _ScalarStampKeyProbe)) == 1, sqls
+    return _post(schema, {"day_of_key": {"date": value}}, "stamp"), sqls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("stamp_key_table")
+def test_a_temporal_primary_key_is_checked_through_its_pk_date_transform(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The pk alias reaches its actual datetime column: a date in range selects its row."""
+    payload, sqls = _stamp_key_payload(_MATCH, record_compiled_sql)
+    assert payload == {"data": {"rows": [{"stamp": _STAMP_MATCH.isoformat()}]}}, payload
+    assert len(_root_sql(sqls, _ScalarStampKeyProbe)) == 1, sqls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("stamp_key_table")
+def test_a_temporal_primary_key_refuses_an_unrepresentable_projected_date(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A value whose ``pk__date`` falls in year 0 is refused before any statement."""
+    payload, sqls = _stamp_key_payload(_BEFORE_YEAR_ONE, record_compiled_sql)
+    _refusal(payload, "day_of_key")
+    assert _root_sql(sqls, _ScalarStampKeyProbe) == [], sqls
 
 
 def _offset_filters() -> type[FilterSet]:
@@ -2097,13 +2361,31 @@ _OFFSET_CASES = {
 }
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("case", _OFFSET_CASES)
-def test_declared_offset_filters_check_only_the_parameters_django_actually_binds(
+_ON_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor != "postgresql",
+    reason="the verdict PostgreSQL's psycopg binding gives",
+)
+_OFF_POSTGRESQL = pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="the verdict SQLite's text binding gives",
+)
+
+
+def _offset_marks(selected: _OffsetCase, *, refused: bool) -> list[pytest.MarkDecorator]:
+    """Skip ``selected`` on the backend whose verdict for it is not ``refused``."""
+    on_postgresql = selected.refuses_pg is refused
+    off_postgresql = selected.refuses_sqlite is refused
+    return [
+        *([] if off_postgresql else [_ON_POSTGRESQL]),
+        *([] if on_postgresql else [_OFF_POSTGRESQL]),
+    ]
+
+
+def _offset_payload(
     case: str,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Actual time scalars preserve awareness and an equal-instant member removed by Django never binds."""
+) -> tuple[JSONObject, list[str]]:
+    """Post ``case``'s criteria under UTC after a control that one ``lt`` instant answers."""
     _integer_rows()
     schema = _offset_holder()
     selected = _OFFSET_CASES[case]
@@ -2117,14 +2399,57 @@ def test_declared_offset_filters_check_only_the_parameters_django_actually_binds
             ),
         )
         sqls = record_compiled_sql()
-        payload = _post(schema, selected.where, times=selected.times)
-    refuses = selected.refuses_pg if connection.vendor == "postgresql" else selected.refuses_sqlite
-    if refuses:
-        _refusal(payload, selected.key)
-        assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
-    else:
-        assert payload == _expected(selected.labels), payload
-        assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+        return _post(schema, selected.where, times=selected.times), sqls
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(case, marks=_offset_marks(selected, refused=False))
+        for case, selected in _OFFSET_CASES.items()
+        if not (selected.refuses_pg and selected.refuses_sqlite)
+    ],
+)
+def test_declared_offset_filters_check_only_the_parameters_django_actually_binds(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Actual time scalars preserve awareness and an equal-instant member removed by Django never binds.
+
+    Each case runs on the backends whose compiled parameters bind; the refusals are
+    ``test_declared_offset_filters_refuse_a_parameter_the_backend_cannot_bind``.
+    """
+    payload, sqls = _offset_payload(case, record_compiled_sql)
+    assert payload == _expected(_OFFSET_CASES[case].labels), payload
+    assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("case", "column"),
+    [
+        pytest.param(
+            case,
+            24 if selected.times is None else 64,
+            marks=_offset_marks(selected, refused=True),
+        )
+        for case, selected in _OFFSET_CASES.items()
+        if selected.refuses_pg or selected.refuses_sqlite
+    ],
+)
+def test_declared_offset_filters_refuse_a_parameter_the_backend_cannot_bind(
+    case: str,
+    column: int,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An offset the executing backend's compiled parameter cannot carry is refused before SQL.
+
+    ``column`` is where ``rows`` opens: later when the case also declares time variables.
+    """
+    payload, sqls = _offset_payload(case, record_compiled_sql)
+    _refusal(payload, _OFFSET_CASES[case].key, column=column)
+    assert _root_sql(sqls, scalar_models.ScalarSpecimen) == [], sqls
 
 
 @pytest.mark.django_db
@@ -2141,17 +2466,11 @@ def test_a_datetime_date_transform_keeps_its_date_at_a_sixteen_hour_offset(
     assert len(_root_sql(sqls, scalar_models.ScalarSpecimen)) == 1, sqls
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "leaf",
-    ["instant_day_of", "own_day_of"],
-    ids=["shipped-filter", "method"],
-)
-def test_a_projected_temporal_leaf_uses_its_children_binding_or_owned_method(
+def _projected_partner_payload(
     leaf: str,
     record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """A projected temporal filter belongs to its child, whose identity method stays unconstraining."""
+) -> tuple[JSONObject, list[str]]:
+    """Post a year-0 ``date`` to the partner child's ``leaf``, three nullable rows seeded."""
     rows = _integer_rows()
     scalar_models.NullableScalarSpecimen.objects.create(
         label="with-match",
@@ -2186,15 +2505,22 @@ def test_a_projected_temporal_leaf_uses_its_children_binding_or_owned_method(
         NullableOutput,
         types=(ScalarTarget,),
     )
-    key = "partner__" + leaf
     sqls = record_compiled_sql()
-    payload = _post(schema, {key: {"date": _BEFORE_YEAR_ONE}})
-    if leaf == "instant_day_of":
-        _refusal(payload, key)
-        assert _root_sql(sqls, scalar_models.NullableScalarSpecimen) == [], sqls
-    else:
-        assert payload == _expected(("with-match", "with-other", "without-partner")), payload
-        assert len(_root_sql(sqls, scalar_models.NullableScalarSpecimen)) == 1, sqls
+    return _post(schema, {"partner__" + leaf: {"date": _BEFORE_YEAR_ONE}}), sqls
+
+
+@pytest.mark.django_db
+def test_a_projected_temporal_leaf_binds_a_shipped_filter_as_its_child_does(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A projected shipped temporal filter binds as its child: a year-0 date is refused.
+
+    The child's ``method=`` twin is never asked, its identity method keeping every row:
+    ``test_a_projected_consumer_method_reads_its_approval_table_only_when_filtering``.
+    """
+    payload, sqls = _projected_partner_payload("instant_day_of", record_compiled_sql)
+    _refusal(payload, "partner__instant_day_of")
+    assert _root_sql(sqls, scalar_models.NullableScalarSpecimen) == [], sqls
 
 
 @pytest.mark.django_db
@@ -2321,13 +2647,20 @@ def test_projected_child_lookup_crossing_relations_uses_its_declaring_model() ->
     assert payload == {"data": {"rows": [{"title": "first"}]}}, payload
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("branch", ["not", "nested"])
-def test_decimal_format_refusals_keep_their_logical_and_related_form_paths(
-    branch: str,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Actual PostgreSQL numeric refusals name the logical or partner branch while SQLite filters normally."""
+class _DecimalBranch(NamedTuple):
+    """A decimal criterion one branch sends, its refusal key and the database's own answer.
+
+    ``labels`` asks the ORM only when called: PostgreSQL refuses the value there too.
+    """
+
+    schema: DjangoSchema
+    where: JSONObject
+    key: str
+    model: type[django_models.Model]
+    labels: Callable[[], tuple[str, ...]]
+
+
+def _seed_decimal_partners() -> None:
     rows = _integer_rows()
     scalar_models.NullableScalarSpecimen.objects.create(
         label="with-match",
@@ -2338,73 +2671,113 @@ def test_decimal_format_refusals_keep_their_logical_and_related_form_paths(
         partner=rows["mid-2020"],
     )
     scalar_models.NullableScalarSpecimen.objects.create(label="without-partner", partner=None)
-    if branch == "not":
-        schema = _scalar_holder(priced_filter_class())
-        where: JSONObject = {"not_": {"price": {"exact": "1e-1000000"}}}
-        key = "not__price"
-        model = scalar_models.ScalarSpecimen
-        assert _post(schema, {"not_": {"price": {"exact": "1"}}}) == _expected(
-            ("mid-2019", "mid-9998"),
-        )
-        labels = (
-            tuple(
-                scalar_models.ScalarSpecimen.objects.exclude(price=Decimal("1e-1000000"))
-                .order_by("pk")
-                .values_list("label", flat=True),
+
+
+def _not_decimal_branch() -> _DecimalBranch:
+    """A ``not`` arm's ``price`` too small for any backend, after an in-range control."""
+    _seed_decimal_partners()
+    schema = _scalar_holder(priced_filter_class())
+    assert _post(schema, {"not_": {"price": {"exact": "1"}}}) == _expected(
+        ("mid-2019", "mid-9998"),
+    )
+    return _DecimalBranch(
+        schema=schema,
+        where={"not_": {"price": {"exact": "1e-1000000"}}},
+        key="not__price",
+        model=scalar_models.ScalarSpecimen,
+        labels=lambda: tuple(
+            scalar_models.ScalarSpecimen.objects.exclude(price=Decimal("1e-1000000"))
+            .order_by("pk")
+            .values_list("label", flat=True),
+        ),
+    )
+
+
+def _nested_decimal_branch() -> _DecimalBranch:
+    """A partner child's ``price__lt`` too negative for any backend, after an in-range control."""
+    _seed_decimal_partners()
+
+    class ScalarTarget(DjangoType):
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = ("label",)
+
+    class PartnerFilter(FilterSet):
+        partner = RelatedFilter(priced_filter_class(), field_name="partner")
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = {"price": ["exact"]}
+
+    class NullableOutput(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+
+    schema = _holder(
+        PartnerFilter,
+        lambda: scalar_models.NullableScalarSpecimen.objects.order_by("pk"),
+        NullableOutput,
+        types=(ScalarTarget,),
+    )
+    assert _post(schema, {"partner": {"price": {"lt": "2"}}}) == _expected(
+        ("with-match", "with-other"),
+    )
+    return _DecimalBranch(
+        schema=schema,
+        where={"partner": {"price": {"lt": "-1e1000000"}}},
+        key="partner__price__lt",
+        model=scalar_models.NullableScalarSpecimen,
+        labels=lambda: tuple(
+            scalar_models.NullableScalarSpecimen.objects.filter(
+                partner__price__lt=Decimal("-1e1000000"),
             )
-            if connection.vendor != "postgresql"
-            else ()
-        )
-    else:
+            .order_by("pk")
+            .values_list("label", flat=True),
+        ),
+    )
 
-        class ScalarTarget(DjangoType):
-            class Meta:
-                model = scalar_models.ScalarSpecimen
-                fields = ("label",)
 
-        class PartnerFilter(FilterSet):
-            partner = RelatedFilter(priced_filter_class(), field_name="partner")
+_DECIMAL_BRANCHES = pytest.mark.parametrize(
+    "branch",
+    [_not_decimal_branch, _nested_decimal_branch],
+    ids=["not", "nested"],
+)
 
-            class Meta:
-                model = scalar_models.NullableScalarSpecimen
-                fields = {"price": ["exact"]}
 
-        class NullableOutput(DjangoType):
-            class Meta:
-                model = scalar_models.NullableScalarSpecimen
-                fields = ("label",)
+@pytest.mark.django_db
+@_OFF_POSTGRESQL
+@_DECIMAL_BRANCHES
+def test_decimal_format_values_filter_as_the_database_does_where_the_backend_binds_them(
+    branch: Callable[[], _DecimalBranch],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """SQLite filters a decimal past PostgreSQL's numeric format as its own queryset does.
 
-        schema = _holder(
-            PartnerFilter,
-            lambda: scalar_models.NullableScalarSpecimen.objects.order_by("pk"),
-            NullableOutput,
-            types=(ScalarTarget,),
-        )
-        where = {"partner": {"price": {"lt": "-1e1000000"}}}
-        key = "partner__price__lt"
-        model = scalar_models.NullableScalarSpecimen
-        assert _post(schema, {"partner": {"price": {"lt": "2"}}}) == _expected(
-            ("with-match", "with-other"),
-        )
-        labels = (
-            tuple(
-                scalar_models.NullableScalarSpecimen.objects.filter(
-                    partner__price__lt=Decimal("-1e1000000"),
-                )
-                .order_by("pk")
-                .values_list("label", flat=True),
-            )
-            if connection.vendor != "postgresql"
-            else ()
-        )
+    PostgreSQL's refusal is
+    ``test_decimal_format_refusals_keep_their_logical_and_related_form_paths``.
+    """
+    selected = branch()
+    expected = _expected(selected.labels())
     sqls = record_compiled_sql()
-    payload = _post(schema, where)
-    if connection.vendor == "postgresql":
-        _refusal(payload, key)
-        assert _root_sql(sqls, model) == [], sqls
-    else:
-        assert payload == _expected(labels), payload
-        assert len(_root_sql(sqls, model)) == 1, sqls
+    payload = _post(selected.schema, selected.where)
+    assert payload == expected, payload
+    assert len(_root_sql(sqls, selected.model)) == 1, sqls
+
+
+@pytest.mark.django_db
+@_ON_POSTGRESQL
+@_DECIMAL_BRANCHES
+def test_decimal_format_refusals_keep_their_logical_and_related_form_paths(
+    branch: Callable[[], _DecimalBranch],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Actual PostgreSQL numeric refusals name the logical or partner branch before SQL."""
+    selected = branch()
+    sqls = record_compiled_sql()
+    payload = _post(selected.schema, selected.where)
+    _refusal(payload, selected.key)
+    assert _root_sql(sqls, selected.model) == [], sqls
 
 
 @pytest.mark.django_db

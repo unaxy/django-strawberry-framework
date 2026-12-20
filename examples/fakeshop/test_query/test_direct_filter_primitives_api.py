@@ -5,6 +5,9 @@ the argument and the primitive, and no generated FilterInput shaping the value, 
 container the primitive refuses reaches it as sent.
 """
 
+from collections.abc import Callable
+from typing import NamedTuple
+
 import pytest
 import strawberry
 from apps.library import models
@@ -38,26 +41,76 @@ class _TextInFilter(BaseInFilter, CharFilter):
     """Original upstream class composed through the public membership adapter."""
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("shape", ["number", "string", "admitted"])
-@pytest.mark.parametrize(
-    "family",
-    [
-        "list",
-        "membership",
-        "integer",
-        "unbound-integer",
-        "global-id",
-    ],
-)
-def test_direct_public_membership_primitives_refuse_scalar_containers(
-    family: str,
-    shape: str,
-) -> None:
-    """A JSON list is one membership predicate; a scalar is the primitive's coded refusal.
+class _MembershipFamily(NamedTuple):
+    """One public membership primitive, the column it filters and its scalar refusal."""
 
-    A string is never char-wise membership and an integer never leaks an iteration error.
-    """
+    source: type[Model]
+    leaf: Filter
+    field_name: str
+    selection: str
+    expected: list[str]
+    universe: list[str]
+    message: str
+    code: str
+    bound: bool = True
+    node: bool = False
+
+
+_SHELF_CODES = (["26"], ["2", "26", "6"])
+_PATRON_NAMES = (["twenty-six"], ["six", "twenty-six", "two"])
+_MEMBERSHIP_FAMILIES = {
+    "list": _MembershipFamily(
+        models.Shelf,
+        ListFilter(lookup_expr="in"),
+        "code",
+        "code",
+        *_SHELF_CODES,
+        "Invalid filter value: expected a list.",
+        "FILTER_INVALID",
+    ),
+    "membership": _MembershipFamily(
+        models.Shelf,
+        membership_in_filter_class(_TextInFilter)(lookup_expr="in"),
+        "code",
+        "code",
+        *_SHELF_CODES,
+        "Invalid filter value: expected a list.",
+        "FILTER_INVALID",
+    ),
+    "integer": _MembershipFamily(
+        models.Patron,
+        IntegerInFilter(lookup_expr="in"),
+        "lifetime_fines_cents",
+        "name",
+        *_PATRON_NAMES,
+        "Invalid filter value: expected a list of integers.",
+        "FILTER_INVALID",
+    ),
+    "unbound-integer": _MembershipFamily(
+        models.Patron,
+        IntegerInFilter(lookup_expr="in"),
+        "lifetime_fines_cents",
+        "name",
+        *_PATRON_NAMES,
+        "Invalid filter value: expected a list of integers.",
+        "FILTER_INVALID",
+        bound=False,
+    ),
+    "global-id": _MembershipFamily(
+        models.Shelf,
+        GlobalIDMultipleChoiceFilter(lookup_expr="in"),
+        "pk",
+        "code",
+        *_SHELF_CODES,
+        "Invalid GlobalID list: expected a list of GlobalIDs.",
+        "GLOBALID_INVALID",
+        node=True,
+    ),
+}
+
+
+def _membership_schema(family: _MembershipFamily) -> DjangoSchema:
+    """Seed shelves ``2``, ``6``, ``26`` and patrons fined alike; serve ``family``'s primitive."""
     branch = models.Branch.objects.create(name="Primitive shapes")
     for code in ("2", "6", "26"):
         models.Shelf.objects.create(branch=branch, code=code)
@@ -67,55 +120,67 @@ def test_direct_public_membership_primitives_refuse_scalar_containers(
             email=f"{name}@example.test",
             lifetime_fines_cents=fines,
         )
-    values: object = 42 if shape == "number" else "26"
-    if family in {"integer", "unbound-integer"}:
-        source = models.Patron
-        leaf = IntegerInFilter(lookup_expr="in")
-        field_name, selection = "lifetime_fines_cents", "name"
-        expected, universe = ["twenty-six"], ["six", "twenty-six", "two"]
-        admitted: list[object] = [26]
-        message = "Invalid filter value: expected a list of integers."
-    else:
-        source = models.Shelf
-        field_name, selection = "code", "code"
-        expected, universe = ["26"], ["2", "26", "6"]
-        admitted = ["26"]
-        if family == "list":
-            leaf = ListFilter(lookup_expr="in")
-        elif family == "membership":
-            leaf = membership_in_filter_class(_TextInFilter)(lookup_expr="in")
-        else:
-            leaf = GlobalIDMultipleChoiceFilter(lookup_expr="in")
-            field_name = "pk"
-        message = (
-            "Invalid GlobalID list: expected a list of GlobalIDs."
-            if family == "global-id"
-            else "Invalid filter value: expected a list."
-        )
-    schema = _schema(
-        source,
-        leaf,
-        field_name,
-        selection,
-        bound=family != "unbound-integer",
-        node=family == "global-id",
+    return _schema(
+        family.source,
+        family.leaf,
+        family.field_name,
+        family.selection,
+        bound=family.bound,
+        node=family.node,
     )
-    if family == "global-id":
-        output = registry.get(models.Shelf)
-        assert output is not None
-        admitted = [
-            global_id_for(output, saved_pk(models.Shelf.objects.get(code="26")), schema=schema),
-        ]
-    if shape == "admitted":
-        _answer(schema, admitted, selection, expected, universe)
-        return
-    query = f"query($values: JSON) {{ matches(values: $values) {{ {selection} }} }}"
-    payload = _post(schema, query, {"values": values})
+
+
+def _shelf_26_global_id(schema: DjangoSchema) -> list[object]:
+    output = registry.get(models.Shelf)
+    assert output is not None
+    return [global_id_for(output, saved_pk(models.Shelf.objects.get(code="26")), schema=schema)]
+
+
+# The list each family admits: its own spelling of shelf ``26`` / the patron fined 26.
+_ADMITTED: dict[str, Callable[[DjangoSchema], list[object]]] = {
+    "list": lambda _served: ["26"],
+    "membership": lambda _served: ["26"],
+    "integer": lambda _served: [26],
+    "unbound-integer": lambda _served: [26],
+    "global-id": _shelf_26_global_id,
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("family", list(_MEMBERSHIP_FAMILIES))
+def test_direct_public_membership_primitives_admit_a_json_list(family: str) -> None:
+    """A JSON list is one membership predicate: the primitive keeps the member it names."""
+    selected = _MEMBERSHIP_FAMILIES[family]
+    schema = _membership_schema(selected)
+    _answer(
+        schema,
+        _ADMITTED[family](schema),
+        selected.selection,
+        selected.expected,
+        selected.universe,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", [42, "26"], ids=["number", "string"])
+@pytest.mark.parametrize("family", list(_MEMBERSHIP_FAMILIES))
+def test_direct_public_membership_primitives_refuse_scalar_containers(
+    family: str,
+    value: object,
+) -> None:
+    """A scalar is the primitive's coded refusal.
+
+    A string is never char-wise membership and an integer never leaks an iteration error.
+    """
+    selected = _MEMBERSHIP_FAMILIES[family]
+    schema = _membership_schema(selected)
+    query = f"query($values: JSON) {{ matches(values: $values) {{ {selected.selection} }} }}"
+    payload = _post(schema, query, {"values": value})
     expected_error: JSONObject = {
-        "message": message,
+        "message": selected.message,
         "locations": [{"line": 1, "column": query.index("matches") + 1}],
         "path": ["matches"],
-        "extensions": {"code": "GLOBALID_INVALID" if family == "global-id" else "FILTER_INVALID"},
+        "extensions": {"code": selected.code},
     }
     assert payload == {"data": None, "errors": [expected_error]}, payload
 

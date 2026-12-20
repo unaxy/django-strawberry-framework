@@ -23,8 +23,8 @@ under ``exclude=True``, raw and over ``/graphql/`` alike.
 
 import json
 from collections import Counter
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, ClassVar, NamedTuple
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, Protocol
 
 import pytest
 from apps.library import models
@@ -44,6 +44,7 @@ from django_filters.filterset import BaseFilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterView
 from graphql_client import (
+    JSONObject,
     captured_sql,
     graphql_payload,
     json_list,
@@ -337,6 +338,21 @@ def _graphql_names(client: Client, document: str) -> list[str]:
     return sorted(json_str(row, "k") for row in rows)
 
 
+class _ViewerAnswers(Protocol):
+    """A row's answer for each viewer."""
+
+    @property
+    def anonymous(self) -> list[str]: ...
+
+    @property
+    def staff(self) -> list[str]: ...
+
+
+def _seen_by(row: _ViewerAnswers, viewer: str) -> list[str]:
+    """The answer ``row`` gives ``viewer``."""
+    return {"anonymous": row.anonymous, "staff": row.staff}[viewer]
+
+
 class _BackendRow(NamedTuple):
     """A ``DjangoFilterBackend`` query and the same filter over fakeshop's ``/graphql/``."""
 
@@ -399,7 +415,7 @@ def test_django_filter_backend_scopes_each_hop_as_the_sessions_actor(
     row = _BACKEND_ROWS[shape]
     pks = _world()
     client = _client(viewer)
-    expected = row.staff if viewer == "staff" else row.anonymous
+    expected = _seen_by(row, viewer)
     query = {key: value.format(**pks) for key, value in row.query.items()}
 
     assert _listed_names(client, row.route, query, row.column) == expected
@@ -415,7 +431,7 @@ def test_filter_view_scopes_each_hop_as_the_sessions_actor(shape: str, viewer: s
     row = _BACKEND_ROWS[shape]
     pks = _world()
     client = _client(viewer)
-    expected = row.staff if viewer == "staff" else row.anonymous
+    expected = _seen_by(row, viewer)
     query = {key: value.format(**pks) for key, value in row.query.items()}
 
     assert _listed_names(client, f"view-{row.route}", query, row.column) == expected
@@ -442,18 +458,22 @@ _ARM_ROWS = {
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("viewer", "expected"),
+    [("anonymous", []), ("staff", ["b-secret"])],
+    ids=["anonymous", "staff"],
+)
 @pytest.mark.parametrize("shape", sorted(_ARM_ROWS))
 def test_a_consumer_built_set_scopes_its_logical_arms_as_the_requests_actor(
     shape: str,
     viewer: str,
+    expected: list[str],
 ) -> None:
     """A set a consumer view builds with ``request=`` scopes every arm as GraphQL does."""
     create_users(1)
     data, document = _ARM_ROWS[shape]
     _ = _world()
     client = _client(viewer)
-    expected = ["b-secret"] if viewer == "staff" else []
 
     assert _post_consumer(client, "consumer-books", data) == expected
     assert _graphql_names(client, document) == expected
@@ -532,8 +552,15 @@ _HOOK_TWINS = {
 _MEMO = "visible_shelf_memo"
 
 
+# How each path sends a memo shape: the consumer view's raw data, or its ``/graphql/`` twin.
+_MEMO_SURFACES: dict[str, Callable[[Client, str], Sequence[object]]] = {
+    "direct": lambda client, shape: _post_consumer(client, "consumer-books", _HOOK_SHAPES[shape]),
+    "graphql": lambda client, shape: _graphql_names(client, _HOOK_TWINS[shape]),
+}
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("surface", ["direct", "graphql"])
+@pytest.mark.parametrize("surface", sorted(_MEMO_SURFACES))
 @pytest.mark.parametrize("shape", sorted(_HOOK_SHAPES))
 def test_a_hook_memoizes_on_the_context_on_either_path(
     monkeypatch: pytest.MonkeyPatch,
@@ -558,10 +585,7 @@ def test_a_hook_memoizes_on_the_context_on_either_path(
     monkeypatch.setattr(library_schema.ShelfType, "get_queryset", classmethod(hook))
     client = _client("staff")
 
-    if surface == "direct":
-        assert _post_consumer(client, "consumer-books", _HOOK_SHAPES[shape]) == ["b-secret"]
-    else:
-        assert _graphql_names(client, _HOOK_TWINS[shape]) == ["b-secret"]
+    assert _MEMO_SURFACES[surface](client, shape) == ["b-secret"]
     assert seen
     assert seen == list(range(len(seen)))
 
@@ -631,17 +655,28 @@ def test_a_nested_branch_in_an_arm_built_without_a_request_is_refused(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("query", "staff"),
+    ("query", "viewer", "titles"),
     [
-        pytest.param({"shelf__topic": "secret"}, ["b-secret"], id="walked-key"),
-        pytest.param({"shelf__branch__name": "Vault"}, ["b-vault"], id="walked-through-a-branch"),
+        pytest.param({"shelf__topic": "secret"}, "anonymous", [], id="anonymous-walked-key"),
+        pytest.param({"shelf__topic": "secret"}, "staff", ["b-secret"], id="staff-walked-key"),
+        pytest.param(
+            {"shelf__branch__name": "Vault"},
+            "anonymous",
+            [],
+            id="anonymous-walked-through-a-branch",
+        ),
+        pytest.param(
+            {"shelf__branch__name": "Vault"},
+            "staff",
+            ["b-vault"],
+            id="staff-walked-through-a-branch",
+        ),
     ],
 )
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
 def test_a_backend_set_reads_the_user_drf_authenticates_not_djangos(
     query: dict[str, str],
-    staff: list[str],
     viewer: str,
+    titles: list[str],
 ) -> None:
     """The context holds DRF's ``Request``, so a hook's ``request.user`` runs DRF authentication.
 
@@ -659,8 +694,8 @@ def test_a_backend_set_reads_the_user_drf_authenticates_not_djangos(
         )
 
     assert response.status_code == 200, response.content
-    titles = sorted(json_str(row, "title") for row in json_list(json_loads(response.content)))
-    assert titles == (staff if viewer == "staff" else [])
+    answered = sorted(json_str(row, "title") for row in json_list(json_loads(response.content)))
+    assert answered == titles
 
 
 # A key naming no row: a raw head refuses it, its nested twin matches nothing.
@@ -882,40 +917,113 @@ def _head_answer(response: "_MonkeyPatchedWSGIResponse", column: str) -> list[st
     return sorted(json_str(row, column) for row in json_list(json_loads(response.content)))
 
 
+_NOT_A_CHOICE = "Select a valid choice. That choice is not one of the available choices."
+
+
+def _form_refusal(key: str) -> JSONObject:
+    return {"errors": {key: [{"message": _NOT_A_CHOICE, "code": "invalid_choice"}]}}
+
+
+# The 400 body each entry point refuses a head's key with: DRF's own shape, or the form's
+# JSON errors.
+_HEAD_REFUSALS: dict[str, Callable[[str], JSONObject]] = {
+    "backend": lambda key: {key: [_NOT_A_CHOICE]},
+    "filter-view": _form_refusal,
+    "consumer": _form_refusal,
+}
+
+
+def _head_refusal(entry: str, query: dict[str, list[str]]) -> JSONObject:
+    """The 400 body ``entry`` refuses ``query``'s one head with."""
+    (key,) = query
+    return _HEAD_REFUSALS[entry](key)
+
+
 def _formatted(query: dict[str, list[str]], pks: dict[str, int]) -> dict[str, list[str]]:
     return {key: [value.format(**pks) for value in values] for key, values in query.items()}
 
 
+# Each (shape, viewer) a head row answers, and that viewer's answer.
+_HEAD_ANSWERS = [
+    (shape, viewer, answer)
+    for shape, row in sorted(_HEAD_ROWS.items())
+    for viewer, answer in (("anonymous", row.anonymous), ("staff", row.staff))
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
 @pytest.mark.parametrize("entry", _ENTRY_POINTS)
-@pytest.mark.parametrize("shape", sorted(_HEAD_ROWS))
+@pytest.mark.parametrize(
+    ("shape", "viewer", "expected"),
+    [
+        pytest.param(shape, viewer, answer, id=f"{shape}-{viewer}")
+        for shape, viewer, answer in _HEAD_ANSWERS
+        if answer != _REFUSED
+    ],
+)
 def test_a_raw_head_reads_its_relation_as_the_walked_key_does(
     shape: str,
     entry: str,
     viewer: str,
+    expected: list[str],
 ) -> None:
     """A ``RelatedFilter`` head the raw form names matches through the rows its nested twin sees.
 
     The head walks its path as a relation key: each hop's target ``get_queryset`` for the
     request's actor and each declaration's ``queryset=`` scope it, a copied head's
-    intermediate hops included, and its key is validated against the visible rows of its
-    relation's target, so a hidden row is refused as a missing one is while its nested twin
-    matches nothing. A to-many head's ``Select`` reads the last value it is sent.
+    intermediate hops included. A to-many head's ``Select`` reads the last value it is sent.
+    A key the viewer may not see is
+    ``test_a_raw_head_refuses_a_key_its_relation_hides_as_a_missing_one``.
     """
     create_users(1)
     row = _HEAD_ROWS[shape]
     pks = _head_world()
     client = _client(viewer)
-    expected = row.staff if viewer == "staff" else row.anonymous
     column = _HEAD_SETS[row.route][2]
 
     response = _head_response(client, entry, row.route, _formatted(row.query, pks))
 
     assert _head_answer(response, column) == expected
-    assert _graphql_names(client, row.twin.format(**pks)) == (
-        [] if expected == _REFUSED else expected
-    )
+    assert _graphql_names(client, row.twin.format(**pks)) == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("entry", _ENTRY_POINTS)
+@pytest.mark.parametrize(
+    ("shape", "viewer"),
+    [
+        pytest.param(shape, viewer, id=f"{shape}-{viewer}")
+        for shape, viewer, answer in _HEAD_ANSWERS
+        if answer == _REFUSED and not shape.endswith("-missing")
+    ],
+)
+def test_a_raw_head_refuses_a_key_its_relation_hides_as_a_missing_one(
+    shape: str,
+    entry: str,
+    viewer: str,
+) -> None:
+    """A head's key is validated against the visible rows of its relation's target.
+
+    A hidden or out-of-scope row is refused, with the form's own ``invalid_choice`` error
+    under the head's key, while its nested twin, which cannot name a head, matches nothing.
+    A row both hidden and outside the declaration's ``queryset=`` is held by two guards in
+    series: the visible-rows narrowing in ``FilterSet._scope_supplied_heads`` and
+    ``RelatedFilter.get_queryset``'s declared scope. A key naming no row is Django's own
+    ``ModelChoiceField`` refusal, which no package line decides;
+    ``test_a_raw_head_refuses_a_hidden_key_as_a_missing_one`` holds a hidden key's body to a
+    missing one's.
+    """
+    create_users(1)
+    row = _HEAD_ROWS[shape]
+    pks = _head_world()
+    client = _client(viewer)
+    query = _formatted(row.query, pks)
+
+    response = _head_response(client, entry, row.route, query)
+
+    assert response.status_code == 400, response.content
+    assert json_loads(response.content) == _head_refusal(entry, query), response.content
+    assert _graphql_names(client, row.twin.format(**pks)) == []
 
 
 # (route, head, the hidden row's key, a key naming no row)
@@ -1143,13 +1251,18 @@ def _camel(name: str) -> str:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("viewer", ["anonymous", "staff"])
+@pytest.mark.parametrize(
+    ("viewer", "auth_reads"),
+    [("anonymous", 0), ("staff", 1)],
+    ids=["anonymous", "staff"],
+)
 @pytest.mark.parametrize("entry", _ENTRY_POINTS)
 @pytest.mark.parametrize("shape", sorted(_NULL_LABEL_ROWS))
 def test_a_model_choice_null_label_reads_its_null_value_as_the_visible_relations_null_test(
     shape: str,
     entry: str,
     viewer: str,
+    auth_reads: int,
 ) -> None:
     """A declared model-choice leaf's ``null_value`` is its relation's null test over visible rows.
 
@@ -1163,7 +1276,7 @@ def test_a_model_choice_null_label_reads_its_null_value_as_the_visible_relations
     row = _NULL_LABEL_ROWS[shape]
     _null_label_world()
     client = _client(viewer)
-    expected = row.staff if viewer == "staff" else row.anonymous
+    expected = _seen_by(row, viewer)
     sent = json.dumps(list(row.names) if "branches" in row.leaf else row.names[0])
 
     with CaptureQueriesContext(connection) as raw:
@@ -1182,8 +1295,8 @@ def test_a_model_choice_null_label_reads_its_null_value_as_the_visible_relations
     reads = {
         "library_shelf": 1,
         "library_branch": int(row.names != ("null",)),
-        "django_session": int(viewer == "staff"),
-        "auth_user": int(viewer == "staff"),
+        "django_session": auth_reads,
+        "auth_user": auth_reads,
     }
     raw_sql = captured_sql(raw)
     served_sql = captured_sql(served)

@@ -166,73 +166,112 @@ def _post(schema: DjangoSchema, amount: str, *, row_id: int | None) -> JSONObjec
         )
 
 
+def _probe_read_back(named_decimal_table: list[bytes], amount: str) -> Decimal | None:
+    """Django's own read-back of ``amount`` through the labeled column, ``None`` if it refuses.
+
+    The probe is independent of the package guard: Django saves and then reads the actual
+    labeled column through its ordinary ORM converter chain; the probe row stays, apart from
+    the ``stored`` and ``written`` rows the rows assert on.
+    """
+    probe = _NamedDecimal.objects.create(label="probe", amount=Decimal(amount))
+    try:
+        expected = _NamedDecimal.objects.get(pk=saved_pk(probe)).amount
+    except InvalidOperation:
+        expected = None
+    assert named_decimal_table
+    named_decimal_table.clear()
+    return expected
+
+
+_OPERATIONS = pytest.mark.parametrize(
+    ("operation", "added", "stored_after"),
+    [("create", 1, ["stored"]), ("update", 0, [])],
+    ids=["create", "update"],
+)
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("flavor", ["model", "form", "serializer"])
-@pytest.mark.parametrize("operation", ["create", "update"])
+@_OPERATIONS
 @pytest.mark.parametrize("amount", [_FIT, _BOUNDARY], ids=["fitting", "boundary"])
 def test_named_decimal_readback_matches_the_real_column_over_http(
     named_decimal_table: list[bytes],
     flavor: str,
     operation: str,
+    added: int,
+    stored_after: list[str],
     amount: str,
 ) -> None:
-    """A named converter's real read-back decides the write result in every flavor."""
+    """A value the named converter reads back is written and answered as read back, in every flavor.
+
+    ``update`` rewrites the stored row; ``create`` adds a row beside it. Whether this
+    SQLite engine reads the value back, and as what (the fitting ``12.50`` exactly), is
+    Django's own answer, asked first; where it cannot, the row is
+    ``test_named_decimal_readback_the_column_cannot_render_is_refused_over_http``.
+    """
     assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES
-
-    # The probe is independent of the package guard: Django saves and then reads the
-    # actual labeled column through its ordinary ORM converter chain.
-    probe = _NamedDecimal.objects.create(label="probe", amount=Decimal(amount))
-    try:
-        expected = _NamedDecimal.objects.get(pk=saved_pk(probe)).amount
-    except InvalidOperation:
-        refused = True
-        expected = None
-    else:
-        refused = False
-    assert named_decimal_table
-    named_decimal_table.clear()
-    if amount == _FIT:
-        assert expected == Decimal(_FIT)
-
-    previous = (
-        _NamedDecimal.objects.create(label="stored", amount=Decimal(_FIT))
-        if operation == "update"
-        else None
-    )
+    expected = _probe_read_back(named_decimal_table, amount)
+    if expected is None:
+        pytest.skip("this SQLite engine cannot read the boundary back")
+    stored = _NamedDecimal.objects.create(label="stored", amount=Decimal(_FIT))
     count_before = _NamedDecimal.objects.count()
     schema = _schema(flavor, operation)
-    payload = _post(schema, amount, row_id=saved_pk(previous) if previous is not None else None)
+    payload = _post(schema, amount, row_id=saved_pk(stored) if operation == "update" else None)
 
     assert named_decimal_table
-    if refused:
-        assert payload == {
-            "data": {
-                "write": {
-                    "result": None,
-                    "errors": [
-                        {
-                            "field": "amount",
-                            "messages": [_MESSAGE],
-                            "codes": ["invalid"],
-                            "path": ["amount"],
-                        },
-                    ],
-                },
-            },
-        }
-        assert _NamedDecimal.objects.count() == count_before
-        if previous is not None:
-            previous.refresh_from_db()
-            assert (previous.label, previous.amount) == ("stored", Decimal(_FIT))
-        return
-
     assert payload == {
         "data": {"write": {"result": {"label": "written", "amount": str(expected)}, "errors": []}},
     }
-    assert _NamedDecimal.objects.count() == count_before + (operation == "create")
-    written = (
-        _NamedDecimal.objects.get(pk=saved_pk(previous))
-        if previous is not None
-        else _NamedDecimal.objects.exclude(pk=saved_pk(probe)).get()
+    assert _NamedDecimal.objects.count() == count_before + added
+    written = _NamedDecimal.objects.get(label="written")
+    assert written.amount == expected
+    assert list(_NamedDecimal.objects.filter(label="stored").values_list("label", flat=True)) == (
+        stored_after
     )
-    assert (written.label, written.amount) == ("written", expected)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("flavor", ["model", "form", "serializer"])
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_named_decimal_readback_the_column_cannot_render_is_refused_over_http(
+    named_decimal_table: list[bytes],
+    flavor: str,
+    operation: str,
+) -> None:
+    """A boundary the named converter cannot read back is the field's error, writing nothing.
+
+    Whether this SQLite engine reads the boundary back is Django's own answer, asked
+    first; where it can, the row is
+    ``test_named_decimal_readback_matches_the_real_column_over_http``.
+    """
+    assert connection.get_connection_params()["detect_types"] & sqlite3.PARSE_COLNAMES
+    if _probe_read_back(named_decimal_table, _BOUNDARY) is not None:
+        pytest.skip("this SQLite engine reads the boundary back")
+    stored = _NamedDecimal.objects.create(label="stored", amount=Decimal(_FIT))
+    count_before = _NamedDecimal.objects.count()
+    schema = _schema(flavor, operation)
+    payload = _post(
+        schema,
+        _BOUNDARY,
+        row_id=saved_pk(stored) if operation == "update" else None,
+    )
+
+    assert named_decimal_table
+    assert payload == {
+        "data": {
+            "write": {
+                "result": None,
+                "errors": [
+                    {
+                        "field": "amount",
+                        "messages": [_MESSAGE],
+                        "codes": ["invalid"],
+                        "path": ["amount"],
+                    },
+                ],
+            },
+        },
+    }
+    assert _NamedDecimal.objects.count() == count_before
+    stored.refresh_from_db()
+    assert (stored.label, stored.amount) == ("stored", Decimal(_FIT))
