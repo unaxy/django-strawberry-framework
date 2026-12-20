@@ -3331,11 +3331,9 @@ def test_an_oversized_upload_under_a_rebound_upload_scalar_is_rejected(mount: st
 
 
 def _post_branch_list(mount: str, arguments: str) -> JSONObject:
-    """Post the name-ordered branch list with ``arguments`` to ``mount`` as staff, over five rows."""
-    create_users(1)
+    """Post the name-ordered branch list with ``arguments`` to ``mount`` as the seeded staff user."""
     client = Client()
     client.force_login(get_user_model().objects.get(username="staff_1"))
-    _seed_five_branches()
     return _post(
         mount,
         "{ allLibraryBranchesViaListField(orderBy: [{name: ASC}], %s) { name } }" % arguments,
@@ -3350,6 +3348,8 @@ def test_list_argument_smaller_limit_serializes_the_subset() -> None:
     The cost of the same document is charged at the policy maximum, as
     ``test_list_argument_smaller_limit_charges_the_full_collection_cost`` shows.
     """
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-rows/", "limit: 2")
     assert "errors" not in payload, payload
     assert payload["data"] == {
@@ -3360,6 +3360,8 @@ def test_list_argument_smaller_limit_serializes_the_subset() -> None:
 @pytest.mark.django_db
 def test_list_argument_smaller_limit_charges_the_full_collection_cost() -> None:
     """Static cost charges the policy maximum whatever smaller ``limit`` the client asked for."""
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-list-cost/", "limit: 2")
     assert payload == _refusal_envelope(
         "max_collection_cost",
@@ -3387,6 +3389,8 @@ def test_list_argument_limit_at_the_narrowed_policy_ceiling_returns_its_window()
     One past it is refused by
     ``test_list_argument_limit_over_the_narrowed_policy_ceiling_is_refused``.
     """
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-rows/", f"limit: {MAX_LIST_ROWS}")
     assert "errors" not in payload, payload
     assert payload["data"] == {
@@ -3397,6 +3401,8 @@ def test_list_argument_limit_at_the_narrowed_policy_ceiling_returns_its_window()
 @pytest.mark.django_db
 def test_list_argument_limit_over_the_narrowed_policy_ceiling_is_refused() -> None:
     """``limit`` one past the request policy's ``max_list_rows`` is the typed argument refusal."""
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-rows/", f"limit: {MAX_LIST_ROWS + 1}")
     assert payload == {
         "data": None,
@@ -3427,6 +3433,8 @@ def test_list_argument_offset_at_the_narrowed_policy_ceiling_returns_its_window(
     One past it is refused by
     ``test_list_argument_offset_over_the_narrowed_policy_ceiling_is_refused``.
     """
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-rows/", f"offset: {MAX_LIST_ROWS}")
     assert "errors" not in payload, payload
     assert payload["data"] == {
@@ -3437,6 +3445,8 @@ def test_list_argument_offset_at_the_narrowed_policy_ceiling_returns_its_window(
 @pytest.mark.django_db
 def test_list_argument_offset_over_the_narrowed_policy_ceiling_is_refused() -> None:
     """``offset`` one past the request policy's ``max_list_rows`` is the typed argument refusal."""
+    create_users(1)
+    _seed_five_branches()
     payload = _post_branch_list("/rp-rows/", f"offset: {MAX_LIST_ROWS + 1}")
     assert payload == {
         "data": None,

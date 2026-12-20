@@ -362,7 +362,6 @@ _ENCODING_STAMPS = pytest.mark.parametrize(
 
 def _assert_unencoded_operation_is_injected() -> None:
     """The positive control: without the stamp, the named operation carries the panel payload."""
-    seed_data(1)
     control_response = _post_graphql(Client(), _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
     assert control_response.status_code == 200
     _assert_injected_panel_payload(response_json(control_response))
@@ -548,6 +547,7 @@ class TestToolbarPresent:
         because the handler caches its chain on first request. The operation
         JSON site is ``test_an_encoded_operation_json_response_gets_no_package_injection``.
         """
+        seed_data(1)
         _assert_unencoded_operation_is_injected()
 
         with override_settings(MIDDLEWARE=[*middleware(), encoding_middleware]):
@@ -571,6 +571,7 @@ class TestToolbarPresent:
         ``test_an_encoded_graphiql_html_response_gets_no_package_append``; the
         operation still answers its data, with no ``debugToolbar`` member.
         """
+        seed_data(1)
         _assert_unencoded_operation_is_injected()
 
         with override_settings(MIDDLEWARE=[*middleware(), encoding_middleware]):

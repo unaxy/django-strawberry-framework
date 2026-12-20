@@ -135,6 +135,11 @@ def test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer(
 
     The resolver answers ``"null"`` for ``None`` and the successor of an integer, so a
     zero read as ``None`` answers ``"null"`` and a null read as zero answers ``"1"``.
+    ``present-zero`` is the package's verdict: ``BigInt``'s parser hands the resolver a
+    plain ``0``. No package line decides ``explicit-null``: graphql-core coerces a
+    ``null`` literal to ``None`` before any scalar parser runs, and Strawberry publishes
+    ``BigInt | None`` as a nullable argument; that row is the contrast ``present-zero``
+    must not collapse into.
     """
 
     @strawberry.type
@@ -419,7 +424,9 @@ def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
 ) -> None:
     """Valid nullable, blank and member values each persist exactly one row holding that value.
 
-    The empty-option spelling is refused by
+    The ``null`` row is the explicit ``null`` that
+    ``django_strawberry_framework/mutations/resolvers.py::_explicit_null_error`` leaves
+    alone on a ``null=True`` column and stores. The empty-option spelling is refused by
     ``test_a_nullable_empty_label_choice_write_refuses_the_empty_option_spelling``.
     """
     payload, rows = _post_nullable_choice_write(wire)

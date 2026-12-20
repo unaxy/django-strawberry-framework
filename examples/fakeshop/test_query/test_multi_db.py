@@ -2481,12 +2481,10 @@ _REPLICA_REFUSAL = (
 
 
 def _replica_write_request(field: str, arguments: str) -> tuple[Client, str]:
-    """Seed both aliases and return a writer's client and ``field``'s mutation document.
+    """Return a writer's client and ``field``'s mutation document over the seeded aliases.
 
     ``{category}`` / ``{item}`` in ``arguments`` name the first seeded ``default`` rows.
     """
-    seed_data(1, db_alias="default")
-    seed_data(1, db_alias="shard_b")
     client = _login_products_writer("add_category", "change_category", "add_item", "change_item")
     category = product_models.Category.objects.using("default").earliest("pk")
     item = product_models.Item.objects.using("default").earliest("pk")
@@ -2567,6 +2565,8 @@ def test_a_primary_replica_router_refuses_the_validation_django_routes_to_the_re
     unmasked ``DEBUG`` message names the replica and the write alias. The writes that
     land: ``test_a_primary_replica_router_lands_a_write_whose_reads_stay_on_the_write_alias``.
     """
+    seed_data(1, db_alias="default")
+    seed_data(1, db_alias="shard_b")
     client, document = _replica_write_request(field, arguments)
 
     payload, statements = _post_under_replica_router(document, client)
@@ -2652,6 +2652,8 @@ def test_a_primary_replica_router_lands_a_write_whose_reads_stay_on_the_write_al
     refused writes:
     ``test_a_primary_replica_router_refuses_the_validation_django_routes_to_the_replica``.
     """
+    seed_data(1, db_alias="default")
+    seed_data(1, db_alias="shard_b")
     client, document = _replica_write_request(field, arguments)
 
     payload, statements = _post_under_replica_router(document, client)

@@ -246,12 +246,6 @@ def _node_over(
     )
 
 
-_CATEGORY_ORDER_SHAPE_PREFIX = (
-    "_CategoryOrder.apply_sync must return an unevaluated, unsliced "
-    "QuerySet of Category rows; got "
-)
-
-
 async def _awaitable_queryset(queryset: object) -> object:
     return queryset
 
@@ -296,67 +290,25 @@ _OrderOverride: TypeAlias = Callable[
 ]
 
 
-_OrderRow: TypeAlias = tuple[str, _OrderOverride, str, tuple[str, ...]]
+_OrderRow: TypeAlias = tuple[str, _OrderOverride]
 
 
 _CONNECTION_MALFORMED_ORDER_ROWS: tuple[_OrderRow, ...] = (
-    (
-        "evaluated",
-        _order_override_evaluated,
-        _CATEGORY_ORDER_SHAPE_PREFIX + "evaluated defect",
-        (),
-    ),
-    (
-        "materialized-list",
-        lambda _cls, _order_input, queryset, _info: list(queryset),
-        _CATEGORY_ORDER_SHAPE_PREFIX + "type defect",
-        (),
-    ),
-    (
-        "none",
-        lambda _cls, _order_input, _queryset, _info: None,
-        _CATEGORY_ORDER_SHAPE_PREFIX + "type defect",
-        (),
-    ),
-    (
-        "projection",
-        lambda _cls, _order_input, queryset, _info: queryset.values("name"),
-        _CATEGORY_ORDER_SHAPE_PREFIX + "projection defect",
-        (),
-    ),
-    (
-        "wrong-model",
-        lambda _cls, _order_input, _queryset, _info: Item.objects.all(),
-        _CATEGORY_ORDER_SHAPE_PREFIX + "table defect",
-        (),
-    ),
-    (
-        "sliced",
-        lambda _cls, _order_input, queryset, _info: queryset.order_by("name")[:1],
-        _CATEGORY_ORDER_SHAPE_PREFIX + "sliced defect",
-        (),
-    ),
+    ("evaluated", _order_override_evaluated),
+    ("materialized-list", lambda _cls, _order_input, queryset, _info: list(queryset)),
+    ("none", lambda _cls, _order_input, _queryset, _info: None),
+    ("projection", lambda _cls, _order_input, queryset, _info: queryset.values("name")),
+    ("wrong-model", lambda _cls, _order_input, _queryset, _info: Item.objects.all()),
+    ("sliced", lambda _cls, _order_input, queryset, _info: queryset.order_by("name")[:1]),
     (
         "combined-duplicates",
         lambda _cls, _order_input, queryset, _info: queryset.union(queryset, all=True),
-        (
-            "_CategoryOrder.apply_sync returned a combined queryset; the visibility boundary serves a "
-            "combined queryset as the set of Category primary keys it selects"
-        ),
-        ("union: union(all=True) keeps duplicate rows, which a primary-key set cannot",),
     ),
     (
         "awaitable-in-sync",
         lambda _cls, _order_input, queryset, _info: _awaitable_queryset(queryset),
-        "_CategoryOrder.apply_sync returned an awaitable in a sync resolver context.",
-        (),
     ),
-    (
-        "routing-rewritten-in-place",
-        _order_override_in_place_routing,
-        "_CategoryOrder.apply_sync changed database routing intent",
-        ("expected db=None, hints={}", "got db=None, hints={'tenant': 2}"),
-    ),
+    ("routing-rewritten-in-place", _order_override_in_place_routing),
 )
 
 
@@ -675,12 +627,6 @@ def _relation_page(node: object, vocabulary: str) -> list[str]:
     return _edge_names(json_at(node, "itemsConnection"))
 
 
-_CATEGORY_FILTER_SHAPE_PREFIX = (
-    "_CategoryFilter.apply_sync must return an unevaluated, unsliced "
-    "QuerySet of Category rows; got "
-)
-
-
 _FILTERED_CONNECTION_QUERY = (
     '{ items(filter: {name: {iContains: ""}}) { edges { node { name } } } }'
 )
@@ -707,61 +653,24 @@ _FilterOverride: TypeAlias = Callable[
 ]
 
 
-_FilterRow: TypeAlias = tuple[str, _FilterOverride, str, tuple[str, ...]]
+_FilterRow: TypeAlias = tuple[str, _FilterOverride]
 
 
 _CONNECTION_MALFORMED_FILTER_ROWS: tuple[_FilterRow, ...] = (
-    (
-        "evaluated",
-        lambda _cls, _input_value, queryset, _info: (list(queryset), queryset)[1],
-        _CATEGORY_FILTER_SHAPE_PREFIX + "evaluated defect",
-        (),
-    ),
-    (
-        "none",
-        lambda _cls, _input_value, _queryset, _info: None,
-        _CATEGORY_FILTER_SHAPE_PREFIX + "type defect",
-        (),
-    ),
-    (
-        "projection",
-        lambda _cls, _input_value, queryset, _info: queryset.values("name"),
-        _CATEGORY_FILTER_SHAPE_PREFIX + "projection defect",
-        (),
-    ),
-    (
-        "wrong-model",
-        lambda _cls, _input_value, _queryset, _info: Item.objects.all(),
-        _CATEGORY_FILTER_SHAPE_PREFIX + "table defect",
-        (),
-    ),
-    (
-        "sliced",
-        lambda _cls, _input_value, queryset, _info: queryset.order_by("name")[:1],
-        _CATEGORY_FILTER_SHAPE_PREFIX + "sliced defect",
-        (),
-    ),
+    ("evaluated", lambda _cls, _input_value, queryset, _info: (list(queryset), queryset)[1]),
+    ("none", lambda _cls, _input_value, _queryset, _info: None),
+    ("projection", lambda _cls, _input_value, queryset, _info: queryset.values("name")),
+    ("wrong-model", lambda _cls, _input_value, _queryset, _info: Item.objects.all()),
+    ("sliced", lambda _cls, _input_value, queryset, _info: queryset.order_by("name")[:1]),
     (
         "combined-duplicates",
         lambda _cls, _input_value, queryset, _info: queryset.union(queryset, all=True),
-        (
-            "_CategoryFilter.apply_sync returned a combined queryset; the visibility boundary serves a "
-            "combined queryset as the set of Category primary keys it selects"
-        ),
-        ("union: union(all=True) keeps duplicate rows, which a primary-key set cannot",),
     ),
     (
         "awaitable-in-sync",
         lambda _cls, _input_value, queryset, _info: _awaitable_queryset(queryset),
-        "_CategoryFilter.apply_sync returned an awaitable in a sync resolver context.",
-        (),
     ),
-    (
-        "routing-rewritten-in-place",
-        _filter_override_in_place_routing,
-        "_CategoryFilter.apply_sync changed database routing intent",
-        ("expected db=None, hints={}", "got db=None, hints={'tenant': 2}"),
-    ),
+    ("routing-rewritten-in-place", _filter_override_in_place_routing),
 )
 
 
