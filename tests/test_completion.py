@@ -86,18 +86,42 @@ def test_adapted_method_preserves_code_metadata_and_private_globals(site: str) -
     }
 
 
-@pytest.mark.parametrize("unreadable", [False, True])
-def test_unknown_or_unreadable_body_refuses_adaptation(*, unreadable: bool) -> None:
+@pytest.mark.parametrize(
+    ("side_effect", "message"),
+    [
+        pytest.param(
+            None,
+            "Cannot start async generated-mutation completion: unaudited graphql-core "
+            "execute_fields implementation. Use a supported release or audit its completion "
+            "implementation",
+            id="unknown",
+        ),
+        pytest.param(
+            OSError("source unavailable"),
+            "Cannot start async generated-mutation completion without graphql-core source; "
+            "install a supported source-bearing release. Queries and synchronous execution do "
+            "not require this adapter",
+            id="unreadable",
+        ),
+    ],
+)
+def test_unknown_or_unreadable_body_refuses_adaptation(
+    side_effect: OSError | None,
+    message: str,
+) -> None:
     with (
         patch.object(
             inspect,
             "getsource",
-            side_effect=OSError("source unavailable") if unreadable else None,
+            side_effect=side_effect,
             return_value="def execute_fields(self): pass",
         ),
-        pytest.raises(RuntimeError, match=r"source-bearing|unaudited"),
+        pytest.raises(RuntimeError) as excinfo,
     ):
         completion._completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields)
+
+    assert excinfo.type is RuntimeError
+    assert str(excinfo.value) == message
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -206,22 +230,20 @@ async def test_overlapping_owners_keep_distinct_owners() -> None:
     assert completion._owner.get() is None
 
 
-@pytest.mark.parametrize("populated", [False, True])
-def test_snapshot_detaches_lists_preserving_error_identity(*, populated: bool) -> None:
-
+@pytest.mark.parametrize("count", [0, 1], ids=["empty", "populated"])
+def test_snapshot_detaches_lists_preserving_error_identity(count: int) -> None:
     deliberate = GraphQLError("deliberate", extensions={"code": "EXPECTED"})
-    errors = [deliberate] if populated else []
+    errors = [deliberate][:count]
+    expected = list(errors)
     result = ExecutionResult(data={"value": None}, errors=errors)
     snapshot = mask_execution_result(result, DEFAULT_ERROR_POLICY, snapshot=True)
     assert snapshot is not result
     assert snapshot.data is result.data
     assert snapshot.errors is not errors
     assert snapshot.errors == errors
-    if populated:
-        assert snapshot.errors is not None
-        assert snapshot.errors[0] is deliberate
+    assert [id(error) for error in snapshot.errors or []] == [id(error) for error in expected]
     errors.append(GraphQLError("late", original_error=ValueError("late")))
-    assert snapshot.errors == ([deliberate] if populated else [])
+    assert snapshot.errors == expected
 
 
 async def test_drain_cancels_the_settled_sibling_and_outlasts_its_owner_cancellation() -> None:

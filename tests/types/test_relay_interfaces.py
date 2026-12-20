@@ -1556,8 +1556,7 @@ def test_install_relay_node_resolvers_idempotent() -> None:
     # the second install also writes framework defaults; identity should match
     # the first-pass snapshot because the underlying default callables are
     # module-level constants in ``types/relay.py``.
-    for attr, before in snapshot.items():
-        assert after[attr] is before
+    assert sorted(attr for attr, before in snapshot.items() if after[attr] is not before) == []
 
 
 # ---------------------------------------------------------------------------
@@ -3202,6 +3201,11 @@ def test_decode_with_schema_works_on_a_plain_strawberry_schema() -> None:
     assert published_node_type_name(schema, category_node) == "ApiCategoryNode"
 
 
+def _registry_miss(name: str) -> str:
+    """The registry's refusal of a GraphQL type name no Relay-Node ``DjangoType`` carries."""
+    return f"No registered Relay-Node DjangoType has GraphQL type name '{name}'"
+
+
 @pytest.mark.parametrize(
     ("prefixed", "name"),
     [
@@ -3245,12 +3249,35 @@ def test_decode_with_schema_refuses_a_name_published_as_no_relay_node(
         converter=ApiPrefix() if prefixed else None,
     )
     assert schema.get_type_by_name(name) is not None
-    expected = f"No registered Relay-Node DjangoType has GraphQL type name '{name}'"
-    with pytest.raises(ConfigurationError, match=expected):
+    with pytest.raises(ConfigurationError) as excinfo:
         decode_global_id(relay.GlobalID(name, "1"), schema=schema)
-    if not prefixed:
-        with pytest.raises(ConfigurationError, match=expected):
-            decode_global_id(relay.GlobalID(name, "1"))
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == _registry_miss(name)
+
+
+@pytest.mark.parametrize("name", ["Node", "Query", "PlainCategory"])
+def test_decode_under_the_default_converter_refuses_as_a_schema_less_decode(name: str) -> None:
+    """Under the default converter a schema decode refuses with the schema-less decode's text.
+
+    The prefixing rows of
+    ``test_decode_with_schema_refuses_a_name_published_as_no_relay_node`` publish
+    names no schema-less decode can read, so only the default spelling compares.
+    """
+    category_node = _type_strategy_node("CategoryNode")
+    plain = type(
+        "PlainCategory",
+        (DjangoType,),
+        {"Meta": _meta(model=Item, fields=("id", "name"))},
+    )
+    schema = _converted_schema(category_node, plain, converter=None)
+    assert schema.get_type_by_name(name) is not None
+    with pytest.raises(ConfigurationError) as with_schema:
+        decode_global_id(relay.GlobalID(name, "1"), schema=schema)
+    with pytest.raises(ConfigurationError) as schema_less:
+        decode_global_id(relay.GlobalID(name, "1"))
+
+    assert (with_schema.type, schema_less.type) == (ConfigurationError, ConfigurationError)
+    assert str(with_schema.value) == str(schema_less.value) == _registry_miss(name)
 
 
 def test_decode_with_schema_resolves_the_published_one_of_two_sharing_a_name() -> None:

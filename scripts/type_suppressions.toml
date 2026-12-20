@@ -235,7 +235,6 @@
 "tests/forms/test_sets.py::test_modelform_mutation_rejects_non_class_meta.BadModelMeta" = { reportAssignmentType = 1 }
 "tests/forms/test_sets.py::test_modelform_non_model_meta_model_raises_at_class_creation" = { reportAttributeAccessIssue = 1 }
 "tests/middleware/test_debug_toolbar.py::test_streaming_response_gets_no_package_mutation" = { reportArgumentType = 1 }
-"tests/mutations/test_fields.py::test_inherited_meta_target_rejected_at_construction.CreateItemRedeclared.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/mutations/test_fields.py::test_non_class_target_raises_at_construction" = { reportArgumentType = 1 }
 "tests/mutations/test_fields.py::test_non_iterable_directives_raise_configuration_error" = { reportArgumentType = 1 }
 "tests/mutations/test_fields.py::test_non_mutation_target_raises_at_construction" = { reportArgumentType = 1 }
@@ -403,8 +402,6 @@
 "tests/utils/test_input_values.py::test_iter_active_fields_propagates_a_hostile_config_related_attr_read" = { reportArgumentType = 1 }
 "tests/utils/test_inputs.py::test_input_field_spec_carries_five_axes_and_optional_source" = { reportAttributeAccessIssue = 1 }
 "tests/utils/test_inputs.py::test_lazy_annotation_message_is_pinned" = { reportArgumentType = 1 }
-"tests/utils/test_inputs.py::test_plain_set_meta_fields_reads_a_lazy_declaration_as_the_object_it_stands_for" = { cast = 1 }
-"tests/utils/test_inputs.py::test_plain_set_meta_fields_reads_every_str_subclass_name_as_plain_text" = { cast = 2 }
 "tests/utils/test_policies.py::_resolve_through" = { reportArgumentType = 1 }
 "tests/utils/test_policies.py::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard" = { reportArgumentType = 1 }
 "tests/utils/test_policies.py::test_an_override_neither_policy_nor_mapping_is_rejected_with_the_derived_article" = { reportArgumentType = 1 }

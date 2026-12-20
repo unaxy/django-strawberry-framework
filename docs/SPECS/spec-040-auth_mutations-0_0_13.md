@@ -1930,7 +1930,8 @@ so each carries a source comment at its site.
   (`django_strawberry_framework/mutations/resolvers.py::save_new_row`), so an account a
   concurrent transaction committed under that username after validation is the
   `"__all__"` `constraint` envelope and its password hash is never replaced
-  (`tests/auth/test_mutations.py::test_register_over_a_client_keyed_user_model_never_overwrites_an_account`).
+  (`tests/auth/test_mutations.py::test_register_over_a_raced_client_keyed_account_is_the_constraint_envelope`;
+  the free username `tests/auth/test_mutations.py::test_register_over_a_client_keyed_user_model_never_overwrites_an_account`).
 - **Password validator failures.** Every failing validator contributes a message
   under the single `password` key (Django's `validate_password` aggregates into one
   **list-style** `ValidationError`). Because that error has no `error_dict`, the write

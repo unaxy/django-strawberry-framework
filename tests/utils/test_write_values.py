@@ -1039,15 +1039,12 @@ def test_decode_visible_relation_ids_projects_pks_and_still_refuses_a_null_key()
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("key_attname", [None, "label"])
-def test_decode_visible_relation_refuses_a_visible_row_whose_stored_key_is_null(
-    key_attname: str | None,
-) -> None:
+def test_decode_visible_relation_refuses_a_visible_row_whose_stored_key_is_null() -> None:
     """The single spine refuses a ``NULL`` stored key whatever the flavor projects.
 
     With the stored column named, the visible ``label=None`` row is the uniform relation
-    error and ``project`` never runs; with no stored column (a pk-keyed relation) the same
-    row resolves.
+    error and ``project`` never runs. With no stored column the same row resolves
+    (``test_decode_visible_relation_resolves_a_pk_keyed_row_whose_column_is_null``).
     """
     unkeyed = NullableScalarSpecimen.objects.create(label=None)
     projected: list[object] = []
@@ -1064,21 +1061,45 @@ def test_decode_visible_relation_refuses_a_visible_row_whose_stored_key_is_null(
         async_recourse="Use a synchronous visibility hook.",
         skip=lambda candidate: candidate is None,
         project=project,
-        key_attname=key_attname,
+        key_attname="label",
     )
 
-    if key_attname is None:
-        assert (value, error) == (unkeyed.pk, None)
-        assert projected == [unkeyed]
-    else:
-        assert value is None
-        assert error is not None
-        assert (error.field, error.messages, error.codes) == (
-            "partnerId",
-            ["Invalid id for relation 'partnerId'."],
-            ["invalid"],
-        )
-        assert projected == []
+    assert value is None
+    assert error is not None
+    assert (error.field, error.messages, error.codes) == (
+        "partnerId",
+        ["Invalid id for relation 'partnerId'."],
+        ["invalid"],
+    )
+    assert projected == []
+
+
+@pytest.mark.django_db
+def test_decode_visible_relation_resolves_a_pk_keyed_row_whose_column_is_null() -> None:
+    """With no stored column named (a pk-keyed relation) a visible row resolves and is projected.
+
+    Its ``label`` is ``NULL``, which only a relation keyed by that column refuses.
+    """
+    unkeyed = NullableScalarSpecimen.objects.create(label=None)
+    projected: list[object] = []
+
+    def project(obj: Model) -> object:
+        projected.append(obj)
+        return saved_pk(obj)
+
+    value, error = decode_visible_relation(
+        unkeyed.pk,
+        graphql_name="partnerId",
+        related_model=NullableScalarSpecimen,
+        info=unread_info(),
+        async_recourse="Use a synchronous visibility hook.",
+        skip=lambda candidate: candidate is None,
+        project=project,
+        key_attname=None,
+    )
+
+    assert (value, error) == (unkeyed.pk, None)
+    assert projected == [unkeyed]
 
 
 @pytest.mark.django_db
@@ -1105,7 +1126,6 @@ def test_relation_ids_refuse_a_null_member() -> None:
         "",
         "0x10",
         "12.0",
-        True,
         False,
     ],
     ids=[
@@ -1113,12 +1133,17 @@ def test_relation_ids_refuse_a_null_member() -> None:
         "empty",
         "hex",
         "float-text",
-        "true",
         "false",
     ],
 )
-def test_relation_id_member_coercion_returns_a_real_key_or_a_typed_error(member: object) -> None:
-    """A Python-only member either names the row Django's key conversion names, or is refused."""
+def test_relation_id_member_naming_no_row_is_the_typed_relation_error(member: object) -> None:
+    """A Python-only member Django's key conversion refuses, or whose key names no row, is refused.
+
+    ``False`` converts to the key ``0``, which no row carries; the others convert to no key
+    the column holds. Two guards hold the refusal in series: the key conversion in
+    ``utils/write_values.py::type_check_relation_id`` and the visible-row existence check in
+    ``utils/write_values.py::decode_visible_relation_ids``.
+    """
     Genre.objects.create(name="BoundaryTarget")
     pks, error = decode_visible_relation_ids(
         [member],
@@ -1127,13 +1152,29 @@ def test_relation_id_member_coercion_returns_a_real_key_or_a_typed_error(member:
         info=unread_info(),
         async_recourse="Use a synchronous visibility hook.",
     )
-    if error is not None:
-        assert pks is None
-        assert error.field == "genreIds"
-    else:
-        key = object_result(Genre._meta.pk.to_python, member)
-        assert pks == [key]
-        assert Genre.objects.filter(pk=key).exists()
+    assert pks is None
+    assert error is not None
+    assert (error.field, error.messages, error.codes) == (
+        "genreIds",
+        ["Invalid id for relation 'genreIds'."],
+        ["invalid"],
+    )
+
+
+@pytest.mark.django_db
+def test_relation_id_member_django_converts_names_the_row_carrying_that_key() -> None:
+    """A Python-only member (``True``) names the row whose key Django's key conversion makes of it."""
+    member: object = True
+    key = object_result(Genre._meta.pk.to_python, member)
+    Genre.objects.create(pk=key, name="BoundaryTarget")
+    pks, error = decode_visible_relation_ids(
+        [member],
+        graphql_name="genreIds",
+        related_model=Genre,
+        info=unread_info(),
+        async_recourse="Use a synchronous visibility hook.",
+    )
+    assert (pks, error) == ([key], None)
 
 
 @pytest.mark.django_db
@@ -1267,21 +1308,30 @@ def _translate(error_class: type[Exception]) -> NoReturn:
     raise error_class(msg)
 
 
+def _the_save(row: Model, refusal: BaseException) -> object:
+    """``refused_save``'s answer pairing the attempted save of ``row`` with ``refusal``."""
+    return (row, frozenset({"name"}), refusal)
+
+
+def _no_save(_row: Model, _refusal: BaseException) -> object:
+    """``refused_save``'s answer naming no attempted save."""
+    return None
+
+
 @pytest.mark.parametrize(
-    ("link", "paired"),
+    ("link", "answer"),
     [
-        pytest.param("cause", True, id="cause"),
-        pytest.param("handler-reraise", True, id="handler-reraise"),
-        pytest.param("handler-from-none", True, id="handler-from-none"),
-        pytest.param("helper-database-error", True, id="helper-database-error"),
-        pytest.param("helper-other-error", False, id="helper-other-error"),
-        pytest.param("raised-by-django-elsewhere", False, id="raised-by-django-elsewhere"),
+        pytest.param("cause", _the_save, id="cause"),
+        pytest.param("handler-reraise", _the_save, id="handler-reraise"),
+        pytest.param("handler-from-none", _the_save, id="handler-from-none"),
+        pytest.param("helper-database-error", _the_save, id="helper-database-error"),
+        pytest.param("helper-other-error", _no_save, id="helper-other-error"),
+        pytest.param("raised-by-django-elsewhere", _no_save, id="raised-by-django-elsewhere"),
     ],
 )
 def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_frames_context(
     link: str,
-    *,
-    paired: bool,
+    answer: Callable[[Model, BaseException], object],
 ) -> None:
     """A save is the refusal of an exception raised from it or translated over it by consumer code.
 
@@ -1318,8 +1368,7 @@ def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_fram
         error = exc
     assert refusal is not None
     attempted: list[AttemptedSave] = [(row, frozenset({"name"}), _innermost_frame(refusal))]
-    expected = (row, frozenset({"name"}), refusal) if paired else None
-    assert refused_save(attempted, error) == expected
+    assert refused_save(attempted, error) == answer(row, refusal)
 
 
 def test_a_cause_never_raised_names_no_save() -> None:

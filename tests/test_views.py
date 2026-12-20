@@ -262,15 +262,17 @@ def test_views_module_imports_with_channels_absent() -> None:
             read_attr(upstream, "AsyncGraphQLView"),
         )
         fresh_package = (fresh_sync_view, fresh_async_view)
-        for captured, fresh, package_view in zip(
-            _UPSTREAM_VIEWS,
-            fresh_upstream,
-            fresh_package,
-            strict=True,
-        ):
-            assert fresh is not captured
-            assert fresh in package_view.__mro__
-            assert captured not in package_view.__mro__
+        # Per view pair: (fresh upstream is the captured one, fresh upstream in the
+        # package view's MRO, captured upstream in it).
+        assert [
+            (fresh is captured, fresh in package_view.__mro__, captured in package_view.__mro__)
+            for captured, fresh, package_view in zip(
+                _UPSTREAM_VIEWS,
+                fresh_upstream,
+                fresh_package,
+                strict=True,
+            )
+        ] == [(False, True, False), (False, True, False)]
 
 
 @pytest.mark.parametrize("view_class", _VIEW_CLASSES)
@@ -1764,10 +1766,14 @@ def test_both_package_views_resolve_parse_json_to_the_one_shared_mixin_method() 
     """
     mixin = views_module._RequestBodyBoundaryMixin
 
-    for view_class in (DjangoGraphQLView, AsyncDjangoGraphQLView):
-        assert view_class.parse_json is mixin.parse_json
-        owners = [klass for klass in view_class.__mro__ if "parse_json" in vars(klass)]
-        assert owners == [mixin, BaseView]
+    view_classes = (DjangoGraphQLView, AsyncDjangoGraphQLView)
+    assert {
+        view_class: (
+            view_class.parse_json is mixin.parse_json,
+            [klass for klass in view_class.__mro__ if "parse_json" in vars(klass)],
+        )
+        for view_class in view_classes
+    } == {view_class: (True, [mixin, BaseView]) for view_class in view_classes}
 
 
 # ---------------------------------------------------------------------------
@@ -1986,13 +1992,17 @@ def test_each_csrf_continuation_matches_the_transport_it_protects() -> None:
     assert is_marked_coroutine_function(views_module._csrf_protected_async_run)
     assert is_marked_coroutine_function(views_module._csrf_protected_run) is False
     assert views_module._csrf_protected_run is not views_module._run_after_csrf_check
-    for function in (
+    continuations = (
         views_module._run_after_csrf_check,
         views_module._async_run_after_csrf_check,
         views_module._csrf_protected_run,
         views_module._csrf_protected_async_run,
-    ):
-        assert getattr(function, "csrf_exempt", False) is False
+    )
+    assert [
+        function
+        for function in continuations
+        if getattr(function, "csrf_exempt", False) is not False
+    ] == []
 
 
 # ---------------------------------------------------------------------------
@@ -2403,25 +2413,50 @@ def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup() -> N
     the outside: every response looks correct until an oversized multipart request
     arrives and has already been parsed.
 
-    So the audit runs where the chain is built, and the accepting rows are what keep
-    it from being a blanket refusal: the documented order passes, a chain with no
-    CSRF middleware at all passes (there is no read to precede, and the view's own
-    continuation still protects the endpoint), and a function-style entry - which
-    ``issubclass`` cannot be asked about - is skipped rather than probed.
+    So the audit runs where the chain is built. The accepting chains, which keep it
+    from being a blanket refusal, are
+    ``test_a_chain_the_boundary_audit_accepts_builds_the_middleware``.
     """
     with (
         override_settings(MIDDLEWARE=[_CSRF_MIDDLEWARE_PATH, _BOUNDARY_MIDDLEWARE_PATH]),
-        pytest.raises(ConfigurationError, match="must appear BEFORE"),
+        pytest.raises(ConfigurationError) as excinfo,
     ):
         GraphQLRequestBodyBoundaryMiddleware(_plain_view)
 
-    for chain in (
-        _ORDERED_CHAIN,
-        [_BOUNDARY_MIDDLEWARE_PATH, _PASSTHROUGH_MIDDLEWARE_PATH],
-        [_CSRF_MIDDLEWARE_PATH],
-    ):
-        with override_settings(MIDDLEWARE=chain):
-            assert GraphQLRequestBodyBoundaryMiddleware(_plain_view) is not None
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "GraphQLRequestBodyBoundaryMiddleware must appear BEFORE Django's CsrfViewMiddleware in "
+        "MIDDLEWARE: the CSRF check reads request.POST, which parses a multipart body, so a "
+        "request-body boundary listed after it can no longer run before the parse it exists "
+        "to prevent."
+    )
+
+
+@pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param(_ORDERED_CHAIN, id="documented-order"),
+        pytest.param(
+            [_BOUNDARY_MIDDLEWARE_PATH, _PASSTHROUGH_MIDDLEWARE_PATH],
+            id="no-csrf-middleware",
+        ),
+        pytest.param([_CSRF_MIDDLEWARE_PATH], id="csrf-alone"),
+    ],
+)
+def test_a_chain_the_boundary_audit_accepts_builds_the_middleware(chain: list[str]) -> None:
+    """The startup audit refuses only a CSRF read listed before the boundary.
+
+    The documented order builds, a chain with no CSRF middleware at all builds (there
+    is no read to precede, and the view's own continuation still protects the
+    endpoint), a chain listing the CSRF middleware alone builds, and a function-style
+    entry - which ``issubclass`` cannot be asked about - is skipped rather than
+    probed. The refusal is
+    ``test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup``.
+    """
+    with override_settings(MIDDLEWARE=chain):
+        middleware = GraphQLRequestBodyBoundaryMiddleware(_plain_view)
+
+    assert isinstance(middleware, GraphQLRequestBodyBoundaryMiddleware)
 
 
 def test_a_boundary_subclass_listed_after_csrf_is_refused_at_startup() -> None:

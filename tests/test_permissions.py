@@ -1150,10 +1150,71 @@ def test_cascade_returns_the_sources_queryset_class(
         assert queryset_db(result) == queryset_db(root)
         assert sorted(result.values_list("name", flat=True)) == ["keeps"]
         assert list(root.values_list("name", flat=True).order_by("name")) == ["drops", "keeps"]
-        if type(root) is _CtParentQuerySet:
-            assert list(require_instance(result, _CtParentQuerySet).named("keeps")) != []
-        if root.query.values_select:
-            assert list(result) == [{"name": "keeps"}]
+
+
+_CASCADES = pytest.mark.parametrize(
+    "cascade",
+    [pytest.param(_cascade_sync, id="sync"), pytest.param(_cascade_async, id="async")],
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@_CASCADES
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(lambda: _CtParentQuerySet(model=_CtParent), id="project-class"),
+        pytest.param(
+            lambda: _CtParentQuerySet(model=_CtParent).using("default").values("name"),
+            id="project-class-values",
+        ),
+    ],
+)
+def test_cascade_return_chains_the_project_querysets_own_method(
+    cascade: Callable[
+        [type[DjangoType], models.QuerySet[_CtParent, object]],
+        models.QuerySet[_CtParent, object],
+    ],
+    source: Callable[[], models.QuerySet[_CtParent, object]],
+) -> None:
+    """A project method chains after the cascade over a project-class source, projected or not.
+
+    The narrowed instance of ``test_cascade_returns_the_sources_queryset_class``
+    is the project's own class, so its methods read the narrowed rows.
+    """
+    with model_tables(_CtTarget, _CtParent):
+        parent_type = _register_ct_pair(lambda _cls, qs, _info: qs.exclude(name="hidden"))
+        visible = _CtTarget.objects.create(name="visible")
+        hidden = _CtTarget.objects.create(name="hidden")
+        _CtParent.objects.create(name="keeps", target=visible)
+        _CtParent.objects.create(name="drops", target=hidden)
+        root = source()
+
+        result = cascade(parent_type, root)
+
+        assert list(require_instance(result, _CtParentQuerySet).named("keeps")) != []
+
+
+@pytest.mark.django_db(transaction=True)
+@_CASCADES
+def test_cascade_return_keeps_a_values_sources_projection(
+    cascade: Callable[
+        [type[DjangoType], models.QuerySet[_CtParent, object]],
+        models.QuerySet[_CtParent, object],
+    ],
+) -> None:
+    """A ``.values()`` source's narrowed return yields the projected dicts of the visible rows."""
+    with model_tables(_CtTarget, _CtParent):
+        parent_type = _register_ct_pair(lambda _cls, qs, _info: qs.exclude(name="hidden"))
+        visible = _CtTarget.objects.create(name="visible")
+        hidden = _CtTarget.objects.create(name="hidden")
+        _CtParent.objects.create(name="keeps", target=visible)
+        _CtParent.objects.create(name="drops", target=hidden)
+        root = _CtParentQuerySet(model=_CtParent).using("default").values("name")
+
+        result = cascade(parent_type, root)
+
+        assert list(result) == [{"name": "keeps"}]
 
 
 class _ReNodeQuerySet(models.QuerySet["_ReNode"]):
@@ -2291,9 +2352,9 @@ async def test_aapply_gather_restores_task_contexts() -> None:
         return result, _cascade_state.get()
 
     first, second = await asyncio.gather(_walk_in_its_own_task(), _walk_in_its_own_task())
-    for result, task_state in (first, second):
-        assert "IN (SELECT" in str(result.query)
-        assert task_state is None
+    assert [
+        ("IN (SELECT" in str(result.query), task_state) for result, task_state in (first, second)
+    ] == [(True, None), (True, None)]
     assert _cascade_state.get() is None
 
 

@@ -3136,12 +3136,37 @@ def test_meta_interfaces_non_sequence_message_names_the_kind() -> None:
 
 
 @pytest.mark.parametrize(
-    ("child_name", "fields_spec", "nullable"),
+    (
+        "child_name",
+        "fields_spec",
+        "carriers",
+        "nullable",
+    ),
     [
-        ("LnkPairChild", ("id", "name", "parent"), False),
-        ("LnkPairChild", "__all__", False),
-        ("LnkOptionalPairChild", ("id", "name", "parent"), True),
-        ("LnkOptionalPairChild", "__all__", True),
+        (
+            "LnkPairChild",
+            ("id", "name", "parent"),
+            frozenset[str](),
+            False,
+        ),
+        (
+            "LnkPairChild",
+            "__all__",
+            frozenset({"p_tenant", "p_code"}),
+            False,
+        ),
+        (
+            "LnkOptionalPairChild",
+            ("id", "name", "parent"),
+            frozenset[str](),
+            True,
+        ),
+        (
+            "LnkOptionalPairChild",
+            "__all__",
+            frozenset({"p_tenant", "p_code"}),
+            True,
+        ),
     ],
     ids=[
         "required_explicit",
@@ -3153,6 +3178,7 @@ def test_meta_interfaces_non_sequence_message_names_the_kind() -> None:
 def test_multi_column_forward_foreign_object_maps_to_its_related_type(
     child_name: str,
     fields_spec: Sequence[str],
+    carriers: frozenset[str],
     *,
     nullable: bool,
 ) -> None:
@@ -3178,7 +3204,6 @@ def test_multi_column_forward_foreign_object_maps_to_its_related_type(
     )
     finalize_django_types()
 
-    carriers: set[str] = {"p_tenant", "p_code"} if fields_spec == "__all__" else set()
     assert set(child_type.__django_strawberry_definition__.field_map) == {
         "id",
         "name",

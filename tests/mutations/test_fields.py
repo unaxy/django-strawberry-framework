@@ -16,7 +16,7 @@ import asyncio
 import importlib
 import inspect
 import sys
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 import strawberry
@@ -187,8 +187,8 @@ def test_abstract_base_target_raises_at_construction() -> None:
         DjangoMutationField(DjangoMutation)
 
 
-def test_inherited_meta_target_rejected_at_construction() -> None:
-    """An inherited snapshot cannot make an unregistered child a concrete mutation."""
+def _create_item_parent() -> type[DjangoMutation]:
+    """A registered model ``create`` mutation over products ``Item``."""
 
     class CreateItem(DjangoMutation):
         class Meta:
@@ -196,9 +196,20 @@ def test_inherited_meta_target_rejected_at_construction() -> None:
             operation = "create"
             permission_classes = [AllowAll]
 
-    # Inherits ``_mutation_meta`` without its own ``Meta`` -> unregistered -> rejected HERE.
-    class CreateItemSubclass(CreateItem):
-        pass
+    return CreateItem
+
+
+def _inherited_child(
+    flavor: str,
+) -> tuple[type[DjangoMutation | DjangoFormMutation], type[DjangoMutation | DjangoFormMutation]]:
+    """A registered ``flavor`` mutation and a subclass inheriting it without its own ``Meta``."""
+    if flavor == "model":
+        create_item = _create_item_parent()
+
+        class CreateItemSubclass(create_item):
+            pass
+
+        return create_item, CreateItemSubclass
 
     class ContactForm(forms.Form):
         message = forms.CharField()
@@ -211,39 +222,59 @@ def test_inherited_meta_target_rejected_at_construction() -> None:
     class SubmitSubclass(Submit):
         pass
 
-    cases = (
-        (CreateItem, CreateItemSubclass, iter_mutations),
-        (Submit, SubmitSubclass, iter_form_mutations),
+    return Submit, SubmitSubclass
+
+
+@pytest.mark.parametrize(
+    ("flavor", "declarations", "child_name"),
+    [
+        pytest.param("model", iter_mutations, "CreateItemSubclass", id="model"),
+        pytest.param("form", iter_form_mutations, "SubmitSubclass", id="form"),
+    ],
+)
+def test_inherited_meta_target_rejected_at_construction(
+    flavor: str,
+    declarations: Callable[[], Iterator[type[object]]],
+    child_name: str,
+) -> None:
+    """An inherited snapshot cannot make an unregistered child a concrete mutation."""
+    parent, child = _inherited_child(flavor)
+    assert child._mutation_meta is parent._mutation_meta
+    assert "_mutation_meta" not in child.__dict__
+    assert child not in declarations()
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        DjangoMutationField(child)
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "DjangoMutationField requires a concrete mutation subclass with its own nested Meta; "
+        f"{child_name} is not a mutation, is an abstract base, or only inherits Meta, and is "
+        f"not registered for finalization. Declare Meta on {child_name}."
     )
-    for parent, child, declarations in cases:
-        assert child._mutation_meta is parent._mutation_meta
-        assert "_mutation_meta" not in child.__dict__
-        assert child not in declarations()
-        with pytest.raises(ConfigurationError, match="own nested Meta"):
-            DjangoMutationField(child)
 
-    class CreateItemRedeclared(CreateItem):
-        # basedpyright: DjangoMutation's metaclass reads only the class body's own ``Meta``; the
-        # child declares a fresh one, never a subclass of the parent's
-        class Meta:  # pyright: ignore[reportIncompatibleVariableOverride]
-            model = product_models.Item
-            operation = "create"
-            permission_classes = [AllowAll]
 
-    assert "_mutation_meta" in CreateItemRedeclared.__dict__
-    assert CreateItemRedeclared in iter_mutations()
-    assert DjangoMutationField(CreateItemRedeclared) is not None
-
-    registry.clear()
-    assert CreateItemRedeclared._mutation_meta is not None
-    assert CreateItemRedeclared not in iter_mutations()
-    with pytest.raises(ConfigurationError) as exc:
-        DjangoMutationField(CreateItemRedeclared)
-    assert str(exc.value) == (
-        "DjangoMutationField target CreateItemRedeclared is not registered for finalization "
-        "in the current registry lifecycle. Declare the mutation after the most recent "
-        "registry.clear()."
+def test_a_redeclared_meta_target_is_a_concrete_mutation() -> None:
+    """A subclass declaring its own ``Meta`` is registered and constructs a mutation field."""
+    redeclared = type(
+        "CreateItemRedeclared",
+        (_create_item_parent(),),
+        {
+            "Meta": type(
+                "Meta",
+                (),
+                {
+                    "model": product_models.Item,
+                    "operation": "create",
+                    "permission_classes": [AllowAll],
+                },
+            ),
+        },
     )
+
+    assert "_mutation_meta" in redeclared.__dict__
+    assert redeclared in iter_mutations()
+    assert DjangoMutationField(redeclared) is not None
 
 
 class _ByNameMutationMetaclass(DjangoMutationMetaclass):

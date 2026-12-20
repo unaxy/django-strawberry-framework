@@ -891,15 +891,19 @@ async def test_async_overlapping_operations_share_the_wrapper_and_restore(
         for event in release_events.values():
             event.set()  # never leave a task blocked on a failed assertion
 
-    for marker in ("a", "b"):
-        assert observed_wrappers[marker] is parent_wrapper  # inherited, not re-materialized
-        extensions = results[marker].extensions
-        assert extensions is not None
-        payload = json_object(extensions, "debug")
-        assert isinstance(payload["sql"], list)  # type only - async SQL fidelity not claimed
-        assert [json_at(row, "message") for row in json_list(payload, "exceptions")] == [
-            f"boom-{marker}",
-        ]
+    # Per marker: (wrapper inherited, not re-materialized; ``sql`` a list - type only,
+    # async SQL fidelity not claimed; the exception messages).
+    assert {
+        marker: (
+            observed_wrappers[marker] is parent_wrapper,
+            isinstance(json_at(results[marker].extensions, "debug", "sql"), list),
+            [
+                json_at(row, "message")
+                for row in json_list(results[marker].extensions, "debug", "exceptions")
+            ],
+        )
+        for marker in ("a", "b")
+    } == {"a": (True, True, ["boom-a"]), "b": (True, True, ["boom-b"])}
 
     assert debug_module._coordinator._active == {}
     assert parent_wrapper.force_debug_cursor is original_flag
@@ -1274,10 +1278,13 @@ def test_inert_operation_acquires_no_bracket_and_takes_no_snapshot(
     assert result.data == {"ok": "ok"}
     assert "debug" not in (result.extensions or {})
     assert debug_module._coordinator._active == {}
-    for database_connection in connections.all():
-        alias = database_connection.alias
-        assert database_connection.force_debug_cursor is prior_flags[alias]
-        assert len(database_connection.queries_log) == prior_log_lengths[alias]
+    assert {
+        database_connection.alias: (
+            database_connection.force_debug_cursor,
+            len(database_connection.queries_log),
+        )
+        for database_connection in connections.all()
+    } == {alias: (prior_flags[alias], prior_log_lengths[alias]) for alias in prior_flags}
     warnings = [
         record
         for record in caplog.records
@@ -1423,9 +1430,12 @@ async def test_streaming_parse_failure_publishes_no_debug_key() -> None:
     frames = [result async for result in await _open_stream(schema, "{ ok")]
 
     assert frames
-    for result in frames:
-        assert isinstance(result, ExecutionResult)
-        assert "debug" not in (result.extensions or {})
+    assert [result for result in frames if not isinstance(result, ExecutionResult)] == []
+    assert [
+        result.extensions
+        for result in frames
+        if isinstance(result, ExecutionResult) and "debug" in (result.extensions or {})
+    ] == []
 
 
 @override_settings(DEBUG=False)

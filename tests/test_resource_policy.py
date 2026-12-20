@@ -254,21 +254,32 @@ def test_a_huge_int_deadline_overflows_the_finite_check_into_the_typed_rejection
 
 @pytest.mark.parametrize(
     "name",
-    [field.name for field in dataclass_fields(ResourcePolicy)],
+    [
+        field.name
+        for field in dataclass_fields(ResourcePolicy)
+        if field.name != "execution_deadline_seconds"
+    ],
     ids=str,
 )
 def test_the_package_default_policy_is_bounded_on_every_axis(name: str) -> None:
     """The fail-closed claim, asserted rather than assumed.
 
     There is no spelling of a bound that disables it, so the default policy must
-    carry a positive integer on every axis except the deadline.
+    carry a positive integer on every axis except the deadline, which is
+    ``test_the_package_default_policy_arms_no_deadline``. Two guards hold each row
+    in series: the field's default in ``ResourcePolicy`` and the bound validation in
+    ``ResourcePolicy.__post_init__``, which refuses a non-positive default when
+    ``DEFAULT_RESOURCE_POLICY`` is built.
     """
     value = read_attr(DEFAULT_RESOURCE_POLICY, name)
-    if name == "execution_deadline_seconds":
-        assert value is None
-    else:
-        assert type(value) is int, name
-        assert value >= 1, name
+
+    assert type(value) is int, name
+    assert value >= 1, name
+
+
+def test_the_package_default_policy_arms_no_deadline() -> None:
+    """The deadline is the one axis the default policy leaves unset."""
+    assert DEFAULT_RESOURCE_POLICY.execution_deadline_seconds is None
 
 
 def test_a_policy_is_frozen() -> None:
@@ -525,27 +536,39 @@ def _frozen_context() -> MappingProxyType[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("context_factory", "writable"),
-    [(SimpleNamespace, True), (dict, True), (_frozen_context, False)],
-    ids=["object", "dict", "frozen"],
+    "context_factory",
+    [SimpleNamespace, dict],
+    ids=["object", "dict"],
 )
-def test_the_policy_round_trips_or_fails_closed_on_every_context_shape(
+def test_the_policy_round_trips_on_a_writable_context(
     context_factory: Callable[[], object],
-    *,
-    writable: bool,
 ) -> None:
-    """A frozen context cannot hold the published mirror, and still gets a BOUNDED policy.
+    """A writable context holds the published mirror, read back after the operation ended.
 
-    The policy is read after its operation ended, so the mirror is all that
-    answers. That is the whole point of the fail-closed miss path: an
-    unwritable context degrades to the package defaults, never to "no policy".
+    The frozen context's fail-closed read is
+    ``test_the_policy_round_trips_or_fails_closed_on_every_context_shape``.
     """
     context = context_factory()
     policy = ResourcePolicy(max_depth=3)
     with _armed(context, policy):
         pass
-    read = policy_from_info(SimpleNamespace(context=context))
-    assert read == (policy if writable else DEFAULT_RESOURCE_POLICY)
+
+    assert policy_from_info(SimpleNamespace(context=context)) == policy
+
+
+def test_the_policy_round_trips_or_fails_closed_on_every_context_shape() -> None:
+    """A frozen context cannot hold the published mirror, and still gets a BOUNDED policy.
+
+    The policy is read after its operation ended, so the mirror is all that
+    answers. That is the whole point of the fail-closed miss path: an
+    unwritable context degrades to the package defaults, never to "no policy".
+    The writable shapes are ``test_the_policy_round_trips_on_a_writable_context``.
+    """
+    context = _frozen_context()
+    with _armed(context, ResourcePolicy(max_depth=3)):
+        pass
+
+    assert policy_from_info(SimpleNamespace(context=context)) == DEFAULT_RESOURCE_POLICY
 
 
 def test_a_non_policy_value_under_the_key_is_ignored() -> None:
@@ -982,14 +1005,12 @@ def test_bounded_rows_honours_a_trusted_widening(
     ]
 
 
-@pytest.mark.parametrize("color", ["sync", "async"], ids=["sync", "async"])
 @pytest.mark.parametrize(
     "coordinate",
     ["offset", "requested_limit"],
     ids=["offset", "requested-limit"],
 )
-async def test_the_exported_raw_list_bound_takes_no_client_window(
-    color: str,
+def test_the_exported_raw_list_bound_takes_no_client_window(
     coordinate: str,
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
@@ -1001,18 +1022,46 @@ async def test_the_exported_raw_list_bound_takes_no_client_window(
     nothing a caller passes can widen its bound. The argument normalizer owns
     that check and rejects an over-ceiling value with a typed, argument-named
     error long before the private window seam sees it, so the pair stays off this
-    signature.
+    signature. The async export is
+    ``test_the_exported_async_raw_list_bound_takes_no_client_window``.
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
     arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
-    if color == "sync":
-        with pytest.raises(TypeError):
-            object_result(bounded_rows, list(range(10)), info, **{coordinate: 10})
-        assert bounded_rows(list(range(10)), info) == [0, 1]
-        return
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError) as excinfo:
+        object_result(bounded_rows, list(range(10)), info, **{coordinate: 10})
+
+    assert excinfo.type is TypeError
+    assert str(excinfo.value) == (
+        f"bounded_rows() got an unexpected keyword argument {coordinate!r}"
+    )
+    assert bounded_rows(list(range(10)), info) == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "coordinate",
+    ["offset", "requested_limit"],
+    ids=["offset", "requested-limit"],
+)
+async def test_the_exported_async_raw_list_bound_takes_no_client_window(
+    coordinate: str,
+    arm_resource_budget: Callable[[object, ResourcePolicy], None],
+) -> None:
+    """``bounded_rows_async`` takes no client page window either, so an importer cannot widen it.
+
+    The same signature contract as the sync export,
+    ``test_the_exported_raw_list_bound_takes_no_client_window``.
+    """
+    context: dict[str, object] = {}
+    info = SimpleNamespace(context=context)
+    arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
+    with pytest.raises(TypeError) as excinfo:
         object_result(bounded_rows_async, list(range(10)), info, **{coordinate: 10})
+
+    assert excinfo.type is TypeError
+    assert str(excinfo.value) == (
+        f"bounded_rows_async() got an unexpected keyword argument {coordinate!r}"
+    )
     assert await bounded_rows_async(list(range(10)), info) == [0, 1]
 
 
@@ -2085,39 +2134,46 @@ def test_structural_delimiter_sets_name_all_three_bracket_families() -> None:
     assert not (_OPEN_TOKEN_KINDS & _CLOSE_TOKEN_KINDS)
 
 
-@pytest.mark.parametrize(
-    ("doc", "limit", "should_exceed"),
-    [
-        ("{ a { b { c } } }", 2, True),
-        ("{ a { b { c } } }", 3, False),
-        ("{ foo(arg: { bar: 1 }) }", 2, True),
-        ("{ foo(arg: { bar: 1 }) }", 3, False),
-        ("{ foo(filter: [1, 2]) }", 2, True),
-        ("{ foo(filter: [1, 2]) }", 3, False),
-    ],
-    ids=[
-        "nested_braces_exceeds",
-        "nested_braces_passes",
-        "nested_parens_and_braces_exceeds",
-        "nested_parens_and_braces_passes",
-        "nested_brackets_exceeds",
-        "nested_brackets_passes",
-    ],
-)
-def test_pre_parse_scan_depth_across_delimiter_families(
-    doc: str,
-    limit: int,
-    *,
-    should_exceed: bool,
-) -> None:
-    """The pre-parse scan tracks depth across braces, parens, and brackets."""
-    policy = ResourcePolicy(max_depth=limit)
-    if should_exceed:
-        with pytest.raises(ResourceLimitExceeded) as caught:
-            scan_document_text(policy, doc)
-        assert caught.value.bound == "max_depth"
-    else:
-        scan_document_text(policy, doc)
+_DELIMITER_FAMILY_DOCUMENTS = [
+    pytest.param("{ a { b { c } } }", id="nested_braces"),
+    pytest.param("{ foo(arg: { bar: 1 }) }", id="nested_parens_and_braces"),
+    pytest.param("{ foo(filter: [1, 2]) }", id="nested_brackets"),
+]
+
+
+@pytest.mark.parametrize("doc", _DELIMITER_FAMILY_DOCUMENTS)
+def test_pre_parse_scan_depth_across_delimiter_families(doc: str) -> None:
+    """The pre-parse scan tracks depth across braces, parens, and brackets.
+
+    Each document nests three deep, so a ``max_depth`` of 2 refuses it with the
+    typed ``max_depth`` rejection. The same documents under a bound of 3 are
+    ``test_pre_parse_scan_admits_each_delimiter_family_within_its_depth``.
+    """
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        scan_document_text(ResourcePolicy(max_depth=2), doc)
+
+    assert caught.type is ResourceLimitExceeded
+    assert (caught.value.message, caught.value.extensions) == (
+        (
+            "Request exceeds the max_depth resource bound: the document nests deeper than the "
+            "policy allows (3 charged, 2 allowed)."
+        ),
+        {
+            "code": "RESOURCE_LIMIT_EXCEEDED",
+            "bound": "max_depth",
+            "limit": 2,
+            "charged": 3,
+        },
+    )
+
+
+@pytest.mark.parametrize("doc", _DELIMITER_FAMILY_DOCUMENTS)
+def test_pre_parse_scan_admits_each_delimiter_family_within_its_depth(doc: str) -> None:
+    """A document three deep in any delimiter family passes a ``max_depth`` of 3.
+
+    The refusal one bound lower is ``test_pre_parse_scan_depth_across_delimiter_families``.
+    """
+    scan_document_text(ResourcePolicy(max_depth=3), doc)
 
 
 # ---------------------------------------------------------------------------
@@ -2628,15 +2684,26 @@ class _StreamedSubscription:
         yield 1
 
 
-@pytest.mark.parametrize(
+def _streamed_alias_schema(extensions: list[type[SchemaExtension]]) -> DjangoSchema:
+    """A streaming schema bounded to one alias, behind the stream witness and ``extensions``."""
+    return DjangoSchema(
+        query=_StreamedQuery,
+        subscription=_StreamedSubscription,
+        resource_policy=ResourcePolicy(max_aliases=1),
+        extensions=[_StreamWitness, *extensions],
+    )
+
+
+_STREAMED_EXTENSIONS = pytest.mark.parametrize(
     "extensions",
     [[], [ValidationCache]],
     ids=["no-cache", "with-a-validation-cache"],
 )
-@pytest.mark.parametrize("verdict", ["rejected", "admitted"])
+
+
+@_STREAMED_EXTENSIONS
 async def test_the_streaming_path_carries_the_same_admission_verdict(
     extensions: list[type[SchemaExtension]],
-    verdict: str,
 ) -> None:
     """One verdict per request, on the entry point that yields frames rather than a body.
 
@@ -2644,61 +2711,62 @@ async def test_the_streaming_path_carries_the_same_admission_verdict(
     raised would reach it as an exception with no frame at all - which is why
     admission publishes. The cache row is here because the composed path has to
     answer the same way: what the client receives is one frame carrying the
-    typed rejection, and no event from the subscription behind it.
+    typed rejection, and no event from the subscription behind it. The admitted
+    operation is ``test_the_streaming_path_admits_an_operation_within_its_bounds``.
     """
-    schema = DjangoSchema(
-        query=_StreamedQuery,
-        subscription=_StreamedSubscription,
-        resource_policy=ResourcePolicy(max_aliases=1),
-        extensions=[_StreamWitness, *extensions],
-    )
-    query = (
-        "subscription { a: ticks b: ticks }"
-        if verdict == "rejected"
-        else "subscription { a: ticks }"
-    )
+    schema = _streamed_alias_schema(extensions)
+
+    _StreamWitness.entered.clear()
+    frames = [
+        frame async for frame in await schema.subscribe("subscription { a: ticks b: ticks }")
+    ]
+
+    assert [
+        (frame.data, [(error.message, error.extensions) for error in frame.errors or []])
+        for frame in frames
+    ] == [
+        (
+            None,
+            [
+                (
+                    (
+                        "Request exceeds the max_aliases resource bound: the document carries more "
+                        "aliases after fragment expansion than the policy allows (2 charged, 1 "
+                        "allowed)."
+                    ),
+                    {
+                        "code": "RESOURCE_LIMIT_EXCEEDED",
+                        "bound": "max_aliases",
+                        "limit": 1,
+                        "charged": 2,
+                    },
+                ),
+            ],
+        ),
+    ]
+    assert _StreamWitness.entered == []
+
+
+@_STREAMED_EXTENSIONS
+async def test_the_streaming_path_admits_an_operation_within_its_bounds(
+    extensions: list[type[SchemaExtension]],
+) -> None:
+    """An operation inside its bounds streams its event, with and without a validation cache.
+
+    The refusal is ``test_the_streaming_path_carries_the_same_admission_verdict``.
+    """
+    schema = _streamed_alias_schema(extensions)
+    query = "subscription { a: ticks }"
 
     _StreamWitness.entered.clear()
     frames = [frame async for frame in await schema.subscribe(query)]
 
-    assert len(frames) == 1
-    if verdict == "rejected":
-        assert frames[0].data is None
-        assert frames[0].errors is not None
-        assert len(frames[0].errors) == 1
-        assert frames[0].errors[0].extensions is not None
-        assert frames[0].errors[0].extensions["bound"] == "max_aliases"
-        assert _StreamWitness.entered == []
-    else:
-        assert frames[0].errors is None
-        assert frames[0].data == {"a": 1}
-        assert _StreamWitness.entered == [query]
+    assert [(frame.data, frame.errors) for frame in frames] == [({"a": 1}, None)]
+    assert _StreamWitness.entered == [query]
 
 
-@pytest.mark.parametrize(
-    ("deadline", "spend_before_frame", "rejected"),
-    [
-        (60, 1, [False, True, True]),
-        (60, None, [False, False, False]),
-        (None, None, [False, False, False]),
-    ],
-    ids=["deadline-spent", "deadline-unspent", "no-deadline"],
-)
-@pytest.mark.usefixtures("isolate_global_registry")
-@pytest.mark.django_db(transaction=True)
-async def test_a_budget_spent_between_frames_fails_every_later_frames_relation_hop(
-    deadline: int | None,
-    spend_before_frame: int | None,
-    rejected: list[bool],
-) -> None:
-    """Every frame's relation hop checks the budget, so once it is spent every later hop rejects.
-
-    The first frame is delivered whole. The resolver then writes the one thing a
-    resolver may write to the budget, an earlier instant, and every later frame
-    answers its forward FK hop with the typed rejection, even though the category
-    row was loaded with the item. A stream whose deadline is not narrowed, and a
-    stream whose policy configures no deadline at all, deliver every frame whole.
-    """
+def _item_frames_schema(*, deadline: int | None, spend_before_frame: int | None) -> DjangoSchema:
+    """A three-frame item subscription whose resolver spends the budget before one frame."""
 
     class CategoryT(DjangoType):
         class Meta:
@@ -2728,16 +2796,15 @@ async def test_a_budget_spent_between_frames_fails_every_later_frames_relation_h
             graphql_type=ItemT,
         )
 
-    await sync_to_async(seed_data)(1)
-    item = await sync_to_async(
-        lambda: Item.objects.select_related("category").order_by("id")[0],
-    )()
-    whole = {"items": {"name": item.name, "category": {"name": item.category.name}}}
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=_StreamedQuery,
         subscription=_Frames,
         resource_policy=ResourcePolicy(execution_deadline_seconds=deadline),
     )
+
+
+async def _item_frame_projection(schema: DjangoSchema) -> list[tuple[object, list[object]]]:
+    """Each streamed item frame as ``(data, [(message, path, extensions) per error])``."""
     frames = [
         frame
         async for frame in await schema.subscribe(
@@ -2745,17 +2812,78 @@ async def test_a_budget_spent_between_frames_fails_every_later_frames_relation_h
             context_value={},
         )
     ]
-    assert [frame.errors is not None for frame in frames] == rejected
-    for frame, was_rejected in zip(frames, rejected, strict=True):
-        if was_rejected:
-            assert frame.data is None
-            assert frame.errors is not None
-            assert len(frame.errors) == 1
-            assert frame.errors[0].path == ["items", "category"]
-            assert frame.errors[0].extensions is not None
-            assert frame.errors[0].extensions["bound"] == "execution_deadline_seconds"
-        else:
-            assert frame.data == whole
+    return [
+        (
+            frame.data,
+            [(error.message, error.path, error.extensions) for error in frame.errors or []],
+        )
+        for frame in frames
+    ]
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_a_budget_spent_between_frames_fails_every_later_frames_relation_hop() -> None:
+    """Every frame's relation hop checks the budget, so once it is spent every later hop rejects.
+
+    The first frame is delivered whole. The resolver then writes the one thing a
+    resolver may write to the budget, an earlier instant, and every later frame
+    answers its forward FK hop with the typed rejection, even though the category
+    row was loaded with the item. The streams that deliver every frame whole are
+    ``test_a_stream_whose_budget_is_never_spent_delivers_every_frame_whole``.
+    """
+    await sync_to_async(seed_data)(1)
+    schema = _item_frames_schema(deadline=60, spend_before_frame=1)
+    item = await sync_to_async(
+        lambda: Item.objects.select_related("category").order_by("id")[0],
+    )()
+    whole = {"items": {"name": item.name, "category": {"name": item.category.name}}}
+    rejected = (
+        None,
+        [
+            (
+                (
+                    "Request exceeds the execution_deadline_seconds resource bound: the operation "
+                    "exceeded its configured execution deadline (60 seconds) before this field "
+                    "reached the database (61 charged, 60 allowed)."
+                ),
+                ["items", "category"],
+                {
+                    "code": "RESOURCE_LIMIT_EXCEEDED",
+                    "bound": "execution_deadline_seconds",
+                    "limit": 60,
+                    "charged": 61,
+                },
+            ),
+        ],
+    )
+
+    assert await _item_frame_projection(schema) == [(whole, []), rejected, rejected]
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [60, None],
+    ids=["deadline-unspent", "no-deadline"],
+)
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_a_stream_whose_budget_is_never_spent_delivers_every_frame_whole(
+    deadline: int | None,
+) -> None:
+    """A stream whose deadline is not narrowed, or which configures none, delivers every frame.
+
+    The spent-budget stream is
+    ``test_a_budget_spent_between_frames_fails_every_later_frames_relation_hop``.
+    """
+    await sync_to_async(seed_data)(1)
+    schema = _item_frames_schema(deadline=deadline, spend_before_frame=None)
+    item = await sync_to_async(
+        lambda: Item.objects.select_related("category").order_by("id")[0],
+    )()
+    whole = {"items": {"name": item.name, "category": {"name": item.category.name}}}
+
+    assert await _item_frame_projection(schema) == [(whole, [])] * 3
 
 
 def test_a_rejection_an_extension_erased_is_restated_before_execution_is_decided() -> None:

@@ -1293,20 +1293,8 @@ class ClientKeyedUser(AbstractBaseUser):
 _COMPETING_ACCOUNT_DISPATCH_UID = "tests.auth.competing_client_keyed_account"
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("key", ["free", "raced"])
-def test_register_over_a_client_keyed_user_model_never_overwrites_an_account(
-    monkeypatch: pytest.MonkeyPatch,
-    key: str,
-) -> None:
-    """Registering under a username that keys the user row INSERTs it, never UPDATEs one.
-
-    A free username creates the account without trying an UPDATE. An account a competing
-    writer saves under that username after the uniqueness check is the ``constraint``
-    envelope, rolled back with the competing account, whose password hash is never
-    replaced by the registrant's. Fakeshop's ``AUTH_USER_MODEL`` is Django's ``auth.User``,
-    which Django keys itself.
-    """
+def _client_keyed_register_schema(monkeypatch: pytest.MonkeyPatch) -> strawberry.Schema:
+    """A ``register`` schema over ``ClientKeyedUser``, the user model it is pointed at."""
     monkeypatch.setattr(auth_mutations, "get_user_model", lambda: ClientKeyedUser)
     type(
         "ClientKeyedUserT",
@@ -1324,7 +1312,77 @@ def test_register_over_a_client_keyed_user_model_never_overwrites_an_account(
     class Mutation:
         register = register_mutation()
 
-    schema = _finalize_schema(Mutation)
+    return _finalize_schema(Mutation)
+
+
+@contextlib.contextmanager
+def _client_keyed_user_table() -> Generator[None]:
+    """Create ``ClientKeyedUser``'s table for the block and drop it after."""
+    with connection.schema_editor() as schema_editor:
+        schema_editor.create_model(ClientKeyedUser)
+    try:
+        yield
+    finally:
+        with connection.schema_editor() as schema_editor:
+            schema_editor.delete_model(ClientKeyedUser)
+
+
+def _register_alice(schema: strawberry.Schema) -> tuple[ExecutionResult, list[str]]:
+    """Register ``alice``; return the result and every ``UPDATE`` of the user table."""
+    with CaptureQueriesContext(connection) as queries:
+        res = schema.execute_sync(
+            "mutation($d: RegisterInput!){ register(data: $d){ "
+            "errors{ field messages codes path } } }",
+            variable_values={"d": {"username": "alice", "password": "Zx9!kQ7#vLm2pR"}},
+            context_value=_session_request(),
+        )
+    updates = [
+        query["sql"]
+        for query in queries.captured_queries
+        if query["sql"].startswith('UPDATE "tests_auth_client_keyed_user"')
+    ]
+    return res, updates
+
+
+@pytest.mark.django_db(transaction=True)
+def test_register_over_a_client_keyed_user_model_never_overwrites_an_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Registering under a username that keys the user row INSERTs it, never UPDATEs one.
+
+    A free username creates the account without trying an UPDATE. Fakeshop's
+    ``AUTH_USER_MODEL`` is Django's ``auth.User``, which Django keys itself. The
+    username a competing writer takes after the uniqueness check is
+    ``test_register_over_a_raced_client_keyed_account_is_the_constraint_envelope``.
+    """
+    schema = _client_keyed_register_schema(monkeypatch)
+    with _client_keyed_user_table():
+        _ = ClientKeyedUser._base_manager.bulk_create(
+            [ClientKeyedUser(username="bob", password="kept-hash")],
+        )
+        res, updates = _register_alice(schema)
+        accounts = dict(ClientKeyedUser._base_manager.values_list("username", "password"))
+
+    assert res.errors is None, res.errors
+    assert updates == []
+    assert json_at(res.data, "register", "errors") == []
+    assert sorted(accounts) == ["alice", "bob"]
+    assert accounts["bob"] == "kept-hash"
+    assert ClientKeyedUser(password=accounts["alice"]).check_password("Zx9!kQ7#vLm2pR")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_register_over_a_raced_client_keyed_account_is_the_constraint_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An account a competing writer saves after the uniqueness check is never overwritten.
+
+    The registration answers the ``constraint`` envelope and rolls back with the
+    competing account, whose password hash is never replaced by the registrant's, and
+    no UPDATE runs. The free username is
+    ``test_register_over_a_client_keyed_user_model_never_overwrites_an_account``.
+    """
+    schema = _client_keyed_register_schema(monkeypatch)
     seen: list[object] = []
 
     def _insert_competing_account(instance: ClientKeyedUser, **_kwargs: object) -> None:
@@ -1333,60 +1391,37 @@ def test_register_over_a_client_keyed_user_model_never_overwrites_an_account(
             [ClientKeyedUser(username="alice", password="competing-hash")],
         )
 
-    with connection.schema_editor() as schema_editor:
-        schema_editor.create_model(ClientKeyedUser)
-    try:
+    with _client_keyed_user_table():
         _ = ClientKeyedUser._base_manager.bulk_create(
             [ClientKeyedUser(username="bob", password="kept-hash")],
         )
-        if key == "raced":
-            pre_save.connect(
-                _insert_competing_account,
-                sender=ClientKeyedUser,
-                weak=False,
-                dispatch_uid=_COMPETING_ACCOUNT_DISPATCH_UID,
-            )
+        pre_save.connect(
+            _insert_competing_account,
+            sender=ClientKeyedUser,
+            weak=False,
+            dispatch_uid=_COMPETING_ACCOUNT_DISPATCH_UID,
+        )
         try:
-            with CaptureQueriesContext(connection) as queries:
-                res = schema.execute_sync(
-                    "mutation($d: RegisterInput!){ register(data: $d){ "
-                    "errors{ field messages codes path } } }",
-                    variable_values={"d": {"username": "alice", "password": "Zx9!kQ7#vLm2pR"}},
-                    context_value=_session_request(),
-                )
+            res, updates = _register_alice(schema)
         finally:
             _ = pre_save.disconnect(
                 sender=ClientKeyedUser,
                 dispatch_uid=_COMPETING_ACCOUNT_DISPATCH_UID,
             )
         accounts = dict(ClientKeyedUser._base_manager.values_list("username", "password"))
-    finally:
-        with connection.schema_editor() as schema_editor:
-            schema_editor.delete_model(ClientKeyedUser)
-    updates = [
-        query["sql"]
-        for query in queries.captured_queries
-        if query["sql"].startswith('UPDATE "tests_auth_client_keyed_user"')
-    ]
 
     assert res.errors is None, res.errors
     assert updates == []
-    if key == "raced":
-        assert json_at(res.data, "register", "errors") == [
-            {
-                "field": "__all__",
-                "messages": ["A database constraint was violated."],
-                "codes": ["constraint"],
-                "path": [],
-            },
-        ]
-        assert seen == ["alice"]
-        assert accounts == {"bob": "kept-hash"}
-    else:
-        assert json_at(res.data, "register", "errors") == []
-        assert sorted(accounts) == ["alice", "bob"]
-        assert accounts["bob"] == "kept-hash"
-        assert ClientKeyedUser(password=accounts["alice"]).check_password("Zx9!kQ7#vLm2pR")
+    assert json_at(res.data, "register", "errors") == [
+        {
+            "field": "__all__",
+            "messages": ["A database constraint was violated."],
+            "codes": ["constraint"],
+            "path": [],
+        },
+    ]
+    assert seen == ["alice"]
+    assert accounts == {"bob": "kept-hash"}
 
 
 def test_derive_register_fields_rejects_privilege_fields() -> None:

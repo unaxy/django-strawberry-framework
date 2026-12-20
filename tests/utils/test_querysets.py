@@ -298,6 +298,12 @@ def test_initial_queryset_uses_default_manager() -> None:
 
 
 _MANAGER_SHAPES = ["from_queryset", "hand_written", "polymorphic"]
+#: Each manager shape with the ``shape_state`` its ``QuerySet`` class's ``__init__`` sets.
+_MANAGER_SHAPE_STATES = [
+    pytest.param("from_queryset", None, id="from_queryset"),
+    pytest.param("hand_written", None, id="hand_written"),
+    pytest.param("polymorphic", True, id="polymorphic"),
+]
 _ManagerShape = Callable[[type[models.Model], str, str], AbstractContextManager[type]]
 
 
@@ -309,9 +315,11 @@ def _shelves_one_hidden() -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("shape", _MANAGER_SHAPES)
+@pytest.mark.parametrize(("shape", "shape_state"), _MANAGER_SHAPE_STATES)
 def test_related_queryset_is_every_row_in_the_default_manager_class(
     shape: str,
+    *,
+    shape_state: bool | None,
     default_manager_shape: _ManagerShape,
 ) -> None:
     """A relation's seed is the default manager's ``QuerySet`` class over every row.
@@ -327,7 +335,7 @@ def test_related_queryset_is_every_row_in_the_default_manager_class(
         assert type(rows) is queryset_class
         assert sorted(rows.values_list("code", flat=True)) == ["aa-ok", "zz-hidden"]
         assert list(base_queryset(Shelf).values_list("code", flat=True)) == ["aa-ok"]
-        assert read_attr(rows, "shape_state", None) is (True if shape == "polymorphic" else None)
+        assert read_attr(rows, "shape_state", None) is shape_state
 
 
 @pytest.mark.django_db
@@ -1210,30 +1218,16 @@ def test_coerce_field_value_or_none_refuses_an_offset_postgresql_refuses() -> No
 
 
 @pytest.mark.parametrize(
-    ("column", "value", "refused"),
+    ("column", "value"),
     [
         pytest.param(
             lambda: _DatetimeKeyed._meta.pk,
-            "2020-01-01T00:00:00+16:00",
-            True,
-            id="datetime-16-00",
-        ),
-        pytest.param(
-            lambda: _DatetimeKeyed._meta.pk,
             "2020-01-01T00:00:00+15:59",
-            False,
             id="datetime-15-59",
         ),
         pytest.param(
             lambda: ScalarSpecimen._meta.get_field("occurred_time"),
-            datetime.time(12, tzinfo=datetime.timezone(datetime.timedelta(hours=-16))),
-            True,
-            id="time-minus-16-00",
-        ),
-        pytest.param(
-            lambda: ScalarSpecimen._meta.get_field("occurred_time"),
             datetime.time(12, tzinfo=datetime.timezone(datetime.timedelta(hours=-15))),
-            False,
             id="time-minus-15-00",
         ),
     ],
@@ -1241,14 +1235,13 @@ def test_coerce_field_value_or_none_refuses_an_offset_postgresql_refuses() -> No
 def test_coerce_field_value_or_none_holds_a_utc_offset_to_what_postgresql_binds(
     column: Callable[[], models.Field[object, object] | None],
     value: object,
-    *,
-    refused: bool,
 ) -> None:
-    """On an alias reading as PostgreSQL a value whose UTC offset its server refuses is ``None``.
+    """On an alias reading as PostgreSQL a value whose UTC offset its server binds is coerced.
 
     The alias binds as text (psycopg 3's ``ClientCursor``) and its adapters pass the aware
-    value through, so the offset rule (``utils/errors.py::refuses_utc_offset``) answers:
-    an offset of 16:00 or more names no row, one inside it is the coerced value.
+    value through, so the offset rule (``utils/errors.py::refuses_utc_offset``) answers: an
+    offset inside 16:00 is the coerced value. Its refused twin is
+    ``test_coerce_field_value_or_none_is_none_for_a_utc_offset_postgresql_refuses``.
     """
     driver, cursor_factory, _ = BINDING_MODES["psycopg3-client"]
     field = column()
@@ -1258,7 +1251,43 @@ def test_coerce_field_value_or_none_holds_a_utc_offset_to_what_postgresql_binds(
     assert expected.tzinfo is not None
     with postgresql_stand_in(driver, cursor_factory) as alias:
         coerced = coerce_field_value_or_none(field, value, alias=alias)
-    assert coerced == (None if refused else expected)
+    assert coerced == expected
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        pytest.param(
+            lambda: _DatetimeKeyed._meta.pk,
+            "2020-01-01T00:00:00+16:00",
+            id="datetime-16-00",
+        ),
+        pytest.param(
+            lambda: ScalarSpecimen._meta.get_field("occurred_time"),
+            datetime.time(12, tzinfo=datetime.timezone(datetime.timedelta(hours=-16))),
+            id="time-minus-16-00",
+        ),
+    ],
+)
+def test_coerce_field_value_or_none_is_none_for_a_utc_offset_postgresql_refuses(
+    column: Callable[[], models.Field[object, object] | None],
+    value: object,
+) -> None:
+    """An aware value whose UTC offset PostgreSQL's server refuses is ``None`` on an alias reading as it.
+
+    The alias binds as text (psycopg 3's ``ClientCursor``) and its adapters pass the aware
+    value through, so the offset rule (``utils/errors.py::refuses_utc_offset``) answers: an
+    offset of 16:00 or more either way names no row.
+    """
+    driver, cursor_factory, _ = BINDING_MODES["psycopg3-client"]
+    field = column()
+    assert isinstance(field, models.Field)
+    parsed = object_result(field.to_python, value)
+    assert isinstance(parsed, (datetime.datetime, datetime.time))
+    assert parsed.tzinfo is not None
+    with postgresql_stand_in(driver, cursor_factory) as alias:
+        coerced = coerce_field_value_or_none(field, value, alias=alias)
+    assert coerced is None
 
 
 @pytest.mark.pg
@@ -2923,22 +2952,31 @@ def test_prefetch_relation_target_unresolvable_paths_fail_open() -> None:
     assert _prefetch_relation_target_or_none(Branch, "nope") is None
 
 
-def test_prefetch_relation_target_resolves_native_text_choices_lookups() -> None:
+class _RelationLookup(models.TextChoices):
+    """Relation lookups spelled as ``TextChoices`` members, which Django keeps as members."""
+
+    BRANCH = "branch"
+    SPONSORS = "venuesponsor_set"
+    SPONSOR_VENUES = "venuesponsor_set__venues"
+
+
+@pytest.mark.parametrize(
+    ("parent", "lookup", "target"),
+    [
+        pytest.param(Shelf, _RelationLookup.BRANCH, Branch, id="forward-key"),
+        pytest.param(Venue, _RelationLookup.SPONSORS, VenueSponsor, id="default-accessor"),
+        pytest.param(Venue, _RelationLookup.SPONSOR_VENUES, Venue, id="through-an-accessor"),
+    ],
+)
+def test_prefetch_relation_target_resolves_native_text_choices_lookups(
+    parent: type[models.Model],
+    lookup: _RelationLookup,
+    target: type[models.Model],
+) -> None:
     """Django retains genuine string members; metadata resolves their full lookup paths."""
-
-    class RelationLookup(models.TextChoices):
-        BRANCH = "branch"
-        SPONSORS = "venuesponsor_set"
-        SPONSOR_VENUES = "venuesponsor_set__venues"
-
-    for parent, lookup, target in (
-        (Shelf, RelationLookup.BRANCH, Branch),
-        (Venue, RelationLookup.SPONSORS, VenueSponsor),
-        (Venue, RelationLookup.SPONSOR_VENUES, Venue),
-    ):
-        prefetch = Prefetch(lookup)
-        assert prefetch.prefetch_through is lookup
-        assert _prefetch_relation_target_or_none(parent, prefetch.prefetch_through) is target
+    prefetch = Prefetch(lookup)
+    assert prefetch.prefetch_through is lookup
+    assert _prefetch_relation_target_or_none(parent, prefetch.prefetch_through) is target
 
 
 @pytest.mark.django_db
@@ -3020,18 +3058,23 @@ def test_prefetch_relation_target_resolves_every_installed_default_accessor() ->
     guard cannot resolve would fail OPEN exactly where the #37267 leak is
     reachable, so the accessor map must cover them all.
     """
-    unresolved: list[tuple[str, str, str]] = []
-    for model in apps.get_models():
-        for field in model._meta.get_fields():
-            if not (field.is_relation and field.auto_created and not field.concrete):
-                continue
-            assert isinstance(field, ForeignObjectRel)
-            accessor = field.get_accessor_name()
-            if not accessor or not accessor.endswith("_set"):
-                continue
-            if _prefetch_relation_target_or_none(model, accessor) is not field.related_model:
-                assert field.related_model is not None
-                unresolved.append((model.__name__, accessor, field.related_model.__name__))
+    reverse_relations = [
+        (model, field)
+        for model in apps.get_models()
+        for field in model._meta.get_fields()
+        if field.is_relation and field.auto_created and not field.concrete
+    ]
+    assert [
+        field for _, field in reverse_relations if not isinstance(field, ForeignObjectRel)
+    ] == []
+    unresolved = [
+        (model, accessor, field.related_model)
+        for model, field in reverse_relations
+        if isinstance(field, ForeignObjectRel)
+        and (accessor := field.get_accessor_name())
+        and accessor.endswith("_set")
+        and _prefetch_relation_target_or_none(model, accessor) is not field.related_model
+    ]
     assert unresolved == []
 
 
@@ -3223,28 +3266,41 @@ def test_seal_require_unevaluated() -> None:
     assert defect == ("evaluated", "the result cache is populated")
 
 
-def test_visibility_defect_messages() -> None:
-    """Visibility helpers word the defects their policies reach and name the ones they cannot.
+@pytest.mark.parametrize("code", ["evaluated", "routing"])
+def test_visibility_result_error_names_a_defect_it_has_no_wording_for(code: str) -> None:
+    """A defect code the hook-result site has no arm for is named, never mislabelled.
 
     No ``get_queryset`` seal policy sets ``require_unevaluated`` and no visibility
     seal states a routing expectation, so ``evaluated`` and ``routing`` have no arm
-    at either visibility site: were the seal ever to hand one over, the exhaustive
+    at the visibility site: were the seal ever to hand one over, the exhaustive
     dispatch must say so rather than mislabel it.
     """
     BookType = _declared_type(Book, "BookType")
 
-    for code in ("evaluated", "routing"):
-        unrendered = str(
-            _visibility_result_error(
-                BookType,
-                Category,
-                None,
-                (code, "unreachable here"),
-                None,
-            ),
-        )
-        assert f"with the {code!r} defect (unreachable here)" in unrendered
-        assert "declares no wording for" in unrendered
+    unrendered = str(
+        _visibility_result_error(
+            BookType,
+            Category,
+            None,
+            (code, "unreachable here"),
+            None,
+        ),
+    )
+
+    assert unrendered == (
+        f"BookType.get_queryset was rejected by the visibility boundary with the {code!r} "
+        "defect (unreachable here), which this surface declares no wording for. This is a "
+        "framework defect: a seal defect code was added without an arm at this site."
+    )
+
+
+def test_visibility_defect_messages() -> None:
+    """Visibility helpers word the defects their policies reach and name the ones they cannot.
+
+    ``test_visibility_result_error_names_a_defect_it_has_no_wording_for`` holds the
+    hook-result site's unworded codes.
+    """
+    BookType = _declared_type(Book, "BookType")
 
     err_msg_comb = str(
         _visibility_result_error(
@@ -3980,16 +4036,25 @@ def test_seal_policy_presets_answer_slice_and_combinator_independently() -> None
         "sliced",
         "rows 0:5",
     )
-    for policy in (
-        _DEFAULT_SEAL_POLICY,
-        _CASCADE_SEAL_POLICY,
-        _PREFETCH_CHILD_POLICY,
-        _LIST_RELATION_CHILD_POLICY,
-    ):
-        sealed, defect = _seal_or_defect(combined, Category, None, policy)
-        assert defect is None
-        assert sealed is not None
-        assert sealed.query.combinator is None
+    combined_seals = {
+        name: _seal_or_defect(combined, Category, None, policy)
+        for name, policy in (
+            ("default", _DEFAULT_SEAL_POLICY),
+            ("cascade", _CASCADE_SEAL_POLICY),
+            ("prefetch-child", _PREFETCH_CHILD_POLICY),
+            ("list-relation-child", _LIST_RELATION_CHILD_POLICY),
+        )
+    }
+    # Per preset: (defect, sealed, the sealed query's combinator).
+    assert {
+        name: (defect, sealed is not None, sealed is not None and sealed.query.combinator)
+        for name, (sealed, defect) in combined_seals.items()
+    } == {
+        "default": (None, True, None),
+        "cascade": (None, True, None),
+        "prefetch-child": (None, True, None),
+        "list-relation-child": (None, True, None),
+    }
     # ``require_model_rows`` still answers only the projection question.
     assert _seal_or_defect(base.values("id"), Category, None, _DEFAULT_SEAL_POLICY)[1] == (
         "projection",
@@ -4466,19 +4531,30 @@ def _counted_rows_schema(surface: str, kind: str) -> DjangoSchema:
     )
 
 
+_COUNTED_ROWS_AS_LIST = ("name", [{"name": "first"}, {"name": "second"}])
+
+
 @pytest.mark.parametrize("kind", ["def", "async-def"])
 @pytest.mark.parametrize(
-    "surface",
+    ("surface", "selection_and_rows"),
     [
-        "list",
-        "connection",
-        "optimizer-root",
-        "hook",
+        pytest.param("list", _COUNTED_ROWS_AS_LIST, id="list"),
+        pytest.param(
+            "connection",
+            (
+                "edges { node { name } }",
+                {"edges": [{"node": {"name": "first"}}, {"node": {"name": "second"}}]},
+            ),
+            id="connection",
+        ),
+        pytest.param("optimizer-root", _COUNTED_ROWS_AS_LIST, id="optimizer-root"),
+        pytest.param("hook", _COUNTED_ROWS_AS_LIST, id="hook"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 def test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_event_loop(
     surface: str,
+    selection_and_rows: tuple[str, object],
     kind: str,
 ) -> None:
     """A project ``Manager`` whose ``get_queryset`` counts first answers under ``await execute``.
@@ -4494,17 +4570,15 @@ def test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_even
         for name in ("first", "second"):
             _ = _CountedRow.objects.create(name=name)
         schema = _counted_rows_schema(surface, kind)
-        selection = "edges { node { name } }" if surface == "connection" else "name"
+        selection, rows = selection_and_rows
         with CaptureQueriesContext(connection) as queries:
             result = async_to_sync(schema.execute)(f"{{ rows {{ {selection} }} }}")
         assert result.errors is None, result.errors
-        rows = (
-            {"edges": [{"node": {"name": "first"}}, {"node": {"name": "second"}}]}
-            if surface == "connection"
-            else [{"name": "first"}, {"name": "second"}]
-        )
         assert result.data == {"rows": rows}
-        assert len(queries) == 2, [query["sql"] for query in queries]
+        table = f'"{_CountedRow._meta.db_table}"'
+        statements = [query["sql"] for query in queries]
+        assert len([sql for sql in statements if table in sql]) == 2, statements
+        assert [sql for sql in statements if table not in sql] == []
     finally:
         with connection.schema_editor() as editor:
             editor.delete_model(_CountedRow)

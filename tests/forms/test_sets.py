@@ -397,8 +397,24 @@ def test_plain_form_fields_and_exclude_both_raises() -> None:
                 exclude = ("b",)
 
 
-@pytest.mark.parametrize("narrowing", ["fields", "exclude"])
-def test_plain_form_one_shot_narrowing_is_snapshotted_before_finalize(narrowing: str) -> None:
+@pytest.mark.parametrize(
+    (
+        "narrowing",
+        "declared",
+        "meta_fields",
+        "meta_exclude",
+    ),
+    [
+        pytest.param("fields", ("message",), ("message",), None, id="fields"),
+        pytest.param("exclude", ("subject",), None, ("subject",), id="exclude"),
+    ],
+)
+def test_plain_form_one_shot_narrowing_is_snapshotted_before_finalize(
+    narrowing: str,
+    declared: tuple[str, ...],
+    meta_fields: tuple[str, ...] | None,
+    meta_exclude: tuple[str, ...] | None,
+) -> None:
     """One-shot ``Meta.fields`` / ``Meta.exclude`` iterables survive class validation.
 
     Validation must normalize the declaration before the effective-field check consumes
@@ -410,7 +426,7 @@ def test_plain_form_one_shot_narrowing_is_snapshotted_before_finalize(narrowing:
         message = forms.CharField()
         subject = forms.CharField(required=False)
 
-    declaration = iter(("message",) if narrowing == "fields" else ("subject",))
+    declaration = iter(declared)
 
     class Submit(DjangoFormMutation):
         class Meta:
@@ -421,8 +437,10 @@ def test_plain_form_one_shot_narrowing_is_snapshotted_before_finalize(narrowing:
                 exclude = declaration
             permission_classes = []
 
-    assert Submit._mutation_meta.fields == (("message",) if narrowing == "fields" else None)
-    assert Submit._mutation_meta.exclude == (("subject",) if narrowing == "exclude" else None)
+    assert (Submit._mutation_meta.fields, Submit._mutation_meta.exclude) == (
+        meta_fields,
+        meta_exclude,
+    )
     finalize_django_types()
     assert Submit._input_class is not None
 

@@ -466,40 +466,53 @@ def test_validate_permission_classes_messages_open_with_the_site() -> None:
         )
 
 
-@pytest.mark.parametrize("model_less", [True, False], ids=["model-less", "model-backed"])
 @pytest.mark.parametrize(
-    ("entry", "refused_when_model_less"),
+    "entry",
     [
-        pytest.param(DjangoModelPermission, True, id="bare"),
-        pytest.param(InheritingModelPermission, True, id="inheriting-subclass"),
-        pytest.param(OverridingModelPermission, False, id="overriding-subclass"),
+        pytest.param(DjangoModelPermission, id="bare"),
+        pytest.param(InheritingModelPermission, id="inheriting-subclass"),
     ],
 )
 def test_validate_permission_classes_model_less_refuses_an_unoverridden_model_permission(
     entry: type[DjangoModelPermission],
-    *,
-    refused_when_model_less: bool,
-    model_less: bool,
 ) -> None:
     """``model_less=True`` refuses a ``DjangoModelPermission`` that keeps the base hook.
 
-    That hook reads the mutation's model, which a model-less surface never has; a subclass
-    overriding ``has_permission`` is admitted, and a model-backed surface admits all three.
+    That hook reads the mutation's model, which a model-less surface never has.
+    """
+    with pytest.raises(ConfigurationError) as excinfo:
+        _validate_permission_classes("Probe.Meta.permission_classes", [entry], model_less=True)
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        f"Probe.Meta.permission_classes includes {entry.__name__}, a DjangoModelPermission "
+        "that does not override has_permission; it requires a model and this surface has "
+        "none. Override has_permission without calling the base hook, omit permission_classes "
+        "for this surface's default, or set [] to allow any."
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "model_less"),
+    [
+        pytest.param(OverridingModelPermission, True, id="model-less-overriding-subclass"),
+        pytest.param(DjangoModelPermission, False, id="model-backed-bare"),
+        pytest.param(InheritingModelPermission, False, id="model-backed-inheriting-subclass"),
+        pytest.param(OverridingModelPermission, False, id="model-backed-overriding-subclass"),
+    ],
+)
+def test_validate_permission_classes_admits_a_model_permission_whose_hook_has_a_model(
+    entry: type[DjangoModelPermission],
+    *,
+    model_less: bool,
+) -> None:
+    """A subclass overriding ``has_permission`` is admitted model-less; a model-backed one admits all.
+
+    Only the base hook reads the mutation's model, so a model-less surface admits an override
+    and a model-backed surface, which has a model, admits the base hook and both subclasses.
     """
     site = "Probe.Meta.permission_classes"
-    if model_less and refused_when_model_less:
-        with pytest.raises(
-            ConfigurationError,
-            match=(
-                rf"^Probe\.Meta\.permission_classes includes {entry.__name__}, a "
-                r"DjangoModelPermission that does not override has_permission; it requires a "
-                r"model and this surface has none\. Override has_permission without calling the "
-                r"base hook, omit permission_classes for this surface's default, or set \[\] to allow any\.$"
-            ),
-        ):
-            _validate_permission_classes(site, [entry], model_less=model_less)
-    else:
-        assert _validate_permission_classes(site, [entry], model_less=model_less) == (entry,)
+    assert _validate_permission_classes(site, [entry], model_less=model_less) == (entry,)
 
 
 @pytest.mark.parametrize(
@@ -612,7 +625,43 @@ def test_whole_record_swap_and_deletion_on_a_real_mutation_class_are_sealed() ->
     assert "_primary_type" not in sealed.__dict__
 
 
-def test_validated_mutation_meta_record_refuses_slot_writes_and_deletes() -> None:
+def _assign_empty_tuple(record: object, name: str) -> None:
+    setattr(record, name, ())
+
+
+def _assign_none(record: object, name: str) -> None:
+    setattr(record, name, None)
+
+
+@pytest.mark.parametrize(
+    ("attempt", "name", "message"),
+    [
+        pytest.param(
+            _assign_empty_tuple,
+            "permission_classes",
+            "cannot assign to field 'permission_classes'",
+            id="assign-permission-classes",
+        ),
+        pytest.param(
+            _assign_none,
+            "model",
+            "cannot assign to field 'model'",
+            id="assign-model",
+        ),
+        pytest.param(
+            delattr,
+            "permission_classes",
+            "cannot delete field 'permission_classes'",
+            id="delete-permission-classes",
+        ),
+        pytest.param(delattr, "model", "cannot delete field 'model'", id="delete-model"),
+    ],
+)
+def test_validated_mutation_meta_record_refuses_slot_writes_and_deletes(
+    attempt: Callable[[object, str], None],
+    name: str,
+    message: str,
+) -> None:
     """The validated snapshot is a frozen record.
 
     The record is the per-request authorization source (``run_permission_classes``
@@ -621,15 +670,11 @@ def test_validated_mutation_meta_record_refuses_slot_writes_and_deletes() -> Non
     different authorization declares a new mutation class.
     """
     snapshot = _create_item_mutation()._mutation_meta
-    for name, value in (("permission_classes", ()), ("model", None)):
-        with pytest.raises(
-            dataclasses.FrozenInstanceError,
-            match=f"cannot assign to field {name!r}",
-        ):
-            setattr(snapshot, name, value)
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            delattr(snapshot, name)
-    # The validated configuration is untouched by all three attempts.
+    with pytest.raises(dataclasses.FrozenInstanceError) as excinfo:
+        attempt(snapshot, name)
+
+    assert (excinfo.type, str(excinfo.value)) == (dataclasses.FrozenInstanceError, message)
+    # The validated configuration is untouched by the attempt.
     assert snapshot.permission_classes == (DjangoModelPermission,)
     assert snapshot.operation == "create"
 

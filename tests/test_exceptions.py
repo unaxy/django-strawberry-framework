@@ -112,11 +112,20 @@ def test_path_resolution_error_roundtrip_preserves_attributes(
     assert repr(restored) == repr(err)
 
 
-@_ROUNDTRIPS
+@pytest.mark.parametrize(
+    ("roundtrip", "shares_terminal"),
+    [(pickle_roundtrip, False), (copy.copy, True), (copy.deepcopy, False)],
+    ids=["pickle", "copy", "deepcopy"],
+)
 def test_lookup_validation_error_roundtrip_preserves_attributes(
     roundtrip: Callable[[object], object],
+    *,
+    shares_terminal: bool,
 ) -> None:
-    """LookupValidationError keeps constructor args and extra state across a roundtrip."""
+    """LookupValidationError keeps constructor args and extra state across a roundtrip.
+
+    Only a shallow ``copy.copy`` shares the terminal; pickling and ``deepcopy`` rebuild it.
+    """
     term = _PicklableDummyTerminal()
     err = _TaggedLookupValidationError(term, "created_at__year__invalid", "invalid")
     err.custom_tag = "custom_value"
@@ -131,10 +140,7 @@ def test_lookup_validation_error_roundtrip_preserves_attributes(
     assert getattr(restored, "custom_tag", None) == "custom_value"
     assert str(restored) == str(err)
     assert repr(restored) == repr(err)
-    if roundtrip is copy.copy:
-        assert restored.terminal is term
-    else:
-        assert restored.terminal is not term
+    assert (restored.terminal is term) is shares_terminal
 
 
 @pytest.mark.parametrize(

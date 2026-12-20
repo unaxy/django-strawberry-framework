@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, ClassVar, NoReturn, cast
+from typing import TYPE_CHECKING, ClassVar, NoReturn
 
 import pytest
 import strawberry
@@ -48,6 +48,8 @@ from django_strawberry_framework.utils._narrowing import (
     is_set_or_frozenset,
     is_tuple,
     read_attr,
+    require,
+    require_instance,
 )
 from django_strawberry_framework.utils.canonical import base_container_values
 from django_strawberry_framework.utils.input_values import UNSET
@@ -478,7 +480,13 @@ def test_normalize_field_name_sequence_propagates_what_the_consumer_iterator_rai
         )
 
 
-def test_normalize_field_name_sequence_rejects_unordered_sets_for_an_ordered_key() -> None:
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param({"b", "a"}, id="set"), pytest.param(frozenset(("b", "a")), id="frozenset")],
+)
+def test_normalize_field_name_sequence_rejects_unordered_sets_for_an_ordered_key(
+    value: set[str] | frozenset[str],
+) -> None:
     """A set / frozenset is rejected where the key's order reaches the generated shape.
 
     ``Meta.fields`` order is the generated input's field order, and the serializer
@@ -487,15 +495,20 @@ def test_normalize_field_name_sequence_rejects_unordered_sets_for_an_ordered_key
     would make one declaration produce different SDL under different ``PYTHONHASHSEED``
     values.
     """
-    declared: tuple[set[str] | frozenset[str], ...] = ({"b", "a"}, frozenset(("b", "a")))
-    for value in declared:
-        with pytest.raises(ConfigurationError, match="ordered sequence of field name strings"):
-            normalize_field_name_sequence(
-                value,
-                label="fields",
-                flavor="SerializerMutation",
-                ordered=True,
-            )
+    with pytest.raises(ConfigurationError) as excinfo:
+        normalize_field_name_sequence(
+            value,
+            label="fields",
+            flavor="SerializerMutation",
+            ordered=True,
+        )
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "SerializerMutation Meta.fields must be an ordered sequence of field name strings "
+        f"(a list or tuple), not an unordered {type(value).__name__}: {value!r}. The order "
+        "of Meta.fields is the generated input's field order, and a set's iteration order "
+        "varies between processes."
+    )
 
 
 @pytest.mark.parametrize("kind", [set, frozenset])
@@ -784,7 +797,10 @@ def _plain_text_only(value: object) -> bool:
     return True
 
 
-_PLAIN_SHAPES: dict[str, tuple[Callable[[Callable[[str], str]], object], object]] = {
+_PlainShape = tuple[Callable[[Callable[[str], str]], object], object]
+
+#: Declarations whose plain copy is a built-in value equal to the expected one.
+_BUILT_IN_SHAPES: dict[str, _PlainShape] = {
     "name": (lambda n: n("title"), "title"),
     "top-level __all__": (lambda n: n("__all__"), "__all__"),
     "list": (lambda n: [n("title"), "isbn"], ["title", "isbn"]),
@@ -793,32 +809,47 @@ _PLAIN_SHAPES: dict[str, tuple[Callable[[Callable[[str], str]], object], object]
     "set": (lambda n: {n("title"), "isbn"}, {"title", "isbn"}),
     "frozenset": (lambda n: frozenset({n("title")}), frozenset({"title"})),
     "non-str member": (lambda n: [n("title"), None], ["title", None]),
+}
+
+#: Lookup-bag declarations, whose plain copy also keeps the declaration's key order.
+_LOOKUP_BAG_SHAPES: dict[str, _PlainShape] = {
     "dict key": (
         lambda n: {"isbn": ["exact"], n("title"): ["exact", "icontains"]},
         {"isbn": ["exact"], "title": ["exact", "icontains"]},
     ),
     "dict lookup value": (lambda n: {"title": [n("icontains")]}, {"title": ["icontains"]}),
     "dict per-field __all__": (lambda n: {"title": n("__all__")}, {"title": "__all__"}),
-    "dict_keys": (lambda n: {n("title"): None}.keys(), _PlainNames(("title",))),
-    "custom Collection": (lambda n: _Names(n("title"), "isbn"), _PlainNames(("title", "isbn"))),
+}
+
+#: Views and project collections, whose plain copy is an ordered re-readable collection.
+_RE_READABLE_SHAPES: dict[str, tuple[Callable[[Callable[[str], str]], object], list[str]]] = {
+    "dict_keys": (lambda n: {n("title"): None}.keys(), ["title"]),
+    "custom Collection": (lambda n: _Names(n("title"), "isbn"), ["title", "isbn"]),
+}
+
+_PLAIN_SHAPES: dict[str, tuple[Callable[[Callable[[str], str]], object], object]] = {
+    **_BUILT_IN_SHAPES,
+    **_LOOKUP_BAG_SHAPES,
+    **_RE_READABLE_SHAPES,
 }
 
 
 @pytest.mark.parametrize("kind", STR_SUBCLASS_KINDS)
-@pytest.mark.parametrize("shape", list(_PLAIN_SHAPES))
+@pytest.mark.parametrize("shape", list(_BUILT_IN_SHAPES))
 def test_plain_set_meta_fields_reads_every_str_subclass_name_as_plain_text(
     shape: str,
     kind: str,
 ) -> None:
     """Every name a set-family declaration can hold comes back as the plain ``str`` it spells.
 
-    The container keeps its built-in kind (a ``list`` subclass becomes a
-    ``list``; a view or project ``Collection`` becomes a ``tuple``), a lookup-bag
-    ``dict`` keeps its key order, a non-``str`` member passes through, and no
-    dunder of the subclass runs on the way.
+    The container keeps its built-in kind (a ``list`` subclass becomes a ``list``), a
+    non-``str`` member passes through, and no dunder of the subclass runs on the way.
+    A lookup-bag ``dict`` and a view or project ``Collection`` are their own rows
+    (``test_plain_set_meta_fields_keeps_a_lookup_bags_key_order`` and
+    ``test_plain_set_meta_fields_reads_a_view_or_collection_as_an_ordered_re_readable_copy``).
     """
     calls: list[str] = []
-    build, expected = _PLAIN_SHAPES[shape]
+    build, expected = _BUILT_IN_SHAPES[shape]
     declaration = build(lambda text: str_subclass_name(kind, text, calls))
     calls.clear()
 
@@ -827,26 +858,57 @@ def test_plain_set_meta_fields_reads_every_str_subclass_name_as_plain_text(
     assert calls == []
     assert _plain_text_only(plain)
     assert type(plain) is type(expected)
-    if isinstance(expected, _PlainNames):
-        # No base slot to rebuild from: an ordered, re-readable copy that is, like the
-        # declaration, no ``list`` / ``tuple`` / ``set``.
-        expected_members = list(expected)
-        assert list(cast("_PlainNames", plain)) == expected_members
-        assert list(cast("_PlainNames", plain)) == expected_members
-        assert is_re_readable_field_declaration(plain)
-        assert not isinstance(
-            plain,
-            (
-                list,
-                tuple,
-                set,
-                frozenset,
-            ),
-        )
-    else:
-        assert plain == expected
-    if is_dict(expected):
-        assert list(base_container_values(plain)) == list(base_container_values(expected))
+    assert plain == expected
+
+
+@pytest.mark.parametrize("kind", STR_SUBCLASS_KINDS)
+@pytest.mark.parametrize("shape", list(_LOOKUP_BAG_SHAPES))
+def test_plain_set_meta_fields_keeps_a_lookup_bags_key_order(shape: str, kind: str) -> None:
+    """A lookup-bag ``dict`` naming a ``str`` subclass comes back as a plain ``dict`` in key order.
+
+    Its keys and lookups are the plain ``str`` they spell, and no dunder of the subclass
+    runs on the way.
+    """
+    calls: list[str] = []
+    build, expected = _LOOKUP_BAG_SHAPES[shape]
+    declaration = build(lambda text: str_subclass_name(kind, text, calls))
+    calls.clear()
+
+    plain = plain_set_meta_fields(declaration)
+
+    assert calls == []
+    assert _plain_text_only(plain)
+    assert type(plain) is type(expected)
+    assert plain == expected
+    assert list(base_container_values(plain)) == list(base_container_values(expected))
+
+
+@pytest.mark.parametrize("kind", STR_SUBCLASS_KINDS)
+@pytest.mark.parametrize("shape", list(_RE_READABLE_SHAPES))
+def test_plain_set_meta_fields_reads_a_view_or_collection_as_an_ordered_re_readable_copy(
+    shape: str,
+    kind: str,
+) -> None:
+    """A view or project ``Collection`` naming a ``str`` subclass comes back as a plain copy.
+
+    No base slot rebuilds it, so the copy is an ordered, re-readable collection that is,
+    like the declaration, no ``list`` / ``tuple`` / ``set``; its names are the plain
+    ``str`` they spell, and no dunder of the subclass runs on the way.
+    """
+    calls: list[str] = []
+    build, expected_members = _RE_READABLE_SHAPES[shape]
+    declaration = build(lambda text: str_subclass_name(kind, text, calls))
+    calls.clear()
+
+    plain = plain_set_meta_fields(declaration)
+
+    assert calls == []
+    assert _plain_text_only(plain)
+    assert type(plain) is _PlainNames
+    copy = require_instance(plain, _PlainNames)
+    assert list(copy) == expected_members
+    assert list(copy) == expected_members
+    assert is_re_readable_field_declaration(copy)
 
 
 @pytest.mark.parametrize("shape", list(_PLAIN_SHAPES))
@@ -895,19 +957,31 @@ def test_read_set_meta_fields_orders_a_str_subclass_set_as_the_plain_names(kind:
     assert _plain_text_only(names)
 
 
-_LAZY_SHAPES: dict[str, tuple[Callable[[], object], object]] = {
+_LAZY_SHAPES: dict[str, tuple[Callable[[], Collection[object]], object]] = {
     "list": (lambda: ["title", "isbn"], ["title", "isbn"]),
     "tuple": (lambda: ("title", "isbn"), ("title", "isbn")),
     "set": (lambda: {"title", "isbn"}, {"title", "isbn"}),
     "frozenset": (lambda: frozenset({"title"}), frozenset({"title"})),
-    "dict": (lambda: {"title": ["exact", "icontains"]}, {"title": ["exact", "icontains"]}),
-    "dict with lazy lookups": (
-        lambda: {"title": SimpleLazyObject(lambda: ["exact"])},
-        {"title": ["exact"]},
-    ),
     "str-enum member": (lambda: [STR_ENUM("Names", {"TITLE": "title"})["TITLE"]], ["title"]),
     "top-level __all__": (lambda: "__all__", "__all__"),
     "nested lazy": (lambda: SimpleLazyObject(lambda: ["title"]), ["title"]),
+}
+
+#: Lazy lookup bags: the target, the plain dict it stands for and each key's lookup kind.
+_LAZY_LOOKUP_BAG_SHAPES: dict[
+    str,
+    tuple[Callable[[], Collection[object]], dict[str, list[str]], dict[str, type]],
+] = {
+    "dict": (
+        lambda: {"title": ["exact", "icontains"]},
+        {"title": ["exact", "icontains"]},
+        {"title": list},
+    ),
+    "dict with lazy lookups": (
+        lambda: {"title": SimpleLazyObject(lambda: ["exact"])},
+        {"title": ["exact"]},
+        {"title": list},
+    ),
 }
 
 
@@ -922,20 +996,48 @@ def test_plain_set_meta_fields_reads_a_lazy_declaration_as_the_object_it_stands_
 
     The proxy passes the container ``isinstance`` tests its target passes, but no
     base slot reads it, so the result is the target (or its plain copy) and never
-    the proxy, whether or not the proxy was evaluated before the read.
+    the proxy, whether or not the proxy was evaluated (by ``len()``, which reads its
+    target) before the read.
     """
     target, expected = _LAZY_SHAPES[shape]
     lazy = SimpleLazyObject(target)
     if set_up:
-        assert len(lazy) == len(cast("Collection[object]", target()))
+        _ = len(lazy)
 
     plain = plain_set_meta_fields(lazy)
 
     assert type(plain) is type(expected)
     assert plain == expected
     assert _plain_text_only(plain)
-    if is_dict(plain):
-        assert all(type(lookups) is list for _key, lookups in base_container_values(plain))
+
+
+@pytest.mark.parametrize("set_up", [False, True], ids=["unevaluated", "evaluated"])
+@pytest.mark.parametrize("shape", list(_LAZY_LOOKUP_BAG_SHAPES))
+def test_plain_set_meta_fields_reads_a_lazy_lookup_bag_as_a_dict_of_lookup_lists(
+    shape: str,
+    *,
+    set_up: bool,
+) -> None:
+    """A ``SimpleLazyObject`` lookup bag comes back as a plain ``dict`` whose lookups are lists.
+
+    A lazy lookup list inside it is read as its target too, never left a proxy that
+    merely compares equal to one, whether or not the outer proxy was evaluated before
+    the read.
+    """
+    target, expected, lookup_kinds = _LAZY_LOOKUP_BAG_SHAPES[shape]
+    lazy = SimpleLazyObject(target)
+    if set_up:
+        _ = len(lazy)
+
+    plain = plain_set_meta_fields(lazy)
+
+    lookup_bag = require(plain, is_dict)
+    assert type(lookup_bag) is dict
+    assert lookup_bag == expected
+    assert _plain_text_only(lookup_bag)
+    assert {
+        key: type(lookups) for key, lookups in base_container_values(lookup_bag)
+    } == lookup_kinds
 
 
 # The stubs make ``LazyObject`` generic; the runtime class takes no subscript.
@@ -1100,26 +1202,41 @@ def test_re_readable_gate_rejects_a_value_whose_class_claims_a_collection(claime
     assert is_re_readable_field_declaration(ClaimsClass(claimed)) is False
 
 
-def test_each_write_flavor_shape_build_cache_empties_on_its_clear_and_registry_clear() -> None:
-    """Each flavor's shape cache is its own dict, emptied by its clear and ``registry.clear()``."""
-    caches: list[dict[object, object]] = []
-    for module, cache_name, clear_name in (
-        (mutation_sets, "_shape_build_cache", "clear_mutation_shape_build_cache"),
-        (form_sets, "_form_shape_build_cache", "clear_form_shape_build_cache"),
-        (ser_inputs, "_serializer_shape_build_cache", "clear_serializer_shape_build_cache"),
-    ):
-        cache = module_binding(module, cache_name)
-        clear = module_binding(module, clear_name)
-        assert is_dict(cache)
-        assert callable(clear)
+#: Each write flavor's shape-build cache: its module, the cache's name and its clear's name.
+_SHAPE_BUILD_CACHES = {
+    "mutation": (mutation_sets, "_shape_build_cache", "clear_mutation_shape_build_cache"),
+    "form": (form_sets, "_form_shape_build_cache", "clear_form_shape_build_cache"),
+    "serializer": (
+        ser_inputs,
+        "_serializer_shape_build_cache",
+        "clear_serializer_shape_build_cache",
+    ),
+}
+
+
+@pytest.mark.parametrize("flavor", list(_SHAPE_BUILD_CACHES))
+def test_each_write_flavor_shape_build_cache_empties_on_its_clear(flavor: str) -> None:
+    """Each flavor's shape cache is a dict its own clear empties."""
+    module, cache_name, clear_name = _SHAPE_BUILD_CACHES[flavor]
+    cache = require(module_binding(module, cache_name), is_dict)
+    clear = module_binding(module, clear_name)
+    assert callable(clear)
+    cache["probe"] = object()
+    _ = clear()
+    assert cache == {}
+
+
+def test_registry_clear_empties_every_write_flavor_shape_build_cache() -> None:
+    """The three flavors' shape caches are three dicts, every one emptied by ``registry.clear()``."""
+    caches = {
+        flavor: require(module_binding(module, cache_name), is_dict)
+        for flavor, (module, cache_name, _clear_name) in _SHAPE_BUILD_CACHES.items()
+    }
+    for cache in caches.values():
         cache["probe"] = object()
-        _ = clear()
-        assert cache == {}
-        cache["probe"] = object()
-        caches.append(cache)
-    assert len({id(cache) for cache in caches}) == len(caches)
+    assert len({id(cache) for cache in caches.values()}) == len(caches)
     registry.clear()
-    assert all(cache == {} for cache in caches)
+    assert caches == {"mutation": {}, "form": {}, "serializer": {}}
 
 
 def test_get_or_store_shape_build_stores_on_miss_and_reuses_on_hit() -> None:

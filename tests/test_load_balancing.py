@@ -375,9 +375,12 @@ def test_rank_orders_qualifying_by_score_then_disqualified_then_unreachable() ->
 def test_every_disk_floor_leaves_room_for_a_workspace_copy() -> None:
     """A thread may bind a ``workspace.py`` copy, which refuses under its free-disk guard."""
     guard = workspace.MIN_FREE_BYTES / GIB
-    for machine in fleet.load_machines():
-        for mode in fleet.MODES:
-            assert machine.floors[mode].get("min_disk_free_gib", 0) >= guard, (machine.name, mode)
+    assert [
+        (machine.name, mode)
+        for machine in fleet.load_machines()
+        for mode in fleet.MODES
+        if not machine.floors[mode].get("min_disk_free_gib", 0) >= guard
+    ] == []
 
 
 # -- probe commands and the subprocess boundary -------------------------------------------

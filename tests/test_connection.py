@@ -1010,10 +1010,35 @@ def test_consume_window_malformed_pagination_is_graphql_error() -> None:
     [("List", _PLANNED_LIST_DOCUMENT), ("Connection", _PLANNED_CONNECTION_DOCUMENT)],
     ids=["list", "connection"],
 )
-@pytest.mark.parametrize("custom_hook", [False, True], ids=["default-hook", "custom-hook"])
+@pytest.mark.parametrize(
+    (
+        "custom_hook",
+        "cold_cache",
+        "warm_cache",
+        "expected_hook_calls",
+    ),
+    [
+        (
+            False,
+            (0, 1, 1),
+            (1, 1, 1),
+            None,
+        ),
+        (
+            True,
+            (0, 1, 0),
+            (0, 2, 0),
+            [Item, Item],
+        ),
+    ],
+    ids=["default-hook", "custom-hook"],
+)
 def test_the_optimizer_plans_a_relation_without_reading_the_target_class(
     vocabulary: str,
     document: str,
+    cold_cache: tuple[int, int, int],
+    warm_cache: tuple[int, int, int],
+    expected_hook_calls: list[type[models.Model]] | None,
     *,
     custom_hook: bool,
 ) -> None:
@@ -1052,8 +1077,8 @@ def test_the_optimizer_plans_a_relation_without_reading_the_target_class(
 
     item_names = set(Item.objects.values_list("name", flat=True))
     # A hook-less plan is cacheable, so its second request is a hit on the stored
-    # entry; a plan carrying a hook is deliberately not cached and is rebuilt.
-    cold_cache, warm_cache = ((0, 1, 0), (0, 2, 0)) if custom_hook else ((0, 1, 1), (1, 1, 1))
+    # entry (``cold_cache`` / ``warm_cache``); a plan carrying a hook is
+    # deliberately not cached and is rebuilt.
 
     cold_rows, cold_counters = _planned_relation_request(schema, optimizer, document, vocabulary)
     assert cold_counters == cold_cache, cold_counters
@@ -1064,10 +1089,9 @@ def test_the_optimizer_plans_a_relation_without_reading_the_target_class(
     assert warm_counters == warm_cache, warm_counters
     assert warm_rows == cold_rows, (warm_rows, cold_rows)
 
-    if custom_hook:
-        # The hook has to have RUN for its request to say anything about the
-        # model the runner was handed.
-        assert hook_calls == [Item, Item], hook_calls
+    # The hook has to have RUN for its request to say anything about the model
+    # the runner was handed; a hook-less target records nothing.
+    assert hook_calls == expected_hook_calls, hook_calls
 
 
 # --- Post-FilterSet seal at the connection field -----------------------------

@@ -60,7 +60,7 @@ from collections.abc import Callable, Generator, Iterator
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, ClassVar, Protocol, TypeAlias
 from urllib.parse import urlencode
 
 import django
@@ -872,6 +872,13 @@ def _save_refusal_schema(flavor: str) -> tuple[strawberry.Schema, str, str, str]
     return schema, query, name_input, global_id_for(CategoryT, saved_pk(category))
 
 
+#: The payload slot a refused write answers, per flavor: no ``node``, or ``ok: false``.
+_FAILED_WRITE_SLOT: dict[str, dict[str, object]] = {
+    "modelform": {"node": None},
+    "plain": {"ok": False},
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     (
@@ -955,10 +962,9 @@ def test_save_time_django_validation_error_keys_against_the_flavor_field_set(
             variable_values={"d": {name_input: "Refused", "categoryId": category_gid}},
         )
     assert res.errors is None, res.errors
-    failed_slot: dict[str, object] = {"node": None} if flavor == "modelform" else {"ok": False}
     assert res.data == {
         "createItem": {
-            **failed_slot,
+            **_FAILED_WRITE_SLOT[flavor],
             "errors": [
                 {
                     "field": field,
@@ -1243,40 +1249,120 @@ def test_decode_form_relation_single_uncoercible_raw_pk_is_field_error() -> None
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("bad_tail", [False, True], ids=["valid-member", "valid-before-invalid"])
-def test_decode_form_relation_multi_never_returns_a_partial_set(*, bad_tail: bool) -> None:
-    """A bad member after a valid one refuses the whole list; a valid list returns its key."""
+def test_decode_form_relation_multi_returns_the_keys_of_a_valid_list() -> None:
+    """A list of visible members decodes to their keys with no error."""
     genre = library_models.Genre.objects.create(name=_uniq("G"))
     field = forms.ModelMultipleChoiceField(queryset=library_models.Genre.objects.all())
-    values: list[object] = [saved_pk(genre)]
-    if bad_tail:
-        values.append("abc")
     keys, error = form_resolvers._decode_form_relation_multi(
-        values,
+        [saved_pk(genre)],
         graphql_name="genres",
         related_model=library_models.Genre,
         key_attname=None,
         form_field=field,
         info=unread_info(),
     )
-    if bad_tail:
-        assert keys is None
-        assert isinstance(error, FieldError)
-        assert (error.field, error.messages, error.codes) == (
-            "genres",
-            ["Invalid id for relation 'genres'."],
-            ["invalid"],
-        )
-    else:
-        assert error is None
-        assert keys == [saved_pk(genre)]
+    assert (keys, error) == ([saved_pk(genre)], None)
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("kind", ["single", "multi"])
+def test_decode_form_relation_multi_never_returns_a_partial_set() -> None:
+    """A bad member after a valid one refuses the whole list: no keys, the relation error."""
+    genre = library_models.Genre.objects.create(name=_uniq("G"))
+    field = forms.ModelMultipleChoiceField(queryset=library_models.Genre.objects.all())
+    keys, error = form_resolvers._decode_form_relation_multi(
+        [saved_pk(genre), "abc"],
+        graphql_name="genres",
+        related_model=library_models.Genre,
+        key_attname=None,
+        form_field=field,
+        info=unread_info(),
+    )
+    assert keys is None
+    assert isinstance(error, FieldError)
+    assert (error.field, error.messages, error.codes) == (
+        "genres",
+        ["Invalid id for relation 'genres'."],
+        ["invalid"],
+    )
+
+
+def _as_single(value: object) -> object:
+    """A single relation's wire value: the value itself."""
+    return value
+
+
+def _as_list(value: object) -> object:
+    """A many relation's wire value: a one-member list."""
+    return [value]
+
+
+#: ``(field class, decode, wrap)`` per relation kind: ``wrap`` spells one value as the kind's
+#: wire value and its decoded keys.
+_NULL_KEY_RELATION_KINDS = [
+    pytest.param(
+        forms.ModelChoiceField,
+        form_resolvers._decode_form_relation_single,
+        _as_single,
+        id="single",
+    ),
+    pytest.param(
+        forms.ModelMultipleChoiceField,
+        form_resolvers._decode_form_relation_multi,
+        _as_list,
+        id="multi",
+    ),
+]
+
+
+def _stored_label(row: models.Model) -> object:
+    """The ``label`` a ``to_field_name="label"`` field resolves ``row`` by."""
+    return read_attr(row, "label")
+
+
+#: ``(to_field_name, form key of a row)``: the field resolves a row by its pk or its ``label``.
+_NULL_KEY_FIELD_KEYS = [
+    pytest.param(None, saved_pk, id="pk-keyed"),
+    pytest.param("label", _stored_label, id="key-keyed"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("field_class", "decode", "wrap"), _NULL_KEY_RELATION_KINDS)
+@pytest.mark.parametrize(("to_field_name", "form_key"), _NULL_KEY_FIELD_KEYS)
+def test_decode_form_relation_binds_a_rows_form_key_beside_its_stored_key(
+    field_class: Callable[..., forms.Field],
+    decode: Callable[..., tuple[object, object]],
+    wrap: Callable[[object], object],
+    to_field_name: str | None,
+    form_key: Callable[[models.Model], object],
+) -> None:
+    """A visible row whose stored ``to_field`` key is set decodes to the field's own key.
+
+    The relation stores ``label`` (``NullableScalarSpecimen.label`` stands in for that
+    column), which the row holds, so the decode answers the key the field resolves a row by:
+    its pk for a pk-keyed field, its ``label`` for one keyed by the stored column.
+    """
+    keyed = scalars_models.NullableScalarSpecimen.objects.create(label=_uniq("K"))
+    queryset = scalars_models.NullableScalarSpecimen.objects.all()
+    field = field_class(queryset=queryset, required=False, to_field_name=to_field_name)
+    decoded = decode(
+        wrap(saved_pk(keyed)),
+        graphql_name="partner",
+        related_model=scalars_models.NullableScalarSpecimen,
+        key_attname="label",
+        form_field=field,
+        info=unread_info(),
+    )
+    assert decoded == (wrap(form_key(keyed)), None)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("field_class", "decode", "wrap"), _NULL_KEY_RELATION_KINDS)
 @pytest.mark.parametrize("to_field_name", [None, "label"], ids=["pk-keyed", "key-keyed"])
 def test_decode_form_relation_refuses_a_row_whose_stored_key_is_null(
-    kind: str,
+    field_class: Callable[..., forms.Field],
+    decode: Callable[..., tuple[object, object]],
+    wrap: Callable[[object], object],
     to_field_name: str | None,
 ) -> None:
     """A visible row whose stored ``to_field`` key is ``NULL`` is the relation error.
@@ -1285,40 +1371,20 @@ def test_decode_form_relation_refuses_a_row_whose_stored_key_is_null(
     column), which is ``NULL`` on the row, so binding it would store an empty relation.
     That holds whatever the field is keyed by: a pk-keyed field would accept the row, and a
     field keyed by the stored column itself would answer its own ``invalid_choice``; both
-    answer the relation error. A row with a label binds its form key.
+    answer the relation error. A row with a label binds its form key
+    (``test_decode_form_relation_binds_a_rows_form_key_beside_its_stored_key``).
     """
-    keyed = scalars_models.NullableScalarSpecimen.objects.create(label=_uniq("K"))
     unkeyed = scalars_models.NullableScalarSpecimen.objects.create(label=None)
     queryset = scalars_models.NullableScalarSpecimen.objects.all()
-    field = (
-        forms.ModelChoiceField(queryset=queryset, required=False, to_field_name=to_field_name)
-        if kind == "single"
-        else forms.ModelMultipleChoiceField(
-            queryset=queryset,
-            required=False,
-            to_field_name=to_field_name,
-        )
+    field = field_class(queryset=queryset, required=False, to_field_name=to_field_name)
+    value, error = decode(
+        wrap(saved_pk(unkeyed)),
+        graphql_name="partner",
+        related_model=scalars_models.NullableScalarSpecimen,
+        key_attname="label",
+        form_field=field,
+        info=unread_info(),
     )
-    decode = (
-        form_resolvers._decode_form_relation_single
-        if kind == "single"
-        else form_resolvers._decode_form_relation_multi
-    )
-
-    def run(pk: object) -> tuple[object, object]:
-        return decode(
-            pk if kind == "single" else [pk],
-            graphql_name="partner",
-            related_model=scalars_models.NullableScalarSpecimen,
-            key_attname="label",
-            form_field=field,
-            info=unread_info(),
-        )
-
-    form_key = saved_pk(keyed) if to_field_name is None else keyed.label
-    expected = form_key if kind == "single" else [form_key]
-    assert run(saved_pk(keyed)) == (expected, None)
-    value, error = run(saved_pk(unkeyed))
     assert value is None
     assert isinstance(error, FieldError)
     assert (error.field, error.messages, error.codes) == (
@@ -1732,31 +1798,11 @@ def test_partial_update_cleans_an_omitted_fk_by_its_stored_key(
     assert (book.title, book.shelf_id) == ("New", saved_pk(shelf))
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(("stored", "reads"), [("null", 0), ("genre", 3), ("dangling", 1)])
-def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key(
-    stored: str,
-    reads: int,
-) -> None:
-    """An omitted FK whose stored key names no row is reported, never cleaned by that key.
-
-    ``PatronProfile.favorite_genre`` stores the genre name; the declared field resolves a
-    genre by id, so the omitted field's initial is the related row's id
-    (``_disable_omitted``). A NULL column cleans to the form's empty value and a stored
-    genre by its id, so the relation is kept. A stored name no genre carries has no id: the
-    field is reported with the form field's own ``invalid_choice`` error, so neither the
-    stored name, read as an id (here the id of another genre), nor the empty value, which
-    would clear the relation, is ever cleaned, and nothing is written: the column keeps the
-    dangling name. The update reads no genre over ``NULL``, three over a stored genre and one
-    over the dangling name.
-    """
-    other = library_models.Genre.objects.create(name=_uniq("Other"))
-    genre = library_models.Genre.objects.create(name=str(saved_pk(other)))
-    patron = library_models.Patron.objects.create(name=_uniq("Patron"))
-    library_models.PatronProfile.objects.create(
-        patron=patron,
-        favorite_genre=None if stored == "null" else genre,
-    )
+def _genre_by_id_profile_update() -> tuple[
+    type[forms.ModelForm[library_models.PatronProfile]],
+    type[DjangoModelFormMutation],
+]:
+    """An update over ``PatronProfile.favorite_genre`` (stored by name) declared by genre id."""
 
     class ProfileForm(forms.ModelForm[library_models.PatronProfile]):
         favorite_genre = forms.ModelChoiceField(
@@ -1774,19 +1820,77 @@ def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key(
             operation = "update"
             permission_classes = []
 
+    return ProfileForm, UpdateProfile
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("stored", "reads"),
+    [pytest.param("null", 0, id="null"), pytest.param("genre", 3, id="genre")],
+)
+def test_partial_update_keeps_an_omitted_fks_resolvable_stored_key(
+    stored: str,
+    reads: int,
+) -> None:
+    """An omitted FK whose stored key names a row, or is ``NULL``, keeps the relation.
+
+    ``PatronProfile.favorite_genre`` stores the genre name; the declared field resolves a
+    genre by id, so the omitted field's initial is the related row's id
+    (``_disable_omitted``). A NULL column cleans to the form's empty value and a stored
+    genre by its id, so the relation is kept as stored while the sent column is written.
+    The update reads no genre over ``NULL`` and three over a stored genre. A stored name no
+    genre carries is reported
+    (``test_partial_update_reports_an_omitted_fks_unresolvable_stored_key``).
+    """
+    other = library_models.Genre.objects.create(name=_uniq("Other"))
+    genre = library_models.Genre.objects.create(name=str(saved_pk(other)))
+    patron = library_models.Patron.objects.create(name=_uniq("Patron"))
+    library_models.PatronProfile.objects.create(
+        patron=patron,
+        favorite_genre=None if stored == "null" else genre,
+    )
+    _form, update_profile = _genre_by_id_profile_update()
+    located = library_models.PatronProfile.objects.get(pk=saved_pk(patron))
+    kept = read_attr(located, "favorite_genre_id")
+    with CaptureQueriesContext(connection) as captured:
+        errors = _update_through_schema(
+            update_profile,
+            located,
+            {"address2": "Suite 9"},
+            fields=("address_2",),
+        )
+    profile = library_models.PatronProfile.objects.get(pk=saved_pk(patron))
+    assert errors == []
+    assert (profile.address_2, read_attr(profile, "favorite_genre_id")) == ("Suite 9", kept)
+    assert _table_reads(captured, "library_genre") == reads
+
+
+@pytest.mark.django_db
+def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key() -> None:
+    """An omitted FK whose stored key names no row is reported, never cleaned by that key.
+
+    ``PatronProfile.favorite_genre`` stores the genre name; the declared field resolves a
+    genre by id, so the omitted field's initial is the related row's id
+    (``_disable_omitted``). A stored name no genre carries has no id: the field is reported
+    with the form field's own ``invalid_choice`` error, so neither the stored name, read as
+    an id (here the id of another genre), nor the empty value, which would clear the
+    relation, is ever cleaned, and nothing is written: the column keeps the dangling name.
+    The update reads one genre.
+    """
+    other = library_models.Genre.objects.create(name=_uniq("Other"))
+    genre = library_models.Genre.objects.create(name=str(saved_pk(other)))
+    patron = library_models.Patron.objects.create(name=_uniq("Patron"))
+    library_models.PatronProfile.objects.create(patron=patron, favorite_genre=genre)
+    profile_form, update_profile = _genre_by_id_profile_update()
     with connection.constraint_checks_disabled():
-        if stored.startswith("dangling"):
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "DELETE FROM library_genre WHERE id = %s",
-                    [saved_pk(genre)],
-                )
+        with connection.cursor() as cursor:
+            cursor.execute("DELETE FROM library_genre WHERE id = %s", [saved_pk(genre)])
         try:
             located = library_models.PatronProfile.objects.get(pk=saved_pk(patron))
             before = (located.address_2, read_attr(located, "favorite_genre_id"))
             with CaptureQueriesContext(connection) as captured:
                 errors = _update_through_schema(
-                    UpdateProfile,
+                    update_profile,
                     located,
                     {"address2": "Suite 9"},
                     fields=("address_2",),
@@ -1797,16 +1901,12 @@ def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key(
             library_models.PatronProfile.objects.filter(pk=saved_pk(patron)).update(
                 favorite_genre=None,
             )
-    if stored == "dangling":
-        message = ProfileForm.base_fields["favorite_genre"].error_messages["invalid_choice"]
-        assert errors == [
-            {"field": "favoriteGenreId", "messages": [str(message)], "codes": ["invalid_choice"]},
-        ]
-        assert written == before
-    else:
-        assert errors == []
-        assert written == ("Suite 9", None if stored == "null" else genre.name)
-    assert _table_reads(captured, "library_genre") == reads
+    message = profile_form.base_fields["favorite_genre"].error_messages["invalid_choice"]
+    assert errors == [
+        {"field": "favoriteGenreId", "messages": [str(message)], "codes": ["invalid_choice"]},
+    ]
+    assert written == before
+    assert _table_reads(captured, "library_genre") == 1
 
 
 def _scalar_over_relation_case(case: str) -> tuple[type[DjangoModelFormMutation], models.Model]:
@@ -1893,18 +1993,53 @@ def _handed(form: forms.BaseForm, name: str) -> tuple[object, object]:
     return mapping_get(data, form.add_prefix(name)), form.cleaned_data[name]
 
 
+def _stored_shelf_key(row: models.Model) -> object:
+    """``Book.shelf``'s stored key on ``row``."""
+    return read_attr(row, "shelf_id")
+
+
+def _stored_genre_name(row: models.Model) -> object:
+    """``PatronProfile.favorite_genre``'s stored key (the genre name) on ``row``."""
+    return read_attr(row, "favorite_genre_id")
+
+
+def _stored_genre_keys(row: models.Model) -> object:
+    """The pks of ``Book.genres`` on ``row``, ascending."""
+    book = require_instance(row, library_models.Book)
+    return sorted(book.genres.values_list("pk", flat=True))
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "case",
-    ["integer-over-fk", "text-over-to-field-fk", "multiple-choice-over-m2m"],
+    ("case", "published", "stored_key"),
+    [
+        pytest.param("integer-over-fk", ("id",), _stored_shelf_key, id="integer-over-fk"),
+        pytest.param(
+            "text-over-to-field-fk",
+            ("address_2",),
+            _stored_genre_name,
+            id="text-over-to-field-fk",
+        ),
+        pytest.param(
+            "multiple-choice-over-m2m",
+            ("id",),
+            _stored_genre_keys,
+            id="multiple-choice-over-m2m",
+        ),
+    ],
 )
-def test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key(case: str) -> None:
+def test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key(
+    case: str,
+    published: tuple[str, ...],
+    stored_key: Callable[[models.Model], object],
+) -> None:
     """A sent relation id reaches a field that is no model-choice field as its row's key.
 
     The field resolves the key itself (``forms/inputs.py::require_column_kind_agreement``
     admits it), so the decode hands it what an HTML form posts for the row: the key the
     relation stores, the pk for ``Book.shelf`` and ``Book.genres``, the genre name for the
-    ``to_field="name"`` ``PatronProfile.favorite_genre``, never the row object.
+    ``to_field="name"`` ``PatronProfile.favorite_genre``, never the row object. The row then
+    stores the key it was handed.
     """
     _HANDED_KEYS.clear()
     target = library_models.Shelf.objects.create(
@@ -1922,19 +2057,10 @@ def test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key(case:
         ),
     }
     data, handed = cases[case]
-    published = ("address_2",) if case == "text-over-to-field-fk" else ("id",)
     assert _update_through_schema(mutation, located, data, fields=published) == []
     assert [bound for bound, _cleaned in _HANDED_KEYS] == [handed]
     located.refresh_from_db()
-    if case == "integer-over-fk":
-        assert read_attr(located, "shelf_id") == saved_pk(target)
-    elif case == "text-over-to-field-fk":
-        assert read_attr(located, "favorite_genre_id") == genres[0].name
-    else:
-        book = require_instance(located, library_models.Book)
-        assert sorted(book.genres.values_list("pk", flat=True)) == sorted(
-            saved_pk(genre) for genre in genres
-        )
+    assert stored_key(located) == handed
 
 
 @pytest.mark.django_db
@@ -2482,24 +2608,16 @@ def test_modelform_optional_field_over_required_column_filled_in_by_model_save_w
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("blank", [True, False], ids=["blank", "not-blank"])
 @pytest.mark.parametrize(
-    (
-        "operation",
-        "pick_input",
-        "errors",
-        "stored",
-    ),
+    ("operation", "stored"),
     [
-        pytest.param("create", {"pick": None}, [_NULL_PICK_ERROR], [], id="create-null"),
-        pytest.param("update", {"pick": None}, [_NULL_PICK_ERROR], [{"a": 1}], id="update-null"),
-        pytest.param("create", {}, [], [""], id="create-omitted"),
+        pytest.param("create", [], id="create-null"),
+        pytest.param("update", [{"a": 1}], id="update-null"),
     ],
 )
 def test_modelform_optional_char_field_over_json_column_explicit_null_is_null_error(
     *,
     blank: bool,
     operation: str,
-    pick_input: dict[str, object],
-    errors: list[dict[str, object]],
     stored: list[object],
 ) -> None:
     """An explicit ``null`` a ``CharField`` cleans to ``""`` over a ``JSONField`` is refused.
@@ -2507,9 +2625,14 @@ def test_modelform_optional_char_field_over_json_column_explicit_null_is_null_er
     A ``JSONField`` stores ``""`` as the JSON string although Django marks it
     ``empty_strings_allowed = False``, so the column is no unstorable blank: the
     pre-save check names the explicit ``null`` the form field read as ``""`` (the answer
-    a text column gets), on a create and an update, and nothing is written. An omitted
-    create is the form's own resolution of the field, so its ``""`` is stored.
+    a text column gets), on a create and an update, and nothing is written. Two guards hold
+    it in series: the pre-save refusal of a coerced ``null`` (``_modelform_write_step``'s
+    ``refused_fields``) and, were the save reached, the save-time diagnosis naming the
+    ``NOT NULL`` column (``_unstorable_cleaned_fields``). An omitted create is the form's own
+    resolution of the field, so its ``""`` is stored
+    (``test_modelform_optional_char_field_over_json_column_omitted_on_create_stores_its_blank``).
     """
+    pick_input = {"pick": None}
     model_class = _blank_choice_model("JsonPickRow", models.JSONField(blank=blank))
     with model_tables(model_class):
         schema, create_input, update_input = _form_class_schema(
@@ -2533,10 +2656,38 @@ def test_modelform_optional_char_field_over_json_column_explicit_null_is_null_er
             )
             payload = res.data and res.data["createRow"]
         assert res.errors is None, res.errors
-        assert payload is not None
-        assert payload["errors"] == errors
-        assert (payload["result"] is None) == bool(errors)
+        assert payload == {"result": None, "errors": [_NULL_PICK_ERROR]}
         assert list(model_class.objects.values_list("pick", flat=True)) == stored
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("blank", [True, False], ids=["blank", "not-blank"])
+def test_modelform_optional_char_field_over_json_column_omitted_on_create_stores_its_blank(
+    *,
+    blank: bool,
+) -> None:
+    """A create omitting a ``CharField`` over a ``JSONField`` stores the ``""`` it cleans to.
+
+    The omission is the form's own resolution of the field, so the pre-save check that
+    refuses an explicit ``null`` leaves it, and the ``JSONField`` stores ``""``.
+    """
+    model_class = _blank_choice_model("JsonPickRow", models.JSONField(blank=blank))
+    with model_tables(model_class):
+        schema, create_input, _update_input = _form_class_schema(
+            _optional_pick_form(model_class, "char"),
+            model_class,
+            type_fields=("id", "note"),
+        )
+        res = schema.execute_sync(
+            f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
+            "result{ id } errors{ field messages codes } } }",
+            variable_values={"d": {}},
+        )
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "createRow", "errors") == []
+        [row] = model_class.objects.all()
+        assert json_at(res.data, "createRow", "result") == {"id": saved_pk(row)}
+        assert list(model_class.objects.values_list("pick", flat=True)) == [""]
 
 
 _UNSTORABLE_BLANK_COLUMNS: list[tuple[models.Field[object, object], bool]] = [
@@ -2607,28 +2758,40 @@ def test_is_unstorable_blank_on_postgres_columns() -> None:
 # Save-time ``""`` consumer code sets on a ``null=True`` column (``_blank_type_errors``)
 # ---------------------------------------------------------------------------
 
+
+def _blank_integer_column(*, null: bool) -> models.Field[object, object]:
+    """A fresh ``blank=True`` integer column."""
+    return models.IntegerField(null=null, blank=True)
+
+
+def _blank_decimal_column(*, null: bool) -> models.Field[object, object]:
+    """A fresh ``blank=True`` decimal column."""
+    return models.DecimalField(max_digits=4, decimal_places=2, null=null, blank=True)
+
+
+def _blank_date_column(*, null: bool) -> models.Field[object, object]:
+    """A fresh ``blank=True`` date column."""
+    return models.DateField(null=null, blank=True)
+
+
+def _blank_uuid_column(*, null: bool) -> models.Field[object, object]:
+    """A fresh ``blank=True`` UUID column."""
+    return models.UUIDField(null=null, blank=True)
+
+
+class _NullableColumnFactory(Protocol):
+    """Build a fresh ``blank=True`` column, ``null`` as asked."""
+
+    def __call__(self, *, null: bool) -> models.Field[object, object]: ...
+
+
 #: ``kind -> (column factory, value sent, value stored)``: a column a consumer ``CharField``
 #: writes, the input a write sends and the value an update starts from.
-_BLANK_REFUSING_COLUMNS: dict[
-    str,
-    tuple[Callable[[bool], models.Field[object, object]], object, object],
-] = {
-    "integer": (lambda null: models.IntegerField(null=null, blank=True), 5, 3),
-    "decimal": (
-        lambda null: models.DecimalField(max_digits=4, decimal_places=2, null=null, blank=True),
-        "1.50",
-        decimal.Decimal("2.50"),
-    ),
-    "date": (
-        lambda null: models.DateField(null=null, blank=True),
-        "2026-01-01",
-        datetime.date(2025, 6, 1),
-    ),
-    "uuid": (
-        lambda null: models.UUIDField(null=null, blank=True),
-        "12345678-1234-5678-1234-567812345678",
-        uuid.UUID(int=7),
-    ),
+_BLANK_REFUSING_COLUMNS: dict[str, tuple[_NullableColumnFactory, object, object]] = {
+    "integer": (_blank_integer_column, 5, 3),
+    "decimal": (_blank_decimal_column, "1.50", decimal.Decimal("2.50")),
+    "date": (_blank_date_column, "2026-01-01", datetime.date(2025, 6, 1)),
+    "uuid": (_blank_uuid_column, "12345678-1234-5678-1234-567812345678", uuid.UUID(int=7)),
 }
 
 
@@ -2692,32 +2855,16 @@ def _blank_setting_write(
     return schema.execute_sync(query, variable_values={"id": str(saved_pk(row)), "d": data})
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("shape", list(_BLANK_SETTING_SHAPES))
-@pytest.mark.parametrize("kind", list(_BLANK_REFUSING_COLUMNS))
-@pytest.mark.parametrize("null", [True, False], ids=["null-true", "null-false"])
-def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
-    *,
-    null: bool,
-    kind: str,
+def _assert_blank_set_refused(
+    column: models.Field[object, object],
     shape: str,
+    *,
+    sent: object,
+    stored: object,
+    message: str,
+    code: str,
 ) -> None:
-    """A ``""`` consumer code sets on a column that cannot store it is that column's refusal.
-
-    A ``clean_value`` answering ``""`` and a ``get_form_kwargs`` binding ``""`` each leave
-    ``""`` on an integer, decimal, date or UUID column, which ``save()`` refuses. On a
-    ``null=True`` column the envelope carries the column's own ``to_python("")`` refusal, keyed
-    and pathed like the ``null`` error: code ``invalid`` and Django's message with its
-    ``value`` applied, never "This field cannot be null." for a column that stores ``NULL``. A
-    ``null=False`` column keeps its ``null`` error. Nothing is written.
-    """
-    factory, sent, stored = _BLANK_REFUSING_COLUMNS[kind]
-    column = factory(null)
-    message, code = (
-        (str(column.error_messages["invalid"]) % {"value": ""}, "invalid")
-        if null
-        else ("This field cannot be null.", "null")
-    )
+    """Write ``column`` through ``shape``'s ``""`` and assert its one refusal, nothing written."""
     operation = _BLANK_SETTING_SHAPES[shape][0]
     model_class = _keyed_row_model("BlankSetRow", value=column)
     with model_tables(model_class):
@@ -2737,6 +2884,61 @@ def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
         }
         rows = list(model_class._base_manager.values_list("title", "value"))
         assert rows == ([] if operation == "create" else [("Old", stored)])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", list(_BLANK_SETTING_SHAPES))
+@pytest.mark.parametrize("kind", list(_BLANK_REFUSING_COLUMNS))
+def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
+    *,
+    kind: str,
+    shape: str,
+) -> None:
+    """A ``""`` consumer code sets on a ``null=True`` column is that column's own refusal.
+
+    A ``clean_value`` answering ``""`` and a ``get_form_kwargs`` binding ``""`` each leave
+    ``""`` on an integer, decimal, date or UUID column, which ``save()`` refuses. On a
+    ``null=True`` column the envelope carries the column's own ``to_python("")`` refusal, keyed
+    and pathed like the ``null`` error: code ``invalid`` and Django's message with its
+    ``value`` applied, never "This field cannot be null." for a column that stores ``NULL``.
+    Nothing is written. A ``null=False`` twin keeps its ``null`` error
+    (``test_modelform_blank_consumer_code_sets_on_a_not_null_column_is_its_null_error``).
+    """
+    factory, sent, stored = _BLANK_REFUSING_COLUMNS[kind]
+    column = factory(null=True)
+    _assert_blank_set_refused(
+        column,
+        shape,
+        sent=sent,
+        stored=stored,
+        message=str(column.error_messages["invalid"]) % {"value": ""},
+        code="invalid",
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", list(_BLANK_SETTING_SHAPES))
+@pytest.mark.parametrize("kind", list(_BLANK_REFUSING_COLUMNS))
+def test_modelform_blank_consumer_code_sets_on_a_not_null_column_is_its_null_error(
+    *,
+    kind: str,
+    shape: str,
+) -> None:
+    """A ``""`` consumer code sets on a ``null=False`` column is that column's ``null`` error.
+
+    The column cannot store ``NULL`` either, so the envelope carries Django's ``null`` message
+    and code, keyed and pathed by the column. Nothing is written.
+    """
+    factory, sent, stored = _BLANK_REFUSING_COLUMNS[kind]
+    column = factory(null=False)
+    _assert_blank_set_refused(
+        column,
+        shape,
+        sent=sent,
+        stored=stored,
+        message=str(column.error_messages["null"]),
+        code="null",
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -6173,28 +6375,26 @@ def test_modelform_split_array_field_writes_the_list_sent(
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("prefix", [None, "pfx"], ids=["unprefixed", "prefixed"])
 @pytest.mark.parametrize(
-    ("shape", "stored", "created"),
+    ("shape", "stored"),
     [
-        pytest.param("text-required-keep-nulls", ["x", "y", "z"], None, id="text-req"),
-        pytest.param("text-optional-drop-nulls", ["x"], None, id="text-opt"),
-        pytest.param("integer-required-drop-nulls", [1, 2, 3], None, id="int-req"),
-        pytest.param("integer-nullable-elements", [1, None, 3], None, id="int-null"),
-        pytest.param("integer-nullable-elements", [1], None, id="int-null-short"),
-        pytest.param("text-column-default", ["x", "y"], ["d"], id="default"),
+        pytest.param("text-required-keep-nulls", ["x", "y", "z"], id="text-req"),
+        pytest.param("text-optional-drop-nulls", ["x"], id="text-opt"),
+        pytest.param("integer-required-drop-nulls", [1, 2, 3], id="int-req"),
+        pytest.param("integer-nullable-elements", [1, None, 3], id="int-null"),
+        pytest.param("integer-nullable-elements", [1], id="int-null-short"),
+        pytest.param("text-column-default", ["x", "y"], id="default"),
     ],
 )
 def test_modelform_split_array_field_omitted_keeps_the_stored_list(
     shape: str,
     stored: list[object],
-    created: list[object] | None,
     prefix: str | None,
     mode: str,
 ) -> None:
-    """An update omitting a ``SplitArrayField`` keeps the stored list; a create omitting it, the default.
+    """An update omitting a ``SplitArrayField`` keeps the stored list.
 
     The update binds the located row's list under the widget's keys, so the unchanged
-    field validates and is written back as stored. A create omitting the field binds no
-    key, so the widget reports it omitted and the column default fills it.
+    field validates and is written back as stored.
     """
     column, form_field = _array_column_and_field(shape)
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
@@ -6210,20 +6410,37 @@ def test_modelform_split_array_field_omitted_keeps_the_stored_list(
         )
         assert payload == {"result": {"title": "New"}, "errors": []}
         assert list(model_class._base_manager.values_list("title", "tags")) == [("New", stored)]
-        if created is not None:
-            model_class._base_manager.all().delete()
-            registry.clear()
-            payload = _write_keyed_row(
-                model_class,
-                form_class,
-                operation="create",
-                data={"title": "Made"},
-                stored=None,
-                mode=mode,
-            )
-            assert payload == {"result": {"title": "Made"}, "errors": []}
-            rows = list(model_class._base_manager.values_list("title", "tags"))
-            assert rows == [("Made", created)]
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("prefix", [None, "pfx"], ids=["unprefixed", "prefixed"])
+def test_modelform_split_array_field_create_omitting_it_writes_the_column_default(
+    prefix: str | None,
+    mode: str,
+) -> None:
+    """A create omitting a ``SplitArrayField`` writes the column default.
+
+    A create binds no key for the omitted field, so the widget reports it omitted and the
+    column's ``default`` (``["d"]``) fills it. The prefixed rows are held by the package
+    binding the form under its prefixed keys alone; the unprefixed rows hold the same payload
+    where the widget's own omission check reads the bare name, which no binding mutation of
+    the package moves.
+    """
+    column, form_field = _array_column_and_field("text-column-default")
+    model_class = _keyed_row_model("SplitTagsRow", tags=column)
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(model_class, "tags", form_field, prefix=prefix),
+            operation="create",
+            data={"title": "Made"},
+            stored=None,
+            mode=mode,
+        )
+        assert payload == {"result": {"title": "Made"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "tags")) == [("Made", ["d"])]
 
 
 _TAGS_TOO_LONG_ERROR = {
@@ -6352,50 +6569,24 @@ def test_modelform_split_array_field_explicit_null_is_the_column_null_error(
         "operation",
         "data",
         "stored",
-        "result",
-        "rows",
+        "written",
     ),
     [
         pytest.param(
             "create",
             {"title": "New", "tags": ["a", "b", "c"]},
             None,
-            {"title": "New"},
-            [("New", ["a", "b", "c"])],
+            ["a", "b", "c"],
             id="create",
         ),
-        pytest.param(
-            "update",
-            {"title": "New"},
-            ["x", "y"],
-            {"title": "New"},
-            [("New", ["x", "y"])],
-            id="update-omitted",
-        ),
-        pytest.param(
-            "create",
-            {
-                "title": "New",
-                "tags": [
-                    "a",
-                    "b",
-                    "c",
-                    "d",
-                ],
-            },
-            None,
-            None,
-            [],
-            id="create-past-size",
-        ),
+        pytest.param("update", {"title": "New"}, ["x", "y"], ["x", "y"], id="update-omitted"),
     ],
 )
 def test_modelform_split_array_field_reads_a_hook_bound_mapping(
     operation: str,
     data: dict[str, object],
     stored: list[str] | None,
-    result: dict[str, object] | None,
-    rows: list[tuple[str, list[str]]],
+    written: list[str],
     bind: str,
     mode: str,
 ) -> None:
@@ -6404,8 +6595,9 @@ def test_modelform_split_array_field_reads_a_hook_bound_mapping(
     A ``QueryDict`` spelling the list as repeated keys holds it as its value list, read
     whole, never as its last element; a hook's own ``pfx-<name>`` copy under a form
     prefixed ``pfx`` is kept as bound, and the list it holds under ``pfx-tags`` gets its
-    elements beside it under the widget's keys. Each writes the list sent, keeps the
-    stored list on an omitted update, and refuses a list longer than ``size``.
+    elements beside it under the widget's keys. Each writes the list sent and keeps the
+    stored list on an omitted update; a list longer than ``size`` is refused
+    (``test_modelform_split_array_field_refuses_a_hook_bound_list_past_size``).
     """
     column, form_field = _array_column_and_field("text-optional-drop-nulls")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
@@ -6420,9 +6612,51 @@ def test_modelform_split_array_field_reads_a_hook_bound_mapping(
             mode=mode,
             bind=bind,
         )
-        errors = [] if result is not None else [_TAGS_TOO_LONG_ERROR]
-        assert payload == {"result": result, "errors": errors}
-        assert list(model_class._base_manager.values_list("title", "tags")) == rows
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "tags")) == [("New", written)]
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    "bind",
+    ["doseq", "prefixed-copy", "prefixed-copy-multivalue"],
+)
+def test_modelform_split_array_field_refuses_a_hook_bound_list_past_size(
+    bind: str,
+    mode: str,
+) -> None:
+    """A list a ``get_form_kwargs`` hook binds past the widget's ``size`` is refused whole.
+
+    The ``SplitArrayField`` reads the whole bound list (repeated ``QueryDict`` keys, a hook's
+    own ``pfx-tags`` copy), so four elements meet its three-element ``max_length`` error and
+    nothing is written; its twin under ``size`` writes the list
+    (``test_modelform_split_array_field_reads_a_hook_bound_mapping``).
+    """
+    column, form_field = _array_column_and_field("text-optional-drop-nulls")
+    model_class = _keyed_row_model("SplitTagsRow", tags=column)
+    with model_tables(model_class):
+        prefix = "pfx" if bind.startswith("prefixed") else None
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(model_class, "tags", form_field, prefix=prefix),
+            operation="create",
+            data={
+                "title": "New",
+                "tags": [
+                    "a",
+                    "b",
+                    "c",
+                    "d",
+                ],
+            },
+            stored=None,
+            mode=mode,
+            bind=bind,
+        )
+        assert payload == {"result": None, "errors": [_TAGS_TOO_LONG_ERROR]}
+        assert list(model_class._base_manager.values_list("title", "tags")) == []
 
 
 @pytest.mark.pg
@@ -6576,7 +6810,7 @@ _MULTI_WIDGET_KINDS: dict[
         "prefixed-copy",
     ],
 )
-@pytest.mark.parametrize("operation", ["create", "update", "update-omitted"])
+@pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize("kind", list(_MULTI_WIDGET_KINDS))
 def test_modelform_multi_widget_field_writes_the_compressed_value(
     kind: str,
@@ -6587,11 +6821,10 @@ def test_modelform_multi_widget_field_writes_the_compressed_value(
     """A consumer ``MultiValueField`` over a column reads its parts from the ``MultiWidget``'s keys.
 
     The value is split by the widget's own ``decompress`` (the pair's two halves) and bound
-    under ``<name>_0`` / ``<name>_1``, so the field compresses exactly the value sent; an
-    update omitting it binds the stored value the same way and keeps it. Under a form
-    prefix, from a ``MultiValueDict`` a ``get_form_kwargs`` override binds, and beside the
-    whole value a hook's own prefixed copy holds, the parts land on the keys the form reads.
-    Django's ``SplitDateTimeField`` runs the same rule live
+    under ``<name>_0`` / ``<name>_1``, so the field compresses exactly the value sent. Under
+    a form prefix, from a ``MultiValueDict`` a ``get_form_kwargs`` override binds, and beside
+    the whole value a hook's own prefixed copy holds, the parts land on the keys the form
+    reads. Django's ``SplitDateTimeField`` runs the same rule live
     (``test_scalars_mutation_api.py::test_split_datetime_form_field_writes_the_datetime_sent``).
     """
     column_class, field_class, sent, written, stored = _MULTI_WIDGET_KINDS[kind]
@@ -6603,21 +6836,63 @@ def test_modelform_multi_widget_field_writes_the_compressed_value(
             field_class(),
             prefix="pfx" if bind.startswith("prefixed") else None,
         )
-        data: dict[str, object] = {"title": "New"}
-        if operation != "update-omitted":
-            data["value"] = sent
         payload = _write_keyed_row(
             model_class,
             form_class,
-            operation=operation.removesuffix("-omitted"),
-            data=data,
+            operation=operation,
+            data={"title": "New", "value": sent},
             stored={"value": stored},
             mode=mode,
             bind="dict" if bind == "prefixed" else bind,
         )
         assert payload == {"result": {"title": "New"}, "errors": []}
-        expected = stored if operation == "update-omitted" else written
-        assert list(model_class._base_manager.values_list("title", "value")) == [("New", expected)]
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", written)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    "bind",
+    [
+        "dict",
+        "prefixed",
+        "multivalue",
+        "prefixed-copy",
+    ],
+)
+@pytest.mark.parametrize("kind", list(_MULTI_WIDGET_KINDS))
+def test_modelform_multi_widget_field_omitted_keeps_the_stored_value(
+    kind: str,
+    bind: str,
+    mode: str,
+) -> None:
+    """An update omitting a consumer ``MultiValueField`` binds its stored value and keeps it.
+
+    The stored value is split by the widget's own ``decompress`` and bound under the keys the
+    form reads, as a sent value is
+    (``test_modelform_multi_widget_field_writes_the_compressed_value``), so the field
+    compresses it back unchanged.
+    """
+    column_class, field_class, _sent, _written, stored = _MULTI_WIDGET_KINDS[kind]
+    model_class = _keyed_row_model("MultiKeyRow", value=column_class())
+    with model_tables(model_class):
+        form_class = _keyed_row_form(
+            model_class,
+            "value",
+            field_class(),
+            prefix="pfx" if bind.startswith("prefixed") else None,
+        )
+        payload = _write_keyed_row(
+            model_class,
+            form_class,
+            operation="update",
+            data={"title": "New"},
+            stored={"value": stored},
+            mode=mode,
+            bind="dict" if bind == "prefixed" else bind,
+        )
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", stored)]
 
 
 _JSON_TOO_LONG_ERROR = {
@@ -6785,37 +7060,16 @@ def _split_initial_form(model_class: type[models.Model]) -> type[forms.BaseForm]
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("stored", "errors", "kept"),
-    [
-        pytest.param("a", [], ("New", "a"), id="fits"),
-        pytest.param(
-            "a,b",
-            [
-                {
-                    "field": "tags",
-                    "messages": ["List contains 2 items, it should contain no more than 1."],
-                    "codes": ["max_length"],
-                    "path": ["tags"],
-                },
-            ],
-            ("Old", "a,b"),
-            id="past-size",
-        ),
-    ],
-)
 def test_omitted_field_cleans_its_initial_under_a_split_widget(
-    stored: str,
-    errors: list[dict[str, object]],
-    kept: tuple[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An omitted field cleans the form's own initial; one past the widget's ``size`` is refused.
+    """An omitted field cleans the form's own initial under a split widget and keeps it.
 
     A list field over a text column cleans the form's own initial when omitted
     (``_disable_omitted``): here ``get_initial_for_field`` splits the stored text, so the
-    unchanged field validates and is written back; an initial longer than the widget's
-    ``size`` is the field's ``max_length`` error, nothing written.
+    unchanged field validates and is written back. An initial longer than the widget's
+    ``size`` is refused
+    (``test_omitted_field_whose_initial_passes_the_split_widgets_size_is_refused``).
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitInitialRow", tags=models.TextField())
@@ -6825,12 +7079,45 @@ def test_omitted_field_cleans_its_initial_under_a_split_widget(
             _split_initial_form(model_class),
             operation="update",
             data={"title": "New"},
-            stored={"tags": stored},
+            stored={"tags": "a"},
             mode="sync",
         )
-        result = None if errors else {"title": "New"}
-        assert payload == {"result": result, "errors": errors}
-        assert list(model_class._base_manager.values_list("title", "tags")) == [kept]
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "tags")) == [("New", "a")]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_omitted_field_whose_initial_passes_the_split_widgets_size_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An omitted field whose own initial is longer than the widget's ``size`` is refused.
+
+    The form's ``get_initial_for_field`` splits the stored ``"a,b"`` into two elements, which
+    the one-element widget's field answers with its ``max_length`` error; nothing is written.
+    """
+    monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
+    model_class = _keyed_row_model("SplitInitialRow", tags=models.TextField())
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _split_initial_form(model_class),
+            operation="update",
+            data={"title": "New"},
+            stored={"tags": "a,b"},
+            mode="sync",
+        )
+        assert payload == {
+            "result": None,
+            "errors": [
+                {
+                    "field": "tags",
+                    "messages": ["List contains 2 items, it should contain no more than 1."],
+                    "codes": ["max_length"],
+                    "path": ["tags"],
+                },
+            ],
+        }
+        assert list(model_class._base_manager.values_list("title", "tags")) == [("Old", "a,b")]
 
 
 # ---------------------------------------------------------------------------
@@ -8856,19 +9143,10 @@ def _unstorable_payload(field: str) -> dict[str, object]:
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize(("model_class", "form_class"), _UNIQUE_AMOUNT_SHAPES)
-@pytest.mark.parametrize(
-    ("wire", "stored"),
-    [
-        pytest.param("0E+1073741824", None, id="zero-past-exponent-limit"),
-        pytest.param("12.5", decimal.Decimal("12.5"), id="in-range"),
-    ],
-)
 def test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check(
     operation: str,
     model_class: type[models.Model],
     form_class: type[forms.ModelForm[models.Model]],
-    wire: str,
-    stored: decimal.Decimal | None,
 ) -> None:
     """A decimal ``numeric`` refuses is ``amount``'s error before a uniqueness check binds it.
 
@@ -8877,8 +9155,40 @@ def test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check(
     ``is_valid()`` would raise its ``DataError`` (a two-field ``UniqueConstraint``,
     ``unique_together``) or read it as a violation, the ``"__all__"`` answer (a conditional
     ``UniqueConstraint``). The form answers ``amount``'s ``invalid`` error instead, with
-    nothing written; a decimal ``numeric`` holds is written.
+    nothing written. Two guards in ``_unstorable_values_kept_from_checks`` hold it in series:
+    the refused column is added as the form's error, which Django's own validation
+    exclusions then leave out of the check, and it joins the ``exclude`` each check is
+    handed. A decimal ``numeric`` holds is written
+    (``test_decimal_postgresql_numeric_holds_is_written_through_its_uniqueness_check``).
     """
+    with numeric_refusing_postgresql(model_class):
+        pk = (
+            saved_pk(model_class._default_manager.create(amount=decimal.Decimal(7), other=1))
+            if operation == "update"
+            else None
+        )
+        before = list(model_class._default_manager.values_list("amount", flat=True))
+        payload = _write_via_form(
+            model_class,
+            form_class,
+            {"amount": "0E+1073741824", "other": 1, "flag": True},
+            pk,
+        )
+        amounts = list(model_class._default_manager.values_list("amount", flat=True))
+
+    assert payload == _unstorable_payload("amount")
+    assert amounts == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(("model_class", "form_class"), _UNIQUE_AMOUNT_SHAPES)
+def test_decimal_postgresql_numeric_holds_is_written_through_its_uniqueness_check(
+    operation: str,
+    model_class: type[models.Model],
+    form_class: type[forms.ModelForm[models.Model]],
+) -> None:
+    """A decimal PostgreSQL's ``numeric`` holds passes the uniqueness check and is written."""
     with numeric_refusing_postgresql(model_class):
         pk = (
             saved_pk(model_class._default_manager.create(amount=decimal.Decimal(7), other=1))
@@ -8888,17 +9198,13 @@ def test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check(
         payload = _write_via_form(
             model_class,
             form_class,
-            {"amount": wire, "other": 1, "flag": True},
+            {"amount": "12.5", "other": 1, "flag": True},
             pk,
         )
         amounts = list(model_class._default_manager.values_list("amount", flat=True))
 
-    if stored is None:
-        assert payload == _unstorable_payload("amount")
-        assert amounts == ([] if pk is None else [decimal.Decimal(7)])
-    else:
-        assert json_at(payload, "errors") == []
-        assert amounts == [stored]
+    assert json_at(payload, "errors") == []
+    assert amounts == [decimal.Decimal("12.5")]
 
 
 class _CountedUniqueTime(models.Model):
@@ -8989,66 +9295,65 @@ class _UnfieldedOpenedForm(forms.ModelForm[_CountedUniqueTime]):
 _CHECKS = ("clean_fields", "validate_unique", "validate_constraints")
 
 
+def _opened_excluded_per_call(calls: dict[str, list[list[str]]]) -> dict[str, list[bool]]:
+    """Per recorded hook, whether each call's ``exclude`` named ``opened``."""
+    return {
+        hook: [("opened" in exclude) for exclude in excludes] for hook, excludes in calls.items()
+    }
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite cannot store an aware time")
-@pytest.mark.parametrize(
-    ("sent", "refused"),
-    [
-        pytest.param("09:30:00+02:00", True, id="aware-refused"),
-        pytest.param("09:30:00", False, id="naive-stored"),
-    ],
-)
-def test_model_validation_overrides_run_once_with_the_refused_column_excluded(
-    sent: str,
-    *,
-    refused: bool,
-) -> None:
+def test_model_validation_overrides_run_once_with_the_refused_column_excluded() -> None:
     """A model's own ``clean_fields``, ``validate_unique`` and ``validate_constraints`` run once.
 
-    Each runs once whether the value is refused or stored, so no consumer override is
-    skipped; a refused ``opened`` is in the ``exclude`` each is handed, so neither
-    ``clean_fields()`` converts it nor ``validate_unique()`` binds it, and its ``invalid``
-    error is the answer.
+    Each runs once with the value refused, so no consumer override is skipped; the refused
+    ``opened`` is in the ``exclude`` each is handed, so neither ``clean_fields()`` converts
+    it nor ``validate_unique()`` binds it, and its ``invalid`` error is the answer. A stored
+    value runs each once with ``opened`` validated
+    (``test_model_validation_overrides_run_once_over_a_stored_value``).
     """
     _CountedUniqueTime.calls = {}
     with model_tables(_CountedUniqueTime):
         payload = _write_via_form(
             _CountedUniqueTime,
             _CountedUniqueTimeForm,
-            {"label": "row", "opened": sent},
+            {"label": "row", "opened": "09:30:00+02:00"},
         )
         rows = _CountedUniqueTime.objects.count()
 
-    calls = _CountedUniqueTime.calls
-    assert sorted(calls) == sorted(_CHECKS), calls
-    assert all(len(excludes) == 1 for excludes in calls.values()), calls
-    assert all(("opened" in excludes[0]) is refused for excludes in calls.values()), calls
-    if refused:
-        assert payload == _unstorable_payload("opened")
-        assert rows == 0
-    else:
-        assert json_at(payload, "errors") == []
-        assert rows == 1
+    assert _opened_excluded_per_call(_CountedUniqueTime.calls) == {
+        check: [True] for check in _CHECKS
+    }
+    assert payload == _unstorable_payload("opened")
+    assert rows == 0
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite cannot store an aware time")
-@pytest.mark.parametrize(
-    ("sent", "refused"),
-    [
-        pytest.param("09:30:00+02:00", True, id="aware-refused"),
-        pytest.param("09:30:00", False, id="naive-stored"),
-    ],
-)
-def test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept(
-    sent: str,
-    *,
-    refused: bool,
-) -> None:
-    """A ``validate_unique`` a ``get_form`` hook sets on the instance runs once and stays set.
+def test_model_validation_overrides_run_once_over_a_stored_value() -> None:
+    """Each model validation override runs once over a stored value, ``opened`` not excluded."""
+    _CountedUniqueTime.calls = {}
+    with model_tables(_CountedUniqueTime):
+        payload = _write_via_form(
+            _CountedUniqueTime,
+            _CountedUniqueTimeForm,
+            {"label": "row", "opened": "09:30:00"},
+        )
+        rows = _CountedUniqueTime.objects.count()
 
-    The storability check runs before it for the length of ``is_valid()`` and is removed
-    after, leaving the hook's own attribute on the instance.
+    assert _opened_excluded_per_call(_CountedUniqueTime.calls) == {
+        check: [False] for check in _CHECKS
+    }
+    assert json_at(payload, "errors") == []
+    assert rows == 1
+
+
+def _write_with_own_validate_unique(sent: str) -> tuple[object, list[list[str]]]:
+    """Write ``opened`` as ``sent`` through a ``get_form`` hook setting its own ``validate_unique``.
+
+    Asserts the hook's method stays set on the one form's instance and is the only one; returns
+    the payload and the ``exclude`` of each call the hook's ``validate_unique`` saw.
     """
     seen: list[list[str]] = []
     forms_built: list[forms.ModelForm[_CountedUniqueTime]] = []
@@ -9068,17 +9373,44 @@ def test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept
             {"label": "row", "opened": sent},
             get_form_hook=set_own_validate_unique,
         )
-
-    assert [("opened" in exclude) for exclude in seen] == [refused]
-    assert "validate_unique" not in _CountedUniqueTime.calls
     [form] = forms_built
     namespace = vars(form.instance)
     assert namespace["validate_unique"] is own_validate_unique
-    assert not any(name in namespace for name in ("clean_fields", "validate_constraints"))
-    if refused:
-        assert payload == _unstorable_payload("opened")
-    else:
-        assert json_at(payload, "errors") == []
+    assert "validate_unique" not in _CountedUniqueTime.calls
+    assert [name for name in ("clean_fields", "validate_constraints") if name in namespace] == []
+    return payload, seen
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite cannot store an aware time")
+def test_a_validate_unique_a_get_form_hook_sets_runs_and_is_kept_over_a_stored_value() -> None:
+    """A ``validate_unique`` a ``get_form`` hook sets on the instance runs once and stays set.
+
+    The storability check runs before it for the length of ``is_valid()`` and is removed
+    after, leaving the hook's own attribute on the instance; over a stored value the hook's
+    method is handed an ``exclude`` without ``opened`` and the row is written.
+    """
+    payload, seen = _write_with_own_validate_unique("09:30:00")
+    assert [("opened" in exclude) for exclude in seen] == [False]
+    assert json_at(payload, "errors") == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite cannot store an aware time")
+def test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept() -> None:
+    """A hook's own ``validate_unique`` runs once with a refused ``opened`` excluded, and stays.
+
+    The aware time SQLite cannot store is ``opened``'s ``invalid`` error; the hook's method
+    still runs once, handed an ``exclude`` naming ``opened``, and stays set on the instance.
+    ``opened`` reaches that ``exclude`` two ways in series
+    (``_unstorable_values_kept_from_checks``): as the form error Django's validation
+    exclusions leave out, and as a refused column the shadowed check adds.
+    Over a stored value it runs with ``opened`` validated
+    (``test_a_validate_unique_a_get_form_hook_sets_runs_and_is_kept_over_a_stored_value``).
+    """
+    payload, seen = _write_with_own_validate_unique("09:30:00+02:00")
+    assert [("opened" in exclude) for exclude in seen] == [True]
+    assert payload == _unstorable_payload("opened")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -9271,10 +9603,14 @@ def test_update_disables_an_omitted_field_on_its_own_bound_form_alone() -> None:
             f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
             "result{ title } errors{ field codes } } }"
         )
-        for data in ({"title": "One"}, {"title": "Two", "value": 7}):
-            res = schema.execute_sync(query, variable_values={"id": str(saved_pk(row)), "d": data})
-            assert res.errors is None, res.errors
-            assert json_at(res.data, "updateRow", "errors") == []
+        results = [
+            schema.execute_sync(query, variable_values={"id": str(saved_pk(row)), "d": data})
+            for data in ({"title": "One"}, {"title": "Two", "value": 7})
+        ]
+        assert [(res.errors, res.data) for res in results] == [
+            (None, {"updateRow": {"result": {"title": "One"}, "errors": []}}),
+            (None, {"updateRow": {"result": {"title": "Two"}, "errors": []}}),
+        ]
         assert list(model_class._base_manager.values_list("title", "value")) == [("Two", 7)]
         class_field = dict_of(read_attr(form_class, "base_fields"))["value"]
         assert require_instance(class_field, forms.Field).disabled is False
@@ -9446,29 +9782,34 @@ def test_update_answers_a_model_clean_error_keyed_to_an_omitted_field() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("lo", "errors"),
-    [
-        pytest.param(2, [], id="narrow"),
-        pytest.param(
-            -20,
-            [{"field": "__all__", "messages": ["The window is wider than 10."], "codes": []}],
-            id="wide",
-        ),
-    ],
-)
-def test_update_form_clean_reads_an_omitted_fields_stored_value(
-    lo: int,
-    errors: list[dict[str, object]],
-) -> None:
-    """A form ``clean()`` reading ``cleaned_data`` of an omitted field gets its stored value."""
+def test_update_form_clean_reads_an_omitted_fields_stored_value() -> None:
+    """A form ``clean()`` reading ``cleaned_data`` of an omitted field gets its stored value.
+
+    ``_WidthForm`` bounds ``hi - lo``; the update sends ``lo`` alone, so ``hi`` is the stored
+    5 and a window of 3 is written. A wider window is refused by the same stored value
+    (``test_update_form_clean_refuses_by_an_omitted_fields_stored_value``).
+    """
     with model_tables(_WindowRow):
         row = _WindowRow._base_manager.create(title="Old", lo=1, hi=5)
-        payload = _update_row_payload(_WidthForm, _WindowRow, row, {"lo": lo})
-        assert json_at(payload, "errors") == errors
-        assert list(_WindowRow._base_manager.values_list("lo", "hi")) == [
-            ((1 if errors else lo), 5),
+        payload = _update_row_payload(_WidthForm, _WindowRow, row, {"lo": 2})
+        assert json_at(payload, "errors") == []
+        assert list(_WindowRow._base_manager.values_list("lo", "hi")) == [(2, 5)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_form_clean_refuses_by_an_omitted_fields_stored_value() -> None:
+    """A form ``clean()`` refusing by an omitted field's stored value answers its error.
+
+    With ``hi`` the stored 5, a sent ``lo`` of -20 makes the window wider than 10, so
+    ``_WidthForm.clean()`` answers its ``__all__`` error and nothing is written.
+    """
+    with model_tables(_WindowRow):
+        row = _WindowRow._base_manager.create(title="Old", lo=1, hi=5)
+        payload = _update_row_payload(_WidthForm, _WindowRow, row, {"lo": -20})
+        assert json_at(payload, "errors") == [
+            {"field": "__all__", "messages": ["The window is wider than 10."], "codes": []},
         ]
+        assert list(_WindowRow._base_manager.values_list("lo", "hi")) == [(1, 5)]
 
 
 class _PairRow(models.Model):
@@ -9604,18 +9945,35 @@ def _install_shared_value_field(
     return form
 
 
+def _first_written() -> tuple[list[str], object]:
+    """The first update's answer when it writes: its title, no error."""
+    return [], {"updateRow": {"result": {"title": "One"}, "errors": []}}
+
+
+def _first_invalid() -> tuple[list[str], object]:
+    """The first update's answer when its empty title fails validation: Django's ``required``."""
+    required = str(forms.Field.default_error_messages["required"])
+    error = {"field": "title", "messages": [required], "codes": ["required"]}
+    return [], {"updateRow": {"result": None, "errors": [error]}}
+
+
+def _first_raised() -> tuple[list[str], object]:
+    """The first update's answer when its ``save()`` raises: the exception, no payload."""
+    return ["The save refused the row."], None
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("first", "answered"),
+    ("first", "answer"),
     [
-        pytest.param({"title": "One"}, "written", id="first-written"),
-        pytest.param({"title": ""}, "invalid", id="first-invalid"),
-        pytest.param({"title": "Boom"}, "raised", id="first-save-raises"),
+        pytest.param({"title": "One"}, _first_written, id="first-written"),
+        pytest.param({"title": ""}, _first_invalid, id="first-invalid"),
+        pytest.param({"title": "Boom"}, _first_raised, id="first-save-raises"),
     ],
 )
 def test_update_enables_a_shared_field_object_again_after_its_write(
     first: dict[str, object],
-    answered: str,
+    answer: Callable[[], tuple[list[str], object]],
 ) -> None:
     """A field object a ``get_form`` hook shares is enabled again however the write ends.
 
@@ -9638,12 +9996,7 @@ def test_update_enables_a_shared_field_object_again_after_its_write(
         )
         row = model_class._base_manager.create(title="Old", value=1)
         res = _run_hooked_update(schema, update_input, row, first)
-        if answered == "raised":
-            assert [error.message for error in res.errors or []] == ["The save refused the row."]
-        else:
-            assert res.errors is None, res.errors
-            errors = json_at(res.data, "updateRow", "errors")
-            assert bool(errors) is (answered == "invalid")
+        assert ([error.message for error in res.errors or []], res.data) == answer()
         assert _SHARED_VALUE_FIELD.disabled is False
         res = _run_hooked_update(schema, update_input, row, {"title": "Two", "value": 7})
         assert res.errors is None, res.errors
@@ -9979,22 +10332,13 @@ def test_update_writes_a_prefixed_key_a_hook_binds_for_an_omitted_field() -> Non
 _ALIASED_FIELD = forms.IntegerField(required=False)
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("aliased", [True, False], ids=["one-object", "two-objects"])
-def test_update_refuses_an_omitted_field_object_another_field_name_holds(*, aliased: bool) -> None:
-    """One field object under two names cannot be disabled for one of them alone.
-
-    Disabling the omitted ``lo`` would disable the sent ``hi`` too and drop its value, so
-    the request is a ``ConfigurationError`` naming both fields, nothing written; two field
-    objects of one class are two fields.
-    """
-    model_class = _keyed_row_model(
-        "AliasedRow",
-        lo=models.IntegerField(null=True),
-        hi=models.IntegerField(null=True),
-    )
-    lo = _ALIASED_FIELD if aliased else forms.IntegerField(required=False)
-    hi = _ALIASED_FIELD if aliased else forms.IntegerField(required=False)
+def _lo_hi_update(
+    model_class: type[models.Model],
+    lo: forms.Field,
+    hi: forms.Field,
+    row: models.Model,
+) -> tuple[ExecutionResult, list[tuple[object, object]]]:
+    """Send ``hi`` alone through an ``AliasedForm`` declaring ``lo`` / ``hi``; result and rows."""
     form_class = type(
         "AliasedForm",
         (forms.ModelForm,),
@@ -10004,23 +10348,61 @@ def test_update_refuses_an_omitted_field_object_another_field_name_holds(*, alia
             "Meta": type("Meta", (), {"model": model_class, "fields": ("title", "lo", "hi")}),
         },
     )
+    schema, update_input = _hooked_update_schema(form_class, model_class, {})
+    res = _run_hooked_update(schema, update_input, row, {"hi": 20})
+    return res, list(model_class._base_manager.values_list("lo", "hi"))
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_refuses_an_omitted_field_object_another_field_name_holds() -> None:
+    """One field object under two names cannot be disabled for one of them alone.
+
+    Disabling the omitted ``lo`` would disable the sent ``hi`` too and drop its value, so
+    the request is a ``ConfigurationError`` naming both fields, nothing written, and the
+    shared object is left enabled. Two field objects of one class are two fields
+    (``test_update_omitting_one_of_two_field_objects_of_one_class_writes_the_other``).
+    """
+    model_class = _keyed_row_model(
+        "AliasedRow",
+        lo=models.IntegerField(null=True),
+        hi=models.IntegerField(null=True),
+    )
     with model_tables(model_class):
-        schema, update_input = _hooked_update_schema(form_class, model_class, {})
         row = model_class._base_manager.create(title="Old", lo=0, hi=10)
-        res = _run_hooked_update(schema, update_input, row, {"hi": 20})
-        written = list(model_class._base_manager.values_list("lo", "hi"))
-    if aliased:
-        refusal = (
-            "AliasedForm: form fields 'lo' and 'hi' hold one field object, and one field "
-            "object cannot serve two form fields: disabling the omitted 'lo' would disable "
-            "'hi' too. Declare a field object for each."
-        )
-        assert [error.message for error in res.errors or []] == [refusal]
-        assert written == [(0, 10)]
-    else:
-        assert res.errors is None, res.errors
-        assert written == [(0, 20)]
+        res, written = _lo_hi_update(model_class, _ALIASED_FIELD, _ALIASED_FIELD, row)
+    refusal = (
+        "AliasedForm: form fields 'lo' and 'hi' hold one field object, and one field "
+        "object cannot serve two form fields: disabling the omitted 'lo' would disable "
+        "'hi' too. Declare a field object for each."
+    )
+    assert [(type(error.original_error), error.message) for error in res.errors or []] == [
+        (ConfigurationError, refusal),
+    ]
+    assert written == [(0, 10)]
     assert _ALIASED_FIELD.disabled is False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_omitting_one_of_two_field_objects_of_one_class_writes_the_other() -> None:
+    """Two field objects of one class are two fields: the omitted one alone is disabled.
+
+    The sent ``hi`` is written and the omitted ``lo`` keeps its stored value.
+    """
+    model_class = _keyed_row_model(
+        "AliasedRow",
+        lo=models.IntegerField(null=True),
+        hi=models.IntegerField(null=True),
+    )
+    with model_tables(model_class):
+        row = model_class._base_manager.create(title="Old", lo=0, hi=10)
+        res, written = _lo_hi_update(
+            model_class,
+            forms.IntegerField(required=False),
+            forms.IntegerField(required=False),
+            row,
+        )
+    assert res.errors is None, res.errors
+    assert written == [(0, 20)]
 
 
 #: A field object a ``get_form`` hook installs already ``disabled``, shared across requests.

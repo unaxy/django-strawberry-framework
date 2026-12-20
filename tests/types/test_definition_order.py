@@ -755,12 +755,16 @@ def _camel_collide_set_schema(
 
 
 @pytest.mark.parametrize(
-    ("family", "input_type"),
-    [("filter", "CamelCollideFilterInputType"), ("order", "CamelCollideOrderInputType")],
+    ("family", "input_type", "family_label"),
+    [
+        ("filter", "CamelCollideFilterInputType", "FilterSet"),
+        ("order", "CamelCollideOrderInputType", "OrderSet"),
+    ],
 )
 def test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alike(
     family: str,
     input_type: str,
+    family_label: str,
 ) -> None:
     """A filter / order input field pair the converter names alike is refused per schema.
 
@@ -783,7 +787,6 @@ def test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alik
     message = str(exc.value)
     assert message.startswith(f"{input_type}: fields 'foo_bar' and 'fooBar' both publish ")
     assert "'fooBar'" in message
-    family_label = "FilterSet" if family == "filter" else "OrderSet"
     assert message.endswith(
         f"{family_label} 'CamelCollide{family.title()}' generates them from members 'foo_bar' "
         "and 'fooBar'. Drop one via Meta.fields / Meta.exclude.",

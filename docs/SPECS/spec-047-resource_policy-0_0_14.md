@@ -1323,7 +1323,8 @@ seconds in `limit` and in the message, with a hand-written-key row for the
 no-policy-behind-it case;
 `bounded_rows` on a non-subscriptable iterable and under a trusted widening; the exported pair
 refusing `offset` and `requested_limit` in both colors
-(`tests/test_resource_policy.py::test_the_exported_raw_list_bound_takes_no_client_window`);
+(`tests/test_resource_policy.py::test_the_exported_raw_list_bound_takes_no_client_window`,
+`tests/test_resource_policy.py::test_the_exported_async_raw_list_bound_takes_no_client_window`);
 `bounded_rows_async` pinned separately on its own shapes — the iterator closed after the
 effective prefix, and a cleanup failure raised over the source error; the
 package-private `_windowed_rows` / `_windowed_rows_async` on the window only they receive — a

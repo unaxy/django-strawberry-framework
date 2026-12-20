@@ -740,41 +740,68 @@ def test_model_column_write_kind_follows_relation_collection_shape(
 
 
 @pytest.mark.parametrize(
-    ("model", "name", "kind"),
+    (
+        "model",
+        "name",
+        "kind",
+        "attr",
+    ),
     [
-        pytest.param(library_models.Book, "shelf", RELATION_SINGLE, id="fwd-fk"),
-        pytest.param(library_models.Book, "genres", RELATION_MULTI, id="fwd-m2m"),
-        pytest.param(library_models.Branch, "shelves", RELATION_MULTI, id="rev-fk"),
-        pytest.param(library_models.Branch, "tags", RELATION_MULTI, id="generic-relation"),
-        pytest.param(library_models.Patron, "card", RELATION_SINGLE, id="rev-o2o"),
+        pytest.param(library_models.Book, "shelf", RELATION_SINGLE, "shelf_id", id="fwd-fk"),
+        pytest.param(library_models.Book, "genres", RELATION_MULTI, "genres", id="fwd-m2m"),
+        pytest.param(library_models.Branch, "shelves", RELATION_MULTI, "shelves", id="rev-fk"),
+        pytest.param(library_models.Branch, "tags", RELATION_MULTI, "tags", id="generic-relation"),
+        pytest.param(library_models.Patron, "card", RELATION_SINGLE, "card_id", id="rev-o2o"),
     ],
 )
 def test_relation_input_shape_follows_the_write_kind_collection_rule(
     model: type[models.Model],
     name: str,
     kind: str,
+    attr: str,
 ) -> None:
-    """The input attr and list-vs-single annotation agree with ``model_column_write_kind``.
+    """The input attr agrees with ``model_column_write_kind`` for every relation shape.
 
-    A collection-valued relation (``relation_multi``) keeps its plain name and a
-    ``list[<id>]`` annotation; a single-valued one takes ``<name>_id`` and one id. The
-    classifier owns which side is a collection, so the naming and annotation siblings
-    answer from it for every relation shape, the ``one_to_many`` ones included. The
-    annotation sibling takes a ``models.Field``, so it is read for the field-backed shapes
-    (the ``GenericRelation`` is the ``one_to_many`` one); a reverse ``*Rel`` is not one.
+    A collection-valued relation (``relation_multi``) keeps its plain name; a single-valued
+    one takes ``<name>_id``. The classifier owns which side is a collection, so the naming
+    sibling answers from it for every relation shape, the ``one_to_many`` ones included.
     """
     field = model._meta.get_field(name)
     assert model_column_write_kind(field) == kind
-    multi = kind == RELATION_MULTI
-    expected_attr = name if multi else f"{name}_id"
-    assert model_column_input_attr(field) == expected_attr
-    if isinstance(field, models.Field):
-        python_attr, annotation = relation_input_annotation(
-            field,
-            related_primary_type=None,
-        )
-        assert python_attr == expected_attr
-        assert (get_origin(annotation) is list) is multi
+    assert model_column_input_attr(field) == attr
+
+
+@pytest.mark.parametrize(
+    (
+        "model",
+        "name",
+        "attr",
+        "is_list",
+    ),
+    [
+        pytest.param(library_models.Book, "shelf", "shelf_id", False, id="fwd-fk"),
+        pytest.param(library_models.Book, "genres", "genres", True, id="fwd-m2m"),
+        pytest.param(library_models.Branch, "tags", "tags", True, id="generic-relation"),
+    ],
+)
+def test_relation_input_annotation_follows_the_write_kind_collection_rule(
+    model: type[models.Model],
+    name: str,
+    attr: str,
+    *,
+    is_list: bool,
+) -> None:
+    """A field-backed relation's input annotation is a ``list[<id>]`` exactly when it is multi.
+
+    ``relation_input_annotation`` takes a ``models.Field``, so it is read for the field-backed
+    shapes (the ``GenericRelation`` is the ``one_to_many`` one); a reverse ``*Rel`` is not
+    one. Every shape's attr is pinned by its naming sibling,
+    ``test_relation_input_shape_follows_the_write_kind_collection_rule``.
+    """
+    field = model._meta.get_field(name)
+    assert isinstance(field, models.Field)
+    python_attr, annotation = relation_input_annotation(field, related_primary_type=None)
+    assert (python_attr, get_origin(annotation) is list) == (attr, is_list)
 
 
 def test_model_column_write_annotation_maps_file_and_scalar() -> None:
@@ -1566,12 +1593,20 @@ def _carrier_backed_link_message(
     [("LnkPairChild", "tenant, code", "p_tenant, p_code"), ("LnkColumnChild", "id", "p_id")],
     ids=["two_column_fo", "one_column_fo"],
 )
-@pytest.mark.parametrize("key", ["fields", "exclude"])
+@pytest.mark.parametrize(
+    ("key", "remedy"),
+    [
+        ("fields", "Name its carrier field(s) ({carriers}) in `fields` instead."),
+        ("exclude", "It is never part of the generated input; drop it from `exclude`."),
+    ],
+    ids=["fields", "exclude"],
+)
 def test_editable_fields_reject_naming_a_foreign_object(
     child_name: str,
     targets: str,
     carriers: str,
     key: str,
+    remedy: str,
 ) -> None:
     """Naming a forward ``ForeignObject`` in ``fields`` or ``exclude`` names its link columns.
 
@@ -1580,15 +1615,14 @@ def test_editable_fields_reject_naming_a_foreign_object(
     carrier columns and the remedy for each key.
     """
     model = _link_model(child_name)
-    remedy = (
-        f"Name its carrier field(s) ({carriers}) in `fields` instead."
-        if key == "fields"
-        else "It is never part of the generated input; drop it from `exclude`."
+    message = _carrier_backed_link_message(
+        child_name,
+        key,
+        targets,
+        carriers,
+        remedy.format(carriers=carriers),
     )
-    with pytest.raises(
-        ConfigurationError,
-        match=_carrier_backed_link_message(child_name, key, targets, carriers, remedy),
-    ):
+    with pytest.raises(ConfigurationError, match=message):
         _narrow(model, key, iter(("name", "parent")))
 
 

@@ -364,7 +364,8 @@ dispatch); [`utils/querysets.py::SyncMisuseError`][querysets] and
 [`django_strawberry_framework/exceptions.py::ConfigurationError`][exceptions].
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
-`test_visibility_defect_messages` and the per-code error-message assertions;
+`test_visibility_defect_messages`, `test_visibility_result_error_names_a_defect_it_has_no_wording_for`
+and the per-code error-message assertions;
 [`tests/test_permissions.py`][permissions-tests] for the cascade `render_error`
 path.
 

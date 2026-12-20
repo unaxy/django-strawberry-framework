@@ -202,26 +202,29 @@ def test_global_id_for_unfinalized_raises() -> None:
     assert "first (directly, or by importing a schema module that calls it)" in message
 
 
-@pytest.mark.parametrize("shape", ["non-node", "not-a-django-type"], ids=str)
-def test_global_id_for_non_node_raises(shape: str) -> None:
-    """A finalized non-Relay DjangoType and a plain class receive their own typed refusal."""
-    if shape == "non-node":
-        type_cls = _make_node_type("CategoryType", interfaces=())
-        finalize_django_types()
-        assert type_cls.__django_strawberry_definition__.finalized is True
-        expected = (
-            "global_id_for: CategoryType requires a Relay-Node-shaped type; "
-            "add `relay.Node` to `Meta.interfaces` or inherit `relay.Node` directly."
-        )
-    else:
-        type_cls = object
-        expected = (
-            "global_id_for: <class 'object'> is not a registered DjangoType subclass; "
-            "pass the DjangoType class whose emitted id you want to mint."
-        )
+def test_global_id_for_non_node_raises() -> None:
+    """A finalized non-Relay DjangoType receives its own typed refusal."""
+    type_cls = _make_node_type("CategoryType", interfaces=())
+    finalize_django_types()
+    assert type_cls.__django_strawberry_definition__.finalized is True
     with pytest.raises(ConfigurationError) as excinfo:
         global_id_for(type_cls, 1)
-    assert str(excinfo.value) == expected
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "global_id_for: CategoryType requires a Relay-Node-shaped type; "
+        "add `relay.Node` to `Meta.interfaces` or inherit `relay.Node` directly."
+    )
+
+
+def test_global_id_for_a_plain_class_raises() -> None:
+    """A plain class, no ``DjangoType`` at all, receives its own typed refusal."""
+    with pytest.raises(ConfigurationError) as excinfo:
+        global_id_for(object, 1)
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "global_id_for: <class 'object'> is not a registered DjangoType subclass; "
+        "pass the DjangoType class whose emitted id you want to mint."
+    )
 
 
 def test_global_id_for_rejects_stale_definitions() -> None:

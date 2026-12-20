@@ -191,7 +191,11 @@ from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import sessions as session_store_module
-from django_strawberry_framework.utils._narrowing import class_namespace, list_of, read_attr
+from django_strawberry_framework.utils._narrowing import (
+    class_namespace,
+    read_attr,
+    require_class,
+)
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter, request_from_info
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._idioms import (
@@ -1971,11 +1975,21 @@ def test_the_default_websocket_consumer_is_the_packages_revalidating_subclass() 
     assert callback.consumer_initkwargs == {"schema": SCHEMA, "revalidation_window": 0.0}
     assert callback.consumer_initkwargs["schema"] is SCHEMA
     # Both protocol pre-hooks are in place, each one level below upstream's.
-    for attribute in ("graphql_transport_ws_handler_class", "graphql_ws_handler_class"):
-        installed = read_attr(callback.consumer_class, attribute)
-        assert isinstance(installed, type), installed
-        assert installed is not getattr(_graphql_ws_consumer(), attribute)
-        assert installed.__mro__[1].__name__.startswith("BaseGraphQL")
+    attributes = ("graphql_transport_ws_handler_class", "graphql_ws_handler_class")
+    installed = {
+        attribute: require_class(read_attr(callback.consumer_class, attribute), object)
+        for attribute in attributes
+    }
+    assert {
+        attribute: (
+            handler is getattr(_graphql_ws_consumer(), attribute),
+            handler.__mro__[1].__name__,
+        )
+        for attribute, handler in installed.items()
+    } == {
+        "graphql_transport_ws_handler_class": (False, "BaseGraphQLTransportWSHandler"),
+        "graphql_ws_handler_class": (False, "BaseGraphQLWSHandler"),
+    }
 
 
 def test_the_generated_consumer_installs_a_derived_websocket_adapter_class() -> None:
@@ -2027,15 +2041,15 @@ def test_only_information_bearing_frames_reach_the_outbound_checkpoint() -> None
     """
     gated = consumers_module._INFORMATION_BEARING_FRAME_TYPES
     assert gated == frozenset({"next", "data", "error"})
-    for control_frame in (
+    control_frames = {
         "connection_ack",
         "connection_error",
         "complete",
         "ping",
         "pong",
         "ka",
-    ):
-        assert control_frame not in consumers_module._INFORMATION_BEARING_FRAME_TYPES
+    }
+    assert control_frames & gated == set()
 
 
 def test_an_injected_consumer_class_still_sits_inside_all_three_wrappers() -> None:
@@ -2573,9 +2587,12 @@ def test_the_two_new_websocket_keywords_are_keyword_only() -> None:
         "websocket_consumer_class": None,
         "websocket_revalidation_window": 0.0,
     }
-    for name, default in keyword_only.items():
-        assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY, name
-        assert read_attr(parameters[name], "default") == default, name
+    assert {
+        name: (parameters[name].kind, read_attr(parameters[name], "default"))
+        for name in keyword_only
+    } == {
+        name: (inspect.Parameter.KEYWORD_ONLY, default) for name, default in keyword_only.items()
+    }
     # The two required transport arguments stay positional-or-keyword, in order.
     positional = [
         name
@@ -2631,26 +2648,48 @@ async def test_http_branch_delegates_every_path_to_the_supplied_application() ->
     assert django_application.paths == ["/graphql", "/admin/login/"]
 
 
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_handshake_with_the_matching_origin_connects() -> None:
+    """A handshake whose ``Origin`` is an allowed host connects on the requested subprotocol.
+
+    pytest-django's environment appends ``"testserver"`` to ``ALLOWED_HOSTS``, so
+    ``http://testserver`` is the matching origin. An allowed ``Host`` is sent too, so
+    the outer Host check (spec-046 Decision 19) is satisfied. The denied directions are
+    ``test_websocket_handshake_origin_directions``.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    router = _router()
+    communicator = WebsocketCommunicator(
+        router,
+        "/graphql",
+        headers=[(b"origin", b"http://testserver"), (b"host", b"testserver")],
+        subprotocols=["graphql-transport-ws"],
+    )
+    handshake = await communicator.connect(timeout=10)
+    await communicator.disconnect()
+
+    assert handshake == (True, "graphql-transport-ws")
+
+
 @pytest.mark.parametrize(
-    ("headers", "expected_connected"),
+    "headers",
     [
-        pytest.param([(b"origin", b"http://testserver")], True, id="matching-origin"),
-        pytest.param([(b"origin", b"http://evil.example.com")], False, id="mismatched-origin"),
-        pytest.param([], False, id="missing-origin"),
+        pytest.param([(b"origin", b"http://evil.example.com")], id="mismatched-origin"),
+        pytest.param([], id="missing-origin"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 async def test_websocket_handshake_origin_directions(
     headers: list[tuple[bytes, bytes]],
-    *,
-    expected_connected: bool,
 ) -> None:
-    """The three origin directions (match / mismatch / missing) on the WS branch.
+    """A mismatched or missing ``Origin`` denies the handshake with the denier's close code.
 
-    pytest-django's environment appends ``"testserver"`` to ``ALLOWED_HOSTS``,
-    so ``http://testserver`` is the matching origin; a handshake with NO
-    ``Origin`` header is denied exactly like a mismatched one
-    (``ALLOWED_HOSTS`` never contains ``"*"`` in this suite).
+    ``http://evil.example.com`` names no allowed host, and a handshake with NO
+    ``Origin`` header is denied exactly like a mismatched one (``ALLOWED_HOSTS``
+    never contains ``"*"`` in this suite). The matching direction is
+    ``test_websocket_handshake_with_the_matching_origin_connects``.
 
     The parametrized headers carry the ORIGIN directions only, and an allowed
     ``Host`` is appended to each: this row's subject is Channels' origin check on
@@ -2669,37 +2708,22 @@ async def test_websocket_handshake_origin_directions(
         headers=[*headers, (b"host", b"testserver")],
         subprotocols=["graphql-transport-ws"],
     )
-    connected, detail = await communicator.connect(timeout=10)
-    assert connected is expected_connected
-    if connected:
-        assert detail == "graphql-transport-ws"
+    handshake = await communicator.connect(timeout=10)
     await communicator.disconnect()
 
+    assert handshake == (False, _DENIED_HANDSHAKE_CLOSE_CODE)
 
-@pytest.mark.parametrize(
-    ("path", "expected_connected"),
-    [
-        pytest.param("/graphql", True, id="bare"),
-        pytest.param("/graphql/", True, id="trailing-slash"),
-        pytest.param("/graphql-admin", False, id="suffix-extension"),
-        pytest.param("/graphqlanything", False, id="prefix-extension"),
-        pytest.param("/graphql/extra", False, id="path-extension"),
-    ],
-)
+
+@pytest.mark.parametrize("path", ["/graphql", "/graphql/"], ids=["bare", "trailing-slash"])
 @pytest.mark.django_db(transaction=True)
-async def test_default_websocket_url_pattern_matches_exactly(
+async def test_default_websocket_url_pattern_admits_the_bare_and_trailing_slash_paths(
     path: str,
-    *,
-    expected_connected: bool,
 ) -> None:
-    """Spec-046 Decision 4, behavioral half: the default pattern is exact.
+    """Spec-046 Decision 4, behavioral half: the default pattern admits its two spellings.
 
-    ``r"^graphql/?$"`` is anchored at both ends, so - with Channels' leading-slash
-    strip - only ``/graphql`` and ``/graphql/`` reach the consumer; every prefix
-    extension raises ``ValueError("No route found")`` out of the ``URLRouter``.
-    The reject direction uses ``send_input`` + ``wait()`` rather than
-    ``connect()``: ``connect()`` would sit out its whole timeout before
-    re-raising the application task's exception.
+    ``r"^graphql/?$"`` with Channels' leading-slash strip reaches the consumer for
+    ``/graphql`` and ``/graphql/``. Every extension of the path is refused by
+    ``test_default_websocket_url_pattern_matches_exactly``.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2711,16 +2735,45 @@ async def test_default_websocket_url_pattern_matches_exactly(
         headers=[(b"host", b"testserver"), (b"origin", b"http://testserver")],
         subprotocols=["graphql-transport-ws"],
     )
-    if expected_connected:
-        connected, detail = await communicator.connect(timeout=10)
-        assert connected is True
-        assert detail == "graphql-transport-ws"
-        await communicator.disconnect()
-        return
+    handshake = await communicator.connect(timeout=10)
+    await communicator.disconnect()
 
+    assert handshake == (True, "graphql-transport-ws")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/graphql-admin", "/graphqlanything", "/graphql/extra"],
+    ids=["suffix-extension", "prefix-extension", "path-extension"],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_default_websocket_url_pattern_matches_exactly(path: str) -> None:
+    """Spec-046 Decision 4, behavioral half: the default pattern is exact.
+
+    ``r"^graphql/?$"`` is anchored at both ends, so every extension of the path
+    raises Channels' ``ValueError("No route found for path ...")`` out of the
+    ``URLRouter``, naming the path with its leading slash stripped. The reject
+    direction uses ``send_input`` + ``wait()`` rather than ``connect()``:
+    ``connect()`` would sit out its whole timeout before re-raising the application
+    task's exception. The admitted spellings are
+    ``test_default_websocket_url_pattern_admits_the_bare_and_trailing_slash_paths``.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    router = _router()
+    communicator = WebsocketCommunicator(
+        router,
+        path,
+        headers=[(b"host", b"testserver"), (b"origin", b"http://testserver")],
+        subprotocols=["graphql-transport-ws"],
+    )
+    message = f"No route found for path {path.removeprefix('/')!r}."
     await communicator.send_input({"type": "websocket.connect"})
-    with pytest.raises(ValueError, match="No route found"):
+    with pytest.raises(ValueError, match=rf"\A{re.escape(message)}\Z") as excinfo:
         await communicator.wait(timeout=10)
+
+    assert excinfo.type is ValueError
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3058,32 +3111,48 @@ def test_client_controlled_handshake_fields_never_reach_djangos_adapter(
     assert request.META["QUERY_STRING"] == ""
 
 
+@pytest.mark.django_db(transaction=True)
+async def test_a_websocket_handshake_with_an_allowed_host_and_origin_connects() -> None:
+    """The control for the host and origin denials: both allowed, the handshake connects.
+
+    Without it, a router denying every handshake would satisfy
+    ``test_the_websocket_host_and_origin_checks_are_independent``.
+
+    WebSocket Host handshake is not the HTTP ``ALLOWED_HOSTS`` boundary. Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``
+    (``test_a_hostile_host_header_is_rejected_before_the_schema_runs``).
+    """
+    router = _router()
+
+    assert await _ws_handshake(router, host="testserver", origin="http://testserver") == (
+        True,
+        _TRANSPORT_WS,
+    )
+
+
 @pytest.mark.parametrize(
-    ("host", "origin", "expected_connected"),
+    ("host", "origin"),
     [
-        pytest.param("testserver", "http://testserver", True, id="both-allowed"),
-        pytest.param("evil.example", "http://testserver", False, id="hostile-host"),
-        pytest.param("testserver", "http://evil.example.com", False, id="hostile-origin"),
-        pytest.param("testserver", None, False, id="missing-origin"),
-        pytest.param("evil.example", "http://evil.example.com", False, id="both-hostile"),
+        pytest.param("evil.example", "http://testserver", id="hostile-host"),
+        pytest.param("testserver", "http://evil.example.com", id="hostile-origin"),
+        pytest.param("testserver", None, id="missing-origin"),
+        pytest.param("evil.example", "http://evil.example.com", id="both-hostile"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 async def test_the_websocket_host_and_origin_checks_are_independent(
     host: str,
     origin: str | None,
-    *,
-    expected_connected: bool,
 ) -> None:
     """An allowed ``Origin`` never stands in for an allowed ``Host``.
 
     An allowed ``Origin`` with a hostile ``Host`` is the row ``OriginValidator``
     alone cannot refuse (spec-046 Decision 19): it loops the scope headers for
     ``b"origin"`` and never looks at ``Host``, so the handshake would connect. Its
-    converse (allowed ``Host``, hostile or missing ``Origin``) and the both-allowed control are
-    here too, so neither check can be shown to be
-    doing the other's work - passing one has never substituted for passing the
-    other.
+    converse (allowed ``Host``, hostile or missing ``Origin``) is here too, so
+    neither check can be shown to be doing the other's work - passing one has never
+    substituted for passing the other. The both-allowed control is
+    ``test_a_websocket_handshake_with_an_allowed_host_and_origin_connects``.
 
     The denial's shape is asserted as well as its existence: every refusal closes
     with the SAME code, because both validators deny through Channels'
@@ -3096,27 +3165,16 @@ async def test_the_websocket_host_and_origin_checks_are_independent(
     (``test_a_hostile_host_header_is_rejected_before_the_schema_runs``).
     """
     router = _router()
-    connected, detail = await _ws_handshake(router, host=host, origin=origin)
 
-    assert connected is expected_connected
-    assert detail == (_TRANSPORT_WS if connected else _DENIED_HANDSHAKE_CLOSE_CODE)
+    assert await _ws_handshake(router, host=host, origin=origin) == (
+        False,
+        _DENIED_HANDSHAKE_CLOSE_CODE,
+    )
 
 
-@pytest.mark.parametrize(
-    ("host", "origin", "expected_logged"),
-    [
-        pytest.param("evil.example", "http://testserver", True, id="hostile-host"),
-        pytest.param("testserver", "http://testserver", False, id="both-allowed"),
-        pytest.param("testserver", "http://evil.example.com", False, id="hostile-origin"),
-    ],
-)
 @pytest.mark.django_db(transaction=True)
 async def test_a_websocket_host_denial_is_logged_where_django_logs_the_http_one(
     caplog: pytest.LogCaptureFixture,
-    host: str,
-    origin: str,
-    *,
-    expected_logged: bool,
 ) -> None:
     """A refused ``Host`` is recorded on ``django.security.DisallowedHost``.
 
@@ -3124,11 +3182,8 @@ async def test_a_websocket_host_denial_is_logged_where_django_logs_the_http_one(
     the exception's message and the exception attached, so a deployment that
     already routes or silences it covers the handshake with no new configuration.
     The record is server-side only: the close still matches an ``Origin`` refusal
-    byte for byte.
-
-    The allowed handshake and the ``Origin`` refusal are the controls: neither
-    reaches the ``DisallowedHost`` arm, so neither may write to the logger. A record
-    on either would mean the log is not tied to the Host decision.
+    byte for byte. The handshakes that must not write the record are
+    ``test_a_websocket_handshake_the_host_check_admits_logs_no_host_denial``.
 
     WebSocket Host handshake is not the HTTP ``ALLOWED_HOSTS`` boundary. Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``
@@ -3136,21 +3191,47 @@ async def test_a_websocket_host_denial_is_logged_where_django_logs_the_http_one(
     """
     router = _router()
     with caplog.at_level(logging.ERROR, logger="django.security.DisallowedHost"):
-        connected, detail = await _ws_handshake(router, host=host, origin=origin)
+        handshake = await _ws_handshake(router, host="evil.example", origin="http://testserver")
 
     records = [r for r in caplog.records if r.name == "django.security.DisallowedHost"]
-    if not expected_logged:
-        assert records == []
-        return
-    assert connected is False
-    assert detail == _DENIED_HANDSHAKE_CLOSE_CODE
+    assert handshake == (False, _DENIED_HANDSHAKE_CLOSE_CODE)
     assert len(records) == 1
     (record,) = records
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None
     assert isinstance(record.exc_info[1], DisallowedHost)
     assert record.getMessage() == str(record.exc_info[1])
-    assert host in record.getMessage()
+    assert "evil.example" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("host", "origin"),
+    [
+        pytest.param("testserver", "http://testserver", id="both-allowed"),
+        pytest.param("testserver", "http://evil.example.com", id="hostile-origin"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_a_websocket_handshake_the_host_check_admits_logs_no_host_denial(
+    caplog: pytest.LogCaptureFixture,
+    host: str,
+    origin: str,
+) -> None:
+    """An allowed handshake and an ``Origin`` refusal write nothing to ``DisallowedHost``.
+
+    Neither reaches the ``DisallowedHost`` arm, so a record on either would mean the
+    log is not tied to the Host decision. The refused-``Host`` record itself is
+    ``test_a_websocket_host_denial_is_logged_where_django_logs_the_http_one``.
+
+    WebSocket Host handshake is not the HTTP ``ALLOWED_HOSTS`` boundary. Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``
+    (``test_a_hostile_host_header_is_rejected_before_the_schema_runs``).
+    """
+    router = _router()
+    with caplog.at_level(logging.ERROR, logger="django.security.DisallowedHost"):
+        _ = await _ws_handshake(router, host=host, origin=origin)
+
+    assert [r for r in caplog.records if r.name == "django.security.DisallowedHost"] == []
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3957,8 +4038,7 @@ def test_degraded_partial_install_raises_the_split_actionable_errors(
         with pytest.raises(ImportError) as exc_info:
             exec("from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter", {})  # noqa: S102 - the import statement is under test; literal source
         message = str(exc_info.value)
-        for substring in expected_substrings:
-            assert substring in message
+        assert [substring for substring in expected_substrings if substring not in message] == []
         assert isinstance(exc_info.value.__cause__, ImportError)
 
 
@@ -4599,14 +4679,15 @@ async def test_a_valid_session_keeps_a_running_subscription_emitting_every_resul
         await _send_operation(communicator, _controlled_subscription("control"), op_id="1")
         await _reached(controller.started, "the operation was never admitted")
 
-        received: list[object] = []
+        messages: list[dict[object, object]] = []
         for index in range(2):
             controller.release(index)
-            message = await _receive_json(communicator)
-            assert message["type"] == success_frame, message
-            received.append(json_at(message, "payload", "data", "controlled"))
+            messages.append(await _receive_json(communicator))
 
-        assert received == ["control-1", "control-2"]
+        assert [
+            (message["type"], json_at(message, "payload", "data", "controlled"))
+            for message in messages
+        ] == [(success_frame, "control-1"), (success_frame, "control-2")], messages
         # Still open: nothing closed the socket, and nothing else is queued.
         assert await communicator.receive_nothing(timeout=0.2)
 
@@ -4677,34 +4758,51 @@ async def test_every_subscription_event_is_masked_before_it_reaches_the_wire(
     router = _router(_masking_schema())
     _operation_frame, success_frame = _PROTOCOL_FRAMES[subprotocol]
 
-    correlation_ids: list[str] = []
     async with _open_ws(router, subprotocol=subprotocol) as communicator:
         await _send_operation(communicator, _LEAKY_SUBSCRIPTION, op_id="1")
-        for _ in range(2):
-            message = await _receive_json(communicator)
-            assert message["type"] == success_frame, message
-            assert _EVENT_SENSITIVE not in json.dumps(message), message
-            payload = json_object(message, "payload")
-            assert payload["data"] == {"leaky": {"label": "ok", "boom": None}}, payload
-            assert len(json_list(payload, "errors")) == 1, payload
-            error = json_object(payload, "errors", 0)
-            assert error["message"] == DEFAULT_ERROR_POLICY.message, error
-            # The failing field is still named: the client wrote the query.
-            assert error["path"] == ["leaky", "boom"], error
-            correlation_id = json_at(
-                error,
-                "extensions",
-                DEFAULT_ERROR_POLICY.correlation_extension_key,
-            )
-            assert isinstance(correlation_id, str), error
-            correlation_ids.append(correlation_id)
+        messages = [await _receive_json(communicator) for _ in range(2)]
 
-    assert all(_CORRELATION_ID_PATTERN.fullmatch(value) for value in correlation_ids)
-    assert len(set(correlation_ids)) == 2, correlation_ids
+    assert [message for message in messages if _EVENT_SENSITIVE in json.dumps(message)] == []
+    # The failing field is still named: the client wrote the query.
+    assert [
+        (
+            message["type"],
+            json_at(message, "payload", "data"),
+            [
+                (json_at(error, "message"), json_at(error, "path"))
+                for error in json_list(message, "payload", "errors")
+            ],
+        )
+        for message in messages
+    ] == [
+        (
+            success_frame,
+            {"leaky": {"label": "ok", "boom": None}},
+            [(DEFAULT_ERROR_POLICY.message, ["leaky", "boom"])],
+        ),
+    ] * 2, messages
+    correlation_ids = [
+        json_at(
+            message,
+            "payload",
+            "errors",
+            0,
+            "extensions",
+            DEFAULT_ERROR_POLICY.correlation_extension_key,
+        )
+        for message in messages
+    ]
+    assert [
+        value
+        for value in correlation_ids
+        if not (isinstance(value, str) and _CORRELATION_ID_PATTERN.fullmatch(value))
+    ] == [], correlation_ids
+    assert len({str(value) for value in correlation_ids}) == 2, correlation_ids
     # Each id resolves to its own server-side record carrying the real exception.
     logged = "\n".join(record.getMessage() for record in caplog.records)
-    for correlation_id in correlation_ids:
-        assert correlation_id in logged
+    assert [
+        value for value in correlation_ids if not (isinstance(value, str) and value in logged)
+    ] == [], correlation_ids
     assert any(
         isinstance(record.exc_info[1], ValueError) for record in caplog.records if record.exc_info
     )
@@ -4752,10 +4850,18 @@ class _OperationSetupFailure(SchemaExtension):
         yield
 
 
-@pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+@pytest.mark.parametrize(
+    ("subprotocol", "error_path"),
+    [
+        # graphql-transport-ws sends a list of errors, legacy graphql-ws one error object.
+        pytest.param(_TRANSPORT_WS, ("payload", 0), id=_TRANSPORT_WS),
+        pytest.param(_LEGACY_WS, ("payload",), id=_LEGACY_WS),
+    ],
+)
 @pytest.mark.django_db(transaction=True)
 async def test_a_hook_failure_before_the_first_frame_reaches_the_socket_masked(
     subprotocol: str,
+    error_path: tuple[str | int, ...],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A hook exception escaping a stream before any frame arrives as one masked error frame.
@@ -4778,12 +4884,7 @@ async def test_a_hook_failure_before_the_first_frame_reaches_the_socket_masked(
 
     assert message["type"] == "error", message
     assert _EVENT_SENSITIVE not in json.dumps(message), message
-    # graphql-transport-ws sends a list of errors, legacy graphql-ws one error object.
-    error = (
-        json_object(message, "payload", 0)
-        if subprotocol == _TRANSPORT_WS
-        else json_object(message, "payload")
-    )
+    error = json_object(message, *error_path)
     assert error["message"] == DEFAULT_ERROR_POLICY.message, error
     correlation_id = json_at(error, "extensions", DEFAULT_ERROR_POLICY.correlation_extension_key)
     assert isinstance(correlation_id, str), error
@@ -5178,9 +5279,11 @@ async def test_connection_control_frames_never_reach_the_outbound_checkpoint(
         # The ``next`` frame was gated; the ``complete`` that followed it was not.
         assert gate.entries == ["1"]
 
+        pongs: list[object] = []
         for _ in range(3):
             await communicator.send_json_to({"type": "ping"})
-            assert await communicator.receive_json_from(timeout=10) == {"type": "pong"}
+            pongs.append(await receive_json(communicator, timeout=10))
+        assert pongs == [{"type": "pong"}] * 3
 
         assert probe.reads == 2
         assert gate.entries == ["1"]
@@ -5644,10 +5747,12 @@ async def test_the_revocation_close_retry_is_bounded_and_still_refuses_every_pay
 
             await _flush_the_session(user, session_key)
 
+            silent: list[bool] = []
             for op_id in ("2", "3", "4"):
                 close_probe.entered.clear()
                 await _send_operation(communicator, "{ username }", op_id=op_id)
-                assert await communicator.receive_nothing(timeout=0.2)
+                silent.append(await communicator.receive_nothing(timeout=0.2))
+            assert silent == [True, True, True]
 
             # Still fail-closed, with no close of its own left to spend.
             await _send_operation(
@@ -6273,14 +6378,18 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
     sources = _upstream_handler_sources()
-    reads: set[str] = set()
-    for source in sources:
-        for attribute in list_of(re.findall(r"self\.schema\.(\w+)", source)):
-            assert isinstance(attribute, str), attribute
-            reads.add(attribute)
-        assert not re.search(r"(isinstance|type)\(\s*(self\.)?schema\b", source), (
-            "upstream now type-tests the schema it was handed, which a wrapper cannot satisfy"
-        )
+    reads = {
+        match.group(1)
+        for source in sources
+        for match in re.finditer(r"self\.schema\.(\w+)", source)
+    }
+    type_tests = [
+        match.group(0)
+        for source in sources
+        for match in re.finditer(r"(isinstance|type)\(\s*(self\.)?schema\b", source)
+    ]
+    # A type test of the schema it was handed is one a wrapper cannot satisfy.
+    assert type_tests == []
 
     wrapped = _wrapped_schema_reads()
     assert reads, "no self.schema read found at all - the regex or the modules moved"
@@ -6294,13 +6403,15 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
     # Every name the wrapper claims is a name it really intercepts, whether or not
     # the installed release reads it: a covered-but-delegating entry would be a
     # silent bypass with a reassuring docstring.
-    for name in wrapped:
-        assert getattr(wrapper, name) != getattr(SCHEMA, name), name
+    assert [
+        name for name in sorted(wrapped) if getattr(wrapper, name) == getattr(SCHEMA, name)
+    ] == []
     # Every other name of the schema contract is refused rather than delegated, so a
-    # new upstream read cannot reach the real schema around the seam.
-    for name in sorted(_public_schema_names() - wrapped):
-        with pytest.raises(AttributeError):
-            getattr(wrapper, name)
+    # new upstream read cannot reach the real schema around the seam: ``hasattr`` is
+    # ``False`` exactly when the read raises ``AttributeError``.
+    assert [
+        name for name in sorted(_public_schema_names() - wrapped) if hasattr(wrapper, name)
+    ] == []
 
 
 # ---------------------------------------------------------------------------
@@ -6782,17 +6893,18 @@ def _count_actor_reads(monkeypatch: pytest.MonkeyPatch) -> list[Mapping[str, obj
 
 
 @pytest.mark.parametrize(
-    ("age", "expected_reads"),
+    ("age", "expected_reads", "expected_stamp"),
     [
-        pytest.param(7.5, 0, id="younger-than-the-window"),
-        pytest.param(8.0, 1, id="exactly-the-window"),
-        pytest.param(8.5, 1, id="older-than-the-window"),
+        pytest.param(7.5, 0, 1000.0, id="younger-than-the-window"),
+        pytest.param(8.0, 1, 1008.0, id="exactly-the-window"),
+        pytest.param(8.5, 1, 1008.5, id="older-than-the-window"),
     ],
 )
 async def test_the_window_authorizes_only_a_revalidation_strictly_younger_than_it(
     monkeypatch: pytest.MonkeyPatch,
     age: float,
     expected_reads: int,
+    expected_stamp: float,
 ) -> None:
     """A cached revalidation is reused only while it is younger than the window.
 
@@ -6817,7 +6929,6 @@ async def test_the_window_authorizes_only_a_revalidation_strictly_younger_than_i
 
     assert await consumers_module._actor_is_current(consumer) is True
     assert len(reads) == expected_reads
-    expected_stamp = now if expected_reads else stamped_at
     assert scope[consumers_module._REVALIDATED_AT_SCOPE_KEY] == expected_stamp
 
 
@@ -7065,7 +7176,7 @@ async def test_an_unhashable_operation_id_is_refused_and_the_connection_ends(
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    operation_frame = "subscribe" if subprotocol == _TRANSPORT_WS else "start"
+    operation_frame, _success_frame = _PROTOCOL_FRAMES[subprotocol]
     async with _open_ws(_router(), subprotocol=subprotocol) as communicator:
         await communicator.send_json_to(
             {"type": operation_frame, "id": ["nope"], "payload": {"query": "{ ping }"}},
@@ -7086,7 +7197,7 @@ async def test_a_non_mapping_payload_is_refused_and_the_connection_ends_properly
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    operation_frame = "subscribe" if subprotocol == _TRANSPORT_WS else "start"
+    operation_frame, _success_frame = _PROTOCOL_FRAMES[subprotocol]
     async with _open_ws(_router(), subprotocol=subprotocol) as communicator:
         await communicator.send_json_to({"type": operation_frame, "id": "1", "payload": "nope"})
         closed, frames = await _drain_until_close(communicator)
@@ -7108,7 +7219,7 @@ async def test_a_missing_payload_is_refused_per_protocol(subprotocol: str) -> No
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    operation_frame = "subscribe" if subprotocol == _TRANSPORT_WS else "start"
+    operation_frame, _success_frame = _PROTOCOL_FRAMES[subprotocol]
     async with _open_ws(_router(), subprotocol=subprotocol) as communicator:
         await communicator.send_json_to({"type": operation_frame, "id": "1"})
         closed, frames = await _drain_until_close(communicator)
@@ -7245,10 +7356,37 @@ async def test_an_over_limit_integer_frame_is_dropped_on_the_legacy_protocol(
     assert _package_logger_records(caplog) == []
 
 
-@pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+def _frame_key(frame: object, key: str) -> object:
+    """``frame.get(key)`` for a decoded WS frame; ``None`` for a frame that is no object."""
+    if is_object_dict(frame):
+        return frame.get(key)
+    return None
+
+
+def _error_messages(payload: object) -> tuple[str, list[object]]:
+    """An error frame's payload shape and the ``message`` of each error it carries.
+
+    graphql-transport-ws carries a list of errors (``"list"``), legacy graphql-ws one
+    error object (``"object"``); anything else is ``"other"`` with no messages.
+    """
+    if is_object_list(payload):
+        return "list", [json_at(error, "message") for error in payload]
+    if is_object_dict(payload):
+        return "object", [payload.get("message")]
+    return "other", []
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "error_payload_shape"),
+    [
+        pytest.param(_TRANSPORT_WS, "list", id=_TRANSPORT_WS),
+        pytest.param(_LEGACY_WS, "object", id=_LEGACY_WS),
+    ],
+)
 @pytest.mark.django_db(transaction=True)
 async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loop(
     subprotocol: str,
+    error_payload_shape: str,
 ) -> None:
     """A non-string ``query`` is one operation's masked error, never a dead loop.
 
@@ -7270,8 +7408,8 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
     operation_frame, success_frame = _PROTOCOL_FRAMES[subprotocol]
-    rejected: list[dict[object, object]] = []
-    served = False
+    closes: list[object] = []
+    frames: list[object] = []
     async with _open_ws(_router(_masking_schema()), subprotocol=subprotocol) as communicator:
         await communicator.send_json_to(
             {"type": operation_frame, "id": "1", "payload": {"query": 42}},
@@ -7280,30 +7418,28 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
         for _ in range(5):
             message = await communicator.receive_output(timeout=10)
             if message["type"] == "websocket.close":
-                raise AssertionError("the message loop died on the non-string query")
-            payload = json_loads(_sent_text(message))
-            assert is_object_dict(payload), payload
-            if payload.get("id") == "1":
-                rejected.append(payload)
-            elif payload.get("type") == success_frame and payload.get("id") == "2":
-                served = True
-            if rejected and served:
+                closes.append(message)
+                break
+            frames.append(json_loads(_sent_text(message)))
+            seen = [(_frame_key(frame, "id"), _frame_key(frame, "type")) for frame in frames]
+            if "1" in [op_id for op_id, _ in seen] and ("2", success_frame) in seen:
                 break
 
-    assert served, "the loop must still serve a well-formed operation"
-    assert [frame["type"] for frame in rejected] == ["error"], rejected
-    error_payload = rejected[0]["payload"]
-    # graphql-transport-ws carries a list of errors, legacy graphql-ws one error.
-    if subprotocol == _TRANSPORT_WS:
-        assert is_object_list(error_payload), error_payload
-        errors = error_payload
-    else:
-        errors = [error_payload]
-    messages: list[object] = []
-    for error in errors:
-        assert is_object_dict(error), error
-        messages.append(error["message"])
-    assert messages == [DEFAULT_ERROR_POLICY.message], error_payload
+    # The message loop survived the non-string query.
+    assert closes == []
+    assert [frame for frame in frames if not is_object_dict(frame)] == [], frames
+    rejected = [frame for frame in frames if _frame_key(frame, "id") == "1"]
+    served = [
+        frame
+        for frame in frames
+        if _frame_key(frame, "id") == "2" and _frame_key(frame, "type") == success_frame
+    ]
+    assert served != [], "the loop must still serve a well-formed operation"
+    assert [_frame_key(frame, "type") for frame in rejected] == ["error"], rejected
+    assert _error_messages(json_at(rejected[0], "payload")) == (
+        error_payload_shape,
+        [DEFAULT_ERROR_POLICY.message],
+    ), rejected
 
 
 # The cancellation and raising-close arms of the loop containment are not

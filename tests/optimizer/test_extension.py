@@ -3347,8 +3347,7 @@ def test_optimizer_context_all_exports() -> None:
         "planned_window",
     }
     assert set(ctx_mod.__all__) == expected
-    for name in expected:
-        assert hasattr(ctx_mod, name)
+    assert sorted(name for name in expected if not hasattr(ctx_mod, name)) == []
 
 
 @pytest.mark.parametrize(
@@ -4956,27 +4955,19 @@ def test_strictness_reaches_an_execution_with_no_stashable_context() -> None:
     assert any("Unplanned N+1: category" in str(error) for error in bare.errors)
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("strictness", ["raise", "warn"])
-@pytest.mark.parametrize("materialized", [False, True])
-@pytest.mark.parametrize("context_kind", ["namespace", "absent", "readonly"])
-@pytest.mark.parametrize("schema_kind", ["django", "plain"])
-async def test_strictness_reaches_every_subscription_event(
+async def _projected_items_events(
     strictness: str,
     context_kind: str,
     schema_kind: str,
     *,
     materialized: bool,
     caplog: pytest.LogCaptureFixture,
-) -> None:
-    """An armed guard reports an unplanned relation in each subscription event.
+) -> tuple[list[tuple[list[str], bool]], list[tuple[str | None, object]]]:
+    """Drive a three-event ``projectedItems`` subscription under ``strictness``.
 
-    Event resolvers retain operation-owned correctness state after the executing
-    hook closes, without requiring a writable request context or a plannable root.
-    Each event is resumed in its own task and leaves no guard bound to its caller.
+    Returns each event's error messages and whether it logged the N+1 warning,
+    and the guard and plan memo each event's caller saw bound once it resumed.
     """
-    await sync_to_async(services.seed_data)(1)
-
     CategoryType = _category_type()
 
     assert registry.get(Category) is CategoryType
@@ -5045,11 +5036,11 @@ async def test_strictness_reaches_every_subscription_event(
     )
     assert isinstance(stream, AsyncIterator)
     outcomes: list[tuple[list[str], bool]] = []
+    bound_after: list[tuple[str | None, object]] = []
     seen = 0
     for _ in range(3):
         event = await asyncio.create_task(anext(stream))
-        assert active_strictness() is None
-        assert execution_plan_memo() is None
+        bound_after.append((active_strictness(), execution_plan_memo()))
         records = caplog.records[seen:]
         seen = len(caplog.records)
         outcomes.append(
@@ -5061,37 +5052,89 @@ async def test_strictness_reaches_every_subscription_event(
 
     with pytest.raises(StopAsyncIteration):
         await asyncio.create_task(anext(stream))
-    assert len(outcomes) == 3
-    for messages, warned in outcomes:
-        if strictness == "raise":
-            assert messages == ["Unplanned N+1: category"]
-        else:
-            assert "Unplanned N+1: category" not in messages
-            assert warned
+    return outcomes, bound_after
+
+
+_EVENT_MATERIALIZED = pytest.mark.parametrize(
+    "materialized",
+    [False, True],
+    ids=["queryset", "materialized"],
+)
+_EVENT_CONTEXT = pytest.mark.parametrize("context_kind", ["namespace", "absent", "readonly"])
+_EVENT_SCHEMA = pytest.mark.parametrize("schema_kind", ["django", "plain"])
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    "outer_schema",
-    [strawberry.Schema, DjangoSchema],
-    ids=["plain", "django"],
-)
-@pytest.mark.parametrize(
-    "inner_schema",
-    [strawberry.Schema, DjangoSchema],
-    ids=["plain", "django"],
-)
-async def test_nested_query_preserves_subscription_event_plan(
-    outer_schema: type[strawberry.Schema],
-    inner_schema: type[strawberry.Schema],
+@_EVENT_MATERIALIZED
+@_EVENT_CONTEXT
+@_EVENT_SCHEMA
+async def test_strictness_raise_refuses_an_unplanned_relation_in_every_subscription_event(
+    context_kind: str,
+    schema_kind: str,
+    *,
+    materialized: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A nested query preserves its subscription event's published plan.
+    """An armed ``"raise"`` guard refuses an unplanned relation in each subscription event.
 
-    Package tier: the plan is read off the context object a nested in-process
-    execution shares, which no wire response carries, and fakeshop publishes no
-    subscription whose resolver runs a nested execution.
+    Event resolvers retain operation-owned correctness state after the executing
+    hook closes, without requiring a writable request context or a plannable root.
+    Each event is resumed in its own task and leaves no guard bound to its caller.
     """
     await sync_to_async(services.seed_data)(1)
+
+    outcomes, bound_after = await _projected_items_events(
+        "raise",
+        context_kind,
+        schema_kind,
+        materialized=materialized,
+        caplog=caplog,
+    )
+
+    assert [messages for messages, _warned in outcomes] == [["Unplanned N+1: category"]] * 3
+    assert bound_after == [(None, None)] * 3
+
+
+@pytest.mark.django_db(transaction=True)
+@_EVENT_MATERIALIZED
+@_EVENT_CONTEXT
+@_EVENT_SCHEMA
+async def test_strictness_warn_logs_an_unplanned_relation_in_every_subscription_event(
+    context_kind: str,
+    schema_kind: str,
+    *,
+    materialized: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An armed ``"warn"`` guard logs an unplanned relation in each event and serves it.
+
+    The same operation-owned state reaches every event, so each one logs its
+    own N+1 warning and answers without the refusal; no guard stays bound to
+    the caller of a resumed event.
+    """
+    await sync_to_async(services.seed_data)(1)
+
+    outcomes, bound_after = await _projected_items_events(
+        "warn",
+        context_kind,
+        schema_kind,
+        materialized=materialized,
+        caplog=caplog,
+    )
+
+    assert outcomes == [([], True)] * 3
+    assert bound_after == [(None, None)] * 3
+
+
+async def _plan_probe_event(
+    outer_schema: type[strawberry.Schema],
+    inner_schema: type[strawberry.Schema],
+) -> tuple[strawberry.Schema, dict[str, object], list[Context]]:
+    """Serve one ``items`` event whose field resolver runs a nested ``inner_schema`` query.
+
+    Asserts the event kept its published plan across the nested query; returns
+    the inner schema, the shared context and each resolver's copied context.
+    """
 
     @strawberry.type
     class Query:
@@ -5149,19 +5192,64 @@ async def test_nested_query_preserves_subscription_event_plan(
         assert plans
         assert all(before is not None and before is after for before, after in plans)
         assert context[DST_OPTIMIZER_PLAN] is plans[0][0]
+    return inner, context, field_contexts
 
-    if outer_schema is strawberry.Schema:
-        # A plain operation's copied field context has no native runner.
-        # The completed resolver can no longer claim plan publication.
-        later = await field_contexts[0].run(
-            asyncio.create_task,
-            inner.execute("{ ping }", context_value=context),
-        )
-        assert later.errors is None
-        assert later.data == {"ping": "pong"}
-        assert DST_OPTIMIZER_PLAN not in context
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "outer_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+@pytest.mark.parametrize(
+    "inner_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+async def test_nested_query_preserves_subscription_event_plan(
+    outer_schema: type[strawberry.Schema],
+    inner_schema: type[strawberry.Schema],
+) -> None:
+    """A nested query preserves its subscription event's published plan.
+
+    Package tier: the plan is read off the context object a nested in-process
+    execution shares, which no wire response carries, and fakeshop publishes no
+    subscription whose resolver runs a nested execution.
+    """
+    await sync_to_async(services.seed_data)(1)
+
+    inner, context, _field_contexts = await _plan_probe_event(outer_schema, inner_schema)
 
     later = await inner.execute("{ ping }", context_value=context)
+    assert later.errors is None
+    assert later.data == {"ping": "pong"}
+    assert DST_OPTIMIZER_PLAN not in context
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "inner_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+async def test_a_plain_subscription_events_copied_field_context_publishes_no_later_plan(
+    inner_schema: type[strawberry.Schema],
+) -> None:
+    """A query run from a completed resolver's copied context publishes no plan.
+
+    A plain ``strawberry.Schema`` operation's copied field context has no native
+    runner, so once the resolver completed it can no longer claim plan
+    publication on the shared context. Package tier for the reason its sibling
+    ``test_nested_query_preserves_subscription_event_plan`` names.
+    """
+    await sync_to_async(services.seed_data)(1)
+
+    inner, context, field_contexts = await _plan_probe_event(strawberry.Schema, inner_schema)
+
+    later = await field_contexts[0].run(
+        asyncio.create_task,
+        inner.execute("{ ping }", context_value=context),
+    )
     assert later.errors is None
     assert later.data == {"ping": "pong"}
     assert DST_OPTIMIZER_PLAN not in context
@@ -5208,16 +5296,41 @@ async def test_subscription_event_plans_do_not_authorize_a_later_materialized_ev
         context_value=context,
     )
     assert isinstance(stream, AsyncIterator)
-    for planned in (True, False, True):
+    events: list[tuple[bool, list[str], bool, bool]] = []
+    for _ in range(3):
         event = await asyncio.create_task(anext(stream))
-        if planned:
-            assert event.errors is None, event.errors
-            assert get_context_value(context, DST_OPTIMIZER_PLANNED)
-        else:
-            assert [error.message for error in event.errors or ()] == ["Unplanned N+1: category"]
-            assert get_context_value(context, DST_OPTIMIZER_PLANNED) is None
+        planned_keys = get_context_value(context, DST_OPTIMIZER_PLANNED)
+        events.append(
+            (
+                event.errors is None,
+                [error.message for error in event.errors or ()],
+                planned_keys is None,
+                bool(planned_keys),
+            ),
+        )
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
+    # (no errors, error messages, no planned keys published, planned keys published)
+    assert events == [
+        (
+            True,
+            [],
+            False,
+            True,
+        ),
+        (
+            False,
+            ["Unplanned N+1: category"],
+            True,
+            False,
+        ),
+        (
+            True,
+            [],
+            False,
+            True,
+        ),
+    ]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -5329,6 +5442,8 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
     )
     assert isinstance(held, AsyncIterator)
     assert isinstance(planned, AsyncIterator)
+    siblings: list[tuple[object, bool]] = []
+    held_events: list[tuple[list[str], str | None, object, object]] = []
     for _ in range(2):
         entered.clear()
         release.clear()
@@ -5336,19 +5451,38 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
         try:
             await asyncio.wait_for(entered.wait(), timeout=5)
             sibling = await asyncio.create_task(anext(planned))
-            assert sibling.errors is None, sibling.errors
-            assert get_context_value(context, DST_OPTIMIZER_FK_ID_ELISIONS)
+            siblings.append(
+                (sibling.errors, bool(get_context_value(context, DST_OPTIMIZER_FK_ID_ELISIONS))),
+            )
         finally:
             release.set()
         event = await asyncio.wait_for(pending, timeout=5)
-        assert [error.message for error in event.errors or ()] == ["Unplanned N+1: category"]
-        assert active_strictness() is None
-        assert execution_plan_memo() is None
-        assert _active_budget.get() is None
+        held_events.append(
+            (
+                [error.message for error in event.errors or ()],
+                active_strictness(),
+                execution_plan_memo(),
+                _active_budget.get(),
+            ),
+        )
+    assert siblings == [(None, True)] * 2
+    assert (
+        held_events
+        == [
+            (
+                ["Unplanned N+1: category"],
+                None,
+                None,
+                None,
+            ),
+        ]
+        * 2
+    )
     assert len(nested_results) == 2
-    for stream in (held, planned):
-        with pytest.raises(StopAsyncIteration):
-            await asyncio.create_task(anext(stream))
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.create_task(anext(held))
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.create_task(anext(planned))
 
 
 def test_optimizer_non_queryset_passthrough() -> None:

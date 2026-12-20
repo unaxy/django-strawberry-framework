@@ -3872,6 +3872,28 @@ def _prefetch_by_to_attr(plan: OptimizationPlan) -> dict[str, Prefetch[str, Quer
     }
 
 
+def _window_queryset(prefetch: Prefetch[str, QuerySet[Model], str]) -> QuerySet[Model]:
+    """The child queryset a generated window prefetch carries."""
+    queryset = prefetch.queryset
+    assert queryset is not None
+    return queryset
+
+
+def _window_bound_shape(
+    prefetch: Prefetch[str, QuerySet[Model], str],
+    page_bound: str,
+    sentinel_bound: str,
+) -> tuple[bool, bool, bool]:
+    """(count annotated, plain page bound in the SQL, overfetch sentinel bound in the SQL)."""
+    queryset = _window_queryset(prefetch)
+    sql = str(queryset.query)
+    return (
+        WINDOW_TOTAL_COUNT in queryset.query.annotations,
+        page_bound in sql,
+        sentinel_bound in sql,
+    )
+
+
 def test_divergent_aliases_plan_one_window_per_response_key() -> None:
     """Divergent aliased pagination args plan ONE window PER RESPONSE KEY.
 
@@ -4109,16 +4131,11 @@ def test_divergent_union_observer_keeps_count_on_every_window() -> None:
     )
     by_attr = _prefetch_by_to_attr(plan)
     assert set(by_attr) == {"_dst_books$a_connection", "_dst_books$b_connection"}
-    for to_attr, page_bound, sentinel_bound in (
-        ("_dst_books$a_connection", "<= 2", "<= 3"),
-        ("_dst_books$b_connection", "<= 5", "<= 6"),
-    ):
-        queryset = by_attr[to_attr].queryset
-        assert queryset is not None
-        assert WINDOW_TOTAL_COUNT in queryset.query.annotations
-        sql = str(queryset.query)
-        assert page_bound in sql  # plain page bound - no overfetch sentinel.
-        assert sentinel_bound not in sql
+    # Each window: counted, its plain page bound present, no overfetch sentinel.
+    assert {
+        "a": _window_bound_shape(by_attr["_dst_books$a_connection"], "<= 2", "<= 3"),
+        "b": _window_bound_shape(by_attr["_dst_books$b_connection"], "<= 5", "<= 6"),
+    } == {"a": (True, True, False), "b": (True, True, False)}
 
 
 def test_merge_flags_same_key_conflicting_arguments() -> None:
@@ -4228,13 +4245,14 @@ def test_nested_same_key_conflict_leaves_only_the_nested_level_unplanned() -> No
     assert set(by_attr) == {"_dst_books$a_connection", "_dst_books$b_connection"}
     # The conflicted nested connection planned NO window on either child
     # queryset (a first-payload-wins window would serve ``b`` a wrong page).
-    for prefetch in by_attr.values():
-        assert prefetch.queryset is not None
-        nested_attrs = [
-            getattr(nested, "to_attr", None)
-            for nested in queryset_prefetch_lookups(prefetch.queryset)
+    assert {
+        to_attr: [
+            str(getattr(nested, "to_attr", None))
+            for nested in queryset_prefetch_lookups(_window_queryset(prefetch))
+            if "_dst_genres" in str(getattr(nested, "to_attr", None))
         ]
-        assert not any("_dst_genres" in str(attr) for attr in nested_attrs)
+        for to_attr, prefetch in by_attr.items()
+    } == {"_dst_books$a_connection": [], "_dst_books$b_connection": []}
     # Outer keys planned; the conflicted nested relation recorded nothing
     # (strictness-visible per-parent access).
     assert len(plan.planned_resolver_keys) == 2

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
 from typing import TYPE_CHECKING
@@ -538,22 +539,36 @@ def test_an_explicit_insert_keeps_mains_higher_sequence(tmp_path: Path) -> None:
     assert _read(out, "SELECT id FROM source WHERE body = 'next'") == [(1000,)]
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "fts3",
-        "fts4",
-        "fts5",
-        "rtree",
-    ],
-)
-@pytest.mark.parametrize("changed", [False, True], ids=["unchanged-virtual", "changed-virtual"])
-def test_virtual_tables_merge_unchanged_or_refuse_with_no_output(
-    tmp_path: Path,
-    module: str,
-    *,
-    changed: bool,
-) -> None:
+#: Per virtual-table module: (column spec, seeding insert, an edit to the seeded row).
+_VIRTUAL_TABLES = {
+    "fts3": (
+        "body",
+        "INSERT INTO search (rowid, body) VALUES (1, 'alpha')",
+        "UPDATE search SET body = 'beta' WHERE rowid = 1",
+    ),
+    "fts4": (
+        "body",
+        "INSERT INTO search (rowid, body) VALUES (1, 'alpha')",
+        "UPDATE search SET body = 'beta' WHERE rowid = 1",
+    ),
+    "fts5": (
+        "body",
+        "INSERT INTO search (rowid, body) VALUES (1, 'alpha')",
+        "UPDATE search SET body = 'beta' WHERE rowid = 1",
+    ),
+    "rtree": (
+        "id, lo, hi",
+        "INSERT INTO search VALUES (1, 0, 10)",
+        "UPDATE search SET lo = 2 WHERE id = 1",
+    ),
+}
+
+
+def _virtual_table_pair(tmp_path: Path, module: str, ours_edit: str) -> tuple[Path, Path]:
+    """A base holding ``source`` and a ``module`` virtual table, and ``ours`` after ``ours_edit``.
+
+    Skips where this SQLite build lacks ``module``.
+    """
     connection = sqlite3.connect(":memory:")
     try:
         modules = {row[0] for row in _fetchall(connection.execute("PRAGMA module_list"))}
@@ -561,39 +576,103 @@ def test_virtual_tables_merge_unchanged_or_refuse_with_no_output(
         connection.close()
     if module not in modules:
         pytest.skip(f"SQLite has no {module} module")
-    spec = "id, lo, hi" if module == "rtree" else "body"
+    spec, insert, _edit = _VIRTUAL_TABLES[module]
     base = _run(
         tmp_path / "base.sqlite3",
         "CREATE TABLE source (id integer PRIMARY KEY, body text)",
         "INSERT INTO source VALUES (1, 'one')",
         f"CREATE VIRTUAL TABLE search USING {module} ({spec})",
-        (
-            "INSERT INTO search VALUES (1, 0, 10)"
-            if module == "rtree"
-            else "INSERT INTO search (rowid, body) VALUES (1, 'alpha')"
-        ),
+        insert,
     )
-    edit = (
-        "UPDATE search SET lo = 2 WHERE id = 1"
-        if module == "rtree"
-        else "UPDATE search SET body = 'beta' WHERE rowid = 1"
-    )
-    ours = _fork(
-        base,
-        "ours.sqlite3",
-        edit if changed else "UPDATE source SET body = 'ONE'",
-    )
+    return base, _fork(base, "ours.sqlite3", ours_edit)
+
+
+@pytest.mark.parametrize("module", ["fts3", "fts4", "rtree"])
+def test_an_unchanged_virtual_table_merges_with_the_plain_rows(
+    tmp_path: Path,
+    module: str,
+) -> None:
+    """A virtual table neither side changed is carried as-is beside the merged plain rows.
+
+    ``_sqlite_rows.py::_plan_table`` skips an unchanged row twice in series: where
+    ``base`` and ``ours`` agree, and where ``theirs`` already holds the copy's row.
+    """
+    base, ours = _virtual_table_pair(tmp_path, module, "UPDATE source SET body = 'ONE'")
     out = tmp_path / "out.sqlite3"
-    if changed or module == "fts5":
-        with pytest.raises(_sqlite_rows.MergeError):
-            _ = _sqlite_rows.merge(base, ours, base, out)
-        assert not out.exists()
-    else:
+
+    _ = _sqlite_rows.merge(base, ours, base, out)
+
+    assert _read(out, "SELECT * FROM source") == [(1, "ONE")]
+    assert _read(out, "SELECT * FROM search") == _read(base, "SELECT * FROM search")
+
+
+@pytest.mark.parametrize("module", ["fts3", "fts4"])
+def test_an_unchanged_full_text_table_still_answers_its_search_after_a_merge(
+    tmp_path: Path,
+    module: str,
+) -> None:
+    """A carried full-text table's index still matches its seeded row in the merged output.
+
+    Held by the same two unchanged-row skips in ``_sqlite_rows.py::_plan_table`` as
+    ``test_an_unchanged_virtual_table_merges_with_the_plain_rows``.
+    """
+    base, ours = _virtual_table_pair(tmp_path, module, "UPDATE source SET body = 'ONE'")
+    out = tmp_path / "out.sqlite3"
+
+    _ = _sqlite_rows.merge(base, ours, base, out)
+
+    assert _read(out, "SELECT rowid FROM search WHERE search MATCH 'alpha'") == [(1,)]
+
+
+_HIDDEN_COLUMN = re.escape("table search has a hidden or generated column; carve it by hand")
+# SQLite's own error text inside the parentheses is left open: it is the engine's wording.
+_FTS5_CONFIG_UNREADABLE = (
+    re.escape("table search_config cannot be read by rowid (")
+    + r".+"
+    + re.escape("); carve it by hand")
+)
+_WRITE_FAILED = (
+    re.escape("writing the merged database failed (") + r".+" + re.escape("); carve it by hand")
+)
+
+
+@pytest.mark.parametrize(
+    ("module", "ours_edit", "refusal"),
+    [
+        ("fts3", _VIRTUAL_TABLES["fts3"][2], _HIDDEN_COLUMN),
+        ("fts4", _VIRTUAL_TABLES["fts4"][2], _HIDDEN_COLUMN),
+        ("fts5", _VIRTUAL_TABLES["fts5"][2], _FTS5_CONFIG_UNREADABLE),
+        ("rtree", _VIRTUAL_TABLES["rtree"][2], _WRITE_FAILED),
+        ("fts5", "UPDATE source SET body = 'ONE'", _FTS5_CONFIG_UNREADABLE),
+    ],
+    ids=[
+        "changed-fts3",
+        "changed-fts4",
+        "changed-fts5",
+        "changed-rtree",
+        "unchanged-fts5",
+    ],
+)
+def test_a_changed_virtual_table_or_any_fts5_table_is_refused_with_no_output(
+    tmp_path: Path,
+    module: str,
+    ours_edit: str,
+    refusal: str,
+) -> None:
+    """A virtual-table change, or an ``fts5`` table even unchanged, refuses the merge, writing nothing.
+
+    A changed full-text table's hidden column cannot be set, ``fts5``'s config
+    shadow table has no rowid to key, and a changed ``rtree`` fails the write.
+    """
+    base, ours = _virtual_table_pair(tmp_path, module, ours_edit)
+    out = tmp_path / "out.sqlite3"
+
+    with pytest.raises(_sqlite_rows.MergeError) as excinfo:
         _ = _sqlite_rows.merge(base, ours, base, out)
-        assert _read(out, "SELECT * FROM source") == [(1, "ONE")]
-        assert _read(out, "SELECT * FROM search") == _read(base, "SELECT * FROM search")
-        if module != "rtree":
-            assert _read(out, "SELECT rowid FROM search WHERE search MATCH 'alpha'") == [(1,)]
+
+    assert excinfo.type is _sqlite_rows.MergeError
+    assert re.fullmatch(refusal, str(excinfo.value)), str(excinfo.value)
+    assert not out.exists()
 
 
 @pytest.mark.parametrize("role", ["base", "ours", "theirs"])

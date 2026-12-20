@@ -1073,17 +1073,20 @@ async def test_every_success_payload_under_steady_pings_is_a_committed_row() -> 
 # ===========================================================================
 
 
-def test_not_updated_exceptions_prefers_the_typed_signal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Django 6.0's per-model ``NotUpdated`` is caught by type; 5.2 falls back to DatabaseError."""
-    typed_signal = getattr(product_models.Item, "NotUpdated", None)
-    if typed_signal is not None:
-        assert not_updated_exceptions(product_models.Item) == (typed_signal,)
-    else:
-        # Django < 6.0: models grow no per-model ``NotUpdated``; the helper
-        # falls back to the broad ``DatabaseError`` compat catch.
-        assert not_updated_exceptions(product_models.Item) == (DatabaseError,)
+@pytest.mark.skipif(
+    not hasattr(product_models.Item, "NotUpdated"),
+    reason="Django 6.0 grows the per-model NotUpdated; earlier models carry none",
+)
+def test_not_updated_exceptions_prefers_the_typed_signal() -> None:
+    """Django 6.0's per-model ``NotUpdated`` is caught by type, never the broad ``DatabaseError``."""
+    typed_signal = read_attr(product_models.Item, "NotUpdated")
+    assert not_updated_exceptions(product_models.Item) == (typed_signal,)
 
-    # A Django-5.2-shaped model class: no ``NotUpdated`` attribute.
+
+def test_not_updated_exceptions_falls_back_to_database_error_without_the_typed_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model with no ``NotUpdated`` (every Django 5.2 model) is caught by ``DatabaseError``."""
     monkeypatch.delattr(product_models.Item, "NotUpdated", raising=False)
     assert not_updated_exceptions(product_models.Item) == (DatabaseError,)
 

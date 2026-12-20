@@ -1507,7 +1507,8 @@ by the [live-first coverage mandate][glossary-live-first-coverage-mandate].
   omission is a `TypeError`, and explicit `None` or any non-callable is a
   [`ConfigurationError`][glossary-configurationerror].
 - `tests/test_routers.py::test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path`
-  and `tests/test_routers.py::test_default_websocket_url_pattern_matches_exactly` —
+  and `tests/test_routers.py::test_default_websocket_url_pattern_admits_the_bare_and_trailing_slash_paths`
+  with `tests/test_routers.py::test_default_websocket_url_pattern_matches_exactly` —
   `websocket_url_pattern` reaches the WebSocket `re_path` only, and the default
   pattern is exact (`/graphql`, `/graphql/` connect; `/graphql-admin`,
   `/graphqlanything`, `/graphql/extra` do not).
@@ -1515,7 +1516,8 @@ by the [live-first coverage mandate][glossary-live-first-coverage-mandate].
   — the HTTP branch delegates every path to the supplied application unchanged.
 
 **The WebSocket composition** (`tests/test_routers.py`):
-`tests/test_routers.py::test_websocket_handshake_origin_directions` (matching / mismatched /
+`tests/test_routers.py::test_websocket_handshake_with_the_matching_origin_connects` (matching
+Origin), `tests/test_routers.py::test_websocket_handshake_origin_directions` (mismatched /
 missing Origin),
 `tests/test_routers.py::test_an_allowed_origin_on_another_allowed_host_connects` (an `Origin`
 Channels admits on a host other than `Host` connects; upstream's consumer-side hook defers to

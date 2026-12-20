@@ -2319,11 +2319,25 @@ def test_resolve_injected_field_specs_unknown_field_raises_configuration_error()
         resolve_injected_field_specs(S, field_map, ("non_existent",), operation_kind=CREATE)
 
 
-@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize(
+    ("operation", "input_name_pattern", "category_default"),
+    [
+        ("create", r"ItemSer\w*OptionalFields\w*Input", MISSING),
+        ("update", r"ItemSerPartialInput", UNSET),
+    ],
+    ids=["create", "update"],
+)
 def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     operation: str,
+    input_name_pattern: str,
+    category_default: object,
 ) -> None:
-    """A one-shot public optional_fields declaration survives validation and finalization."""
+    """A one-shot public optional_fields declaration survives validation and finalization.
+
+    The create input's name carries the ``OptionalFields`` token the surviving declaration
+    contributes (its digests are the package's own encoding, never pinned); the update
+    input, every field already optional, is the plain partial input.
+    """
     register_products_types()
     serializer_cls = _item_serializer()
     selected_operation = operation
@@ -2340,10 +2354,9 @@ def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     fields = field_map(input_cls)
     assert is_optional(fields["name"])
     assert fields["name"].default_value is UNSET
-    assert is_optional(fields["category_id"]) is (operation == "update")
-    assert fields["category_id"].default_value is (UNSET if operation == "update" else MISSING)
-    if operation == "update":
-        assert input_cls.__name__ == "ItemSerPartialInput"
+    assert is_optional(fields["category_id"]) is (category_default is UNSET)
+    assert fields["category_id"].default_value is category_default
+    assert re.fullmatch(input_name_pattern, input_cls.__name__), input_cls.__name__
 
 
 def test_injected_choice_field_resolves_under_its_operation_name() -> None:
@@ -2518,12 +2531,41 @@ def _favorite_genre(source: str | None = None) -> DRFField:
     return relation
 
 
+def _top_level_relation_specs(profile: type[DRFSerializer]) -> tuple[InputFieldSpec, ...]:
+    """The field specs of a create input built over ``profile`` itself."""
+    _cls, shape = build_serializer_input_class(profile, operation_kind="create")
+    return shape.field_specs
+
+
+def _nested_relation_specs(profile: type[DRFSerializer]) -> tuple[InputFieldSpec, ...]:
+    """The nested field specs of ``profile`` built one level under a parent create input."""
+
+    class Parent(serializers.Serializer[object]):
+        title = serializers.CharField()
+        profile_detail = profile()
+
+    _cls, shape = build_serializer_input_class(
+        Parent,
+        operation_kind="create",
+        nested_configs={"profile_detail": NestedSerializerConfig()},
+    )
+    nested_spec = next(s for s in shape.field_specs if s.target_name == "profile_detail")
+    assert nested_spec.nested_specs is not None
+    return nested_spec.nested_specs
+
+
 @pytest.mark.parametrize(("name", "source"), [("favorite_genre", None), ("fav", "favorite_genre")])
-@pytest.mark.parametrize("depth", ["top-level", "nested"])
+@pytest.mark.parametrize(
+    "relation_specs",
+    [
+        pytest.param(_top_level_relation_specs, id="top-level"),
+        pytest.param(_nested_relation_specs, id="nested"),
+    ],
+)
 def test_relation_spec_records_the_column_a_to_field_relation_stores(
     name: str,
     source: str | None,
-    depth: str,
+    relation_specs: Callable[[type[DRFSerializer]], tuple[InputFieldSpec, ...]],
 ) -> None:
     """A relation into a ``to_field`` key records the stored column; a pk-keyed one records none.
 
@@ -2545,23 +2587,7 @@ def test_relation_spec_records_the_column_a_to_field_relation_stores(
 
     del GenreType, PatronType
     profile = _profile_serializer(**{name: _favorite_genre(source), "patron": _patron_key()})
-    if depth == "nested":
-
-        class Parent(serializers.Serializer[object]):
-            title = serializers.CharField()
-            profile_detail = profile()
-
-        _cls, shape = build_serializer_input_class(
-            Parent,
-            operation_kind="create",
-            nested_configs={"profile_detail": NestedSerializerConfig()},
-        )
-        nested_spec = next(s for s in shape.field_specs if s.target_name == "profile_detail")
-        assert nested_spec.nested_specs is not None
-        specs = nested_spec.nested_specs
-    else:
-        _cls, shape = build_serializer_input_class(profile, operation_kind="create")
-        specs = shape.field_specs
+    specs = relation_specs(profile)
 
     assert {spec.target_name: spec.key_attname for spec in specs if spec.related_model} == {
         name: "name",

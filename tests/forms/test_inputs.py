@@ -903,10 +903,17 @@ def _members(enum_cls: type[Enum]) -> dict[str, object]:
         ),
     ],
 )
-@pytest.mark.parametrize("operation", ["create", "partial"], ids=["create", "partial"])
+@pytest.mark.parametrize(
+    ("operation_kind", "enum_name"),
+    [
+        pytest.param(CREATE, "BookStatusFormInputCirculationStatusEnum", id="create"),
+        pytest.param(PARTIAL, "BookStatusFormPartialInputCirculationStatusEnum", id="partial"),
+    ],
+)
 def test_choice_field_narrower_than_column_publishes_admitted_values(
     status_field: Callable[[], forms.Field],
-    operation: str,
+    operation_kind: str,
+    enum_name: str,
 ) -> None:
     """A choice field admitting fewer of the column's values publishes only those values.
 
@@ -919,13 +926,7 @@ def test_choice_field_narrower_than_column_publishes_admitted_values(
     assert isinstance(column, models.Field)
     read_enum = convert_choices_to_enum(column, "BookType")
     form_class = _book_status_form(status_field())
-    cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    par, _ = build_form_input_class(form_class, operation_kind=PARTIAL)
-    input_cls, enum_name = (
-        (cre, "BookStatusFormInputCirculationStatusEnum")
-        if operation == "create"
-        else (par, "BookStatusFormPartialInputCirculationStatusEnum")
-    )
+    input_cls, _ = build_form_input_class(form_class, operation_kind=operation_kind)
     enum_cls = _enum_of(field_map(input_cls)["circulation_status"])
     assert enum_cls is not read_enum
     assert enum_cls.__name__ == enum_name
@@ -1202,79 +1203,114 @@ class _ValueReadingDateTimeField(forms.DateTimeField):
         return super().to_python(value)
 
 
+def _cannot_read(name: str, reader: str, column_class: str) -> str:
+    """The diagnosis of a temporal field that fails every value of ``column_class``."""
+    return (
+        f"cannot read the value of the {column_class} column ScalarSpecimen.{name}: the input "
+        f"carries the column's value and {reader} reads only the kind it parses."
+    )
+
+
+#: The diagnosis of a ``DateTimeField`` over a ``DateField``: it reads the date as midnight.
+_SHIFTS_THE_DATE = (
+    "shifts the value of the DateField column ScalarSpecimen.occurred_on: the input carries "
+    "the column's value and DateTimeField reads the date as midnight in the current time zone, "
+    "so a current zone ahead of the default stores an earlier day."
+)
+
+#: The fields each temporal column's refusal tells the form to declare.
+_TEMPORAL_REMEDY = {
+    "TimeField": "a TimeField",
+    "DateField": "a DateField",
+    "DateTimeField": "a DateTimeField or SplitDateTimeField",
+}
+
 #: A built-in temporal form field over a temporal column of another kind, each failing,
-#: truncating or shifting every value the input carries for the column.
+#: truncating or shifting every value the input carries for the column, with the diagnosis
+#: its refusal states.
 _UNREADABLE_TEMPORAL_PAIRS = [
-    pytest.param("occurred_time", forms.DateField, "DateField", "TimeField", id="date-over-time"),
+    pytest.param(
+        "occurred_time",
+        forms.DateField,
+        "TimeField",
+        _cannot_read("occurred_time", "DateField", "TimeField"),
+        id="date-over-time",
+    ),
     pytest.param(
         "occurred_time",
         forms.DateTimeField,
-        "DateTimeField",
         "TimeField",
+        _cannot_read("occurred_time", "DateTimeField", "TimeField"),
         id="datetime-over-time",
     ),
     pytest.param(
         "occurred_time",
         forms.DurationField,
-        "DurationField",
         "TimeField",
+        _cannot_read("occurred_time", "DurationField", "TimeField"),
         id="duration-over-time",
     ),
     pytest.param(
         "occurred_time",
         forms.SplitDateTimeField,
-        "SplitDateTimeField",
         "TimeField",
+        _cannot_read("occurred_time", "SplitDateTimeField", "TimeField"),
         id="split-datetime-over-time",
     ),
     pytest.param(
         "occurred_time",
         _WidgetOnlyDateField,
-        "DateField",
         "TimeField",
+        _cannot_read("occurred_time", "DateField", "TimeField"),
         id="date-subclass-over-time",
     ),
-    pytest.param("occurred_on", forms.TimeField, "TimeField", "DateField", id="time-over-date"),
+    pytest.param(
+        "occurred_on",
+        forms.TimeField,
+        "DateField",
+        _cannot_read("occurred_on", "TimeField", "DateField"),
+        id="time-over-date",
+    ),
     pytest.param(
         "occurred_on",
         forms.SplitDateTimeField,
-        "SplitDateTimeField",
         "DateField",
+        _cannot_read("occurred_on", "SplitDateTimeField", "DateField"),
         id="split-datetime-over-date",
     ),
     pytest.param(
         "occurred_on",
         forms.DurationField,
-        "DurationField",
         "DateField",
+        _cannot_read("occurred_on", "DurationField", "DateField"),
         id="duration-over-date",
     ),
     pytest.param(
         "occurred_on",
         forms.DateTimeField,
-        "DateTimeField",
         "DateField",
+        _SHIFTS_THE_DATE,
         id="datetime-over-date",
     ),
     pytest.param(
         "occurred_at",
         forms.TimeField,
-        "TimeField",
         "DateTimeField",
+        _cannot_read("occurred_at", "TimeField", "DateTimeField"),
         id="time-over-datetime",
     ),
     pytest.param(
         "occurred_at",
         forms.DurationField,
-        "DurationField",
         "DateTimeField",
+        _cannot_read("occurred_at", "DurationField", "DateTimeField"),
         id="duration-over-datetime",
     ),
     pytest.param(
         "occurred_at",
         forms.DateField,
-        "DateField",
         "DateTimeField",
+        _cannot_read("occurred_at", "DateField", "DateTimeField"),
         id="date-over-datetime",
     ),
 ]
@@ -1284,8 +1320,8 @@ _UNREADABLE_TEMPORAL_PAIRS = [
     (
         "name",
         "field_class",
-        "reader",
         "column_class",
+        "diagnosis",
     ),
     _UNREADABLE_TEMPORAL_PAIRS,
 )
@@ -1293,26 +1329,27 @@ _UNREADABLE_TEMPORAL_PAIRS = [
 def test_temporal_field_over_a_temporal_column_it_cannot_read_is_refused(
     name: str,
     field_class: type[forms.Field],
-    reader: str,
     column_class: str,
+    diagnosis: str,
     operation_kind: str,
 ) -> None:
     """A built-in temporal field reads only the kind it parses, whichever input carries it.
 
     The input carries the column's own temporal value, so a field of another temporal kind
     fails every write that binds it, drops the time of day or shifts the date through the
-    current time zone, and an update binds it on every write.
+    current time zone, and an update binds it on every write. The refusal states which, and
+    names the fields that read the column.
     """
     form_class = _column_form(scalar_models.ScalarSpecimen, name, field_class(required=False))
     with pytest.raises(ConfigurationError) as excinfo:
         _ = build_form_input_class(form_class, operation_kind=operation_kind)
-    shifts = (field_class, column_class) == (forms.DateTimeField, "DateField")
-    assert (
-        f"field {name!r} ({field_class.__name__}) {'shifts the' if shifts else 'cannot read the'} "
-        f"value of the {column_class} column ScalarSpecimen.{name}: the input carries the "
-        f"column's value and {reader} "
-        f"{'reads the date as midnight' if shifts else 'reads only the kind it parses.'}"
-    ) in str(excinfo.value)
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        f"Form KindForm field {name!r} ({field_class.__name__}) {diagnosis} Declare "
+        f"{_TEMPORAL_REMEDY[column_class]}, a CharField, or a subclass that reads the value by "
+        "overriding to_python or clean; an update binds every declared field, including those "
+        "Meta.fields / Meta.exclude leave out of its input."
+    )
 
 
 def test_temporal_refusal_names_the_form_the_column_and_the_remedy() -> None:
@@ -1707,6 +1744,8 @@ _CITY_INITIAL_ADVICE = (
     "the stored value as a list (e.g. split into self.initial['city'] in __init__), or that "
     "update fails validation."
 )
+#: The warning each build logs for the ``city`` list field: an update's also names its initial.
+_CITY_ADVICE = {CREATE: _CITY_WRITE_ADVICE, PARTIAL: _CITY_WRITE_ADVICE + _CITY_INITIAL_ADVICE}
 
 
 @pytest.mark.parametrize(
@@ -1758,9 +1797,7 @@ def test_create_and_update_builds_warn_of_a_list_field_over_a_single_value_colum
     extra = ("name",) if model is Branch else ()
     picks = forms.MultipleChoiceField(choices=_CITY_PICKS, required=False)
     form_class = _column_form(model, name, picks, fields=extra)
-    expected = [
-        _CITY_WRITE_ADVICE + (_CITY_INITIAL_ADVICE if kind == PARTIAL else "") for kind in warned
-    ]
+    expected = [_CITY_ADVICE[kind] for kind in warned]
     assert _shape_warnings(caplog, form_class, operation_kinds, fields) == expected
 
 
@@ -1829,8 +1866,10 @@ def test_create_and_update_builds_warn_of_a_single_value_field_over_an_array_col
         f"self.initial['{name}'] in __init__), or that update fails validation or writes a "
         "value made from the stored list."
     )
-    expected = [write_advice + (initial_advice if kind == PARTIAL else "") for kind in warned]
-    assert _shape_warnings(caplog, form_class, operation_kinds) == expected
+    advice = {CREATE: write_advice, PARTIAL: write_advice + initial_advice}
+    assert _shape_warnings(caplog, form_class, operation_kinds) == [
+        advice[kind] for kind in warned
+    ]
 
 
 def test_form_serving_two_creates_and_an_update_warns_once_per_input_it_builds(
@@ -1961,48 +2000,46 @@ def _list_enum_of(field: StrawberryField) -> type[Enum]:
     return enum_cls
 
 
-@pytest.mark.parametrize(
-    ("tags_field", "members", "keeps_read_enum"),
-    [
-        pytest.param(
-            lambda: forms.MultipleChoiceField(choices=[("a", "A")]),
-            {"a": "a"},
-            False,
-            id="multiple-subset",
-        ),
-        pytest.param(
-            lambda: forms.MultipleChoiceField(choices=[("a", "A"), ("b", "B"), ("c", "C")]),
-            {"a": "a", "b": "b"},
-            True,
-            id="multiple-superset",
-        ),
-    ],
-)
-def test_array_choice_column_narrows_its_elements(
-    monkeypatch: pytest.MonkeyPatch,
-    tags_field: Callable[[], forms.Field],
-    members: dict[str, object],
-    *,
-    keeps_read_enum: bool,
-) -> None:
+def test_array_choice_column_narrows_its_elements(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ``MultipleChoiceField`` over an ``ArrayField`` narrows the ``base_field``'s values.
 
-    Each element is checked against the values the ``base_field`` lists, so a subset publishes
-    ``list[<Input><Field>Enum]`` of the admitted values; a superset keeps the column's ``list``
-    of the element's read enum.
+    Each element is checked against the values the ``base_field`` lists, so a field admitting
+    a subset of them publishes ``list[<Input><Field>Enum]`` of the admitted values, never the
+    element's read enum.
     """
     patch_array_field(monkeypatch)
     column = _TaggedBook._meta.get_field("tags")
     assert isinstance(column, FakeArrayField)
     meta = type("Meta", (), {"model": _TaggedBook, "fields": ("tags",)})
-    form_class = type("TagsForm", (forms.ModelForm,), {"tags": tags_field(), "Meta": meta})
+    tags_field = forms.MultipleChoiceField(choices=[("a", "A")])
+    form_class = type("TagsForm", (forms.ModelForm,), {"tags": tags_field, "Meta": meta})
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
     enum_cls = _list_enum_of(field_map(cre)["tags"])
-    assert _members(enum_cls) == members
+    assert _members(enum_cls) == {"a": "a"}
     read_enum = converters.convert_choices_to_enum(column.base_field, "TaggedBookType")
-    assert (enum_cls is read_enum) is keeps_read_enum
-    if not keeps_read_enum:
-        assert enum_cls.__name__ == "TagsFormInputTagsEnum"
+    assert enum_cls is not read_enum
+    assert enum_cls.__name__ == "TagsFormInputTagsEnum"
+
+
+def test_array_choice_column_keeps_its_read_enum_under_a_superset_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``MultipleChoiceField`` admitting every element value keeps the element's read enum.
+
+    The field narrows nothing the ``base_field`` lists, so its input is the column's ``list``
+    of the element's read enum, its members the column's.
+    """
+    patch_array_field(monkeypatch)
+    column = _TaggedBook._meta.get_field("tags")
+    assert isinstance(column, FakeArrayField)
+    meta = type("Meta", (), {"model": _TaggedBook, "fields": ("tags",)})
+    tags_field = forms.MultipleChoiceField(choices=[("a", "A"), ("b", "B"), ("c", "C")])
+    form_class = type("TagsForm", (forms.ModelForm,), {"tags": tags_field, "Meta": meta})
+    cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
+    enum_cls = _list_enum_of(field_map(cre)["tags"])
+    assert _members(enum_cls) == {"a": "a", "b": "b"}
+    read_enum = converters.convert_choices_to_enum(column.base_field, "TaggedBookType")
+    assert enum_cls is read_enum
 
 
 @pytest.mark.parametrize(
@@ -2159,24 +2196,22 @@ def _pg_tag_list_field() -> forms.Field:
 
 @pytest.mark.pg
 @pytest.mark.parametrize(
-    ("field", "scalar"),
+    "field",
     [
-        pytest.param(None, None, id="default-simple-array"),
-        pytest.param(_pg_tag_list_field, None, id="simple-array-subclass"),
-        pytest.param(lambda: forms.MultipleChoiceField(choices=[("x", "X")]), None, id="multiple"),
-        pytest.param(lambda: forms.ChoiceField(choices=[("x", "X")]), str, id="choice"),
+        pytest.param(None, id="default-simple-array"),
+        pytest.param(_pg_tag_list_field, id="simple-array-subclass"),
+        pytest.param(lambda: forms.MultipleChoiceField(choices=[("x", "X")]), id="multiple"),
     ],
 )
-def test_form_field_over_a_real_array_column_is_typed_by_the_shape_it_reads(
+def test_list_reading_field_over_a_real_array_column_keeps_the_column_list(
     field: Callable[[], forms.Field] | None,
-    scalar: object,
 ) -> None:
-    """Over a real ``ArrayField`` a list-reading field keeps the column's list; a scalar one not.
+    """Over a real ``ArrayField`` a list-reading field keeps the column's required list.
 
     The default ``ModelForm`` field is the ``SimpleArrayField`` ``ArrayField.formfield``
     builds, which ``convert_form_field`` types as the ``CharField`` it subclasses; it reads
     the column's list, so the input stays ``[String!]!``, as for a subclass of it and a
-    ``MultipleChoiceField``. A ``ChoiceField`` reads one value.
+    ``MultipleChoiceField``.
     """
     model = _pg_tags_model()
     meta = type("Meta", (), {"model": model, "fields": ("tags",)})
@@ -2185,11 +2220,25 @@ def test_form_field_over_a_real_array_column_is_typed_by_the_shape_it_reads(
     built, _ = build_form_input_class(form_class, operation_kind=CREATE)
     tags = field_map(built)["tags"]
     assert not is_optional(tags)
-    if scalar is None:
-        assert isinstance(tags.type, StrawberryList)
-        assert tags.type.of_type is str
-    else:
-        assert tags.type is scalar
+    assert isinstance(tags.type, StrawberryList)
+    assert tags.type.of_type is str
+
+
+@pytest.mark.pg
+def test_choice_field_over_a_real_array_column_takes_one_required_value() -> None:
+    """Over a real ``ArrayField`` a ``ChoiceField`` reads one value: a required ``String!``.
+
+    Its list-reading twins keep the column's list
+    (``test_list_reading_field_over_a_real_array_column_keeps_the_column_list``).
+    """
+    model = _pg_tags_model()
+    meta = type("Meta", (), {"model": model, "fields": ("tags",)})
+    tags_field = forms.ChoiceField(choices=[("x", "X")])
+    form_class = type("PgTagsForm", (forms.ModelForm,), {"tags": tags_field, "Meta": meta})
+    built, _ = build_form_input_class(form_class, operation_kind=CREATE)
+    tags = field_map(built)["tags"]
+    assert not is_optional(tags)
+    assert tags.type is str
 
 
 @pytest.mark.parametrize(
@@ -2222,28 +2271,41 @@ def test_list_reading_field_over_array_column_keeps_the_column_list(
     [
         pytest.param([("a", "A"), ("c", "C")], {"a": "a", "c": "c"}, id="flat-subset"),
         pytest.param([("Desk", [("c", "C")])], {"c": "c"}, id="grouped-subset"),
-        pytest.param([("a", "A"), ("b", "B"), ("c", "C")], None, id="every-value"),
     ],
 )
-def test_choice_field_over_grouped_column_binds_only_when_narrowed(
+def test_choice_field_over_grouped_column_binds_when_narrowed(
     status_choices: list[tuple[str, object]],
-    members: dict[str, object] | None,
+    members: dict[str, object],
 ) -> None:
-    """A narrowed field over a grouped column binds; one admitting every value is refused.
+    """A field over a grouped column admitting a subset of its values publishes its own enum.
 
     The grouped column has no read enum; the values it lists are its groups flattened, so a
-    field admitting a subset of them publishes its own generated enum, while a field admitting
-    every value takes the column's type and meets the grouped-choices refusal.
+    field admitting a subset of them publishes its own generated enum of those values.
     """
     meta = type("Meta", (), {"model": _GroupedBook, "fields": ("status",)})
     status_field = forms.ChoiceField(choices=status_choices)
     form_class = type("GroupedForm", (forms.ModelForm,), {"status": status_field, "Meta": meta})
-    if members is None:
-        with pytest.raises(ConfigurationError, match="grouped-choices form"):
-            build_form_input_class(form_class, operation_kind=CREATE)
-        return
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
     assert _members(_enum_of(field_map(cre)["status"])) == members
+
+
+def test_choice_field_over_grouped_column_admitting_every_value_is_refused() -> None:
+    """A field admitting every value of a grouped column takes its type and is refused.
+
+    With nothing narrowed the field types as the column, which has no read enum, so the
+    build meets the grouped-choices refusal.
+    """
+    meta = type("Meta", (), {"model": _GroupedBook, "fields": ("status",)})
+    status_field = forms.ChoiceField(choices=[("a", "A"), ("b", "B"), ("c", "C")])
+    form_class = type("GroupedForm", (forms.ModelForm,), {"status": status_field, "Meta": meta})
+    with pytest.raises(ConfigurationError) as excinfo:
+        build_form_input_class(form_class, operation_kind=CREATE)
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "_GroupedBook.status uses Django's grouped-choices form (nested tuples for option "
+        "groups). Only the flat (value, label) form is supported; flatten the choices source "
+        "or split into separate fields."
+    )
 
 
 # ---------------------------------------------------------------------------

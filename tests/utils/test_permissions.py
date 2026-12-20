@@ -468,9 +468,11 @@ def test_invoke_permission_method_never_records_a_denying_gate() -> None:
         check_name_permission = _returning_gate(result=False, calls=calls)
 
     fired: set[str] = set()
-    for _ in range(2):
-        with pytest.raises(GraphQLError):
-            invoke_permission_method(_Bare(), "name", HttpRequest(), fired=fired)
+    with pytest.raises(GraphQLError) as first:
+        invoke_permission_method(_Bare(), "name", HttpRequest(), fired=fired)
+    with pytest.raises(GraphQLError) as second:
+        invoke_permission_method(_Bare(), "name", HttpRequest(), fired=fired)
+    assert (first.type, second.type) == (GraphQLError, GraphQLError)
     assert fired == set()
     assert len(calls) == 2
 
@@ -1004,11 +1006,13 @@ def test_flat_relation_gate_skips_non_string_branch_names() -> None:
     assert calls == []
 
 
-def test_related_permission_declarations_fail_closed_for_malformed_metadata() -> None:
-    """Only a mapping declares related branches; absent means none, malformed raises.
+def test_an_undeclared_related_permission_mapping_reads_as_no_branch() -> None:
+    """Absent ``related_filters`` declares no branch, read statically.
 
     The declaration is read statically, so a metaclass ``__getattribute__`` that
     would raise on it is never run: the class declares nothing and reads as none.
+    A malformed declaration raises
+    (``test_related_permission_declarations_fail_closed_for_malformed_metadata``).
     """
 
     class _HostileMeta(type):
@@ -1021,24 +1025,34 @@ def test_related_permission_declarations_fail_closed_for_malformed_metadata() ->
     class _UnreadableSet(ActiveInputPermissionMixin, metaclass=_HostileMeta):
         _permission = _FILTER_PERMISSION
 
-    class _NoneSet(ActiveInputPermissionMixin):
-        _permission = _FILTER_PERMISSION
-        related_filters = None
+    assert walk_declared_relation_path(_UnreadableSet, "category__name") == (
+        (),
+        ("category", "name"),
+    )
 
-    class _InvalidSet(ActiveInputPermissionMixin):
-        _permission = _FILTER_PERMISSION
-        related_filters = []
 
-    def walk(owner: type[ActiveInputPermissionMixin]) -> object:
-        return walk_declared_relation_path(
-            owner,
-            "category__name",
-        )
+@pytest.mark.parametrize(
+    "related_filters",
+    [None, []],
+    ids=["none", "list"],
+)
+def test_related_permission_declarations_fail_closed_for_malformed_metadata(
+    related_filters: object,
+) -> None:
+    """Only a mapping declares related branches: a declared non-mapping raises ``TypeError``."""
+    malformed = type(
+        "_MalformedSet",
+        (ActiveInputPermissionMixin,),
+        {"_permission": _FILTER_PERMISSION, "related_filters": related_filters},
+    )
 
-    assert walk(_UnreadableSet) == ((), ("category", "name"))
-    for malformed in (_NoneSet, _InvalidSet):
-        with pytest.raises(TypeError, match="expected the type the source guarantees"):
-            walk(malformed)
+    with pytest.raises(TypeError) as excinfo:
+        walk_declared_relation_path(malformed, "category__name")
+
+    assert excinfo.type is TypeError
+    assert str(excinfo.value) == (
+        f"expected the type the source guarantees, got {type(related_filters).__name__}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1491,5 +1505,4 @@ def test_channels_request_adapter_idempotent_wrapping() -> None:
 def test_permissions_all_exports_are_complete() -> None:
     """Every symbol in permissions.__all__ exists and resolve_auth_aliases is exported."""
     assert "resolve_auth_aliases" in perm.__all__
-    for symbol in perm.__all__:
-        assert hasattr(perm, symbol), f"Symbol {symbol!r} in __all__ but not in permissions module"
+    assert [symbol for symbol in perm.__all__ if not hasattr(perm, symbol)] == []

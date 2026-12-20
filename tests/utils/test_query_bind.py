@@ -469,23 +469,25 @@ def _answer(key: str, error: ValidationError) -> dict[str, list[ValidationError]
 
 
 @pytest.mark.parametrize(
-    ("method", "audited"),
+    ("method", "digest_read"),
     [
-        pytest.param(read_attr(models.Model, "_perform_date_checks"), False, id="unseen-digest"),
-        pytest.param(_SOURCELESS, None, id="no-source"),
-        pytest.param(len, None, id="no-function"),
+        pytest.param(read_attr(models.Model, "_perform_date_checks"), True, id="unseen-digest"),
+        pytest.param(_SOURCELESS, False, id="no-source"),
+        pytest.param(len, False, id="no-function"),
     ],
 )
 def test_unaudited_date_checks_body_is_never_shadowed(
     monkeypatch: pytest.MonkeyPatch,
     method: object,
     *,
-    audited: bool | None,
+    digest_read: bool,
 ) -> None:
-    """A body the guard did not audit, or cannot read, runs unguarded: no shadow on the row."""
+    """A body the guard did not audit, or cannot read, runs unguarded: no shadow on the row.
+
+    A readable body has a digest the empty audit set does not hold; an unreadable one none.
+    """
     monkeypatch.setattr(query_bind, "_AUDITED_DATE_CHECKS", frozenset[str]())
-    if audited is None:
-        assert _date_checks_digest(method) is None
+    assert (_date_checks_digest(method) is not None) is digest_read
     row = _DatedSequence(seq=1, pub=datetime.datetime(2021, 1, 1, tzinfo=datetime.timezone.utc))
     with date_checks_guarded(row, provided={"seq", "pub"}, alias="default", answer=_answer):
         assert "_perform_date_checks" not in instance_state(row)
@@ -503,9 +505,11 @@ def test_date_checks_body_is_hashed_once_per_function(monkeypatch: pytest.Monkey
     monkeypatch.setattr(introspection, "source_digest", counted)
     query_bind._date_checks_digest.cache_clear()
     row = _DatedSequence(seq=1, pub=datetime.datetime(2021, 1, 1, tzinfo=datetime.timezone.utc))
+    shadowed: list[bool] = []
     for _ in range(2):
         with date_checks_guarded(row, provided={"seq", "pub"}, alias="default", answer=_answer):
-            assert "_perform_date_checks" in instance_state(row)
+            shadowed.append("_perform_date_checks" in instance_state(row))
     query_bind._date_checks_digest.cache_clear()
 
+    assert shadowed == [True, True]
     assert len(calls) == 1

@@ -1759,9 +1759,13 @@ def test_is_stored_column_is_membership_of_the_model_concrete_fields(model: type
     Over every field of every installed model, read from the model that carries it (an
     inherited field included): a column of the model's rows, and nothing else.
     """
-    for field in _every_field(model):
-        expected = any(field is column for column in model._meta.concrete_fields)
-        assert is_stored_column(field) is expected, field
+    misread = [
+        field
+        for field in _every_field(model)
+        if is_stored_column(field)
+        is not any(field is column for column in model._meta.concrete_fields)
+    ]
+    assert misread == []
 
 
 @pytest.mark.parametrize(
@@ -1870,21 +1874,20 @@ def _generated_model(label: str) -> type[Model]:
     )
 
 
-@pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
-def test_a_generated_column_lives_exactly_as_long_as_its_field(*, read: bool) -> None:
+def test_a_generated_column_lives_exactly_as_long_as_its_field() -> None:
     """Every read answers the one column filed on the field, which never outlives it.
 
-    A model whose registry is discarded (a test's isolated app) is collected, its
-    column read or not.
+    A model whose registry is discarded (a test's isolated app) is collected once its
+    column was read; no package code runs for a model whose column is never read, so
+    only the read is measured.
     """
-    model = _generated_model(f"test_relations_generated_{'read' if read else 'unread'}")
+    model = _generated_model("test_relations_generated_read")
     field = model._meta.get_field("double_seats")
-    if read:
-        column = generated_column(field)
-        assert column is not None
-        assert column is generated_column(field)
-        assert column.model is model
-        del column
+    column = generated_column(field)
+    assert column is not None
+    assert column is generated_column(field)
+    assert column.model is model
+    del column
     reference = weakref.ref(model)
     del model, field
     _ = gc.collect()

@@ -230,8 +230,7 @@ def test_star_import_preserves_namespace_hygiene() -> None:
     assert "_DRF_SOFT_EXPORTS" not in ns
     assert "__getattr__" not in ns
 
-    for sym in django_strawberry_framework.__all__:
-        assert sym in ns
+    assert [sym for sym in django_strawberry_framework.__all__ if sym not in ns] == []
 
 
 def test_reexported_types_resolve_to_canonical_subpackage_definitions() -> None:

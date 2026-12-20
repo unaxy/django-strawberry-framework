@@ -275,7 +275,7 @@ def test_field_error_code_vocabulary_is_the_public_wire_contract() -> None:
     assert GLOBALID_UNVALIDATABLE_ERROR_CODE == "GLOBALID_UNVALIDATABLE"
     assert FILTER_INVALID_ERROR_CODE == "FILTER_INVALID"
     assert PAGINATION_INVALID_ERROR_CODE == "PAGINATION_INVALID"
-    for name in (
+    exported = (
         "FIELD_ERROR_CODE_INVALID",
         "FIELD_ERROR_CODE_NULL",
         "FIELD_ERROR_CODE_CONSTRAINT",
@@ -290,8 +290,8 @@ def test_field_error_code_vocabulary_is_the_public_wire_contract() -> None:
         "coded_error_extensions",
         "empty_validation_error",
         "null_field_error",
-    ):
-        assert name in errors_module.__all__
+    )
+    assert [name for name in exported if name not in errors_module.__all__] == []
 
 
 def test_coded_error_extensions_shape() -> None:
@@ -1301,9 +1301,6 @@ _POSTGRESQL_OFFSETS = {
     "naive": (None, False, False),
 }
 
-#: Each column the offset is bound into, and whether its value is a ``time`` or a ``datetime``.
-_OFFSET_LEAVES = {"datetime": (_STAMP, False), "time": (_TIME, True)}
-
 
 def _leaf_value(
     zone: datetime.tzinfo | None,
@@ -1315,14 +1312,38 @@ def _leaf_value(
     return datetime.datetime(2021, 6, 15, 12, tzinfo=zone)
 
 
-@pytest.mark.parametrize("mode", list(BINDING_MODES))
-@pytest.mark.parametrize("is_time", [False, True], ids=["datetime", "time"])
-@pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
+#: Each (offset, leaf kind, binding mode) with whether PostgreSQL refuses the value: bound as
+#: text by the text rule, bound on the server only a ``time`` by the server rule.
+_OFFSET_READS = [
+    pytest.param(
+        mode,
+        is_time,
+        offset,
+        (client_side and refused_as_text)
+        or (not client_side and is_time and refused_time_on_server),
+        id=f"{offset}-{kind}-{mode}",
+    )
+    for mode, (_driver, _cursor, client_side) in BINDING_MODES.items()
+    for kind, is_time in (("datetime", False), ("time", True))
+    for offset, (_zone, refused_as_text, refused_time_on_server) in _POSTGRESQL_OFFSETS.items()
+]
+
+
+@pytest.mark.parametrize(
+    (
+        "mode",
+        "is_time",
+        "offset",
+        "refused",
+    ),
+    _OFFSET_READS,
+)
 def test_refuses_utc_offset_reads_each_aware_datetime_or_time_a_query_binds(
     mode: str,
     *,
     is_time: bool,
     offset: str,
+    refused: bool,
 ) -> None:
     """The offset rule reads every datetime and time among the values a query binds.
 
@@ -1331,10 +1352,9 @@ def test_refuses_utc_offset_reads_each_aware_datetime_or_time_a_query_binds(
     its connection's binding mode sends the server, as
     ``utils/querysets.py::coerce_field_value_or_none`` refuses one bound into a column.
     """
-    driver, cursor_factory, client_side = BINDING_MODES[mode]
-    zone, refused_as_text, refused_time_on_server = _POSTGRESQL_OFFSETS[offset]
+    driver, cursor_factory, _client_side = BINDING_MODES[mode]
+    zone, _refused_as_text, _refused_time_on_server = _POSTGRESQL_OFFSETS[offset]
     value = _leaf_value(zone, is_time=is_time)
-    refused = refused_as_text if client_side else is_time and refused_time_on_server
     params = [
         "label",
         5,
@@ -1346,31 +1366,36 @@ def test_refuses_utc_offset_reads_each_aware_datetime_or_time_a_query_binds(
         assert refuses_utc_offset(connections[alias], params) is refused
 
 
+def test_refuses_utc_offset_admits_any_offset_off_postgresql() -> None:
+    """Only PostgreSQL refuses an offset: a fraction-of-a-second offset binds on SQLite.
+
+    Its PostgreSQL twin is ``test_refuses_utc_offset_reads_the_backend_and_the_text_binding``.
+    """
+    value = _leaf_value(_offset(1, 0, 0, 500_000), is_time=False)
+    with _sqlite_alias(None) as alias:
+        assert refuses_utc_offset(connections[alias], [value]) is False
+
+
 @pytest.mark.parametrize(
-    ("alias_kind", "bound_as_text", "refused"),
+    ("bound_as_text", "refused"),
     [
-        pytest.param("sqlite", False, False, id="not-postgresql"),
-        pytest.param("server-side", False, False, id="datetime-bound-on-the-server"),
-        pytest.param("server-side", True, True, id="datetime-bound-as-text"),
+        pytest.param(False, False, id="datetime-bound-on-the-server"),
+        pytest.param(True, True, id="datetime-bound-as-text"),
     ],
 )
 def test_refuses_utc_offset_reads_the_backend_and_the_text_binding(
-    alias_kind: str,
     *,
     bound_as_text: bool,
     refused: bool,
 ) -> None:
-    """Only PostgreSQL refuses an offset, and ``bound_as_text`` holds it to the text rule.
+    """On PostgreSQL ``bound_as_text`` holds an offset to the text rule.
 
-    A datetime carrying a fraction-of-a-second offset binds on SQLite and, on the server,
-    on psycopg 3's server-side binding; bound as text (an ``ArrayField`` element) it is
-    refused whatever the connection's binding mode.
+    A datetime carrying a fraction-of-a-second offset binds on psycopg 3's server-side
+    binding; bound as text (an ``ArrayField`` element) it is refused whatever the
+    connection's binding mode. ``test_refuses_utc_offset_admits_any_offset_off_postgresql``
+    holds the same value binding off PostgreSQL.
     """
     value = _leaf_value(_offset(1, 0, 0, 500_000), is_time=False)
-    if alias_kind == "sqlite":
-        with _sqlite_alias(None) as alias:
-            assert refuses_utc_offset(connections[alias], [value]) is refused
-        return
     driver, cursor_factory, _ = BINDING_MODES["psycopg3-server"]
     with postgresql_stand_in(driver, cursor_factory) as alias:
         answer = refuses_utc_offset(connections[alias], [value], bound_as_text=bound_as_text)
@@ -1973,6 +1998,10 @@ def decimal_read_as_text() -> Generator[list[bytes], None, None]:
 
 
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite declared-type converter")
+@pytest.mark.skipif(
+    django.VERSION < (6, 1),
+    reason="Django before 6.1 cannot convert the registered text",
+)
 @pytest.mark.django_db(transaction=True)
 def test_unstorable_decimal_reads_back_under_the_alias_detect_types(
     decimal_read_as_text: list[bytes],
@@ -1982,21 +2011,14 @@ def test_unstorable_decimal_reads_back_under_the_alias_detect_types(
     A real ORM read of the declared column supplies the expectation. Supported SQLite
     versions render a stored double with different text precision, so Django 6.1 can
     either read the near-capacity value or raise ``InvalidOperation``. Earlier Django
-    versions cannot convert the registered text and raise ``TypeError`` on both paths.
+    versions raise ``TypeError`` instead
+    (``test_unstorable_decimal_read_back_raises_where_django_cannot_convert_the_text``).
     """
     with connection.schema_editor() as editor:
         editor.create_model(_SixteenDigits)
     try:
         small = _SixteenDigits.objects.create(value=Decimal("12.50"))
         boundary = _SixteenDigits.objects.create(value=Decimal(_ROUNDED_PAST_SIXTEEN))
-        if django.VERSION < (6, 1):
-            with pytest.raises(TypeError):
-                _ = _SixteenDigits.objects.get(pk=saved_pk(small))
-            decimal_read_as_text.clear()
-            with _sqlite_alias(None) as alias, pytest.raises(TypeError):
-                _ = unstorable_decimal(_SIXTEEN, Decimal("12.50"), lambda: alias)
-            assert decimal_read_as_text
-            return
         assert _SixteenDigits.objects.get(pk=saved_pk(small)).value == Decimal("12.50")
         decimal_read_as_text.clear()
         with _sqlite_alias(None) as alias:
@@ -2013,6 +2035,35 @@ def test_unstorable_decimal_reads_back_under_the_alias_detect_types(
                 unstorable_decimal(_SIXTEEN, Decimal(_ROUNDED_PAST_SIXTEEN), lambda: alias)
                 is refused
             )
+        assert decimal_read_as_text
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(_SixteenDigits)
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite declared-type converter")
+@pytest.mark.skipif(
+    django.VERSION >= (6, 1),
+    reason="Django 6.1 and later convert the registered text",
+)
+@pytest.mark.django_db(transaction=True)
+def test_unstorable_decimal_read_back_raises_where_django_cannot_convert_the_text(
+    decimal_read_as_text: list[bytes],
+) -> None:
+    """Below Django 6.1 the read-back trial raises the ``TypeError`` the ORM read raises.
+
+    A converter registered for the column's declared type hands Django text it cannot
+    convert, so a real ORM read and the trial each raise ``TypeError``, never an answer.
+    """
+    with connection.schema_editor() as editor:
+        editor.create_model(_SixteenDigits)
+    try:
+        small = _SixteenDigits.objects.create(value=Decimal("12.50"))
+        with pytest.raises(TypeError):
+            _ = _SixteenDigits.objects.get(pk=saved_pk(small))
+        decimal_read_as_text.clear()
+        with _sqlite_alias(None) as alias, pytest.raises(TypeError):
+            _ = unstorable_decimal(_SIXTEEN, Decimal("12.50"), lambda: alias)
         assert decimal_read_as_text
     finally:
         with connection.schema_editor() as editor:
@@ -2154,39 +2205,59 @@ def _postgresql_alias(*, server_side_binding: bool) -> Generator[str, None, None
         del connections[alias]
 
 
-def _postgresql_refuses(alias: str, column: str, value: object) -> bool:
-    """Whether the server refuses ``value`` filtering on ``column`` and written into it."""
-    bound = {f"{column}__in": [value]} if column == "occurred_time" else {column: value}
+def _postgresql_filter_refuses(alias: str, bound: dict[str, object]) -> bool:
+    """Whether the server refuses the ``ScalarSpecimen`` filter ``bound`` over ``alias``."""
     try:
         _ = list(scalar_models.ScalarSpecimen.objects.using(alias).filter(**bound))
     except DataError:
-        filter_refused = True
-    else:
-        filter_refused = False
-    write_refused = False
-    if column != "occurred_at__time":
-        row = {
-            "label": "offset",
-            "occurred_on": datetime.date(2021, 6, 15),
-            "occurred_at": _IN_RANGE,
-            "occurred_time": datetime.time(9, 30),
-            "external_id": uuid.uuid4(),
-            column: value,
-        }
-        try:
-            with transaction.atomic(using=alias):
-                _ = scalar_models.ScalarSpecimen.objects.using(alias).create(**row)
-                transaction.set_rollback(True, using=alias)
-        except DataError:
-            write_refused = True
-        assert write_refused is filter_refused
-    return filter_refused
+        return True
+    return False
+
+
+def _postgresql_write_refuses(alias: str, column: str, value: object) -> bool:
+    """Whether the server refuses ``value`` written into ``column`` of a new ``ScalarSpecimen``."""
+    row = {
+        "label": "offset",
+        "occurred_on": datetime.date(2021, 6, 15),
+        "occurred_at": _IN_RANGE,
+        "occurred_time": datetime.time(9, 30),
+        "external_id": uuid.uuid4(),
+        column: value,
+    }
+    try:
+        with transaction.atomic(using=alias):
+            _ = scalar_models.ScalarSpecimen.objects.using(alias).create(**row)
+            transaction.set_rollback(True, using=alias)
+    except DataError:
+        return True
+    return False
+
+
+#: Each written leaf: its column, whether its value is a time, the column written and the
+#: filter binding the value (a time column through ``in``, a datetime through ``exact``).
+_WRITTEN_OFFSET_LEAVES: dict[
+    str,
+    tuple[models.Field[object, object], bool, str, Callable[[object], dict[str, object]]],
+] = {
+    "datetime": (
+        _STAMP,
+        False,
+        "occurred_at",
+        lambda value: {"occurred_at": value},
+    ),
+    "time": (
+        _TIME,
+        True,
+        "occurred_time",
+        lambda value: {"occurred_time__in": [value]},
+    ),
+}
 
 
 @pytest.mark.pg
 @pytest.mark.django_db
 @pytest.mark.parametrize("server_side_binding", [False, True], ids=["client-side", "server-side"])
-@pytest.mark.parametrize("leaf", [*_OFFSET_LEAVES, "time-transform"])
+@pytest.mark.parametrize("leaf", list(_WRITTEN_OFFSET_LEAVES))
 @pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
 def test_utc_offset_rule_answers_what_postgresql_refuses(
     *,
@@ -2196,23 +2267,46 @@ def test_utc_offset_rule_answers_what_postgresql_refuses(
 ) -> None:
     """The rule refuses exactly the offsets the real server refuses, in each binding mode.
 
-    Each value is filtered on (``exact``, ``in``, a datetime's ``time`` transform) and
-    written over a second alias on the test database, connecting with psycopg 3's
-    ``server_side_binding`` off and on; ``refuses_utc_offset`` and ``unstorable_temporal``
-    answer what the server does.
+    Each value is filtered on (``exact``, ``in``) and written over a second alias on the
+    test database, connecting with psycopg 3's ``server_side_binding`` off and on; the
+    server refuses the filter and the write alike, and ``refuses_utc_offset`` and
+    ``unstorable_temporal`` answer what it does.
+    ``test_utc_offset_rule_answers_what_postgresql_refuses_through_the_time_transform``
+    holds a datetime's ``time`` transform, which no write spells.
     """
-    column, is_time = _OFFSET_LEAVES.get(leaf, (None, True))
+    column, is_time, written, filtered_by = _WRITTEN_OFFSET_LEAVES[leaf]
     zone, _, _ = _POSTGRESQL_OFFSETS[offset]
     value = _leaf_value(zone, is_time=is_time)
-    target = {"datetime": "occurred_at", "time": "occurred_time"}.get(leaf, "occurred_at__time")
     with _postgresql_alias(server_side_binding=server_side_binding) as alias:
         with warnings.catch_warnings():
             # A naive datetime under ``USE_TZ`` is made aware in the current time zone.
             warnings.filterwarnings("ignore", "DateTimeField .* received a naive", RuntimeWarning)
-            refused = _postgresql_refuses(alias, target, value)
+            refused = _postgresql_filter_refuses(alias, filtered_by(value))
+            write_refused = _postgresql_write_refuses(alias, written, value)
+        assert write_refused is refused
         assert refuses_utc_offset(connections[alias], [value]) is refused
-        if column is not None:
-            assert unstorable_temporal(column, value, lambda: alias) is refused
+        assert unstorable_temporal(column, value, lambda: alias) is refused
+
+
+@pytest.mark.pg
+@pytest.mark.django_db
+@pytest.mark.parametrize("server_side_binding", [False, True], ids=["client-side", "server-side"])
+@pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
+def test_utc_offset_rule_answers_what_postgresql_refuses_through_the_time_transform(
+    *,
+    server_side_binding: bool,
+    offset: str,
+) -> None:
+    """A time a datetime's ``time`` transform compares is refused exactly where the server refuses it.
+
+    The value is filtered on ``occurred_at__time`` over a second alias on the test
+    database, connecting with psycopg 3's ``server_side_binding`` off and on.
+    """
+    zone, _, _ = _POSTGRESQL_OFFSETS[offset]
+    value = _leaf_value(zone, is_time=True)
+    with _postgresql_alias(server_side_binding=server_side_binding) as alias:
+        refused = _postgresql_filter_refuses(alias, {"occurred_at__time": value})
+        assert refuses_utc_offset(connections[alias], [value]) is refused
 
 
 @pytest.mark.parametrize(

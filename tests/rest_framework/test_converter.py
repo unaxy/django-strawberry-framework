@@ -1208,15 +1208,26 @@ def test_undeclared_field_whose_kind_disagrees_with_its_column_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("name", "declared"),
+    ("name", "declared", "field_class"),
     [
-        pytest.param("ref", {"source": "pk"}, id="rel-over-text-pk-alias"),
-        pytest.param("refs", {"source": "pk", "many": True}, id="rel-many-over-text-pk-alias"),
+        pytest.param(
+            "ref",
+            {"source": "pk"},
+            "PrimaryKeyRelatedField",
+            id="rel-over-text-pk-alias",
+        ),
+        pytest.param(
+            "refs",
+            {"source": "pk", "many": True},
+            "ManyRelatedField",
+            id="rel-many-over-text-pk-alias",
+        ),
     ],
 )
 def test_relation_over_the_pk_alias_of_a_text_key_is_refused(
     name: str,
     declared: dict[str, object],
+    field_class: str,
 ) -> None:
     """A relation over ``pk`` where the primary key is a text column is a kind mismatch.
 
@@ -1229,7 +1240,6 @@ def test_relation_over_the_pk_alias_of_a_text_key_is_refused(
     field = bound_fields(_relation_field_serializer(library_models.Edition, name, relation)())[
         name
     ]
-    field_class = "ManyRelatedField" if "many" in declared else "PrimaryKeyRelatedField"
     message = _kind_mismatch_message(
         name,
         field_class,
@@ -2341,30 +2351,47 @@ def test_auto_model_serializer_over_empty_label_column_builds_the_read_enum() ->
     ]
 
 
-@pytest.mark.parametrize("allow_null", [False, True], ids=["strict", "allow-null"])
-def test_serializer_only_choice_over_empty_label_choices_gets_no_none_member(
-    *,
-    allow_null: bool,
-) -> None:
-    """A serializer-only ``ChoiceField`` over ``__empty__`` choices publishes no ``_None`` member.
-
-    ``None`` is the empty option's label; ``allow_null`` decides whether the field takes it,
-    before the choices are read.
-    """
+def _mood_field(*, allow_null: bool) -> DRFField:
+    """A serializer-only ``ChoiceField`` over the ``__empty__`` choices of ``_Condition``."""
 
     class MoodSer(serializers.Serializer[object]):
         mood = serializers.ChoiceField(choices=_Condition.choices, allow_null=allow_null)
 
-    field = bound_fields(MoodSer())["mood"]
+    return bound_fields(MoodSer())["mood"]
+
+
+def test_serializer_only_choice_over_empty_label_choices_gets_no_none_member() -> None:
+    """A serializer-only ``ChoiceField`` over ``__empty__`` choices publishes no ``_None`` member.
+
+    ``None`` is the empty option's label, not a choice: the field refuses it with DRF's own
+    ``null`` error before the choices are read.
+    """
+    field = _mood_field(allow_null=False)
     _attr, annotation, _spec = resolve_serializer_field(field, None, "EmptyLabelX")
     assert isinstance(annotation, type)
     assert issubclass(annotation, Enum)
     assert _enum_members(annotation) == {"good": "good", "worn": "worn"}
-    if allow_null:
-        assert field.run_validation(None) is None
-    else:
-        with pytest.raises(serializers.ValidationError):
-            field.run_validation(None)
+
+    with pytest.raises(serializers.ValidationError) as excinfo:
+        field.run_validation(None)
+
+    assert excinfo.type is serializers.ValidationError
+    assert excinfo.value.get_codes() == ["null"]
+    assert excinfo.value.detail == [field.error_messages["null"]]
+
+
+def test_a_nullable_serializer_only_choice_over_empty_label_choices_gets_no_none_member() -> None:
+    """``allow_null`` makes the field take ``None`` and still publishes no ``_None`` member.
+
+    ``allow_null`` decides whether the field takes the empty option's ``None`` label before the
+    choices are read, so the enum is the same as on the strict field.
+    """
+    field = _mood_field(allow_null=True)
+    _attr, annotation, _spec = resolve_serializer_field(field, None, "EmptyLabelX")
+    assert isinstance(annotation, type)
+    assert issubclass(annotation, Enum)
+    assert _enum_members(annotation) == {"good": "good", "worn": "worn"}
+    assert field.run_validation(None) is None
 
 
 def test_serializer_only_multiple_choice_over_empty_label_choices_keeps_a_non_null_element() -> (

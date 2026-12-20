@@ -27,7 +27,6 @@ from strawberry.schema.config import StrawberryConfig
 from django_strawberry_framework import _strawberry_patches as patches
 from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
-from tests._idioms import json_at, json_list, json_object
 
 
 def _installed_check() -> object:
@@ -136,11 +135,23 @@ class _BasketQuery:
 
 
 @pytest.mark.parametrize(
-    ("auto_camel_case", "document", "page_key"),
+    ("auto_camel_case", "document", "fruits"),
     [
-        (True, "{ basket { fruits { edges { node { name } } } } }", "edges"),
-        (True, "{ basket { fruits { pageInfo { hasNextPage } } } }", "pageInfo"),
-        (False, "{ basket { fruits { page_info { has_next_page } } } }", "page_info"),
+        (
+            True,
+            "{ basket { fruits { edges { node { name } } } } }",
+            {"edges": [{"node": {"name": "fruit-0"}}, {"node": {"name": "fruit-1"}}]},
+        ),
+        (
+            True,
+            "{ basket { fruits { pageInfo { hasNextPage } } } }",
+            {"pageInfo": {"hasNextPage": True}},
+        ),
+        (
+            False,
+            "{ basket { fruits { page_info { has_next_page } } } }",
+            {"page_info": {"has_next_page": True}},
+        ),
     ],
     ids=["edges", "page-info", "snake-page-info"],
 )
@@ -148,7 +159,7 @@ def test_a_page_selected_below_the_resolved_field_is_served(
     *,
     auto_camel_case: bool,
     document: str,
-    page_key: str,
+    fruits: dict[str, object],
 ) -> None:
     """A connection a parent's resolver builds reads the page selected a level down.
 
@@ -163,12 +174,7 @@ def test_a_page_selected_below_the_resolved_field_is_served(
 
     assert result.errors is None, result.errors
     assert _PULLED == [0, 1, 2]
-    page = json_at(result.data, "basket", "fruits", page_key)
-    if page_key == "edges":
-        names = [json_at(edge, "node", "name") for edge in json_list(page)]
-        assert names == ["fruit-0", "fruit-1"]
-    else:
-        assert list(json_object(page).values()) == [True]
+    assert result.data == {"basket": {"fruits": fruits}}
 
 
 @pytest.mark.parametrize(

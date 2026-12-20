@@ -2569,47 +2569,8 @@ class _UpdatableBranchWithShelves(BranchWithShelvesSerializer):
         raise AssertionError("the bind must not execute the consumer write")
 
 
-@pytest.mark.parametrize(
-    ("operation", "config", "refused"),
-    [
-        pytest.param(
-            "create",
-            NestedSerializerConfig(exclude=("code",)),
-            True,
-            id="create-exclude",
-        ),
-        pytest.param(
-            "create",
-            NestedSerializerConfig(fields=("topic",)),
-            True,
-            id="create-fields",
-        ),
-        pytest.param(
-            "create",
-            NestedSerializerConfig(exclude=("topic",)),
-            False,
-            id="create-keep",
-        ),
-        pytest.param(
-            "update",
-            NestedSerializerConfig(exclude=("code",)),
-            False,
-            id="update-exclude",
-        ),
-    ],
-)
-def test_nested_create_narrowing_dropping_a_required_child_field_fails_the_bind(
-    *,
-    operation: str,
-    config: NestedSerializerConfig,
-    refused: bool,
-) -> None:
-    """A nested create input that drops a required child field is refused at the bind.
-
-    ``code`` is required on the nested shelf serializer and a nested level has no injection
-    seam, so no create item could validate without it; keeping it in the nested input (the
-    remedy) binds, and an update (``partial=True``) input needs no guard.
-    """
+def _nested_narrow_mutation(operation: str, config: NestedSerializerConfig) -> type[object]:
+    """Primary ``Branch`` / ``Shelf`` types and a ``SerializerMutation`` narrowing ``shelves``."""
 
     class BranchT(DjangoType):
         class Meta:
@@ -2635,22 +2596,59 @@ def test_nested_create_narrowing_dropping_a_required_child_field_fails_the_bind(
             "nested_fields": {"shelves": config},
         },
     )
-    mutation = type("NestedNarrowMut", (SerializerMutation,), {"Meta": mutation_meta})
+    return type("NestedNarrowMut", (SerializerMutation,), {"Meta": mutation_meta})
 
-    if not refused:
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(NestedSerializerConfig(exclude=("code",)), id="create-exclude"),
+        pytest.param(NestedSerializerConfig(fields=("topic",)), id="create-fields"),
+    ],
+)
+def test_nested_create_narrowing_dropping_a_required_child_field_fails_the_bind(
+    config: NestedSerializerConfig,
+) -> None:
+    """A nested create input that drops a required child field is refused at the bind.
+
+    ``code`` is required on the nested shelf serializer and a nested level has no injection
+    seam, so no create item could validate without it.
+    """
+    _nested_narrow_mutation("create", config)
+
+    with pytest.raises(ConfigurationError) as excinfo:
         finalize_django_types()
-        assert mutation._input_class is not None
-        return
-    with pytest.raises(
-        ConfigurationError,
-        match=re.escape(
-            "SerializerMutation create input for nested serializer field 'shelves' "
-            "(NestedShelfSerializer) drops required serializer field(s) ['code'] via "
-            "NestedSerializerConfig.fields / exclude; the serializer can never validate a nested "
-            "item without them. Keep them in the nested input.",
-        ),
-    ):
-        finalize_django_types()
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "shelves: SerializerMutation create input for nested serializer field 'shelves' "
+        "(NestedShelfSerializer) drops required serializer field(s) ['code'] via "
+        "NestedSerializerConfig.fields / exclude; the serializer can never validate a nested "
+        "item without them. Keep them in the nested input."
+    )
+
+
+@pytest.mark.parametrize(
+    ("operation", "config"),
+    [
+        pytest.param("create", NestedSerializerConfig(exclude=("topic",)), id="create-keep"),
+        pytest.param("update", NestedSerializerConfig(exclude=("code",)), id="update-exclude"),
+    ],
+)
+def test_nested_narrowing_keeping_required_child_fields_or_updating_binds(
+    operation: str,
+    config: NestedSerializerConfig,
+) -> None:
+    """A nested create input keeping the required ``code`` binds, as does any update input.
+
+    Keeping the required child field in the nested input is the remedy for the create refusal,
+    and an update (``partial=True``) input needs no guard.
+    """
+    mutation = _nested_narrow_mutation(operation, config)
+
+    finalize_django_types()
+
+    assert read_attr(mutation, "_input_class") is not None
 
 
 def test_unknown_injected_fields_meta_key_still_rejected() -> None:

@@ -781,23 +781,41 @@ def _require_source(module: str) -> ModuleSource:
     return src
 
 
+def _case_facts(case: Case) -> Facts | None:
+    """The runtime facts of a fakeshop case's field, ``None`` where it names no model field."""
+    assert case.model is not None, f"{case.id}: a fakeshop case carries its model"
+    return _runtime_facts(case.model, case.field_name)
+
+
 FAKESHOP_CASES = _fakeshop_cases()
+_FAKESHOP_FACTS = [(case, _case_facts(case)) for case in FAKESHOP_CASES]
+FAKESHOP_FIELD_CASES = [(case, facts) for case, facts in _FAKESHOP_FACTS if facts is not None]
+FAKESHOP_NON_FIELD_CASES = [case for case, facts in _FAKESHOP_FACTS if facts is None]
 TEST_TREE_CASES = _test_tree_cases()
 
 
-@pytest.mark.parametrize("case", FAKESHOP_CASES, ids=[case.id for case in FAKESHOP_CASES])
-def test_fakeshop_field_annotation_agrees_with_the_field(case: Case) -> None:
+@pytest.mark.parametrize(
+    ("case", "facts"),
+    FAKESHOP_FIELD_CASES,
+    ids=[case.id for case, _facts in FAKESHOP_FIELD_CASES],
+)
+def test_fakeshop_field_annotation_agrees_with_the_field(case: Case, facts: Facts) -> None:
     src = _require_source(case.module)
     generic = _field_generic(expand(case.statement.annotation, src))
-    assert case.model is not None
-    facts = _runtime_facts(case.model, case.field_name)
-    if facts is None:
-        assert generic is None or not _is_django_field_annotation(generic, src), (
-            f"{case.id}: a field annotation on a name that is no model field"
-        )
-        return
     assert generic is not None, f"{case.id}: a model field annotated without its field generic"
     assert problems(generic, facts, _by_identity) == []
+
+
+def _is_field_annotation(case: Case) -> bool:
+    """Whether ``case``'s annotation spells a Django field generic."""
+    src = _require_source(case.module)
+    generic = _field_generic(expand(case.statement.annotation, src))
+    return generic is not None and _is_django_field_annotation(generic, src)
+
+
+def test_no_fakeshop_name_that_is_no_model_field_carries_a_field_annotation() -> None:
+    """An annotated class attribute that names no model field spells no Django field generic."""
+    assert [case.id for case in FAKESHOP_NON_FIELD_CASES if _is_field_annotation(case)] == []
 
 
 @pytest.mark.parametrize("case", TEST_TREE_CASES, ids=[case.id for case in TEST_TREE_CASES])

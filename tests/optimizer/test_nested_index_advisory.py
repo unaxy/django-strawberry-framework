@@ -1586,13 +1586,15 @@ class TestWindowColumn:
             "name",
             "owner_table",
             "attname",
+            "kept",
         ),
         [
-            pytest.param(Shelf, "books", "library_book", "shelf_id", id="reverse-fk"),
+            pytest.param(Shelf, "books", "library_book", "shelf_id", "shelf_id", id="reverse-fk"),
             pytest.param(
                 LnkParent,
                 "slug_children",
                 "products_lnkslugchild",
+                "parent_id",
                 "parent_id",
                 id="reverse-fk-to-field",
             ),
@@ -1601,23 +1603,40 @@ class TestWindowColumn:
                 "column_children",
                 "products_lnkcolumnchild",
                 "p_id",
+                "p_id",
                 id="reverse-one-column-foreign-object",
             ),
-            pytest.param(Branch, "tags", "library_taggeditem", "object_id", id="generic"),
+            pytest.param(
+                Branch,
+                "tags",
+                "library_taggeditem",
+                "object_id",
+                "object_id",
+                id="generic",
+            ),
             pytest.param(
                 _IdxMtiTagHolder,
                 "tags",
                 "tests__idxmtitagbase",
                 "object_id",
+                None,
                 id="generic-mti-child",
             ),
-            pytest.param(Book, "genres", "library_book_genres", "book_id", id="forward-m2m"),
-            pytest.param(Genre, "books", "library_book_genres", "genre_id", id="reverse-m2m"),
+            pytest.param(Book, "genres", "library_book_genres", "book_id", None, id="forward-m2m"),
+            pytest.param(
+                Genre,
+                "books",
+                "library_book_genres",
+                "genre_id",
+                None,
+                id="reverse-m2m",
+            ),
             pytest.param(
                 GlossaryTerm,
                 "categories",
                 "glossary_glossarycategorymembership",
                 "term_id",
+                None,
                 id="explicit-through-m2m",
             ),
             pytest.param(
@@ -1625,6 +1644,7 @@ class TestWindowColumn:
                 "related_terms",
                 "glossary_glossarytermlink",
                 "source_term_id",
+                None,
                 id="self-m2m-forward",
             ),
             pytest.param(
@@ -1632,6 +1652,7 @@ class TestWindowColumn:
                 "related_from",
                 "glossary_glossarytermlink",
                 "target_term_id",
+                None,
                 id="self-m2m-reverse",
             ),
             pytest.param(
@@ -1639,6 +1660,7 @@ class TestWindowColumn:
                 "tags",
                 "products_lnktagging",
                 "parent_id",
+                None,
                 id="to-field-through-forward",
             ),
             pytest.param(
@@ -1646,6 +1668,7 @@ class TestWindowColumn:
                 "parents",
                 "products_lnktagging",
                 "tag_id",
+                None,
                 id="to-field-through-reverse",
             ),
         ],
@@ -1656,8 +1679,14 @@ class TestWindowColumn:
         name: str,
         owner_table: str,
         attname: str,
+        kept: str | None,
     ) -> None:
-        """The partition resolves to a ``Col`` on its owner table, kept only on the child's."""
+        """The partition resolves to a ``Col`` on its owner table, kept only on the child's.
+
+        ``kept`` is the window column's attname where the owner table is the
+        child model's own, and ``None`` where it is another table (a through or
+        an inherited parent).
+        """
         field = _relation(model, name)
         join = classify_relation_join(field)
         assert join.windowable
@@ -1669,11 +1698,7 @@ class TestWindowColumn:
         assert resolved.target.model._meta.db_table == owner_table
         assert resolved.target.attname == attname
         partition_field = nested_planner._window_column(related_model, join.partition_expr)
-        if owner_table == related_model._meta.db_table:
-            assert partition_field is not None
-            assert partition_field.attname == attname
-        else:
-            assert partition_field is None
+        assert (partition_field.attname if partition_field is not None else None) == kept
 
     @pytest.mark.parametrize(
         ("model", "ref", "attname"),

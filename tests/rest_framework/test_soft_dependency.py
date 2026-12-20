@@ -189,12 +189,22 @@ def test_each_lazy_export_has_its_type_checking_import() -> None:
     module) reaches a consumer's checker as ``Any`` while the import still works at run time.
     """
     tree = ast.parse(Path(str(django_strawberry_framework.__file__)).read_text(encoding="utf-8"))
-    imported: dict[str, str] = {}
-    for node in tree.body:
-        if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING":
-            for statement in node.body:
-                assert isinstance(statement, ast.ImportFrom), ast.unparse(statement)
-                for alias in statement.names:
-                    assert alias.asname == alias.name, ast.unparse(statement)
-                    imported[alias.name] = "." * statement.level + (statement.module or "")
+    statements = [
+        statement
+        for node in tree.body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
+        for statement in node.body
+    ]
+    imports = [statement for statement in statements if isinstance(statement, ast.ImportFrom)]
+    assert [ast.unparse(statement) for statement in statements if statement not in imports] == []
+    assert [
+        ast.unparse(statement)
+        for statement in imports
+        if any(alias.asname != alias.name for alias in statement.names)
+    ] == []
+    imported = {
+        alias.name: "." * statement.level + (statement.module or "")
+        for statement in imports
+        for alias in statement.names
+    }
     assert imported == django_strawberry_framework._DRF_SOFT_EXPORTS

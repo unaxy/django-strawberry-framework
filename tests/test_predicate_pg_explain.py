@@ -156,57 +156,88 @@ def _top_actual_rows(qs: QuerySet[Model]) -> tuple[str, int]:
     return plan, int(top_rows.group(1))
 
 
-@pytest.mark.parametrize("shape", ["routed", "walked"])
-def test_explain_analyze_buffers_shows_no_outer_fan_out(shape: str) -> None:
-    """EXPLAIN(ANALYZE, BUFFERS) executes each emitted query with no outer multiplication.
+def _assert_no_outer_fan_out(
+    qs: QuerySet[Model],
+    production_and_oracle: tuple[list[object], list[object]],
+    *,
+    table: str,
+    correlation: str,
+    exists: int,
+) -> None:
+    """``qs`` reads only ``table`` through ``exists`` correlated ``EXISTS``; EXPLAIN rows match.
 
     The top plan node's ACTUAL row count equals both the production result count
-    and the dedup oracle, and the plan carries no ``DISTINCT``. The routed oracle
-    is the leaf invoked directly on the outer queryset, then deduplicated; the
-    walked oracle is the same lookup over the loans an anonymous viewer sees
-    (``BookType.get_queryset`` hides ``repair`` books; ``LoanType`` and
-    ``PatronType`` hide nothing), so the walked result also differs from the
-    raw-relation answer by the matches behind a hidden book.
+    and the dedup oracle, and neither the statement nor the plan carries ``DISTINCT``.
     """
-    if shape == "routed":
-        value = _seed_specimens()
-        qs = _production_qs(
-            scalar_filters.ScalarSpecimenFilter,
-            _SPECIMEN_LEAF,
-            ScalarSpecimen.objects.all(),
-            value,
-        )
-        leaf = scalar_filters.ScalarSpecimenFilter.get_filters()[_SPECIMEN_LEAF]
-        oracle_root = ScalarSpecimen.objects.all()
-    else:
-        value = _NEEDLE
-        _seed_library()
-        qs = _production_qs(library_filters.LoanFilter, _LOAN_LEAF, Loan.objects.all())
-        leaf = library_filters.LoanFilter.get_filters()[_LOAN_LEAF]
-        oracle_root = Loan.objects.exclude(book__circulation_status=Book.CirculationStatus.REPAIR)
-        raw = set(leaf.filter(Loan.objects.all(), value).values_list("pk", flat=True))
-        assert len(raw) > qs.count()
-
+    production_pks, oracle_pks = production_and_oracle
     sql = str(qs.query)
-    expected_table = ScalarSpecimen._meta.db_table if shape == "routed" else Loan._meta.db_table
-    expected_correlation = (
-        '= ("scalars_scalarspecimen"."id")'
-        if shape == "routed"
-        else '= ("library_loan"."book_id")'
-    )
     assert qs.query.distinct is False
-    assert sql.upper().count("EXISTS") == (1 if shape == "routed" else len(_LOAN_HOPS))
+    assert sql.upper().count("EXISTS") == exists
     assert "DISTINCT" not in sql.upper()
-    assert _referenced_tables(qs) == {expected_table}
-    assert expected_correlation in sql
-
-    production_pks = list(qs.values_list("pk", flat=True))
-    oracle_pks = sorted(
-        leaf.filter(oracle_root, value).distinct().values_list("pk", flat=True),
-    )
+    assert _referenced_tables(qs) == {table}
+    assert correlation in sql
     assert production_pks == oracle_pks
     assert production_pks  # the seed guarantees matches, so the proof is non-vacuous.
 
     plan, top_actual_rows = _top_actual_rows(qs)
     assert "DISTINCT" not in plan.upper()
     assert top_actual_rows == len(production_pks)
+
+
+def test_explain_analyze_buffers_shows_no_outer_fan_out_for_a_routed_leaf() -> None:
+    """EXPLAIN(ANALYZE, BUFFERS) executes a routed leaf's query with no outer multiplication.
+
+    One ``EXISTS`` correlated on the outer primary key; the oracle is the leaf
+    invoked directly on the outer queryset, then deduplicated.
+    """
+    value = _seed_specimens()
+    qs = _production_qs(
+        scalar_filters.ScalarSpecimenFilter,
+        _SPECIMEN_LEAF,
+        ScalarSpecimen.objects.all(),
+        value,
+    )
+    leaf = scalar_filters.ScalarSpecimenFilter.get_filters()[_SPECIMEN_LEAF]
+
+    production_pks = list(qs.values_list("pk", flat=True))
+    oracle_pks = sorted(
+        leaf.filter(ScalarSpecimen.objects.all(), value).distinct().values_list("pk", flat=True),
+    )
+
+    _assert_no_outer_fan_out(
+        qs,
+        (production_pks, oracle_pks),
+        table=ScalarSpecimen._meta.db_table,
+        correlation='= ("scalars_scalarspecimen"."id")',
+        exists=1,
+    )
+
+
+def test_explain_analyze_buffers_shows_no_outer_fan_out_for_a_walked_leaf() -> None:
+    """EXPLAIN(ANALYZE, BUFFERS) executes a walked leaf's query with no outer multiplication.
+
+    One ``EXISTS`` per declared hop, correlated on the link columns; the oracle
+    is the same lookup over the loans an anonymous viewer sees
+    (``BookType.get_queryset`` hides ``repair`` books; ``LoanType`` and
+    ``PatronType`` hide nothing), so the walked result also differs from the
+    raw-relation answer by the matches behind a hidden book.
+    """
+    _seed_library()
+    qs = _production_qs(library_filters.LoanFilter, _LOAN_LEAF, Loan.objects.all())
+    leaf = library_filters.LoanFilter.get_filters()[_LOAN_LEAF]
+    raw = set(leaf.filter(Loan.objects.all(), _NEEDLE).values_list("pk", flat=True))
+    assert len(raw) > qs.count()
+
+    production_pks = list(qs.values_list("pk", flat=True))
+    oracle_root = Loan.objects.exclude(book__circulation_status=Book.CirculationStatus.REPAIR)
+    oracle_pks = sorted(
+        leaf.filter(oracle_root, _NEEDLE).distinct().values_list("pk", flat=True),
+    )
+
+    _assert_no_outer_fan_out(
+        qs,
+        (production_pks, oracle_pks),
+        table=Loan._meta.db_table,
+        correlation='= ("library_loan"."book_id")',
+        exists=len(_LOAN_HOPS),
+    )

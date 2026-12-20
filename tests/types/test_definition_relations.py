@@ -190,42 +190,61 @@ def _malformed_definition(
     )
 
 
+class _UnreadableRelationFlag:
+    @property
+    def is_relation(self) -> NoReturn:
+        raise RuntimeError("relation flag exploded")
+
+
+class _UnreadableTarget:
+    is_relation = True
+
+    @property
+    def related_model(self) -> NoReturn:
+        raise RuntimeError("target exploded")
+
+
+def _exploding_field(_name: str) -> object:
+    raise RuntimeError("field exploded")
+
+
+def _unreadable_relation_flag(_name: str) -> object:
+    return _UnreadableRelationFlag()
+
+
+def _unreadable_target(_name: str) -> object:
+    return _UnreadableTarget()
+
+
+@pytest.mark.parametrize(
+    ("get_field", "message"),
+    [
+        (_exploding_field, "field exploded"),
+        (_unreadable_relation_flag, "relation flag exploded"),
+        (_unreadable_target, "target exploded"),
+    ],
+    ids=["get-field", "relation-flag", "related-model"],
+)
 def test_related_target_lookup_propagates_malformed_model_and_relation_metadata(
+    get_field: Callable[[str], object],
+    message: str,
+) -> None:
+    """Every unreadable step of the model's relation metadata propagates its own error."""
+    definition = _malformed_definition(
+        model=SimpleNamespace(_meta=SimpleNamespace(get_field=get_field)),
+    )
+
+    with pytest.raises(RuntimeError) as excinfo:
+        _ = definition.related_target_for("relation")
+
+    assert excinfo.type is RuntimeError
+    assert str(excinfo.value) == message
+
+
+def test_related_target_lookup_propagates_a_raising_registry_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every unreadable step of the target walk propagates its own error."""
-
-    class _UnreadableRelationFlag:
-        @property
-        def is_relation(self) -> NoReturn:
-            raise RuntimeError("relation flag exploded")
-
-    class _UnreadableTarget:
-        is_relation = True
-
-        @property
-        def related_model(self) -> NoReturn:
-            raise RuntimeError("target exploded")
-
-    def _exploding_field(_name: str) -> object:
-        raise RuntimeError("field exploded")
-
-    def _unreadable_relation_flag(_name: str) -> object:
-        return _UnreadableRelationFlag()
-
-    def _unreadable_target(_name: str) -> object:
-        return _UnreadableTarget()
-
-    cases = [
-        (SimpleNamespace(get_field=_exploding_field), "field exploded"),
-        (SimpleNamespace(get_field=_unreadable_relation_flag), "relation flag exploded"),
-        (SimpleNamespace(get_field=_unreadable_target), "target exploded"),
-    ]
-    for meta, message in cases:
-        definition = _malformed_definition(model=SimpleNamespace(_meta=meta))
-        with pytest.raises(RuntimeError, match=message):
-            _ = definition.related_target_for("relation")
-
+    """A registry read that raises while resolving the target type propagates its own error."""
     target = object()
     field = SimpleNamespace(is_relation=True, related_model=target)
 

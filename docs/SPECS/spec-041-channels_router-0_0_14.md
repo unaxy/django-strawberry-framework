@@ -1448,7 +1448,7 @@ assertions read as contract, not as attribute spelunking.
    `AllowedHostsOriginValidator` treats a missing origin as invalid unless
    `ALLOWED_HOSTS` contains `"*"`, [Edge cases](#edge-cases-and-constraints)). The
    `Host` directions belong to [`spec-046`][spec-046] Decision 19's own test plan,
-   not to this one; every direction here sends an allowed `Host` (`tests/test_routers.py::test_websocket_handshake_origin_directions`).
+   not to this one; every direction here sends an allowed `Host` (`tests/test_routers.py::test_websocket_handshake_with_the_matching_origin_connects`, `tests/test_routers.py::test_websocket_handshake_origin_directions`).
 10. **Schema pass-through, proven without forcing sync ORM.** The router must
     hand the consumer's schema object to the consumer unchanged, not rebuild
     it. Both halves are asserted: structurally, the mounted WebSocket route's

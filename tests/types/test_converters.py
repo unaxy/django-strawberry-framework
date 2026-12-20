@@ -2678,22 +2678,36 @@ def test_choice_bearing_generated_column_admits_blank_by_its_output_class(
     assert _column_admits_empty_string(field) is ("BLANK" in members)
 
 
+def _filter_input_scalar(field: models.Field[Never, object], _type_name: str) -> object:
+    """The scalar a filter input reads for ``field`` (a ``CharFilter`` leaf over it)."""
+    return _scalar_from_model_field(field, CharFilter(), None)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [convert_scalar, convert_field_output, _filter_input_scalar],
+    ids=["convert-scalar", "convert-field-output", "filter-input-scalar"],
+)
 @pytest.mark.parametrize(
     ("output_class", "refusal"),
     [
         pytest.param(
             models.FileField,
-            "GeneratedField GeneratedOwner.computed has a file output_field 'FileField'",
+            "GeneratedField GeneratedOwner.computed has a file output_field 'FileField'; "
+            "a database expression stores no file. Exclude the field via Meta.exclude.",
             id="file",
         ),
         pytest.param(
             models.ImageField,
-            "GeneratedField GeneratedOwner.computed has a file output_field 'ImageField'",
+            "GeneratedField GeneratedOwner.computed has a file output_field 'ImageField'; "
+            "a database expression stores no file. Exclude the field via Meta.exclude.",
             id="image",
         ),
         pytest.param(
             models.DurationField,
-            "Unsupported output_field type 'DurationField' on GeneratedField GeneratedOwner.computed",
+            "Unsupported output_field type 'DurationField' on GeneratedField "
+            "GeneratedOwner.computed. Add an entry to SCALAR_MAP or exclude this field via "
+            "Meta.exclude.",
             id="unsupported",
         ),
     ],
@@ -2701,16 +2715,20 @@ def test_choice_bearing_generated_column_admits_blank_by_its_output_class(
 def test_generated_column_refuses_an_output_no_conversion_publishes(
     output_class: type[models.Field[Never, object]],
     refusal: str,
+    read: Callable[[models.Field[Never, object], str], object],
 ) -> None:
-    """A file output and an output ``SCALAR_MAP`` lacks are refused, naming the generated field."""
+    """A file output and an output ``SCALAR_MAP`` lacks are refused, naming the generated field.
+
+    The type converters and the filter-input scalar read each refuse it.
+    """
     owner = _generated_owner(computed=_length_of_source(output_class()))
     field = _concrete_field(owner, "computed")
 
-    for read in (convert_scalar, convert_field_output):
-        with pytest.raises(ConfigurationError, match=re.escape(refusal)):
-            _ = read(field, "OwnerType")
-    with pytest.raises(ConfigurationError, match=re.escape(refusal)):
-        _ = _scalar_from_model_field(field, CharFilter(), None)
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = read(field, "OwnerType")
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == refusal
 
 
 def test_generated_array_column_routes_through_the_array_arm(

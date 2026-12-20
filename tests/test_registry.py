@@ -727,8 +727,11 @@ def test_registry_clear_allows_fresh_relay_declared_type_to_finalize() -> None:
     assert registry.is_finalized() is True
     assert registry.get(Category) is FreshCategoryNode
     assert relay.Node in FreshCategoryNode.__mro__
-    for attr in ("resolve_id", "resolve_id_attr", "resolve_nodes"):
-        assert attr in FreshCategoryNode.__dict__
+    assert [
+        attr
+        for attr in ("resolve_id", "resolve_id_attr", "resolve_nodes")
+        if attr not in FreshCategoryNode.__dict__
+    ] == []
 
 
 def test_phase_1_failure_is_atomic_and_retryable_after_missing_target_registers() -> None:

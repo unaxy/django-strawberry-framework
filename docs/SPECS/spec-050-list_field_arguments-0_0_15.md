@@ -2369,7 +2369,8 @@ here: the public field refuses it, the helper supports it. The same module pins:
 - the exported raw-list bound taking no client window, parametrized over both colors and both
   coordinates: passing `offset` or `requested_limit` is a `TypeError` from the signature, with
   the no-window call beside it still returning the policy-bounded rows
-  (`test_the_exported_raw_list_bound_takes_no_client_window`);
+  (`test_the_exported_raw_list_bound_takes_no_client_window`,
+  `test_the_exported_async_raw_list_bound_takes_no_client_window`);
 - the deadline at the bounding seam: a directly expired deadline closes a source never
   advanced (`test_bounded_rows_async_closes_a_source_the_deadline_rejects_before_any_row`),
   and a failing close raises over the resource error

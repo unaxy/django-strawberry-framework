@@ -165,17 +165,8 @@ def test_generated_name_collision_raises() -> None:
     assert 'relation_shapes = {"items": "list"}' in message
 
 
-@pytest.mark.parametrize("auto_camel_case", [True, False])
-def test_generated_name_graphql_collision_is_the_schema_converters(
-    *,
-    auto_camel_case: bool,
-) -> None:
-    """A consumer ``itemsConnection`` beside the generated ``items_connection`` is the schema's call.
-
-    The two are distinct Python names, so finalization attaches the connection;
-    the default converter names both ``itemsConnection`` and that schema's build
-    refuses the pair, naming both, while ``auto_camel_case=False`` publishes both.
-    """
+def _category_with_consumer_items_connection() -> type:
+    """A ``Query`` over a ``CategoryType`` declaring ``itemsConnection`` beside ``items``."""
     _make_type("ItemType", Item, ("id", "name", "category"))
     category_type = _make_type(
         "CategoryType",
@@ -184,22 +175,41 @@ def test_generated_name_graphql_collision_is_the_schema_converters(
         namespace_extra={"__annotations__": {"itemsConnection": str}},
     )
     finalize_django_types()
-    query_cls = strawberry.type(
+    return strawberry.type(
         type("Query", (), {"__annotations__": {"node": category_type | None}, "node": None}),
     )
-    config = strawberry_config(auto_camel_case=auto_camel_case)
 
-    if not auto_camel_case:
-        sdl = str(DjangoSchema(query=query_cls, config=config))
-        assert "itemsConnection: String!" in sdl
-        assert "items_connection(" in sdl
-        return
+
+def test_generated_name_graphql_collision_is_refused_by_the_default_converter() -> None:
+    """A consumer ``itemsConnection`` beside the generated ``items_connection`` is the schema's call.
+
+    The two are distinct Python names, so finalization attaches the connection;
+    the default converter names both ``itemsConnection`` and that schema's build
+    refuses the pair, naming both. The ``auto_camel_case=False`` schema publishing
+    both is ``test_generated_name_graphql_collision_publishes_both_without_auto_camel_case``.
+    """
+    query_cls = _category_with_consumer_items_connection()
+
     with pytest.raises(ConfigurationError) as excinfo:
-        _ = DjangoSchema(query=query_cls, config=config)
-    assert str(excinfo.value).startswith(
+        _ = DjangoSchema(query=query_cls, config=strawberry_config())
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
         "CategoryType: fields 'itemsConnection' and 'items_connection' both publish the "
-        "GraphQL field name 'itemsConnection'",
+        "GraphQL field name 'itemsConnection' under this schema's name converter, so one "
+        "would silently replace the other. Rename one, give one an explicit name=, or drop "
+        "one from the type."
     )
+
+
+def test_generated_name_graphql_collision_publishes_both_without_auto_camel_case() -> None:
+    """Under ``auto_camel_case=False`` ``itemsConnection`` and ``items_connection`` both publish."""
+    query_cls = _category_with_consumer_items_connection()
+
+    sdl = str(DjangoSchema(query=query_cls, config=strawberry_config(auto_camel_case=False)))
+
+    assert "itemsConnection: String!" in sdl
+    assert "items_connection(" in sdl
 
 
 def test_the_relation_connection_resolver_refuses_a_list_index_as_its_response_key() -> None:
@@ -700,19 +710,10 @@ def _page_info(
     return schema.config.info_class(_raw_info=raw_info, _field=field)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("strictness", ["off", "raise"])
-def test_fast_path_refuses_a_window_planned_under_other_bounds(strictness: str) -> None:
-    """A window fetched for other bounds than the page's own arguments is not served.
-
-    The rows here were fetched for ``first: 3`` (``planned``) while the page
-    asks ``first: 2``; serving them would hand back rows of a page nobody
-    asked for, so ``resolve_connection`` runs the carried per-parent fallback
-    instead. The relation is planned (its key sits in the published planned keys),
-    so that per-parent query reaches strictness only through the fallback's
-    ``force_unplanned`` report: ``"raise"`` refuses it.
-    """
-    _seed_library_books(["a", "b", "c"])
+def _consume_a_window_planned_for_three(
+    strictness: str,
+) -> tuple[type[DjangoConnection[DjangoType]], AwaitableOrValue[DjangoConnection[DjangoType]]]:
+    """Consume a ``first: 2`` page off decoy rows planned for ``first: 3`` under ``strictness``."""
     book_type = make_django_type("BookType", Book, ("id", "title"))
     finalize_django_types()
     definition = book_type.__django_strawberry_definition__
@@ -735,26 +736,56 @@ def test_fast_path_refuses_a_window_planned_under_other_bounds(strictness: str) 
         planned=PlannedWindow(ConnectionWindowBounds(offset=0, limit=3, reverse=False), None),
     )
 
-    def _consume() -> AwaitableOrValue[DjangoConnection[DjangoType]]:
-        return _consume_window(
-            connection_cls,
-            window,
-            info=info,
-            before=None,
-            after=None,
-            first=2,
-            last=None,
-            max_results=100,
-            want_count=False,
-        )
+    return connection_cls, _consume_window(
+        connection_cls,
+        window,
+        info=info,
+        before=None,
+        after=None,
+        first=2,
+        last=None,
+        max_results=100,
+        want_count=False,
+    )
 
-    if strictness == "raise":
-        with pytest.raises(OptimizerError, match="planned window unservable"):
-            _consume()
-        return
-    conn = _consume()
+
+@pytest.mark.django_db
+def test_fast_path_refuses_a_window_planned_under_other_bounds() -> None:
+    """A window fetched for other bounds than the page's own arguments is not served.
+
+    The rows here were fetched for ``first: 3`` (``planned``) while the page
+    asks ``first: 2``; serving them would hand back rows of a page nobody
+    asked for, so ``resolve_connection`` runs the carried per-parent fallback
+    instead, which serves the page's own rows.
+    """
+    _seed_library_books(["a", "b", "c"])
+
+    connection_cls, conn = _consume_a_window_planned_for_three("off")
+
     assert isinstance(conn, connection_cls)
     assert [read_attr(edge.node, "title") for edge in conn.edges] == ["a", "b"]
+
+
+@pytest.mark.django_db
+def test_fast_path_fallback_for_a_window_planned_under_other_bounds_is_refused_under_raise() -> (
+    None
+):
+    """Under ``"raise"`` the per-parent fallback for a window planned under other bounds is refused.
+
+    The relation is planned (its key sits in the published planned keys), so the
+    per-parent query of ``test_fast_path_refuses_a_window_planned_under_other_bounds``
+    reaches strictness only through the fallback's ``force_unplanned`` report.
+    """
+    _seed_library_books(["a", "b", "c"])
+
+    with pytest.raises(OptimizerError) as excinfo:
+        _ = _consume_a_window_planned_for_three("raise")
+
+    assert excinfo.type is OptimizerError
+    assert (
+        str(excinfo.value)
+        == "Unplanned N+1: books (planned window unservable; resolving per-parent)"
+    )
 
 
 # =============================================================================

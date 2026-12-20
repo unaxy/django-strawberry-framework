@@ -727,29 +727,52 @@ _PROBE_SHAPES = [
 ]
 
 
+#: ``_PROBE_SHAPES`` with each shape's mode when neither ``hasNextPage`` nor ``totalCount``
+#: is selected: a probing shape fetches nothing extra, every other shape keeps its mode.
+_PROBE_SHAPES_UNOBSERVED = [
+    pytest.param(*shape.values, unobserved, id=shape.id)
+    for shape, unobserved in zip(
+        _PROBE_SHAPES,
+        (
+            FetchMode.NONE,
+            FetchMode.NONE,
+            FetchMode.COUNTED,
+            FetchMode.CONSTANT_FALSE,
+            FetchMode.CONSTANT_FALSE,
+            FetchMode.CONSTANT_FALSE,
+        ),
+        strict=True,
+    )
+]
+
+
 @pytest.mark.parametrize(
     (
         "offset",
         "limit",
         "reverse",
         "mode",
+        "unobserved_mode",
     ),
-    _PROBE_SHAPES,
+    _PROBE_SHAPES_UNOBSERVED,
 )
 def test_fetch_mode_probes_on_plain_first_and_offset_pages_with_has_next_not_total(
     offset: int,
     limit: int | None,
     mode: FetchMode,
+    unobserved_mode: FetchMode,
     *,
     reverse: bool,
 ) -> None:
-    """Only eligible first/offset pages probe; counted and constant-false shapes keep their mode."""
+    """Only eligible first/offset pages probe; counted and constant-false shapes keep their mode.
+
+    With no observer selected a probing shape fetches nothing extra (``NONE``).
+    """
     plan = window_range_plan(offset=offset, limit=limit, reverse=reverse)
     assert plan.probe_shape is (mode is FetchMode.PROBED)
     assert plan.fetch_mode(has_next_selected=True, total_selected=False) is mode
     assert plan.fetch_mode(has_next_selected=True, total_selected=True) is FetchMode.COUNTED
-    if mode is FetchMode.PROBED:
-        assert plan.fetch_mode(has_next_selected=False, total_selected=False) is FetchMode.NONE
+    assert plan.fetch_mode(has_next_selected=False, total_selected=False) is unobserved_mode
 
 
 @pytest.mark.parametrize(
@@ -838,16 +861,38 @@ def test_probe_composes_with_marker_but_never_with_count(
     *,
     reverse: bool,
 ) -> None:
-    """Each window shape admits the count-free mode; an engaged offset probe keeps its marker."""
+    """Each window shape admits the count-free mode and engages the probe only on its shape.
+
+    ``test_an_engaged_probe_adds_marker_rows_only_past_the_first_page`` holds the marker
+    an engaged probe keeps.
+    """
     plan = window_range_plan(offset=offset, limit=limit, reverse=reverse, next_page_probe=True)
     assert_window_fetch_mode(plan, with_total_count=False)
     assert plan.next_page_probe is plan.probe_shape
-    if plan.fetch_mode(has_next_selected=True, total_selected=False) is FetchMode.PROBED:
-        if plan.plain_first_page:
-            assert plan.add_marker_rows is False
-        else:
-            assert plan.offset > 0
-            assert plan.add_marker_rows is True
+
+
+@pytest.mark.parametrize(
+    ("offset", "limit", "marker_rows"),
+    [
+        pytest.param(0, 1, False, id="first-page-one"),
+        pytest.param(0, 3, False, id="first-page-three"),
+        pytest.param(1, 1, True, id="offset-one-one"),
+        pytest.param(1, 3, True, id="offset-one-three"),
+        pytest.param(5, 1, True, id="offset-five-one"),
+        pytest.param(5, 3, True, id="offset-five-three"),
+    ],
+)
+def test_an_engaged_probe_adds_marker_rows_only_past_the_first_page(
+    offset: int,
+    limit: int,
+    *,
+    marker_rows: bool,
+) -> None:
+    """A forward bounded page probes; past the first page the probe keeps its offset marker rows."""
+    plan = window_range_plan(offset=offset, limit=limit, reverse=False, next_page_probe=True)
+    assert plan.fetch_mode(has_next_selected=True, total_selected=False) is FetchMode.PROBED
+    assert plan.plain_first_page is not marker_rows
+    assert plan.add_marker_rows is marker_rows
 
 
 @pytest.mark.parametrize("offset", [0, 5], ids=["first-page", "offset-page"])
@@ -1110,6 +1155,14 @@ _FETCH_MODE_TRIPLE = {
             FetchMode.NONE,
         ),
     ],
+    ids=[
+        "counted-total-observed",
+        "counted-first-zero",
+        "probed-offset-page",
+        "constant-false-unbounded",
+        "constant-false-reversed",
+        "none-edges-only",
+    ],
 )
 def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     plan: WindowRangePlan,
@@ -1131,11 +1184,12 @@ def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     assert (mode is FetchMode.COUNTED) is want_count
     assert (mode is FetchMode.PROBED) is want_probe
     assert not (want_count and want_probe)
-    # The mode's shared SHAPE predicates the resolver reads off the rows.
-    if want_probe:
-        assert plan.probe_shape is True
-    if want_constant_false:
-        assert plan.constant_false_shape is True
+    # The mode's shared SHAPE predicates the resolver reads off the rows: a PROBED mode
+    # implies the probe shape, a CONSTANT_FALSE mode the constant-false shape.
+    assert (
+        want_probe and not plan.probe_shape,
+        want_constant_false and not plan.constant_false_shape,
+    ) == (False, False)
 
 
 def test_has_connection_sidecar_input_ignores_strawberry_unset() -> None:

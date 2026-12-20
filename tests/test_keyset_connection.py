@@ -48,6 +48,7 @@ remain package contracts.
 """
 
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
@@ -74,6 +75,7 @@ from django_strawberry_framework.connection import (
     _WindowedConnectionRows,
 )
 from django_strawberry_framework.keyset import (
+    CursorColumn,
     CursorState,
     cursor_columns_for,
     declared_cursor_state_for_definition,
@@ -95,6 +97,9 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._info import make_info, raw_info_of
+
+if TYPE_CHECKING:
+    from graphql import GraphQLResolveInfo
 
 ISSUE_ORDER = ("-number", "id")
 
@@ -271,14 +276,24 @@ def test_backward_args_over_a_window_wrapper_fall_back_to_the_keyset_slicer() ->
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("seek", [False, True], ids=["first-page", "after-page"])
-def test_keyset_window_without_a_published_vocabulary_is_served_per_parent(*, seek: bool) -> None:
+@pytest.mark.parametrize(
+    ("seek", "expected_titles"),
+    [(False, ["i3", "i2"]), (True, ["i2", "i1"])],
+    ids=["first-page", "after-page"],
+)
+def test_keyset_window_without_a_published_vocabulary_is_served_per_parent(
+    expected_titles: list[str],
+    *,
+    seek: bool,
+) -> None:
     """A keyset wrapper carrying no planned vocabulary never mints from its rows.
 
     The window rows (one decoy row here) were ordered and sought under a
     vocabulary the resolver cannot see, so the fallback queryset runs through
     the keyset slicer instead, on a first page and on an ``after:`` page alike,
-    even where the window could serve the forward page.
+    even where the window could serve the forward page. Two guards in
+    ``connection.py``'s window read hold this in series: no published
+    vocabulary derives no bounds, and a wrapper carrying no plan serves no window.
     """
     issue_type = _make_issue_type("KeysetUnpublishedWindowNode")
     finalize_django_types()
@@ -308,7 +323,7 @@ def test_keyset_window_without_a_published_vocabulary_is_served_per_parent(*, se
     assert isinstance(connection_payload, DjangoConnection)
     nodes = [edge.node for edge in connection_payload.edges]
     titles = [node.title for node in nodes if isinstance(node, Issue)]
-    assert titles == (["i2", "i1"] if seek else ["i3", "i2"])
+    assert titles == expected_titles
     assert len(nodes) == 2
 
 
@@ -495,6 +510,7 @@ def test_resolve_order_path_field_arms(
     expected_name: str | None,
     shape: str,
 ) -> None:
+    """Each arm resolves the order path to its terminal field, or ``None`` where it may not order."""
     if shape != "real":
         field = SimpleNamespace(
             is_relation=shape == "detached",
@@ -511,11 +527,7 @@ def test_resolve_order_path_field_arms(
 
         monkeypatch.setattr(model._meta, "get_field", _field)
     resolved = _resolve_order_path_field(model, path)
-    if expected_name is None:
-        assert resolved is None
-    else:
-        assert resolved is not None
-        assert resolved.name == expected_name
+    assert (resolved.name if resolved is not None else None) == expected_name
 
 
 def test_resolve_order_path_field_accepts_mti_parent_link() -> None:
@@ -531,66 +543,97 @@ def test_resolve_order_path_field_accepts_mti_parent_link() -> None:
 # =============================================================================
 
 
-@pytest.mark.parametrize(
-    ("arguments", "expected"),
-    [
-        ({"first": 2}, "plain-window"),
-        ({"first": 2, "after": "minted"}, "seek-window"),
-        ({"first": -1}, "invalid"),
-        ({"before": "garbage", "last": 2}, "invalid"),
-        ({"after": "garbage", "last": 2}, "invalid"),
-        ({"first": 2, "after": "garbage"}, "invalid"),
-        ({"last": 2}, "fallback"),
-    ],
-    ids=[
-        "forward",
-        "after",
-        "negative-first",
-        "bad-before-backward",
-        "bad-after-backward",
-        "bad-after-forward",
-        "valid-backward-fallback",
-    ],
-)
-def test_keyset_window_slice_from_arguments_arms(
-    arguments: dict[str, object],
-    expected: str,
-) -> None:
-    """The private adapter distinguishes a seek, invalid arguments and the fallback signal."""
+def _slice_vocabulary() -> tuple[tuple[CursorColumn, ...], str, "GraphQLResolveInfo[object]"]:
+    """The declared keyset columns and fingerprint of an issue type, and a capped ``info``."""
     issue_type = _make_issue_type("KeysetWalkerSliceNode")
     finalize_django_types()
     state = declared_cursor_state_for_definition(issue_type.__django_strawberry_definition__)
     assert state is not None
-    columns, fingerprint = state.columns, state.fingerprint
     info = raw_info_of(make_info(config=StrawberryConfig(relay_max_results=100)))
-    resolved_arguments = dict(arguments)
-    if arguments.get("after") == "minted":
-        # Encoding reads only the scalar carrier values; this probe needs no saved row.
-        issue = Issue(pk=17, periodical_id=1, number=1, title="one")
-        resolved_arguments["after"] = encode_keyset_cursor(columns, issue, fingerprint=fingerprint)
-    if expected == "fallback":
-        with pytest.raises(UnwindowableConnection):
-            _keyset_window_slice_from_arguments(
-                resolved_arguments,
-                info,
-                columns=columns,
-                fingerprint=fingerprint,
-            )
-        return
+    return state.columns, state.fingerprint, info
+
+
+def test_keyset_window_slice_from_arguments_plans_a_plain_window_for_a_forward_page() -> None:
+    """``first`` alone is a forward window from the start with no seek."""
+    columns, fingerprint, info = _slice_vocabulary()
+
     sliced = _keyset_window_slice_from_arguments(
-        resolved_arguments,
+        {"first": 2},
         info,
         columns=columns,
         fingerprint=fingerprint,
     )
-    if expected == "invalid":
-        assert sliced is None
-        return
+
     assert sliced is not None
     window, seek = sliced
     assert (window.offset, window.limit, window.reverse) == (0, 2, False)
-    if expected == "plain-window":
-        assert seek is None
-    else:
-        assert seek is not None
-        assert seek.cursor.values == (1, 17)
+    assert seek is None
+
+
+def test_keyset_window_slice_from_arguments_seeks_after_a_minted_cursor() -> None:
+    """``first`` + a minted ``after`` is the same forward window seeking past the cursor's values."""
+    columns, fingerprint, info = _slice_vocabulary()
+    # Encoding reads only the scalar carrier values; this probe needs no saved row.
+    issue = Issue(pk=17, periodical_id=1, number=1, title="one")
+    after = encode_keyset_cursor(columns, issue, fingerprint=fingerprint)
+
+    sliced = _keyset_window_slice_from_arguments(
+        {"first": 2, "after": after},
+        info,
+        columns=columns,
+        fingerprint=fingerprint,
+    )
+
+    assert sliced is not None
+    window, seek = sliced
+    assert (window.offset, window.limit, window.reverse) == (0, 2, False)
+    assert seek is not None
+    assert seek.cursor.values == (1, 17)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"first": -1},
+        {"before": "garbage", "last": 2},
+        {"after": "garbage", "last": 2},
+        {"first": 2, "after": "garbage"},
+    ],
+    ids=[
+        "negative-first",
+        "bad-before-backward",
+        "bad-after-backward",
+        "bad-after-forward",
+    ],
+)
+def test_keyset_window_slice_from_arguments_answers_none_for_invalid_arguments(
+    arguments: dict[str, object],
+) -> None:
+    """Arguments the page itself refuses plan no window, leaving the refusal to the resolver."""
+    columns, fingerprint, info = _slice_vocabulary()
+
+    sliced = _keyset_window_slice_from_arguments(
+        arguments,
+        info,
+        columns=columns,
+        fingerprint=fingerprint,
+    )
+
+    assert sliced is None
+
+
+def test_keyset_window_slice_from_arguments_signals_the_fallback_for_a_valid_backward_page() -> (
+    None
+):
+    """A valid ``last`` page has no forward window, so the adapter signals the per-parent fallback."""
+    columns, fingerprint, info = _slice_vocabulary()
+
+    with pytest.raises(UnwindowableConnection) as excinfo:
+        _keyset_window_slice_from_arguments(
+            {"last": 2},
+            info,
+            columns=columns,
+            fingerprint=fingerprint,
+        )
+
+    assert excinfo.type is UnwindowableConnection

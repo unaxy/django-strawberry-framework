@@ -115,25 +115,29 @@ def test_verdict_is_evidence_only_when_root_rows_grew(
     assert count_queries.rows_grew(root_rows) is grew
 
 
+def test_cardinalities_parse_sorted(count_queries: _CountQueries) -> None:
+    """The parser sorts positive distinct cells."""
+    assert count_queries.parse_cardinalities("30,2,10") == [2, 10, 30]
+
+
 @pytest.mark.parametrize(
     ("value", "error"),
     [
-        pytest.param("30,2,10", None, id="sorted"),
-        pytest.param("0,2", "positive", id="zero"),
-        pytest.param("2,2,10", "distinct", id="repeated"),
+        pytest.param("0,2", "cardinalities must be positive, got [0, 2]", id="zero"),
+        pytest.param("2,2,10", "cardinalities must be distinct, got [2, 2, 10]", id="repeated"),
     ],
 )
-def test_cardinalities_parse_sorted_and_refuse_zero_or_repeats(
+def test_cardinalities_refuse_zero_or_repeats(
     count_queries: _CountQueries,
     value: str,
-    error: str | None,
+    error: str,
 ) -> None:
-    """The parser sorts positive distinct cells and independently rejects each invalid shape."""
-    if error is None:
-        assert count_queries.parse_cardinalities(value) == [2, 10, 30]
-    else:
-        with pytest.raises(ValueError, match=error):
-            count_queries.parse_cardinalities(value)
+    """The parser independently rejects a zero cell and a repeated one, naming the sorted list."""
+    with pytest.raises(ValueError, match=r"^cardinalities must be ") as excinfo:
+        count_queries.parse_cardinalities(value)
+
+    assert excinfo.type is ValueError
+    assert str(excinfo.value) == error
 
 
 def _report(

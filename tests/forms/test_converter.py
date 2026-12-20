@@ -348,17 +348,21 @@ def test_form_field_required_column_backed_variations(
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected"),
+    ("kind", "expected", "annotation"),
     [
-        pytest.param("single", RELATION_SINGLE, id="model-choice"),
-        pytest.param("multi", RELATION_MULTI, id="model-multiple-choice"),
-        pytest.param("file", FILE, id="file"),
-        pytest.param("image", FILE, id="image"),
-        pytest.param("scalar-list", SCALAR, id="multiple-choice"),
+        pytest.param("single", RELATION_SINGLE, None, id="model-choice"),
+        pytest.param("multi", RELATION_MULTI, None, id="model-multiple-choice"),
+        pytest.param("file", FILE, None, id="file"),
+        pytest.param("image", FILE, None, id="image"),
+        pytest.param("scalar-list", SCALAR, list[str], id="multiple-choice"),
     ],
 )
-def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str) -> None:
-    """A supported field subclass keeps the converter's precheck kind."""
+def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str, annotation: object) -> None:
+    """A supported field subclass keeps the converter's precheck kind and its annotation.
+
+    A relation or file kind carries no scalar annotation; a ``MultipleChoiceField``
+    subclass is the ``list[str]`` scalar its base converts to.
+    """
 
     class CustomModelChoiceField(forms.ModelChoiceField[models.Model]):
         pass
@@ -383,9 +387,7 @@ def test_custom_subclasses_of_precheck_kinds(kind: str, expected: str) -> None:
         "scalar-list": CustomMultipleChoiceField(),
     }
     conversion = convert_form_field(fields[kind])
-    assert conversion.kind == expected
-    if kind == "scalar-list":
-        assert conversion.annotation == list[str]
+    assert (conversion.kind, conversion.annotation) == (expected, annotation)
 
 
 @pytest.mark.parametrize(

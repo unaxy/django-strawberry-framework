@@ -65,13 +65,15 @@ def test_a_clone_and_real_linked_worktrees_take_their_shared_checkouts_lock(
     harness = tmp_path / "harness" / "wt"
     for worktree in (inside, harness):
         _git(shared, "worktree", "add", "-q", "--detach", str(worktree))
-    for checkout in (
+    checkouts = (
         shared,
         clone,
         inside,
         harness,
-    ):
-        assert _locks.pytest_lock_path(checkout) == _lock_of(shared), checkout
+    )
+    assert {checkout: _locks.pytest_lock_path(checkout) for checkout in checkouts} == {
+        checkout: _lock_of(shared) for checkout in checkouts
+    }
 
 
 def test_a_clone_under_a_linked_worktree_takes_the_worktrees_shared_lock(
@@ -94,13 +96,16 @@ def test_a_clone_under_a_linked_worktree_takes_the_worktrees_shared_lock(
 def test_a_checkout_under_an_unrelated_work_folder_takes_its_own_lock(tmp_path: Path) -> None:
     """A scratch repository in evidence, or a test's temp folder under ``.work``, is no copy."""
     shared = _repo(tmp_path / "shared")
-    for scratch in (
+    scratches = (
         shared / ".work" / "evidence" / "fix-x" / "repo",
         tmp_path / ".work" / "pytest-of-me" / "repo",
         shared / ".work" / "clones" / "fix-x" / "tests",
-    ):
+    )
+    for scratch in scratches:
         scratch.mkdir(parents=True)
-        assert _locks.pytest_lock_path(scratch) == _lock_of(scratch)
+    assert {scratch: _locks.pytest_lock_path(scratch) for scratch in scratches} == {
+        scratch: _lock_of(scratch) for scratch in scratches
+    }
 
 
 def test_a_clone_folder_with_no_git_above_its_work_folder_is_its_own(tmp_path: Path) -> None:

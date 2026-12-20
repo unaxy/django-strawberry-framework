@@ -21,6 +21,7 @@ empty-input no-ops live in ``examples/fakeshop/test_query/test_library_api.py``,
 import ast
 import copy
 import types
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
@@ -84,10 +85,13 @@ def test_permission_facade_methods_are_single_sourced_on_the_mixin() -> None:
     Live HTTP fires those methods (products/library permission rows); this pin
     is the construction fact that FilterSet and OrderSet did not re-copy them.
     """
-    for name in _SHARED_PERMISSION_METHODS:
-        mixin_fn = _unbound(ActiveInputPermissionMixin, name)
-        assert _unbound(FilterSet, name) is mixin_fn
-        assert _unbound(OrderSet, name) is mixin_fn
+    copies = [
+        (family.__name__, name)
+        for name in _SHARED_PERMISSION_METHODS
+        for family in (FilterSet, OrderSet)
+        if _unbound(family, name) is not _unbound(ActiveInputPermissionMixin, name)
+    ]
+    assert copies == []
 
 
 def test_permission_family_config_stays_on_each_set_class() -> None:
@@ -141,8 +145,8 @@ def test_sets_mixins_all_exports_are_complete() -> None:
     definitions and assignments. The AST check excludes imported names.
     """
     assert "should_cache_expansion" in sm.__all__
-    for symbol in sm.__all__:
-        assert hasattr(sm, symbol), f"Symbol {symbol!r} in __all__ but not in sets_mixins"
+    unresolved = [symbol for symbol in sm.__all__ if not hasattr(sm, symbol)]
+    assert unresolved == [], f"Symbols in __all__ but not in sets_mixins: {unresolved}"
     module_defined: set[str] = set()
     for node in ast.parse(Path(sm.__file__).read_text(encoding="utf-8")).body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
@@ -389,19 +393,22 @@ def test_related_set_target_mixin_gates_resolved_targets_at_the_seam() -> None:
     assert validated == [_FamilyTarget, _Hostile]
 
 
-def test_resolved_target_reuses_successful_validation() -> None:
-    """Warm reads and deep copies reuse a success, while substitutions are still checked."""
+class _GateTarget:
+    pass
 
-    class _GateTarget:
-        pass
 
-    class _GateOther:
-        pass
+class _GateOther:
+    pass
 
-    class _GateHostile:
-        pass
 
-    validations: list[object] = []
+class _GateHostile:
+    pass
+
+
+def _gate_counting_family(
+    validations: list[object],
+) -> Callable[[object], RelatedSetTargetMixin[object]]:
+    """A related-set family recording every target its gate validates, refusing ``_GateHostile``."""
 
     class _GateCounting(RelatedSetTargetMixin[object]):
         _target_attr = "_target"
@@ -418,13 +425,19 @@ def test_resolved_target_reuses_successful_validation() -> None:
             assert isinstance(resolved, type)
             return resolved
 
+    return _GateCounting
+
+
+def test_resolved_target_reuses_successful_validation() -> None:
+    """Warm reads and deep copies reuse a success, while a substituted target is checked once."""
+    validations: list[object] = []
     resolutions: list[None] = []
 
     def target() -> type[_GateTarget]:
         resolutions.append(None)
         return _GateTarget
 
-    item = _GateCounting(target)
+    item = _gate_counting_family(validations)(target)
     assert item._resolved_target() is _GateTarget
     assert item._resolved_target() is _GateTarget
     replica = copy.deepcopy(item)
@@ -438,16 +451,23 @@ def test_resolved_target_reuses_successful_validation() -> None:
     assert item._resolved_target() is _GateTarget
     assert validations == [_GateTarget, _GateOther]
 
+
+def test_resolved_target_validates_a_refused_substitution_again_on_every_read() -> None:
+    """A substituted target the gate refuses is never cached: each read validates and refuses it."""
+    validations: list[object] = []
+    item = _gate_counting_family(validations)(_GateTarget)
+    assert item._resolved_target() is _GateTarget
+    replica = copy.deepcopy(item)
     replica._set_target(_GateHostile)
-    for _ in range(2):
-        with pytest.raises(ConfigurationError, match="gate hostile"):
-            replica._resolved_target()
-    assert validations == [
-        _GateTarget,
-        _GateOther,
-        _GateHostile,
-        _GateHostile,
-    ]
+
+    with pytest.raises(ConfigurationError) as first:
+        replica._resolved_target()
+    with pytest.raises(ConfigurationError) as second:
+        replica._resolved_target()
+
+    assert (first.type, str(first.value)) == (ConfigurationError, "gate hostile")
+    assert (second.type, str(second.value)) == (ConfigurationError, "gate hostile")
+    assert validations == [_GateTarget, _GateHostile, _GateHostile]
 
 
 def test_both_families_supply_their_own_family_class() -> None:

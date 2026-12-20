@@ -511,8 +511,10 @@ def test_the_stream_hook_masks_a_frame_in_place_and_passes_an_incremental_frame(
     incremental = SubsequentIncrementalExecutionResult(has_next=False)
     extension = DjangoErrorPolicyExtension()
 
-    for frame in (incremental, maskable):
-        assert list(extension.on_stream_result(frame)) == [None]
+    assert [list(extension.on_stream_result(frame)) for frame in (incremental, maskable)] == [
+        [None],
+        [None],
+    ]
 
     assert incremental == SubsequentIncrementalExecutionResult(has_next=False)
     assert maskable.errors is not None

@@ -83,12 +83,11 @@ def test_classify_channels_websocket_scope() -> None:
 
 
 @pytest.mark.parametrize(
-    "scope_type",
-    [None, "lifespan", "sse"],
+    "scope",
+    [{}, {"type": "lifespan"}, {"type": "sse"}],
     ids=["none", "lifespan", "sse"],
 )
-def test_classify_rejects_missing_or_unknown_scope_type(scope_type: str | None) -> None:
-    scope = {} if scope_type is None else {"type": scope_type}
+def test_classify_rejects_missing_or_unknown_scope_type(scope: dict[str, str]) -> None:
     with pytest.raises(ConfigurationError, match="unsupported `type`"):
         classify_transport(_adapter(scope))
 

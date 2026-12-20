@@ -41,14 +41,21 @@ def test_a_raising_factory_propagates_its_own_exception() -> None:
 
 
 @pytest.mark.parametrize(
-    "value",
+    ("value", "passes_isinstance"),
     [
-        pytest.param(object(), id="ordinary-object"),
-        pytest.param(ClaimsClass(_LAZY_OBJECT), id="claims-lazy-object"),
+        pytest.param(object(), False, id="ordinary-object"),
+        pytest.param(ClaimsClass(_LAZY_OBJECT), True, id="claims-lazy-object"),
     ],
 )
-def test_a_value_that_is_not_a_django_lazy_proxy_comes_back_unchanged(value: object) -> None:
-    """Only Django's own proxy is unwrapped; a ``__class__``-forwarding stand-in is not."""
-    if type(value) is ClaimsClass:
-        assert isinstance(value, _LAZY_OBJECT)
+def test_a_value_that_is_not_a_django_lazy_proxy_comes_back_unchanged(
+    value: object,
+    *,
+    passes_isinstance: bool,
+) -> None:
+    """Only Django's own proxy is unwrapped; a ``__class__``-forwarding stand-in is not.
+
+    The stand-in passes ``isinstance(value, LazyObject)``, so only a read of the real
+    class tells it apart.
+    """
+    assert isinstance(value, _LAZY_OBJECT) is passes_isinstance
     assert unwrap_lazy_object(value) is value
