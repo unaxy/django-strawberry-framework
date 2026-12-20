@@ -349,6 +349,25 @@ def _malformed_json_graphql_view(
     return view(request, *args, **kwargs)
 
 
+#: The two inner middlewares that stamp a ``Content-Encoding`` value, with the value.
+_ENCODING_STAMPS = pytest.mark.parametrize(
+    ("encoding_middleware", "encoding"),
+    [
+        (f"{__name__}.{_StampGzipContentEncodingMiddleware.__qualname__}", "gzip"),
+        (f"{__name__}.{_StampBrotliContentEncodingMiddleware.__qualname__}", "br"),
+    ],
+    ids=["gzip", "br"],
+)
+
+
+def _assert_unencoded_operation_is_injected() -> None:
+    """The positive control: without the stamp, the named operation carries the panel payload."""
+    seed_data(1)
+    control_response = _post_graphql(Client(), _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
+    assert control_response.status_code == 200
+    _assert_injected_panel_payload(response_json(control_response))
+
+
 @pytest.mark.django_db
 class TestToolbarPresent:
     """The toolbar-present group: real ``/graphql/`` traffic under ``DEBUG=True``."""
@@ -514,52 +533,54 @@ class TestToolbarPresent:
         assert "debugToolbar" not in body
 
     @pytest.mark.usefixtures("toolbar_client")
-    @pytest.mark.parametrize(
-        ("encoding_middleware", "encoding"),
-        [
-            (f"{__name__}.{_StampGzipContentEncodingMiddleware.__qualname__}", "gzip"),
-            (f"{__name__}.{_StampBrotliContentEncodingMiddleware.__qualname__}", "br"),
-        ],
-        ids=["gzip", "br"],
-    )
-    @pytest.mark.parametrize(
-        "kind",
-        ["html", "json"],
-        ids=["graphiql_html_append", "operation_json_injection"],
-    )
-    def test_encoded_response_gets_no_package_mutation(
+    @_ENCODING_STAMPS
+    def test_an_encoded_graphiql_html_response_gets_no_package_append(
         self,
         encoding_middleware: str,
         encoding: str,
-        kind: str,
     ) -> None:
-        """A ``Content-Encoding`` header skips both package mutation sites.
+        """A ``Content-Encoding`` header skips the GraphiQL HTML append.
 
         The stamp middleware is INNER (appended after the toolbar) so the
         toolbar's response pass sees the header. Bodies stay uncompressed so
         the assertion can read them; the guard keys on the header, not on
         gzip bytes. ``Client()`` is built inside the ``MIDDLEWARE`` override
-        because the handler caches its chain on first request.
+        because the handler caches its chain on first request. The operation
+        JSON site is ``test_an_encoded_operation_json_response_gets_no_package_injection``.
         """
-        seed_data(1)
-        control_response = _post_graphql(Client(), _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
-        assert control_response.status_code == 200
-        _assert_injected_panel_payload(response_json(control_response))
+        _assert_unencoded_operation_is_injected()
 
         with override_settings(MIDDLEWARE=[*middleware(), encoding_middleware]):
-            client = Client()
-            if kind == "html":
-                response = client.get("/graphql/", HTTP_ACCEPT="text/html")
-                assert response.status_code == 200
-                assert _TEMPLATE_MARKER not in response.content.decode()
-                assert b"debugToolbar" not in response.content
-            else:
-                response = _post_graphql(client, _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
-                assert response.status_code == 200
-                payload = response_json(response)
-                assert json_at(payload, "data", "allItems", "edges")
-                assert "debugToolbar" not in payload
-            assert response["Content-Encoding"] == encoding
+            response = Client().get("/graphql/", HTTP_ACCEPT="text/html")
+
+        assert response.status_code == 200
+        assert _TEMPLATE_MARKER not in response.content.decode()
+        assert b"debugToolbar" not in response.content
+        assert response["Content-Encoding"] == encoding
+
+    @pytest.mark.usefixtures("toolbar_client")
+    @_ENCODING_STAMPS
+    def test_an_encoded_operation_json_response_gets_no_package_injection(
+        self,
+        encoding_middleware: str,
+        encoding: str,
+    ) -> None:
+        """A ``Content-Encoding`` header skips the operation JSON injection.
+
+        Same inner stamp as
+        ``test_an_encoded_graphiql_html_response_gets_no_package_append``; the
+        operation still answers its data, with no ``debugToolbar`` member.
+        """
+        _assert_unencoded_operation_is_injected()
+
+        with override_settings(MIDDLEWARE=[*middleware(), encoding_middleware]):
+            response = _post_graphql(Client(), _TOOLBAR_ITEMS_QUERY, "ToolbarItems")
+
+        assert response.status_code == 200
+        payload = response_json(response)
+        assert json_at(payload, "data", "allItems", "edges")
+        assert "debugToolbar" not in payload
+        assert response["Content-Encoding"] == encoding
 
     def test_unrelated_json_view_body_is_never_mutated(self, toolbar_client: Client) -> None:
         """Non-Strawberry ``application/json`` bodies are not injected into.

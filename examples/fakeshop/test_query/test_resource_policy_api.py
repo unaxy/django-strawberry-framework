@@ -1205,6 +1205,24 @@ def _post(
     )
 
 
+def _post_async(
+    mount: str,
+    query: str,
+    variables: Mapping[str, object] | None = None,
+) -> JSONObject:
+    """POST one GraphQL document through ``AsyncTestClient`` and return the parsed envelope."""
+    response = _await_response(
+        AsyncTestClient().query(
+            query,
+            variables=variables,
+            assert_no_errors=False,
+            url=mount,
+        ),
+    )
+    assert response.response.status_code == 200, response.response.content
+    return response_json(response.response)
+
+
 def _rejection(payload: JSONObject) -> JSONObject:
     """Return the single resource rejection in ``payload``, asserting its shape.
 
@@ -1219,6 +1237,33 @@ def _rejection(payload: JSONObject) -> JSONObject:
     extensions = json_object(errors, 0, "extensions")
     assert extensions["code"] == RESOURCE_LIMIT_ERROR_CODE, extensions
     return extensions
+
+
+def _refusal_envelope(
+    bound: str,
+    detail: str,
+    *,
+    charged: int,
+    limit: int,
+) -> JSONObject:
+    """The whole envelope of one resource refusal: no data and one error naming the bound."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    f"Request exceeds the {bound} resource bound: {detail} "
+                    f"({charged} charged, {limit} allowed)."
+                ),
+                "extensions": {
+                    "code": RESOURCE_LIMIT_ERROR_CODE,
+                    "bound": bound,
+                    "limit": limit,
+                    "charged": charged,
+                },
+            },
+        ],
+    }
 
 
 def _no_rejection(payload: JSONObject) -> None:
@@ -1373,21 +1418,34 @@ def test_a_name_over_the_name_bound_is_rejected_before_the_parse() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("spreads", [5, 6], ids=["within-bound", "one-over"])
-def test_selections_are_charged_after_fragment_expansion(spreads: int) -> None:
-    """Every unaliased fragment spread charges its fields independently of alias limits."""
-    query = "{ allLibraryGenres { %s } } fragment F on GenreType { name id }" % " ".join(
+def _genre_spreads(spreads: int) -> str:
+    """``allLibraryGenres`` selecting ``spreads`` copies of a two-field fragment."""
+    return "{ allLibraryGenres { %s } } fragment F on GenreType { name id }" % " ".join(
         ["...F"] * spreads,
     )
-    payload = _post("/rp-shape/", query)
-    if spreads == 5:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {"allLibraryGenres": []}
-    else:
-        extensions = _rejection(payload)
-        assert extensions["bound"] == "max_selections"
-        assert extensions["charged"] == MAX_SELECTIONS + 1
+
+
+@pytest.mark.django_db
+def test_fragment_spreads_under_the_selection_bound_execute() -> None:
+    """Five spreads of a two-field fragment expand to eleven selections and execute.
+
+    One more spread is refused by ``test_selections_are_charged_after_fragment_expansion``.
+    """
+    payload = _post("/rp-shape/", _genre_spreads(5))
+    assert "errors" not in payload, payload
+    assert payload["data"] == {"allLibraryGenres": []}
+
+
+@pytest.mark.django_db
+def test_selections_are_charged_after_fragment_expansion() -> None:
+    """Every unaliased fragment spread charges its fields independently of alias limits."""
+    payload = _post("/rp-shape/", _genre_spreads(6))
+    assert payload == _refusal_envelope(
+        "max_selections",
+        "the document selects more fields after fragment expansion than the policy allows",
+        charged=MAX_SELECTIONS + 1,
+        limit=MAX_SELECTIONS,
+    ), payload
 
 
 def _doubling_fragments(depth: int, leaf: str) -> str:
@@ -1421,22 +1479,30 @@ def test_a_fragment_chain_selecting_no_field_is_charged_per_fragment_entered(lea
     assert extensions["charged"] == MAX_SELECTIONS + 1
 
 
-@pytest.mark.parametrize(
-    "count",
-    [MAX_SELECTIONS, MAX_SELECTIONS + 1],
-    ids=["at-bound", "one-over"],
-)
-def test_a_directive_does_not_hide_a_selection_from_accounting(count: int) -> None:
+def _skipped_typenames(count: int) -> str:
+    """``count`` unaliased ``__typename`` selections, each skipped."""
+    return "{ %s }" % " ".join(["__typename @skip(if: true)"] * count)
+
+
+def test_skipped_selections_at_the_selection_bound_execute() -> None:
+    """``MAX_SELECTIONS`` skipped unaliased fields spend no alias count and execute.
+
+    One more is refused by ``test_a_directive_does_not_hide_a_selection_from_accounting``.
+    """
+    payload = _post("/rp-shape/", _skipped_typenames(MAX_SELECTIONS))
+    assert "errors" not in payload, payload
+    assert payload["data"] == {}
+
+
+def test_a_directive_does_not_hide_a_selection_from_accounting() -> None:
     """Skipped unaliased fields still charge selection count without spending alias count."""
-    fields = " ".join(["__typename @skip(if: true)"] * count)
-    payload = _post("/rp-shape/", "{ %s }" % fields)
-    if count == MAX_SELECTIONS:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {}
-    else:
-        extensions = _rejection(payload)
-        assert extensions["bound"] == "max_selections"
-        assert extensions["charged"] == MAX_SELECTIONS + 1
+    payload = _post("/rp-shape/", _skipped_typenames(MAX_SELECTIONS + 1))
+    assert payload == _refusal_envelope(
+        "max_selections",
+        "the document selects more fields after fragment expansion than the policy allows",
+        charged=MAX_SELECTIONS + 1,
+        limit=MAX_SELECTIONS,
+    ), payload
 
 
 def test_the_same_field_under_many_aliases_is_charged_once_per_alias() -> None:
@@ -1591,26 +1657,22 @@ def test_an_explicit_small_page_narrows_the_collection_cost() -> None:
     client = Client()
     client.force_login(get_user_model().objects.get(username="staff_1"))
     categories = list(products_models.Category.objects.order_by("name")[:2])
-    expected: list[JSONObject] = []
+    pages: list[tuple[str, list[str]]] = []
     for category in categories:
         products_models.Category.objects.filter(pk=category.pk).update(is_private=False)
         products_models.Item.objects.filter(category=category).update(is_private=False)
-        names = [
-            item.name
-            for item in products_models.Item.objects.filter(category=category).order_by(
-                "name",
-                "pk",
-            )
-        ]
-        assert len(names) > 2
-        expected.append(
-            {
-                "node": {
-                    "name": category.name,
-                    "itemsConnection": {"edges": [{"node": {"name": name}} for name in names[:2]]},
-                },
+        items = products_models.Item.objects.filter(category=category).order_by("name", "pk")
+        pages.append((category.name, [item.name for item in items]))
+    assert [category for category, names in pages if len(names) <= 2] == [], pages
+    expected: list[JSONObject] = [
+        {
+            "node": {
+                "name": category,
+                "itemsConnection": {"edges": [{"node": {"name": name}} for name in names[:2]]},
             },
-        )
+        }
+        for category, names in pages
+    ]
     payload = _post(
         "/rp-cost/",
         (
@@ -1640,26 +1702,22 @@ def test_a_page_size_the_name_converter_renamed_narrows_the_collection_cost() ->
     client = Client()
     client.force_login(get_user_model().objects.get(username="staff_1"))
     categories = list(products_models.Category.objects.order_by("name")[:2])
-    expected: list[JSONObject] = []
+    pages: list[tuple[str, list[str]]] = []
     for category in categories:
         products_models.Category.objects.filter(pk=category.pk).update(is_private=False)
         products_models.Item.objects.filter(category=category).update(is_private=False)
-        names = [
-            item.name
-            for item in products_models.Item.objects.filter(category=category).order_by(
-                "name",
-                "pk",
-            )
-        ]
-        assert len(names) > 2
-        expected.append(
-            {
-                "entry": {
-                    "name": category.name,
-                    "itemsConnection": {"rows": [{"entry": {"name": name}} for name in names[:2]]},
-                },
+        items = products_models.Item.objects.filter(category=category).order_by("name", "pk")
+        pages.append((category.name, [item.name for item in items]))
+    assert [category for category, names in pages if len(names) <= 2] == [], pages
+    expected: list[JSONObject] = [
+        {
+            "entry": {
+                "name": category,
+                "itemsConnection": {"rows": [{"entry": {"name": name}} for name in names[:2]]},
             },
-        )
+        }
+        for category, names in pages
+    ]
     payload = _post(
         "/rp-cost-renamed/",
         (
@@ -1925,47 +1983,73 @@ def _membership_default_query(gid: str, width: int) -> str:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "width",
-    [MAX_MEMBERSHIP, MAX_MEMBERSHIP + 1],
-    ids=["at-bound", "over-bound"],
-)
-def test_variable_default_value_in_operation_header_is_rejected_when_omitted(width: int) -> None:
-    """Omission charges the real default; its legal boundary actually returns the matching row."""
+def _post_omitting_the_membership_default(width: int) -> JSONObject:
+    """Post ``_membership_default_query`` at ``width`` with its variable omitted."""
     genre = library_models.Genre.objects.create(name="DefaultGenre")
     library_models.Genre.objects.create(name="Nonmatch")
     gid = global_id_for(library_schema.GenreType, genre.pk)
-    payload = _post("/rp-values/", _membership_default_query(gid, width), {})
-    if width > MAX_MEMBERSHIP:
-        extensions = _rejection(payload)
-        assert extensions["bound"] == "max_membership_items"
-        assert extensions["charged"] == width
-    else:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {"allLibraryGenres": [{"name": "DefaultGenre"}]}
+    return _post("/rp-values/", _membership_default_query(gid, width), {})
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("width", [2, MAX_MEMBERSHIP + 1], ids=["under-bound", "over-bound"])
-def test_variable_default_value_in_operation_header_ignored_when_overridden(width: int) -> None:
-    """The supplied list controls use-site membership width, with a legal matching-row control."""
+def test_an_omitted_variable_default_at_the_membership_bound_returns_the_matching_row() -> None:
+    """Omission substitutes the real default, and at the bound it filters to its one genre.
+
+    One member wider is refused by
+    ``test_variable_default_value_in_operation_header_is_rejected_when_omitted``.
+    """
+    payload = _post_omitting_the_membership_default(MAX_MEMBERSHIP)
+    assert "errors" not in payload, payload
+    assert payload["data"] == {"allLibraryGenres": [{"name": "DefaultGenre"}]}
+
+
+@pytest.mark.django_db
+def test_variable_default_value_in_operation_header_is_rejected_when_omitted() -> None:
+    """Omission charges the real default against ``max_membership_items``."""
+    payload = _post_omitting_the_membership_default(MAX_MEMBERSHIP + 1)
+    assert payload == _refusal_envelope(
+        "max_membership_items",
+        "a membership list carries more items than the policy allows",
+        charged=MAX_MEMBERSHIP + 1,
+        limit=MAX_MEMBERSHIP,
+    ), payload
+
+
+def _post_overriding_the_membership_default(width: int) -> JSONObject:
+    """Post a ``width``-member list over a default exactly at the membership bound."""
     genre = library_models.Genre.objects.create(name="RuntimeGenre")
     default = library_models.Genre.objects.create(name="DefaultGenre")
     gid = global_id_for(library_schema.GenreType, genre.pk)
     default_gid = global_id_for(library_schema.GenreType, default.pk)
-    payload = _post(
+    return _post(
         "/rp-values/",
         _membership_default_query(default_gid, MAX_MEMBERSHIP),
         {"ids": [gid] * width},
     )
-    if width > MAX_MEMBERSHIP:
-        extensions = _rejection(payload)
-        assert extensions["bound"] == "max_membership_items"
-        assert extensions["charged"] == width
-    else:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {"allLibraryGenres": [{"name": "RuntimeGenre"}]}
+
+
+@pytest.mark.django_db
+def test_a_supplied_variable_under_the_membership_bound_replaces_its_default() -> None:
+    """A supplied two-member list is the one the filter reads, not the default it replaced.
+
+    A supplied list over the bound is refused by
+    ``test_variable_default_value_in_operation_header_ignored_when_overridden``.
+    """
+    payload = _post_overriding_the_membership_default(2)
+    assert "errors" not in payload, payload
+    assert payload["data"] == {"allLibraryGenres": [{"name": "RuntimeGenre"}]}
+
+
+@pytest.mark.django_db
+def test_variable_default_value_in_operation_header_ignored_when_overridden() -> None:
+    """The supplied list, not the default it replaced, is charged at the use site."""
+    payload = _post_overriding_the_membership_default(MAX_MEMBERSHIP + 1)
+    assert payload == _refusal_envelope(
+        "max_membership_items",
+        "a membership list carries more items than the policy allows",
+        charged=MAX_MEMBERSHIP + 1,
+        limit=MAX_MEMBERSHIP,
+    ), payload
 
 
 @pytest.mark.django_db
@@ -2720,16 +2804,24 @@ def _two_directive_values(shape: str, count: int) -> str:
     return "{ %s } fragment F on Query { __typename }" % spreads
 
 
-@pytest.mark.parametrize("shape", _TWO_DIRECTIVE_VALUE_SHAPES)
-def test_two_directive_values_on_one_node_at_the_node_bound_are_admitted(shape: str) -> None:
+@pytest.mark.parametrize(
+    ("shape", "data"),
+    [
+        pytest.param(
+            "field",
+            {f"f{index}": "Query" for index in range(MAX_INPUT_NODES // 2)},
+            id="field",
+        ),
+        pytest.param("spread", {"__typename": "Query"}, id="spread"),
+    ],
+)
+def test_two_directive_values_on_one_node_at_the_node_bound_are_admitted(
+    shape: str,
+    data: JSONObject,
+) -> None:
     payload = _post("/rp-values/", _two_directive_values(shape, MAX_INPUT_NODES // 2))
     assert "errors" not in payload, payload
-    expected = (
-        {f"f{i}": "Query" for i in range(MAX_INPUT_NODES // 2)}
-        if shape == "field"
-        else {"__typename": "Query"}
-    )
-    assert payload["data"] == expected
+    assert payload["data"] == data
 
 
 @pytest.mark.parametrize("shape", _TWO_DIRECTIVE_VALUE_SHAPES)
@@ -3238,33 +3330,43 @@ def test_an_oversized_upload_under_a_rebound_upload_scalar_is_rejected(mount: st
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("cost_cap", [False, True], ids=["bounded-subset", "full-collection-cost"])
-def test_list_argument_smaller_limit_serializes_subset_and_charges_full_collection_cost(
-    *,
-    cost_cap: bool,
-) -> None:
-    """Serialization honors the client limit while static cost still charges the policy maximum."""
+def _post_branch_list(mount: str, arguments: str) -> JSONObject:
+    """Post the name-ordered branch list with ``arguments`` to ``mount`` as staff, over five rows."""
     create_users(1)
     client = Client()
     client.force_login(get_user_model().objects.get(username="staff_1"))
     _seed_five_branches()
-    mount = "/rp-list-cost/" if cost_cap else "/rp-rows/"
-    payload = _post(
+    return _post(
         mount,
-        "{ allLibraryBranchesViaListField(orderBy: [{name: ASC}], limit: 2) { name } }",
+        "{ allLibraryBranchesViaListField(orderBy: [{name: ASC}], %s) { name } }" % arguments,
         client=client,
     )
-    if cost_cap:
-        ext = _rejection(payload)
-        assert ext["bound"] == "max_collection_cost"
-        assert ext["charged"] == MAX_LIST_ROWS
-        assert ext["limit"] == MAX_LIST_ROWS - 1
-    else:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {
-            "allLibraryBranchesViaListField": [{"name": "B0"}, {"name": "B1"}],
-        }
+
+
+@pytest.mark.django_db
+def test_list_argument_smaller_limit_serializes_the_subset() -> None:
+    """Serialization honors a client ``limit`` under the policy maximum.
+
+    The cost of the same document is charged at the policy maximum, as
+    ``test_list_argument_smaller_limit_charges_the_full_collection_cost`` shows.
+    """
+    payload = _post_branch_list("/rp-rows/", "limit: 2")
+    assert "errors" not in payload, payload
+    assert payload["data"] == {
+        "allLibraryBranchesViaListField": [{"name": "B0"}, {"name": "B1"}],
+    }
+
+
+@pytest.mark.django_db
+def test_list_argument_smaller_limit_charges_the_full_collection_cost() -> None:
+    """Static cost charges the policy maximum whatever smaller ``limit`` the client asked for."""
+    payload = _post_branch_list("/rp-list-cost/", "limit: 2")
+    assert payload == _refusal_envelope(
+        "max_collection_cost",
+        "the document's collections would fetch more rows in aggregate than the policy allows",
+        charged=MAX_LIST_ROWS,
+        limit=MAX_LIST_ROWS - 1,
+    ), payload
 
 
 def _seed_five_branches() -> list[library_models.Branch]:
@@ -3279,77 +3381,83 @@ def _seed_five_branches() -> list[library_models.Branch]:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "value",
-    [MAX_LIST_ROWS, MAX_LIST_ROWS + 1],
-    ids=["at-ceiling", "over-ceiling"],
-)
-def test_list_argument_limit_at_and_over_narrowed_policy_ceiling(value: int) -> None:
-    """The ordered legal window returns exact rows; the independent illegal window names its bound."""
-    create_users(1)
-    client = Client()
-    client.force_login(get_user_model().objects.get(username="staff_1"))
-    _seed_five_branches()
-    query = (
-        "{ allLibraryBranchesViaListField(orderBy: [{name: ASC}], limit: "
-        + str(value)
-        + ") { name } }"
-    )
-    payload = _post("/rp-rows/", query, client=client)
-    if value == MAX_LIST_ROWS:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {
-            "allLibraryBranchesViaListField": [{"name": "B0"}, {"name": "B1"}, {"name": "B2"}],
-        }
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        err = json_object(payload, "errors", 0)
-        assert err["path"] == ["allLibraryBranchesViaListField"]
-        assert json_object(err, "extensions") == {
-            "code": "LIST_ARGUMENT_INVALID",
-            "reason": "over_ceiling",
-            "argument": "limit",
-            "value": value,
-            "ceiling": MAX_LIST_ROWS,
-        }
+def test_list_argument_limit_at_the_narrowed_policy_ceiling_returns_its_window() -> None:
+    """``limit`` at the request policy's ``max_list_rows`` answers the exact ordered window.
+
+    One past it is refused by
+    ``test_list_argument_limit_over_the_narrowed_policy_ceiling_is_refused``.
+    """
+    payload = _post_branch_list("/rp-rows/", f"limit: {MAX_LIST_ROWS}")
+    assert "errors" not in payload, payload
+    assert payload["data"] == {
+        "allLibraryBranchesViaListField": [{"name": "B0"}, {"name": "B1"}, {"name": "B2"}],
+    }
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "value",
-    [MAX_LIST_ROWS, MAX_LIST_ROWS + 1],
-    ids=["at-ceiling", "over-ceiling"],
-)
-def test_list_argument_offset_at_and_over_narrowed_policy_ceiling(value: int) -> None:
-    """The ordered legal window returns exact rows; the independent illegal window names its bound."""
-    create_users(1)
-    client = Client()
-    client.force_login(get_user_model().objects.get(username="staff_1"))
-    _seed_five_branches()
-    query = (
-        "{ allLibraryBranchesViaListField(orderBy: [{name: ASC}], offset: "
-        + str(value)
-        + ") { name } }"
-    )
-    payload = _post("/rp-rows/", query, client=client)
-    if value == MAX_LIST_ROWS:
-        assert "errors" not in payload, payload
-        assert payload["data"] == {
-            "allLibraryBranchesViaListField": [{"name": "B3"}, {"name": "B4"}],
-        }
-    else:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        err = json_object(payload, "errors", 0)
-        assert err["path"] == ["allLibraryBranchesViaListField"]
-        assert json_object(err, "extensions") == {
-            "code": "LIST_ARGUMENT_INVALID",
-            "reason": "over_ceiling",
-            "argument": "offset",
-            "value": value,
-            "ceiling": MAX_LIST_ROWS,
-        }
+def test_list_argument_limit_over_the_narrowed_policy_ceiling_is_refused() -> None:
+    """``limit`` one past the request policy's ``max_list_rows`` is the typed argument refusal."""
+    payload = _post_branch_list("/rp-rows/", f"limit: {MAX_LIST_ROWS + 1}")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Invalid argument 'limit' on allLibraryBranchesViaListField: value "
+                    f"{MAX_LIST_ROWS + 1} exceeds the maximum allowed ceiling of {MAX_LIST_ROWS}."
+                ),
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["allLibraryBranchesViaListField"],
+                "extensions": {
+                    "code": "LIST_ARGUMENT_INVALID",
+                    "reason": "over_ceiling",
+                    "argument": "limit",
+                    "value": MAX_LIST_ROWS + 1,
+                    "ceiling": MAX_LIST_ROWS,
+                },
+            },
+        ],
+    }, payload
+
+
+@pytest.mark.django_db
+def test_list_argument_offset_at_the_narrowed_policy_ceiling_returns_its_window() -> None:
+    """``offset`` at the request policy's ``max_list_rows`` answers the exact ordered window.
+
+    One past it is refused by
+    ``test_list_argument_offset_over_the_narrowed_policy_ceiling_is_refused``.
+    """
+    payload = _post_branch_list("/rp-rows/", f"offset: {MAX_LIST_ROWS}")
+    assert "errors" not in payload, payload
+    assert payload["data"] == {
+        "allLibraryBranchesViaListField": [{"name": "B3"}, {"name": "B4"}],
+    }
+
+
+@pytest.mark.django_db
+def test_list_argument_offset_over_the_narrowed_policy_ceiling_is_refused() -> None:
+    """``offset`` one past the request policy's ``max_list_rows`` is the typed argument refusal."""
+    payload = _post_branch_list("/rp-rows/", f"offset: {MAX_LIST_ROWS + 1}")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Invalid argument 'offset' on allLibraryBranchesViaListField: value "
+                    f"{MAX_LIST_ROWS + 1} exceeds the maximum allowed ceiling of {MAX_LIST_ROWS}."
+                ),
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["allLibraryBranchesViaListField"],
+                "extensions": {
+                    "code": "LIST_ARGUMENT_INVALID",
+                    "reason": "over_ceiling",
+                    "argument": "offset",
+                    "value": MAX_LIST_ROWS + 1,
+                    "ceiling": MAX_LIST_ROWS,
+                },
+            },
+        ],
+    }, payload
 
 
 @pytest.mark.django_db
@@ -3422,8 +3530,10 @@ def test_the_list_sibling_cannot_bypass_the_connection_page_cap() -> None:
             name = f"RP-{category.pk}-{index}"
             products_models.Item.objects.filter(pk=item.pk).update(name=name, is_private=False)
             names.add(name)
-        assert len(names) > MAX_LIST_ROWS
         names_by_category[category.name] = names
+    assert [
+        category for category, names in names_by_category.items() if len(names) <= MAX_LIST_ROWS
+    ] == [], names_by_category
     with CaptureQueriesContext(connection) as captured:
         payload = _post(
             "/rp-rows/",
@@ -3435,12 +3545,18 @@ def test_the_list_sibling_cannot_bypass_the_connection_page_cap() -> None:
     assert [json_str(edge, "node", "name") for edge in edges] == [
         category.name for category in categories
     ]
-    for edge in edges:
-        node = json_object(edge, "node")
-        rows = json_list(node, "items")
-        returned_names = [json_str(row, "name") for row in rows]
-        assert len(returned_names) == len(set(returned_names)) == MAX_LIST_ROWS
-        assert set(returned_names) <= names_by_category[json_str(node, "name")]
+    returned = {
+        json_str(edge, "node", "name"): [
+            json_str(row, "name") for row in json_list(edge, "node", "items")
+        ]
+        for edge in edges
+    }
+    assert {
+        category: (len(names), len(set(names)), set(names) - names_by_category[category])
+        for category, names in returned.items()
+    } == {category.name: (MAX_LIST_ROWS, MAX_LIST_ROWS, set()) for category in categories}, (
+        returned
+    )
     item_queries = [
         query["sql"]
         for query in captured.captured_queries
@@ -4393,13 +4509,19 @@ def test_an_argument_within_the_bound_still_executes_beside_a_validation_extensi
     assert all(parsed == members for parsed in _scalar_parses)
 
 
-@pytest.mark.parametrize(
-    "mount",
-    ["/rp-witness-cache-first/", "/rp-witness-cache-last/", "/rp-witness-cache-last-async/"],
-    ids=["cache-before-the-witness", "cache-after-the-witness", "cache-after-the-witness-async"],
-)
-@pytest.mark.parametrize("verdict", ["rejected", "admitted"])
-def test_a_rejected_operation_never_enters_the_executing_stage(mount: str, verdict: str) -> None:
+#: The witness mounts, each with the transport driver its view answers on.
+_WITNESS_DRIVES = [
+    pytest.param(_post, "/rp-witness-cache-first/", id="cache-before-the-witness"),
+    pytest.param(_post, "/rp-witness-cache-last/", id="cache-after-the-witness"),
+    pytest.param(_post_async, "/rp-witness-cache-last-async/", id="cache-after-the-witness-async"),
+]
+
+
+@pytest.mark.parametrize(("drive", "mount"), _WITNESS_DRIVES)
+def test_a_rejected_operation_never_enters_the_executing_stage(
+    drive: Callable[[str, str], JSONObject],
+    mount: str,
+) -> None:
     """Asked from outside the guard, on a schema carrying a validation cache.
 
     Upstream decides whether to execute from inside the validation stage, so
@@ -4407,25 +4529,32 @@ def test_a_rejected_operation_never_enters_the_executing_stage(mount: str, verdi
     left published - and the cache publishes its own result there. The
     difference between "nothing ran" and "something ran and was stopped on the
     way out" is visible only to an entry in the chain ahead of the package's
-    own, which is what this one is. The admitted row keeps the witness honest.
+    own, which is what this one is.
+    ``test_an_admitted_operation_enters_the_executing_stage`` keeps the witness honest.
     """
     _ExecutionWitness.entered.clear()
-    query = "{ a: rows b: rows }" if verdict == "rejected" else "{ a: rows }"
-    if mount.endswith("-async/"):
-        response = _await_response(
-            AsyncTestClient().query(query, assert_no_errors=False, url=mount),
-        )
-        payload = response_json(response.response)
-    else:
-        payload = _post(mount, query)
+    payload = drive(mount, "{ a: rows b: rows }")
+    assert payload == _refusal_envelope(
+        "max_aliases",
+        "the document carries more aliases after fragment expansion than the policy allows",
+        charged=CACHE_ALIASES + 1,
+        limit=CACHE_ALIASES,
+    ), payload
+    assert _ExecutionWitness.entered == []
 
-    if verdict == "rejected":
-        assert _rejection(payload)["bound"] == "max_aliases"
-        assert _ExecutionWitness.entered == []
-    else:
-        _no_rejection(payload)
-        assert payload["data"] == {"a": ["a", "b", "c"]}
-        assert _ExecutionWitness.entered == [query]
+
+@pytest.mark.parametrize(("drive", "mount"), _WITNESS_DRIVES)
+def test_an_admitted_operation_enters_the_executing_stage(
+    drive: Callable[[str, str], JSONObject],
+    mount: str,
+) -> None:
+    """The witness ahead of the package's entry sees an admitted operation execute."""
+    _ExecutionWitness.entered.clear()
+    query = "{ a: rows }"
+    payload = drive(mount, query)
+    _no_rejection(payload)
+    assert payload["data"] == {"a": ["a", "b", "c"]}
+    assert _ExecutionWitness.entered == [query]
 
 
 @pytest.mark.parametrize("order", CACHE_ORDERS, ids=CACHE_ORDER_IDS)
@@ -4683,23 +4812,19 @@ def test_a_bound_at_the_representable_maximum_reaches_the_database() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("color", ["sync", "async"])
-def test_sync_and_async_transports_share_one_typed_error_code(color: str) -> None:
+@pytest.mark.parametrize(
+    ("drive", "mount"),
+    [
+        pytest.param(_post, "/rp-values/", id="sync"),
+        pytest.param(_post_async, "/rp-values-async/", id="async"),
+    ],
+)
+def test_sync_and_async_transports_share_one_typed_error_code(
+    drive: Callable[[str, str, Mapping[str, object]], JSONObject],
+    mount: str,
+) -> None:
     """Each native transport independently preserves the exact typed node-ID refusal."""
-    variables = {"ids": ["x"] * (MAX_NODE_IDS + 1)}
-    if color == "sync":
-        payload = _post("/rp-values/", _NODES, variables)
-    else:
-        response = _await_response(
-            AsyncTestClient().query(
-                _NODES,
-                variables=variables,
-                assert_no_errors=False,
-                url="/rp-values-async/",
-            ),
-        )
-        assert response.response.status_code == 200
-        payload = response_json(response.response)
+    payload = drive(mount, _NODES, {"ids": ["x"] * (MAX_NODE_IDS + 1)})
     assert _rejection(payload) == {
         "code": RESOURCE_LIMIT_ERROR_CODE,
         "bound": "max_node_ids",

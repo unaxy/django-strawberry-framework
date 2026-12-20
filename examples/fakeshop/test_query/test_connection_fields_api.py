@@ -19,7 +19,7 @@ from apps.products.models import Category, Item
 from asgiref.sync import sync_to_async
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, json_str
+from graphql_client import JSONObject, SchemaMount, json_str, response_json, table_reads
 from strawberry import relay
 from strawberry.relay.utils import from_base64, to_base64
 from typing_extensions import override
@@ -671,13 +671,10 @@ async def test_async_http_refuses_a_connection_resolver_resolving_to_another_awa
     assert inner_body_ran == []
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("strictness", ["raise", "off"])
-def test_nested_connection_unplanned_raises_under_strictness(
+def _post_unplanned_nested_items(
     strictness: Literal["raise", "off"],
-) -> None:
-    """A materialized connection source leaves nested lazy loads visible to the real strictness policy."""
-    services.seed_data(2)
+) -> "Response[_MonkeyPatchedWSGIResponse]":
+    """Serve each category's ``items`` from a materialized list source under ``strictness``."""
     _make_relation_node_type("NestedGapItemNode", fields=("id", "name"), model=Item)
     category_node = _make_relation_node_type(
         "NestedGapCatNode",
@@ -693,23 +690,54 @@ def test_nested_connection_unplanned_raises_under_strictness(
         resolver=resolver,
         optimizer=DjangoOptimizerExtension(strictness=strictness),
     )
-    result = _post(schema, "{ items { edges { node { name items { name } } } } }")
-    if strictness == "raise":
-        assert result.errors is not None
-        assert any("Unplanned N+1: items" in json_str(error, "message") for error in result.errors)
-    else:
-        assert result.errors is None, result.errors
-        served = {
-            str(json_at(edge, "node", "name")): sorted(
-                json_str(item, "name") for item in json_list(edge, "node", "items")
-            )
-            for edge in json_list(result.data, "items", "edges")
-        }
-        expected = {
-            category.name: sorted(category.items.values_list("name", flat=True))
-            for category in Category.objects.order_by("pk")
-        }
-        assert served == expected
+    return _post(schema, "{ items { edges { node { name items { name } } } } }")
+
+
+@pytest.mark.django_db
+def test_nested_connection_unplanned_raises_under_strictness() -> None:
+    """A materialized connection source leaves nested lazy loads visible to the real strictness policy.
+
+    Under ``strictness="raise"`` the unplanned ``items`` load is refused at its path; the
+    same request under ``"off"`` serves every category's items
+    (``test_nested_connection_unplanned_loads_serve_every_row_with_strictness_off``).
+    """
+    services.seed_data(2)
+    result = _post_unplanned_nested_items("raise")
+    assert response_json(result.response) == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Unplanned N+1: items",
+                "locations": [{"line": 1, "column": 31}],
+                "path": [
+                    "items",
+                    "edges",
+                    0,
+                    "node",
+                    "items",
+                ],
+            },
+        ],
+    }
+
+
+@pytest.mark.django_db
+def test_nested_connection_unplanned_loads_serve_every_row_with_strictness_off() -> None:
+    """With strictness off, a materialized source's nested lazy loads serve each category's items."""
+    services.seed_data(2)
+    result = _post_unplanned_nested_items("off")
+    assert result.errors is None, result.errors
+    served = {
+        str(json_at(edge, "node", "name")): sorted(
+            json_str(item, "name") for item in json_list(edge, "node", "items")
+        )
+        for edge in json_list(result.data, "items", "edges")
+    }
+    expected = {
+        category.name: sorted(category.items.values_list("name", flat=True))
+        for category in Category.objects.order_by("pk")
+    }
+    assert served == expected
 
 
 def _item_and_category_sql(captured: CaptureQueriesContext) -> tuple[list[str], list[str]]:
@@ -868,36 +896,114 @@ async def test_connection_async_pipeline_applies_filter_and_order() -> None:
     assert json_at(result.data, "items", "totalCount") == 2
 
 
+_ORDER_SEAL_REFUSALS: dict[str, tuple[str, dict[str, int]]] = {
+    "evaluated": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got evaluated defect (the result cache is populated)."
+        ),
+        {"products_category": 1, "products_item": 0},
+    ),
+    "materialized-list": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got type defect (list)."
+        ),
+        {"products_category": 1, "products_item": 0},
+    ),
+    "none": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got type defect (NoneType)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "projection": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got projection defect (ValuesIterable)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "wrong-model": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got table defect (Item)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "sliced": (
+        (
+            "_CategoryOrder.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got sliced defect (rows 0:1)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "combined-duplicates": (
+        (
+            "_CategoryOrder.apply_sync returned a combined queryset; the visibility boundary "
+            "serves a combined queryset as the set of Category primary keys it selects (every "
+            "surface narrows, projects or prefetches through that set with "
+            ".filter(pk__in=...)), and this one cannot be reduced to that set without "
+            "changing its rows: union: union(all=True) keeps duplicate rows, which a "
+            "primary-key set cannot. Return an uncombined QuerySet (compose the branches with "
+            "Q objects or pk__in subqueries) or drop that property from the branches."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "awaitable-in-sync": (
+        (
+            "_CategoryOrder.apply_sync returned an awaitable in a sync resolver context. Make "
+            "apply_sync synchronous or execute the query asynchronously."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "routing-rewritten-in-place": (
+        (
+            "_CategoryOrder.apply_sync changed database routing intent; expected db=None, "
+            "hints={}, got db=None, hints={'tenant': 2}."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("override", "message_start", "substrings"),
-    [row[1:] for row in _CONNECTION_MALFORMED_ORDER_ROWS],
-    ids=[row[0] for row in _CONNECTION_MALFORMED_ORDER_ROWS],
+    ("override", "message", "reads"),
+    [
+        pytest.param(row[1], *_ORDER_SEAL_REFUSALS[row[0]], id=row[0])
+        for row in _CONNECTION_MALFORMED_ORDER_ROWS
+    ],
 )
 def test_connection_seals_a_malformed_apply_sync_result(
     monkeypatch: pytest.MonkeyPatch,
     override: Callable[..., object],
-    message_start: str,
-    substrings: tuple[str, ...],
+    message: str,
+    reads: dict[str, int],
 ) -> None:
     """Each malformed ``apply_sync`` result is rejected by name at the connection field.
 
     The connection runs the SAME post-``OrderSet`` seal the list field runs, so
     every defect shape the seal can name has to arrive here too; without it the
-    Relay window is taken on whatever came back.
+    Relay window is taken on whatever came back. Only a result the override itself
+    evaluated reads the category table; the refusal runs no statement of its own.
     """
     services.seed_data(2)
     monkeypatch.setattr(_CategoryOrder, "apply_sync", classmethod(override))
 
     schema = _field_schema(_make_sidecar_node_type("SealedOrderNode"))
-    result = _post(schema, "{ items(orderBy: [{name: ASC}]) { edges { node { name } } } }")
+    with CaptureQueriesContext(connection) as captured:
+        result = _post(schema, "{ items(orderBy: [{name: ASC}]) { edges { node { name } } } }")
 
-    assert result.errors is not None
-    assert result.data is None
-    message = str(json_str(result.errors[0], "message"))
-    assert message.startswith(message_start), message
-    for substring in substrings:
-        assert substring in message, message
+    sql = [entry["sql"] for entry in captured.captured_queries]
+    assert response_json(result.response) == {
+        "data": None,
+        "errors": [
+            {"message": message, "locations": [{"line": 1, "column": 3}], "path": ["items"]},
+        ],
+    }
+    assert table_reads(sql, "products_category", "products_item") == reads, sql
 
 
 @pytest.mark.django_db
@@ -1318,36 +1424,107 @@ def test_a_synthesized_relation_connection_is_built_from_the_registries_definiti
     assert nested == set(Item.objects.values_list("name", flat=True))
 
 
+_FILTER_SEAL_REFUSALS: dict[str, tuple[str, dict[str, int]]] = {
+    "evaluated": (
+        (
+            "_CategoryFilter.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got evaluated defect (the result cache is populated)."
+        ),
+        {"products_category": 1, "products_item": 0},
+    ),
+    "none": (
+        (
+            "_CategoryFilter.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got type defect (NoneType)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "projection": (
+        (
+            "_CategoryFilter.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got projection defect (ValuesIterable)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "wrong-model": (
+        (
+            "_CategoryFilter.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got table defect (Item)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "sliced": (
+        (
+            "_CategoryFilter.apply_sync must return an unevaluated, unsliced QuerySet of "
+            "Category rows; got sliced defect (rows 0:1)."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "combined-duplicates": (
+        (
+            "_CategoryFilter.apply_sync returned a combined queryset; the visibility boundary "
+            "serves a combined queryset as the set of Category primary keys it selects (every "
+            "surface narrows, projects or prefetches through that set with "
+            ".filter(pk__in=...)), and this one cannot be reduced to that set without "
+            "changing its rows: union: union(all=True) keeps duplicate rows, which a "
+            "primary-key set cannot. Return an uncombined QuerySet (compose the branches with "
+            "Q objects or pk__in subqueries) or drop that property from the branches."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "awaitable-in-sync": (
+        (
+            "_CategoryFilter.apply_sync returned an awaitable in a sync resolver context. "
+            "Make apply_sync synchronous or execute the query asynchronously."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+    "routing-rewritten-in-place": (
+        (
+            "_CategoryFilter.apply_sync changed database routing intent; expected db=None, "
+            "hints={}, got db=None, hints={'tenant': 2}."
+        ),
+        {"products_category": 0, "products_item": 0},
+    ),
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("override", "message_start", "substrings"),
-    [row[1:] for row in _CONNECTION_MALFORMED_FILTER_ROWS],
-    ids=[row[0] for row in _CONNECTION_MALFORMED_FILTER_ROWS],
+    ("override", "message", "reads"),
+    [
+        pytest.param(row[1], *_FILTER_SEAL_REFUSALS[row[0]], id=row[0])
+        for row in _CONNECTION_MALFORMED_FILTER_ROWS
+    ],
 )
 def test_connection_seals_a_malformed_filter_apply_sync_result(
     monkeypatch: pytest.MonkeyPatch,
     override: Callable[..., object],
-    message_start: str,
-    substrings: tuple[str, ...],
+    message: str,
+    reads: dict[str, int],
 ) -> None:
     """Each malformed ``FilterSet.apply_sync`` result is rejected by name at the connection.
 
     The filter arm runs the same post-sidecar seal as the ordering arm
     (``utils/querysets.py::apply_sidecar_sync``), so every defect shape the
-    seal names has to arrive here too.
+    seal names has to arrive here too. Only a result the override itself evaluated
+    reads the category table; the refusal runs no statement of its own.
     """
     services.seed_data(2)
     monkeypatch.setattr(_CategoryFilter, "apply_sync", classmethod(override))
 
     schema = _field_schema(_make_sidecar_node_type("SealedFilterNode"))
-    result = _post(schema, _FILTERED_CONNECTION_QUERY)
+    with CaptureQueriesContext(connection) as captured:
+        result = _post(schema, _FILTERED_CONNECTION_QUERY)
 
-    assert result.errors is not None
-    assert result.data is None
-    message = str(json_str(result.errors[0], "message"))
-    assert message.startswith(message_start), message
-    for substring in substrings:
-        assert substring in message, message
+    sql = [entry["sql"] for entry in captured.captured_queries]
+    assert response_json(result.response) == {
+        "data": None,
+        "errors": [
+            {"message": message, "locations": [{"line": 1, "column": 3}], "path": ["items"]},
+        ],
+    }
+    assert table_reads(sql, "products_category", "products_item") == reads, sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1416,36 +1593,39 @@ def test_connection_async_seal_rejects_a_sliced_filter_apply_async_result(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("query", "descending"),
+    ("query", "order"),
     [
-        pytest.param("{ items { edges { node { name } } } }", False, id="bare"),
-        pytest.param(_FILTERED_CONNECTION_QUERY, False, id="filtered"),
+        pytest.param("{ items { edges { node { name } } } }", "pk", id="bare"),
+        pytest.param(_FILTERED_CONNECTION_QUERY, "pk", id="filtered"),
         pytest.param(
             "{ items(orderBy: [{name: DESC}]) { edges { node { name } } } }",
-            True,
+            "-name",
             id="ordered",
         ),
     ],
 )
 def test_connection_visibility_serves_a_combinator_hook_with_and_without_a_sidecar(
     query: str,
-    *,
-    descending: bool,
+    order: str,
 ) -> None:
-    """The combined hook's primary-key set can be filtered or sorted by the requested sidecar."""
+    """The combined hook's primary-key set can be filtered or sorted by the requested sidecar.
+
+    With no ``orderBy`` the window's total order is the primary key; ``orderBy`` replaces it.
+    """
     services.seed_data(2)
     node_type = _make_sidecar_node_type("CombinatorHookNode", get_queryset=_combined_get_queryset)
     schema = _field_schema(node_type)
-    expected = _a_or_b_category_names()
-    assert expected
+    expected = list(
+        Category.objects.filter(name__in=_a_or_b_category_names())
+        .order_by(order)
+        .values_list("name", flat=True),
+    )
+    assert len(expected) > 1, expected
 
     result = _post(schema, query)
     assert result.errors is None, (query, result.errors)
     assert result.data is not None
-    names = _edge_names(json_at(result.data, "items"))
-    assert sorted(names) == expected, query
-    if descending:
-        assert names == expected[::-1]
+    assert _edge_names(json_at(result.data, "items")) == expected, query
 
 
 @pytest.mark.django_db
@@ -1491,8 +1671,15 @@ def test_connection_serves_a_combined_sidecar_result_as_its_primary_key_set(
     assert names == _a_or_b_category_names()
 
 
-@pytest.mark.parametrize("orderset", [None, _CategoryOrder], ids=["neither", "orderset-only"])
-def test_connection_field_omits_args_without_sidecars(orderset: type | None) -> None:
+@pytest.mark.parametrize(
+    ("orderset", "sidecar_arguments"),
+    [(None, set[str]()), (_CategoryOrder, {"orderBy"})],
+    ids=["neither", "orderset-only"],
+)
+def test_connection_field_omits_args_without_sidecars(
+    orderset: type | None,
+    sidecar_arguments: set[str],
+) -> None:
     """HTTP introspection publishes only declared sidecars beside the four Relay arguments."""
     schema = _field_schema(
         _make_sidecar_node_type(
@@ -1507,12 +1694,10 @@ def test_connection_field_omits_args_without_sidecars(orderset: type | None) -> 
     (field,) = fields
     assert json_str(field, "name") == "items"
     arguments = {json_str(argument, "name") for argument in json_list(field, "args")}
-    expected = {
+    assert arguments == {
         "before",
         "after",
         "first",
         "last",
+        *sidecar_arguments,
     }
-    if orderset is not None:
-        expected.add("orderBy")
-    assert arguments == expected

@@ -386,10 +386,14 @@ def test_a_direct_order_through_an_mti_relative_hides_the_rows_its_type_hides(
     staff_client = Client()
     staff_client.force_login(get_user_model().objects.get(username="staff_1"))
     schema = _schema()
-    for client, expected in ((staff_client, staff), (Client(), anonymous)):
-        assert _post(schema, query, client) == {
-            "data": {field: [{key: value} for value in expected]},
-        }
+    served = {
+        "staff": _post(schema, query, staff_client),
+        "anonymous": _post(schema, query, Client()),
+    }
+    assert served == {
+        "staff": {"data": {field: [{key: value} for value in staff]}},
+        "anonymous": {"data": {field: [{key: value} for value in anonymous]}},
+    }
 
 
 def _descendant_target_schema(*, wire_middle: bool) -> DjangoSchema:

@@ -1059,7 +1059,12 @@ def _assert_no_graphql_envelope(response: "_TestResponse") -> None:
     first" from "the view executed and reported an error". Named once so the four
     rows say what they mean, and so the assertion message carries the path.
     """
-    assert b'"data"' not in response.content, response.request["PATH_INFO"]
+    assert not _carries_graphql_envelope(response), response.request["PATH_INFO"]
+
+
+def _carries_graphql_envelope(response: "_TestResponse") -> bool:
+    """Whether the body holds a ``data`` member, the mark of a view that executed."""
+    return b'"data"' in response.content
 
 
 # ---------------------------------------------------------------------------
@@ -1148,53 +1153,75 @@ def test_a_hostile_host_header_is_rejected_before_the_schema_runs() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("token_mode", "expected_status"),
-    [
-        pytest.param("missing", 403, id="missing-token"),
-        pytest.param("wrong", 403, id="wrong-token"),
-        pytest.param("correct", 200, id="correct-token"),
-    ],
-)
-@pytest.mark.django_db(transaction=True)
-def test_csrf_is_enforced_on_a_cookie_authenticated_graphql_mutation(
-    token_mode: str,
-    expected_status: int,
-) -> None:
-    """All three CSRF directions on a real write, under a cookie session.
+def _csrf_session_client() -> Client:
+    """A CSRF-enforcing client logged in as a category writer, holding the ``csrftoken`` cookie.
 
     ``Client(enforce_csrf_checks=True)`` turns off the test client's usual CSRF
-    bypass, so ``CsrfViewMiddleware`` runs for real. The correct token is read
-    off the ``csrftoken`` cookie that fakeshop's ``ensure_csrf_cookie`` mount sets
-    on the IDE GET - the same round trip a browser makes. ``createCategory`` is a
-    shipped write already driven by ``test_products_api.py``, and the caller is
-    granted ``add_category`` the same way that suite does (no ``create_users``
-    user holds a write perm by default, and ``staff_1`` is ``is_staff`` but not a
-    superuser) so the row fails on CSRF alone, never on authorization.
+    bypass, so ``CsrfViewMiddleware`` runs for real. The cookie comes from the IDE
+    GET on fakeshop's ``ensure_csrf_cookie`` mount - the same round trip a browser
+    makes. The caller is granted ``add_category`` the same way
+    ``test_products_api.py`` does (no ``create_users`` user holds a write perm by
+    default, and ``staff_1`` is ``is_staff`` but not a superuser) so a row fails on
+    CSRF alone, never on authorization.
     """
     user = _user_who_can_add_categories()
     client = Client(enforce_csrf_checks=True)
     client.force_login(user)
     client.get("/graphql/", HTTP_ACCEPT="text/html")
+    return client
 
-    extra: _PostExtra = {}
-    if token_mode == "wrong":
-        extra["HTTP_X_CSRFTOKEN"] = "n0tth3r1ghtt0k3n" * 4
-    elif token_mode == "correct":
-        extra["HTTP_X_CSRFTOKEN"] = client.cookies["csrftoken"].value
 
+@pytest.mark.parametrize(
+    ("token_mode", "extra"),
+    [
+        pytest.param("missing", {}, id="missing-token"),
+        pytest.param("wrong", {"HTTP_X_CSRFTOKEN": "n0tth3r1ghtt0k3n" * 4}, id="wrong-token"),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+def test_csrf_is_enforced_on_a_cookie_authenticated_graphql_mutation(
+    token_mode: str,
+    extra: _PostExtra,
+) -> None:
+    """A cookie-session write with no token or a wrong one is Django's ``403``, and writes nothing.
+
+    ``createCategory`` is a shipped write already driven by ``test_products_api.py``.
+    The refusal is ``CsrfViewMiddleware``'s, answered before the schema runs: no
+    GraphQL envelope and no row. Two checks hold it in series on the real mount: the
+    chain's own CSRF entry, which runs because
+    ``django_strawberry_framework/_boundary_ordering.py::_CsrfOrderingExemption`` withdraws
+    the exemption, and the view's continuation in
+    ``django_strawberry_framework/views.py::DjangoGraphQLView.run``. The correct token's
+    write is ``test_a_cookie_authenticated_graphql_mutation_carrying_its_csrf_token_writes``.
+    """
+    client = _csrf_session_client()
     name = f"zzz_csrf_cat_{token_mode}"
+
     response = _post(client, _CREATE_CATEGORY, variables={"d": {"name": name}}, **extra)
 
-    assert response.status_code == expected_status
-    if expected_status == 200:
-        payload = json_object(response_json(response), "data", "createCategory")
-        assert payload["errors"] == []
-        assert payload["node"] == {"name": name}
-        assert models.Category.objects.filter(name=name).exists()
-    else:
-        _assert_no_graphql_envelope(response)
-        assert not models.Category.objects.filter(name=name).exists()
+    assert response.status_code == 403
+    _assert_no_graphql_envelope(response)
+    assert not models.Category.objects.filter(name=name).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_cookie_authenticated_graphql_mutation_carrying_its_csrf_token_writes() -> None:
+    """The ``csrftoken`` cookie's value echoed in ``X-CSRFToken`` passes CSRF and the write runs."""
+    client = _csrf_session_client()
+    name = "zzz_csrf_cat_correct"
+
+    response = _post(
+        client,
+        _CREATE_CATEGORY,
+        variables={"d": {"name": name}},
+        HTTP_X_CSRFTOKEN=client.cookies["csrftoken"].value,
+    )
+
+    assert response.status_code == 200
+    assert response_json(response) == {
+        "data": {"createCategory": {"node": {"name": name}, "errors": []}},
+    }
+    assert models.Category.objects.filter(name=name).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1229,6 +1256,10 @@ def test_an_authenticated_get_varies_on_cookie() -> None:
 # ---------------------------------------------------------------------------
 
 
+#: Paths that extend ``/graphql`` as a prefix; only the rest of the URLconf may claim them.
+_UNMATCHED_PREFIX_PATHS = ("/graphql-admin", "/graphqlanything")
+
+
 @pytest.mark.django_db
 def test_routing_policy_is_djangos_urlconf_not_the_routers() -> None:
     """Exact match at ``/graphql/``, ``APPEND_SLASH`` at ``/graphql``, ``404`` beyond.
@@ -1252,10 +1283,14 @@ def test_routing_policy_is_djangos_urlconf_not_the_routers() -> None:
     assert appended.status_code == 301
     assert appended.headers["Location"] == "/graphql/"
 
-    for unmatched in ("/graphql-admin", "/graphqlanything"):
-        response = _post(client, _ITEMS, path=unmatched)
-        assert response.status_code == 404, unmatched
-        _assert_no_graphql_envelope(response)
+    unmatched = {path_: _post(client, _ITEMS, path=path_) for path_ in _UNMATCHED_PREFIX_PATHS}
+    assert {path_: response.status_code for path_, response in unmatched.items()} == dict.fromkeys(
+        _UNMATCHED_PREFIX_PATHS,
+        404,
+    )
+    assert [
+        path_ for path_, response in unmatched.items() if _carries_graphql_envelope(response)
+    ] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1306,6 +1341,17 @@ def test_graphql_ide_and_get_queries_can_be_turned_off_on_the_package_view() -> 
 # ---------------------------------------------------------------------------
 
 
+def _introspection_refusal(field: str, column: int) -> dict[str, object]:
+    """One error ``NoSchemaIntrospectionCustomRule`` reports for ``field`` on line 1."""
+    return {
+        "message": (
+            "GraphQL introspection has been disabled, but the requested query "
+            f"contained the field '{field}'."
+        ),
+        "locations": [{"line": 1, "column": column}],
+    }
+
+
 @pytest.mark.django_db
 def test_the_production_profile_mount_refuses_introspection_and_still_serves_operations() -> None:
     """The documented production mount works as one unit, not only knob by knob.
@@ -1319,7 +1365,7 @@ def test_the_production_profile_mount_refuses_introspection_and_still_serves_ope
     produced, ``__typename`` stays available (the rule's actual scope - it is a
     recon-narrowing control, not an authorization boundary), and an ordinary
     operation is served so the profile narrows the mount without breaking it.
-    Upstream's refusal message is not pinned; the refusal and its phase are.
+    Each refusal is pinned as the whole envelope the mount answers.
     """
     seed_data(1)
 
@@ -1341,10 +1387,22 @@ def test_the_production_profile_mount_refuses_introspection_and_still_serves_ope
         get_query = client.get("/production-profile/", {"query": _TYPENAME})
 
     # Both introspection entry points are validation-refused: errors without data.
-    for refused in (schema_probe, type_probe):
-        payload = response_json(refused)
-        assert payload["errors"]
-        assert payload.get("data") is None
+    assert {
+        "__schema": (schema_probe.status_code, response_json(schema_probe)),
+        "__type": (type_probe.status_code, response_json(type_probe)),
+    } == {
+        "__schema": (
+            200,
+            {
+                "data": None,
+                "errors": [
+                    _introspection_refusal("__schema", 3),
+                    _introspection_refusal("queryType", 14),
+                ],
+            },
+        ),
+        "__type": (200, {"data": None, "errors": [_introspection_refusal("__type", 3)]}),
+    }
 
     # ``__typename`` is outside the rule's scope and keeps working.
     assert typename.status_code == 200
@@ -1529,24 +1587,17 @@ def test_the_package_view_serves_an_ordinary_graphql_response() -> None:
 
 
 @pytest.mark.parametrize(
-    ("size", "expected_status"),
-    [
-        pytest.param(_TINY_CAP - 32, 200, id="below"),
-        pytest.param(_TINY_CAP, 200, id="at"),
-        pytest.param(_TINY_CAP + 1, 413, id="one-byte-above"),
-        pytest.param(_TINY_CAP * 4, 413, id="far-above"),
-    ],
+    "size",
+    [pytest.param(_TINY_CAP - 32, id="below"), pytest.param(_TINY_CAP, id="at")],
 )
 @pytest.mark.django_db
-def test_a_declared_body_is_capped_at_the_configured_limit(
-    size: int,
-    expected_status: int,
-) -> None:
-    """A valid JSON operation below and AT the cap runs; above it gets ``413``.
+def test_a_declared_body_up_to_the_configured_limit_runs(size: int) -> None:
+    """A valid JSON operation below and AT the cap runs.
 
-    The ``at`` and ``one-byte-above`` rows are the pair that pins the comparison
-    as ``>`` rather than ``>=``: a body exactly at the configured limit is a legal
-    body. Bodies are byte-exact rather than approximate, so the boundary is
+    The ``at`` row pairs with
+    ``test_a_declared_body_is_capped_at_the_configured_limit[one-byte-above]`` to pin
+    the comparison as ``>`` rather than ``>=``: a body exactly at the configured limit
+    is a legal body. Bodies are byte-exact rather than approximate, so the boundary is
     actually tested instead of straddled.
     """
     seed_data(1)
@@ -1554,11 +1605,30 @@ def test_a_declared_body_is_capped_at_the_configured_limit(
     with override_settings(ROOT_URLCONF=__name__):
         response = _post_bytes(Client(), _sized_body(size), path="/cap-tiny/")
 
-    assert response.status_code == expected_status
-    if expected_status == 200:
-        assert response.json()["data"] == {"__typename": "Query"}
-    else:
-        _assert_body_limit_response(response)
+    assert response.status_code == 200
+    assert response.json() == {"data": {"__typename": "Query"}}
+
+
+@pytest.mark.parametrize(
+    "size",
+    [
+        pytest.param(_TINY_CAP + 1, id="one-byte-above"),
+        pytest.param(_TINY_CAP * 4, id="far-above"),
+    ],
+)
+@pytest.mark.django_db
+def test_a_declared_body_is_capped_at_the_configured_limit(size: int) -> None:
+    """A valid JSON operation above the cap gets the package's ``413``, never executed.
+
+    ``one-byte-above`` is the byte after the legal ``at`` body of
+    ``test_a_declared_body_up_to_the_configured_limit_runs``.
+    """
+    seed_data(1)
+
+    with override_settings(ROOT_URLCONF=__name__):
+        response = _post_bytes(Client(), _sized_body(size), path="/cap-tiny/")
+
+    _assert_body_limit_response(response)
 
 
 # ---------------------------------------------------------------------------
@@ -2243,14 +2313,21 @@ async def test_an_over_limit_integer_in_a_multipart_control_document_on_the_asyn
 # A declared JSON charset is part of the wire boundary, not decoration.
 # ---------------------------------------------------------------------------
 
-_DECLARED_JSON_CHARSETS = (
-    pytest.param(None, 200, id="no-declaration"),
-    pytest.param("utf-8", 200, id="utf-8"),
-    pytest.param("UTF8", 200, id="alias-spelling"),
-    pytest.param("iso-8859-1", 400, id="latin-1"),
-    pytest.param("utf-8-sig", 400, id="utf-8-sig"),
-    pytest.param("no-such-codec", 400, id="unknown-name"),
+#: The declarations the endpoint decodes with: none, UTF-8, and an alias spelling of it.
+_DECODED_JSON_CHARSETS = (
+    pytest.param(None, id="no-declaration"),
+    pytest.param("utf-8", id="utf-8"),
+    pytest.param("UTF8", id="alias-spelling"),
 )
+
+#: The declarations the endpoint refuses: another codec, a BOM codec, and no codec at all.
+_REFUSED_JSON_CHARSETS = (
+    pytest.param("iso-8859-1", id="latin-1"),
+    pytest.param("utf-8-sig", id="utf-8-sig"),
+    pytest.param("no-such-codec", id="unknown-name"),
+)
+
+_TRANSPORTS = (pytest.param(False, id="sync"), pytest.param(True, id="async"))
 
 #: A JSON document whose bytes decode differently under the two codecs the rows
 #: below declare: ``C3 A9`` is one character in UTF-8 and two in Latin-1. The
@@ -2293,16 +2370,12 @@ async def _declared_json_response(charset: str | None, *, is_async: bool) -> "_T
     )
 
 
-@pytest.mark.parametrize(("charset", "status"), _DECLARED_JSON_CHARSETS)
-@pytest.mark.parametrize(
-    "is_async",
-    [pytest.param(False, id="sync"), pytest.param(True, id="async")],
-)
+@pytest.mark.parametrize("charset", _REFUSED_JSON_CHARSETS)
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
 async def test_the_endpoint_refuses_a_json_charset_it_will_not_decode_with(
     *,
     is_async: bool,
-    charset: str | None,
-    status: int,
+    charset: str,
 ) -> None:
     """A declared charset is part of the wire boundary, not decoration.
 
@@ -2315,17 +2388,31 @@ async def test_the_endpoint_refuses_a_json_charset_it_will_not_decode_with(
 
     Sync hits fakeshop's real ``/graphql/``; async hits ``/async-graphql/``. Both
     transports run the same header-only check from the same
-    ``_enforce_request_boundary``. The accepted rows also assert the non-ASCII
-    document really executed.
+    ``_enforce_request_boundary``. The declarations it decodes with are
+    ``test_the_endpoint_executes_a_json_body_under_a_utf8_charset_declaration``.
     """
     response = await _declared_json_response(charset, is_async=is_async)
 
-    assert response.status_code == status
-    if status == 200:
-        assert response.json()["data"] == {"__typename": "Query"}
-    else:
-        assert response.content == b"Unable to parse request body as JSON"
-        _assert_no_graphql_envelope(response)
+    assert response.status_code == 400
+    assert response.content == b"Unable to parse request body as JSON"
+    _assert_no_graphql_envelope(response)
+
+
+@pytest.mark.parametrize("charset", _DECODED_JSON_CHARSETS)
+@pytest.mark.parametrize("is_async", _TRANSPORTS)
+async def test_the_endpoint_executes_a_json_body_under_a_utf8_charset_declaration(
+    *,
+    is_async: bool,
+    charset: str | None,
+) -> None:
+    """No declaration, ``utf-8`` or an alias spelling of it: the non-ASCII document executes.
+
+    Sync hits fakeshop's real ``/graphql/``; async hits ``/async-graphql/``.
+    """
+    response = await _declared_json_response(charset, is_async=is_async)
+
+    assert response.status_code == 200
+    assert response.json() == {"data": {"__typename": "Query"}}
 
 
 # ===========================================================================
@@ -2910,12 +2997,19 @@ def test_a_get_carrying_a_stray_multipart_content_type_still_serves_the_query() 
     query = {"query": _TYPENAME}
     stray = _multipart_content_type("iso-8859-1")
 
-    response = Client().get("/graphql/", query, CONTENT_TYPE=stray)
-    control = Client().get("/graphql/", query)
+    answers = {
+        "stray": Client().get("/graphql/", query, CONTENT_TYPE=stray),
+        "control": Client().get("/graphql/", query),
+    }
 
-    for answer in (response, control):
-        assert answer.status_code == 200, answer.content
-        assert answer.json()["data"] == {"__typename": "Query"}
+    assert {name: answer.status_code for name, answer in answers.items()} == {
+        "stray": 200,
+        "control": 200,
+    }, {name: answer.content for name, answer in answers.items()}
+    assert {name: answer.json() for name, answer in answers.items()} == {
+        "stray": {"data": {"__typename": "Query"}},
+        "control": {"data": {"__typename": "Query"}},
+    }
 
 
 # ===========================================================================
@@ -3088,19 +3182,26 @@ def _assert_csrf_matrix(
     answers: Mapping[str, "_TestResponse"],
     custom_failure: "_TestResponse",
 ) -> None:
-    """The one set of assertions both transports' rows make."""
-    for name in (
-        "untokened",
-        "wrong_token",
-        "hostile_origin",
-        "insecure_referer",
-    ):
-        assert answers[name].status_code == 403, name
-        _assert_no_graphql_envelope(answers[name])
+    """The one set of assertions both transports' rows make.
 
-    for name in ("headered", "formed"):
-        assert answers[name].status_code == 200, name
-        assert answers[name].json()["data"] == {"__typename": "Query"}, name
+    Each direction maps to its status and whether its body carries a GraphQL
+    envelope: the refusals are Django's own ``403``, answered before the schema ran.
+    """
+    assert {
+        name: (answer.status_code, _carries_graphql_envelope(answer))
+        for name, answer in answers.items()
+    } == {
+        "untokened": (403, False),
+        "headered": (200, True),
+        "wrong_token": (403, False),
+        "formed": (200, True),
+        "hostile_origin": (403, False),
+        "insecure_referer": (403, False),
+    }
+    assert {name: answers[name].json() for name in ("headered", "formed")} == {
+        "headered": {"data": {"__typename": "Query"}},
+        "formed": {"data": {"__typename": "Query"}},
+    }
 
     assert custom_failure.status_code == 403
     assert custom_failure.content == b"probe-csrf-failure"
@@ -3195,8 +3296,67 @@ def _without_the_global_csrf_middleware() -> override_settings:
     return override_settings(MIDDLEWARE=remaining)
 
 
+def _sync_csrf_direction(
+    fields: list[tuple[str, bytes]],
+    keywords: _MultipartKeywords,
+) -> "_TestResponse":
+    """Post one CSRF direction to fakeshop's real ``/graphql/`` on the sync view."""
+    return _post_multipart(Client(enforce_csrf_checks=True), "/graphql/", fields, **keywords)
+
+
+def _async_csrf_direction(
+    fields: list[tuple[str, bytes]],
+    keywords: _MultipartKeywords,
+) -> "_TestResponse":
+    """Post one CSRF direction to ``/async-multipart/``, awaited from a sync row.
+
+    Driven through ``asyncio.run`` - the entry point the ``_asgi_post`` rows use - so
+    the row keeps the sync row's database setup while the request runs Django's
+    async ``csrf_protect`` wrapper.
+    """
+
+    async def post() -> "_MonkeyPatchedASGIResponse":
+        return await _post_multipart(
+            AsyncClient(enforce_csrf_checks=True),
+            "/async-multipart/",
+            fields,
+            **keywords,
+        )
+
+    with override_settings(ROOT_URLCONF=__name__):
+        return asyncio.run(post())
+
+
+_CSRF_DRIVERS = (
+    pytest.param(_sync_csrf_direction, id="sync"),
+    pytest.param(_async_csrf_direction, id="async"),
+)
+
+
+def _csrf_direction(
+    direction: str,
+    driver: Callable[[list[tuple[str, bytes]], _MultipartKeywords], "_TestResponse"],
+) -> "_TestResponse":
+    """Post one direction of ``_csrf_matrix_paths`` with ``CsrfViewMiddleware`` removed."""
+    paths = {
+        name: (fields, keywords) for name, fields, keywords in _csrf_matrix_paths(_csrf_token())
+    }
+    fields, keywords = paths[direction]
+    with _without_the_global_csrf_middleware():
+        return driver(fields, keywords)
+
+
 @pytest.mark.django_db
-def test_the_endpoint_stays_csrf_protected_with_the_global_middleware_removed() -> None:
+@pytest.mark.parametrize(
+    "direction",
+    ["untokened", "wrong_token"],
+    ids=["untokened", "wrong-token"],
+)
+@pytest.mark.parametrize("driver", _CSRF_DRIVERS)
+def test_the_endpoint_stays_csrf_protected_with_the_global_middleware_removed(
+    driver: Callable[[list[tuple[str, bytes]], _MultipartKeywords], "_TestResponse"],
+    direction: str,
+) -> None:
     """The invariant the re-entry buys: protection that does not depend on ``MIDDLEWARE``.
 
     This is the row that distinguishes the re-entry from a bypass in the one direction
@@ -3204,64 +3364,36 @@ def test_the_endpoint_stays_csrf_protected_with_the_global_middleware_removed() 
     a consumer who mounts the package view still cannot post to it without a valid
     token, because the continuation inside ``run`` is package-owned, unconditional,
     and carries Django's real implementation with it. A reordering that had merely
-    disabled the check would answer ``200`` to all three.
+    disabled the check would answer ``200``.
 
     Both transports, because the sync and async ``csrf_protect`` wrappers are
-    different code paths in Django - and the async half is driven from the same
-    ``asyncio`` entry point the ``_asgi_post`` rows already use rather than an
-    ``async def`` test, so one row can state the invariant for both.
+    different code paths in Django. The tokened post that still executes is
+    ``test_a_tokened_post_executes_with_the_global_csrf_middleware_removed``.
     """
     seed_data(1)
-    token = _csrf_token()
-    fields = _multipart_fields("operations", _operations_bytes())
-    wrong = "n0tth3r1ghtt0k3n" * 4
 
-    async def async_answers() -> dict[str, "_MonkeyPatchedASGIResponse"]:
-        answers: dict[str, _MonkeyPatchedASGIResponse] = {}
-        directions: tuple[tuple[str, _MultipartKeywords], ...] = (
-            ("untokened", {}),
-            (
-                "wrong_token",
-                {"token": token, "send_header": False, "headers": {"x-csrftoken": wrong}},
-            ),
-            ("headered", {"token": token}),
-        )
-        for name, keywords in directions:
-            answers[name] = await _post_multipart(
-                AsyncClient(enforce_csrf_checks=True),
-                "/async-multipart/",
-                fields,
-                **keywords,
-            )
-        return answers
+    response = _csrf_direction(direction, driver)
 
-    with _without_the_global_csrf_middleware():
-        sync_answers = {
-            "untokened": _post_multipart(Client(enforce_csrf_checks=True), "/graphql/", fields),
-            "wrong_token": _post_multipart(
-                Client(enforce_csrf_checks=True),
-                "/graphql/",
-                fields,
-                token=token,
-                send_header=False,
-                headers={"x-csrftoken": wrong},
-            ),
-            "headered": _post_multipart(
-                Client(enforce_csrf_checks=True),
-                "/graphql/",
-                fields,
-                token=token,
-            ),
-        }
-        with override_settings(ROOT_URLCONF=__name__):
-            async_answers_ = asyncio.run(async_answers())
+    assert response.status_code == 403
+    _assert_no_graphql_envelope(response)
 
-    for answers in (sync_answers, async_answers_):
-        for name in ("untokened", "wrong_token"):
-            assert answers[name].status_code == 403, name
-            _assert_no_graphql_envelope(answers[name])
-        assert answers["headered"].status_code == 200
-        assert answers["headered"].json()["data"] == {"__typename": "Query"}
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("driver", _CSRF_DRIVERS)
+def test_a_tokened_post_executes_with_the_global_csrf_middleware_removed(
+    driver: Callable[[list[tuple[str, bytes]], _MultipartKeywords], "_TestResponse"],
+) -> None:
+    """With ``CsrfViewMiddleware`` removed, the header token still passes and the operation runs.
+
+    The view's own continuation checks the token, so a valid one is served on both
+    transports: the protection is a check, not a blanket refusal.
+    """
+    seed_data(1)
+
+    response = _csrf_direction("headered", driver)
+
+    assert response.status_code == 200
+    assert response.json() == {"data": {"__typename": "Query"}}
 
 
 def test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount() -> None:

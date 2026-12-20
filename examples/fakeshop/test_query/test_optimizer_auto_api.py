@@ -94,11 +94,8 @@ def install_auto_strategy_schema(
     _MOUNT.schema = None
 
 
-@pytest.mark.django_db
-@pytest.mark.usefixtures("install_auto_strategy_schema")
-@pytest.mark.usefixtures("private_registry")
-def test_auto_strategy_picks_the_vendor_body_and_pages_truthfully_over_http() -> None:
-    """Auto runs LATERAL on Postgres, the windowed body elsewhere, with truthful page metadata.
+def _auto_strategy_windowed_sql() -> str:
+    """Page each shelf's books under the auto strategy; return the one windowed statement.
 
     The bookless shelf is the parent no window row partitions under: its page is
     empty with a zero count, never another parent's rows.
@@ -144,14 +141,44 @@ def test_auto_strategy_picks_the_vendor_body_and_pages_truthfully_over_http() ->
     ]
     windowed = [sql for sql in book_sql if "OVER (" in sql]
     assert len(windowed) == 1, book_sql
-    if connection.vendor == "postgresql":
-        assert "CROSS JOIN LATERAL" in windowed[0], book_sql
-        # One branch per parent id: the prefetch ``IN`` list became the lateral parent relation.
-        assert '"library_book"."shelf_id" = ("__dst_parents"."shelf_id")' in windowed[0], book_sql
-        assert '"library_book"."shelf_id" IN (' not in windowed[0], book_sql
-    else:
-        assert "PARTITION BY" in windowed[0], book_sql
-        assert "LATERAL" not in windowed[0], book_sql
+    return windowed[0]
+
+
+@pytest.mark.pg
+@pytest.mark.django_db
+@pytest.mark.usefixtures("install_auto_strategy_schema")
+@pytest.mark.usefixtures("private_registry")
+def test_auto_strategy_runs_lateral_on_postgresql_and_pages_truthfully_over_http() -> None:
+    """Auto runs the native lateral body on PostgreSQL, with truthful page metadata.
+
+    One branch per parent id: the prefetch ``IN`` list became the lateral parent
+    relation. Every other backend runs the windowed body:
+    ``test_auto_strategy_windows_off_postgresql_and_pages_truthfully_over_http``.
+    """
+    windowed = _auto_strategy_windowed_sql()
+
+    assert "CROSS JOIN LATERAL" in windowed, windowed
+    assert '"library_book"."shelf_id" = ("__dst_parents"."shelf_id")' in windowed, windowed
+    assert '"library_book"."shelf_id" IN (' not in windowed, windowed
+
+
+@pytest.mark.skipif(
+    connection.vendor == "postgresql",
+    reason="PostgreSQL runs the lateral body its own row pins",
+)
+@pytest.mark.django_db
+@pytest.mark.usefixtures("install_auto_strategy_schema")
+@pytest.mark.usefixtures("private_registry")
+def test_auto_strategy_windows_off_postgresql_and_pages_truthfully_over_http() -> None:
+    """Auto runs the windowed body off PostgreSQL, with truthful page metadata.
+
+    PostgreSQL runs the lateral body instead:
+    ``test_auto_strategy_runs_lateral_on_postgresql_and_pages_truthfully_over_http``.
+    """
+    windowed = _auto_strategy_windowed_sql()
+
+    assert "PARTITION BY" in windowed, windowed
+    assert "LATERAL" not in windowed, windowed
 
 
 @pytest.fixture

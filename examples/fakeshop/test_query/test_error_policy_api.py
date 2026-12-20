@@ -784,13 +784,38 @@ def test_an_unexpected_exception_reaches_the_client_as_the_policy_message_only()
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("document", "sensitive"),
-    [("{ boomNonNull }", _SENSITIVE), ("{ boomItems }", _SENSITIVE_OTHER)],
-    ids=["non-null-completion", "list-completion"],
+    (
+        "document",
+        "field",
+        "sensitive",
+        "raised",
+        "raised_text",
+    ),
+    [
+        pytest.param(
+            "{ boomNonNull }",
+            "boomNonNull",
+            _SENSITIVE,
+            TypeError,
+            "Cannot return null for non-nullable field ProbeQuery.boomNonNull.",
+            id="non-null-completion",
+        ),
+        pytest.param(
+            "{ boomItems }",
+            "boomItems",
+            _SENSITIVE_OTHER,
+            RuntimeError,
+            _SENSITIVE_OTHER,
+            id="list-completion",
+        ),
+    ],
 )
 def test_an_exception_surfaced_through_value_completion_is_masked_too(
     document: str,
+    field: str,
     sensitive: str,
+    raised: type[Exception],
+    raised_text: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """graphql-core raises from two phases, and both are masked (spec-048 Decision 8).
@@ -806,9 +831,17 @@ def test_an_exception_surfaced_through_value_completion_is_masked_too(
     caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
     response, payload = _post("/ep/", document)
     error = _masked_error(payload)
-    field = "boomNonNull" if document == "{ boomNonNull }" else "boomItems"
-    assert error["path"] == [field]
-    assert payload["data"] is None
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": DEFAULT_ERROR_POLICY.message,
+                "locations": [{"line": 1, "column": 3}],
+                "path": [field],
+                "extensions": error["extensions"],
+            },
+        ],
+    }, payload
     assert sensitive not in response.content.decode()
     records = [
         record
@@ -819,13 +852,8 @@ def test_an_exception_surfaced_through_value_completion_is_masked_too(
     original = records[0].exc_info
     assert original is not None
     assert original[2] is not None
-    if field == "boomNonNull":
-        assert isinstance(original[1], TypeError)
-        assert "Cannot return null for non-nullable field" in str(original[1])
-        assert "boomNonNull" in str(original[1])
-    else:
-        assert isinstance(original[1], RuntimeError)
-        assert str(original[1]) == _SENSITIVE_OTHER
+    assert type(original[1]) is raised, original
+    assert str(original[1]) == raised_text, original
 
 
 @pytest.mark.django_db

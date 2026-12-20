@@ -381,11 +381,14 @@ def _debug(response: "Response[_MonkeyPatchedWSGIResponse]") -> JSONObject:
     assert "debug" in extensions, extensions
     payload = json_object(extensions, "debug")
     assert set(payload) == {"sql", "exceptions"}  # both keys always present
-    for row in _rows(payload, "sql"):
-        assert set(row) == _SQL_ROW_KEYS, row
-        assert isinstance(row["duration"], float)
-    for row in _rows(payload, "exceptions"):
-        assert set(row) == _EXCEPTION_ROW_KEYS, row
+    sql_rows = _rows(payload, "sql")
+    assert [(set(row), type(row["duration"])) for row in sql_rows] == [
+        (_SQL_ROW_KEYS, float) for _ in sql_rows
+    ], sql_rows
+    exception_rows = _rows(payload, "exceptions")
+    assert [set(row) for row in exception_rows] == [_EXCEPTION_ROW_KEYS for _ in exception_rows], (
+        exception_rows
+    )
     return payload
 
 
@@ -629,27 +632,60 @@ def test_resolver_exception_produces_an_unmasked_exception_row(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("completion", [False, True], ids=["validation", "completion"])
-def test_validation_versus_execution_error_boundary(
+def test_a_validation_error_publishes_no_debug_key(
     install_probe_schema: _InstallProbeSchema,
-    *,
-    completion: bool,
 ) -> None:
-    """Validation omits debug; a genuine non-null completion failure has one exception row."""
+    """A document validation refuses never executes, so the response carries no ``debug`` key.
+
+    The execution side of the boundary is
+    ``test_a_non_null_completion_failure_publishes_one_exception_row``.
+    """
     install_probe_schema([_acknowledged_debug])
-    query = "{ brokenNonNull }" if completion else "{ definitelyNotAField }"
-    response = TestClient().query(query, assert_no_errors=False)
-    assert response.errors is not None
-    assert len(response.errors) == 1
-    assert response.data is None
-    if completion:
-        assert response.errors[0].get("path") == ["brokenNonNull"]
-        rows = json_list(_debug(response), "exceptions")
-        assert len(rows) == 1
-        assert "non-nullable" in json_str(rows, 0, "message").lower()
-    else:
-        assert "Cannot query field 'definitelyNotAField'" in response.errors[0].get("message", "")
-        assert "debug" not in (response.extensions or {})
+
+    response = TestClient().query("{ definitelyNotAField }", assert_no_errors=False)
+
+    assert response_json(response.response) == {
+        "data": None,
+        "errors": [
+            {
+                "message": "Cannot query field 'definitelyNotAField' on type 'Query'.",
+                "locations": [{"line": 1, "column": 3}],
+            },
+        ],
+    }
+
+
+def test_a_non_null_completion_failure_publishes_one_exception_row(
+    install_probe_schema: _InstallProbeSchema,
+) -> None:
+    """A non-null completion failure is an execution error: debug carries one exception row.
+
+    The client reads the default error policy's masked message; the debug row
+    carries graphql-core's own completion message.
+
+    The validation side of the boundary is
+    ``test_a_validation_error_publishes_no_debug_key``.
+    """
+    install_probe_schema([_acknowledged_debug])
+
+    response = TestClient().query("{ brokenNonNull }", assert_no_errors=False)
+
+    payload = response_json(response.response)
+    correlation_id = json_str(payload, "errors", 0, "extensions", "correlationId")
+    assert {key: value for key, value in payload.items() if key != "extensions"} == {
+        "data": None,
+        "errors": [
+            {
+                "message": "An unexpected error occurred.",
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["brokenNonNull"],
+                "extensions": {"correlationId": correlation_id},
+            },
+        ],
+    }
+    rows = json_list(_debug(response), "exceptions")
+    assert len(rows) == 1
+    assert "non-nullable" in json_str(rows, 0, "message").lower()
 
 
 # ---------------------------------------------------------------------------
@@ -900,14 +936,20 @@ def test_a_parse_failure_never_republishes_the_previous_operations_payload(
 
 
 @pytest.mark.parametrize(
-    "debug_after_masking",
-    [True, False],
-    ids=["debug-after-masking", "debug-before-masking"],
+    ("extensions", "exceptions"),
+    [
+        pytest.param(
+            [MaskErrors, _acknowledged_debug],
+            [("<class 'ZeroDivisionError'>", "division by zero")],
+            id="debug-after-masking",
+        ),
+        pytest.param([_acknowledged_debug, MaskErrors], [], id="debug-before-masking"),
+    ],
 )
 def test_mask_errors_ordering_controls_exception_visibility(
     install_probe_schema: _InstallProbeSchema,
-    *,
-    debug_after_masking: bool,
+    extensions: list[_ExtensionEntry],
+    exceptions: list[tuple[str, str]],
 ) -> None:
     """A masking extension listed AFTER debug strips the originals before debug reads them.
 
@@ -916,33 +958,31 @@ def test_mask_errors_ordering_controls_exception_visibility(
     already replaced the error and dropped ``original_error``, so debug's
     exception list is empty. The client reads the masked message either way.
     """
-    if debug_after_masking:
-        install_probe_schema([MaskErrors, _acknowledged_debug])
-    else:
-        install_probe_schema([_acknowledged_debug, MaskErrors])
+    install_probe_schema(extensions)
 
     res = TestClient().query("{ boom }", assert_no_errors=False)
 
     assert [error.get("message") for error in res.errors or []] == ["Unexpected error."]
-    exceptions = _rows(_debug(res), "exceptions")
-    if debug_after_masking:
-        assert [(row["excType"], row["message"]) for row in exceptions] == [
-            ("<class 'ZeroDivisionError'>", "division by zero"),
-        ]
-    else:
-        assert exceptions == []
+    rows = _rows(_debug(res), "exceptions")
+    assert [(row["excType"], row["message"]) for row in rows] == exceptions
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "debug_listed_first",
-    [True, False],
-    ids=["debug-listed-first", "debug-listed-second"],
+    ("extensions", "captured"),
+    [
+        pytest.param(
+            [_acknowledged_debug, _MarkerSQLExtension],
+            ["SELECT 31", "SELECT 32"],
+            id="debug-listed-first",
+        ),
+        pytest.param([_MarkerSQLExtension, _acknowledged_debug], [], id="debug-listed-second"),
+    ],
 )
 def test_sibling_hook_sql_capture_is_list_order_dependent(
     install_probe_schema: _InstallProbeSchema,
-    *,
-    debug_listed_first: bool,
+    extensions: list[_ExtensionEntry],
+    captured: list[str],
 ) -> None:
     """A sibling's hook SQL is captured only inside debug's own bracket.
 
@@ -951,10 +991,7 @@ def test_sibling_hook_sql_capture_is_list_order_dependent(
     sibling's setup runs before debug acquires and its teardown after debug
     releases, so neither is captured.
     """
-    if debug_listed_first:
-        install_probe_schema([_acknowledged_debug, _MarkerSQLExtension])
-    else:
-        install_probe_schema([_MarkerSQLExtension, _acknowledged_debug])
+    install_probe_schema(extensions)
 
     res = TestClient().query("{ __typename }")
 
@@ -962,7 +999,7 @@ def test_sibling_hook_sql_capture_is_list_order_dependent(
     markers = [
         marker for marker in ("SELECT 31", "SELECT 32") if any(marker in s for s in statements)
     ]
-    assert markers == (["SELECT 31", "SELECT 32"] if debug_listed_first else [])
+    assert markers == captured
 
 
 # ---------------------------------------------------------------------------

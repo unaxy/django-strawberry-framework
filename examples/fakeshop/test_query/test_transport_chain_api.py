@@ -465,28 +465,37 @@ async def test_a_cancelled_nested_dispatch_restores_the_enclosing_boundary_reque
     assert _boundary_middleware_request.get() is None
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("policy", ["stock", "project"])
+_TRANSPORTS = pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+_OVER_CAP_BODY = b"Request body exceeded the configured GraphQL request-body limit."
+
+
+@_TRANSPORTS
+async def test_the_stock_policy_serves_a_recognized_callback(*, is_async: bool) -> None:
+    """Under the stock CSRF entry a tokened request to a recognized callback executes.
+
+    The project policy's refusal of the same request is
+    ``test_the_configured_policy_decides_a_recognized_callbacks_response``.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await _json_response(is_async=is_async, token=True)
+        _assert_success(response)
+        assert _POLICY_CALLS == []
+
+
+@_TRANSPORTS
 async def test_the_configured_policy_decides_a_recognized_callbacks_response(
-    policy: str,
     *,
     is_async: bool,
 ) -> None:
     """A project's additional refusal runs on recognized callbacks on both transports."""
-    entry = _STOCK_CSRF_ENTRY if policy == "stock" else f"{__name__}.ProjectPolicyMiddleware"
-    with _mounted([_BOUNDARY_ENTRY, entry]):
+    with _mounted([_BOUNDARY_ENTRY, f"{__name__}.ProjectPolicyMiddleware"]):
         response = await _json_response(is_async=is_async, token=True)
-        if policy == "stock":
-            _assert_success(response)
-            assert _POLICY_CALLS == []
-        else:
-            assert response.status_code == 403
-            assert response.content == b"project policy refused the operation"
-            assert [_path(is_async=is_async, shape="marked")] == _POLICY_CALLS
+        assert response.status_code == 403
+        assert response.content == b"project policy refused the operation"
+        assert [_path(is_async=is_async, shape="marked")] == _POLICY_CALLS
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize(
+_FALLBACK_SHAPES = pytest.mark.parametrize(
     ("shape", "boundary_present"),
     [
         pytest.param("marked", False, id="marked-no-boundary"),
@@ -494,77 +503,119 @@ async def test_the_configured_policy_decides_a_recognized_callbacks_response(
         pytest.param("partial", True, id="partial-with-boundary"),
     ],
 )
-@pytest.mark.parametrize("oversized", [False, True], ids=["within-cap", "over-cap"])
+
+
+def _fallback_chain(*, boundary_present: bool) -> list[str]:
+    """The project policy, behind the boundary entry when the row installs one."""
+    chain = [_BOUNDARY_ENTRY] if boundary_present else []
+    chain.append(f"{__name__}.ProjectPolicyMiddleware")
+    return chain
+
+
+@_TRANSPORTS
+@_FALLBACK_SHAPES
+async def test_fallback_callbacks_parse_a_within_cap_multipart_body_without_the_extra_policy(
+    shape: str,
+    *,
+    boundary_present: bool,
+    is_async: bool,
+) -> None:
+    """A fallback mount hands a within-cap multipart body to Django's parser and executes it.
+
+    The configured extra policy is skipped for the fallback callback. The over-cap body
+    is ``test_fallback_callbacks_keep_the_cap_ahead_of_multipart_parsing``.
+    """
+    with _mounted(_fallback_chain(boundary_present=boundary_present)):
+        response = await _multipart_response(is_async=is_async, shape=shape, oversized=False)
+        assert _POLICY_CALLS == []
+        _assert_success(response)
+        assert _UPLOAD_CALLS == ["parse"]
+
+
+@_TRANSPORTS
+@_FALLBACK_SHAPES
 async def test_fallback_callbacks_keep_the_cap_ahead_of_multipart_parsing(
     shape: str,
     *,
     boundary_present: bool,
-    oversized: bool,
     is_async: bool,
 ) -> None:
-    """Fallback mounts keep parsing behind the cap while skipping the configured extra policy."""
-    chain = [_BOUNDARY_ENTRY] if boundary_present else []
-    chain.append(f"{__name__}.ProjectPolicyMiddleware")
-    with _mounted(chain):
-        response = await _multipart_response(is_async=is_async, shape=shape, oversized=oversized)
+    """Fallback mounts refuse an over-cap body before parsing, skipping the extra policy."""
+    with _mounted(_fallback_chain(boundary_present=boundary_present)):
+        response = await _multipart_response(is_async=is_async, shape=shape, oversized=True)
         assert _POLICY_CALLS == []
-        if oversized:
-            assert response.status_code == 413
-            assert (
-                response.content
-                == b"Request body exceeded the configured GraphQL request-body limit."
-            )
-            assert response.headers["Content-Type"].startswith("text/plain")
-            assert _UPLOAD_CALLS == []
-        else:
-            _assert_success(response)
-            assert _UPLOAD_CALLS == ["parse"]
+        assert response.status_code == 413
+        assert response.content == _OVER_CAP_BODY
+        assert response.headers["Content-Type"].startswith("text/plain")
+        assert _UPLOAD_CALLS == []
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("token", [False, True], ids=["missing-token", "valid-token"])
-async def test_a_partial_callback_still_checks_the_requests_token(
-    *,
-    is_async: bool,
-    token: bool,
-) -> None:
+@_TRANSPORTS
+async def test_a_partial_callback_serves_a_request_carrying_its_token(*, is_async: bool) -> None:
+    """An unrecognized wrapper's continuation accepts a valid token and executes.
+
+    The missing token's refusal is ``test_a_partial_callback_still_checks_the_requests_token``.
+    """
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await _json_response(is_async=is_async, shape="partial", token=True)
+        _assert_success(response)
+
+
+@_TRANSPORTS
+async def test_a_partial_callback_still_checks_the_requests_token(*, is_async: bool) -> None:
     """An unrecognized wrapper keeps the full token check in the view's continuation."""
     with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
-        response = await _json_response(is_async=is_async, shape="partial", token=token)
-        if token:
-            _assert_success(response)
-        else:
-            assert response.status_code == 403
-            assert response.content == b"project token check refused the operation"
+        response = await _json_response(is_async=is_async, shape="partial", token=False)
+        assert response.status_code == 403
+        assert response.content == b"project token check refused the operation"
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("token", [False, True], ids=["missing-token", "valid-token"])
+@_TRANSPORTS
+async def test_a_recognized_callback_serves_a_tokened_request_without_global_csrf_middleware(
+    *,
+    is_async: bool,
+) -> None:
+    """A chain with no CSRF entry still executes a request carrying a valid token.
+
+    The missing token's refusal is
+    ``test_a_recognized_callback_checks_tokens_without_global_csrf_middleware``.
+    """
+    with _mounted([_BOUNDARY_ENTRY]):
+        response = await _json_response(is_async=is_async, token=True)
+        _assert_success(response)
+
+
+@_TRANSPORTS
 async def test_a_recognized_callback_checks_tokens_without_global_csrf_middleware(
     *,
     is_async: bool,
-    token: bool,
 ) -> None:
     """A chain that measures the body without a CSRF entry still gets the view's token check."""
     with _mounted([_BOUNDARY_ENTRY]):
-        response = await _json_response(is_async=is_async, token=token)
-        if token:
-            _assert_success(response)
-        else:
-            assert response.status_code == 403
-            assert response.content == b"project token check refused the operation"
+        response = await _json_response(is_async=is_async, token=False)
+        assert response.status_code == 403
+        assert response.content == b"project token check refused the operation"
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-@pytest.mark.parametrize("boundary_present", [False, True], ids=["view-local", "chain"])
-@pytest.mark.parametrize("oversized", [False, True], ids=["within-cap", "over-cap"])
-@pytest.mark.parametrize("shape", ["routed", "strict-routed"])
+def _routing_chain(*, boundary_present: bool) -> list[str]:
+    """The stock CSRF entry, behind the boundary entry when the row installs one."""
+    return [_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY] if boundary_present else [_STOCK_CSRF_ENTRY]
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("shape", "boundary_present"),
+    [
+        pytest.param("routed", False, id="view-local-routed"),
+        pytest.param("routed", True, id="chain-routed"),
+        pytest.param("strict-routed", True, id="chain-strict-routed"),
+    ],
+)
 async def test_a_wrapper_routing_to_another_mount_enforces_the_dispatched_mounts_cap(
     shape: str,
     *,
     is_async: bool,
     boundary_present: bool,
-    oversized: bool,
 ) -> None:
     """The dispatched mount's cap always applies; under the chain the copied one's runs first.
 
@@ -574,24 +625,51 @@ async def test_a_wrapper_routing_to_another_mount_enforces_the_dispatched_mounts
     ``routed`` copies an ``8 * _CAP`` mount and dispatches the ``_CAP`` one: a body
     between the caps is refused in both arrangements. ``strict-routed`` copies the
     ``_CAP`` mount and dispatches the ``8 * _CAP`` one: the chain refuses that body by
-    the copied cap, while the view-local arrangement serves it. A body within both
-    caps is served everywhere.
+    the copied cap. What either serves is
+    ``test_a_wrapper_routing_to_another_mount_serves_a_body_its_applied_caps_admit``.
     """
-    chain = [_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY] if boundary_present else [_STOCK_CSRF_ENTRY]
-    with _mounted(chain):
+    with _mounted(_routing_chain(boundary_present=boundary_present)):
         response = await _json_response(
             is_async=is_async,
             shape=shape,
             token=True,
-            padding=2 * _CAP if oversized else 0,
+            padding=2 * _CAP,
         )
-    if oversized and (shape == "routed" or boundary_present):
-        assert response.status_code == 413
-        assert (
-            response.content == b"Request body exceeded the configured GraphQL request-body limit."
+    assert response.status_code == 413
+    assert response.content == _OVER_CAP_BODY
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("shape", "boundary_present", "padding"),
+    [
+        pytest.param("routed", False, 0, id="view-local-routed-within-cap"),
+        pytest.param("routed", True, 0, id="chain-routed-within-cap"),
+        pytest.param("strict-routed", False, 0, id="view-local-strict-routed-within-cap"),
+        pytest.param("strict-routed", True, 0, id="chain-strict-routed-within-cap"),
+        pytest.param("strict-routed", False, 2 * _CAP, id="view-local-strict-routed-over-cap"),
+    ],
+)
+async def test_a_wrapper_routing_to_another_mount_serves_a_body_its_applied_caps_admit(
+    shape: str,
+    *,
+    is_async: bool,
+    boundary_present: bool,
+    padding: int,
+) -> None:
+    """A body within both caps is served in every arrangement, and one between them by one.
+
+    The view-local arrangement measures only the dispatched mount, so ``strict-routed``
+    (dispatching the ``8 * _CAP`` mount) serves a ``2 * _CAP`` body there.
+    """
+    with _mounted(_routing_chain(boundary_present=boundary_present)):
+        response = await _json_response(
+            is_async=is_async,
+            shape=shape,
+            token=True,
+            padding=padding,
         )
-    else:
-        _assert_success(response)
+    _assert_success(response)
 
 
 @pytest.mark.parametrize("route", list(_MARKED_ROUTES))
@@ -615,8 +693,15 @@ def test_a_marked_callback_the_middleware_cannot_build_is_declined_not_crashed(
     assert response.content == _MARKED_ROUTES[route](RequestFactory().get("/")).content
 
 
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("is_async", "view_class"),
+    [
+        pytest.param(False, DjangoGraphQLView, id="sync"),
+        pytest.param(True, AsyncDjangoGraphQLView, id="async"),
+    ],
+)
 async def test_a_schema_mount_is_declined_and_refuses_an_oversize_body_as_the_real_route(
+    view_class: type[DjangoGraphQLView | AsyncDjangoGraphQLView],
     *,
     is_async: bool,
 ) -> None:
@@ -629,7 +714,7 @@ async def test_a_schema_mount_is_declined_and_refuses_an_oversize_body_as_the_re
     """
     callback = vars(_MOUNT.urlpatterns[int(is_async)].callback)
     assert callback[_BOUNDARY_MARKER] is True
-    assert callback["view_class"] is (AsyncDjangoGraphQLView if is_async else DjangoGraphQLView)
+    assert callback["view_class"] is view_class
     assert callback["view_initkwargs"] == {}
     assert _package_view_instance(_MOUNT.urlpatterns[int(is_async)].callback) is None
     cap = {"MAX_REQUEST_BODY_BYTES": _CAP}

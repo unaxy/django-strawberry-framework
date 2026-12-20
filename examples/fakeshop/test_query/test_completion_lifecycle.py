@@ -27,6 +27,7 @@ from graphql_client import (
     JSONValue,
     json_at,
     json_list,
+    json_object,
     middleware_without_debug_toolbar,
     response_json,
 )
@@ -490,37 +491,53 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
     return schema, queries[shape]
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("context_kind", ["default"])
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "root",
-        "object",
-        "list",
-        "list_nonnull",
-        "mutation",
-    ],
-)
-@pytest.mark.parametrize("initial", ["deliberate", "unexpected"])
-@pytest.mark.parametrize(
-    "view_kind",
-    [
-        "stock",
-        "audit",
-        "extension",
-        "results",
-    ],
-)
-async def test_live_late_errors(
-    private_registry: None,
+#: The masked message the default policy gives an unexpected exception.
+_MASKED = "An unexpected error occurred."
+
+#: The early sibling's error, per ``initial``: a deliberate ``GraphQLError`` travels as
+#: raised, an unexpected exception reads as the policy message and a correlation id.
+_INITIAL_ERRORS = [
+    pytest.param("deliberate", {"message": "INITIAL_DELIBERATE"}, id="deliberate"),
+    pytest.param(
+        "unexpected",
+        {"message": _MASKED, "extensions": {"correlationId": "<id>"}},
+        id="unexpected",
+    ),
+]
+
+_VIEW_KINDS = [
+    "stock",
+    "audit",
+    "extension",
+    "results",
+]
+
+
+def _redacted(payload: JSONObject) -> JSONObject:
+    """``payload`` with every error extension value read as ``"<id>"``, keys kept.
+
+    A masked error's correlation id is random per request; its key set is the claim.
+    """
+    errors: list[JSONObject] = []
+    for error in json_list(payload, "errors"):
+        entry = dict(json_object(error))
+        if "extensions" in entry:
+            entry["extensions"] = dict.fromkeys(json_object(entry, "extensions"), "<id>")
+        errors.append(entry)
+    return {**payload, "errors": errors}
+
+
+async def _post_late_errors(
     shape: str,
     initial: str,
     view_kind: str,
     context_kind: str,
-) -> None:
-    """Only errors present at the publication boundary can reach the response."""
-    assert private_registry is None
+) -> tuple[JSONObject, list[str], list[str]]:
+    """Post the ``shape`` document whose early sibling fails while ``late`` is held.
+
+    Returns the response payload, the engine's error messages once ``late`` has
+    drained, and every branch name. The response bytes must not change after the drain.
+    """
     await Branch.objects.acreate(name="early")
     await Branch.objects.acreate(name="late")
     CURRENT.state = CompletionState(
@@ -551,28 +568,181 @@ async def test_live_late_errors(
         after_drain = [error.message for error in CURRENT.state.engine_errors]
         names = [row.name async for row in Branch.objects.order_by("name")]
         assert response.status_code == 200
-        # Outside a mutation window graphql-core's ``gather_with_cancel`` cancels the
-        # late sibling; inside one the window's join lets it finish, so its error is
-        # recorded before the bubbling error nulls their shared ancestor.
-        late_is_collected = shape == "mutation"
-        assert ("LATE_SYNTHETIC_EXCEPTION" in after_drain) == late_is_collected
-        assert "mutation-created" not in names
-        errors = json_list(response_json(response), "errors")
-        visible = [json_at(error, "message") for error in errors]
-        expected = ["An unexpected error occurred."] if late_is_collected else []
-        expected.append(
-            "INITIAL_DELIBERATE" if initial == "deliberate" else "An unexpected error occurred.",
-        )
-        assert visible == expected
-        expected_data: dict[str, JSONValue] = {
-            "root": None,
-            "object": {"branch": None},
-            "list": {"branches": None},
-            "list_nonnull": {"branches": None},
-            "mutation": {"create": {"result": None, "errors": []}},
-        }
-        assert json_at(response_json(response), "data") == expected_data[shape]
         assert response.content.decode() == response_bytes
+    return response_json(response), after_drain, names
+
+
+async def _assert_the_late_error_never_reaches_the_response(
+    *,
+    initial: str,
+    initial_error: JSONObject,
+    view_kind: str,
+    context_kind: str,
+) -> None:
+    """The root document answers only its early sibling's error; ``late`` was cancelled."""
+    payload, after_drain, names = await _post_late_errors("root", initial, view_kind, context_kind)
+
+    assert "LATE_SYNTHETIC_EXCEPTION" not in after_drain, after_drain
+    assert "mutation-created" not in names
+    assert _redacted(payload) == {
+        "data": None,
+        "errors": [{"locations": [{"line": 1, "column": 3}], "path": ["fast"], **initial_error}],
+    }, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("context_kind", ["default"])
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "data",
+        "column",
+        "path",
+    ),
+    [
+        pytest.param("root", None, 3, ["fast"], id="root"),
+        pytest.param("object", {"branch": None}, 12, ["branch", "fast"], id="object"),
+        pytest.param("list", {"branches": None}, 14, ["branches", 0, "value"], id="list"),
+        pytest.param(
+            "list_nonnull",
+            {"branches": None},
+            14,
+            ["branches", 0, "value"],
+            id="list_nonnull",
+        ),
+    ],
+)
+@pytest.mark.parametrize(("initial", "initial_error"), _INITIAL_ERRORS)
+@pytest.mark.parametrize("view_kind", _VIEW_KINDS)
+async def test_live_late_errors(
+    private_registry: None,
+    shape: str,
+    data: JSONValue,
+    column: int,
+    path: list[JSONValue],
+    initial: str,
+    initial_error: JSONObject,
+    view_kind: str,
+    context_kind: str,
+) -> None:
+    """Only errors present at the publication boundary can reach the response.
+
+    Outside a mutation window graphql-core's ``gather_with_cancel`` cancels the held
+    ``late`` sibling when the early one fails, so its error is never recorded and the
+    response carries the early sibling's error alone. Inside a window the join lets
+    ``late`` finish:
+    ``test_live_late_error_inside_a_mutation_window_is_collected_before_the_bubble``.
+    """
+    assert private_registry is None
+
+    payload, after_drain, names = await _post_late_errors(shape, initial, view_kind, context_kind)
+
+    assert "LATE_SYNTHETIC_EXCEPTION" not in after_drain, after_drain
+    assert "mutation-created" not in names
+    assert _redacted(payload) == {
+        "data": data,
+        "errors": [{"locations": [{"line": 1, "column": column}], "path": path, **initial_error}],
+    }, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("initial", "initial_error"), _INITIAL_ERRORS)
+@pytest.mark.parametrize("view_kind", _VIEW_KINDS)
+async def test_live_late_error_inside_a_mutation_window_is_collected_before_the_bubble(
+    private_registry: None,
+    initial: str,
+    initial_error: JSONObject,
+    view_kind: str,
+) -> None:
+    """Inside a generated mutation's window the held sibling finishes before the bubble.
+
+    The window's join lets ``late`` finish, so its unexpected exception is recorded,
+    masked, ahead of the early sibling's error that nulls their shared ``result``; the
+    window rolls the mutation's row back. Outside a window the sibling is cancelled:
+    ``test_live_late_errors``.
+    """
+    assert private_registry is None
+
+    payload, after_drain, names = await _post_late_errors(
+        "mutation",
+        initial,
+        view_kind,
+        "default",
+    )
+
+    assert "LATE_SYNTHETIC_EXCEPTION" in after_drain, after_drain
+    assert "mutation-created" not in names
+    assert _redacted(payload) == {
+        "data": {"create": {"result": None, "errors": []}},
+        "errors": [
+            {
+                "message": _MASKED,
+                "locations": [{"line": 1, "column": 69}],
+                "path": ["create", "result", "late"],
+                "extensions": {"correlationId": "<id>"},
+            },
+            {
+                "locations": [{"line": 1, "column": 64}],
+                "path": ["create", "result", "fast"],
+                **initial_error,
+            },
+        ],
+    }, payload
+
+
+async def _assert_late_mutation_orm(
+    view_kind: str,
+    work_kind: str,
+    mutation_shape: str,
+    *,
+    failing_field: str,
+    error_path: list[JSONValue],
+    result: JSONValue,
+) -> None:
+    """A late payload resolver's ORM call runs inside the window and rolls back with it."""
+    CURRENT.state = CompletionState(
+        started=asyncio.Event(),
+        release=asyncio.Event(),
+        drained=asyncio.Event(),
+        initial="deliberate",
+        view=view_kind,
+        work=work_kind,
+        shape=mutation_shape,
+    )
+    schema, query = make_schema(mutation_shape)
+    CURRENT.state.schema = schema
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        DEBUG=False,
+        MIDDLEWARE=middleware_without_debug_toolbar(),
+    ):
+        response = (
+            await asyncio.wait_for(
+                AsyncTestClient(path="/graphql-async/").query(query, assert_no_errors=False),
+                timeout=15,
+            )
+        ).response
+        CURRENT.state.release.set()
+        await asyncio.wait_for(CURRENT.state.drained.wait(), timeout=15)
+        names = [row.name async for row in Branch.objects.all()]
+        assert response.status_code == 200
+        location = graphql.get_location(graphql.Source(query), query.index(failing_field))
+        expected: JSONObject = {
+            "data": {"create": {"result": result, "errors": []}},
+            "errors": [
+                {
+                    "message": "INITIAL_DELIBERATE",
+                    "locations": [{"line": location.line, "column": location.column}],
+                    "path": error_path,
+                },
+            ],
+        }
+        assert response_json(response) == expected
+        assert names == []
+        assert CURRENT.state.orm_atomic is True
+        assert CURRENT.state.orm_pk is not None
+        assert CURRENT.state.orm_error is None
+        assert CURRENT.state.cancelled is False
 
 
 @pytest.mark.django_db(transaction=True)
@@ -595,57 +765,14 @@ async def test_live_late_mutation_orm(
 ) -> None:
     """Observe a normal thread-sensitive ORM call from a late payload resolver."""
     assert private_registry is None
-    CURRENT.state = CompletionState(
-        started=asyncio.Event(),
-        release=asyncio.Event(),
-        drained=asyncio.Event(),
-        initial="deliberate",
-        view=view_kind,
-        work=work_kind,
-        shape=mutation_shape,
+    await _assert_late_mutation_orm(
+        view_kind,
+        work_kind,
+        mutation_shape,
+        failing_field="fast",
+        error_path=["create", "result", "fast"],
+        result=None,
     )
-    schema, query = make_schema(mutation_shape)
-    CURRENT.state.schema = schema
-    with override_settings(
-        ROOT_URLCONF=__name__,
-        DEBUG=False,
-        MIDDLEWARE=middleware_without_debug_toolbar(),
-    ):
-        result = await asyncio.wait_for(
-            AsyncTestClient(path="/graphql-async/").query(query, assert_no_errors=False),
-            timeout=15,
-        )
-        response = result.response
-        CURRENT.state.release.set()
-        await asyncio.wait_for(CURRENT.state.drained.wait(), timeout=15)
-        names = [row.name async for row in Branch.objects.all()]
-        assert response.status_code == 200
-        failing_field = "values" if mutation_shape == "mutation_list" else "fast"
-        location = graphql.get_location(graphql.Source(query), query.index(failing_field))
-        error_path: list[JSONValue] = ["create", "result", failing_field]
-        if mutation_shape == "mutation_list":
-            error_path.append(0)
-        expected: JSONObject = {
-            "data": {
-                "create": {
-                    "result": {"values": None} if mutation_shape == "mutation_list" else None,
-                    "errors": [],
-                },
-            },
-            "errors": [
-                {
-                    "message": "INITIAL_DELIBERATE",
-                    "locations": [{"line": location.line, "column": location.column}],
-                    "path": error_path,
-                },
-            ],
-        }
-        assert response_json(response) == expected
-        assert names == []
-        assert CURRENT.state.orm_atomic is True
-        assert CURRENT.state.orm_pk is not None
-        assert CURRENT.state.orm_error is None
-        assert CURRENT.state.cancelled is False
 
 
 @pytest.mark.django_db(transaction=True)
@@ -700,26 +827,36 @@ def test_live_sync_bridge_mutation_orm(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("context_kind", ["core", "custom"])
-@pytest.mark.parametrize("initial", ["deliberate", "unexpected"])
 @pytest.mark.parametrize(
-    "view_kind",
-    [
-        "stock",
-        "audit",
-        "extension",
-        "results",
-    ],
+    ("context_kind", "custom_used"),
+    [pytest.param("core", False, id="core"), pytest.param("custom", True, id="custom")],
 )
+@pytest.mark.parametrize(("initial", "initial_error"), _INITIAL_ERRORS)
+@pytest.mark.parametrize("view_kind", _VIEW_KINDS)
 async def test_live_custom_query_context(
     private_registry: None,
     context_kind: str,
     initial: str,
+    initial_error: JSONObject,
     view_kind: str,
+    *,
+    custom_used: bool,
 ) -> None:
-    await test_live_late_errors(private_registry, "root", initial, view_kind, context_kind)
-    if context_kind == "custom":
-        assert CURRENT.state.custom_used is True
+    """A consumer's own query execution context publishes the same root errors.
+
+    The stock core context and a subclass overriding ``execute_fields`` (which records
+    that it ran) each answer the root document with the early sibling's error alone.
+    """
+    assert private_registry is None
+
+    await _assert_the_late_error_never_reaches_the_response(
+        initial=initial,
+        initial_error=initial_error,
+        view_kind=view_kind,
+        context_kind=context_kind,
+    )
+
+    assert CURRENT.state.custom_used is custom_used
 
 
 @pytest.mark.django_db(transaction=True)
@@ -739,18 +876,47 @@ def test_live_sync_bridge_cleanup(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mutation_shape", ["mutation", "mutation_list"])
+@pytest.mark.parametrize(
+    (
+        "mutation_shape",
+        "failing_field",
+        "error_path",
+        "result",
+    ),
+    [
+        pytest.param("mutation", "fast", ["create", "result", "fast"], None, id="mutation"),
+        pytest.param(
+            "mutation_list",
+            "values",
+            [
+                "create",
+                "result",
+                "values",
+                0,
+            ],
+            {"values": None},
+            id="mutation_list",
+        ),
+    ],
+)
 @pytest.mark.parametrize("view_kind", ["audit", "results"])
 async def test_live_direct_cleanup(
     private_registry: None,
     mutation_shape: str,
+    failing_field: str,
+    error_path: list[JSONValue],
+    result: JSONValue,
     view_kind: str,
 ) -> None:
-    await test_live_late_mutation_orm(
-        private_registry,
+    """A late sibling's cleanup ORM call on the async client stays inside the window."""
+    assert private_registry is None
+    await _assert_late_mutation_orm(
         view_kind,
         "cleanup",
         mutation_shape,
+        failing_field=failing_field,
+        error_path=error_path,
+        result=result,
     )
     assert CURRENT.state.orm_atomic is True
     assert CURRENT.state.orm_pk is not None
@@ -828,7 +994,7 @@ async def test_live_cancellation_waits_for_payload_cleanup(
         await asyncio.wait_for(CURRENT.state.started.wait(), timeout=15)
         if first == "failure":
             await _until_draining_after_failure()
-            assert not CURRENT.state.cancelled
+        assert not CURRENT.state.cancelled
         request.cancel()
         await asyncio.wait_for(CURRENT.state.cleanup_started.wait(), timeout=15)
         for _ in range(cancels - 1):
@@ -944,36 +1110,30 @@ async def test_live_queryset_completion_inside_mutation(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("initial", ["deliberate", "unexpected"])
-@pytest.mark.parametrize(
-    "view_kind",
-    [
-        "stock",
-        "audit",
-        "extension",
-        "results",
-    ],
-)
+@pytest.mark.parametrize(("initial", "initial_error"), _INITIAL_ERRORS)
+@pytest.mark.parametrize("view_kind", _VIEW_KINDS)
 async def test_live_standalone_error_extension(
     private_registry: None,
     initial: str,
+    initial_error: JSONObject,
     view_kind: str,
 ) -> None:
-    await test_live_late_errors(private_registry, "root", initial, view_kind, "plain")
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("shape", ["success", "nullable"])
-async def test_live_completed_siblings_keep_upstream_results(
-    private_registry: None,
-    shape: str,
-) -> None:
-    """Successful lists finish; a nullable error does not abandon surviving siblings."""
+    """``DjangoErrorPolicyExtension`` on a plain ``strawberry.Schema`` publishes the same root errors."""
     assert private_registry is None
+
+    await _assert_the_late_error_never_reaches_the_response(
+        initial=initial,
+        initial_error=initial_error,
+        view_kind=view_kind,
+        context_kind="plain",
+    )
+
+
+async def _post_mutation_result(selection: str) -> JSONObject:
+    """Post ``create`` selecting ``selection`` on its ``result``; return the payload."""
     CURRENT.state = CompletionState(work="success", shape="mutation")
     schema, _ = make_schema("mutation")
     CURRENT.state.schema = schema
-    selection = "values" if shape == "success" else "tolerated survives"
     query = 'mutation { create(data: {name: "created"}) { result { ' + selection + " } } }"
     with override_settings(
         ROOT_URLCONF=__name__,
@@ -984,19 +1144,47 @@ async def test_live_completed_siblings_keep_upstream_results(
             query,
             assert_no_errors=False,
         )
-        response = result.response
-    result = response_json(response)
-    if shape == "success":
-        assert result == {"data": {"create": {"result": {"values": ["first", "second"]}}}}
-        assert await Branch.objects.filter(name="created").aexists()
-    else:
-        assert json_at(result, "data", "create", "result") == {
-            "tolerated": None,
-            "survives": "surviving-sibling",
-        }
-        assert json_at(result, "errors", 0, "message") == "NULLABLE_FAILURE"
-        assert CURRENT.state.orm_atomic is True
-        assert not await Branch.objects.aexists()
+    return response_json(result.response)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_live_completed_siblings_keep_upstream_results(
+    private_registry: None,
+) -> None:
+    """A list of awaitable items completes inside the window and the mutation commits."""
+    assert private_registry is None
+
+    payload = await _post_mutation_result("values")
+
+    assert payload == {"data": {"create": {"result": {"values": ["first", "second"]}}}}
+    assert await Branch.objects.filter(name="created").aexists()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_live_a_nullable_error_keeps_the_surviving_sibling(
+    private_registry: None,
+) -> None:
+    """A nullable field's error does not abandon its sibling, whose write rolls back.
+
+    ``tolerated`` fails into ``null`` while ``survives`` writes inside the window; the
+    recorded error rolls the transaction back, the sibling's row with it.
+    """
+    assert private_registry is None
+
+    payload = await _post_mutation_result("tolerated survives")
+
+    assert payload == {
+        "data": {"create": {"result": {"tolerated": None, "survives": "surviving-sibling"}}},
+        "errors": [
+            {
+                "message": "NULLABLE_FAILURE",
+                "locations": [{"line": 1, "column": 55}],
+                "path": ["create", "result", "tolerated"],
+            },
+        ],
+    }, payload
+    assert CURRENT.state.orm_atomic is True
+    assert not await Branch.objects.aexists()
 
 
 @pytest.mark.django_db(transaction=True)

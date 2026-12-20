@@ -17,8 +17,6 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
-    json_list,
-    json_object,
     post_graphql,
     response_json,
 )
@@ -112,49 +110,59 @@ def _post(
         return response_json(response.response)
 
 
+_DEFAULT_NAMES = (
+    "edges",
+    "node",
+    "pageInfo",
+    "totalCount",
+    "first",
+)
+_RENAMED_NAMES = (
+    "rows",
+    "entry",
+    "window",
+    "size",
+    "take",
+)
+
+
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("keyset", [False, True], ids=["offset", "keyset"])
-@pytest.mark.parametrize("renamed", [False, True], ids=["default-names", "renamed"])
+@pytest.mark.parametrize(
+    ("renamed", "names"),
+    [(False, _DEFAULT_NAMES), (True, _RENAMED_NAMES)],
+    ids=["default-names", "renamed"],
+)
 @pytest.mark.parametrize("color", ["sync", "async"])
 @pytest.mark.parametrize(
-    "selection",
+    ("selection", "statements"),
     [
-        "edges",
-        "page-info",
-        "count",
-        "typename",
+        pytest.param("edges", (0, [True]), id="edges"),
+        pytest.param("page-info", (0, [True]), id="page-info"),
+        pytest.param("count", (1, list[bool]()), id="count"),
+        pytest.param("typename", (0, list[bool]()), id="typename"),
     ],
 )
 def test_connection_selected_pages_and_unselected_rows_follow_wire_names(
     record_compiled_sql: RecordCompiledSql,
     selection: str,
+    statements: tuple[int, list[bool]],
     color: str,
+    names: tuple[str, str, str, str, str],
     *,
     keyset: bool,
     renamed: bool,
 ) -> None:
-    """Each transport fetches selected pages and counts without fetching unselected node rows."""
+    """Each transport fetches selected pages and counts without fetching unselected node rows.
+
+    ``statements`` is the genre read's shape: its ``COUNT(`` statements, then one flag per
+    row statement saying it windows the page with ``LIMIT 3``.
+    """
     for name in ("C", "A", "B"):
         models.Genre.objects.create(name=name)
     schema = _schema(keyset=keyset, renamed=renamed)
-    edge, node, page, count, first = (
-        (
-            "rows",
-            "entry",
-            "window",
-            "size",
-            "take",
-        )
-        if renamed
-        else (
-            "edges",
-            "node",
-            "pageInfo",
-            "totalCount",
-            "first",
-        )
-    )
+    edge, node, page, count, first = names
     documents = {
         "edges": (
             edge + " { " + node + " { name } }",
@@ -173,15 +181,10 @@ def test_connection_selected_pages_and_unselected_rows_follow_wire_names(
     assert payload == {"data": {"genres": expected}}, payload
     count_sql = [statement for statement in sql if "COUNT(" in statement.upper()]
     row_sql = [statement for statement in sql if "COUNT(" not in statement.upper()]
-    if selection == "count":
-        assert len(count_sql) == 1, sql
-        assert row_sql == [], sql
-    elif selection == "typename":
-        assert sql == []
-    else:
-        assert count_sql == [], sql
-        assert len(row_sql) == 1, sql
-        assert "LIMIT 3" in row_sql[0].upper(), row_sql
+    assert (
+        len(count_sql),
+        ["LIMIT 3" in statement.upper() for statement in row_sql],
+    ) == statements, sql
 
 
 @pytest.mark.usefixtures("private_registry")
@@ -278,42 +281,64 @@ def _shout_schema() -> DjangoSchema:
     return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: optimizer])
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("color", ["sync", "async"])
-@pytest.mark.parametrize(
-    "directive",
-    ["@skip(if: true)", "@include(if: false)", ""],
-    ids=["skip", "include", "selected"],
-)
-def test_an_argument_that_does_not_coerce_fails_only_the_field_that_resolves_it(
-    color: str,
-    directive: str,
-) -> None:
-    """The planner reads a node field's arguments; the executor owns their coercion error.
-
-    A nullable variable with a non-null default may carry ``null`` to a non-null argument.
-    A field a directive leaves out never resolves, so the request answers its siblings;
-    a selected one answers the coercion error at its own path.
-    """
+def _post_shout(directive: str, color: str) -> JSONObject:
+    """Post a node field whose ``$n`` variable carries ``null`` to its non-null ``times``."""
     models.Genre.objects.create(name="A")
     document = (
         "query($n: Int = 2) { genres(first: 1) { edges { node { name shout(times: $n) "
         + directive
         + " } } } }"
     )
-    payload = _post(_shout_schema(), document, color, {"n": None})
-    node: JSONObject = {"name": "A"} if directive else {"name": "A", "shout": None}
-    assert payload["data"] == {"genres": {"edges": [{"node": node}]}}, payload
-    if directive:
-        assert "errors" not in payload, payload
-        return
-    errors = json_list(payload, "errors")
-    assert len(errors) == 1, payload
-    assert json_object(errors, 0)["path"] == [
-        "genres",
-        "edges",
-        0,
-        "node",
-        "shout",
-    ], payload
+    return _post(_shout_schema(), document, color, {"n": None})
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("color", ["sync", "async"])
+@pytest.mark.parametrize(
+    "directive",
+    ["@skip(if: true)", "@include(if: false)"],
+    ids=["skip", "include"],
+)
+def test_an_argument_a_directive_leaves_out_never_coerces(color: str, directive: str) -> None:
+    """A field a directive leaves out never resolves, so the request answers its siblings.
+
+    The planner reads the node field's arguments without coercing them; the selected
+    field's coercion error is
+    ``test_an_argument_that_does_not_coerce_fails_only_the_field_that_resolves_it``.
+    """
+    assert _post_shout(directive, color) == {
+        "data": {"genres": {"edges": [{"node": {"name": "A"}}]}},
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("color", ["sync", "async"])
+def test_an_argument_that_does_not_coerce_fails_only_the_field_that_resolves_it(
+    color: str,
+) -> None:
+    """The planner reads a node field's arguments; the executor owns their coercion error.
+
+    A nullable variable with a non-null default may carry ``null`` to a non-null argument:
+    the selected field answers the coercion error at its own path and its siblings resolve.
+    """
+    assert _post_shout("", color) == {
+        "data": {"genres": {"edges": [{"node": {"name": "A", "shout": None}}]}},
+        "errors": [
+            {
+                "message": (
+                    "Argument 'times' has invalid value: Expected variable '$n' provided to "
+                    "non-null type 'Int!' not to be None."
+                ),
+                "locations": [{"line": 1, "column": 74}],
+                "path": [
+                    "genres",
+                    "edges",
+                    0,
+                    "node",
+                    "shout",
+                ],
+            },
+        ],
+    }

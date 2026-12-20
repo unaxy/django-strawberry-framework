@@ -1669,7 +1669,8 @@ header is present and equals `len(response.content)` after the mutation.
     stamping `MIDDLEWARE`, asserts the HTML row carries no bridge script and no
     `debugToolbar`, the JSON row carries its `data` and no `debugToolbar`, and the
     response still carries the stamped encoding
-    (`test_encoded_response_gets_no_package_mutation`).
+    (`TestToolbarPresent::test_an_encoded_graphiql_html_response_gets_no_package_append`,
+    `TestToolbarPresent::test_an_encoded_operation_json_response_gets_no_package_injection`).
 
 **Package tier — toolbar-absent** (the shared `tests/_soft_dependency.py` eviction +
 two-sided restore with a `sys.modules["debug_toolbar"] = None` importlib sentinel; a

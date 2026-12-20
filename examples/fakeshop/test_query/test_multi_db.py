@@ -1011,13 +1011,15 @@ def test_debug_extension_captures_shard_b_alias_rows() -> None:
         "library_branch",
         "library_shelf",
     ], relevant
-    for row in relevant:
-        assert json_str(row, "alias") == "shard_b"
-        assert json_str(row, "vendor") == connections["shard_b"].vendor
-        assert json_at(row, "isSelect") is True
+    assert [
+        (json_str(row, "alias"), json_str(row, "vendor"), json_at(row, "isSelect"))
+        for row in relevant
+    ] == [("shard_b", connections["shard_b"].vendor, True)] * 3, relevant
     assert json_at(debug, "exceptions") == []
-    for database_connection in connections.all():
-        assert database_connection.force_debug_cursor is prior_flags[database_connection.alias]
+    assert {
+        database_connection.alias: database_connection.force_debug_cursor
+        for database_connection in connections.all()
+    } == prior_flags
 
 
 def _seed_loan_relation_graph_on_shard_b() -> dict[str, int]:
@@ -1113,8 +1115,7 @@ def test_row_preserving_relational_leaf_predicate_executes_on_shard_b_alias() ->
         if 'FROM "library_loan"' in query["sql"] and "library_book" in query["sql"]
     ]
     assert len(shard_loan_sql) == 1, shard_captured.captured_queries
-    for sql in shard_loan_sql:
-        assert "DISTINCT" not in sql.upper()
+    assert "DISTINCT" not in shard_loan_sql[0].upper(), shard_loan_sql
     statements = {
         "default": [query["sql"] for query in default_captured.captured_queries],
         "shard_b": [query["sql"] for query in shard_captured.captured_queries],
@@ -1704,17 +1705,17 @@ def test_custom_nodeid_mutation_resolves_real_pk_on_write_alias() -> None:
     seed_data(1, db_alias="shard_b")
     registry.clear()
     category_pk = 92021
+    updated: dict[str, int] = {}
     for alias, name, description in (
         ("default", "read-alias-category", "default untouched"),
         ("shard_b", "write-alias-category", "before"),
     ):
-        seeded = product_models.Category.objects.using(alias).order_by("pk").first()
-        assert seeded is not None
+        seeded = product_models.Category.objects.using(alias).earliest("pk")
         # Move an existing seeded row to the intentional shared PK. Its child FKs
         # must be pruned before that update; the other seeded providers stay intact.
         product_models.Item.objects.using(alias).filter(category_id=seeded.pk).delete()
         product_models.Property.objects.using(alias).filter(category_id=seeded.pk).delete()
-        updated = (
+        updated[alias] = (
             product_models.Category.objects.using(alias)
             .filter(pk=seeded.pk)
             .update(
@@ -1723,7 +1724,7 @@ def test_custom_nodeid_mutation_resolves_real_pk_on_write_alias() -> None:
                 description=description,
             )
         )
-        assert updated == 1
+    assert updated == {"default": 1, "shard_b": 1}
     target = product_models.Category.objects.using("shard_b").get(pk=category_pk)
 
     class CategoryNode(DjangoType):
@@ -2467,90 +2468,200 @@ def _replica_write_schema(private_registry: None) -> Iterator[None]:
     _MOUNT.schema = None
 
 
-# Each row: the mutation field, its arguments (``{category}`` / ``{item}`` name the seeded
-# rows), and whether Django's own validation reads the row through ``db_for_read``.
-_REPLICA_WRITE_ROWS = (
-    ("createCategory", '(data: {name: "replica-c"})', True),
-    ("updateCategory", '(id: "{category}", data: {name: "replica-u"})', True),
-    ("createItem", '(data: {name: "replica-i", categoryId: {category}})', True),
-    ("updateItem", '(id: "{item}", data: {name: "replica-iu"})', False),
-    ("createCategoryViaForm", '(data: {name: "replica-fc"})', True),
-    ("updateCategoryViaForm", '(id: "{category}", data: {name: "replica-fu"})', True),
-    ("createItemViaForm", '(data: {name: "replica-fi", categoryId: {category}})', True),
-    ("createCategoryViaSerializer", '(data: {name: "replica-sc"})', False),
-    ("updateCategoryViaSerializer", '(id: "{category}", data: {name: "replica-su"})', False),
-    ("createItemViaSerializer", '(data: {name: "replica-si", categoryId: {category}})', False),
+#: The unmasked ``DEBUG`` refusal of a pipeline statement on the replica, per mutation class.
+_REPLICA_REFUSAL = (
+    "{owner}: a SQL statement was issued on database alias 'shard_b' during the mutation "
+    "pipeline, but the mutation's transaction is pinned to 'default'. The pipeline does not "
+    "classify statements as reads or writes (comments, EXPLAIN ANALYZE, and write-capable "
+    "functions defeat lexical classification), so EVERY statement on a non-pinned alias is "
+    "rejected during the guarded phase (except auth-alias queries inside the authorization "
+    "phase, which run in a rolled-back barrier transaction). Route all queries through the "
+    "pinned write alias."
 )
 
 
-@pytest.mark.parametrize(
-    ("field", "arguments", "router_read"),
-    _REPLICA_WRITE_ROWS,
-    ids=[row[0] for row in _REPLICA_WRITE_ROWS],
-)
-@pytest.mark.usefixtures("_replica_write_schema")
-@pytest.mark.django_db(databases=["default", "shard_b"], transaction=True)
-def test_a_primary_replica_router_refuses_only_the_validation_django_routes_to_the_replica(
-    *,
-    field: str,
-    arguments: str,
-    router_read: bool,
-) -> None:
-    """Django's own validation read routed to the replica is refused; every other write lands.
+def _replica_write_request(field: str, arguments: str) -> tuple[Client, str]:
+    """Seed both aliases and return a writer's client and ``field``'s mutation document.
 
-    A ``unique=True`` field's check, a foreign key's existence check and a ``ModelForm``
-    model-choice lookup read through ``db_for_read``, the replica here, so the model and
-    ``ModelForm`` flavors refuse the write with the masked ``ConfigurationError``, whose
-    unmasked ``DEBUG`` message names the replica and the write alias. A
-    ``UniqueConstraint`` validates on ``db_for_write`` and the serializer flavor pins its
-    validator and relation querysets, so those writes land on ``default`` alone.
+    ``{category}`` / ``{item}`` in ``arguments`` name the first seeded ``default`` rows.
     """
     seed_data(1, db_alias="default")
     seed_data(1, db_alias="shard_b")
     client = _login_products_writer("add_category", "change_category", "add_item", "change_item")
-    category = product_models.Category.objects.using("default").order_by("pk").first()
-    item = product_models.Item.objects.using("default").order_by("pk").first()
-    assert category is not None
-    assert item is not None
-    keys = {"{category}": str(category.pk), "{item}": str(item.pk)}
-    for key, value in keys.items():
-        arguments = arguments.replace(key, value)
-    document = f"mutation {{ {field}{arguments} {{ errors {{ field }} }} }}"
+    category = product_models.Category.objects.using("default").earliest("pk")
+    item = product_models.Item.objects.using("default").earliest("pk")
+    arguments = arguments.replace("{category}", str(category.pk)).replace(
+        "{item}",
+        str(item.pk),
+    )
+    return client, f"mutation {{ {field}{arguments} {{ errors {{ field }} }} }}"
+
+
+def _post_under_replica_router(
+    document: str,
+    client: Client,
+    **settings: object,
+) -> tuple[JSONObject, dict[str, list[str]]]:
+    """Post ``document`` while a primary/replica router reads ``shard_b`` and writes ``default``."""
     router = _ProductsSplitRouter(read="shard_b", write="default")
-    unmasked: JSONObject = {}
-    with override_settings(ROOT_URLCONF=__name__, DATABASE_ROUTERS=[router]):
+    with override_settings(ROOT_URLCONF=__name__, DATABASE_ROUTERS=[router], **settings):
         clear_url_caches()
         try:
-            payload, statements = _capture_payload(document, client=client)
-            if router_read:
-                # A fresh client on the same session loads the toolbar-free middleware.
-                debug_client = Client()
-                debug_client.cookies = client.cookies
-                with override_settings(DEBUG=True, MIDDLEWARE=middleware_without_debug_toolbar()):
-                    unmasked, _ = _capture_payload(document, client=debug_client)
+            return _capture_payload(document, client=client)
         finally:
             clear_url_caches()
-    written = [
+
+
+def _written(statements: dict[str, list[str]]) -> list[str]:
+    """The category and item ``INSERT`` / ``UPDATE`` statements ``default`` ran."""
+    return [
         sql
         for sql in _touching_tables(statements["default"], "products_category", "products_item")
         if sql.startswith(("INSERT", "UPDATE"))
     ]
-    if router_read:
-        _assert_one_refusal(payload, message="An unexpected error occurred.", field=field)
-        assert written == [], statements
-        assert unmasked["data"] is None, unmasked
-        assert json_str(unmasked, "errors", 0, "message").startswith(
-            f"{field[0].upper()}{field[1:]}: a SQL statement was issued on database alias "
-            "'shard_b' during the mutation pipeline, but the mutation's transaction is pinned "
-            "to 'default'.",
-        ), unmasked
-    else:
-        assert payload == {"data": {field: {"errors": []}}}
-        assert len(written) == 1, statements
-        assert _touching_tables(statements["shard_b"], "products_category", "products_item") == []
-        if field == "updateItem":
-            # ``unique_item_per_category`` validates through ``db_for_write``.
-            assert any(
-                sql.startswith('SELECT 1 AS "a" FROM "products_item"')
-                for sql in statements["default"]
-            ), statements
+
+
+@pytest.mark.parametrize(
+    ("field", "arguments"),
+    [
+        pytest.param("createCategory", '(data: {name: "replica-c"})', id="createCategory"),
+        pytest.param(
+            "updateCategory",
+            '(id: "{category}", data: {name: "replica-u"})',
+            id="updateCategory",
+        ),
+        pytest.param(
+            "createItem",
+            '(data: {name: "replica-i", categoryId: {category}})',
+            id="createItem",
+        ),
+        pytest.param(
+            "createCategoryViaForm",
+            '(data: {name: "replica-fc"})',
+            id="createCategoryViaForm",
+        ),
+        pytest.param(
+            "updateCategoryViaForm",
+            '(id: "{category}", data: {name: "replica-fu"})',
+            id="updateCategoryViaForm",
+        ),
+        pytest.param(
+            "createItemViaForm",
+            '(data: {name: "replica-fi", categoryId: {category}})',
+            id="createItemViaForm",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("_replica_write_schema")
+@pytest.mark.django_db(databases=["default", "shard_b"], transaction=True)
+def test_a_primary_replica_router_refuses_the_validation_django_routes_to_the_replica(
+    *,
+    field: str,
+    arguments: str,
+) -> None:
+    """Django's own validation read routed to the replica is refused before any write.
+
+    A ``unique=True`` field's check, a foreign key's existence check and a ``ModelForm``
+    model-choice lookup read through ``db_for_read``, the replica here, so the model and
+    ``ModelForm`` flavors refuse the write with the masked ``ConfigurationError``, whose
+    unmasked ``DEBUG`` message names the replica and the write alias. The writes that
+    land: ``test_a_primary_replica_router_lands_a_write_whose_reads_stay_on_the_write_alias``.
+    """
+    client, document = _replica_write_request(field, arguments)
+
+    payload, statements = _post_under_replica_router(document, client)
+    # A fresh client on the same session loads the toolbar-free middleware.
+    debug_client = Client()
+    debug_client.cookies = client.cookies
+    unmasked, _ = _post_under_replica_router(
+        document,
+        debug_client,
+        DEBUG=True,
+        MIDDLEWARE=middleware_without_debug_toolbar(),
+    )
+
+    location = [{"line": 1, "column": 12}]
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "An unexpected error occurred.",
+                "locations": location,
+                "path": [field],
+                "extensions": json_object(payload, "errors", 0, "extensions"),
+            },
+        ],
+    }, payload
+    assert set(json_object(payload, "errors", 0, "extensions")) == {"correlationId"}, payload
+    assert _written(statements) == [], statements
+    assert unmasked == {
+        "data": None,
+        "errors": [
+            {
+                "message": _REPLICA_REFUSAL.format(owner=f"{field[0].upper()}{field[1:]}"),
+                "locations": location,
+                "path": [field],
+            },
+        ],
+    }, unmasked
+
+
+@pytest.mark.parametrize(
+    ("field", "arguments", "unique_item_reads"),
+    [
+        pytest.param(
+            "updateItem",
+            '(id: "{item}", data: {name: "replica-iu"})',
+            1,
+            id="updateItem",
+        ),
+        pytest.param(
+            "createCategoryViaSerializer",
+            '(data: {name: "replica-sc"})',
+            0,
+            id="createCategoryViaSerializer",
+        ),
+        pytest.param(
+            "updateCategoryViaSerializer",
+            '(id: "{category}", data: {name: "replica-su"})',
+            0,
+            id="updateCategoryViaSerializer",
+        ),
+        pytest.param(
+            "createItemViaSerializer",
+            '(data: {name: "replica-si", categoryId: {category}})',
+            1,
+            id="createItemViaSerializer",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("_replica_write_schema")
+@pytest.mark.django_db(databases=["default", "shard_b"], transaction=True)
+def test_a_primary_replica_router_lands_a_write_whose_reads_stay_on_the_write_alias(
+    *,
+    field: str,
+    arguments: str,
+    unique_item_reads: int,
+) -> None:
+    """A write whose validation never reads through ``db_for_read`` lands on ``default`` alone.
+
+    A ``UniqueConstraint`` validates on ``db_for_write`` (``unique_item_per_category``,
+    the one ``SELECT 1`` an item update runs) and the serializer flavor pins its validator
+    and relation querysets to the write alias (the item create's unique-together check is
+    its one ``SELECT 1`` there), so nothing names the products tables on the replica. The
+    refused writes:
+    ``test_a_primary_replica_router_refuses_the_validation_django_routes_to_the_replica``.
+    """
+    client, document = _replica_write_request(field, arguments)
+
+    payload, statements = _post_under_replica_router(document, client)
+
+    assert payload == {"data": {field: {"errors": []}}}
+    assert len(_written(statements)) == 1, statements
+    assert _touching_tables(statements["shard_b"], "products_category", "products_item") == []
+    unique_checks = [
+        sql
+        for sql in statements["default"]
+        if sql.startswith('SELECT 1 AS "a" FROM "products_item"')
+    ]
+    assert len(unique_checks) == unique_item_reads, statements

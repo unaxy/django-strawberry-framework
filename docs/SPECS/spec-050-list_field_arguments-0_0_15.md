@@ -2154,12 +2154,15 @@ dispatch runs it across the full supported matrix.
 
 The resource-policy mount in [`test_resource_policy_api.py`][fakeshop-test-resource-policy]
 pins that a legal client limit narrows the field and the first over-ceiling value rejects
-(`test_list_argument_limit_at_and_over_narrowed_policy_ceiling`), that offset consults the
+(`test_list_argument_limit_at_the_narrowed_policy_ceiling_returns_its_window`,
+`test_list_argument_limit_over_the_narrowed_policy_ceiling_is_refused`), that offset consults the
 request-specific policy rather than
 [`django_strawberry_framework/resource_policy.py::DEFAULT_RESOURCE_POLICY`][resource-policy]
-(`test_list_argument_offset_at_and_over_narrowed_policy_ceiling`), that the pre-execution
+(`test_list_argument_offset_at_the_narrowed_policy_ceiling_returns_its_window`,
+`test_list_argument_offset_over_the_narrowed_policy_ceiling_is_refused`), that the pre-execution
 collection-cost charge stays the raw-list policy ceiling when the operation supplies a smaller
-`limit` (`test_list_argument_smaller_limit_serializes_subset_and_charges_full_collection_cost`),
+`limit` (`test_list_argument_smaller_limit_charges_the_full_collection_cost`, beside
+`test_list_argument_smaller_limit_serializes_the_subset`),
 and that a negative `limit` and `limit: 0` never read the source table
 (`test_a_negative_list_limit_is_refused_without_reading_its_source`,
 `test_a_zero_list_limit_answers_no_rows_without_reading_its_source`).

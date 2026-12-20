@@ -122,9 +122,20 @@ def _choice_schema(model: type[models.Model], values: list[str | None]) -> Djang
     return DjangoSchema(query=Query, config=strawberry_config())
 
 
-@pytest.mark.parametrize("wire", ["null", "0"], ids=["explicit-null", "present-zero"])
-def test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer(wire: str) -> None:
-    """A nullable argument delivers None for null and still parses a present zero as an integer."""
+@pytest.mark.parametrize(
+    ("wire", "echoed"),
+    [("null", "null"), ("0", "1")],
+    ids=["explicit-null", "present-zero"],
+)
+def test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer(
+    wire: str,
+    echoed: str,
+) -> None:
+    """A nullable argument delivers None for null and still parses a present zero as an integer.
+
+    The resolver answers ``"null"`` for ``None`` and the successor of an integer, so a
+    zero read as ``None`` answers ``"null"`` and a null read as zero answers ``"1"``.
+    """
 
     @strawberry.type
     class Query:
@@ -134,16 +145,11 @@ def test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer(wi
 
     schema = DjangoSchema(query=Query, config=strawberry_config())
     payload = _post(schema, "{ echo(val: " + wire + ") }")
-    assert payload == {"data": {"echo": "null" if wire == "null" else "1"}}
+    assert payload == {"data": {"echo": echoed}}
 
 
-@pytest.mark.parametrize(
-    "raw_value",
-    [True, False, 7],
-    ids=["refuse-true", "refuse-false", "accept-integer"],
-)
-def test_an_outbound_bigint_rejects_bool_beside_its_integer_control(raw_value: int) -> None:
-    """Bool never serializes as a BigInt even though Python admits it to the int-shaped NewType."""
+def _outbound_bigint_payload(raw_value: int) -> JSONObject:
+    """Serve ``BigInt(raw_value)`` from a root field with the error policy off; return the payload."""
 
     @strawberry.type
     class Query:
@@ -152,16 +158,30 @@ def test_an_outbound_bigint_rejects_bool_beside_its_integer_control(raw_value: i
             return BigInt(raw_value)
 
     schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
-    payload = _post(schema, "{ value }")
-    if type(raw_value) is bool:
-        assert payload["data"] is None, payload
-        assert len(json_list(payload, "errors")) == 1
-        assert json_at(payload, "errors", 0, "path") == ["value"]
-        assert json_str(payload, "errors", 0, "message") == (
-            f"BigInt cannot serialize bool value {raw_value!r}"
-        )
-    else:
-        assert payload == {"data": {"value": "7"}}
+    return _post(schema, "{ value }")
+
+
+@pytest.mark.parametrize("raw_value", [True, False], ids=["refuse-true", "refuse-false"])
+def test_an_outbound_bigint_rejects_bool(*, raw_value: bool) -> None:
+    """Bool never serializes as a BigInt even though Python admits it to the int-shaped NewType.
+
+    Its integer control is ``test_an_outbound_bigint_serializes_a_plain_integer``.
+    """
+    assert _outbound_bigint_payload(raw_value) == {
+        "data": None,
+        "errors": [
+            {
+                "message": f"BigInt cannot serialize bool value {raw_value!r}",
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["value"],
+            },
+        ],
+    }
+
+
+def test_an_outbound_bigint_serializes_a_plain_integer() -> None:
+    """A plain ``int`` resolver value serializes as its decimal string."""
+    assert _outbound_bigint_payload(7) == {"data": {"value": "7"}}
 
 
 class _NotAnInt:
@@ -349,27 +369,8 @@ def test_a_nullable_empty_label_choice_reads_null_blank_and_a_declared_member() 
     }
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("wire", "stored"),
-    [
-        (None, None),
-        ("BLANK", ""),
-        ("good", "good"),
-        ("_None", "refused"),
-    ],
-    ids=[
-        "null",
-        "blank",
-        "declared-member",
-        "empty-label-is-not-a-member",
-    ],
-)
-def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
-    wire: str | None,
-    stored: str | None,
-) -> None:
-    """Valid nullable/blank/member values persist exactly; the empty-option spelling stores no row."""
+def _post_nullable_choice_write(wire: str | None) -> tuple[JSONObject, list[object]]:
+    """Create one row through a nullable empty-label choice column; return payload and stored values."""
     owner_model = _choice_model(_EMPTY_LABEL_CHOICES, blank=True)
 
     class NullableChoiceType(DjangoType):
@@ -402,24 +403,47 @@ def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
     """
     with model_tables(owner_model):
         payload = _post(schema, document, variables={"status": wire})
-        if stored == "refused":
-            assert payload["data"] is None, payload
-            assert len(json_list(payload, "errors")) == 1
-            assert (
-                "Value '_None' does not exist in 'NullableChoiceTypeStatusEnum' enum."
-                in json_str(
-                    payload,
-                    "errors",
-                    0,
-                    "message",
-                )
-            )
-            assert owner_model._default_manager.count() == 0
-        else:
-            assert payload == {"data": {"createOwner": {"result": {"status": wire}, "errors": []}}}
-            rows = list(owner_model._default_manager.all())
-            assert len(rows) == 1
-            assert read_attr(rows[0], "status") == stored
+        stored = [read_attr(row, "status") for row in owner_model._default_manager.all()]
+    return payload, stored
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("wire", "stored"),
+    [(None, None), ("BLANK", ""), ("good", "good")],
+    ids=["null", "blank", "declared-member"],
+)
+def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
+    wire: str | None,
+    stored: str | None,
+) -> None:
+    """Valid nullable, blank and member values each persist exactly one row holding that value.
+
+    The empty-option spelling is refused by
+    ``test_a_nullable_empty_label_choice_write_refuses_the_empty_option_spelling``.
+    """
+    payload, rows = _post_nullable_choice_write(wire)
+    assert payload == {"data": {"createOwner": {"result": {"status": wire}, "errors": []}}}
+    assert rows == [stored]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_nullable_empty_label_choice_write_refuses_the_empty_option_spelling() -> None:
+    """``_None`` names no enum member: variable coercion refuses it and no row is stored."""
+    payload, rows = _post_nullable_choice_write("_None")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Variable '$status' has invalid value: Value '_None' does not exist in "
+                    "'NullableChoiceTypeStatusEnum' enum."
+                ),
+                "locations": [{"line": 2, "column": 15}],
+            },
+        ],
+    }, payload
+    assert rows == []
 
 
 _CHOICE_CASES: dict[str, tuple[list[tuple[str | None, str]], list[str]]] = {
@@ -643,28 +667,8 @@ def test_redundant_nullability_overrides_leave_choice_fields_unchanged() -> None
     assert redundant == undeclared
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("literal", "stored"),
-    [
-        ("NULL", "NULL"),
-        ("Null", "Null"),
-        ("MEMBER_false", "false"),
-        ("MEMBER_NULL", "refused"),
-    ],
-    ids=[
-        "upper-case-literal",
-        "title-case-literal",
-        "prefixed-reserved-literal",
-        "prefixed-ordinary-is-not-a-member",
-    ],
-)
-def test_a_literal_cased_choice_member_writes_its_stored_value(literal: str, stored: str) -> None:
-    """A bare ``NULL`` / ``Null`` enum literal parses as its member and stores that value.
-
-    Only the lower-case reserved value keeps the ``MEMBER_`` spelling on input; ``MEMBER_NULL``
-    names no member, so the request fails validation and writes nothing.
-    """
+def _post_literal_choice_write(literal: str) -> tuple[JSONObject, list[object]]:
+    """Create one row through the literal-cased choice column; return payload and stored values."""
     owner_model = _choice_model(_CHOICE_CASES["graphql-literal-case"][0])
 
     class LiteralChoiceType(DjangoType):
@@ -694,21 +698,47 @@ def test_a_literal_cased_choice_member_writes_its_stored_value(literal: str, sto
     )
     with model_tables(owner_model):
         payload = _post(schema, document)
-        if stored == "refused":
-            assert payload["data"] is None, payload
-            assert len(json_list(payload, "errors")) == 1
-            assert (
-                f"Value '{literal}' does not exist in 'LiteralChoiceTypeStatusEnum' enum."
-                in json_str(payload, "errors", 0, "message")
-            ), payload
-            assert owner_model._default_manager.count() == 0
-        else:
-            assert payload == {
-                "data": {"createOwner": {"result": {"status": literal}, "errors": []}},
-            }, payload
-            rows = list(owner_model._default_manager.all())
-            assert len(rows) == 1
-            assert read_attr(rows[0], "status") == stored
+        stored = [read_attr(row, "status") for row in owner_model._default_manager.all()]
+    return payload, stored
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("literal", "stored"),
+    [("NULL", "NULL"), ("Null", "Null"), ("MEMBER_false", "false")],
+    ids=["upper-case-literal", "title-case-literal", "prefixed-reserved-literal"],
+)
+def test_a_literal_cased_choice_member_writes_its_stored_value(literal: str, stored: str) -> None:
+    """A bare ``NULL`` / ``Null`` enum literal parses as its member and stores that value.
+
+    Only the lower-case reserved value keeps the ``MEMBER_`` spelling on input; the
+    prefixed ordinary spelling is refused by
+    ``test_a_prefixed_ordinary_choice_literal_names_no_member_and_writes_nothing``.
+    """
+    payload, rows = _post_literal_choice_write(literal)
+    assert payload == {
+        "data": {"createOwner": {"result": {"status": literal}, "errors": []}},
+    }, payload
+    assert rows == [stored]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_prefixed_ordinary_choice_literal_names_no_member_and_writes_nothing() -> None:
+    """``MEMBER_NULL`` names no member, so the request fails validation and writes nothing."""
+    payload, rows = _post_literal_choice_write("MEMBER_NULL")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "Value 'MEMBER_NULL' does not exist in 'LiteralChoiceTypeStatusEnum' enum. "
+                    "Did you mean the enum value 'MEMBER_false'?"
+                ),
+                "locations": [{"line": 1, "column": 40}],
+            },
+        ],
+    }, payload
+    assert rows == []
 
 
 def _container_field(kind: str, *, nullable: bool) -> models.Field[object, object]:
@@ -782,25 +812,40 @@ _CONTAINER_QUERY = """
 """
 
 
+_INT_ARRAY: JSONObject = {
+    "kind": "LIST",
+    "name": None,
+    "ofType": {
+        "kind": "NON_NULL",
+        "name": None,
+        "ofType": {"kind": "SCALAR", "name": "Int", "ofType": None},
+    },
+}
+_JSON_SCALAR: JSONObject = {"kind": "SCALAR", "name": "JSON", "ofType": None}
+
+
+def _non_null(of_type: JSONObject) -> JSONObject:
+    return {"kind": "NON_NULL", "name": None, "ofType": of_type}
+
+
 @pytest.mark.parametrize(
-    ("nullable", "payload"),
-    [(False, [1, 2, 3]), (False, []), (True, None)],
+    ("nullable", "payload", "expected_type"),
+    [
+        (False, [1, 2, 3], _non_null(_INT_ARRAY)),
+        (False, [], _non_null(_INT_ARRAY)),
+        (True, None, _INT_ARRAY),
+    ],
     ids=["integer-members", "empty-list", "nullable-outer"],
 )
 def test_real_array_field_publishes_and_serializes_its_integer_element_type(
     *,
     nullable: bool,
     payload: list[int] | None,
+    expected_type: JSONObject,
 ) -> None:
     """Real ArrayField publishes each wrapper and preserves integer members, [] and outer null."""
     model = _container_model(_container_field("array", nullable=nullable))
     schema = _container_schema(model, payload)
-    integer: JSONObject = {"kind": "SCALAR", "name": "Int", "ofType": None}
-    members: JSONObject = {"kind": "NON_NULL", "name": None, "ofType": integer}
-    array: JSONObject = {"kind": "LIST", "name": None, "ofType": members}
-    expected_type: JSONObject = (
-        array if nullable else {"kind": "NON_NULL", "name": None, "ofType": array}
-    )
     result = _post(schema, _CONTAINER_QUERY)
     assert result == {
         "data": {
@@ -811,12 +856,12 @@ def test_real_array_field_publishes_and_serializes_its_integer_element_type(
 
 
 @pytest.mark.parametrize(
-    ("nullable", "payload"),
+    ("nullable", "payload", "expected_type"),
     [
-        (False, {"k1": "v1"}),
-        (False, {"k1": "v", "k2": None}),
-        (False, {}),
-        (True, None),
+        (False, {"k1": "v1"}, _non_null(_JSON_SCALAR)),
+        (False, {"k1": "v", "k2": None}, _non_null(_JSON_SCALAR)),
+        (False, {}, _non_null(_JSON_SCALAR)),
+        (True, None, _JSON_SCALAR),
     ],
     ids=[
         "string-values",
@@ -829,14 +874,11 @@ def test_real_hstore_field_publishes_json_and_preserves_each_member(
     *,
     nullable: bool,
     payload: dict[str, str | None] | None,
+    expected_type: JSONObject,
 ) -> None:
     """Real HStoreField publishes JSON and preserves string/null members, empty maps and outer null."""
     model = _container_model(_container_field("hstore", nullable=nullable))
     schema = _container_schema(model, payload)
-    scalar: JSONObject = {"kind": "SCALAR", "name": "JSON", "ofType": None}
-    expected_type: JSONObject = (
-        scalar if nullable else {"kind": "NON_NULL", "name": None, "ofType": scalar}
-    )
     result = _post(schema, _CONTAINER_QUERY)
     assert result == {
         "data": {

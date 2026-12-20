@@ -2034,7 +2034,8 @@ coverage-owning node — remain the sole owners of the 100% gate.
    `"Traceback"`; `debug.sql` present — the two lists are independent
    ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)).
 - **5. Validation versus execution error boundary** —
-   `test_validation_versus_execution_error_boundary`. An unknown-field
+   `test_a_validation_error_publishes_no_debug_key` and
+   `test_a_non_null_completion_failure_publishes_one_exception_row`. An unknown-field
    selection → `errors` present, no `debug` key. A probe field returning
    `None` for a non-null type: execution occurs, graphql-core raises a
    completion error, and the response carries one `exceptions` row — the
