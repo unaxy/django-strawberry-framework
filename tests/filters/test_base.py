@@ -15,7 +15,6 @@ separate public form surface.
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import datetime
 import uuid
@@ -957,12 +956,36 @@ def test_declared_list_over_a_relation_no_one_column_holds_cleans_no_element(
     assert _column_form_field(filterset.filters["f"], element=True) is None
 
 
-@pytest.mark.parametrize(
-    "parent",
-    [FilterSet, django_filters.FilterSet],
-    ids=["package-set", "stock-django-filter-set"],
-)
-@pytest.mark.parametrize("filter_class", [ListFilter, ArrayFilter, _DelegatingListFilter])
+_CROSSING_PARENTS = [
+    pytest.param(FilterSet, id="package-set"),
+    pytest.param(django_filters.FilterSet, id="stock-django-filter-set"),
+]
+_CROSSING_LIST_CLASSES = [ListFilter, ArrayFilter, _DelegatingListFilter]
+
+
+def _crossing_and_control_fields(
+    parent: type[django_filters.FilterSet | FilterSet],
+    filter_class: type[ListFilter | ArrayFilter],
+    lookup_expr: str,
+    column: str,
+) -> tuple[Filter, Field, Field]:
+    """The crossing filter, its element form field and the ``shelf__<column>`` ``in`` one's."""
+    filterset = _declared_set(
+        parent,
+        models.Book,
+        f=filter_class(field_name="shelf", lookup_expr=lookup_expr),
+        control=filter_class(field_name=f"shelf__{column}", lookup_expr="in"),
+    )(data={}, queryset=models.Book.objects.none())
+    crossing = filterset.filters["f"]
+    cleaned = _column_form_field(crossing, element=True)
+    control = _column_form_field(filterset.filters["control"], element=True)
+    assert cleaned is not None
+    assert control is not None
+    return crossing, cleaned, control
+
+
+@pytest.mark.parametrize("parent", _CROSSING_PARENTS)
+@pytest.mark.parametrize("filter_class", _CROSSING_LIST_CLASSES)
 @pytest.mark.parametrize(
     ("lookup_expr", "column"),
     [
@@ -983,26 +1006,59 @@ def test_declared_list_crossing_a_relation_cleans_as_the_crossed_column(
     is cleaned by the form field ``field_name="shelf__tier", lookup_expr="in"`` cleans it
     with, under the package's set and a stock django-filter parent alike, a class-level
     ``filter`` override delegating to the shipped one included, and a value the column
-    cannot hold is the form's error. The filter keeps the pair it was declared with.
+    cannot hold is the form's error
+    (``test_declared_list_crossing_a_relation_refuses_a_value_the_crossed_column_cannot_hold``).
+    The filter keeps the pair it was declared with.
     """
-    filterset = _declared_set(
+    crossing, cleaned, control = _crossing_and_control_fields(
         parent,
-        models.Book,
-        f=filter_class(field_name="shelf", lookup_expr=lookup_expr),
-        control=filter_class(field_name=f"shelf__{column}", lookup_expr="in"),
-    )(data={}, queryset=models.Book.objects.none())
-    crossing = filterset.filters["f"]
+        filter_class,
+        lookup_expr,
+        column,
+    )
 
-    cleaned = _column_form_field(crossing, element=True)
-    control = _column_form_field(filterset.filters["control"], element=True)
-
-    assert cleaned is not None
-    assert control is not None
     assert type(cleaned) is type(control)
-    if column != "code":
-        with pytest.raises(ValidationError):
-            _ = object_result(cleaned.clean, "junk")
     assert (crossing.field_name, crossing.lookup_expr) == ("shelf", lookup_expr)
+
+
+@pytest.mark.parametrize("parent", _CROSSING_PARENTS)
+@pytest.mark.parametrize("filter_class", _CROSSING_LIST_CLASSES)
+@pytest.mark.parametrize(
+    ("lookup_expr", "column", "message"),
+    [
+        pytest.param("tier__in", "tier", "['Enter a number.']", id="integer-choice-column"),
+        pytest.param(
+            "branch__in",
+            "branch",
+            "['Enter a number.']",
+            id="relation-key-across-the-relation",
+        ),
+    ],
+)
+def test_declared_list_crossing_a_relation_refuses_a_value_the_crossed_column_cannot_hold(
+    parent: type[django_filters.FilterSet | FilterSet],
+    filter_class: type[ListFilter | ArrayFilter],
+    lookup_expr: str,
+    column: str,
+    message: str,
+) -> None:
+    """An element the crossed column cannot hold is the crossed column's form error.
+
+    ``tier__in`` cleans each element as ``Shelf.tier``'s integer choice and ``branch__in`` as
+    ``Shelf.branch``'s key, so ``"junk"`` is refused with that column's message.
+    """
+    _crossing, cleaned, _control = _crossing_and_control_fields(
+        parent,
+        filter_class,
+        lookup_expr,
+        column,
+    )
+
+    with pytest.raises(ValidationError) as excinfo:
+        _ = object_result(cleaned.clean, "junk")
+
+    assert excinfo.type is ValidationError
+    assert str(excinfo.value) == message
 
 
 @pytest.mark.parametrize("filterset_class", _CLEANED_SCALAR_SETS)
@@ -2074,41 +2130,91 @@ def test_list_filter_field_cleans_each_element_with_its_element_field(
     assert field.clean(value) == cleaned
 
 
-@pytest.mark.parametrize(
-    ("depth", "value", "outcome"),
-    [
-        pytest.param(1, [["1", None], []], [[Decimal(1), None], []], id="flat-members"),
-        pytest.param(2, [[["1"], None, []]], [[[Decimal(1)], None, []]], id="grid-members"),
-        pytest.param(3, [[[["1"]]], [[None]]], [[[[Decimal(1)]]], [[None]]], id="cube-members"),
-        pytest.param(3, [[[["1", ["2"]]]]], "invalid", id="cube-ragged"),
-        pytest.param(3, [[[[["1"]]]]], "invalid", id="cube-deeper"),
-        pytest.param(3, [[["1"]]], "invalid_list", id="cube-shallower"),
-        pytest.param(3, [[[["1"]], "2"]], "invalid_list", id="cube-plane-beside-a-leaf"),
-        pytest.param(2, [[["1"]], "1"], "invalid_list", id="grid-scalar-member"),
-    ],
-)
-def test_an_array_in_field_holds_each_member_to_the_columns_depth(
-    depth: int,
-    value: object,
-    outcome: object,
-) -> None:
-    """An ``in`` member of a ``depth``-deep column holds lists exactly ``depth`` levels deep.
-
-    A ``None`` stays ``None`` at any level; a list where a leaf is due is the decimal leaf's
-    to clean, its ``invalid`` error, and a non-list where a list is due ``invalid_list``.
-    """
-    field = _ElementField(
+def _decimal_array_in_field(depth: int) -> _ElementField:
+    """The ``in`` form field of a ``depth``-deep decimal array column."""
+    return _ElementField(
         required=False,
         element_field=DecimalField(),
         depth=depth,
         members_are_arrays=True,
     )
-    if isinstance(outcome, str):
-        with pytest.raises(ValidationError) as excinfo:
-            field.clean(value)
-        assert excinfo.value.code == outcome
-        return
-    assert field.clean(value) == outcome
+
+
+@pytest.mark.parametrize(
+    ("depth", "value", "cleaned"),
+    [
+        pytest.param(1, [["1", None], []], [[Decimal(1), None], []], id="flat-members"),
+        pytest.param(2, [[["1"], None, []]], [[[Decimal(1)], None, []]], id="grid-members"),
+        pytest.param(3, [[[["1"]]], [[None]]], [[[[Decimal(1)]]], [[None]]], id="cube-members"),
+    ],
+)
+def test_an_array_in_field_holds_each_member_to_the_columns_depth(
+    depth: int,
+    value: object,
+    cleaned: object,
+) -> None:
+    """An ``in`` member of a ``depth``-deep column holds lists exactly ``depth`` levels deep.
+
+    A ``None`` stays ``None`` at any level and each leaf is the decimal leaf's to clean. A
+    member off the column's depth is
+    ``test_an_array_in_field_refuses_a_member_off_the_columns_depth``.
+    """
+    field = _decimal_array_in_field(depth)
+
+    assert field.clean(value) == cleaned
+
+
+@pytest.mark.parametrize(
+    (
+        "depth",
+        "value",
+        "code",
+        "message",
+    ),
+    [
+        pytest.param(3, [[[["1", ["2"]]]]], "invalid", "['Enter a number.']", id="cube-ragged"),
+        pytest.param(3, [[[[["1"]]]]], "invalid", "['Enter a number.']", id="cube-deeper"),
+        pytest.param(
+            3,
+            [[["1"]]],
+            "invalid_list",
+            "['Enter a list of values.']",
+            id="cube-shallower",
+        ),
+        pytest.param(
+            3,
+            [[[["1"]], "2"]],
+            "invalid_list",
+            "['Enter a list of values.']",
+            id="cube-plane-beside-a-leaf",
+        ),
+        pytest.param(
+            2,
+            [[["1"]], "1"],
+            "invalid_list",
+            "['Enter a list of values.']",
+            id="grid-scalar-member",
+        ),
+    ],
+)
+def test_an_array_in_field_refuses_a_member_off_the_columns_depth(
+    depth: int,
+    value: object,
+    code: str,
+    message: str,
+) -> None:
+    """A member off a ``depth``-deep column's depth is refused.
+
+    A list where a leaf is due is the decimal leaf's to clean, its ``invalid`` error, and a
+    non-list where a list is due ``invalid_list``.
+    """
+    field = _decimal_array_in_field(depth)
+
+    with pytest.raises(ValidationError) as excinfo:
+        field.clean(value)
+
+    assert excinfo.type is ValidationError
+    assert (excinfo.value.code, str(excinfo.value)) == (code, message)
 
 
 @pytest.mark.parametrize(
@@ -3091,6 +3197,39 @@ def test_unresolved_crossing_target_coerces_the_node_id_through_the_crossed_key(
     assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
 
 
+def _invalid_node_id_message(node_id: str, tail: str) -> str:
+    """The ``GLOBALID_INVALID`` message for ``node_id`` encoded under ``Unregistered``.
+
+    ``tail`` names the key and, for a list, the index: ``"Shelf key value at index 0."``.
+    """
+    gid = relay.to_base64("Unregistered", node_id)
+    return f"Invalid GlobalID: {gid!r} carries a node id that is not a valid {tail}"
+
+
+def _unresolved_titles(
+    filter_: GlobalIDFilter | GlobalIDMultipleChoiceFilter,
+    node_ids: tuple[str, ...],
+    *,
+    wrap: bool,
+) -> list[str]:
+    """Filter books by ``node_ids`` encoded under an unregistered type name, titles by pk.
+
+    ``wrap`` sends the encoded ids as a list; otherwise the one id alone.
+    """
+    encoded = [relay.to_base64("Unregistered", node_id) for node_id in node_ids]
+    value = encoded if wrap else encoded[0]
+    books = models.Book.objects.order_by("pk")
+    return list(filter_.filter(books, value).values_list("title", flat=True))
+
+
+_UNRESOLVED_RELATIONS = [
+    pytest.param(GlobalIDFilter, "shelf", "exact", False, id="fk-exact"),
+    pytest.param(GlobalIDMultipleChoiceFilter, "shelf", "in", True, id="fk-in"),
+    pytest.param(GlobalIDFilter, "genres", "exact", False, id="m2m-exact"),
+    pytest.param(GlobalIDMultipleChoiceFilter, "genres", "in", True, id="m2m-in"),
+]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
 @pytest.mark.parametrize(
@@ -3100,12 +3239,7 @@ def test_unresolved_crossing_target_coerces_the_node_id_through_the_crossed_key(
         "lookup",
         "wrap",
     ),
-    [
-        pytest.param(GlobalIDFilter, "shelf", "exact", False, id="fk-exact"),
-        pytest.param(GlobalIDMultipleChoiceFilter, "shelf", "in", True, id="fk-in"),
-        pytest.param(GlobalIDFilter, "genres", "exact", False, id="m2m-exact"),
-        pytest.param(GlobalIDMultipleChoiceFilter, "genres", "in", True, id="m2m-in"),
-    ],
+    _UNRESOLVED_RELATIONS,
 )
 def test_unresolved_relation_target_coerces_the_node_id_through_its_primary_key(
     *,
@@ -3119,9 +3253,9 @@ def test_unresolved_relation_target_coerces_the_node_id_through_its_primary_key(
 
     A consumer-declared GlobalID filter on a relation into an unregistered model skips the
     ``type_name`` guard (no type to validate against), but the relation names the target
-    primary key the node id is compared on: an id that key cannot hold answers
-    ``GLOBALID_INVALID`` rather than Django's raw ``ValueError``, and a coercible one
-    filters, matching the row it names and nothing for a key no row holds.
+    primary key the node id is compared on: a coercible id filters, matching the row it names
+    and nothing for a key no row holds. An id that key cannot hold is
+    ``test_unresolved_relation_target_refuses_a_node_id_its_primary_key_cannot_hold``.
     """
     branch = models.Branch.objects.create(name="UnresolvedBranch", city="Boston")
     shelf = models.Shelf.objects.create(code="UR-1", branch=branch)
@@ -3135,23 +3269,145 @@ def test_unresolved_relation_target_coerces_the_node_id_through_its_primary_key(
         filter_class(field_name=relation, lookup_expr=lookup),
         _unresolved_relation_owner(owner_kind),
     )
+
     assert _globalid_target(f) is None
-    books = models.Book.objects.order_by("pk")
+    assert {
+        "named": _unresolved_titles(f, (str(target_pk),), wrap=wrap),
+        "absent": _unresolved_titles(f, ("987654321",), wrap=wrap),
+    } == {"named": ["Kept"], "absent": []}
 
-    def apply(*node_ids: str) -> list[str]:
-        encoded = [relay.to_base64("Unregistered", node_id) for node_id in node_ids]
-        value = encoded if wrap else encoded[0]
-        return list(f.filter(books, value).values_list("title", flat=True))
 
-    assert apply(str(target_pk)) == ["Kept"]
-    assert apply("987654321") == []
-    with pytest.raises(GraphQLError, match=r"not a valid (Shelf|Genre) key value") as exc_info:
-        apply("abc")
-    assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
-    if wrap:
-        with pytest.raises(GraphQLError, match="at index 1") as exc_info:
-            apply(str(target_pk), "abc")
-        assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
+@pytest.mark.django_db
+@pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
+@pytest.mark.parametrize(
+    (
+        "filter_class",
+        "relation",
+        "lookup",
+        "wrap",
+        "message",
+    ),
+    [
+        pytest.param(GlobalIDFilter, "shelf", "exact", False, "Shelf key value.", id="fk-exact"),
+        pytest.param(
+            GlobalIDMultipleChoiceFilter,
+            "shelf",
+            "in",
+            True,
+            "Shelf key value at index 0.",
+            id="fk-in",
+        ),
+        pytest.param(GlobalIDFilter, "genres", "exact", False, "Genre key value.", id="m2m-exact"),
+        pytest.param(
+            GlobalIDMultipleChoiceFilter,
+            "genres",
+            "in",
+            True,
+            "Genre key value at index 0.",
+            id="m2m-in",
+        ),
+    ],
+)
+def test_unresolved_relation_target_refuses_a_node_id_its_primary_key_cannot_hold(
+    *,
+    owner_kind: str,
+    filter_class: type[GlobalIDFilter | GlobalIDMultipleChoiceFilter],
+    relation: str,
+    lookup: str,
+    wrap: bool,
+    message: str,
+) -> None:
+    """A node id the unresolved target's primary key cannot hold answers ``GLOBALID_INVALID``.
+
+    The id is coerced through the target primary key before the queryset is built, so
+    ``"abc"`` is the coded refusal rather than Django's raw ``ValueError``.
+    """
+    branch = models.Branch.objects.create(name="UnresolvedBranch", city="Boston")
+    shelf = models.Shelf.objects.create(code="UR-1", branch=branch)
+    genre = models.Genre.objects.create(name="UnresolvedGenre")
+    kept = models.Book.objects.create(title="Kept", shelf=shelf)
+    kept.genres.add(genre)
+    f = _bound(
+        filter_class(field_name=relation, lookup_expr=lookup),
+        _unresolved_relation_owner(owner_kind),
+    )
+
+    with pytest.raises(GraphQLError) as exc_info:
+        _ = _unresolved_titles(f, ("abc",), wrap=wrap)
+
+    assert exc_info.type is GraphQLError
+    assert (exc_info.value.message, exc_info.value.extensions) == (
+        _invalid_node_id_message("abc", message),
+        {"code": "GLOBALID_INVALID"},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
+@pytest.mark.parametrize(
+    ("relation", "message"),
+    [
+        pytest.param("shelf", "Shelf key value at index 1.", id="fk-in"),
+        pytest.param("genres", "Genre key value at index 1.", id="m2m-in"),
+    ],
+)
+def test_an_unresolved_relation_target_list_refusal_names_the_index_of_the_refused_node_id(
+    *,
+    owner_kind: str,
+    relation: str,
+    message: str,
+) -> None:
+    """A list whose second node id the target key cannot hold names index 1 in its refusal."""
+    branch = models.Branch.objects.create(name="UnresolvedBranch", city="Boston")
+    shelf = models.Shelf.objects.create(code="UR-1", branch=branch)
+    genre = models.Genre.objects.create(name="UnresolvedGenre")
+    kept = models.Book.objects.create(title="Kept", shelf=shelf)
+    kept.genres.add(genre)
+    target_pk = saved_pk(shelf if relation == "shelf" else genre)
+    f = _bound(
+        GlobalIDMultipleChoiceFilter(field_name=relation, lookup_expr="in"),
+        _unresolved_relation_owner(owner_kind),
+    )
+
+    with pytest.raises(GraphQLError) as exc_info:
+        _ = _unresolved_titles(f, (str(target_pk), "abc"), wrap=True)
+
+    assert exc_info.type is GraphQLError
+    assert (exc_info.value.message, exc_info.value.extensions) == (
+        _invalid_node_id_message("abc", message),
+        {"code": "GLOBALID_INVALID"},
+    )
+
+
+_UNRESOLVED_SCALAR_COLUMNS = [
+    pytest.param("unbound", GlobalIDFilter, "id", "exact", False, id="own-id-exact-unbound"),
+    pytest.param(
+        "unbound",
+        GlobalIDMultipleChoiceFilter,
+        "id",
+        "in",
+        True,
+        id="own-id-in-unbound",
+    ),
+    pytest.param("unbound", GlobalIDFilter, "shelf__id", "exact", False, id="fk-id-exact-unbound"),
+    pytest.param("bound", GlobalIDFilter, "shelf__id", "exact", False, id="fk-id-exact-bound"),
+    pytest.param(
+        "unbound",
+        GlobalIDMultipleChoiceFilter,
+        "shelf__id",
+        "in",
+        True,
+        id="fk-id-in-unbound",
+    ),
+    pytest.param(
+        "bound",
+        GlobalIDMultipleChoiceFilter,
+        "shelf__id",
+        "in",
+        True,
+        id="fk-id-in-bound",
+    ),
+]
 
 
 @pytest.mark.django_db
@@ -3163,42 +3419,7 @@ def test_unresolved_relation_target_coerces_the_node_id_through_its_primary_key(
         "lookup",
         "wrap",
     ),
-    [
-        pytest.param("unbound", GlobalIDFilter, "id", "exact", False, id="own-id-exact-unbound"),
-        pytest.param(
-            "unbound",
-            GlobalIDMultipleChoiceFilter,
-            "id",
-            "in",
-            True,
-            id="own-id-in-unbound",
-        ),
-        pytest.param(
-            "unbound",
-            GlobalIDFilter,
-            "shelf__id",
-            "exact",
-            False,
-            id="fk-id-exact-unbound",
-        ),
-        pytest.param("bound", GlobalIDFilter, "shelf__id", "exact", False, id="fk-id-exact-bound"),
-        pytest.param(
-            "unbound",
-            GlobalIDMultipleChoiceFilter,
-            "shelf__id",
-            "in",
-            True,
-            id="fk-id-in-unbound",
-        ),
-        pytest.param(
-            "bound",
-            GlobalIDMultipleChoiceFilter,
-            "shelf__id",
-            "in",
-            True,
-            id="fk-id-in-bound",
-        ),
-    ],
+    _UNRESOLVED_SCALAR_COLUMNS,
 )
 def test_unresolved_target_scalar_column_coerces_the_node_id_through_it(
     *,
@@ -3212,8 +3433,9 @@ def test_unresolved_target_scalar_column_coerces_the_node_id_through_it(
 
     The own ``id`` under an unbound owner (a bound one resolves its own id), and a
     declared ``shelf__id`` whose target no type registers, skip the ``type_name`` guard
-    but still compare the node id on a column: an id it cannot hold answers ``GLOBALID_INVALID`` rather than
-    Django's raw ``ValueError``, and a coercible one filters.
+    but still compare the node id on a column: a coercible one filters. An id the column
+    cannot hold is
+    ``test_unresolved_target_scalar_column_refuses_a_node_id_it_cannot_hold``.
     """
     branch = models.Branch.objects.create(name="ScalarBranch", city="Boston")
     shelf = models.Shelf.objects.create(code="SC-1", branch=branch)
@@ -3225,23 +3447,146 @@ def test_unresolved_target_scalar_column_coerces_the_node_id_through_it(
         filter_class(field_name=path, lookup_expr=lookup),
         _unresolved_relation_owner(owner_kind),
     )
+
     assert _globalid_target(f) is None
-    books = models.Book.objects.order_by("pk")
+    assert {
+        "named": _unresolved_titles(f, (str(target_pk),), wrap=wrap),
+        "absent": _unresolved_titles(f, ("987654321",), wrap=wrap),
+    } == {"named": ["Kept"], "absent": []}
 
-    def apply(*node_ids: str) -> list[str]:
-        encoded = [relay.to_base64("Unregistered", node_id) for node_id in node_ids]
-        value = encoded if wrap else encoded[0]
-        return list(f.filter(books, value).values_list("title", flat=True))
 
-    assert apply(str(target_pk)) == ["Kept"]
-    assert apply("987654321") == []
-    with pytest.raises(GraphQLError, match=r"not a valid (Book|Shelf) key value") as exc_info:
-        apply("abc")
-    assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
-    if wrap:
-        with pytest.raises(GraphQLError, match="at index 1") as exc_info:
-            apply(str(target_pk), "abc")
-        assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "owner_kind",
+        "filter_class",
+        "path",
+        "lookup",
+        "wrap",
+        "message",
+    ),
+    [
+        pytest.param(
+            "unbound",
+            GlobalIDFilter,
+            "id",
+            "exact",
+            False,
+            "Book key value.",
+            id="own-id-exact-unbound",
+        ),
+        pytest.param(
+            "unbound",
+            GlobalIDMultipleChoiceFilter,
+            "id",
+            "in",
+            True,
+            "Book key value at index 0.",
+            id="own-id-in-unbound",
+        ),
+        pytest.param(
+            "unbound",
+            GlobalIDFilter,
+            "shelf__id",
+            "exact",
+            False,
+            "Shelf key value.",
+            id="fk-id-exact-unbound",
+        ),
+        pytest.param(
+            "bound",
+            GlobalIDFilter,
+            "shelf__id",
+            "exact",
+            False,
+            "Shelf key value.",
+            id="fk-id-exact-bound",
+        ),
+        pytest.param(
+            "unbound",
+            GlobalIDMultipleChoiceFilter,
+            "shelf__id",
+            "in",
+            True,
+            "Shelf key value at index 0.",
+            id="fk-id-in-unbound",
+        ),
+        pytest.param(
+            "bound",
+            GlobalIDMultipleChoiceFilter,
+            "shelf__id",
+            "in",
+            True,
+            "Shelf key value at index 0.",
+            id="fk-id-in-bound",
+        ),
+    ],
+)
+def test_unresolved_target_scalar_column_refuses_a_node_id_it_cannot_hold(
+    *,
+    owner_kind: str,
+    filter_class: type[GlobalIDFilter | GlobalIDMultipleChoiceFilter],
+    path: str,
+    lookup: str,
+    wrap: bool,
+    message: str,
+) -> None:
+    """A node id the unresolved scalar column cannot hold answers ``GLOBALID_INVALID``.
+
+    The id is coerced through the column before the queryset is built, so ``"abc"`` is the
+    coded refusal rather than Django's raw ``ValueError``.
+    """
+    branch = models.Branch.objects.create(name="ScalarBranch", city="Boston")
+    shelf = models.Shelf.objects.create(code="SC-1", branch=branch)
+    _ = models.Book.objects.create(title="Kept", shelf=shelf)
+    f = _bound(
+        filter_class(field_name=path, lookup_expr=lookup),
+        _unresolved_relation_owner(owner_kind),
+    )
+
+    with pytest.raises(GraphQLError) as exc_info:
+        _ = _unresolved_titles(f, ("abc",), wrap=wrap)
+
+    assert exc_info.type is GraphQLError
+    assert (exc_info.value.message, exc_info.value.extensions) == (
+        _invalid_node_id_message("abc", message),
+        {"code": "GLOBALID_INVALID"},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("owner_kind", "path", "message"),
+    [
+        pytest.param("unbound", "id", "Book key value at index 1.", id="own-id-in-unbound"),
+        pytest.param("unbound", "shelf__id", "Shelf key value at index 1.", id="fk-id-in-unbound"),
+        pytest.param("bound", "shelf__id", "Shelf key value at index 1.", id="fk-id-in-bound"),
+    ],
+)
+def test_an_unresolved_scalar_column_list_refusal_names_the_index_of_the_refused_node_id(
+    *,
+    owner_kind: str,
+    path: str,
+    message: str,
+) -> None:
+    """A list whose second node id the column cannot hold names index 1 in its refusal."""
+    branch = models.Branch.objects.create(name="ScalarBranch", city="Boston")
+    shelf = models.Shelf.objects.create(code="SC-1", branch=branch)
+    kept = models.Book.objects.create(title="Kept", shelf=shelf)
+    target_pk = saved_pk(kept if path == "id" else shelf)
+    f = _bound(
+        GlobalIDMultipleChoiceFilter(field_name=path, lookup_expr="in"),
+        _unresolved_relation_owner(owner_kind),
+    )
+
+    with pytest.raises(GraphQLError) as exc_info:
+        _ = _unresolved_titles(f, (str(target_pk), "abc"), wrap=True)
+
+    assert exc_info.type is GraphQLError
+    assert (exc_info.value.message, exc_info.value.extensions) == (
+        _invalid_node_id_message("abc", message),
+        {"code": "GLOBALID_INVALID"},
+    )
 
 
 _MULTI_COLUMN_LINKS = [
@@ -3398,6 +3743,41 @@ def test_raw_key_input_is_typed_from_the_column_the_predicate_compares(
     assert convert_filter_to_input_annotation(f, model_field, None, FilterSet) == annotation
 
 
+def _link_labels(
+    filter_: Filter,
+    model: type[Model],
+    label: str,
+    raw: str,
+    *,
+    encoded: bool,
+    wrap: bool,
+) -> list[str]:
+    """Filter ``model`` rows by ``raw`` and return their ``label`` values in pk order.
+
+    ``encoded`` sends ``raw`` as a node id under an unregistered type name; ``wrap`` sends
+    the value as a one-member list.
+    """
+    item = relay.to_base64("Unregistered", raw) if encoded else raw
+    value = [item] if wrap else item
+    qs = filter_.filter(model._default_manager.order_by("pk"), value)
+    return list(qs.values_list(label, flat=True))
+
+
+def _link_owner(owner_kind: str, model: type[Model]) -> DjangoTypeDefinition | None:
+    """No owner for ``"unbound"``; a ``LinkOwnerType`` definition over ``model`` otherwise."""
+    return None if owner_kind == "unbound" else _definition(model, "LinkOwnerType")
+
+
+_LINK_GLOBALID_FILTERS = [
+    pytest.param(GlobalIDFilter, "exact", False, "", id="globalid-exact"),
+    pytest.param(GlobalIDMultipleChoiceFilter, "in", True, " at index 0", id="globalid-in"),
+]
+_LINK_RAW_FILTERS = [
+    pytest.param(RelationPkFilter, "exact", False, id="raw-exact"),
+    pytest.param(RelationPkMultipleFilter, "in", True, id="raw-in"),
+]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
 @pytest.mark.parametrize(
@@ -3429,12 +3809,17 @@ def test_raw_key_input_is_typed_from_the_column_the_predicate_compares(
     ],
 )
 @pytest.mark.parametrize(
-    ("filter_class", "lookup", "wrap"),
+    (
+        "filter_class",
+        "lookup",
+        "wrap",
+        "encoded",
+    ),
     [
-        pytest.param(GlobalIDFilter, "exact", False, id="globalid-exact"),
-        pytest.param(GlobalIDMultipleChoiceFilter, "in", True, id="globalid-in"),
-        pytest.param(RelationPkFilter, "exact", False, id="raw-exact"),
-        pytest.param(RelationPkMultipleFilter, "in", True, id="raw-in"),
+        pytest.param(GlobalIDFilter, "exact", False, True, id="globalid-exact"),
+        pytest.param(GlobalIDMultipleChoiceFilter, "in", True, True, id="globalid-in"),
+        pytest.param(RelationPkFilter, "exact", False, False, id="raw-exact"),
+        pytest.param(RelationPkMultipleFilter, "in", True, False, id="raw-in"),
     ],
 )
 def test_unresolved_link_column_compares_the_value_the_link_holds(
@@ -3448,35 +3833,114 @@ def test_unresolved_link_column_compares_the_value_the_link_holds(
     filter_class: type[Filter],
     lookup: str,
     wrap: bool,
+    encoded: bool,
 ) -> None:
     """An unmarked relation compared on a link column coerces its value through that column.
 
     A ``ForeignObject`` off the pk, and a many-to-many whose through foreign key onto the
     target has a ``to_field``, compare the link's column (Django's own
     ``<relation>=<value>``), never the target's primary key, so a value that column
-    holds matches its rows; a value it cannot hold (an embedded NUL in text) answers
-    ``GLOBALID_INVALID`` for a GlobalID and no row for a raw key.
+    holds matches its rows. A value it cannot hold is
+    ``test_an_unresolved_link_column_refuses_a_node_id_the_link_cannot_hold`` and
+    ``test_an_unresolved_link_column_raw_key_the_link_cannot_hold_matches_no_row``.
     """
-    owner = None if owner_kind == "unbound" else _definition(model, "LinkOwnerType")
-    f = _bound(filter_class(field_name=relation, lookup_expr=lookup), owner, model=model)
-    globalid = issubclass(filter_class, (GlobalIDFilter, GlobalIDMultipleChoiceFilter))
-    if globalid:
-        assert _globalid_target(f) is None
-
-    def apply(raw: str) -> list[str]:
-        item = relay.to_base64("Unregistered", raw) if globalid else raw
-        value = [item] if wrap else item
-        qs = f.filter(model._default_manager.order_by("pk"), value)
-        return list(qs.values_list(label, flat=True))
+    f = _bound(
+        filter_class(field_name=relation, lookup_expr=lookup),
+        _link_owner(owner_kind, model),
+        model=model,
+    )
 
     with link_fixture_tables(db_connection):
-        assert apply(matching) == rows
-        if globalid:
-            with pytest.raises(GraphQLError, match="key value") as exc_info:
-                _ = apply("a\x00b")
-            assert exc_info.value.extensions == {"code": "GLOBALID_INVALID"}
-        else:
-            assert apply("a\x00b") == []
+        assert _link_labels(f, model, label, matching, encoded=encoded, wrap=wrap) == rows
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
+@pytest.mark.parametrize(
+    (
+        "model",
+        "relation",
+        "label",
+        "target",
+    ),
+    [
+        pytest.param(LnkSlugObjectChild, "parent", "name", "LnkParent", id="one-column-fo-off-pk"),
+        pytest.param(LnkParent, "tags", "label", "LnkTag", id="m2m-through-to-field"),
+        pytest.param(LnkTag, "parents", "name", "LnkParent", id="reverse-m2m-through-to-field"),
+    ],
+)
+@pytest.mark.parametrize(
+    (
+        "filter_class",
+        "lookup",
+        "wrap",
+        "suffix",
+    ),
+    _LINK_GLOBALID_FILTERS,
+)
+def test_an_unresolved_link_column_refuses_a_node_id_the_link_cannot_hold(
+    *,
+    owner_kind: str,
+    model: type[Model],
+    relation: str,
+    label: str,
+    target: str,
+    filter_class: type[GlobalIDFilter | GlobalIDMultipleChoiceFilter],
+    lookup: str,
+    wrap: bool,
+    suffix: str,
+) -> None:
+    """A node id the link column cannot hold (an embedded NUL in text) is ``GLOBALID_INVALID``.
+
+    No type resolves the target, so the id is coerced through the link column itself.
+    """
+    f = _bound(
+        filter_class(field_name=relation, lookup_expr=lookup),
+        _link_owner(owner_kind, model),
+        model=model,
+    )
+    assert _globalid_target(f) is None
+
+    with link_fixture_tables(db_connection), pytest.raises(GraphQLError) as exc_info:
+        _ = _link_labels(f, model, label, "a\x00b", encoded=True, wrap=wrap)
+
+    assert exc_info.type is GraphQLError
+    assert (exc_info.value.message, exc_info.value.extensions) == (
+        _invalid_node_id_message("a\x00b", f"{target} key value{suffix}."),
+        {"code": "GLOBALID_INVALID"},
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("owner_kind", ["unbound", "bound"])
+@pytest.mark.parametrize(
+    ("model", "relation", "label"),
+    [
+        pytest.param(LnkSlugObjectChild, "parent", "name", id="one-column-fo-off-pk"),
+        pytest.param(LnkParent, "tags", "label", id="m2m-through-to-field"),
+        pytest.param(LnkTag, "parents", "name", id="reverse-m2m-through-to-field"),
+    ],
+)
+@pytest.mark.parametrize(("filter_class", "lookup", "wrap"), _LINK_RAW_FILTERS)
+def test_an_unresolved_link_column_raw_key_the_link_cannot_hold_matches_no_row(
+    *,
+    owner_kind: str,
+    model: type[Model],
+    relation: str,
+    label: str,
+    filter_class: type[RelationPkFilter | RelationPkMultipleFilter],
+    lookup: str,
+    wrap: bool,
+) -> None:
+    """A raw key the link column cannot hold (an embedded NUL in text) matches no row."""
+    f = _bound(
+        filter_class(field_name=relation, lookup_expr=lookup),
+        _link_owner(owner_kind, model),
+        model=model,
+    )
+
+    with link_fixture_tables(db_connection):
+        assert _link_labels(f, model, label, "a\x00b", encoded=False, wrap=wrap) == []
 
 
 @pytest.mark.django_db
@@ -4415,14 +4879,8 @@ class _CountingTextInput(TextInput):
         return object_result(super().value_from_datadict, data, files, name)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("value", ["sent", "\ud800"], ids=["clean", "refused-text"])
-def test_the_typed_path_reads_the_set_forms_widget_once_per_ask(value: str) -> None:
-    """``_validate_form_or_raise`` reads the set's own form through its clean alone.
-
-    The text ask reads the widget once and cleaning once more; validating that form asks
-    nothing again, so a refused text is read once and a clean value twice.
-    """
+def _counting_widget_set() -> type[FilterSet]:
+    """A set whose ``tagged`` filter reads its data through ``_CountingTextInput``."""
 
     class CountingWidgetSet(FilterSet):
         tagged = CharFilter(field_name="label", widget=_CountingTextInput)
@@ -4431,27 +4889,84 @@ def test_the_typed_path_reads_the_set_forms_widget_once_per_ask(value: str) -> N
             model = scalar_models.ScalarSpecimen
             fields = ()
 
-    filterset = CountingWidgetSet(
-        data={"tagged": value},
+    return CountingWidgetSet
+
+
+@pytest.mark.django_db
+def test_the_typed_path_reads_the_set_forms_widget_once_per_ask() -> None:
+    """``_validate_form_or_raise`` reads the set's own form through its clean alone.
+
+    The text ask reads the widget once and cleaning once more; validating that form asks
+    nothing again, so a clean value is read twice. A refused text is
+    ``test_the_typed_path_reads_a_refused_texts_widget_once``.
+    """
+    counting_set = _counting_widget_set()
+    filterset = counting_set(
+        data={"tagged": "sent"},
         queryset=scalar_models.ScalarSpecimen.objects.all(),
     )
     _WIDGET_READS.clear()
-    with contextlib.suppress(GraphQLError):
-        CountingWidgetSet._validate_form_or_raise(filterset)
-    assert (["tagged", "tagged"] if value == "sent" else ["tagged"]) == _WIDGET_READS
+
+    counting_set._validate_form_or_raise(filterset)
+
+    assert _WIDGET_READS == ["tagged", "tagged"]
 
 
-@pytest.mark.parametrize("shape", ["field-class", "factory"])
-def test_only_a_model_choice_field_class_is_judged_for_a_missing_queryset(shape: str) -> None:
-    """``_field_needs_a_queryset`` reads a ``ModelChoiceField`` class, never a non-class factory.
+@pytest.mark.django_db
+def test_the_typed_path_reads_a_refused_texts_widget_once() -> None:
+    """A text the typed path refuses is read from the widget once, never again by cleaning.
 
-    Django's own ``ModelChoiceField`` needs the queryset no filter passed; a ``field_class``
-    that is no class (a ``partial`` supplying its own queryset) has no MRO to read, so it is
-    never judged.
+    The refusal answers before the form cleans, so validating asks the widget nothing more.
+    Two guards hold it in series, each entering the refusal in place of a clean: the set's
+    text preflight
+    ``django_strawberry_framework/filters/sets.py::FilterSet._preflight_form`` and the form's
+    own clean
+    ``django_strawberry_framework/filters/form_binding.py::BindAskingFilterForm._ask_full_clean``.
     """
-    field_class = (
-        partial(ModelChoiceField, queryset=models.Branch.objects.all())
-        if shape == "factory"
-        else ModelChoiceField
+    counting_set = _counting_widget_set()
+    filterset = counting_set(
+        data={"tagged": "\ud800"},
+        queryset=scalar_models.ScalarSpecimen.objects.all(),
     )
-    assert _field_needs_a_queryset(field_class) is (shape == "field-class")
+    _WIDGET_READS.clear()
+
+    with pytest.raises(GraphQLError) as excinfo:
+        counting_set._validate_form_or_raise(filterset)
+
+    assert excinfo.type is GraphQLError
+    assert (excinfo.value.message, excinfo.value.extensions) == (
+        "Invalid filter input",
+        {
+            "code": "FILTER_INVALID",
+            "errors": {
+                "tagged": [
+                    {
+                        "message": (
+                            "Text contains invalid Unicode (unpaired surrogate code points)."
+                        ),
+                        "code": "invalid",
+                    },
+                ],
+            },
+        },
+    )
+    assert _WIDGET_READS == ["tagged"]
+
+
+def test_only_a_model_choice_field_class_is_judged_for_a_missing_queryset() -> None:
+    """``_field_needs_a_queryset`` reads a ``ModelChoiceField`` class as needing a queryset.
+
+    Django's own ``ModelChoiceField`` needs the queryset no filter passed. A non-class factory
+    is ``test_a_non_class_field_factory_is_never_judged_for_a_missing_queryset``.
+    """
+    assert _field_needs_a_queryset(ModelChoiceField) is True
+
+
+def test_a_non_class_field_factory_is_never_judged_for_a_missing_queryset() -> None:
+    """A ``field_class`` that is no class has no MRO to read, so it is never judged.
+
+    A ``partial`` of ``ModelChoiceField`` supplies its own queryset.
+    """
+    factory = partial(ModelChoiceField, queryset=models.Branch.objects.all())
+
+    assert _field_needs_a_queryset(factory) is False

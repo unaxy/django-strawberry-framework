@@ -13,6 +13,7 @@ from typing import get_args
 import pytest
 from apps.library import models as library_models
 from strawberry.types.base import get_object_definition
+from strawberry.types.lazy_type import StrawberryLazyReference
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.orders import (
@@ -22,7 +23,7 @@ from django_strawberry_framework.orders import (
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
 from django_strawberry_framework.orders.inputs import Ordering
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import is_tuple, read_attr
+from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import canonical_order, scrambled, type_args
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -56,9 +57,13 @@ def test_factory_visits_every_reachable_relatedorder_target_via_bfs() -> None:
 
     factory = OrderArgumentsFactory(BookOrderBfs)
     _ = factory.arguments  # trigger build
-    for name in ("BookOrderBfsInputType", "ShelfOrderBfsInputType", "GenreOrderBfsInputType"):
-        assert name in OrderArgumentsFactory.input_object_types
-        assert name in OrderArgumentsFactory._type_orderset_registry
+    built = {
+        "BookOrderBfsInputType": BookOrderBfs,
+        "ShelfOrderBfsInputType": ShelfOrderBfs,
+        "GenreOrderBfsInputType": GenreOrderBfs,
+    }
+    assert set(OrderArgumentsFactory.input_object_types) == set(built)
+    assert OrderArgumentsFactory._type_orderset_registry == built
 
 
 def test_factory_handles_cycles_via_seen_set() -> None:
@@ -110,7 +115,10 @@ def test_factory_builds_leaf_fields_with_ordering_or_none_annotation() -> None:
 def test_factory_builds_relatedorder_fields_with_annotated_strawberry_lazy_forward_reference() -> (
     None
 ):
-    """``RelatedOrder`` fields produce ``Annotated[ForwardRef, strawberry.lazy(...)] | None``."""
+    """``RelatedOrder`` fields produce ``Annotated[ForwardRef, strawberry.lazy(...)] | None``.
+
+    The annotation read is the one the factory built, before Strawberry evaluates it.
+    """
 
     class ShelfOrderRel(OrderSet):
         class Meta:
@@ -129,19 +137,20 @@ def test_factory_builds_relatedorder_fields_with_annotated_strawberry_lazy_forwa
     fields = {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
     shelf_field = fields["shelf"]
     assert shelf_field.type_annotation is not None
-    annotation = shelf_field.type_annotation.annotation
-    non_none = [arg for arg in type_args(annotation) if arg is not type(None)]
-    assert non_none, annotation
-    inner = non_none[0]
-    if hasattr(inner, "__metadata__"):
-        inner_args = read_attr(inner, "__args__")
-        assert is_tuple(inner_args)
-        forward = inner_args[0]
-        forward_name = read_attr(forward, "__forward_arg__", forward)
-    else:
-        # ``LazyType`` carries ``.type_name`` after Strawberry resolves.
-        forward_name = read_attr(inner, "type_name")
-    assert forward_name == "ShelfOrderRelInputType"
+    annotation = shelf_field.type_annotation.raw_annotation
+    annotated, none_type = type_args(annotation)
+    forward, reference = type_args(annotated)
+    assert (
+        none_type,
+        read_attr(forward, "__forward_arg__"),
+        type(reference),
+        read_attr(reference, "module"),
+    ) == (
+        type(None),
+        "ShelfOrderRelInputType",
+        StrawberryLazyReference,
+        "django_strawberry_framework.orders.inputs",
+    ), annotation
 
 
 def test_factory_raises_on_two_distinct_ordersets_sharing_classname() -> None:
@@ -397,15 +406,14 @@ def test_factory_handles_diamond_dependency_graph() -> None:
     factory = OrderArgumentsFactory(AOrder)
     input_cls = factory.arguments
     assert input_cls.__name__ == "AOrderInputType"
-    for name in (
-        "AOrderInputType",
-        "BOrderInputType",
-        "COrderInputType",
-        "DOrderInputType",
-    ):
-        assert name in OrderArgumentsFactory.input_object_types
-        assert name in OrderArgumentsFactory._type_orderset_registry
-    assert OrderArgumentsFactory._type_orderset_registry["DOrderInputType"] is DOrder
+    built = {
+        "AOrderInputType": AOrder,
+        "BOrderInputType": BOrder,
+        "COrderInputType": COrder,
+        "DOrderInputType": DOrder,
+    }
+    assert set(OrderArgumentsFactory.input_object_types) == set(built)
+    assert OrderArgumentsFactory._type_orderset_registry == built
 
 
 def test_factory_handles_4_tier_deep_chain() -> None:
@@ -439,13 +447,12 @@ def test_factory_handles_4_tier_deep_chain() -> None:
 
     factory = OrderArgumentsFactory(AOrder)
     _ = factory.arguments
-    for name in (
+    assert set(OrderArgumentsFactory.input_object_types) == {
         "AOrderInputType",
         "BOrderInputType",
         "COrderInputType",
         "DOrderInputType",
-    ):
-        assert name in OrderArgumentsFactory.input_object_types
+    }
 
 
 def test_factory_handles_related_order_targeting_callable_factory() -> None:

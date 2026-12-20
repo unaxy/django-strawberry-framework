@@ -687,7 +687,6 @@ def test_orderset_meta_exclude_refuses_a_declared_related_order_name(
                 "__module__": __name__,
             },
         )
-        assert issubclass(order, OrderSet)
     elif shape == "own-sweep":
         order = _order_class(
             {"model": Book, "fields": "__all__", "exclude": [name]},
@@ -698,6 +697,7 @@ def test_orderset_meta_exclude_refuses_a_declared_related_order_name(
             {"model": Book, "fields": ["title"], "exclude": [name]},
             shelf_branch=branch,
         )
+    assert issubclass(order, OrderSet)
 
     with pytest.raises(ConfigurationError) as excinfo:
         order.get_fields()
@@ -1741,11 +1741,7 @@ def test_input_has_active_terms_contract(input_value: object, *, expected: bool)
 
     resolved_input: object = input_value
     if is_object_list(input_value) and input_value and isinstance(input_value[0], str):
-        resolved: list[object] = []
-        for sentinel in input_value:
-            assert isinstance(sentinel, str)
-            resolved.extend(sentinel_map[sentinel])
-        resolved_input = resolved
+        resolved_input = [term for sentinel in input_value for term in sentinel_map[str(sentinel)]]
 
     assert BookOrder._input_has_active_terms(resolved_input) is expected
 
@@ -2220,24 +2216,35 @@ def _lamp_orders() -> dict[str, tuple[type[OrderSet], object]]:
     }
 
 
+#: Each lamp-set shape with the titles the staff and the anonymous actor read, in order.
+_ANCESTOR_SCOPED_HOP_ORDERS = (
+    ("column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L5 L1"),
+    ("override-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L5 L1"),
+    ("nullable-column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L1 L4 L5"),
+    ("unconstrained-column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
+    ("unconstrained-override-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
+    ("column-under-the-relation", "L1 L3 L4 L5 L2", "L3 L4 L5 L2 L1"),
+    ("unconstrained-override-under-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
+)
+
+
 @pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("shape", "staff", "anonymous"),
+    ("shape", "info", "expected"),
     [
-        ("column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L5 L1"),
-        ("override-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L5 L1"),
-        ("nullable-column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L1 L4 L5"),
-        ("unconstrained-column-term-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
-        ("unconstrained-override-ending-on-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
-        ("column-under-the-relation", "L1 L3 L4 L5 L2", "L3 L4 L5 L2 L1"),
-        ("unconstrained-override-under-the-relation", "L2 L1 L3 L4 L5", "L2 L3 L4 L1 L5"),
+        pytest.param(shape, info, expected, id=f"{shape}-{viewer}")
+        for shape, staff, anonymous in _ANCESTOR_SCOPED_HOP_ORDERS
+        for viewer, info, expected in (
+            ("staff", _STAFF_INFO, staff),
+            ("anonymous", _ANONYMOUS_INFO, anonymous),
+        )
     ],
 )
 def test_a_hop_scoped_by_an_ancestor_lacking_the_to_field_hides_through_the_related_row(
     shape: str,
-    staff: str,
-    anonymous: str,
+    info: object,
+    expected: str,
 ) -> None:
     """A parent's rows answer for the child row a ``to_field`` key names, and drop no lamp.
 
@@ -2296,11 +2303,12 @@ def test_a_hop_scoped_by_an_ancestor_lacking_the_to_field_hides_through_the_rela
                 spare_kiosk=None if spare is None else kiosks[spare],
                 loose_kiosk_id=loose,
             )
-        for info, expected in ((_STAFF_INFO, staff), (_ANONYMOUS_INFO, anonymous)):
-            with CaptureQueriesContext(connection) as captured:
-                ordered = lamp_order.apply_sync(order_input, _OsLamp.objects.all(), info)
-                titles = list(ordered.values_list("title", flat=True))
-            assert (titles, len(captured.captured_queries)) == (expected.split(), 1)
+        with CaptureQueriesContext(connection) as captured:
+            ordered = lamp_order.apply_sync(order_input, _OsLamp.objects.all(), info)
+            titles = list(ordered.values_list("title", flat=True))
+    statements = [query["sql"] for query in captured.captured_queries]
+    reads_lamps = [_OsLamp._meta.db_table in sql for sql in statements]
+    assert (titles, reads_lamps) == (expected.split(), [True]), statements
 
 
 class _OsTier(_OsUnmanagedModel):
@@ -2350,8 +2358,11 @@ class _OsTierLamp(_OsUnmanagedModel):
     )
 
 
-def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]:
-    """The tier-lamp sets ordering by ``leaf`` through an ancestor type hiding ``"hidden"``."""
+def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, tuple[type[OrderSet], object]]:
+    """The tier-lamp sets, with their order input, ordering by ``leaf`` through an ancestor type.
+
+    The ancestor type hides ``"hidden"``.
+    """
     tier_type = type(
         "HidingTierType",
         (DjangoType,),
@@ -2380,13 +2391,16 @@ def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]
             return [("leaf", Ordering.ASC_NULLS_LAST), ("title", Ordering.ASC)]
 
     return {
-        "column-term-ending-on-the-relation": _set_named(
-            "TierLampOrder",
-            _OsTierLamp,
-            ["leaf", "title"],
-            leaf_rel=RelatedOrder(tier_order, field_name="leaf"),
+        "column-term-ending-on-the-relation": (
+            _set_named(
+                "TierLampOrder",
+                _OsTierLamp,
+                ["leaf", "title"],
+                leaf_rel=RelatedOrder(tier_order, field_name="leaf"),
+            ),
+            [{"leaf": Ordering.ASC_NULLS_LAST}, {"title": Ordering.ASC}],
         ),
-        "override-ending-on-the-relation": OverrideTierLampOrder,
+        "override-ending-on-the-relation": (OverrideTierLampOrder, [{"title": Ordering.ASC}]),
     }
 
 
@@ -2397,9 +2411,16 @@ def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]
     "shape",
     ["column-term-ending-on-the-relation", "override-ending-on-the-relation"],
 )
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [(_STAFF_INFO, "L4 L1 L2 L3"), (_ANONYMOUS_INFO, "L1 L2 L3 L4")],
+    ids=["staff", "anonymous"],
+)
 def test_a_hop_through_an_inherited_to_field_reads_only_rows_of_the_related_model(
     shape: str,
     authority_model: type[Model],
+    info: object,
+    expected: str,
 ) -> None:
     """A code only an intermediate parent's row holds names no related row, so it reads as missing.
 
@@ -2412,7 +2433,7 @@ def test_a_hop_through_an_inherited_to_field_reads_only_rows_of_the_related_mode
     as ``L3``'s unknown code does. ``L4``'s leaf is hidden from the anonymous
     actor. One statement per apply.
     """
-    lamp_order = _tier_lamp_orders(authority_model)[shape]
+    lamp_order, order_input = _tier_lamp_orders(authority_model)[shape]
     tables = (
         _OsTier,
         _OsTierMid,
@@ -2430,36 +2451,12 @@ def test_a_hop_through_an_inherited_to_field_reads_only_rows_of_the_related_mode
             ("L4", "b"),
         ):
             _ = _OsTierLamp.objects.create(title=title, leaf_code=code)
-        for info, expected in (
-            (
-                _STAFF_INFO,
-                [
-                    "L4",
-                    "L1",
-                    "L2",
-                    "L3",
-                ],
-            ),
-            (
-                _ANONYMOUS_INFO,
-                [
-                    "L1",
-                    "L2",
-                    "L3",
-                    "L4",
-                ],
-            ),
-        ):
-            with CaptureQueriesContext(connection) as captured:
-                ordered = lamp_order.apply_sync(
-                    [{"title": Ordering.ASC}]
-                    if shape == "override-ending-on-the-relation"
-                    else [{"leaf": Ordering.ASC_NULLS_LAST}, {"title": Ordering.ASC}],
-                    _OsTierLamp.objects.all(),
-                    info,
-                )
-                titles = list(ordered.values_list("title", flat=True))
-            assert (titles, len(captured.captured_queries)) == (expected, 1)
+        with CaptureQueriesContext(connection) as captured:
+            ordered = lamp_order.apply_sync(order_input, _OsTierLamp.objects.all(), info)
+            titles = list(ordered.values_list("title", flat=True))
+    statements = [query["sql"] for query in captured.captured_queries]
+    reads_lamps = [_OsTierLamp._meta.db_table in sql for sql in statements]
+    assert (titles, reads_lamps) == (expected.split(), [True]), statements
 
 
 class _OsShelf(_OsUnmanagedModel):
@@ -2636,17 +2633,38 @@ def test_a_term_past_a_to_field_hop_keeps_a_lamp_naming_no_desk_and_reads_it_as_
 @pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("path", "staff", "anonymous"),
+    ("path", "info", "expected"),
     [
-        ("loose__shelf__code", "L1 L2 L5 L3", "L2 L5 L1 L3"),
-        ("viaslot__slot__id", "L1 L2 L5 L3 L4", "L2 L5 L1 L3 L4"),
+        pytest.param(
+            "loose__shelf__code",
+            _STAFF_INFO,
+            "L1 L2 L5 L3",
+            id="second-to-field-hop-staff",
+        ),
+        pytest.param(
+            "loose__shelf__code",
+            _ANONYMOUS_INFO,
+            "L2 L5 L1 L3",
+            id="second-to-field-hop-anonymous",
+        ),
+        pytest.param(
+            "viaslot__slot__id",
+            _STAFF_INFO,
+            "L1 L2 L5 L3 L4",
+            id="two-join-trim-staff",
+        ),
+        pytest.param(
+            "viaslot__slot__id",
+            _ANONYMOUS_INFO,
+            "L2 L5 L1 L3 L4",
+            id="two-join-trim-anonymous",
+        ),
     ],
-    ids=["second-to-field-hop", "two-join-trim"],
 )
 def test_every_hop_over_a_non_pk_link_correlates_on_its_link_columns(
     path: str,
-    staff: str,
-    anonymous: str,
+    info: object,
+    expected: str,
 ) -> None:
     """A hop keyed by a non-pk link is read by its carriers wherever the path continues past it.
 
@@ -2692,15 +2710,16 @@ def test_every_hop_over_a_non_pk_link_correlates_on_its_link_columns(
             ("L5", "k2", slot.pk),
         ):
             _ = _OsChainLamp.objects.create(title=title, loose_id=loose, viaslot_id=viaslot)
-        for info, expected in ((_STAFF_INFO, staff), (_ANONYMOUS_INFO, anonymous)):
-            with CaptureQueriesContext(connection) as captured:
-                ordered = lamp_order.apply_sync(
-                    [{"title": Ordering.ASC}],
-                    _OsChainLamp.objects.all(),
-                    info,
-                )
-                titles = list(ordered.values_list("title", flat=True))
-            assert (titles, len(captured.captured_queries)) == (expected.split(), 1)
+        with CaptureQueriesContext(connection) as captured:
+            ordered = lamp_order.apply_sync(
+                [{"title": Ordering.ASC}],
+                _OsChainLamp.objects.all(),
+                info,
+            )
+            titles = list(ordered.values_list("title", flat=True))
+    statements = [query["sql"] for query in captured.captured_queries]
+    reads_lamps = [_OsChainLamp._meta.db_table in sql for sql in statements]
+    assert (titles, reads_lamps) == (expected.split(), [True]), statements
 
 
 _ManagerShape: TypeAlias = Callable[[type[Model], str, str], "AbstractContextManager[type]"]

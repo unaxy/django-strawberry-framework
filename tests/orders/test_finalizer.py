@@ -694,8 +694,15 @@ def _declare_shared_shelf_order_owners(*, hooked_first: bool) -> list[type[Djang
     return owners
 
 
-@pytest.mark.parametrize("hooked_first", [True, False], ids=["hiding-first", "plain-first"])
+@pytest.mark.parametrize(
+    ("hooked_first", "declared"),
+    [
+        pytest.param(True, ["HidingShelfType", "PlainShelfType"], id="hiding-first"),
+        pytest.param(False, ["PlainShelfType", "HidingShelfType"], id="plain-first"),
+    ],
+)
 def test_phase_2_5_rejects_shared_orderset_when_an_owner_scopes_get_queryset(
+    declared: list[str],
     *,
     hooked_first: bool,
 ) -> None:
@@ -709,8 +716,7 @@ def test_phase_2_5_rejects_shared_orderset_when_an_owner_scopes_get_queryset(
     pick the visibility.
     """
     owners = _declare_shared_shelf_order_owners(hooked_first=hooked_first)
-    expected = ["HidingShelfType", "PlainShelfType"]
-    assert [owner.__name__ for owner in owners] == (expected if hooked_first else expected[::-1])
+    assert [owner.__name__ for owner in owners] == declared
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
     msg = str(exc_info.value)
@@ -975,12 +981,10 @@ def test_an_orderset_subclass_binds_its_own_owner_apart_from_its_base(
     finalize_django_types()
     assert ViaHidingBookType.__django_strawberry_definition__.orderset_class is ViaHidingBookOrder
     assert ViaPlainBookType.__django_strawberry_definition__.orderset_class is ViaPlainBookOrder
-    assert read_attr(class_namespace(ShelfOrder)["_owner_definition"], "origin") is (
-        hiding_type if base_on_hiding else plain_type
-    )
-    assert read_attr(class_namespace(SubShelfOrder)["_owner_definition"], "origin") is (
-        plain_type if base_on_hiding else hiding_type
-    )
+    assert (
+        read_attr(class_namespace(hiding_set)["_owner_definition"], "origin"),
+        read_attr(class_namespace(plain_set)["_owner_definition"], "origin"),
+    ) == (hiding_type, plain_type)
 
 
 def test_bind_orderset_owner_rejects_orderset_model_unrelated_to_owner() -> None:
@@ -1528,27 +1532,10 @@ def test_a_declaration_two_sets_down_is_audited_from_the_model_the_outer_relatio
     assert str(exc_info.value) == expected
 
 
-@pytest.mark.parametrize(
-    ("leaf_field_name", "expected"),
-    [
-        ("repairticket", None),
-        ("lendingdesk", None),
-        ("kiosk_code", _path_refusal("MiddleOrder", "leaf", "kiosk_code", "kiosk_code", "Venue")),
-    ],
-    ids=[
-        "a-relation-both-models-declare",
-        "a-relation-only-the-reached-model-declares",
-        "a-column-of-the-descendant",
-    ],
-)
-def test_a_descendant_target_keeps_the_reached_model_reading_of_its_declarations(
-    leaf_field_name: str,
-    expected: str | None,
-) -> None:
-    """A declaration the reached model resolves still builds; one neither model resolves is refused.
+def _descendant_target_owner(leaf_field_name: str) -> None:
+    """Serve ``OwnerOrder``, whose ``mid`` reaches ``Venue`` into a ``SelfServeDesk`` set.
 
-    ``lendingdesk`` is ``Venue``'s reverse parent link, which ``SelfServeDesk`` does not carry: a
-    term through it keeps the declared path, read on ``Venue``. The refusal names ``Venue``.
+    ``MiddleOrder.leaf`` declares ``leaf_field_name``.
     """
     middle = _order_set(
         "MiddleOrder",
@@ -1563,13 +1550,45 @@ def test_a_descendant_target_keeps_the_reached_model_reading_of_its_declarations
         mid=RelatedOrder(middle, field_name="venue"),
     )
     _ = _serving_type(RepairTicket, "OwnerType", owner)
-    if expected is None:
-        finalize_django_types()
-        assert hasattr(sys.modules[INPUTS_MODULE_PATH], "OwnerOrderInputType")
-        return
+
+
+@pytest.mark.parametrize(
+    "leaf_field_name",
+    [
+        pytest.param("repairticket", id="a-relation-both-models-declare"),
+        pytest.param("lendingdesk", id="a-relation-only-the-reached-model-declares"),
+    ],
+)
+def test_a_descendant_target_keeps_the_reached_model_reading_of_its_declarations(
+    leaf_field_name: str,
+) -> None:
+    """A declaration the reached model resolves still builds through a descendant target.
+
+    ``lendingdesk`` is ``Venue``'s reverse parent link, which ``SelfServeDesk`` does not carry: a
+    term through it keeps the declared path, read on ``Venue``.
+    """
+    _descendant_target_owner(leaf_field_name)
+
+    finalize_django_types()
+
+    assert hasattr(sys.modules[INPUTS_MODULE_PATH], "OwnerOrderInputType")
+
+
+def test_a_descendant_target_refuses_a_declaration_neither_model_resolves() -> None:
+    """A declaration neither the reached model nor the descendant target resolves is refused.
+
+    ``kiosk_code`` is a column of ``SelfServeDesk``, no relation of either model; the refusal
+    names ``Venue``, the model the declared path reached.
+    """
+    _descendant_target_owner("kiosk_code")
+
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
-    assert str(exc_info.value) == expected
+
+    assert (exc_info.type, str(exc_info.value)) == (
+        ConfigurationError,
+        _path_refusal("MiddleOrder", "leaf", "kiosk_code", "kiosk_code", "Venue"),
+    )
 
 
 def _import_failing_order_factory() -> NoReturn:
@@ -1667,16 +1686,20 @@ def test_an_import_path_naming_a_factory_is_refused_again_on_a_finalize_retry_un
     owner = _order_set("OwnerOrder", Book, ["title"], shelf=declaration)
     _ = _serving_type(Book, "OwnerType", owner)
     _ = _serving_type(Shelf, "ShelfType", target)
-    for _attempt in range(2):
-        with pytest.raises(ConfigurationError) as exc_info:
-            finalize_django_types()
-        assert str(exc_info.value) == (
-            "OwnerOrder declares RelatedOrder 'shelf' targeting function, which is not an "
-            "OrderSet subclass. RelatedOrder targets must resolve to an OrderSet subclass (a "
-            "class, an import-path string, or a zero-arg factory returning one); a FilterSet "
-            "or unrelated class cannot order a relation branch. Declare the branch with an "
-            "OrderSet or remove it."
-        )
+    with pytest.raises(ConfigurationError) as first:
+        finalize_django_types()
+    with pytest.raises(ConfigurationError) as retry:
+        finalize_django_types()
+    refusal = (
+        "OwnerOrder declares RelatedOrder 'shelf' targeting function, which is not an "
+        "OrderSet subclass. RelatedOrder targets must resolve to an OrderSet subclass (a "
+        "class, an import-path string, or a zero-arg factory returning one); a FilterSet "
+        "or unrelated class cannot order a relation branch. Declare the branch with an "
+        "OrderSet or remove it."
+    )
+    assert [(first.type, str(first.value)), (retry.type, str(retry.value))] == [
+        (ConfigurationError, refusal),
+    ] * 2
     declaration.orderset = target
     finalize_django_types()
     assert declaration.orderset is target

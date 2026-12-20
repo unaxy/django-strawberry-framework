@@ -286,33 +286,38 @@ def test_lookup_name_map_full_table_matches_spec() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("attr", "sequence"),
-    [
-        pytest.param("and_", True, id="and"),
-        pytest.param("or_", True, id="or"),
-        pytest.param("not_", False, id="not"),
-    ],
-)
-def test_build_logic_fields_places_the_forward_reference_inside_its_container(
-    attr: str,
-    *,
-    sequence: bool,
-) -> None:
-    """Each optional logic field has a lazy forward reference, inside a list only for sequences."""
+def _logic_field_member(attr: str) -> object:
+    """The one non-``None`` member of logic field ``attr``'s optional annotation."""
     triples = _build_logic_fields("DemoFilterInputType")
     by_attr = {python_attr: annotation for python_attr, annotation, _kwargs in triples}
     non_none_args = [arg for arg in type_args(by_attr[attr]) if arg is not type(None)]
     assert len(non_none_args) == 1
-    inner = non_none_args[0]
-    if sequence:
-        assert get_origin(inner) is list
-        inner = type_args(inner)[0]
+    return non_none_args[0]
+
+
+def _assert_lazy_self_reference(inner: object) -> None:
+    """``inner`` is the ``Annotated`` lazy forward reference to ``DemoFilterInputType``."""
     assert get_origin(inner) is typing.Annotated or hasattr(inner, "__metadata__")
     reference = type_args(inner)[0]
     assert reference == "DemoFilterInputType" or (
         read_attr(reference, "__forward_arg__", None) == "DemoFilterInputType"
     )
+
+
+@pytest.mark.parametrize("attr", [pytest.param("and_", id="and"), pytest.param("or_", id="or")])
+def test_build_logic_fields_places_the_forward_reference_inside_its_container(attr: str) -> None:
+    """A sequence logic field holds its lazy forward reference inside a list."""
+    inner = _logic_field_member(attr)
+
+    assert get_origin(inner) is list
+    _assert_lazy_self_reference(type_args(inner)[0])
+
+
+def test_build_logic_fields_gives_not_its_bare_forward_reference() -> None:
+    """``not`` takes one filter, so its optional field holds the lazy forward reference bare."""
+    inner = _logic_field_member("not_")
+
+    _assert_lazy_self_reference(inner)
 
 
 def test_build_logic_fields_emits_strawberry_field_name_for_python_keywords() -> None:
@@ -1310,102 +1315,89 @@ class _DjangoMultipleChoiceFieldFilter(MultipleChoiceFilter):
     field_class: type[forms.MultipleChoiceField] = forms.MultipleChoiceField
 
 
-@pytest.mark.parametrize(
-    ("make_filter", "is_list"),
-    [
-        pytest.param(
-            lambda: ChoiceFilter(
-                field_name="condition",
-                choices=lazy(_conditions_on_record, list)(),
-            ),
-            False,
-            id="choice-lazy-promise",
+#: Filters taking one choice, each over database-backed lazy ``choices``.
+_LAZY_SINGLE_CHOICE_FILTERS = [
+    pytest.param(
+        lambda: ChoiceFilter(
+            field_name="condition",
+            choices=lazy(_conditions_on_record, list)(),
         ),
-        pytest.param(
-            lambda: ChoiceFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            False,
-            id="choice-simple-lazy-object",
+        id="choice-lazy-promise",
+    ),
+    pytest.param(
+        lambda: ChoiceFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
         ),
-        pytest.param(
-            lambda: MultipleChoiceFilter(
-                field_name="condition",
-                choices=lazy(_conditions_on_record, list)(),
-            ),
-            True,
-            id="multiple-choice-lazy-promise",
+        id="choice-simple-lazy-object",
+    ),
+    pytest.param(
+        lambda: TypedChoiceFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
         ),
-        pytest.param(
-            lambda: MultipleChoiceFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            True,
-            id="multiple-choice-simple-lazy-object",
+        id="typed-choice-simple-lazy-object",
+    ),
+    pytest.param(
+        lambda: _DjangoChoiceFieldFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
         ),
-        pytest.param(
-            lambda: TypedChoiceFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            False,
-            id="typed-choice-simple-lazy-object",
+        id="django-choice-field-class-simple-lazy-object",
+    ),
+    pytest.param(
+        lambda: _DjangoTypedChoiceFieldFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
         ),
-        pytest.param(
-            lambda: TypedMultipleChoiceFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            True,
-            id="typed-multiple-choice-simple-lazy-object",
-        ),
-        pytest.param(
-            lambda: _DjangoChoiceFieldFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            False,
-            id="django-choice-field-class-simple-lazy-object",
-        ),
-        pytest.param(
-            lambda: _DjangoTypedChoiceFieldFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            False,
-            id="django-typed-choice-field-class-simple-lazy-object",
-        ),
-        pytest.param(
-            lambda: _DjangoMultipleChoiceFieldFilter(
-                field_name="condition",
-                choices=SimpleLazyObject(_conditions_on_record),
-            ),
-            True,
-            id="django-multiple-choice-field-class-simple-lazy-object",
-        ),
-    ],
-)
-def test_lazy_choices_reading_the_database_are_not_evaluated_at_schema_build(
-    make_filter: Callable[[], Filter],
-    *,
-    is_list: bool,
-) -> None:
-    """Lazy ``choices`` are evaluated per form build, so building the input reads no rows.
+        id="django-typed-choice-field-class-simple-lazy-object",
+    ),
+]
 
-    The test holds no database access, so evaluating these choices would raise. Django's own
-    choice form fields (``TypedChoiceField``, ``TypedMultipleChoiceField``, a consumer
-    ``field_class`` naming Django's ``ChoiceField``, ``TypedChoiceField`` or
-    ``MultipleChoiceField``) normalize ``choices`` when they are built, so the build reads
-    their form field on a copy handing over the choices unread.
-    """
+
+#: Filters taking a list of choices, each over database-backed lazy ``choices``.
+_LAZY_MULTIPLE_CHOICE_FILTERS = [
+    pytest.param(
+        lambda: MultipleChoiceFilter(
+            field_name="condition",
+            choices=lazy(_conditions_on_record, list)(),
+        ),
+        id="multiple-choice-lazy-promise",
+    ),
+    pytest.param(
+        lambda: MultipleChoiceFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
+        ),
+        id="multiple-choice-simple-lazy-object",
+    ),
+    pytest.param(
+        lambda: TypedMultipleChoiceFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
+        ),
+        id="typed-multiple-choice-simple-lazy-object",
+    ),
+    pytest.param(
+        lambda: _DjangoMultipleChoiceFieldFilter(
+            field_name="condition",
+            choices=SimpleLazyObject(_conditions_on_record),
+        ),
+        id="django-multiple-choice-field-class-simple-lazy-object",
+    ),
+]
+
+
+def _lazy_choice_member(make_filter: Callable[[], Filter]) -> object:
+    """Build ``make_filter``'s input over ``Shelf.condition`` and return its non-``None`` member."""
     column = _SHELF._meta.get_field("condition")
     annotation = convert_filter_to_input_annotation(make_filter(), column, None, FilterSet)
     (member,) = (arg for arg in type_args(annotation) if arg is not type(None))
-    if is_list:
-        assert get_origin(member) is list
-        (member,) = type_args(member)
+    return member
+
+
+def _assert_condition_enum(member: object) -> None:
+    """``member`` is the enum of every ``Shelf.condition`` choice."""
     assert isinstance(member, type)
     assert issubclass(member, Enum)
     assert [choice.name for choice in member] == [
@@ -1414,6 +1406,42 @@ def test_lazy_choices_reading_the_database_are_not_evaluated_at_schema_build(
         "worn",
         "damaged",
     ]
+
+
+@pytest.mark.parametrize("make_filter", _LAZY_SINGLE_CHOICE_FILTERS)
+def test_lazy_choices_reading_the_database_are_not_evaluated_at_schema_build(
+    make_filter: Callable[[], Filter],
+) -> None:
+    """Lazy ``choices`` are evaluated per form build, so building the input reads no rows.
+
+    The test holds no database access, so evaluating these choices would raise. Django's own
+    choice form fields (``TypedChoiceField``, a consumer ``field_class`` naming Django's
+    ``ChoiceField`` or ``TypedChoiceField``) normalize ``choices`` when they are built, so the
+    build reads their form field on a copy handing over the choices unread. The input takes one
+    member of the column's enum.
+    """
+    member = _lazy_choice_member(make_filter)
+
+    _assert_condition_enum(member)
+
+
+@pytest.mark.parametrize("make_filter", _LAZY_MULTIPLE_CHOICE_FILTERS)
+def test_lazy_multiple_choices_reading_the_database_are_not_evaluated_at_schema_build(
+    make_filter: Callable[[], Filter],
+) -> None:
+    """Lazy list ``choices`` are evaluated per form build, so building the list input reads no rows.
+
+    The test holds no database access, so evaluating these choices would raise. Django's own
+    ``TypedMultipleChoiceField`` and a consumer ``field_class`` naming Django's
+    ``MultipleChoiceField`` normalize ``choices`` when they are built, so the build reads their
+    form field on a copy handing over the choices unread. The input is a list of the column's
+    enum members.
+    """
+    member = _lazy_choice_member(make_filter)
+
+    assert get_origin(member) is list
+    (element,) = type_args(member)
+    _assert_condition_enum(element)
 
 
 @isolate_apps("apps.library")
@@ -1935,6 +1963,7 @@ def _build_refusal() -> str:
     """Build the schema and return the ``ConfigurationError`` message it refuses with."""
     with pytest.raises(ConfigurationError) as excinfo:
         finalize_django_types()
+    assert excinfo.type is ConfigurationError
     return str(excinfo.value)
 
 
@@ -3334,11 +3363,10 @@ def test_filter_overrides_model_choice_keys_keep_their_class_and_type_from_the_t
     assert type(exact) is django_filters.ModelChoiceFilter
     assert isinstance(in_, DjangoBaseInFilter)
     assert isinstance(in_, django_filters.ModelChoiceFilter)
-    for leaf in (exact, in_):
-        assert leaf.queryset is not None
-        assert leaf.queryset.model is Category
-        record = filter_generation_provenance(leaf)
-        assert record == "override_generated"
+    assert [
+        (read_attr(leaf.queryset, "model", None), filter_generation_provenance(leaf))
+        for leaf in (exact, in_)
+    ] == [(Category, "override_generated"), (Category, "override_generated")]
     snapshot = ItemFilter._expansion_snapshot()
     assert snapshot is not None
     assert {
@@ -4032,14 +4060,19 @@ def _list_member(annotation: object) -> object:
     return member
 
 
+def _sole_bag_member(input_cls: type, name: str) -> object:
+    """The list member type of the one lookup in input field ``name``'s operator bag."""
+    bag = _class_arg(_annotations(input_cls)[name])
+    (annotation,) = _annotations(bag).values()
+    return _list_member(annotation)
+
+
 def _served_arr_element(served: type[DjangoType]) -> object:
     """Build the schema and return the element type of the served set's ``arr`` input."""
     finalize_django_types()
     assert registry.get(_ArraySpecimen) is served
     input_cls = FilterArgumentsFactory.input_object_types["ArraySpecimenFilterInputType"]
-    bag = _class_arg(_annotations(input_cls)["arr"])
-    (annotation,) = _annotations(bag).values()
-    return _list_member(annotation)
+    return _sole_bag_member(input_cls, "arr")
 
 
 @pytest.mark.parametrize("exposed", _ARRAY_COLUMN_EXPOSURE)
@@ -4062,13 +4095,10 @@ def test_an_array_column_filter_is_typed_from_its_element_column(
     assert _served_arr_element(served) is int
 
 
-@pytest.mark.parametrize("exposed", _ARRAY_COLUMN_EXPOSURE)
 @pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
 def test_an_array_column_filter_shares_the_element_choice_enum(
     monkeypatch: pytest.MonkeyPatch,
     filter_class: type[Filter],
-    *,
-    exposed: bool,
 ) -> None:
     """Element ``choices`` type each member as the column's one enum, the read side's included.
 
@@ -4076,14 +4106,32 @@ def test_an_array_column_filter_shares_the_element_choice_enum(
     ``DjangoType`` reading ``tiers`` publish the same enum class.
     """
     patch_array_field(monkeypatch)
-    served = _serve_array_filter(filter_class(field_name="tiers"), exposed=exposed)
+    served = _serve_array_filter(filter_class(field_name="tiers"), exposed=True)
 
     element = _served_arr_element(served)
     enum_cls = registry.get_enum(_ArraySpecimen, "tiers")
     assert enum_cls is not None
     assert element is enum_cls
-    if exposed:
-        assert _list_member(_annotations(served)["tiers"]) is enum_cls
+    assert _list_member(_annotations(served)["tiers"]) is enum_cls
+
+
+@pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
+def test_an_array_column_filter_off_the_type_types_each_member_as_the_element_choice_enum(
+    monkeypatch: pytest.MonkeyPatch,
+    filter_class: type[Filter],
+) -> None:
+    """Element ``choices`` type each member as the column's enum with the column off the type.
+
+    No ``DjangoType`` field reads ``tiers``, so the filter input alone builds the element
+    column's enum.
+    """
+    patch_array_field(monkeypatch)
+    served = _serve_array_filter(filter_class(field_name="tiers"), exposed=False)
+
+    element = _served_arr_element(served)
+    enum_cls = registry.get_enum(_ArraySpecimen, "tiers")
+    assert enum_cls is not None
+    assert element is enum_cls
 
 
 @pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
@@ -4359,36 +4407,57 @@ def _declared_array(filter_class: type[Filter], field_name: str, lookup_expr: st
 
 @pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
 @pytest.mark.parametrize(("field_name", "lookup_expr"), _ARRAY_SCALAR_TRANSFORMS)
-@pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
 def test_a_list_filter_over_an_arrays_count_or_element_compared_by_one_value_is_refused(
     monkeypatch: pytest.MonkeyPatch,
     filter_class: type[Filter],
     field_name: str,
     lookup_expr: str,
-    *,
-    served: bool,
 ) -> None:
     """``len`` and an index read one integer of the array, so their ``exact`` takes no list.
 
     The leaf publishes ``[Int!]`` and would hand the whole list to the integer comparison, so
-    the set refuses it when it publishes: a served set when the schema builds, an unserved
-    one at its first use.
+    a served set refuses it when the schema builds.
     """
     patch_array_field(monkeypatch)
     declared = _declared_array(filter_class, field_name, lookup_expr)
-    if served:
-        _ = _serve_array_filter(declared, exposed=False)
-        refusal = _build_refusal()
-        set_name = "_serve_array_filter.<locals>.ArraySpecimenFilter"
-    else:
-        meta = type("Meta", (), {"model": _ArraySpecimen, "fields": []})
-        unserved = type("ArraySpecimenFilter", (FilterSet,), {"arr": declared, "Meta": meta})
-        with pytest.raises(ConfigurationError) as excinfo:
-            _ = unserved.get_filters()
-        refusal = str(excinfo.value)
-        set_name = "ArraySpecimenFilter"
+    _ = _serve_array_filter(declared, exposed=False)
 
-    assert refusal == _array_scalar_refusal(set_name, filter_class, field_name, lookup_expr)
+    assert _build_refusal() == _array_scalar_refusal(
+        "_serve_array_filter.<locals>.ArraySpecimenFilter",
+        filter_class,
+        field_name,
+        lookup_expr,
+    )
+
+
+@pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
+@pytest.mark.parametrize(("field_name", "lookup_expr"), _ARRAY_SCALAR_TRANSFORMS)
+def test_an_unserved_list_filter_over_an_arrays_count_or_element_is_refused_at_first_use(
+    monkeypatch: pytest.MonkeyPatch,
+    filter_class: type[Filter],
+    field_name: str,
+    lookup_expr: str,
+) -> None:
+    """An unserved set publishing a ``len`` or index ``exact`` list filter refuses it at first use.
+
+    The leaf would hand the whole list to the integer comparison, so ``get_filters()`` refuses
+    it with the message the served set's schema build answers.
+    """
+    patch_array_field(monkeypatch)
+    declared = _declared_array(filter_class, field_name, lookup_expr)
+    meta = type("Meta", (), {"model": _ArraySpecimen, "fields": []})
+    unserved = type("ArraySpecimenFilter", (FilterSet,), {"arr": declared, "Meta": meta})
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = unserved.get_filters()
+
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == _array_scalar_refusal(
+        "ArraySpecimenFilter",
+        filter_class,
+        field_name,
+        lookup_expr,
+    )
 
 
 @pytest.mark.parametrize("filter_class", _ARRAY_FILTER_CLASSES)
@@ -4757,10 +4826,10 @@ def test_a_list_filter_through_a_real_array_index_or_slice_is_typed_from_the_ele
     _ = type("CountedRowType", (DjangoType,), {"Meta": type("Meta", (), meta)})
     finalize_django_types()
     input_cls = FilterArgumentsFactory.input_object_types["CountedRowFilterInputType"]
-    for name in ("first_among", "first_two"):
-        bag = _class_arg(_annotations(input_cls)[name])
-        (annotation,) = _annotations(bag).values()
-        assert _list_member(annotation) is int, name
+    assert {name: _sole_bag_member(input_cls, name) for name in ("first_among", "first_two")} == {
+        "first_among": int,
+        "first_two": int,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -5871,16 +5940,46 @@ def _meta_fields_set(
     )
 
 
-@pytest.mark.parametrize(
-    "remedy",
-    [
+def _relation_remedy_set(leaf: _RelationLeaf, remedy: str) -> type[FilterSet]:
+    """The set taking ``remedy`` for ``leaf``'s refused relation filter."""
+    if remedy == "meta-fields":
+        return _meta_fields_set(leaf.model, {leaf.path: ["exact"]})
+    if remedy == "model-choice":
+        return _payload_set(
+            django_filters.ModelChoiceFilter(
+                field_name=leaf.path,
+                queryset=leaf.target.objects.all(),
+            ),
+            model=leaf.model,
+        )
+    if remedy == "model-multiple-choice":
+        return _payload_set(
+            django_filters.ModelMultipleChoiceFilter(
+                field_name=leaf.path,
+                queryset=leaf.target.objects.all(),
+            ),
+            model=leaf.model,
+        )
+    assert leaf.column is not None
+    return _payload_set(leaf.declare(leaf.column), model=leaf.model)
+
+
+#: Every remedy the relation refusal names, per leaf: the related-column route only where a
+#: column is named past the relation.
+_RELATION_REMEDY_CASES = [
+    pytest.param(site, remedy, id=f"{site}-{remedy}")
+    for site, leaf in _RELATION_LEAVES.items()
+    for remedy in (
         "meta-fields",
         "model-choice",
         "model-multiple-choice",
         "related-column",
-    ],
-)
-@pytest.mark.parametrize("site", list(_RELATION_LEAVES))
+    )
+    if remedy != "related-column" or leaf.column is not None
+]
+
+
+@pytest.mark.parametrize(("site", "remedy"), _RELATION_REMEDY_CASES)
 def test_every_remedy_a_relation_refusal_names_builds(site: str, remedy: str) -> None:
     """Each remedy the relation refusal names builds the schema for that relation.
 
@@ -5889,28 +5988,8 @@ def test_every_remedy_a_relation_refusal_names_builds(site: str, remedy: str) ->
     the related column past it.
     """
     leaf = _RELATION_LEAVES[site]
-    if remedy == "meta-fields":
-        filterset = _meta_fields_set(leaf.model, {leaf.path: ["exact"]})
-    elif remedy == "model-choice":
-        filterset = _payload_set(
-            django_filters.ModelChoiceFilter(
-                field_name=leaf.path,
-                queryset=leaf.target.objects.all(),
-            ),
-            model=leaf.model,
-        )
-    elif remedy == "model-multiple-choice":
-        filterset = _payload_set(
-            django_filters.ModelMultipleChoiceFilter(
-                field_name=leaf.path,
-                queryset=leaf.target.objects.all(),
-            ),
-            model=leaf.model,
-        )
-    else:
-        if leaf.column is None:
-            pytest.skip("the related key is itself a relation: no column is named past it")
-        filterset = _payload_set(leaf.declare(leaf.column), model=leaf.model)
+    leaf = _RELATION_LEAVES[site]
+    filterset = _relation_remedy_set(leaf, remedy)
     _serve_on_a_column(leaf.model, filterset)
 
     finalize_django_types()
@@ -6178,28 +6257,8 @@ def _keyed_model_choice(target: type[models.Model]) -> Filter:
     return django_filters.ModelChoiceFilter(field_name="keyed", queryset=target.objects.all())
 
 
-@pytest.mark.parametrize(
-    ("declare", "kind"),
-    [
-        pytest.param(None, "RelationPkFilter", id="relation-key-in-meta-fields"),
-        pytest.param(_keyed_model_choice, "ModelChoiceFilter", id="model-choice"),
-    ],
-)
-@pytest.mark.parametrize("registered", [False, True], ids=["unregistered", "registered"])
-@isolate_apps("apps.scalars")
-def test_a_relation_key_onto_an_unregistered_primary_key_is_refused_naming_the_key_column(
-    monkeypatch: pytest.MonkeyPatch,
-    declare: Callable[[type[models.Model]], Filter] | None,
-    kind: str,
-    *,
-    registered: bool,
-) -> None:
-    """A key filter typed from a related primary key no ``SCALAR_MAP`` entry covers names it.
-
-    The raw-key leaf ``Meta.fields`` generates and a model-choice filter are typed from the
-    column the related key stores, here a ``Base36Field`` primary key: the refusal names that
-    column and its ``SCALAR_MAP`` remedy, and an entry for its class builds both.
-    """
+def _token_keyed_models() -> tuple[type[models.Model], type[models.Model]]:
+    """A model keyed by a ``Base36Field`` primary key, and one with a foreign key onto it."""
 
     class _TokenKeyed(models.Model):
         token: scalar_models.Base36Field = scalar_models.Base36Field(primary_key=True)
@@ -6218,33 +6277,87 @@ def test_a_relation_key_onto_an_unregistered_primary_key_is_refused_naming_the_k
             app_label = "scalars"
             managed = False
 
-    if registered:
-        monkeypatch.setitem(converters_mod.SCALAR_MAP, scalar_models.Base36Field, str)
-    filterset = (
-        _meta_fields_set(_TokenRef, {"keyed": ["exact"]})
+    return _TokenKeyed, _TokenRef
+
+
+def _relation_key_set(
+    declare: Callable[[type[models.Model]], Filter] | None,
+    keyed: type[models.Model],
+    ref: type[models.Model],
+) -> type[FilterSet]:
+    """``ref``'s set over ``keyed``: generated from ``Meta.fields`` or ``declare``'s filter."""
+    return (
+        _meta_fields_set(ref, {"keyed": ["exact"]})
         if declare is None
-        else _payload_set(declare(_TokenKeyed), model=_TokenRef)
+        else _payload_set(declare(keyed), model=ref)
     )
-    if registered:
-        assert _build_input_fields(filterset)
-        return
+
+
+_RELATION_KEY_DECLARATIONS = [
+    pytest.param(None, "RelationPkFilter", id="relation-key-in-meta-fields"),
+    pytest.param(_keyed_model_choice, "ModelChoiceFilter", id="model-choice"),
+]
+
+
+@pytest.mark.parametrize(("declare", "kind"), _RELATION_KEY_DECLARATIONS)
+@isolate_apps("apps.scalars")
+def test_a_relation_key_onto_an_unregistered_primary_key_is_refused_naming_the_key_column(
+    declare: Callable[[type[models.Model]], Filter] | None,
+    kind: str,
+) -> None:
+    """A key filter typed from a related primary key no ``SCALAR_MAP`` entry covers names it.
+
+    The raw-key leaf ``Meta.fields`` generates and a model-choice filter are typed from the
+    column the related key stores, here a ``Base36Field`` primary key: the refusal names that
+    column and its ``SCALAR_MAP`` remedy.
+    """
+    keyed, ref = _token_keyed_models()
+    filterset = _relation_key_set(declare, keyed, ref)
 
     with pytest.raises(ConfigurationError) as excinfo:
         _ = _build_input_fields(filterset)
 
+    assert excinfo.type is ConfigurationError
     assert str(excinfo.value) == (
         f"{filterset.__name__}: {kind} on 'keyed' reads _TokenKeyed.token, a Base36Field"
         + _COLUMN_REMEDY
     )
 
 
-@pytest.mark.parametrize("joined_key_is_unmapped", [False, True])
+@pytest.mark.parametrize(
+    "declare",
+    [
+        pytest.param(None, id="relation-key-in-meta-fields"),
+        pytest.param(_keyed_model_choice, id="model-choice"),
+    ],
+)
 @isolate_apps("apps.scalars")
-def test_relation_remedies_name_their_distinct_scalar_prerequisites(
+def test_a_relation_key_onto_a_registered_primary_key_builds(
+    monkeypatch: pytest.MonkeyPatch,
+    declare: Callable[[type[models.Model]], Filter] | None,
+) -> None:
+    """A ``SCALAR_MAP`` entry for the related key's column class builds its key filter.
+
+    The remedy the unregistered refusal names
+    (``test_a_relation_key_onto_an_unregistered_primary_key_is_refused_naming_the_key_column``)
+    builds both the generated raw-key leaf and the model-choice filter.
+    """
+    monkeypatch.setitem(converters_mod.SCALAR_MAP, scalar_models.Base36Field, str)
+    keyed, ref = _token_keyed_models()
+
+    assert _build_input_fields(_relation_key_set(declare, keyed, ref))
+
+
+def _to_field_token_models(
     *,
     joined_key_is_unmapped: bool,
-) -> None:
-    """The default choice key is the target pk; the related-column route uses ``to_field``."""
+) -> tuple[type[models.Model], type[models.Model]]:
+    """A target whose primary key or ``code`` is a ``Base36Field``, and a key onto its ``code``.
+
+    ``joined_key_is_unmapped`` makes ``code`` (the ``to_field`` the key joins on) the
+    ``Base36Field`` and the primary key an ``AutoField``; otherwise the primary key is the
+    ``Base36Field`` and ``code`` text.
+    """
 
     class _TokenKeyed(models.Model):
         token: models.AutoField[int | Combinable, int] | scalar_models.Base36Field = (
@@ -6274,27 +6387,97 @@ def test_relation_remedies_name_their_distinct_scalar_prerequisites(
             app_label = "scalars"
             managed = False
 
-    filterset = _payload_set(CharFilter(field_name="keyed"), model=_TokenRef)
+    return _TokenKeyed, _TokenRef
+
+
+@pytest.mark.parametrize(
+    ("joined_key_is_unmapped", "remedy"),
+    [
+        pytest.param(
+            False,
+            (
+                "_TokenRef.keyed, a ForeignKey no SCALAR_MAP entry types, so nothing types its "
+                "input; filter by the related row's key through 'keyed' in Meta.fields or a "
+                "ModelChoiceFilter / ModelMultipleChoiceFilter (first register Base36Field for "
+                "_TokenKeyed.token in SCALAR_MAP), name the related column past it (field_name "
+                "'keyed__code'), or filter the related row's own fields through a RelatedFilter."
+            ),
+            id="target-key-unmapped",
+        ),
+        pytest.param(
+            True,
+            (
+                "_TokenRef.keyed, a ForeignKey no SCALAR_MAP entry types, so nothing types its "
+                "input; filter by the related row's key through 'keyed' in Meta.fields or a "
+                "ModelChoiceFilter / ModelMultipleChoiceFilter, name the related column past it "
+                "(field_name 'keyed__code') (first register Base36Field for _TokenKeyed.code in "
+                "SCALAR_MAP), or filter the related row's own fields through a RelatedFilter."
+            ),
+            id="joined-column-unmapped",
+        ),
+    ],
+)
+@isolate_apps("apps.scalars")
+def test_relation_remedies_name_their_distinct_scalar_prerequisites(
+    remedy: str,
+    *,
+    joined_key_is_unmapped: bool,
+) -> None:
+    """The default choice key is the target pk; the related-column route uses ``to_field``.
+
+    A ``CharFilter`` on a key joined on ``code`` names, for each route, the ``SCALAR_MAP``
+    entry that route still needs: the model-choice and ``Meta.fields`` key routes need the
+    target primary key's class, the related-column route ``keyed__code`` the joined column's.
+    """
+    _keyed, ref = _to_field_token_models(joined_key_is_unmapped=joined_key_is_unmapped)
+    filterset = _payload_set(CharFilter(field_name="keyed"), model=ref)
+
     with pytest.raises(ConfigurationError) as excinfo:
         _ = _build_input_fields(filterset)
 
-    message = str(excinfo.value)
-    assert "_TokenRef.keyed, a ForeignKey" in message
-    assert "field_name 'keyed__code'" in message
-    pk_prerequisite = "first register Base36Field for _TokenKeyed.token in SCALAR_MAP"
-    joined_prerequisite = "first register Base36Field for _TokenKeyed.code in SCALAR_MAP"
-    assert (pk_prerequisite in message) is not joined_key_is_unmapped
-    assert (joined_prerequisite in message) is joined_key_is_unmapped
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == f"{filterset.__name__}: CharFilter on 'keyed' reads {remedy}"
 
-    if not joined_key_is_unmapped:
-        assert _build_input_fields(
-            _payload_set(CharFilter(field_name="keyed__code"), model=_TokenRef),
-        )
-    else:
-        assert _build_input_fields(_meta_fields_set(_TokenRef, {"keyed": ["exact"]}))
-        assert _build_input_fields(
-            _payload_set(_keyed_model_choice(_TokenKeyed), model=_TokenRef),
-        )
+
+def _related_column_route(_keyed: type[models.Model], ref: type[models.Model]) -> type[FilterSet]:
+    """A ``CharFilter`` on the related column ``keyed__code``."""
+    return _payload_set(CharFilter(field_name="keyed__code"), model=ref)
+
+
+def _meta_fields_key_route(_keyed: type[models.Model], ref: type[models.Model]) -> type[FilterSet]:
+    """The raw-key leaf ``Meta.fields`` generates for ``keyed``."""
+    return _meta_fields_set(ref, {"keyed": ["exact"]})
+
+
+def _model_choice_route(keyed: type[models.Model], ref: type[models.Model]) -> type[FilterSet]:
+    """A ``ModelChoiceFilter`` on ``keyed``."""
+    return _payload_set(_keyed_model_choice(keyed), model=ref)
+
+
+@pytest.mark.parametrize(
+    ("joined_key_is_unmapped", "route"),
+    [
+        pytest.param(False, _related_column_route, id="target-key-unmapped-related-column"),
+        pytest.param(True, _meta_fields_key_route, id="joined-column-unmapped-meta-fields"),
+        pytest.param(True, _model_choice_route, id="joined-column-unmapped-model-choice"),
+    ],
+)
+@isolate_apps("apps.scalars")
+def test_a_relation_remedy_route_whose_column_is_mapped_builds(
+    route: Callable[[type[models.Model], type[models.Model]], type[FilterSet]],
+    *,
+    joined_key_is_unmapped: bool,
+) -> None:
+    """A route the refusal offers builds when the column it compares has a ``SCALAR_MAP`` entry.
+
+    With the primary key unmapped the related-column route ``keyed__code`` compares text; with
+    the joined ``code`` unmapped the ``Meta.fields`` key and the model-choice routes compare
+    the ``AutoField`` primary key. The refusal naming each route's prerequisite is
+    ``test_relation_remedies_name_their_distinct_scalar_prerequisites``.
+    """
+    keyed, ref = _to_field_token_models(joined_key_is_unmapped=joined_key_is_unmapped)
+
+    assert _build_input_fields(route(keyed, ref))
 
 
 @isolate_apps("apps.scalars")
@@ -6753,16 +6936,8 @@ def _relay_unmapped_target(
     return target, reference, id_attr
 
 
-@pytest.mark.parametrize("composite", [False, True], ids=["unmapped-pk", "composite-pk"])
-@pytest.mark.parametrize("replacement", [False, True], ids=["refusal", "generated-gid"])
-@isolate_apps("apps.scalars")
-def test_relay_public_id_distinguishes_generated_key_from_default_choice(
-    *,
-    composite: bool,
-    replacement: bool,
-) -> None:
-    """A registered non-pk NodeID makes generated Meta.fields a GID without a pk scalar."""
-    target, reference, id_attr = _relay_unmapped_target(composite=composite)
+def _relay_keyed_node(target: type[models.Model], id_attr: str) -> type[DjangoType]:
+    """A Relay ``DjangoType`` over ``target`` publishing ``id_attr`` as its ``NodeID``."""
     meta = {
         "model": target,
         "fields": ("label",),
@@ -6774,25 +6949,78 @@ def test_relay_public_id_distinguishes_generated_key_from_default_choice(
         {"__annotations__": {id_attr: relay.NodeID[str]}, "Meta": type("Meta", (), meta)},
     )
     assert issubclass(node, DjangoType)
-    filterset = (
-        _meta_fields_set(reference, {"keyed": ["exact"]})
-        if replacement
-        else _payload_set(CharFilter(field_name="keyed"), model=reference)
-    )
-    _serve_on_a_column(reference, filterset)
-    if replacement:
-        finalize_django_types()
-        assert isinstance(filterset.base_filters["keyed"], GlobalIDFilter)
-        return
+    return node
 
-    message = _build_refusal()
-    assert f"public {id_attr!r} GlobalID through 'keyed' in Meta.fields" in message
-    assert "first register" not in message.split("ModelChoiceFilter")[0]
-    if composite:
-        assert "ModelChoiceFilter" not in message
-    else:
-        assert "ModelChoiceFilter" in message
-        assert "first register Base36Field for _RelayKeyed.token in SCALAR_MAP" in message
+
+@pytest.mark.parametrize("composite", [False, True], ids=["unmapped-pk", "composite-pk"])
+@isolate_apps("apps.scalars")
+def test_a_registered_non_pk_node_id_generates_a_globalid_relation_filter(
+    *,
+    composite: bool,
+) -> None:
+    """A registered non-pk NodeID makes generated Meta.fields a GID without a pk scalar.
+
+    The target's primary key (a ``Base36Field`` no ``SCALAR_MAP`` entry covers, or a composite
+    key) types nothing: the generated ``keyed`` filter compares the public id.
+    """
+    target, reference, id_attr = _relay_unmapped_target(composite=composite)
+    _ = _relay_keyed_node(target, id_attr)
+    filterset = _meta_fields_set(reference, {"keyed": ["exact"]})
+    _serve_on_a_column(reference, filterset)
+
+    finalize_django_types()
+
+    assert isinstance(filterset.base_filters["keyed"], GlobalIDFilter)
+
+
+@pytest.mark.parametrize(
+    ("composite", "remedy"),
+    [
+        pytest.param(
+            False,
+            (
+                "PayloadValueSet: CharFilter on 'keyed' reads _RelayRef.keyed, a ForeignKey no "
+                "SCALAR_MAP entry types, so nothing types its input; filter by the related row's "
+                "public 'code' GlobalID through 'keyed' in Meta.fields, use a ModelChoiceFilter / "
+                "ModelMultipleChoiceFilter (first register Base36Field for _RelayKeyed.token in "
+                "SCALAR_MAP), name the related column past it (field_name 'keyed__token') (first "
+                "register Base36Field for _RelayKeyed.token in SCALAR_MAP), or filter the related "
+                "row's own fields through a RelatedFilter."
+            ),
+            id="unmapped-pk",
+        ),
+        pytest.param(
+            True,
+            (
+                "PayloadValueSet: CharFilter on 'keyed' reads _RelayRef.keyed, a ForeignKey no "
+                "SCALAR_MAP entry types, so nothing types its input; filter by the related row's "
+                "public 'join_code' GlobalID through 'keyed' in Meta.fields, name the related "
+                "column past it (field_name 'keyed__join_code'), or filter the related row's own "
+                "fields through a RelatedFilter."
+            ),
+            id="composite-pk",
+        ),
+    ],
+)
+@isolate_apps("apps.scalars")
+def test_relay_public_id_distinguishes_generated_key_from_default_choice(
+    remedy: str,
+    *,
+    composite: bool,
+) -> None:
+    """A declared relation leaf under a non-pk NodeID is offered the public id in Meta.fields.
+
+    The generated key route compares the public GlobalID and needs no scalar; the model-choice
+    route compares the primary key, so it is offered with its ``SCALAR_MAP`` prerequisite for
+    an unmapped key and not at all for a composite one. The generated route building is
+    ``test_a_registered_non_pk_node_id_generates_a_globalid_relation_filter``.
+    """
+    target, reference, id_attr = _relay_unmapped_target(composite=composite)
+    _ = _relay_keyed_node(target, id_attr)
+    filterset = _payload_set(CharFilter(field_name="keyed"), model=reference)
+    _serve_on_a_column(reference, filterset)
+
+    assert _build_refusal() == remedy
 
 
 @isolate_apps("apps.scalars")
@@ -6828,20 +7056,13 @@ def test_relation_override_disables_generated_globalid_remedy(*, generated: bool
     assert "Meta.fields" not in message
 
 
-@pytest.mark.parametrize(
-    "hook",
-    ["lookup", "field"],
-    ids=["filter-for-lookup", "filter-for-field"],
-)
-@pytest.mark.parametrize("delegating", [False, True], ids=["custom-class", "delegating"])
-@pytest.mark.parametrize("replacement", [False, True], ids=["declared", "meta-fields"])
-def test_relation_generation_hook_advice_follows_its_actual_selection(
-    hook: str,
-    *,
-    delegating: bool,
-    replacement: bool,
-) -> None:
-    """A public generation hook owns the relation leaf; optional identity advice stays honest."""
+def _hooked_shelf_set(hook: str, *, delegating: bool, generated: bool) -> type[FilterSet]:
+    """Serve a ``Shelf`` set whose ``filter_for_lookup`` or ``filter_for_field`` is overridden.
+
+    The override hands a relation a ``CharFilter`` unless ``delegating``, where it returns the
+    parent's selection. ``generated`` lists ``branch`` in ``Meta.fields``; otherwise the set
+    declares ``leaf`` on ``branch``. ``Branch`` is served by a Relay type.
+    """
 
     class BranchNode(DjangoType):
         class Meta:
@@ -6877,27 +7098,76 @@ def test_relation_generation_hook_advice_follows_its_actual_selection(
             return super().filter_for_field(field, field_name, lookup_expr)
 
     base: type[FilterSet] = LookupHook if hook == "lookup" else FieldHook
-    fields: dict[str, list[str]] | list[str] = {"branch": ["exact"]} if replacement else []
+    fields: dict[str, list[str]] | list[str] = {"branch": ["exact"]} if generated else []
     attrs: dict[str, object] = {
         "Meta": type("Meta", (), {"model": library_models.Shelf, "fields": fields}),
     }
-    if not replacement:
+    if not generated:
         attrs["leaf"] = CharFilter(field_name="branch")
     filterset = require_class(type("ShelfHooked", (base,), attrs), FilterSet)
-
     _serve_on_a_column(library_models.Shelf, filterset)
-    if replacement and delegating:
-        finalize_django_types()
-        assert isinstance(filterset.base_filters["branch"], GlobalIDFilter)
-        return
+    return filterset
 
-    if replacement:
-        assert isinstance(filterset.base_filters["branch"], CharFilter)
-        assert not isinstance(filterset.base_filters["branch"], GlobalIDFilter)
-    message = _build_refusal()
-    assert "ModelChoiceFilter" in message
-    assert "field_name 'branch__id'" in message
-    assert "Meta.fields" not in message
+
+_GENERATION_HOOKS = [
+    pytest.param("lookup", id="filter-for-lookup"),
+    pytest.param("field", id="filter-for-field"),
+]
+
+#: The refusal of a ``ShelfHooked`` filter on ``branch`` whose hook or declaration owns it.
+_HOOKED_BRANCH_REFUSAL = (
+    "ShelfHooked: CharFilter on 'branch' reads Shelf.branch, a ForeignKey no SCALAR_MAP entry "
+    "types, so nothing types its input; use a ModelChoiceFilter / ModelMultipleChoiceFilter, "
+    "name the related column past it (field_name 'branch__id'), or filter the related row's own "
+    "fields through a RelatedFilter."
+)
+
+
+@pytest.mark.parametrize("hook", _GENERATION_HOOKS)
+def test_a_delegating_generation_hook_keeps_the_generated_globalid_relation_filter(
+    hook: str,
+) -> None:
+    """A hook returning the parent's selection for a relation keeps the generated GlobalID filter.
+
+    ``branch`` listed in ``Meta.fields`` onto a Relay-served ``Branch`` generates a
+    ``GlobalIDFilter`` through the hook's ``super()`` call.
+    """
+    filterset = _hooked_shelf_set(hook, delegating=True, generated=True)
+
+    finalize_django_types()
+
+    assert isinstance(filterset.base_filters["branch"], GlobalIDFilter)
+
+
+@pytest.mark.parametrize("hook", _GENERATION_HOOKS)
+def test_relation_generation_hook_advice_follows_its_actual_selection(hook: str) -> None:
+    """A public generation hook owns the relation leaf; optional identity advice stays honest.
+
+    The hook selecting a ``CharFilter`` for a ``Meta.fields`` relation keeps that class, never
+    a ``GlobalIDFilter``, and its refusal offers the model-choice filters and the related
+    column, never ``Meta.fields``, which the hook would answer the same way.
+    """
+    filterset = _hooked_shelf_set(hook, delegating=False, generated=True)
+
+    assert type(filterset.base_filters["branch"]) is CharFilter
+    assert _build_refusal() == _HOOKED_BRANCH_REFUSAL
+
+
+@pytest.mark.parametrize("delegating", [False, True], ids=["custom-class", "delegating"])
+@pytest.mark.parametrize("hook", _GENERATION_HOOKS)
+def test_a_declared_relation_leaf_under_a_generation_hook_is_refused_without_the_key_route(
+    hook: str,
+    *,
+    delegating: bool,
+) -> None:
+    """A declared ``CharFilter`` on a relation, under an overridden generation hook, is refused.
+
+    The set's own hook would answer a ``Meta.fields`` key, delegating or not, so the refusal
+    offers the model-choice filters and the related column, never ``Meta.fields``.
+    """
+    _ = _hooked_shelf_set(hook, delegating=delegating, generated=False)
+
+    assert _build_refusal() == _HOOKED_BRANCH_REFUSAL
 
 
 def test_a_relation_leaf_whose_set_owns_its_lookup_hook_is_refused_without_the_key_route() -> None:
@@ -8115,6 +8385,13 @@ def test_copied_filter_builds_a_django_choice_field_leaving_the_declaration_unre
     assert calls == []
 
 
+def _copied_typed_choice_field(declared: Filter) -> forms.TypedChoiceField:
+    """The form field of a fresh copy of ``declared``, asserted to be a ``TypedChoiceField``."""
+    field = copied_filter(declared).field
+    assert isinstance(field, forms.TypedChoiceField)
+    return field
+
+
 def test_copied_filter_choices_answer_the_declared_ones_when_read() -> None:
     """A copy's form field answers its declared choices, evaluating that copy's lazy ones only.
 
@@ -8125,11 +8402,12 @@ def test_copied_filter_choices_answer_the_declared_ones_when_read() -> None:
     calls: list[None] = []
     declared = TypedChoiceFilter(field_name="condition", choices=_counted_lazy(calls))
 
-    for evaluated in (1, 2):
-        field = copied_filter(declared).field
-        assert isinstance(field, forms.TypedChoiceField)
-        assert field.valid_value("good")
-        assert len(calls) == evaluated
+    first = _copied_typed_choice_field(declared)
+    first_read = (first.valid_value("good"), len(calls))
+    second = _copied_typed_choice_field(declared)
+    second_read = (second.valid_value("good"), len(calls))
+
+    assert [first_read, second_read] == [(True, 1), (True, 2)]
 
 
 @pytest.mark.parametrize(

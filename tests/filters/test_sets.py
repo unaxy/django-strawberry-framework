@@ -114,6 +114,7 @@ from django_filters.filterset import FilterSetMetaclass as DjangoFilterMetaclass
 from django_filters.utils import label_for_filter
 from django_filters.widgets import SuffixedMultiWidget
 from graphql import GraphQLError
+from graphql_client import captured_sql, statement_counts
 from strategy_schemas import make_django_type
 from strawberry import relay
 from typing_extensions import override
@@ -556,17 +557,29 @@ def test_filterset_metaclass_none_removal_survives_diamond_inheritance() -> None
     class CombinedFilter(RemovedFilter, KeptFilter):
         pass
 
-    for filterset_cls in (RemovedFilter, CombinedFilter):
-        assert "shelves" not in filterset_cls.declared_filters
-        assert "shelves" not in filterset_cls.related_filters
-        assert not any(
-            name == "shelves" or name.startswith("shelves__")
-            for name in filterset_cls.base_filters
+    surfaces = {
+        filterset_cls.__name__: (
+            list(filterset_cls.declared_filters),
+            list(filterset_cls.related_filters),
+            list(filterset_cls.base_filters),
+            list(filterset_cls.get_filters()),
         )
-        assert not any(
-            name == "shelves" or name.startswith("shelves__")
-            for name in filterset_cls.get_filters()
-        )
+        for filterset_cls in (RemovedFilter, CombinedFilter)
+    }
+    assert surfaces == {
+        "RemovedFilter": (
+            [],
+            [],
+            ["name"],
+            ["name"],
+        ),
+        "CombinedFilter": (
+            [],
+            [],
+            ["name"],
+            ["name"],
+        ),
+    }
     assert "shelves" in BaseFilter.related_filters
     # The inherited instance is shared and stays bound to its first owner.
     assert KeptFilter.related_filters["shelves"] is BaseFilter.related_filters["shelves"]
@@ -611,11 +624,28 @@ def _flat_shelf_filter() -> type[FilterSet]:
     return FlatShelfFilter
 
 
-@pytest.mark.parametrize(("base_flat", "redeclared_flat"), [(True, False), (False, True)])
+_FLAT_SHELVES_SURFACE = ["name", "shelves", "shelves__code"]
+_UNFLAT_SHELVES_SURFACE = ["name", "shelves"]
+
+
+@pytest.mark.parametrize(
+    (
+        "base_flat",
+        "redeclared_flat",
+        "base_surface",
+        "redeclared_surface",
+    ),
+    [
+        pytest.param(True, False, _FLAT_SHELVES_SURFACE, _UNFLAT_SHELVES_SURFACE, id="True-False"),
+        pytest.param(False, True, _UNFLAT_SHELVES_SURFACE, _FLAT_SHELVES_SURFACE, id="False-True"),
+    ],
+)
 def test_a_redeclared_related_filter_carries_its_own_flat(
     *,
     base_flat: bool,
     redeclared_flat: bool,
+    base_surface: list[str],
+    redeclared_surface: list[str],
 ) -> None:
     """A subclass redeclaring the attribute uses the new declaration's ``flat``; the base keeps its own."""
     shelf = _flat_shelf_filter()
@@ -630,19 +660,22 @@ def test_a_redeclared_related_filter_carries_its_own_flat(
     class RedeclaredBranchFilter(BaseBranchFilter):
         shelves = RelatedFilter(shelf, field_name="shelves", flat=redeclared_flat)
 
-    assert list(BaseBranchFilter.get_filters()) == (
-        ["name", "shelves", "shelves__code"] if base_flat else ["name", "shelves"]
-    )
-    assert list(RedeclaredBranchFilter.get_filters()) == (
-        ["name", "shelves", "shelves__code"] if redeclared_flat else ["name", "shelves"]
-    )
+    assert list(BaseBranchFilter.get_filters()) == base_surface
+    assert list(RedeclaredBranchFilter.get_filters()) == redeclared_surface
 
 
-@pytest.mark.parametrize(("first_flat", "second_flat"), [(True, False), (False, True)])
+@pytest.mark.parametrize(
+    ("first_flat", "second_flat", "surface"),
+    [
+        pytest.param(True, False, _FLAT_SHELVES_SURFACE, id="True-False"),
+        pytest.param(False, True, _UNFLAT_SHELVES_SURFACE, id="False-True"),
+    ],
+)
 def test_a_mixed_flat_diamond_takes_the_first_bases_declaration(
     *,
     first_flat: bool,
     second_flat: bool,
+    surface: list[str],
 ) -> None:
     """In a diamond whose bases declare one attribute with different ``flat``, the first base wins."""
     shelf = _flat_shelf_filter()
@@ -665,9 +698,7 @@ def test_a_mixed_flat_diamond_takes_the_first_bases_declaration(
     assert CombinedFilter.related_filters["shelves"] is first
     assert CombinedFilter.declared_filters["shelves"] is first
     assert CombinedFilter.related_filters["shelves"].flat is first_flat
-    assert list(CombinedFilter.get_filters()) == (
-        ["name", "shelves", "shelves__code"] if first_flat else ["name", "shelves"]
-    )
+    assert list(CombinedFilter.get_filters()) == surface
 
 
 def test_a_borrowed_related_filter_keeps_its_flat() -> None:
@@ -692,8 +723,18 @@ def test_a_borrowed_related_filter_keeps_its_flat() -> None:
     assert list(BorrowerBranchFilter.get_filters()) == ["city", "shelves"]
 
 
-@pytest.mark.parametrize("flat", [True, False])
-def test_a_placeholder_bound_by_redeclaration_takes_the_new_flat(*, flat: bool) -> None:
+@pytest.mark.parametrize(
+    ("flat", "surface"),
+    [
+        pytest.param(True, _FLAT_SHELVES_SURFACE, id="True"),
+        pytest.param(False, _UNFLAT_SHELVES_SURFACE, id="False"),
+    ],
+)
+def test_a_placeholder_bound_by_redeclaration_takes_the_new_flat(
+    *,
+    flat: bool,
+    surface: list[str],
+) -> None:
     """``RelatedFilter(None)`` expands nothing; a subclass binding a target by redeclaring sets ``flat``."""
     shelf = _flat_shelf_filter()
 
@@ -708,9 +749,7 @@ def test_a_placeholder_bound_by_redeclaration_takes_the_new_flat(*, flat: bool) 
         shelves = RelatedFilter(shelf, field_name="shelves", flat=flat)
 
     assert list(PlaceholderBranchFilter.get_filters()) == ["name", "shelves"]
-    assert list(BoundBranchFilter.get_filters()) == (
-        ["name", "shelves", "shelves__code"] if flat else ["name", "shelves"]
-    )
+    assert list(BoundBranchFilter.get_filters()) == surface
 
 
 def test_filterset_metaclass_aliases_filter_fields_to_fields() -> None:
@@ -1517,9 +1556,33 @@ def _shelf_branch_cycle(reshape: _Reshape, *, customize: bool) -> tuple[type[Fil
 
 
 @pytest.mark.parametrize("customize", [False, True], ids=["expanded", "projected"])
-@pytest.mark.parametrize("shape", ["remove", "rename", "add-in-place"])
+@pytest.mark.parametrize(
+    ("shape", "membership"),
+    [
+        pytest.param(
+            "remove",
+            {("branch", "shelves__code"): False, ("shelf", "branch__shelves__code"): False},
+            id="remove",
+        ),
+        pytest.param(
+            "rename",
+            {
+                ("branch", "shelves__code"): False,
+                ("shelf", "branch__shelves__code"): False,
+                ("shelf", "branch__shelves__kode"): True,
+            },
+            id="rename",
+        ),
+        pytest.param(
+            "add-in-place",
+            {("shelf", "branch__shelves__extra"): True},
+            id="add-in-place",
+        ),
+    ],
+)
 def test_a_cycle_member_override_contributes_only_its_private_published_keys(
     shape: str,
+    membership: dict[tuple[str, str], bool],
     *,
     customize: bool,
 ) -> None:
@@ -1527,17 +1590,11 @@ def test_a_cycle_member_override_contributes_only_its_private_published_keys(
 
     Native cyclic rename/add predicates live in test_filter_publication_api.py.
     """
-    reshape, probe, dropped = _SHELF_OVERRIDES[shape]
+    reshape, _probe, _dropped = _SHELF_OVERRIDES[shape]
     shelf, branch = _shelf_branch_cycle(reshape, customize=customize)
 
-    shelf_table = shelf._filter_table()
-    branch_table = branch._filter_table()
-    if dropped is not None:
-        assert f"shelves__{dropped}" not in branch_table
-        assert f"branch__shelves__{dropped}" not in shelf_table
-    if probe is not None:
-        key, _value = probe
-        assert f"branch__shelves__{key}" in shelf_table
+    tables = {"shelf": shelf._filter_table(), "branch": branch._filter_table()}
+    assert {(owner, key): key in tables[owner] for owner, key in membership} == membership
 
 
 def test_a_cycle_of_projected_copies_publishes_each_set_once_and_reexpands_it_once(
@@ -1590,9 +1647,12 @@ def test_a_cycle_of_projected_copies_publishes_each_set_once_and_reexpands_it_on
 
     assert isinstance(table["desks__shelf__code"], ProjectedChildFilter)
     assert set(table) == _DESK_RING_FILTERS["branch"]
-    for member in ring.values():
-        assert publishes.count(member) == 1
-        assert root_expansions.count(member) <= 2  # its build, and every read re-entering it
+    assert {member: publishes.count(member) for member in ring.values()} == dict.fromkeys(
+        ring.values(),
+        1,
+    )
+    # Its build, and every read re-entering it.
+    assert [member for member in ring.values() if root_expansions.count(member) > 2] == []
 
 
 def test_a_set_read_while_it_builds_answers_its_unpublished_get_filters() -> None:
@@ -1644,11 +1704,18 @@ def test_a_set_read_while_it_builds_answers_its_unpublished_get_filters() -> Non
 
 
 @pytest.mark.parametrize("target", ["apps.library.filters.ShelfFilter", "ShelfFilter"])
-@pytest.mark.parametrize("overridden", [False, True], ids=["plain", "overridden"])
+@pytest.mark.parametrize(
+    ("overridden", "expected"),
+    [
+        pytest.param(False, ["name", "later"], id="plain"),
+        pytest.param(True, ["name", "later", "extra"], id="overridden"),
+    ],
+)
 def test_a_set_that_cannot_publish_answers_its_get_filters_on_every_read(
     target: str,
     *,
     overridden: bool,
+    expected: list[str],
 ) -> None:
     """A model-less set whose ``RelatedFilter`` target is still a lazy string never publishes.
 
@@ -1667,7 +1734,6 @@ def test_a_set_that_cannot_publish_answers_its_get_filters_on_every_read(
             filters = super().get_filters()
             return _extra_in_place(filters) if overridden else filters
 
-    expected = ["name", "later", "extra"] if overridden else ["name", "later"]
     assert list(UnpublishableFilter._filter_table()) == expected
     instance = UnpublishableFilter(data={}, queryset=library_models.Branch.objects.all())
     assert list(instance.filters) == expected
@@ -1764,23 +1830,47 @@ def _flat_limit_message(
     )
 
 
+def _build_failure(filterset: type[FilterSet]) -> tuple[type[BaseException], str]:
+    """The exception class and message ``filterset``'s build raises."""
+    with pytest.raises(ConfigurationError) as excinfo:
+        filterset.get_filters()
+    return excinfo.type, str(excinfo.value)
+
+
+@pytest.mark.parametrize("hide_flat_filters", [False, True])
+def test_a_set_whose_expansion_reaches_max_flat_filters_builds(*, hide_flat_filters: bool) -> None:
+    """A set publishes up to ``MAX_FLAT_FILTERS`` flat filters, under ``HIDE_FLAT_FILTERS`` too.
+
+    Every ring set publishes eight flat filters, so a limit of eight builds the whole ring;
+    ``test_a_set_whose_expansion_passes_max_flat_filters_fails_its_build`` holds one past it.
+    """
+    ring = _desk_ring()
+    with override_settings(
+        DJANGO_STRAWBERRY_FRAMEWORK={
+            "MAX_FLAT_FILTERS": 8,
+            "HIDE_FLAT_FILTERS": hide_flat_filters,
+        },
+    ):
+        surfaces = {name: set(fs.get_filters()) for name, fs in ring.items()}
+    assert surfaces == _DESK_RING_FILTERS
+
+
 @pytest.mark.parametrize("hide_flat_filters", [False, True])
 @pytest.mark.parametrize(
     ("limit", "crossing"),
     [
-        (8, None),
         (7, ("branch", "desks", ("branch",))),
         (5, ("desk", "shelf", ("branch", "desk"))),
     ],
-    ids=["at-the-limit", "one-past-at-the-root", "past-on-an-inner-path"],
+    ids=["one-past-at-the-root", "past-on-an-inner-path"],
 )
 def test_a_set_whose_expansion_passes_max_flat_filters_fails_its_build(
     limit: int,
-    crossing: tuple[str, str, tuple[str, ...]] | None,
+    crossing: tuple[str, str, tuple[str, ...]],
     *,
     hide_flat_filters: bool,
 ) -> None:
-    """A set publishes up to ``MAX_FLAT_FILTERS`` flat filters; one more fails its build.
+    """A set whose expansion publishes one flat filter past ``MAX_FLAT_FILTERS`` fails its build.
 
     Every ring set publishes eight flat filters. Past the limit, the walk stops at
     the first path whose flat filters pass it: a path's filters are copied onto
@@ -1789,20 +1879,19 @@ def test_a_set_whose_expansion_passes_max_flat_filters_fails_its_build(
     fields from the schema only, so the limit holds under it too.
     """
     ring = _desk_ring()
-    with override_settings(
-        DJANGO_STRAWBERRY_FRAMEWORK={
-            "MAX_FLAT_FILTERS": limit,
-            "HIDE_FLAT_FILTERS": hide_flat_filters,
-        },
+    owner, declaration, path = crossing
+    with (
+        override_settings(
+            DJANGO_STRAWBERRY_FRAMEWORK={
+                "MAX_FLAT_FILTERS": limit,
+                "HIDE_FLAT_FILTERS": hide_flat_filters,
+            },
+        ),
+        pytest.raises(ConfigurationError) as excinfo,
     ):
-        if crossing is None:
-            surfaces = {name: set(fs.get_filters()) for name, fs in ring.items()}
-            assert surfaces == _DESK_RING_FILTERS
-            return
-        owner, declaration, path = crossing
-        with pytest.raises(ConfigurationError) as excinfo:
-            ring["branch"].get_filters()
+        ring["branch"].get_filters()
 
+    assert excinfo.type is ConfigurationError
     assert str(excinfo.value) == _flat_limit_message(
         ring["branch"],
         f"{ring[owner].__qualname__}.{declaration}",
@@ -1923,18 +2012,19 @@ def test_a_retained_target_behind_flat_false_is_capped_on_its_own(first: str) ->
     first, and nothing is published until the limit admits it.
     """
     ring = _desk_ring(disabled=("branch",))
+    message = _flat_limit_message(
+        ring["desk"],
+        f"{ring['desk'].__qualname__}.shelf",
+        ring["desk"].__qualname__,
+        5,
+    )
+    order = [first, *(name for name in ring if name != first)]
     with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 5}):
-        order = [first, *(name for name in ring if name != first)]
-        for name in order:
-            with pytest.raises(ConfigurationError) as excinfo:
-                ring[name].get_filters()
-            assert str(excinfo.value) == _flat_limit_message(
-                ring["desk"],
-                f"{ring['desk'].__qualname__}.shelf",
-                ring["desk"].__qualname__,
-                5,
-            )
-    assert all(fs.__dict__.get("_expanded_filters") is None for fs in ring.values())
+        failures = {name: _build_failure(ring[name]) for name in order}
+    assert failures == dict.fromkeys(order, (ConfigurationError, message))
+    assert {name: fs.__dict__.get("_expanded_filters") for name, fs in ring.items()} == (
+        dict.fromkeys(ring)
+    )
     assert {name: set(fs.get_filters()) for name, fs in ring.items()} == (
         _DESK_RING_DISABLED_FILTERS["branch"]
     )
@@ -1949,17 +2039,8 @@ def _code_topic_shelf_filter() -> type[FilterSet]:
     return CapShelfFilter
 
 
-@pytest.mark.parametrize(("limit", "admitted"), [(1, True), (0, False)])
-def test_a_copy_replacing_an_own_key_adds_nothing_to_max_flat_filters(
-    *,
-    limit: int,
-    admitted: bool,
-) -> None:
-    """The budget is net key growth: a copy taking an own key's name adds none.
-
-    The branch's own ``shelves__code`` is replaced by the copy; only
-    ``shelves__topic`` is new, so one flat filter is admitted at a limit of one.
-    """
+def _replacing_branch_filter() -> type[FilterSet]:
+    """A branch set declaring its own ``shelves__code`` beside a ``shelves`` copying it."""
     shelf = _code_topic_shelf_filter()
 
     class ReplacingBranchFilter(FilterSet):
@@ -1969,37 +2050,40 @@ def test_a_copy_replacing_an_own_key_adds_nothing_to_max_flat_filters(
             model = library_models.Branch
             fields = {"name": ["exact"], "shelves__code": ["exact"]}
 
-    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": limit}):
-        if admitted:
-            assert set(ReplacingBranchFilter.get_filters()) == {
-                "name",
-                "shelves__code",
-                "shelves",
-                "shelves__topic",
-            }
-            return
-        with pytest.raises(ConfigurationError) as excinfo:
-            ReplacingBranchFilter.get_filters()
-    name = ReplacingBranchFilter.__qualname__
-    assert str(excinfo.value) == _flat_limit_message(
-        ReplacingBranchFilter,
-        f"{name}.shelves",
-        name,
-        limit,
+    return ReplacingBranchFilter
+
+
+def test_a_copy_replacing_an_own_key_adds_nothing_to_max_flat_filters() -> None:
+    """The budget is net key growth: a copy taking an own key's name adds none.
+
+    The branch's own ``shelves__code`` is replaced by the copy; only
+    ``shelves__topic`` is new, so one flat filter is admitted at a limit of one.
+    """
+    replacing = _replacing_branch_filter()
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 1}):
+        surface = set(replacing.get_filters())
+    assert surface == {
+        "name",
+        "shelves__code",
+        "shelves",
+        "shelves__topic",
+    }
+
+
+def test_a_copy_replacing_an_own_key_counts_its_new_key_against_max_flat_filters() -> None:
+    """The copy's one new key, ``shelves__topic``, fails the build at a limit of zero."""
+    replacing = _replacing_branch_filter()
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 0}):
+        failure = _build_failure(replacing)
+    name = replacing.__qualname__
+    assert failure == (
+        ConfigurationError,
+        _flat_limit_message(replacing, f"{name}.shelves", name, 0),
     )
 
 
-@pytest.mark.parametrize(("limit", "admitted"), [(2, True), (1, False)])
-def test_a_copied_related_filter_head_counts_toward_max_flat_filters(
-    *,
-    limit: int,
-    admitted: bool,
-) -> None:
-    """A copied ``RelatedFilter`` head is a flat filter: it counts, though no GraphQL field names it.
-
-    The shelf's ``books`` is ``flat=False``, so the branch copies ``shelves__code``
-    and the head ``shelves__books``: two flat filters.
-    """
+def _head_branch_filter() -> type[FilterSet]:
+    """A branch copying a shelf's ``code`` and its ``flat=False`` ``books`` head."""
 
     class HeadBookFilter(FilterSet):
         class Meta:
@@ -2020,37 +2104,40 @@ def test_a_copied_related_filter_head_counts_toward_max_flat_filters(
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
-    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": limit}):
-        if admitted:
-            assert set(HeadBranchFilter.get_filters()) == {
-                "name",
-                "shelves",
-                "shelves__code",
-                "shelves__books",
-            }
-            return
-        with pytest.raises(ConfigurationError) as excinfo:
-            HeadBranchFilter.get_filters()
-    name = HeadBranchFilter.__qualname__
-    assert str(excinfo.value) == _flat_limit_message(
-        HeadBranchFilter,
-        f"{name}.shelves",
-        name,
-        limit,
+    return HeadBranchFilter
+
+
+def test_a_copied_related_filter_head_is_published_within_max_flat_filters() -> None:
+    """At a limit of two the branch publishes ``shelves__code`` and the copied head ``shelves__books``."""
+    head_branch = _head_branch_filter()
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 2}):
+        surface = set(head_branch.get_filters())
+    assert surface == {
+        "name",
+        "shelves",
+        "shelves__code",
+        "shelves__books",
+    }
+
+
+def test_a_copied_related_filter_head_counts_toward_max_flat_filters() -> None:
+    """A copied ``RelatedFilter`` head is a flat filter: it counts, though no GraphQL field names it.
+
+    The shelf's ``books`` is ``flat=False``, so the branch copies ``shelves__code``
+    and the head ``shelves__books``: two flat filters, one past a limit of one.
+    """
+    head_branch = _head_branch_filter()
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 1}):
+        failure = _build_failure(head_branch)
+    name = head_branch.__qualname__
+    assert failure == (
+        ConfigurationError,
+        _flat_limit_message(head_branch, f"{name}.shelves", name, 1),
     )
 
 
-@pytest.mark.parametrize(
-    ("limit", "desks_flat", "admitted"),
-    [(3, True, True), (2, True, False), (2, False, True)],
-)
-def test_an_acyclic_fan_out_is_capped_across_its_declarations(
-    *,
-    limit: int,
-    desks_flat: bool,
-    admitted: bool,
-) -> None:
-    """Sibling declarations share one set's budget; disabling one brings the fan-out under it."""
+def _fan_branch_filter(*, desks_flat: bool) -> type[FilterSet]:
+    """A branch fanning out to ``shelves`` (two flat filters) and ``desks`` (one, unless disabled)."""
     shelf = _code_topic_shelf_filter()
 
     class FanDeskFilter(FilterSet):
@@ -2066,23 +2153,48 @@ def test_an_acyclic_fan_out_is_capped_across_its_declarations(
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
-    expected = {
-        "name",
-        "shelves",
-        "desks",
-        "shelves__code",
-        "shelves__topic",
-    }
-    if desks_flat:
-        expected.add("desks__name")
+    return FanBranchFilter
+
+
+_FAN_SURFACE = {
+    "name",
+    "shelves",
+    "desks",
+    "shelves__code",
+    "shelves__topic",
+}
+
+
+@pytest.mark.parametrize(
+    ("limit", "desks_flat", "expected"),
+    [
+        pytest.param(3, True, {*_FAN_SURFACE, "desks__name"}, id="3-True"),
+        pytest.param(2, False, _FAN_SURFACE, id="2-False"),
+    ],
+)
+def test_an_acyclic_fan_out_within_max_flat_filters_publishes_every_flat_declaration(
+    *,
+    limit: int,
+    desks_flat: bool,
+    expected: set[str],
+) -> None:
+    """Sibling declarations share one set's budget; disabling one brings the fan-out under it."""
+    fan_branch = _fan_branch_filter(desks_flat=desks_flat)
     with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": limit}):
-        if admitted:
-            assert set(FanBranchFilter.get_filters()) == expected
-            return
-        with pytest.raises(ConfigurationError) as excinfo:
-            FanBranchFilter.get_filters()
-    name = FanBranchFilter.__qualname__
-    assert str(excinfo.value) == _flat_limit_message(FanBranchFilter, f"{name}.desks", name, limit)
+        surface = set(fan_branch.get_filters())
+    assert surface == expected
+
+
+def test_an_acyclic_fan_out_is_capped_across_its_declarations() -> None:
+    """Three flat filters across two sibling declarations fail a limit of two at the second."""
+    fan_branch = _fan_branch_filter(desks_flat=True)
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"MAX_FLAT_FILTERS": 2}):
+        failure = _build_failure(fan_branch)
+    name = fan_branch.__qualname__
+    assert failure == (
+        ConfigurationError,
+        _flat_limit_message(fan_branch, f"{name}.desks", name, 2),
+    )
 
 
 def test_a_get_filters_override_adding_keys_on_the_set_itself_is_outside_max_flat_filters() -> (
@@ -2582,10 +2694,12 @@ def test_a_request_copies_the_sets_own_filters_and_the_flat_copies_its_data_name
     filters = instance.filters
     assert list(filters) == list(branch.base_filters)
     assert filters["desks__shelf__code"] is named
-    assert all(filters[name] is copied[name] for name in copied)
-    for name, original in branch.base_filters.items():
-        assert filters[name] is not original
-        assert vars(filters[name])["parent"] is instance
+    assert [name for name in copied if filters[name] is not copied[name]] == []
+    copies = {
+        name: (filters[name] is original, vars(filters[name])["parent"] is instance)
+        for name, original in branch.base_filters.items()
+    }
+    assert copies == dict.fromkeys(branch.base_filters, (False, True))
     assert instance.filters is filters
 
 
@@ -3019,29 +3133,35 @@ def _required_child_branch_filter(
     return RequiredChildBranchFilter
 
 
-@pytest.mark.parametrize("flat", [True, False])
 @pytest.mark.parametrize("parent_init", ["inherited", "reads-filters"])
 @pytest.mark.parametrize("method", [None, "filter_code"], ids=["rebound", "projected"])
 def test_a_required_child_leaf_is_recorded_as_a_deferred_parent_copy(
     method: str | None,
     parent_init: str,
-    *,
-    flat: bool,
 ) -> None:
     """The expansion snapshot defers a required child leaf for both parent declaration shapes.
 
     The live publication tests exercise form ownership over HTTP. This row retains the private
-    deferred-copy metadata instead of repeating its payloads. A ``flat=False``
-    declaration copies nothing, so the parent neither holds nor defers the leaf.
+    deferred-copy metadata instead of repeating its payloads.
     """
     base = _SettlingFilterSet if parent_init == "reads-filters" else FilterSet
-    parent = _required_child_branch_filter(base, method, flat=flat)
+    parent = _required_child_branch_filter(base, method, flat=True)
+    parent.get_filters()
+    assert "shelves__code_required" in _snapshot(parent).deferred_copies
+
+
+@pytest.mark.parametrize("parent_init", ["inherited", "reads-filters"])
+@pytest.mark.parametrize("method", [None, "filter_code"], ids=["rebound", "projected"])
+def test_a_flat_false_declaration_neither_holds_nor_defers_a_required_child_leaf(
+    method: str | None,
+    parent_init: str,
+) -> None:
+    """A ``flat=False`` declaration copies nothing, so the parent neither holds nor defers the leaf."""
+    base = _SettlingFilterSet if parent_init == "reads-filters" else FilterSet
+    parent = _required_child_branch_filter(base, method, flat=False)
     table = parent.get_filters()
-    if flat:
-        assert "shelves__code_required" in _snapshot(parent).deferred_copies
-    else:
-        assert list(table) == ["name", "shelves"]
-        assert _snapshot(parent).deferred_copies == frozenset()
+    assert list(table) == ["name", "shelves"]
+    assert _snapshot(parent).deferred_copies == frozenset()
 
 
 @pytest.mark.django_db
@@ -3212,38 +3332,46 @@ def test_a_child_absence_leaf_is_deferred_on_the_parent(shape: str) -> None:
 
 
 @pytest.mark.parametrize("shape", _ABSENCE_SHAPES)
-@pytest.mark.parametrize("flat", [True, False])
-def test_an_own_key_a_flat_copy_would_replace_is_the_own_filter_under_flat_false(
-    shape: str,
-    *,
-    flat: bool,
-) -> None:
-    """An enabled copy takes an own key's name and is deferred; a disabled one leaves the own filter.
+def test_an_enabled_flat_copy_takes_an_own_keys_name_and_is_deferred(shape: str) -> None:
+    """The parent declares its own ``issues__open_only``; the enabled child's absence leaf copies onto it.
 
-    The parent declares its own ``issues__open_only``; the child's absence leaf
-    copies onto that key only when the declaration is enabled.
+    ``test_an_own_key_a_flat_copy_would_replace_is_the_own_filter_under_flat_false`` holds
+    the disabled declaration leaving the own filter.
     """
     own = CharFilter(field_name="issues__number")
     child = _issue_filter_whose_absence_filters(shape)
     parent = _absence_periodical_filter(
         child,
-        flat=flat,
+        flat=True,
+        issues__open_only=own,
+    )
+    _register_plain_types(library_models.Issue)
+    restored = parent.get_filters()["issues__open_only"]
+    assert _snapshot(parent).deferred_copies == frozenset(
+        {"issues__title", "issues__open_only"},
+    )
+    assert restored is not own
+    assert type(restored) is type(child.declared_filters["open_only"])
+    assert restored.field_name == f"issues__{child.declared_filters['open_only'].field_name}"
+
+
+@pytest.mark.parametrize("shape", _ABSENCE_SHAPES)
+def test_an_own_key_a_flat_copy_would_replace_is_the_own_filter_under_flat_false(
+    shape: str,
+) -> None:
+    """A disabled declaration copies nothing onto the parent's own ``issues__open_only``."""
+    own = CharFilter(field_name="issues__number")
+    child = _issue_filter_whose_absence_filters(shape)
+    parent = _absence_periodical_filter(
+        child,
+        flat=False,
         issues__open_only=own,
     )
     _register_plain_types(library_models.Issue)
     table = parent.get_filters()
-    restored = table["issues__open_only"]
-    if flat:
-        assert _snapshot(parent).deferred_copies == frozenset(
-            {"issues__title", "issues__open_only"},
-        )
-        assert restored is not own
-        assert type(restored) is type(child.declared_filters["open_only"])
-        assert restored.field_name == f"issues__{child.declared_filters['open_only'].field_name}"
-    else:
-        assert list(table) == ["name", "issues__open_only", "issues"]
-        assert _snapshot(parent).deferred_copies == frozenset()
-        assert restored is own
+    assert list(table) == ["name", "issues__open_only", "issues"]
+    assert _snapshot(parent).deferred_copies == frozenset()
+    assert table["issues__open_only"] is own
 
 
 @pytest.mark.parametrize(
@@ -3509,9 +3637,16 @@ def _customizing_issue_filter(edit: str) -> type[FilterSet]:
     return CustomizingIssueFilter
 
 
-@pytest.mark.parametrize("edit", ["required", "checkbox"])
+@pytest.mark.parametrize(
+    ("edit", "edited"),
+    [
+        pytest.param("required", "issues__title_required", id="required"),
+        pytest.param("checkbox", "issues__open_only", id="checkbox"),
+    ],
+)
 def test_constructor_edited_child_leaves_remain_deferred_parent_copies(
     edit: str,
+    edited: str,
 ) -> None:
     """Constructor-customized child leaves remain in the parent's exact deferred-copy metadata.
 
@@ -3528,7 +3663,6 @@ def test_constructor_edited_child_leaves_remain_deferred_parent_copies(
             fields = {"name": ["exact"]}
 
     EditedPeriodicalFilter.get_filters()
-    edited = "issues__title_required" if edit == "required" else "issues__open_only"
     assert edited in _snapshot(EditedPeriodicalFilter).deferred_copies
 
 
@@ -3858,7 +3992,10 @@ def test_filterset_whole_set_sweep_publishes_the_same_keys_for_both_spellings(
     assert set(probe.base_filters) == expected
 
 
-@pytest.mark.parametrize("excluded", ["pk-alias", "unknown-name"])
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param("pk", id="pk-alias"), pytest.param("no_such_field", id="unknown-name")],
+)
 @pytest.mark.parametrize("model_key", list(_SWEEP_MODELS))
 @pytest.mark.parametrize(
     "fields",
@@ -3867,7 +4004,7 @@ def test_filterset_whole_set_sweep_publishes_the_same_keys_for_both_spellings(
 def test_filterset_whole_set_sweep_refuses_an_exclude_name_no_field_carries(
     fields: str | None,
     model_key: str,
-    excluded: str,
+    name: str,
 ) -> None:
     """An exclude naming no model field is refused at class creation, naming the set.
 
@@ -3875,7 +4012,6 @@ def test_filterset_whole_set_sweep_refuses_an_exclude_name_no_field_carries(
     not an alias of the primary key's name, so it is no field either.
     """
     spec = _SWEEP_MODELS[model_key]
-    name = "pk" if excluded == "pk-alias" else "no_such_field"
     meta: dict[str, object] = {"model": spec.model, "exclude": [name]}
     if fields is not None:
         meta["fields"] = fields
@@ -3902,8 +4038,7 @@ def test_filterset_explicit_field_list_with_exclude_is_not_swept(model_key: str)
     meta = {"model": spec.model, "fields": listed, "exclude": [spec.other_column]}
     probe = type("ListProbe", (FilterSet,), {"Meta": type("Meta", (), meta)})
 
-    expected = {spec.column} if spec.m2m is None else {spec.column, spec.m2m}
-    assert set(probe.get_fields()) == expected
+    assert set(probe.get_fields()) == set(listed) - {spec.other_column}
 
 
 @pytest.mark.parametrize("model_key", list(_SWEEP_MODELS))
@@ -3930,12 +4065,31 @@ def test_filterset_dict_fields_with_exclude_is_not_swept() -> None:
     assert dict(DictProbe.get_fields()) == {"title": ["exact"]}
 
 
+def _relay_sweep_filters(fields: str | None, exclude: tuple[str, ...]) -> OrderedDict[str, Filter]:
+    """The filters a whole-set sweep of ``Book`` excluding ``exclude`` generates under a Relay owner."""
+    RelayBookType = _register_relay_target(library_models.Book)
+    meta: dict[str, object] = {"model": library_models.Book, "exclude": exclude}
+    if fields is not None:
+        meta["fields"] = fields
+    probe = type("RelaySweepProbe", (FilterSet,), {"Meta": type("Meta", (), meta)})
+    probe._owner_definition = RelayBookType.__django_strawberry_definition__
+    return probe.get_filters()
+
+
+_RELAY_SWEEP_KEYS = {
+    "id",
+    "title",
+    "subtitle",
+    "circulation_status",
+    "shelf",
+}
+
+
 @pytest.mark.parametrize(
     "exclude",
     [
         pytest.param((), id="exclude-nothing"),
         pytest.param(("subtitle",), id="exclude-column"),
-        pytest.param(("id",), id="exclude-pk"),
     ],
 )
 @pytest.mark.parametrize(
@@ -3946,26 +4100,24 @@ def test_filterset_whole_set_sweep_under_a_relay_owner_keeps_the_pk_global_id(
     fields: str | None,
     exclude: tuple[str, ...],
 ) -> None:
-    """Under a Relay owner the swept primary key is the GlobalID filter, unless excluded."""
-    RelayBookType = _register_relay_target(library_models.Book)
-    meta: dict[str, object] = {"model": library_models.Book, "exclude": exclude}
-    if fields is not None:
-        meta["fields"] = fields
-    probe = type("RelaySweepProbe", (FilterSet,), {"Meta": type("Meta", (), meta)})
-    probe._owner_definition = RelayBookType.__django_strawberry_definition__
+    """Under a Relay owner the swept primary key is the GlobalID filter."""
+    generated = _relay_sweep_filters(fields, exclude)
 
-    generated = probe.get_filters()
+    assert set(generated) == _RELAY_SWEEP_KEYS - set(exclude)
+    assert type(generated["id"]) is GlobalIDFilter
 
-    expected = {
-        "id",
-        "title",
-        "subtitle",
-        "circulation_status",
-        "shelf",
-    } - set(exclude)
-    assert set(generated) == expected
-    if "id" in expected:
-        assert type(generated["id"]) is GlobalIDFilter
+
+@pytest.mark.parametrize(
+    "fields",
+    [pytest.param(None, id="exclude-only"), pytest.param("__all__", id="all-fields")],
+)
+def test_filterset_whole_set_sweep_under_a_relay_owner_drops_an_excluded_pk(
+    fields: str | None,
+) -> None:
+    """Under a Relay owner an excluded primary key publishes no GlobalID filter."""
+    generated = _relay_sweep_filters(fields, ("id",))
+
+    assert set(generated) == _RELAY_SWEEP_KEYS - {"id"}
 
 
 @pytest.mark.parametrize(
@@ -4087,6 +4239,19 @@ def test_filterset_rejects_an_abstract_model_at_class_build(declared_fields: obj
                 fields = declared_fields
 
 
+# Every ``Shelf`` field ``fields = "__all__"`` reads.
+_SHELF_ALL_FIELDS = {
+    "code",
+    "code_length",
+    "topic",
+    "topic_length",
+    "condition",
+    "tier",
+    "branch",
+    "id",
+}
+
+
 @pytest.mark.parametrize(
     ("meta", "expected"),
     [
@@ -4095,7 +4260,7 @@ def test_filterset_rejects_an_abstract_model_at_class_build(declared_fields: obj
         pytest.param({"fields": {"code"}}, {"code"}, id="set"),
         pytest.param({"fields": frozenset({"code"})}, {"code"}, id="frozenset"),
         pytest.param({"fields": {"code": ["exact"]}}, {"code"}, id="mapping"),
-        pytest.param({"fields": "__all__"}, None, id="all"),
+        pytest.param({"fields": "__all__"}, _SHELF_ALL_FIELDS, id="all"),
         pytest.param(
             {"exclude": ["code"]},
             {
@@ -4113,7 +4278,7 @@ def test_filterset_rejects_an_abstract_model_at_class_build(declared_fields: obj
 )
 def test_filterset_get_fields_re_readables_still_expand(
     meta: dict[str, object],
-    expected: set[str] | None,
+    expected: set[str],
 ) -> None:
     """Each supported re-readable field declaration expands consistently on repeated reads."""
     probe = type(
@@ -4123,10 +4288,7 @@ def test_filterset_get_fields_re_readables_still_expand(
     )
     first = probe.get_fields()
     assert probe.get_fields() == first
-    if expected is None:
-        assert "code" in first
-    else:
-        assert set(first) == expected
+    assert set(first) == expected
 
 
 @pytest.mark.parametrize(
@@ -4377,16 +4539,17 @@ def _non_string_entry_meta(shape: str, entry: object) -> dict[str, object]:
 
 @pytest.mark.parametrize(("entry", "received"), _NON_STRING_ENTRIES)
 @pytest.mark.parametrize(
-    "shape",
+    ("shape", "attr"),
     [
-        "exclude",
-        "all-exclude",
-        "fields-list",
-        "fields-dict",
+        pytest.param("exclude", "exclude", id="exclude"),
+        pytest.param("all-exclude", "exclude", id="all-exclude"),
+        pytest.param("fields-list", "fields", id="fields-list"),
+        pytest.param("fields-dict", "fields", id="fields-dict"),
     ],
 )
 def test_filterset_meta_refuses_a_non_string_field_name_entry(
     shape: str,
+    attr: str,
     entry: object,
     received: str,
 ) -> None:
@@ -4396,7 +4559,6 @@ def test_filterset_meta_refuses_a_non_string_field_name_entry(
     upstream as a raw ``AttributeError`` / ``TypeError``. The gate is the order family's.
     """
     declared = _non_string_entry_meta(shape, entry)
-    attr = "exclude" if "exclude" in declared else "fields"
 
     with pytest.raises(ConfigurationError) as excinfo:
         _category_filter_with_meta(**declared)
@@ -4434,30 +4596,43 @@ _NOT_A_LOOKUP_NAME = " entries must be lookup-name strings; got "
             f"{_NOT_A_LOOKUP_NAME}__proxy__ ('exact').",
             id="lazy-member",
         ),
-        # A one-shot value's repr carries its address, so only its kind is pinned.
-        pytest.param(
-            (lookup for lookup in ["exact"]),
-            f"{_NOT_A_LOOKUP_BAG}generator (",
-            id="generator",
-        ),
-        pytest.param(iter(["exact"]), f"{_NOT_A_LOOKUP_BAG}list_iterator (", id="iterator"),
     ],
 )
 def test_filterset_meta_refuses_a_malformed_lookup_value(lookups: object, message: str) -> None:
     """A lookup-bag value that is no ``"__all__"`` or lookup-name collection fails closed by name.
 
     django-filter walks the value as the field's lookups: a bare string letter by letter
-    (``"exact"`` becomes the unsupported lookup ``"e"``), a non-string member into a raw
-    ``TypeError``, and a one-shot iterator once, publishing no filters on every later
-    expansion.
+    (``"exact"`` becomes the unsupported lookup ``"e"``) and a non-string member into a raw
+    ``TypeError``. ``test_filterset_meta_refuses_a_one_shot_lookup_value_naming_its_kind``
+    holds the one-shot iterators.
     """
     with pytest.raises(ConfigurationError) as excinfo:
         _category_filter_with_meta(fields={"name": lookups})
-    expected = _MALFORMED_LOOKUP_VALUE_PREFIX + message
-    if message.endswith("."):
-        assert str(excinfo.value) == expected
-    else:
-        assert str(excinfo.value).startswith(expected)
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == _MALFORMED_LOOKUP_VALUE_PREFIX + message
+
+
+@pytest.mark.parametrize(
+    ("lookups", "kind"),
+    [
+        pytest.param((lookup for lookup in ["exact"]), "generator", id="generator"),
+        pytest.param(iter(["exact"]), "list_iterator", id="iterator"),
+    ],
+)
+def test_filterset_meta_refuses_a_one_shot_lookup_value_naming_its_kind(
+    lookups: object,
+    kind: str,
+) -> None:
+    """A one-shot iterator lookup bag fails closed naming its kind and its own repr.
+
+    django-filter would walk it once, publishing no filters on every later expansion.
+    """
+    with pytest.raises(ConfigurationError) as excinfo:
+        _category_filter_with_meta(fields={"name": lookups})
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        f"{_MALFORMED_LOOKUP_VALUE_PREFIX}{_NOT_A_LOOKUP_BAG}{kind} ({lookups!r})."
+    )
 
 
 def test_filterset_meta_admits_a_lazy_all_lookup_value() -> None:
@@ -4616,7 +4791,7 @@ class _StrSubclassMetaShape(NamedTuple):
     meta: Callable[[_Namer], dict[str, object]]
     applied: str  # the generated filter the row applies
     lookup: str  # its operator-bag key in the filter input
-    absent: str | None = None  # a model field the declaration must NOT generate
+    absent: frozenset[str] = frozenset()  # model fields the declaration must NOT generate
 
 
 def _meta_list(n: _Namer) -> dict[str, object]:
@@ -4672,12 +4847,17 @@ _STR_SUBCLASS_FILTER_SHAPES: dict[str, _StrSubclassMetaShape] = {
     ),
     "filter_fields alias": _StrSubclassMetaShape(_meta_alias, "name", "exact"),
     "top-level __all__": _StrSubclassMetaShape(_meta_all, "name", "exact"),
-    "exclude": _StrSubclassMetaShape(_meta_exclude, "description", "exact", absent="name"),
+    "exclude": _StrSubclassMetaShape(
+        _meta_exclude,
+        "description",
+        "exact",
+        absent=frozenset({"name"}),
+    ),
     "exclude dict view": _StrSubclassMetaShape(
         _meta_exclude_view,
         "description",
         "exact",
-        absent="name",
+        absent=frozenset({"name"}),
     ),
 }
 
@@ -4721,8 +4901,7 @@ def test_filterset_meta_names_a_field_through_a_str_subclass_by_its_text(
     assert all(type(fltr.field_name) is str for fltr in generated)
     assert all(type(fltr.lookup_expr) is str for fltr in generated)
     assert spec.applied in filters
-    if spec.absent is not None:
-        assert spec.absent not in filters
+    assert spec.absent & filters.keys() == set()
     expected = Category.objects.filter(**{spec.applied: value}).order_by("pk")
     assert expected.exists()
     assert list(rows.order_by("pk")) == list(expected)
@@ -5386,10 +5565,11 @@ def test_framework_relay_relation_supported_lookups_generate_without_raising() -
     assert isinstance(generated["shelf__in"], GlobalIDMultipleChoiceFilter)
     assert isinstance(generated["genres__in"], GlobalIDMultipleChoiceFilter)
     # ``isnull`` is the upstream Boolean, never a GlobalID.
-    for isnull_name in ("shelf__isnull", "genres__isnull"):
-        isnull_leaf = generated[isnull_name]
-        assert isinstance(isnull_leaf, BooleanFilter)
-        assert not isinstance(isnull_leaf, (GlobalIDFilter, GlobalIDMultipleChoiceFilter))
+    isnull_names = ("shelf__isnull", "genres__isnull")
+    assert {name: type(generated[name]) for name in isnull_names} == dict.fromkeys(
+        isnull_names,
+        BooleanFilter,
+    )
 
 
 def test_consumer_override_relation_nonstandard_lookup_not_rejected() -> None:
@@ -6112,8 +6292,8 @@ def test_generated_flat_leaves_never_carry_exclude(name: str) -> None:
     assert leaf.exclude is False
 
 
-@pytest.mark.parametrize("lookup", ["exact", "in"])
-def test_flat_relay_m2m_leaf_builds_form_field_without_model_choice_extras(lookup: str) -> None:
+@pytest.mark.parametrize("key", ["genres", "genres__in"], ids=["exact", "in"])
+def test_flat_relay_m2m_leaf_builds_form_field_without_model_choice_extras(key: str) -> None:
     """Each Relay M2M replacement has the plain multiple-choice field class and no model-choice kwargs."""
     _register_relay_target(library_models.Genre)
 
@@ -6123,7 +6303,7 @@ def test_flat_relay_m2m_leaf_builds_form_field_without_model_choice_extras(looku
             fields = {"genres": ["exact", "in"]}
 
     generated = FlatBookFilter.get_filters()
-    leaf = generated["genres" if lookup == "exact" else "genres__in"]
+    leaf = generated[key]
     assert isinstance(leaf, GlobalIDMultipleChoiceFilter)
     assert _MODEL_CHOICE_ONLY_EXTRAS.isdisjoint(leaf.extra)
     assert isinstance(leaf.field, _GlobalIDMultipleChoiceField)
@@ -7559,46 +7739,68 @@ def test_a_child_init_override_constructs_projected_filter_copies(form_key: str)
     assert isinstance(PartnerParent.get_filters()[form_key], ProjectedChildFilter)
 
 
-@pytest.mark.parametrize("mode", list(BINDING_MODES))
-@pytest.mark.parametrize(
-    (
-        "data",
-        "form_key",
-        "refused_as_text",
-        "refused_on_server",
-    ),
-    [
-        pytest.param(
-            {"clock_time": datetime.time(12, tzinfo=_PLUS_SIXTEEN)},
-            "clock_time",
-            True,
-            True,
-            id="time-transform-16-00",
-        ),
-        pytest.param(
-            {"clock_time": datetime.time(12, tzinfo=_HALF_SECOND_OFFSET)},
-            "clock_time",
-            True,
-            False,
-            id="time-transform-half-second",
-        ),
-        pytest.param({"clock_time": _AWARE_TIME}, "clock_time", False, False, id="time-transform"),
-        pytest.param(
-            {"taken_before": _AT_PLUS_SIXTEEN},
-            "taken_before",
-            True,
-            False,
-            id="datetime-16-00",
-        ),
-    ],
+_TEXT_BINDING_MODES = frozenset(
+    mode for mode, (_driver, _cursor, client_side) in BINDING_MODES.items() if client_side
 )
+# id: (form data, form key, the binding modes refusing it).
+_COMPILED_OFFSET_ROWS: dict[str, tuple[dict[str, object], str, frozenset[str]]] = {
+    "time-transform-16-00": (
+        {"clock_time": datetime.time(12, tzinfo=_PLUS_SIXTEEN)},
+        "clock_time",
+        frozenset(BINDING_MODES),
+    ),
+    "time-transform-half-second": (
+        {"clock_time": datetime.time(12, tzinfo=_HALF_SECOND_OFFSET)},
+        "clock_time",
+        _TEXT_BINDING_MODES,
+    ),
+    "time-transform": ({"clock_time": _AWARE_TIME}, "clock_time", frozenset()),
+    "datetime-16-00": ({"taken_before": _AT_PLUS_SIXTEEN}, "taken_before", _TEXT_BINDING_MODES),
+}
+
+
+_COMPILED_OFFSET_ACCEPTED = [
+    pytest.param(mode, data, form_key, id=f"{row}-{mode}")
+    for row, (data, form_key, refusing) in _COMPILED_OFFSET_ROWS.items()
+    for mode in BINDING_MODES
+    if mode not in refusing
+]
+_COMPILED_OFFSET_REFUSED = [
+    pytest.param(mode, data, form_key, id=f"{row}-{mode}")
+    for row, (data, form_key, refusing) in _COMPILED_OFFSET_ROWS.items()
+    for mode in BINDING_MODES
+    if mode in refusing
+]
+
+
+@pytest.mark.parametrize(("mode", "data", "form_key"), _COMPILED_OFFSET_ACCEPTED)
+def test_compiled_predicate_binds_an_offset_postgresql_accepts(
+    mode: str,
+    data: dict[str, object],
+    form_key: str,
+) -> None:
+    """A compiled parameter within PostgreSQL's offset rule for its binding mode validates.
+
+    ``test_compiled_predicate_is_held_to_the_utc_offsets_postgresql_refuses`` holds the
+    refused rows.
+    """
+    driver, cursor_factory, _client_side = BINDING_MODES[mode]
+    specimen_filter = _temporal_filter_class()
+    with postgresql_stand_in(driver, cursor_factory) as alias:
+        filterset = specimen_filter(
+            data=data,
+            queryset=_specimens_with_unresolved_output().using(alias),
+        )
+        specimen_filter._validate_form_or_raise(filterset)
+    assert filterset.form.errors.get_json_data() == {}
+    assert form_key in filterset.form.cleaned_data
+
+
+@pytest.mark.parametrize(("mode", "data", "form_key"), _COMPILED_OFFSET_REFUSED)
 def test_compiled_predicate_is_held_to_the_utc_offsets_postgresql_refuses(
     mode: str,
     data: dict[str, object],
     form_key: str,
-    *,
-    refused_as_text: bool,
-    refused_on_server: bool,
 ) -> None:
     """The parameters a filter's compiled predicate binds are held to PostgreSQL's offset rule.
 
@@ -7606,19 +7808,17 @@ def test_compiled_predicate_is_held_to_the_utc_offsets_postgresql_refuses(
     ``time`` transform, or a datetime, is refused for an offset of 16:00 or more or one
     with a fraction of a second; bound on the server only a time's 16:00 is.
     """
-    driver, cursor_factory, client_side = BINDING_MODES[mode]
-    refused = refused_as_text if client_side else refused_on_server
+    driver, cursor_factory, _client_side = BINDING_MODES[mode]
     specimen_filter = _temporal_filter_class()
     with postgresql_stand_in(driver, cursor_factory) as alias:
         filterset = specimen_filter(
             data=data,
             queryset=_specimens_with_unresolved_output().using(alias),
         )
-        if not refused:
-            specimen_filter._validate_form_or_raise(filterset)
-            return
         with pytest.raises(GraphQLError) as excinfo:
             specimen_filter._validate_form_or_raise(filterset)
+    assert excinfo.type is GraphQLError
+    assert excinfo.value.message == "Invalid filter input"
     assert excinfo.value.extensions == {
         "code": "FILTER_INVALID",
         "errors": {form_key: _UNBINDABLE},
@@ -8026,6 +8226,66 @@ def test_nested_array_leaf_the_innermost_column_cannot_hold_is_a_form_error(
     assert form.errors.get_json_data() == {form_key: [{"message": message, "code": "invalid"}]}
 
 
+_NESTED_TEMPORAL_ROWS = [
+    pytest.param(
+        "calendar_among",
+        [[[["2026-10-01"]]]],
+        "Enter a valid date.",
+        False,
+        id="date-list",
+    ),
+    pytest.param(
+        "calendar_among",
+        [[[("2026-10-01",)]]],
+        "Enter a valid date.",
+        False,
+        id="date-tuple",
+    ),
+    pytest.param(
+        "clocks_among",
+        [[[["09:30"]]]],
+        "Enter a valid time.",
+        False,
+        id="time-list",
+    ),
+    pytest.param(
+        "clocks_among",
+        [[[("09:30",)]]],
+        "Enter a valid time.",
+        False,
+        id="time-tuple",
+    ),
+    pytest.param(
+        "stamps_among",
+        [[[["2026-10-01T09:30:00Z"]]]],
+        "Enter a valid date/time.",
+        False,
+        id="datetime-list",
+    ),
+    pytest.param(
+        "stamps_among",
+        [[[("2026-10-01T09:30:00Z",)]]],
+        "Enter a valid date/time.",
+        False,
+        id="datetime-tuple",
+    ),
+    pytest.param(
+        "stamps_among",
+        [[[["2026-10-01T09:30:00Z"]]]],
+        "Enter a valid date/time.",
+        True,
+        id="iso-datetime-list",
+    ),
+    pytest.param(
+        "stamps_among",
+        [[[("2026-10-01T09:30:00Z",)]]],
+        "Enter a valid date/time.",
+        True,
+        id="iso-datetime-tuple",
+    ),
+]
+
+
 @pytest.mark.parametrize("parent", ["package", "django-filter"])
 @pytest.mark.parametrize(
     (
@@ -8034,64 +8294,7 @@ def test_nested_array_leaf_the_innermost_column_cannot_hold_is_a_form_error(
         "message",
         "iso",
     ),
-    [
-        pytest.param(
-            "calendar_among",
-            [[[["2026-10-01"]]]],
-            "Enter a valid date.",
-            False,
-            id="date-list",
-        ),
-        pytest.param(
-            "calendar_among",
-            [[[("2026-10-01",)]]],
-            "Enter a valid date.",
-            False,
-            id="date-tuple",
-        ),
-        pytest.param(
-            "clocks_among",
-            [[[["09:30"]]]],
-            "Enter a valid time.",
-            False,
-            id="time-list",
-        ),
-        pytest.param(
-            "clocks_among",
-            [[[("09:30",)]]],
-            "Enter a valid time.",
-            False,
-            id="time-tuple",
-        ),
-        pytest.param(
-            "stamps_among",
-            [[[["2026-10-01T09:30:00Z"]]]],
-            "Enter a valid date/time.",
-            False,
-            id="datetime-list",
-        ),
-        pytest.param(
-            "stamps_among",
-            [[[("2026-10-01T09:30:00Z",)]]],
-            "Enter a valid date/time.",
-            False,
-            id="datetime-tuple",
-        ),
-        pytest.param(
-            "stamps_among",
-            [[[["2026-10-01T09:30:00Z"]]]],
-            "Enter a valid date/time.",
-            True,
-            id="iso-datetime-list",
-        ),
-        pytest.param(
-            "stamps_among",
-            [[[("2026-10-01T09:30:00Z",)]]],
-            "Enter a valid date/time.",
-            True,
-            id="iso-datetime-tuple",
-        ),
-    ],
+    _NESTED_TEMPORAL_ROWS,
 )
 def test_nested_temporal_membership_refuses_lists_at_the_scalar_leaf(
     monkeypatch: pytest.MonkeyPatch,
@@ -8112,11 +8315,42 @@ def test_nested_temporal_membership_refuses_lists_at_the_scalar_leaf(
     filterset = shelf_filter(data={form_key: value}, queryset=_GriddedShelf.objects.all())
     errors = {form_key: [{"message": message, "code": "invalid"}]}
     assert filterset.form.errors.get_json_data() == errors
-    if isinstance(filterset, FilterSet):
-        with pytest.raises(GraphQLError) as excinfo:
-            FilterSet._validate_form_or_raise(filterset)
-        assert excinfo.value.extensions == {"code": "FILTER_INVALID", "errors": errors}
     assert "WHERE" not in str(filterset.qs.query)
+
+
+@pytest.mark.parametrize(
+    (
+        "form_key",
+        "value",
+        "message",
+        "iso",
+    ),
+    _NESTED_TEMPORAL_ROWS,
+)
+def test_nested_temporal_membership_refusal_is_the_packages_filter_invalid_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    iso: bool,
+    form_key: str,
+    value: object,
+    message: str,
+) -> None:
+    """The package set answers a temporal leaf's excess nesting as ``FILTER_INVALID``.
+
+    ``test_nested_temporal_membership_refuses_lists_at_the_scalar_leaf`` holds the form
+    error under both parents.
+    """
+    patch_array_field(monkeypatch)
+    package, _plain = _gridded_shelf_filter_classes(iso=iso)
+    filterset = package(data={form_key: value}, queryset=_GriddedShelf.objects.all())
+    with pytest.raises(GraphQLError) as excinfo:
+        FilterSet._validate_form_or_raise(filterset)
+    assert excinfo.type is GraphQLError
+    assert excinfo.value.message == "Invalid filter input"
+    assert excinfo.value.extensions == {
+        "code": "FILTER_INVALID",
+        "errors": {form_key: [{"message": message, "code": "invalid"}]},
+    }
 
 
 @pytest.mark.parametrize("parent", ["package", "django-filter"])
@@ -8158,24 +8392,13 @@ def test_nested_temporal_membership_keeps_native_values_and_empty_handling(
     assert form.cleaned_data[form_key] == cleaned
 
 
-@pytest.mark.parametrize("raises", [False, True])
-def test_custom_temporal_membership_field_keeps_its_list_parser_and_exceptions(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    raises: bool,
-) -> None:
-    """A consumer's custom field owns both accepted list values and parser exceptions."""
-    patch_array_field(monkeypatch)
-
-    class DatePartsField(forms.DateField):
-        @override
-        def to_python(self, value: object) -> datetime.date | None:
-            if raises:
-                raise AttributeError("consumer parser failed")
-            return datetime.date(2026, 10, 1)
+def _date_parts_shelf_filter(field_class: type[forms.DateField]) -> type[FilterSet]:
+    """A ``calendar`` membership set whose date leaves take ``field_class`` by ``filter_overrides``."""
 
     class DatePartsFilter(django_filters.DateFilter):
-        field_class = DatePartsField
+        pass
+
+    DatePartsFilter.field_class = field_class
 
     class ShelfFilter(FilterSet):
         dates = ListFilter(field_name="calendar", lookup_expr="in")
@@ -8185,13 +8408,41 @@ def test_custom_temporal_membership_field_keeps_its_list_parser_and_exceptions(
             fields = []
             filter_overrides = {django_models.DateField: {"filter_class": DatePartsFilter}}
 
-    form = ShelfFilter(data={"dates": [[[[2026, 10, 1]]]]}).form
-    if raises:
-        with pytest.raises(AttributeError, match="consumer parser failed"):
-            form.is_valid()
-        return
+    return ShelfFilter
+
+
+def test_custom_temporal_membership_field_keeps_its_list_parser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A consumer's custom field owns the list values it accepts."""
+    patch_array_field(monkeypatch)
+
+    class DatePartsField(forms.DateField):
+        @override
+        def to_python(self, value: object) -> datetime.date | None:
+            return datetime.date(2026, 10, 1)
+
+    form = _date_parts_shelf_filter(DatePartsField)(data={"dates": [[[[2026, 10, 1]]]]}).form
     assert form.is_valid(), form.errors
     assert form.cleaned_data["dates"] == [[[datetime.date(2026, 10, 1)]]]
+
+
+def test_custom_temporal_membership_field_keeps_its_parser_exceptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A consumer's custom field's parser exception propagates as raised."""
+    patch_array_field(monkeypatch)
+
+    class DatePartsField(forms.DateField):
+        @override
+        def to_python(self, value: object) -> datetime.date | None:
+            raise AttributeError("consumer parser failed")
+
+    form = _date_parts_shelf_filter(DatePartsField)(data={"dates": [[[[2026, 10, 1]]]]}).form
+    with pytest.raises(AttributeError) as excinfo:
+        form.is_valid()
+    assert excinfo.type is AttributeError
+    assert str(excinfo.value) == "consumer parser failed"
 
 
 #: Django's own error for a value that is no list.
@@ -8421,35 +8672,8 @@ def test_a_cached_flat_consumer_array_comparison_cleans_elements(
     assert hooks == ["shelf"]
 
 
-@pytest.mark.parametrize(
-    ("value", "errors", "cleaned"),
-    [
-        pytest.param(
-            [[[1, 2]]],
-            None,
-            [[[Decimal(1), Decimal(2)]]],
-            id="member-of-the-columns-depth",
-        ),
-        pytest.param([[[1, [2]]]], _NOT_A_NUMBER, None, id="ragged-member"),
-        pytest.param([[[[1]]]], _NOT_A_NUMBER, None, id="member-deeper-than-the-column"),
-        pytest.param([[1]], _INVALID_LIST, None, id="member-shallower-than-the-column"),
-    ],
-)
-def test_a_flat_copy_of_a_nested_array_in_over_a_child_annotation_holds_the_columns_depth(
-    monkeypatch: pytest.MonkeyPatch,
-    value: object,
-    errors: list[dict[str, str]] | None,
-    cleaned: object,
-) -> None:
-    """A flat copy's ``in`` over a child type's nested-array annotation holds its depth.
-
-    ``grid_alias`` exists only on the rows the child type's ``get_queryset`` hands over, so
-    raw form data on the root set takes the copy's cleaner, its depth included, from that
-    queryset (``filters/sets.py::FilterSet._install_source_comparison``): a member of the
-    column's depth is cleaned, a ragged member or one deeper than the column is the integer
-    leaf's error and one shallower ``invalid_list``.
-    """
-    patch_array_field(monkeypatch)
+def _aliased_grid_bin_filter() -> type[FilterSet]:
+    """A bin set copying a shelf's ``in`` over the ``grid_alias`` its child type annotates."""
 
     class AliasedGridShelfFilter(FilterSet):
         grid_among = ListFilter(field_name="grid_alias", lookup_expr="in")
@@ -8482,14 +8706,53 @@ def test_a_flat_copy_of_a_nested_array_in_over_a_child_annotation_holds_the_colu
 
     assert registry.get(_GriddedShelf) is AliasedGridShelfType
     finalize_django_types()
-    form = GriddedBinFilter(
+    return GriddedBinFilter
+
+
+def test_a_flat_copy_of_a_nested_array_in_over_a_child_annotation_cleans_its_columns_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flat copy's ``in`` over a child type's nested-array annotation cleans a member of its depth.
+
+    ``grid_alias`` exists only on the rows the child type's ``get_queryset`` hands over, so
+    raw form data on the root set takes the copy's cleaner, its depth included, from that
+    queryset (``filters/sets.py::FilterSet._install_source_comparison``).
+    """
+    patch_array_field(monkeypatch)
+    form = _aliased_grid_bin_filter()(
+        data={"shelf__grid_among": [[[1, 2]]]},
+        queryset=_GriddedBin.objects.all(),
+    ).form
+    assert form.is_valid(), form.errors
+    cleaned = require(read_attr(form, "cleaned_data"), is_dict)["shelf__grid_among"]
+    # ``repr`` tells the cleaned ``Decimal`` members from the integers sent.
+    assert repr(cleaned) == repr([[[Decimal(1), Decimal(2)]]])
+
+
+@pytest.mark.parametrize(
+    ("value", "errors"),
+    [
+        pytest.param([[[1, [2]]]], _NOT_A_NUMBER, id="ragged-member"),
+        pytest.param([[[[1]]]], _NOT_A_NUMBER, id="member-deeper-than-the-column"),
+        pytest.param([[1]], _INVALID_LIST, id="member-shallower-than-the-column"),
+    ],
+)
+def test_a_flat_copy_of_a_nested_array_in_over_a_child_annotation_holds_the_columns_depth(
+    monkeypatch: pytest.MonkeyPatch,
+    value: object,
+    errors: list[dict[str, str]],
+) -> None:
+    """A flat copy's ``in`` over a child type's nested-array annotation refuses another depth.
+
+    The copy's cleaner takes the annotation's depth from the child type's queryset
+    (``filters/sets.py::FilterSet._install_source_comparison``): a ragged member or one
+    deeper than the column is the integer leaf's error and one shallower ``invalid_list``.
+    """
+    patch_array_field(monkeypatch)
+    form = _aliased_grid_bin_filter()(
         data={"shelf__grid_among": value},
         queryset=_GriddedBin.objects.all(),
     ).form
-    if errors is None:
-        assert form.is_valid(), form.errors
-        assert form.cleaned_data["shelf__grid_among"] == cleaned
-        return
     assert form.errors.get_json_data() == {"shelf__grid_among": errors}
 
 
@@ -8643,29 +8906,13 @@ def test_annotation_decimal_the_leaf_reads_never_refuses_its_value(
     }
 
 
-@pytest.mark.parametrize("client_side", [False, True], ids=["server-side", "client-side"])
-@pytest.mark.parametrize(
-    ("clocks", "refused"),
-    [
-        pytest.param([_AWARE_TIME], False, id="aware"),
-        pytest.param([_NAIVE_CLOCK, _AWARE_TIME], True, id="own-naive-aware"),
-    ],
-)
-def test_annotation_list_parameter_the_leaf_reads_never_refuses_its_list(
-    *,
-    client_side: bool,
-    clocks: list[datetime.time],
-    refused: bool,
-) -> None:
-    """A list parameter a queryset annotation the leaf reads binds is the queryset's own, never asked.
+def _validate_annotated_clocks(clocks: list[datetime.time], *, client_side: bool) -> None:
+    """Validate ``clocks`` on a leaf over an annotation binding a naive-then-aware time list.
 
     The annotation picks the time array through a ``When`` whose ``gt`` binds a naive time
-    before an aware one, a list psycopg 3 cannot dump. A list over the annotation psycopg
-    dumps passes, never ``FILTER_INVALID`` for the annotation's constant, while the leaf's
-    own naive-then-aware list is refused. The alias stands in for PostgreSQL on the real
-    driver module, never connected.
+    before an aware one, a list psycopg 3 cannot dump. The alias stands in for PostgreSQL
+    on the real driver module, never connected.
     """
-    pytest.importorskip("psycopg")
     psycopg = importlib.import_module("psycopg")
     shelf_model, _ = _stamped_shelf_filter_class(real_array_of)
 
@@ -8685,11 +8932,32 @@ def test_annotation_list_parameter_the_leaf_reads_never_refuses_its_list(
             ),
         )
         filterset = AnnotatedClocksFilter(data={"clocks_seen_after": clocks}, queryset=queryset)
-        if not refused:
-            AnnotatedClocksFilter._validate_form_or_raise(filterset)
-            return
-        with pytest.raises(GraphQLError) as excinfo:
-            AnnotatedClocksFilter._validate_form_or_raise(filterset)
+        AnnotatedClocksFilter._validate_form_or_raise(filterset)
+
+
+@pytest.mark.parametrize("client_side", [False, True], ids=["server-side", "client-side"])
+def test_annotation_list_parameter_the_leaf_reads_never_refuses_its_list(
+    *,
+    client_side: bool,
+) -> None:
+    """A list parameter a queryset annotation the leaf reads binds is the queryset's own, never asked.
+
+    A list over the annotation psycopg dumps passes, never ``FILTER_INVALID`` for the
+    annotation's constant; ``test_annotation_leaf_refuses_its_own_naive_then_aware_list``
+    holds the leaf's own such list.
+    """
+    pytest.importorskip("psycopg")
+    _validate_annotated_clocks([_AWARE_TIME], client_side=client_side)
+
+
+@pytest.mark.parametrize("client_side", [False, True], ids=["server-side", "client-side"])
+def test_annotation_leaf_refuses_its_own_naive_then_aware_list(*, client_side: bool) -> None:
+    """The leaf's own naive-then-aware list over the annotation is refused as unbindable."""
+    pytest.importorskip("psycopg")
+    with pytest.raises(GraphQLError) as excinfo:
+        _validate_annotated_clocks([_NAIVE_CLOCK, _AWARE_TIME], client_side=client_side)
+    assert excinfo.type is GraphQLError
+    assert excinfo.value.message == "Invalid filter input"
     assert excinfo.value.extensions == {
         "code": "FILTER_INVALID",
         "errors": {"clocks_seen_after": _UNBINDABLE},
@@ -10220,39 +10488,55 @@ def test_active_permission_leaf_paths_covers_input_shapes(shape: str, expected: 
     )
 
 
-@pytest.mark.parametrize("kind", ["text", "datetime", "missing"])
-def test_lookups_for_field_returns_concrete_lookups_and_excludes_transforms(kind: str) -> None:
-    """The lookup reader lists concrete field lookups, excludes transforms and handles no field."""
-    if kind == "missing":
-        assert _lookups_for_field(None) == []
-        return
-    if kind == "text":
-        field = Category._meta.get_field("name")
-        required = {
-            "exact",
-            "icontains",
-            "gt",
-            "lt",
-            "in",
-            "range",
-            "isnull",
-            "startswith",
-        }
-        excluded: set[str] = set()
-    else:
-        field = Category._meta.get_field("created_date")
-        required = {"exact", "gt", "lt"}
-        excluded = {
-            "year",
-            "month",
-            "day",
-            "date",
-            "time",
-            "week",
-        }
-    lookups = set(_lookups_for_field(field))
+@pytest.mark.parametrize(
+    ("field_name", "required", "excluded"),
+    [
+        pytest.param(
+            "name",
+            {
+                "exact",
+                "icontains",
+                "gt",
+                "lt",
+                "in",
+                "range",
+                "isnull",
+                "startswith",
+            },
+            frozenset[str](),
+            id="text",
+        ),
+        pytest.param(
+            "created_date",
+            {"exact", "gt", "lt"},
+            frozenset(
+                {
+                    "year",
+                    "month",
+                    "day",
+                    "date",
+                    "time",
+                    "week",
+                },
+            ),
+            id="datetime",
+        ),
+    ],
+)
+def test_lookups_for_field_returns_concrete_lookups_and_excludes_transforms(
+    field_name: str,
+    required: set[str],
+    excluded: frozenset[str],
+) -> None:
+    """The lookup reader lists a field's concrete lookups and excludes its transforms."""
+    lookups = set(_lookups_for_field(Category._meta.get_field(field_name)))
     assert required <= lookups
     assert excluded.isdisjoint(lookups)
+
+
+def test_lookups_for_field_of_no_field_is_empty() -> None:
+    """The lookup reader lists no lookup for a missing field."""
+    assert _lookups_for_field(None) == []
 
 
 def test_collect_nested_visibility_querysets_async_returns_empty_for_none_input() -> None:
@@ -10538,42 +10822,23 @@ def test_filter_hop_hook_reads_every_target_row_in_the_default_manager_class(
     assert set(seen) == {(queryset_class, ("aa-ok", "zz-hidden"))}
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("annotated_by", ["manager", "type"])
-def test_declared_hop_reads_no_default_manager_annotation(
-    *,
-    annotated_by: str,
-    default_manager_shape: _ManagerShape,
-) -> None:
-    """A column the default manager annotates is answered at a root, not across a hop.
+_SHAPE_MARK_FIELD_ERROR = (
+    "Cannot resolve keyword 'shape_mark' into field. Choices are: alt_branches, books, branch, "
+    "branch_id, circulation_desk, code, code_length, condition, id, shelf_labels, tier, topic, "
+    "topic_length"
+)
 
-    ``Shelf``'s default manager annotates ``shape_mark``, which a declared
-    ``ShelfFilter.shape_mark`` names. A read starting at ``Shelf`` answers it; a
-    declared hop seeds every shelf as Django's join reads them, so the column
-    exists there only when the ``Shelf`` type's ``get_queryset`` adds it, and
-    otherwise the hop raises Django's own ``FieldError``, as
-    ``Book.objects.filter(shelf__shape_mark=1)`` does.
-    """
-    branch = library_models.Branch.objects.create(name="Shaped")
-    shelf = library_models.Shelf.objects.create(branch=branch, code="aa-ok")
-    library_models.Book.objects.create(title="B-PUB", shelf=shelf)
 
-    def annotating_hook(
-        _cls: type[DjangoType],
-        queryset: QuerySet[models.Model],
-        _info: object,
-    ) -> QuerySet[models.Model]:
-        return queryset.annotate(shape_mark=models.Value(1))
+def _shape_mark_annotating_hook(
+    _cls: type[DjangoType],
+    queryset: QuerySet[models.Model],
+    _info: object,
+) -> QuerySet[models.Model]:
+    return queryset.annotate(shape_mark=models.Value(1))
 
-    _ = make_django_type(
-        "MarkedShelfType",
-        library_models.Shelf,
-        ("id",),
-        node=False,
-        namespace_extra=(
-            {"get_queryset": classmethod(annotating_hook)} if annotated_by == "type" else None
-        ),
-    )
+
+def _marked_book_filter() -> tuple[type[FilterSet], type[FilterSet]]:
+    """A ``Shelf`` set naming the ``shape_mark`` column and a ``Book`` set hopping into it."""
 
     class MarkedShelfFilter(FilterSet):
         shape_mark = django_filters.NumberFilter(field_name="shape_mark")
@@ -10589,30 +10854,84 @@ def test_declared_hop_reads_no_default_manager_annotation(
             model = library_models.Book
             fields = {"title": ["exact"]}
 
+    return MarkedShelfFilter, MarkedBookFilter
+
+
+@pytest.mark.django_db
+def test_declared_hop_reads_no_default_manager_annotation(
+    default_manager_shape: _ManagerShape,
+) -> None:
+    """A column the default manager annotates is answered at a root, not across a hop.
+
+    ``Shelf``'s default manager annotates ``shape_mark``, which a declared
+    ``ShelfFilter.shape_mark`` names. A read starting at ``Shelf`` answers it; a
+    declared hop seeds every shelf as Django's join reads them, so the hop raises
+    Django's own ``FieldError``, as ``Book.objects.filter(shelf__shape_mark=1)`` does.
+    ``test_declared_hop_reads_the_annotation_its_types_get_queryset_adds`` holds the
+    column a ``get_queryset`` adds.
+    """
+    branch = library_models.Branch.objects.create(name="Shaped")
+    shelf = library_models.Shelf.objects.create(branch=branch, code="aa-ok")
+    library_models.Book.objects.create(title="B-PUB", shelf=shelf)
+    _ = make_django_type("MarkedShelfType", library_models.Shelf, ("id",), node=False)
+    marked_shelf, marked_book = _marked_book_filter()
+
     with default_manager_shape(library_models.Shelf, "annotating", "shape_mark"):
-        at_root = MarkedShelfFilter.apply_sync(
+        at_root = marked_shelf.apply_sync(
             {"shape_mark": {"exact": 1}},
             library_models.Shelf._default_manager.all(),
             _make_info(),
         )
-        assert list(at_root.values_list("code", flat=True)) == ["aa-ok"]
-        where = {"shelf": {"shape_mark": {"exact": 1}}}
-        if annotated_by == "manager":
-            with pytest.raises(FieldError, match="Cannot resolve keyword 'shape_mark' into field"):
-                _ = list(
-                    MarkedBookFilter.apply_sync(
-                        where,
-                        library_models.Book.objects.all(),
-                        _make_info(),
-                    ),
-                )
-        else:
-            rows = MarkedBookFilter.apply_sync(
-                where,
-                library_models.Book.objects.all(),
-                _make_info(),
+        root_codes = list(at_root.values_list("code", flat=True))
+        with pytest.raises(FieldError) as excinfo:
+            _ = list(
+                marked_book.apply_sync(
+                    {"shelf": {"shape_mark": {"exact": 1}}},
+                    library_models.Book.objects.all(),
+                    _make_info(),
+                ),
             )
-            assert list(rows.values_list("title", flat=True)) == ["B-PUB"]
+    assert root_codes == ["aa-ok"]
+    assert excinfo.type is FieldError
+    assert str(excinfo.value) == _SHAPE_MARK_FIELD_ERROR
+
+
+@pytest.mark.django_db
+def test_declared_hop_reads_the_annotation_its_types_get_queryset_adds(
+    default_manager_shape: _ManagerShape,
+) -> None:
+    """A declared hop reads a column the ``Shelf`` type's ``get_queryset`` annotates.
+
+    The default manager annotates ``shape_mark`` too; the root read answers it, and the
+    hop's rows carry it only because the type's hook adds it.
+    """
+    branch = library_models.Branch.objects.create(name="Shaped")
+    shelf = library_models.Shelf.objects.create(branch=branch, code="aa-ok")
+    library_models.Book.objects.create(title="B-PUB", shelf=shelf)
+    _ = make_django_type(
+        "MarkedShelfType",
+        library_models.Shelf,
+        ("id",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_shape_mark_annotating_hook)},
+    )
+    marked_shelf, marked_book = _marked_book_filter()
+
+    with default_manager_shape(library_models.Shelf, "annotating", "shape_mark"):
+        at_root = marked_shelf.apply_sync(
+            {"shape_mark": {"exact": 1}},
+            library_models.Shelf._default_manager.all(),
+            _make_info(),
+        )
+        root_codes = list(at_root.values_list("code", flat=True))
+        rows = marked_book.apply_sync(
+            {"shelf": {"shape_mark": {"exact": 1}}},
+            library_models.Book.objects.all(),
+            _make_info(),
+        )
+        titles = list(rows.values_list("title", flat=True))
+    assert root_codes == ["aa-ok"]
+    assert titles == ["B-PUB"]
 
 
 @pytest.mark.django_db
@@ -10917,10 +11236,10 @@ def test_validate_logic_branch_shape_accepts_inactive_list_element(
 
 
 @pytest.mark.parametrize(
-    ("input_value", "expected", "message"),
+    ("input_value", "expected"),
     [
-        pytest.param(None, [], None, id="none"),
-        pytest.param(UNSET, [], None, id="unset"),
+        pytest.param(None, [], id="none"),
+        pytest.param(UNSET, [], id="unset"),
         pytest.param(
             {
                 "and": [{"name": {"exact": "a"}}, None],
@@ -10928,40 +11247,40 @@ def test_validate_logic_branch_shape_accepts_inactive_list_element(
                 "not": {"name": {"exact": "b"}},
             },
             [("and", [{"name": {"exact": "a"}}]), ("not", [{"name": {"exact": "b"}}])],
-            None,
             id="wire-keys-and-inactive-arms",
         ),
         pytest.param(
             {"and_": [{"name": {"exact": "a"}}], "or_": None, "not_": None},
             [("and", [{"name": {"exact": "a"}}])],
-            None,
             id="python-keys-and-inactive-operators",
-        ),
-        pytest.param(
-            {"or": {"name": {"exact": "x"}}},
-            None,
-            "takes a list of filter inputs",
-            id="mapping-for-sequence-refused",
         ),
     ],
 )
 def test_iter_logic_branches_walks_active_branches_and_filters_inactive(
     input_value: object,
-    expected: list[tuple[str, list[dict[str, object]]]] | None,
-    message: str | None,
+    expected: list[tuple[str, list[dict[str, object]]]],
 ) -> None:
-    """The private walker preserves operator order, skips inactive arms and refuses bad containers."""
+    """The private walker preserves operator order and skips inactive arms."""
     CategoryFilter = _category_filter()
 
-    if message is not None:
-        with pytest.raises(ConfigurationError, match=message):
-            list(CategoryFilter._iter_logic_branches(input_value))
-        return
     branches = [
         (operator.wire_name, children)
         for operator, children in CategoryFilter._iter_logic_branches(input_value)
     ]
     assert branches == expected
+
+
+def test_iter_logic_branches_refuses_a_mapping_for_a_list_operator() -> None:
+    """The private walker refuses an ``or`` holding one filter input where a list is required."""
+    CategoryFilter = _category_filter()
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        list(CategoryFilter._iter_logic_branches({"or": {"name": {"exact": "x"}}}))
+    assert excinfo.type is ConfigurationError
+    assert str(excinfo.value) == (
+        "FilterSet _category_filter.<locals>.CategoryFilter: logical branch 'or' takes a list "
+        "of filter inputs, got a dict. Wrap the clauses as 'or: [{...}]'."
+    )
 
 
 def test_generation_provenance_framework_default_for_generated_leaf() -> None:
@@ -12916,20 +13235,30 @@ def _genuine_dynamic_csv_class(lookup: str) -> type[Filter]:
     return dynamic_class
 
 
-@pytest.mark.parametrize("lookup", ["in", "range"], ids=["in", "range"])
-def test_genuine_dynamic_concrete_in_and_range_resolve_to_sequence_profile(lookup: str) -> None:
-    """A genuine dynamic CSV class and its membership wrapper keep the sequence family."""
+@pytest.mark.parametrize(
+    ("lookup", "first_base"),
+    [
+        pytest.param("in", MembershipInFilter, id="in"),
+        pytest.param("range", BaseRangeFilter, id="range"),
+    ],
+)
+def test_genuine_dynamic_concrete_in_and_range_resolve_to_sequence_profile(
+    lookup: str,
+    first_base: type[Filter],
+) -> None:
+    """A genuine dynamic CSV class keeps the sequence family."""
     concrete = _genuine_dynamic_csv_class(lookup)
     assert concrete not in _FILTER_FAMILY_REGISTRY
-    if lookup == "in":
-        assert concrete.__bases__[0] is MembershipInFilter
-        inner = concrete.__bases__[1]
-        assert inner.__bases__ == (BaseInFilter, CharFilter)
-        assert issubclass(inner, Filter)
-        assert _is_audited_family(object.__new__(inner)) is True
-    else:
-        assert concrete.__bases__[0] is BaseRangeFilter
+    assert concrete.__bases__[0] is first_base
     assert _is_audited_family(object.__new__(concrete)) is True
+
+
+def test_genuine_dynamic_in_wrappers_inner_class_resolves_to_sequence_profile() -> None:
+    """The ``in`` membership wrapper's inner django-filter class keeps the sequence family."""
+    inner = _genuine_dynamic_csv_class("in").__bases__[1]
+    assert inner.__bases__ == (BaseInFilter, CharFilter)
+    assert issubclass(inner, Filter)
+    assert _is_audited_family(object.__new__(inner)) is True
 
 
 @pytest.mark.parametrize("shape", ["unaudited-inner", "audited-inner"])
@@ -13313,6 +13642,19 @@ _OWNER_BOUND_CASES = {
 }
 
 
+def _patron_parent(child: type[FilterSet]) -> type[FilterSet]:
+    """A ``Loan`` set declaring ``patron`` over ``child`` and nothing else."""
+
+    class Parent(FilterSet):
+        patron = RelatedFilter(child, field_name="patron")
+
+        class Meta:
+            model = library_models.Loan
+            fields = []
+
+    return Parent
+
+
 @pytest.mark.parametrize("label", list(_OWNER_BOUND_CASES))
 def test_expand_related_filter_projects_owner_bound_children_only(label: str) -> None:
     """A child leaf is projected iff its behavior belongs to the child filter set.
@@ -13327,27 +13669,29 @@ def test_expand_related_filter_projects_owner_bound_children_only(label: str) ->
     """
     case = _OWNER_BOUND_CASES[label]
     child = case.build_child()
-
-    class Parent(FilterSet):
-        patron = RelatedFilter(child, field_name="patron")
-
-        class Meta:
-            model = library_models.Loan
-            fields = []
-
     child_filter = child.get_filters()[case.leaf]
-    copy = Parent.get_filters()[f"patron__{case.leaf}"]
+    copy = _patron_parent(child).get_filters()[f"patron__{case.leaf}"]
     assert isinstance(copy, ProjectedChildFilter) is case.projected
     assert isinstance(copy, type(child_filter))
     assert copy.field_name == f"patron__{child_filter.field_name}"
-    if case.projected:
-        projected = copy
-        assert isinstance(projected, ProjectedChildFilter)
-        assert projected._projection == ChildProjection(child, case.leaf, "patron")
-        # The per-instance ``filter`` shadow (a ``method=``'s ``FilterMethod``, a
-        # consumer's own callable) is the child's; the projection's own ``filter``
-        # runs on the parent.
-        assert "filter" not in vars(projected)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [label for label, case in _OWNER_BOUND_CASES.items() if case.projected],
+)
+def test_a_projected_owner_bound_child_leaf_carries_its_child_projection(label: str) -> None:
+    """A projected copy names its child set, leaf and branch, and holds no ``filter`` shadow.
+
+    The per-instance ``filter`` shadow (a ``method=``'s ``FilterMethod``, a consumer's own
+    callable) is the child's; the projection's own ``filter`` runs on the parent.
+    """
+    case = _OWNER_BOUND_CASES[label]
+    child = case.build_child()
+    projected = _patron_parent(child).get_filters()[f"patron__{case.leaf}"]
+    assert isinstance(projected, ProjectedChildFilter)
+    assert projected._projection == ChildProjection(child, case.leaf, "patron")
+    assert "filter" not in vars(projected)
 
 
 def test_customizes_instances_is_the_init_seam() -> None:
@@ -14712,19 +15056,15 @@ def test_absent_walking_leaf_acting_on_its_absent_value_awaits_its_hops_under_ap
     column = "name"
     if shape == "nested-child-level":
         _register_plain_types(library_models.Branch)
-        applied = type(
-            "ShelfOverBranchOwn",
-            (FilterSet,),
-            {
-                "branch": RelatedFilter(walking, field_name="branch"),
-                "Meta": type(
-                    "Meta",
-                    (),
-                    {"model": library_models.Shelf, "fields": {"code": ["exact"]}},
-                ),
-            },
-        )
-        assert issubclass(applied, FilterSet)
+
+        class ShelfOverBranchOwn(FilterSet):
+            branch = RelatedFilter(walking, field_name="branch")
+
+            class Meta:
+                model = library_models.Shelf
+                fields = {"code": ["exact"]}
+
+        applied = ShelfOverBranchOwn
         applied.get_filters()
         base = library_models.Shelf.objects.order_by("topic")
         column = "topic"
@@ -14764,11 +15104,13 @@ def test_apply_async_derives_nothing_for_an_inert_absent_walking_leaf_over_an_un
     walking.get_filters()
     _seed_open_and_secret_match_shelves()
     base = library_models.Branch.objects.order_by("name")
-    for qs in (
-        walking.apply_sync({}, base, _make_info()),
-        asyncio.run(walking.apply_async({}, base, _make_info())),
-    ):
-        assert list(qs.values_list("name", flat=True)) == ["alpha", "beta"]
+    synced = walking.apply_sync({}, base, _make_info())
+    awaited = asyncio.run(walking.apply_async({}, base, _make_info()))
+    answers = {
+        "apply_sync": list(synced.values_list("name", flat=True)),
+        "apply_async": list(awaited.values_list("name", flat=True)),
+    }
+    assert answers == {"apply_sync": ["alpha", "beta"], "apply_async": ["alpha", "beta"]}
 
 
 @pytest.mark.django_db
@@ -15362,6 +15704,24 @@ def test_an_arm_a_filter_queryset_override_replaces_is_built_from_the_new_input(
     assert list(qs.values_list("topic", flat=True)) == ["open"]
 
 
+def _with_own_leaf(branch_filter: type[FilterSet], leaf: str) -> type[FilterSet]:
+    """``branch_filter``'s subclass declaring ``own`` over ``leaf``."""
+    walking = type(
+        "BranchOwn",
+        (branch_filter,),
+        {
+            "own": CharFilter(field_name=leaf),
+            "Meta": type(
+                "Meta",
+                (),
+                {"model": library_models.Branch, "fields": {"name": ["exact"]}},
+            ),
+        },
+    )
+    assert issubclass(walking, FilterSet)
+    return walking
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("leaf", "filter_input"),
@@ -15394,25 +15754,18 @@ def test_apply_sync_over_an_async_only_hop_hook_names_the_filter_recourse(
 
     applied = _shelf_and_branch_filters(_async_visible)
     if leaf is not None:
-        walking = type(
-            "BranchOwn",
-            (applied,),
-            {
-                "own": CharFilter(field_name=leaf),
-                "Meta": type(
-                    "Meta",
-                    (),
-                    {"model": library_models.Branch, "fields": {"name": ["exact"]}},
-                ),
-            },
-        )
-        assert issubclass(walking, FilterSet)
-        walking.get_filters()
-        applied = walking
+        applied = _with_own_leaf(applied, leaf)
+        applied.get_filters()
     _seed_open_and_secret_match_shelves()
-    with pytest.raises(SyncMisuseError, match=r"await FilterSet\.apply_async") as raised:
+    with pytest.raises(SyncMisuseError) as raised:
         list(applied.apply_sync(filter_input, library_models.Branch.objects.all(), _make_info()))
-    assert "Relay node defaults" not in str(raised.value)
+    assert raised.type is SyncMisuseError
+    assert str(raised.value) == (
+        "ShelfType.get_queryset returned a coroutine in a sync resolver context. A related "
+        "filter reads its target type's get_queryset; await FilterSet.apply_async from an async "
+        "resolver (a connection field does under await schema.execute() or the async view) "
+        "instead, or redefine get_queryset as a sync method."
+    )
 
 
 @pytest.mark.django_db
@@ -15753,13 +16106,14 @@ def test_a_crossing_leaf_keeps_its_declared_pair_wherever_it_is_read() -> None:
         data={"tiers": "1"},
         queryset=library_models.Book.objects.none(),
     )
-    for filter_instance in (
-        _CrossingBookFilter.declared_filters["tiers"],
-        _CrossingBookFilter.base_filters["tiers"],
-        _CrossingBookFilter._filter_table()["tiers"],
-        instance.filters["tiers"],
-    ):
-        assert (filter_instance.field_name, filter_instance.lookup_expr) == ("shelf", "tier__in")
+    reads = {
+        "declared": _CrossingBookFilter.declared_filters["tiers"],
+        "published": _CrossingBookFilter.base_filters["tiers"],
+        "table": _CrossingBookFilter._filter_table()["tiers"],
+        "instance": instance.filters["tiers"],
+    }
+    pairs = {read: (fltr.field_name, fltr.lookup_expr) for read, fltr in reads.items()}
+    assert pairs == dict.fromkeys(reads, ("shelf", "tier__in"))
     assert instance.filters["tiers"].label == label_for_filter(
         library_models.Book,
         "shelf",
@@ -17501,20 +17855,10 @@ def test_a_declared_filter_named_like_another_branches_relation_fires_only_its_o
     assert _fired_gates(LoanParent, {"lent__shelf": "x"}, loans) == expected
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("declared", [False, True], ids=["alone", "beside-a-declared-name"])
-def test_a_leaf_gating_on_its_field_name_walks_it_where_a_declared_name_spells_it(
-    *,
-    declared: bool,
-) -> None:
-    """A leaf that is no declared head walks its ``field_name`` whatever declared name spells it.
+def _code_parent(*, declared: bool) -> type[FilterSet]:
+    """``CodeParent``: ``real_shelf`` over ``shelf`` and a ``by_code`` leaf over ``shelf__code``.
 
-    ``by_code``, a ``method=`` filter over ``shelf__code`` a ``get_filters()``
-    override adds, gates on its ``field_name``: an ORM path through
-    ``real_shelf``, walked alone and beside a declared ``shelf__code`` over
-    ``title``, whose gate path is the same string; reached flat through
-    ``LoanParent.lent`` it fires the gates ``lent: {by_code: ...}`` fires. The
-    declared ``shelf__code`` walks nothing.
+    With ``declared`` it also declares ``shelf__code`` over ``title``.
     """
     _register_plain_types(library_models.Shelf, library_models.Loan, library_models.Book)
 
@@ -17552,14 +17896,32 @@ def test_a_leaf_gating_on_its_field_name_walks_it_where_a_declared_name_spells_i
             filters["by_code"] = CharFilter(field_name="shelf__code", method="filter_code")
             return filters
 
+    return CodeParent
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("declared", [False, True], ids=["alone", "beside-a-declared-name"])
+def test_a_leaf_gating_on_its_field_name_walks_it_where_a_declared_name_spells_it(
+    *,
+    declared: bool,
+) -> None:
+    """A leaf that is no declared head walks its ``field_name`` whatever declared name spells it.
+
+    ``by_code``, a ``method=`` filter over ``shelf__code`` a ``get_filters()``
+    override adds, gates on its ``field_name``: an ORM path through
+    ``real_shelf``, walked alone and beside a declared ``shelf__code`` over
+    ``title``, whose gate path is the same string; reached flat through
+    ``LoanParent.lent`` it fires the gates ``lent: {by_code: ...}`` fires.
+    ``test_a_declared_name_spelling_an_orm_path_fires_only_its_own_gate`` holds the
+    declared ``shelf__code``.
+    """
+    code_parent = _code_parent(declared=declared)
     root = library_models.Book.objects.all()
     walked = {"Book.shelf_code", "Book.real_shelf", "Shelf.code"}
-    assert _fired_gates(CodeParent, {"by_code": "x"}, root) == walked
-    if declared:
-        assert _fired_gates(CodeParent, {"shelf__code": "x"}, root) == {"Book.shelf_code"}
+    assert _fired_gates(code_parent, {"by_code": "x"}, root) == walked
 
     class LoanParent(FilterSet):
-        lent = RelatedFilter(CodeParent, field_name="book")
+        lent = RelatedFilter(code_parent, field_name="book")
 
         class Meta:
             model = library_models.Loan
@@ -17571,6 +17933,14 @@ def test_a_leaf_gating_on_its_field_name_walks_it_where_a_declared_name_spells_i
     expected = {"Loan.lent", *walked}
     assert _fired_gates(LoanParent, {"lent": {"by_code": "x"}}, loans) == expected
     assert _fired_gates(LoanParent, {"lent__by_code": "x"}, loans) == expected
+
+
+@pytest.mark.django_db
+def test_a_declared_name_spelling_an_orm_path_fires_only_its_own_gate() -> None:
+    """A declared ``shelf__code`` over ``title`` walks nothing: its gate path is its name alone."""
+    code_parent = _code_parent(declared=True)
+    root = library_models.Book.objects.all()
+    assert _fired_gates(code_parent, {"shelf__code": "x"}, root) == {"Book.shelf_code"}
 
 
 @pytest.mark.parametrize("how", ["pickle", "deepcopy"])
@@ -17642,8 +18012,20 @@ def _condition_filter_name(lookup: str) -> str:
     return "condition" if lookup == "exact" else f"condition__{lookup}"
 
 
-@pytest.mark.parametrize("lookup", ["exact", *_TEXT_CHOICE_SINGLE_VALUE_LOOKUPS])
-def test_every_text_choice_lookup_resolves_to_an_enum_member_filter(lookup: str) -> None:
+@pytest.mark.parametrize(
+    ("lookup", "expected"),
+    [
+        pytest.param("exact", EnumChoiceFilter, id="exact"),
+        *(
+            pytest.param(lookup, EnumLookupFilter, id=lookup)
+            for lookup in _TEXT_CHOICE_SINGLE_VALUE_LOOKUPS
+        ),
+    ],
+)
+def test_every_text_choice_lookup_resolves_to_an_enum_member_filter(
+    lookup: str,
+    expected: type[Filter],
+) -> None:
     """A text choice column's single-value lookups are the enum-member filter classes.
 
     ``exact`` is ``EnumChoiceFilter`` under the choice family and every other single-value
@@ -17652,12 +18034,8 @@ def test_every_text_choice_lookup_resolves_to_an_enum_member_filter(lookup: str)
     unroutable.
     """
     leaf = _ShelfConditionLookupFilter.get_filters()[_condition_filter_name(lookup)]
-    if lookup == "exact":
-        assert type(leaf) is EnumChoiceFilter
-        assert _is_audited_family(leaf)
-    else:
-        assert type(leaf) is EnumLookupFilter
-        assert _is_audited_family(leaf)
+    assert type(leaf) is expected
+    assert _is_audited_family(leaf)
 
 
 @pytest.mark.parametrize("clone", [copy.deepcopy, pickle_roundtrip])
@@ -17708,9 +18086,6 @@ def test_visibility_unresolved_model_less_child_names_unresolved() -> None:
 
 
 _BAD_BRANCH = {"branch": {"name": "bad"}}
-
-
-_NO_KEYS: list[str] = []
 
 
 def _arm_error_order_filter(
@@ -17798,10 +18173,11 @@ def _first_filter_error(
 
     with pytest.raises(GraphQLError) as excinfo:
         _apply()
-    extensions = excinfo.value.extensions or {}
+    extensions = excinfo.value.extensions
+    assert extensions is not None
     errors = extensions.get("errors")
-    keys = sorted(str(key) for key in errors) if is_dict(errors) else []
-    return type(excinfo.value), extensions.get("code"), keys
+    assert is_dict(errors)
+    return type(excinfo.value), extensions.get("code"), sorted(str(key) for key in errors)
 
 
 _ARM_FORM_VERSUS_BRANCH_CASES = [
@@ -17925,7 +18301,6 @@ _ARM_PERMISSION_VERSUS_BRANCH_CASES = [
         ("FILTER_INVALID", ["not__branch__name"]),
         id="nested-gate-not-branch",
     ),
-    pytest.param({"or_": [{"topic": "1"}]}, (None, _NO_KEYS), id="control-gate-alone"),
 ]
 
 
@@ -17949,6 +18324,27 @@ def test_an_arm_branch_error_answers_before_a_permission_denial_on_both_colors(
     filter_set = _arm_error_order_filter(mode, gated=True)
     code, keys = expected
     assert _first_filter_error(filter_set, filter_input, mode) == (GraphQLError, code, keys)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["sync", "async_sync_hooks", "async_only_hooks"])
+def test_an_arm_permission_denial_alone_answers_its_denial_on_both_colors(mode: str) -> None:
+    """With no rejected branch the arm's gate answers its denial, a ``GraphQLError`` with no code."""
+    filter_set = _arm_error_order_filter(mode, gated=True)
+    filter_set.get_filters()
+    base = library_models.Shelf.objects.all()
+    filter_input = {"or_": [{"topic": "1"}]}
+
+    def _apply() -> object:
+        if mode == "sync":
+            return filter_set.apply_sync(filter_input, base, _make_info())
+        return asyncio.run(filter_set.apply_async(filter_input, base, _make_info()))
+
+    with pytest.raises(GraphQLError) as excinfo:
+        _ = _apply()
+    assert excinfo.type is GraphQLError
+    assert excinfo.value.message == "Not authorized to use topic on GatedShelfByNumber."
+    assert excinfo.value.extensions == {}
 
 
 @pytest.mark.django_db
@@ -18407,23 +18803,10 @@ def test_a_relation_view_alias_never_takes_a_name_a_model_field_holds() -> None:
     assert sets_module._free_alias(_Holder, taken, "shelves_visible") == "shelves_visible_3"
 
 
-@pytest.mark.parametrize("held", ["filtered_relation", "annotation"])
-def test_a_relation_view_alias_never_takes_a_name_the_queryset_holds(held: str) -> None:
-    """A ``<relation>_visible`` alias is numbered past a name the input queryset holds.
-
-    ``Query.add_filtered_relation`` overwrites an alias by name, so reusing the consumer's
-    ``shelves_visible`` would drop its condition; the view reads ``shelves_visible_2``.
-    """
-    rows = (
-        library_models.Branch.objects.annotate(
-            shelves_visible=dj_models.FilteredRelation(
-                "shelves",
-                condition=Q(shelves__topic="open"),
-            ),
-        )
-        if held == "filtered_relation"
-        else library_models.Branch.objects.alias(shelves_visible=dj_models.Value(1))
-    )
+def _shelves_relation_view(
+    rows: QuerySet[library_models.Branch],
+) -> tuple[QuerySet[django_models.Model], Filter]:
+    """The view and terminal a ``shelves__topic`` leaf's relation view builds over ``rows``."""
 
     class BranchNameFilter(FilterSet):
         class Meta:
@@ -18431,23 +18814,58 @@ def test_a_relation_view_alias_never_takes_a_name_the_queryset_holds(held: str) 
             fields = {"name": ["exact"]}
 
     hop = UndeclaredHop(None, "shelves", library_models.Shelf, None)
-    view, terminal = BranchNameFilter(data={}, queryset=rows)._relation_view(
+    return BranchNameFilter(data={}, queryset=rows)._relation_view(
         (hop,),
         CharFilter(field_name="shelves__topic"),
         rows,
         None,
     )
+
+
+def _consumer_shelves_visible() -> QuerySet[library_models.Branch]:
+    """Branches holding the consumer's own ``shelves_visible`` filtered relation."""
+    return library_models.Branch.objects.annotate(
+        shelves_visible=dj_models.FilteredRelation(
+            "shelves",
+            condition=Q(shelves__topic="open"),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param(_consumer_shelves_visible, id="filtered_relation"),
+        pytest.param(
+            lambda: library_models.Branch.objects.alias(shelves_visible=dj_models.Value(1)),
+            id="annotation",
+        ),
+    ],
+)
+def test_a_relation_view_alias_never_takes_a_name_the_queryset_holds(
+    rows: Callable[[], QuerySet[library_models.Branch]],
+) -> None:
+    """A ``<relation>_visible`` alias is numbered past a name the input queryset holds.
+
+    ``Query.add_filtered_relation`` overwrites an alias by name, so reusing the consumer's
+    ``shelves_visible`` would drop its condition; the view reads ``shelves_visible_2``.
+    """
+    _view, terminal = _shelves_relation_view(rows())
     assert terminal.field_name == "shelves_visible_2"
-    if held == "filtered_relation":
-        given, kept = (
-            require(read_attr(query, "_filtered_relations"), is_dict)["shelves_visible"]
-            for query in (rows.query, view.query)
-        )
-        relation = dj_models.FilteredRelation
-        assert (
-            require_instance(kept, relation).condition
-            == require_instance(given, relation).condition
-        )
+
+
+def test_a_relation_view_keeps_the_consumers_filtered_relation_condition() -> None:
+    """The consumer's ``shelves_visible`` keeps its condition in the view's query."""
+    rows = _consumer_shelves_visible()
+    view, _terminal = _shelves_relation_view(rows)
+    given, kept = (
+        require(read_attr(query, "_filtered_relations"), is_dict)["shelves_visible"]
+        for query in (rows.query, view.query)
+    )
+    relation = dj_models.FilteredRelation
+    assert (
+        require_instance(kept, relation).condition == require_instance(given, relation).condition
+    )
 
 
 @isolate_apps("apps.library")
@@ -19050,13 +19468,17 @@ def test_a_raw_head_crossing_an_unregistered_target_runs_as_declared(head: str) 
         object_id=require_instance(home.pk, int),
     )
     tags = library_models.TaggedItem.objects.order_by("pk")
-    cases: dict[str, tuple[type[FilterSet], QuerySet[django_models.Model], str, str, int]] = {
+    cases: dict[
+        str,
+        tuple[type[FilterSet], QuerySet[django_models.Model], str, str, int, list[str]],
+    ] = {
         "own": (
             TagFilter,
             tags,
             "tag",
             "content_type",
             require_instance(read_attr(branch_type, "pk"), int),
+            ["flagship"],
         ),
         "copied": (
             TaggedBranchFilter,
@@ -19064,6 +19486,7 @@ def test_a_raw_head_crossing_an_unregistered_target_runs_as_declared(head: str) 
             "name",
             "tags__content_type",
             require_instance(read_attr(branch_type, "pk"), int),
+            ["Home"],
         ),
         "copied-through-an-unregistered-hop": (
             TagFilter,
@@ -19071,6 +19494,7 @@ def test_a_raw_head_crossing_an_unregistered_target_runs_as_declared(head: str) 
             "tag",
             "content_type__desks",
             require_instance(desk.pk, int),
+            ["flagship"],
         ),
         "copied-through-two-unregistered-hops": (
             TaggedBranchFilter,
@@ -19078,10 +19502,10 @@ def test_a_raw_head_crossing_an_unregistered_target_runs_as_declared(head: str) 
             "name",
             "tags__content_type__desks",
             require_instance(desk.pk, int),
+            ["Home"],
         ),
     }
-    filterset_class, queryset, column, key, pk = cases[head]
-    expected = ["flagship"] if queryset is tags else ["Home"]
+    filterset_class, queryset, column, key, pk, expected = cases[head]
 
     assert _raw_head_answer(filterset_class, queryset, {key: str(pk)}, column, staff=False) == (
         expected
@@ -19581,17 +20005,17 @@ def test_a_walk_through_a_sliced_declared_hop_keeps_the_rows_the_slice_holds(
     sent = str(pks[value]) if value in pks else value
     branches = library_models.Branch.objects.order_by("pk")
 
-    for viewer, expected in (("anonymous", anonymous), ("staff", staff)):
-        assert (
-            _raw_head_answer(
-                SlicedHopBranchFilter,
-                branches,
-                {key: sent},
-                "name",
-                staff=viewer == "staff",
-            )
-            == expected
+    answers = {
+        viewer: _raw_head_answer(
+            SlicedHopBranchFilter,
+            branches,
+            {key: sent},
+            "name",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
 
 
 class _NullAwareModelChoiceFilter(ModelChoiceFilter):
@@ -19716,7 +20140,11 @@ def _null_sentinel_answer(
 # (values sent, conjoined, exclude, anonymous answer, staff answer): the null test over
 # ``shelves__books`` keeps a branch with no visible shelf or a visible shelf holding no
 # visible book, beside or (conjoined) with the parents the key keeps.
-_INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]] = {
+# shape: (values, conjoined, exclude, anonymous rows, staff rows, statements per table).
+_INT_KEY_NULL_ROWS: dict[
+    str,
+    tuple[list[str], bool, bool, list[str], list[str], dict[str, int]],
+] = {
     "sentinel": (
         ["null"],
         False,
@@ -19728,6 +20156,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
             "B-repairs",
         ],
         ["B-empty", "B-mixed", "B-none"],
+        {"library_branch": 1},
     ),
     "sentinel-and-key": (
         ["null", "{b_mixed}"],
@@ -19740,6 +20169,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
             "B-repairs",
         ],
         ["B-empty", "B-mixed", "B-none"],
+        {"library_book": 1, "library_branch": 1},
     ),
     "sentinel-and-other-key": (
         ["null", "{b_open}"],
@@ -19758,6 +20188,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
             "B-none",
             "B-open",
         ],
+        {"library_book": 1, "library_branch": 1},
     ),
     "conjoined-sentinel-and-key": (
         ["null", "{b_mixed}"],
@@ -19765,6 +20196,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         False,
         ["B-mixed"],
         ["B-mixed"],
+        {"library_book": 1, "library_branch": 1},
     ),
     "conjoined-sentinel-and-other-key": (
         ["null", "{b_open}"],
@@ -19772,6 +20204,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         False,
         [],
         [],
+        {"library_book": 1, "library_branch": 1},
     ),
     "excluded-sentinel": (
         ["null"],
@@ -19779,6 +20212,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         True,
         ["B-open"],
         ["B-open", "B-repairs"],
+        {"library_branch": 1},
     ),
     "excluded-sentinel-and-key": (
         ["null", "{b_open}"],
@@ -19786,6 +20220,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         True,
         [],
         ["B-repairs"],
+        {"library_book": 1, "library_branch": 1},
     ),
     "excluded-conjoined-sentinel-and-two-keys": (
         ["null", "{b_mixed}", "{b_open}"],
@@ -19793,6 +20228,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         True,
         [],
         ["B-repairs"],
+        {"library_book": 1, "library_branch": 1},
     ),
     "excluded-conjoined-sentinel-and-key": (
         ["null", "{b_mixed}"],
@@ -19800,6 +20236,7 @@ _INT_KEY_NULL_ROWS: dict[str, tuple[list[str], bool, bool, list[str], list[str]]
         True,
         ["B-open"],
         ["B-open", "B-repairs"],
+        {"library_book": 1, "library_branch": 1},
     ),
 }
 
@@ -19817,7 +20254,7 @@ def test_a_walked_model_multiple_choice_null_sentinel_is_the_null_test_over_visi
     twin keeps.
     """
     _ = _declare_hiding_types()
-    values, conjoined, exclude, anonymous, staff = _INT_KEY_NULL_ROWS[shape]
+    values, conjoined, exclude, anonymous, staff, statements = _INT_KEY_NULL_ROWS[shape]
 
     class NullKeyBranchFilter(FilterSet):
         books_or_none = ModelMultipleChoiceFilter(
@@ -19836,19 +20273,22 @@ def test_a_walked_model_multiple_choice_null_sentinel_is_the_null_test_over_visi
     sent = [value.format(**pks) for value in values]
     branches = library_models.Branch.objects.order_by("pk")
 
-    for viewer_is_staff, expected in ((False, anonymous), (True, staff)):
+    answers: dict[str, list[str]] = {}
+    tables: dict[str, dict[str, int]] = {}
+    for viewer in ("anonymous", "staff"):
         with CaptureQueriesContext(connection) as queries:
-            answer = _null_sentinel_answer(
+            answers[viewer] = _null_sentinel_answer(
                 NullKeyBranchFilter,
                 branches,
                 "books_or_none",
                 sent,
                 "name",
-                staff=viewer_is_staff,
+                staff=viewer == "staff",
             )
-        assert answer == expected
-        # The keys' validation, then the rows: no statement for the sentinel itself.
-        assert len(queries) == 1 + (len(sent) > 1)
+        tables[viewer] = statement_counts(captured_sql(queries))
+    assert answers == {"anonymous": anonymous, "staff": staff}
+    # The keys' validation, then the rows: no statement for the sentinel itself.
+    assert tables == dict.fromkeys(("anonymous", "staff"), statements)
 
 
 @pytest.mark.django_db
@@ -19870,29 +20310,26 @@ def test_a_walked_model_choice_null_sentinel_keyed_by_pk_is_the_null_test() -> N
     _ = _null_sentinel_world()
     branches = library_models.Branch.objects.order_by("pk")
 
-    for viewer_is_staff, expected in (
-        (
-            False,
-            [
-                "B-empty",
-                "B-mixed",
-                "B-none",
-                "B-repairs",
-            ],
-        ),
-        (True, ["B-empty", "B-mixed", "B-none"]),
-    ):
-        assert (
-            _null_sentinel_answer(
-                SingleKeyBranchFilter,
-                branches,
-                "book_or_none",
-                ["null"],
-                "name",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            SingleKeyBranchFilter,
+            branches,
+            "book_or_none",
+            ["null"],
+            "name",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {
+        "anonymous": [
+            "B-empty",
+            "B-mixed",
+            "B-none",
+            "B-repairs",
+        ],
+        "staff": ["B-empty", "B-mixed", "B-none"],
+    }
 
 
 @pytest.mark.django_db
@@ -19924,29 +20361,26 @@ def test_a_walked_null_sentinel_over_a_filtering_default_manager_is_the_null_tes
     _ = _null_sentinel_world()
     branches = library_models.VisibleBranch.objects.order_by("pk")
 
-    for viewer_is_staff, expected in (
-        (
-            False,
-            [
-                "B-empty",
-                "B-mixed",
-                "B-none",
-                "B-repairs",
-            ],
-        ),
-        (True, ["B-empty", "B-mixed", "B-none"]),
-    ):
-        assert (
-            _null_sentinel_answer(
-                ManagedBranchFilter,
-                branches,
-                "book_or_none",
-                ["null"],
-                "name",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            ManagedBranchFilter,
+            branches,
+            "book_or_none",
+            ["null"],
+            "name",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {
+        "anonymous": [
+            "B-empty",
+            "B-mixed",
+            "B-none",
+            "B-repairs",
+        ],
+        "staff": ["B-empty", "B-mixed", "B-none"],
+    }
 
 
 @pytest.mark.django_db
@@ -19979,18 +20413,18 @@ def test_a_walked_generated_enum_choice_leaf_reads_a_raw_null_as_the_columns_nul
     _ = _null_sentinel_world()
     shelves = library_models.Shelf.objects.order_by("pk")
 
-    for viewer_is_staff, expected in ((False, ["S-e", "S-m2", "S-r"]), (True, ["S-e", "S-m2"])):
-        assert (
-            _null_sentinel_answer(
-                StatusShelfFilter,
-                shelves,
-                "books__circulation_status",
-                ["null"],
-                "code",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            StatusShelfFilter,
+            shelves,
+            "books__circulation_status",
+            ["null"],
+            "code",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": ["S-e", "S-m2", "S-r"], "staff": ["S-e", "S-m2"]}
 
 
 @pytest.mark.django_db
@@ -20159,18 +20593,18 @@ def test_a_walked_choice_leaf_ending_on_a_column_reads_its_null_value_as_the_col
         {"leaf": leaf, "Meta": type("Meta", (), {"model": model, "fields": {"id": ["exact"]}})},
     )
 
-    for viewer_is_staff, expected in ((False, anonymous), (True, staff)):
-        assert (
-            _null_sentinel_answer(
-                column_set,
-                model.objects.order_by("pk"),
-                "leaf",
-                values,
-                column,
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            column_set,
+            model.objects.order_by("pk"),
+            "leaf",
+            values,
+            column,
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
 
 
 class _OptionalMultipleChoiceFilter(MultipleChoiceFilter):
@@ -20230,21 +20664,25 @@ def test_a_walked_choice_leaf_reading_its_value_as_no_null_test_runs_as_cleaned(
     )
     shelves = library_models.Shelf.objects.order_by("pk")
 
-    for viewer_is_staff in (False, True):
-        assert _null_sentinel_answer(
+    answers = {
+        viewer: _null_sentinel_answer(
             noop_set,
             shelves,
             "leaf",
             values,
             "code",
-            staff=viewer_is_staff,
-        ) == [
-            "S-e",
-            "S-m1",
-            "S-m2",
-            "S-o",
-            "S-r",
-        ]
+            staff=viewer == "staff",
+        )
+        for viewer in ("anonymous", "staff")
+    }
+    every_shelf = [
+        "S-e",
+        "S-m1",
+        "S-m2",
+        "S-o",
+        "S-r",
+    ]
+    assert answers == {"anonymous": every_shelf, "staff": every_shelf}
 
 
 @pytest.mark.django_db
@@ -20330,18 +20768,18 @@ def test_a_walked_json_key_choice_leaf_reads_its_sentinel_as_a_json_null(
     _ = _make_scalar_specimen("no-partner")
     specimens = scalar_models.ScalarSpecimen.objects.order_by("pk")
 
-    for viewer_is_staff, expected in ((False, anonymous), (True, staff)):
-        assert (
-            _null_sentinel_answer(
-                kind_set,
-                specimens,
-                "kind",
-                values,
-                "label",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            kind_set,
+            specimens,
+            "kind",
+            values,
+            "label",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
 
 
 class _InitEditedNullShelfFilter(FilterSet):
@@ -20440,18 +20878,18 @@ def test_a_projected_null_sentinel_runs_its_null_test_in_the_child_set(
     projected = _ProjectingNullBranchFilter.get_filters()["shelves__books_or_none"]
     assert isinstance(projected, ProjectedChildFilter)
 
-    for viewer_is_staff, expected in ((False, anonymous), (True, staff)):
-        assert (
-            _null_sentinel_answer(
-                _ProjectingNullBranchFilter,
-                branches,
-                "shelves__books_or_none",
-                sent,
-                "name",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            _ProjectingNullBranchFilter,
+            branches,
+            "shelves__books_or_none",
+            sent,
+            "name",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
 
 
 @pytest.mark.django_db
@@ -20512,18 +20950,18 @@ def test_a_re_projected_null_sentinel_runs_its_null_test_in_the_innermost_child_
     projected = _ReProjectingNullShelfFilter.get_filters()["branch__shelves__books_or_none"]
     assert isinstance(projected, ProjectedChildFilter)
 
-    for viewer_is_staff, expected in ((False, anonymous), (True, staff)):
-        assert (
-            _null_sentinel_answer(
-                _ReProjectingNullShelfFilter,
-                shelves,
-                "branch__shelves__books_or_none",
-                sent,
-                "code",
-                staff=viewer_is_staff,
-            )
-            == expected
+    answers = {
+        viewer: _null_sentinel_answer(
+            _ReProjectingNullShelfFilter,
+            shelves,
+            "branch__shelves__books_or_none",
+            sent,
+            "code",
+            staff=viewer == "staff",
         )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
 
 
 @pytest.mark.django_db
@@ -20606,28 +21044,17 @@ def test_a_forward_raw_head_overriding_filter_keeps_a_visible_stored_key() -> No
     assert _forward_head_answer(sets, "publisher_2", value, staff=True) == ["E-open", "E-secret"]
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("entry", ["apply_sync", "graphql"])
-@pytest.mark.parametrize(
-    ("code", "anonymous", "staff"),
-    [
-        pytest.param("S-open", ["Home"], ["Home"], id="inside-visible"),
-        pytest.param("S-secret", [], ["Home"], id="inside-hidden"),
-        pytest.param("S-secret-only", [], [], id="outside-slice"),
-    ],
-)
-def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_holds(
-    entry: str,
-    code: str,
-    anonymous: list[str],
-    staff: list[str],
-) -> None:
-    """A nested branch whose declaration's ``queryset=`` is sliced admits its visible rows there.
+def _viewer_request(viewer: str) -> HttpRequest:
+    """A request whose user is staff for ``"staff"`` and anonymous otherwise."""
+    request = HttpRequest()
+    request.user = (
+        get_user_model()(username="staff", is_staff=True) if viewer == "staff" else AnonymousUser()
+    )
+    return request
 
-    The slice holds the first two shelves (``S-open`` and the hidden ``S-secret``): a shelf
-    past it matches nothing for any viewer, and one in it only as the viewer sees it.
-    """
-    _ = _declare_hiding_types()
+
+def _nested_sliced_branch_filter() -> type[FilterSet]:
+    """A branch set whose ``shelves`` branch reads the first two shelves by ``queryset=``."""
 
     class NestedSlicedShelfFilter(FilterSet):
         class Meta:
@@ -20645,6 +21072,57 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
+    return NestedSlicedBranchFilter
+
+
+_NESTED_SLICE_ROWS = [
+    pytest.param("S-open", ["Home"], ["Home"], id="inside-visible"),
+    pytest.param("S-secret", [], ["Home"], id="inside-hidden"),
+    pytest.param("S-secret-only", [], [], id="outside-slice"),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("code", "anonymous", "staff"), _NESTED_SLICE_ROWS)
+def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_holds(
+    code: str,
+    anonymous: list[str],
+    staff: list[str],
+) -> None:
+    """A nested branch whose declaration's ``queryset=`` is sliced admits its visible rows there.
+
+    The slice holds the first two shelves (``S-open`` and the hidden ``S-secret``): a shelf
+    past it matches nothing for any viewer, and one in it only as the viewer sees it, on
+    ``apply_sync``; ``test_a_nested_branch_through_a_sliced_queryset_answers_its_rows_over_graphql``
+    holds a served GraphQL ``filter:``.
+    """
+    _ = _declare_hiding_types()
+    branch_filter = _nested_sliced_branch_filter()
+    _ = _raw_head_world()
+
+    answers = {
+        viewer: sorted(
+            branch_filter.apply_sync(
+                {"shelves": {"code": code}},
+                library_models.Branch.objects.order_by("pk"),
+                _make_info(_viewer_request(viewer)),
+            ).values_list("name", flat=True),
+        )
+        for viewer in ("anonymous", "staff")
+    }
+    assert answers == {"anonymous": anonymous, "staff": staff}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("code", "anonymous", "staff"), _NESTED_SLICE_ROWS)
+def test_a_nested_branch_through_a_sliced_queryset_answers_its_rows_over_graphql(
+    code: str,
+    anonymous: list[str],
+    staff: list[str],
+) -> None:
+    """A served ``filter:`` through a sliced nested branch answers the rows the slice holds."""
+    _ = _declare_hiding_types()
+    branch_filter = _nested_sliced_branch_filter()
     branch_node = type(
         "NestedSlicedBranchNode",
         (DjangoType,),
@@ -20656,7 +21134,7 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
                     "model": library_models.Branch,
                     "fields": ("id", "name"),
                     "interfaces": (relay.Node,),
-                    "filterset_class": NestedSlicedBranchFilter,
+                    "filterset_class": branch_filter,
                 },
             ),
         },
@@ -20679,28 +21157,24 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
     )
     _ = _raw_head_world()
 
-    for viewer, expected in (("anonymous", anonymous), ("staff", staff)):
-        request = HttpRequest()
-        request.user = (
-            get_user_model()(username="staff", is_staff=True)
-            if viewer == "staff"
-            else AnonymousUser()
+    query_text = (
+        f'{{ rows(filter: {{shelves: {{code: {{exact: "{code}"}}}}}}) '
+        "{ edges { node { name } } } }"
+    )
+    results = {
+        viewer: schema.execute_sync(
+            query_text,
+            context_value=_RequestContext(_viewer_request(viewer)),
         )
-        if entry == "apply_sync":
-            rows = NestedSlicedBranchFilter.apply_sync(
-                {"shelves": {"code": code}},
-                library_models.Branch.objects.order_by("pk"),
-                _make_info(request),
-            )
-            assert sorted(rows.values_list("name", flat=True)) == expected
-            continue
-        result = schema.execute_sync(
-            f'{{ rows(filter: {{shelves: {{code: {{exact: "{code}"}}}}}}) '
-            "{ edges { node { name } } } }",
-            context_value=_RequestContext(request),
-        )
-        assert result.errors is None, result.errors
-        assert result.data == {"rows": {"edges": [{"node": {"name": name}} for name in expected]}}
+        for viewer in ("anonymous", "staff")
+    }
+    assert {viewer: result.errors for viewer, result in results.items()} == dict.fromkeys(
+        results,
+    )
+    assert {viewer: result.data for viewer, result in results.items()} == {
+        viewer: {"rows": {"edges": [{"node": {"name": name}} for name in expected]}}
+        for viewer, expected in (("anonymous", anonymous), ("staff", staff))
+    }
 
 
 def _books() -> QuerySet[library_models.Book]:

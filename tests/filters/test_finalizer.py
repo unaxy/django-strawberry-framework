@@ -722,12 +722,11 @@ def test_a_filterset_subclass_binds_its_own_owner_apart_from_its_base(
         ViaHidingBookType.__django_strawberry_definition__.filterset_class is ViaHidingBookFilter
     )
     assert ViaPlainBookType.__django_strawberry_definition__.filterset_class is ViaPlainBookFilter
-    shelf_owner = class_namespace(ShelfFilter)["_owner_definition"]
-    sub_shelf_owner = class_namespace(SubShelfFilter)["_owner_definition"]
-    assert isinstance(shelf_owner, DjangoTypeDefinition)
-    assert isinstance(sub_shelf_owner, DjangoTypeDefinition)
-    assert shelf_owner.origin is (hiding_type if base_on_hiding else plain_type)
-    assert sub_shelf_owner.origin is (plain_type if base_on_hiding else hiding_type)
+    hiding_owner = class_namespace(hiding_set)["_owner_definition"]
+    plain_owner = class_namespace(plain_set)["_owner_definition"]
+    assert isinstance(hiding_owner, DjangoTypeDefinition)
+    assert isinstance(plain_owner, DjangoTypeDefinition)
+    assert (hiding_owner.origin, plain_owner.origin) == (hiding_type, plain_type)
 
 
 @pytest.mark.parametrize(
@@ -1552,7 +1551,7 @@ def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_fina
             fields = ("id", "title")
             filterset_class = BookFilter
 
-    assert registry.get(Book) is BookType
+    shelf_type: type[DjangoType] | None = None
     if wire_middle:
 
         class ShelfType(DjangoType):
@@ -1561,7 +1560,8 @@ def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_fina
                 fields = ("id", "code")
                 filterset_class = ShelfFilter
 
-        assert registry.get(Shelf) is ShelfType
+        shelf_type = ShelfType
+    assert (registry.get(Book), registry.get(Shelf)) == (BookType, shelf_type)
 
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
@@ -1616,16 +1616,20 @@ def test_an_import_path_naming_a_factory_is_refused_again_on_a_finalize_retry_un
 
     assert registry.get(Shelf) is ShelfType
     assert registry.get(Book) is BookType
-    for _attempt in range(2):
-        with pytest.raises(ConfigurationError) as exc_info:
-            finalize_django_types()
-        assert str(exc_info.value) == (
-            f"{BookFilter.__qualname__} declares RelatedFilter 'shelf' targeting function, "
-            "which is not a FilterSet subclass. RelatedFilter targets must resolve to a "
-            "FilterSet subclass (a class, an import-path string, or a zero-arg factory "
-            "returning one); an OrderSet or unrelated class cannot filter a relation branch. "
-            "Declare the branch with a FilterSet or remove it."
-        )
+    with pytest.raises(ConfigurationError) as first:
+        finalize_django_types()
+    with pytest.raises(ConfigurationError) as retry:
+        finalize_django_types()
+    refusal = (
+        f"{BookFilter.__qualname__} declares RelatedFilter 'shelf' targeting function, "
+        "which is not a FilterSet subclass. RelatedFilter targets must resolve to a "
+        "FilterSet subclass (a class, an import-path string, or a zero-arg factory "
+        "returning one); an OrderSet or unrelated class cannot filter a relation branch. "
+        "Declare the branch with a FilterSet or remove it."
+    )
+    assert [(first.type, str(first.value)), (retry.type, str(retry.value))] == [
+        (ConfigurationError, refusal),
+    ] * 2
     declaration.filterset = ShelfFilter
     finalize_django_types()
     assert declaration.filterset is ShelfFilter
@@ -3378,8 +3382,18 @@ def test_finalize_refuses_a_generated_filter_a_deep_copy_refuses() -> None:
     assert str(exc_info.value) == _copy_refusal(where, "CharFilter", cause, has_method=False)
 
 
-@pytest.mark.parametrize("flat", [True, False])
-def test_finalize_refuses_a_related_child_filter_a_deep_copy_refuses(*, flat: bool) -> None:
+@pytest.mark.parametrize(
+    ("flat", "via"),
+    [
+        pytest.param(True, "{book_filter}.shelf", id="flat"),
+        pytest.param(False, "BookFilter.shelf", id="flat-false"),
+    ],
+)
+def test_finalize_refuses_a_related_child_filter_a_deep_copy_refuses(
+    via: str,
+    *,
+    flat: bool,
+) -> None:
     """A ``RelatedFilter`` child set no type serves is refused, its declaration flat or not.
 
     The child set is reached only through the served set's ``RelatedFilter``. An
@@ -3418,8 +3432,8 @@ def test_finalize_refuses_a_related_child_filter_a_deep_copy_refuses(*, flat: bo
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
     cause = exc_info.value.__cause__
-    via = f"{BookFilter.__qualname__}.shelf" if flat else "BookFilter.shelf"
-    where = f"ShelfFilter.code_is (reached through RelatedFilter {via})"
+    reached = via.format(book_filter=BookFilter.__qualname__)
+    where = f"ShelfFilter.code_is (reached through RelatedFilter {reached})"
     assert str(exc_info.value) == _copy_refusal(where, "CharFilter", cause, has_method=True)
 
 
@@ -3526,9 +3540,16 @@ def test_finalize_refuses_a_lock_on_the_unwired_side_of_a_cycle_whichever_edge_i
 
 
 @pytest.mark.parametrize("lock", ["own", "override"])
-@pytest.mark.parametrize("flat", [True, False])
+@pytest.mark.parametrize(
+    ("flat", "via"),
+    [
+        pytest.param(True, "ShelfFilter.books", id="flat"),
+        pytest.param(False, "BranchFilter.shelves, then ShelfFilter.books", id="flat-false"),
+    ],
+)
 def test_finalize_refuses_a_lock_two_declarations_deep_naming_the_path(
     lock: str,
+    via: str,
     *,
     flat: bool,
 ) -> None:
@@ -3556,7 +3577,6 @@ def test_finalize_refuses_a_lock_two_declarations_deep_naming_the_path(
 
     with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
-    via = "ShelfFilter.books" if flat else "BranchFilter.shelves, then ShelfFilter.books"
     where = f"BookFilter.locked (reached through RelatedFilter {via})"
     assert str(exc_info.value) == _lock_refusal(where, exc_info.value.__cause__)
 
@@ -3608,16 +3628,65 @@ def test_a_flat_false_declaration_over_no_relation_still_fails_its_build(*, flat
     )
 
 
+def _refused_construction(
+    filterset_cls: type[FilterSet],
+    data: dict[str, str],
+) -> pytest.ExceptionInfo[ConfigurationError]:
+    """The refusal ``filterset_cls`` raises when constructed over every book on ``data``."""
+    with pytest.raises(ConfigurationError) as exc_info:
+        _ = filterset_cls(data=data, queryset=Book.objects.all())
+    return exc_info
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("typed", [False, True], ids=["no-types", "types"])
-@pytest.mark.parametrize("flat", [True, False])
-def test_an_unserved_set_into_a_locked_target_by_flat(*, flat: bool, typed: bool) -> None:
-    """An unwired book set whose ``shelf`` targets a lock-holding shelf set, constructed directly.
+def test_an_unserved_set_into_a_locked_target_is_refused_at_every_construction(
+    *,
+    typed: bool,
+) -> None:
+    """An unwired book set whose enabled ``shelf`` targets a lock-holding shelf set never constructs.
 
-    Enabled, the expansion copy refuses the lock at the parent's first construction
-    and at every later one. Disabled, the parent constructs and filters, and the
-    target raises django-filter's own ``TypeError`` at its own construction, as any
-    set the schema does not serve does.
+    The expansion copy refuses the lock at the parent's first construction and at every later
+    one, whatever data it is given: nothing is kept between constructions. The target's own
+    construction raising django-filter's ``TypeError`` is pinned by
+    ``test_an_unserved_set_into_a_locked_target_behind_flat_false_constructs_and_filters``.
+    """
+    if typed:
+        _plain_relay_free_type(Shelf, ("id", "code"), "ShelfType")
+        _plain_relay_free_type(Book, ("id", "title"), "BookType")
+    branch_row = Branch.objects.create(name="Unserved")
+    shelf_row = Shelf.objects.create(code="U-1", branch=branch_row)
+    _ = Book.objects.create(title="Kept", shelf=shelf_row)
+    shelf = _locked_set("ShelfFilter", Shelf, {"topic": ["exact"]}, {}, lock="own")
+    book = _locked_set(
+        "BookFilter",
+        Book,
+        {"title": ["exact"]},
+        {"shelf": RelatedFilter(shelf, field_name="shelf", flat=True)},
+    )
+
+    refusals = [
+        _refused_construction(book, data)
+        for data in ({"title": "Kept"}, {"shelf": str(shelf_row.pk)}, {"title": "Kept"})
+    ]
+
+    where = "ShelfFilter.locked (reached through RelatedFilter BookFilter.shelf)"
+    assert [(refusal.type, str(refusal.value)) for refusal in refusals] == [
+        (ConfigurationError, _lock_refusal(where, refusal.value.__cause__)) for refusal in refusals
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("typed", [False, True], ids=["no-types", "types"])
+def test_an_unserved_set_into_a_locked_target_behind_flat_false_constructs_and_filters(
+    *,
+    typed: bool,
+) -> None:
+    """An unwired book set whose disabled ``shelf`` targets a lock-holding shelf set filters.
+
+    A ``flat=False`` declaration copies nothing, so the parent constructs and filters at
+    every construction, while the target raises django-filter's own ``TypeError`` at its own
+    construction, as any set the schema does not serve does.
     """
     if typed:
         _plain_relay_free_type(Shelf, ("id", "code"), "ShelfType")
@@ -3630,20 +3699,23 @@ def test_an_unserved_set_into_a_locked_target_by_flat(*, flat: bool, typed: bool
         "BookFilter",
         Book,
         {"title": ["exact"]},
-        {"shelf": RelatedFilter(shelf, field_name="shelf", flat=flat)},
+        {"shelf": RelatedFilter(shelf, field_name="shelf", flat=False)},
     )
-    for data in ({"title": "Kept"}, {"shelf": str(shelf_row.pk)}, {"title": "Kept"}):
-        if flat:
-            with pytest.raises(ConfigurationError) as exc_info:
-                _ = book(data=data, queryset=Book.objects.all())
-            where = "ShelfFilter.locked (reached through RelatedFilter BookFilter.shelf)"
-            assert str(exc_info.value) == _lock_refusal(where, exc_info.value.__cause__)
-        else:
-            instance = book(data=data, queryset=Book.objects.all())
-            assert sorted(instance.filters) == ["shelf", "title"]
-            assert list(instance.qs) == [book_row]
-    with pytest.raises(TypeError, match=r"cannot pickle '_thread\.lock' object"):
+
+    instances = [
+        book(data=data, queryset=Book.objects.all())
+        for data in ({"title": "Kept"}, {"shelf": str(shelf_row.pk)}, {"title": "Kept"})
+    ]
+
+    assert [(sorted(instance.filters), list(instance.qs)) for instance in instances] == [
+        (["shelf", "title"], [book_row]),
+    ] * 3
+    with pytest.raises(TypeError) as exc_info:
         _ = shelf(data={"topic": "x"}, queryset=Shelf.objects.all())
+    assert (exc_info.type, str(exc_info.value)) == (
+        TypeError,
+        "cannot pickle '_thread.lock' object",
+    )
 
 
 _Reshape = Callable[[OrderedDict[str, Filter]], None]
@@ -4783,11 +4855,19 @@ def _missing_range_lookup_refusal(
     )
 
 
-@pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
+@pytest.mark.parametrize(
+    ("location", "column"),
+    [
+        pytest.param("column", "ComparisonField", id="column"),
+        pytest.param("field-transform", "BigIntegerField", id="field-transform"),
+        pytest.param("lookup-transform", "BigIntegerField", id="lookup-transform"),
+    ],
+)
 @pytest.mark.parametrize("missing", ["gte", "lte"])
 @isolate_apps("apps.scalars")
 def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
     location: str,
+    column: str,
     missing: str,
 ) -> None:
     """A field answering ``range`` but not ``gte`` (or ``lte``) refuses the integer range.
@@ -4818,7 +4898,6 @@ def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
     with pytest.raises(ConfigurationError) as error:
         _build_at_root(selected)
 
-    column = "BigIntegerField" if transformed else "ComparisonField"
     assert str(error.value) == _missing_range_lookup_refusal(
         "IntegerRangeFilter",
         field_name,
@@ -4834,24 +4913,55 @@ def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
         "refused",
         "location",
         "final",
+        "column",
     ),
     [
-        pytest.param("package", "gte", "column", "exact", id="package-without-gte"),
-        pytest.param("package", "lte", "column", "range", id="package-without-lte"),
+        pytest.param(
+            "package",
+            "gte",
+            "column",
+            "exact",
+            "ComparisonField",
+            id="package-without-gte",
+        ),
+        pytest.param(
+            "package",
+            "lte",
+            "column",
+            "range",
+            "ComparisonField",
+            id="package-without-lte",
+        ),
         pytest.param(
             "package",
             "range",
             "lookup-transform",
             "exact",
+            "BigIntegerField",
             id="package-transform-output-without-range",
         ),
-        pytest.param("package", "range", "column", "range", id="package-without-declared-range"),
-        pytest.param("package", "exact", "column", "exact", id="package-without-declared-exact"),
+        pytest.param(
+            "package",
+            "range",
+            "column",
+            "range",
+            "ComparisonField",
+            id="package-without-declared-range",
+        ),
+        pytest.param(
+            "package",
+            "exact",
+            "column",
+            "exact",
+            "ComparisonField",
+            id="package-without-declared-exact",
+        ),
         pytest.param(
             "django-filter",
             "range",
             "column",
             "exact",
+            "ComparisonField",
             id="django-filter-without-range",
         ),
         pytest.param(
@@ -4859,6 +4969,7 @@ def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
             "exact",
             "column",
             "exact",
+            "ComparisonField",
             id="django-filter-without-declared-exact",
         ),
         pytest.param(
@@ -4866,6 +4977,7 @@ def test_a_served_integer_range_missing_either_bound_lookup_is_refused(
             "range",
             "lookup-transform",
             "range",
+            "BigIntegerField",
             id="django-filter-transform-output-without-declared-range",
         ),
     ],
@@ -4876,6 +4988,7 @@ def test_a_served_range_filter_missing_a_lookup_it_reads_is_refused(
     refused: str,
     location: str,
     final: str,
+    column: str,
 ) -> None:
     """A served range filter over a field missing a lookup it reads is refused naming it.
 
@@ -4904,7 +5017,6 @@ def test_a_served_range_filter_missing_a_lookup_it_reads_is_refused(
     with pytest.raises(ConfigurationError) as error:
         _build_at_root(selected)
 
-    column = "BigIntegerField" if transformed else "ComparisonField"
     assert str(error.value) == _missing_range_lookup_refusal(
         "RangeFilter",
         field_name,
@@ -5116,10 +5228,13 @@ def test_a_declared_list_filter_whose_lookup_compares_one_value_is_refused(
 def test_a_listless_leaf_is_refused_at_every_use_until_fixed() -> None:
     """Nothing is kept: an unserved set refuses the leaf at its first use and again at the next."""
     filterset_cls = _specimen_set([], {"probe": _LISTLESS_LEAVES["text-default-exact"].declare()})
-    for _attempt in range(2):
-        with pytest.raises(ConfigurationError) as exc_info:
-            _ = filterset_cls.get_filters()
-        assert str(exc_info.value) == _listless_refusal(_LISTLESS_LEAVES["text-default-exact"])
+    with pytest.raises(ConfigurationError) as first_use:
+        _ = filterset_cls.get_filters()
+    with pytest.raises(ConfigurationError) as next_use:
+        _ = filterset_cls.get_filters()
+    assert [(first_use.type, str(first_use.value)), (next_use.type, str(next_use.value))] == [
+        (ConfigurationError, _listless_refusal(_LISTLESS_LEAVES["text-default-exact"])),
+    ] * 2
 
 
 class _ListTextField(TextField[object, object]):
@@ -6418,10 +6533,18 @@ def test_a_stock_django_filter_parent_is_never_asked() -> None:
 
 
 @pytest.mark.parametrize("serve", list(_LISTLESS_SERVINGS.values()), ids=list(_LISTLESS_SERVINGS))
-@pytest.mark.parametrize("lookup_expr", ["exact", "gte"])
+@pytest.mark.parametrize(
+    ("lookup_expr", "name", "lookup"),
+    [
+        pytest.param("exact", "signed_big", "IntegerFieldExact", id="exact"),
+        pytest.param("gte", "signed_big__gte", "IntegerGreaterThanOrEqual", id="gte"),
+    ],
+)
 def test_a_filter_overrides_list_filter_for_a_listless_lookup_is_refused(
     serve: Callable[[type[FilterSet]], None],
     lookup_expr: str,
+    name: str,
+    lookup: str,
 ) -> None:
     """``Meta.filter_overrides`` building a ``ListFilter`` for ``exact`` / ``gte`` is refused.
 
@@ -6432,8 +6555,6 @@ def test_a_filter_overrides_list_filter_for_a_listless_lookup_is_refused(
         {"signed_big": ["in", lookup_expr]},
         meta={"filter_overrides": {BigIntegerField: {"filter_class": ListFilter}}},
     )
-    name = "signed_big" if lookup_expr == "exact" else f"signed_big__{lookup_expr}"
-    lookup = "IntegerFieldExact" if lookup_expr == "exact" else "IntegerGreaterThanOrEqual"
     with pytest.raises(ConfigurationError) as exc_info:
         serve(filterset_cls)
     case = _ListlessCase(
@@ -7134,10 +7255,9 @@ def test_a_set_that_cannot_publish_reads_a_lazy_name_as_text() -> None:
 
     read = UnpublishableLazyFilter._filter_table()["probe"]
     instance = UnpublishableLazyFilter(data={}, queryset=Branch.objects.all())
-    for held in (read, instance.filters["probe"]):
-        assert (held.field_name, held.lookup_expr) == ("name", "icontains")
-        assert type(held.field_name) is str
-        assert type(held.lookup_expr) is str
+    held = (read, instance.filters["probe"])
+    assert [(each.field_name, each.lookup_expr) for each in held] == [("name", "icontains")] * 2
+    assert [(type(each.field_name), type(each.lookup_expr)) for each in held] == [(str, str)] * 2
     assert declared.field_name is field_name
     assert UnpublishableLazyFilter._expansion_snapshot() is None
 
@@ -7149,48 +7269,56 @@ class _SpecimenColumn(TextChoices):
     EXACT = "exact"
 
 
+class _DispatchingFilter(CharFilter):
+    """A ``CharFilter`` whose ``filter`` override dispatches on the members it was declared with."""
+
+    @override
+    def filter(self, qs: QuerySet[Model], value: object) -> QuerySet[Model]:
+        if self.field_name is _SpecimenColumn.LABEL or self.lookup_expr is _SpecimenColumn.EXACT:
+            return qs.filter(label=value)
+        return qs.none()
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("lazy_field_name", [False, True], ids=["member", "lazy-beside-member"])
-def test_a_str_subclass_field_name_reaches_a_filter_override_as_declared(
-    *,
-    lazy_field_name: bool,
-) -> None:
+def test_a_str_subclass_field_name_reaches_a_filter_override_as_declared() -> None:
     """A name that already is a ``str`` (a choices member) is published as declared.
 
     It needs no reading as text: alone it leaves the declared instance published, and a
-    class-level ``filter`` override dispatching on the member it declared still finds it;
-    beside a lazy ``field_name`` the published copy reads only that name as text and
-    keeps the member ``lookup_expr``.
+    class-level ``filter`` override dispatching on the member it declared still finds it.
     """
     _ = cleaned_specimen("small", kept=True)
     _ = cleaned_specimen("large", kept=False)
-
-    class DispatchingFilter(CharFilter):
-        @override
-        def filter(self, qs: QuerySet[Model], value: object) -> QuerySet[Model]:
-            if (
-                self.field_name is _SpecimenColumn.LABEL
-                or self.lookup_expr is _SpecimenColumn.EXACT
-            ):
-                return qs.filter(label=value)
-            return qs.none()
-
-    if lazy_field_name:
-        declared = respelled_filter(
-            DispatchingFilter(lookup_expr=_SpecimenColumn.EXACT),
-            field_name=gettext_lazy("label"),
-        )
-    else:
-        declared = DispatchingFilter(field_name=_SpecimenColumn.LABEL)
+    declared = _DispatchingFilter(field_name=_SpecimenColumn.LABEL)
     filterset_cls = _specimen_set([], {"probe": declared})
+
     published = filterset_cls._filter_table()["probe"]
-    if lazy_field_name:
-        assert published is not declared
-        assert type(published.field_name) is str
-        assert published.field_name == "label"
-        assert published.lookup_expr is _SpecimenColumn.EXACT
-    else:
-        assert published is declared
+
+    assert published is declared
+    instance = filterset_cls(data={"probe": "large"}, queryset=ScalarSpecimen.objects.all())
+    rows = require(instance.qs, is_queryset)
+    assert sorted(str(read_attr(row, "label")) for row in rows) == ["large"]
+
+
+@pytest.mark.django_db
+def test_a_str_subclass_lookup_beside_a_lazy_field_name_stays_the_declared_member() -> None:
+    """Beside a lazy ``field_name`` the published copy reads only that name as text.
+
+    The member ``lookup_expr`` stays the declared member on the copy, so a class-level
+    ``filter`` override dispatching on it still finds it.
+    """
+    _ = cleaned_specimen("small", kept=True)
+    _ = cleaned_specimen("large", kept=False)
+    declared = respelled_filter(
+        _DispatchingFilter(lookup_expr=_SpecimenColumn.EXACT),
+        field_name=gettext_lazy("label"),
+    )
+    filterset_cls = _specimen_set([], {"probe": declared})
+
+    published = filterset_cls._filter_table()["probe"]
+
+    assert published is not declared
+    assert (published.field_name, type(published.field_name)) == ("label", str)
+    assert published.lookup_expr is _SpecimenColumn.EXACT
     instance = filterset_cls(data={"probe": "large"}, queryset=ScalarSpecimen.objects.all())
     rows = require(instance.qs, is_queryset)
     assert sorted(str(read_attr(row, "label")) for row in rows) == ["large"]
