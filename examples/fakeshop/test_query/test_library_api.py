@@ -6220,7 +6220,9 @@ class _VisibleWorldRow(NamedTuple):
 
     ``hidden_like`` names a parent whose related row is hidden from anonymous
     requests and the parent standing where that row is absent: the anonymous
-    answer must hold both or neither.
+    answer must hold both or neither. It is named only where a leaked hidden row
+    would change that answer; elsewhere the hidden row's data answers as the
+    absent one whether or not it leaks.
     """
 
     root: str
@@ -6262,7 +6264,6 @@ _VISIBLE_WORLD_ROWS = {
         "{ books: { subtitle: { isNull: true } } }",
         ["Null subtitle book"],
         ["Null subtitle book", "Beside hidden book"],
-        ("Hidden book only", "No books"),
     ),
     "to-many-isnull-false-nested-twin": _VisibleWorldRow(
         "allLibraryGenres",
@@ -6292,7 +6293,6 @@ _VISIBLE_WORLD_ROWS = {
             "Hidden null",
             "Hidden set",
         ],
-        ("Beside hidden", "Set subtitle"),
     ),
     "forward-then-to-many-isnull-true-nested-twin": _VisibleWorldRow(
         "allLibraryBooks",
@@ -6326,7 +6326,6 @@ _VISIBLE_WORLD_ROWS = {
             "Hidden null",
             "Hidden set",
         ],
-        ("Beside hidden", "Set subtitle"),
     ),
     "many-to-many-two-hops-isnull-true-nested-twin": _VisibleWorldRow(
         "allLibraryBooks",
@@ -6435,7 +6434,6 @@ _VISIBLE_WORLD_ROWS = {
             "Null subtitle book",
             "Beside hidden book",
         ],
-        ("Hidden book only", "No books"),
     ),
     "declared-exclude-not-arm-twin": _VisibleWorldRow(
         "allLibraryGenres",
@@ -6495,7 +6493,6 @@ _VISIBLE_WORLD_ROWS = {
         '{ bookGenresWithoutBookTitled: { exact: "Set subtitle" } }',
         ["on-secret", "on-hidden-set"],
         ["on-secret", "on-hidden-set"],
-        ("on-hidden-set", "on-secret"),
     ),
     "own-filter-flat-over-a-visible-row": _VisibleWorldRow(
         "allLibraryBooks",
@@ -6554,7 +6551,6 @@ _VISIBLE_WORLD_ROWS = {
         '{ bookShelfTopic: { exact: "" } }',
         ["on-secret", "on-set", "on-hidden-set"],
         ["on-secret", "on-set", "on-hidden-set"],
-        ("on-hidden-set", "on-secret"),
     ),
     "empty-value-projected": _VisibleWorldRow(
         "allLibraryLoans",
@@ -6622,8 +6618,9 @@ def test_walked_leaf_answers_over_the_visible_world_for_anonymous(shape: str) ->
     assert _visible_world_names(row, world, staff=False) == row.anonymous
 
 
-#: The ``_VISIBLE_WORLD_ROWS`` shapes naming a parent whose related row is hidden from
-#: anonymous requests, with that parent and the one standing where the row is absent.
+#: The ``_VISIBLE_WORLD_ROWS`` shapes whose anonymous answer a leaked hidden row would
+#: change, with the parent whose related row is hidden from anonymous requests and the
+#: one standing where the row is absent.
 _HIDDEN_LIKE_ABSENT_CASES = [
     pytest.param(shape, *pair, id=shape)
     for shape, row in sorted(_VISIBLE_WORLD_ROWS.items())
@@ -6641,7 +6638,8 @@ def test_walked_leaf_answers_a_hidden_row_as_its_absent_twin_for_anonymous(
     """An anonymous answer holds the parent of a hidden related row exactly when it holds the absent one.
 
     The parent whose related row the target type hides and the parent with no such
-    row at all are both kept, or both dropped, by every walked leaf.
+    row at all are both kept, or both dropped, by every walked leaf whose answer a
+    leaked hidden row would change.
     """
     world = _seed_visible_world()
     row = _VISIBLE_WORLD_ROWS[shape]
