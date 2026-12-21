@@ -283,12 +283,13 @@ one item at a time to a fresh Worker-1, then a fresh Worker-2; only Worker-2 tic
 - Folder and project items audit the unassigned remainder and cross-boundary families.
 - The item fences edits, never inspection: read and trace wherever the rule leads, upstream and
   downstream, across every package folder, test tier, example, doc, and installed dependency.
-- Before editing a dirty path, attribute every hunk in the paths the item touches to
-  `## Owned changes` or `## Cycle baseline`; an unattributed hunk stops the item.
+- Edit only in the item's fix copy, never the shared tree; each verified item's landing is
+  committed before the next lands.
 - Source-mutating proofs run only in the disposable workspace `DRY.md` "Tests" describes; every
   finding carries freshness fingerprints, behavioral proof status, and a structural gate with its
   negative control.
-- Nobody cleans up mid-item; Worker-0 removes item scratch by explicit path after verification.
+- Nobody cleans up mid-item; Worker-0 removes the item's copies once its landing is committed,
+  and item scratch leaves with the records copy's evidence.
 """
 
 
@@ -318,10 +319,10 @@ def _ledger_blocks() -> list[str]:
         "## Owned changes",
         "",
         (
-            "Path, item, symbols for every tracked edit or new file a verified item landed. A later "
-            "item may"
+            "Path, item, symbols, landing commit for every tracked edit or new file a verified "
+            "item landed. A later item may"
         ),
-        "build on a path listed here; any other dirty hunk is external.",
+        "build on a path listed here.",
         "",
         "## Outcomes",
         "",

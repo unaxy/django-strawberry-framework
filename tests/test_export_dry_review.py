@@ -56,7 +56,7 @@ def test_plan_cli_inventories_current_source_and_refuses_accidental_overwrite(
     assert "## Cycle baseline" in report
     assert "```text\n M package/root.py\n?? notes.md\n```" in report
     assert "## How to work one item" in report
-    assert "an unattributed hunk stops the item" in report
+    assert "Edit only in the item's fix copy" in report
     assert "File `__init__.py`" in report
     assert "File `nested/worker.py`" in report
     assert "Folder integration `nested/`" in report

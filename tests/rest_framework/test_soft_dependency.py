@@ -150,8 +150,9 @@ def test_getattr_return_annotation_admits_function_valued_exports() -> None:
     Two of the ``_DRF_SOFT_EXPORTS`` targets (``register_serializer_field_converter`` /
     ``describe_serializer_input``) are plain functions, and the package ships
     ``py.typed`` (PEP 561), so a ``-> type`` return hands a type-checking consumer a
-    false ``type`` for those names. The package's own module-hook idiom is ``-> Any``
-    (``routers.py``'s module ``__getattr__``), so the root hook declares it too.
+    false ``type`` for those names. ``routers.py``'s module ``__getattr__`` resolves one
+    class and declares it; the root hook resolves classes and functions, so it declares
+    ``Any``.
     """
     hints = get_type_hints(django_strawberry_framework.__getattr__)
     assert hints["return"] is Any
