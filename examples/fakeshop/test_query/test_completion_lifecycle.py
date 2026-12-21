@@ -261,6 +261,11 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
             return [value("first"), value("second")]
         return [fast(), late()]
 
+    async def awaitable_async_values() -> AsyncIterator[Awaitable[str]]:
+        # The same unawaited items, reached through the async-iterator completion.
+        yield fast()
+        yield late()
+
     class ProbeBranch(DjangoType):
         """A library branch with asynchronous computed fields."""
 
@@ -291,6 +296,10 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
         )
         values: list[Awaitable[str]] | None = strawberry.field(
             resolver=awaitable_values,
+            graphql_type=list[str] | None,
+        )
+        async_values: AsyncIterator[Awaitable[str]] = strawberry.field(
+            resolver=awaitable_async_values,
             graphql_type=list[str] | None,
         )
 
@@ -487,6 +496,10 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
     queries["mutation_list"] = (
         'mutation { create(data: {name: "mutation-created"}) {'
         " result { values } errors { field messages } } }"
+    )
+    queries["mutation_async_iterator"] = (
+        'mutation { create(data: {name: "mutation-created"}) {'
+        " result { asyncValues } errors { field messages } } }"
     )
     return schema, queries[shape]
 
@@ -952,7 +965,10 @@ async def _until_draining_after_failure() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("mutation_shape", ["mutation", "mutation_list"])
+@pytest.mark.parametrize(
+    "mutation_shape",
+    ["mutation", "mutation_list", "mutation_async_iterator"],
+)
 @pytest.mark.parametrize("cancels", [1, 3])
 @pytest.mark.parametrize("first", ["cancel", "failure"])
 async def test_live_cancellation_waits_for_payload_cleanup(
@@ -965,7 +981,8 @@ async def test_live_cancellation_waits_for_payload_cleanup(
 
     ``first`` is what the join sees first: the cancellation itself, or an
     ordinary failure of the early sibling, after which the join is draining the
-    held sibling when the cancellation arrives and must cancel it then.
+    held sibling when the cancellation arrives and must cancel it then. The
+    siblings are two fields, two items of a list, or two of an async iterator.
     """
     assert private_registry is None
     CURRENT.state = CompletionState(

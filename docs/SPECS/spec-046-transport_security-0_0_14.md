@@ -2363,10 +2363,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   about **package** settings — the `DJANGO_STRAWBERRY_FRAMEWORK` keys. A **Django** setting a
   decision requires be read verbatim to mirror Django's own expression is not a package
   setting and is read where the mirroring happens: `views.py::_form_encoding_is_utf8` reads
-  `settings.DEFAULT_CHARSET` directly because
+  `DEFAULT_CHARSET` through `conf.py::django_setting`, which returns Django's
+  configured value at call time with no package key or default, because
   [Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)
-  requires the exact pair `MultiPartParser.__init__` resolves, and routing it through
-  `conf.py` would put a layer between the check and the expression it must reproduce.
+  requires the exact pair `MultiPartParser.__init__` resolves.
 - **The construction-time failure is [`ConfigurationError`][glossary-configurationerror]**,
   the package's single typed configuration error — not a new exception class, not
   `ImproperlyConfigured`, not `ValueError`.

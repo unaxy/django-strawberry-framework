@@ -183,10 +183,10 @@ _ENVELOPE_REASON = (
 _MULTIPART_PARSE_REASON = "Unable to parse the multipart body"
 
 #: What ``replace_placeholders_with_files`` raises on a malformed ``operations`` /
-#: ``map`` pair: ``.items()`` on a non-mapping, ``.split(".")`` on a non-string path,
-#: ``int(key)`` on a non-numeric list index, an out-of-range list index, and its
-#: ``copy.deepcopy`` of a document nested past the recursion limit. Upstream
-#: catches only ``KeyError`` around that call.
+#: ``map`` pair: ``.items()`` on a non-mapping, iterating a ``null`` path list,
+#: ``.split(".")`` on a non-string path, ``int(key)`` on a non-numeric list index, an
+#: out-of-range list index, and its ``copy.deepcopy`` of a document nested past the
+#: recursion limit. Upstream catches only ``KeyError`` around that call.
 _MULTIPART_TRAVERSAL_ERRORS = (
     AttributeError,
     IndexError,

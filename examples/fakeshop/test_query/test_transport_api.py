@@ -2462,6 +2462,12 @@ _LIST_VARIABLES_OPERATIONS = b'{"query": "{ __typename }", "variables": []}'
         pytest.param(_operations_bytes(), b"[{}]", (), id="array-instead-of-object"),
         pytest.param(
             _operations_bytes(),
+            b'{"0": null}',
+            (("0", "0.txt", b"x"),),
+            id="non-iterable-paths",
+        ),
+        pytest.param(
+            _operations_bytes(),
             b'{"0": [1]}',
             (("0", "0.txt", b"x"),),
             id="non-string-path",
@@ -2491,9 +2497,10 @@ def test_a_multipart_map_must_be_an_object_not_a_batched_body(
     may be a valid GraphQL batch. Multipart's ``map`` is not a request body: the
     upload utility consumes it as a mapping and calls ``.items()``, so a list
     of objects that passed the generic guard would escape from the utility as
-    ``AttributeError``; a non-string path, a non-numeric list index and an index
-    past the list's end escape it as ``AttributeError``, ``ValueError`` and
-    ``IndexError``. This live mount pins that the multipart
+    ``AttributeError``; a ``null`` in place of a path list, a non-string path, a
+    non-numeric list index and an index past the list's end escape it as
+    ``TypeError``, ``AttributeError``, ``ValueError`` and ``IndexError``. This live
+    mount pins that the multipart
     wrapper owns the narrower field contract while ordinary batched
     ``operations`` remain Strawberry's concern.
     """

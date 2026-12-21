@@ -12,9 +12,10 @@ Missing keys raise ``AttributeError``. Every read takes the current value from
 ``override_settings``, assignment and deletion are visible on the next read.
 ``from .conf import settings`` always refers to the same module-level accessor.
 
-``django_setting(name)`` is the package's one read of a plain Django setting
-(``DEBUG``, ``MIDDLEWARE``, ``SESSION_ENGINE``, ...): ``django.conf.settings`` read
-at call time, typed ``object`` for the caller to narrow.
+``django_setting(name)`` reads a plain Django setting (``DEBUG``, ``MIDDLEWARE``,
+``SESSION_ENGINE``, ...): ``django.conf.settings`` read at call time, typed ``object``
+for the caller to narrow. A missing one raises, so ``keyset.py`` reads ``SECRET_KEY``
+and ``SECRET_KEY_FALLBACKS`` itself: an absent ``SECRET_KEY_FALLBACKS`` is no keys.
 
 Defensive ``None`` stance (package-wide). Two top-level
 consumer-input seams coerce ``None`` (and the missing-key case) to an

@@ -417,59 +417,69 @@ def test_root_keyset_backward_pagination() -> None:
 
 
 #: Mixed cursor pages over ``_seed_periodicals``'s root order (Astro #5, #4, #3,
-#: Bot #3, Astro #2, Bot #2, Astro #1, Bot #1): the cursor argument, its row's
-#: title, the page arguments, the served titles and ``(hasPreviousPage,
+#: Bot #3, Astro #2, Bot #2, Astro #1, Bot #1): each cursor argument with its
+#: row's title, the page arguments, the served titles and ``(hasPreviousPage,
 #: hasNextPage)``. The ``short`` rows hold no more rows past the cursor than the
-#: page size, so the flag in the page's direction is false.
-_MIXED_CURSOR_PAGES: dict[str, tuple[str, str, dict[str, int], list[str], tuple[bool, bool]]] = {
+#: page size, so the flag in the page's direction is false. The ``interval`` row
+#: has rows outside both cursors and room for all of them, so a dropped cursor
+#: serves another page; the ``crossed`` row's cursors leave no row between them.
+_MIXED_CURSOR_PAGES: dict[
+    str,
+    tuple[dict[str, str], dict[str, int], list[str], tuple[bool, bool]],
+] = {
     "first-before-short": (
-        "before",
-        "Astro #3",
+        {"before": "Astro #3"},
         {"first": 3},
         ["Astro #5", "Astro #4"],
         (False, False),
     ),
     "first-before-overfetch": (
-        "before",
-        "Astro #3",
+        {"before": "Astro #3"},
         {"first": 1},
         ["Astro #5"],
         (False, True),
     ),
     "last-after-short": (
-        "after",
-        "Astro #1",
+        {"after": "Astro #1"},
         {"last": 3},
         ["Bot #1"],
         (False, False),
     ),
     "last-after-overfetch": (
-        "after",
-        "Astro #2",
+        {"after": "Astro #2"},
         {"last": 1},
         ["Bot #1"],
         (True, False),
     ),
     "first-after": (
-        "after",
-        "Astro #1",
+        {"after": "Astro #1"},
         {"first": 1},
         ["Bot #1"],
         (True, False),
     ),
     "last-before": (
-        "before",
-        "Astro #3",
+        {"before": "Astro #3"},
         {"last": 1},
         ["Astro #4"],
         (True, True),
     ),
     "before-only": (
-        "before",
-        "Astro #3",
+        {"before": "Astro #3"},
         {},
         ["Astro #5", "Astro #4"],
         (False, True),
+    ),
+    "first-after-before-interval": (
+        {"after": "Astro #4", "before": "Bot #2"},
+        {"first": 5},
+        ["Astro #3", "Bot #3", "Astro #2"],
+        (True, False),
+    ),
+    "first-after-before-crossed": (
+        {"after": "Astro #2", "before": "Astro #4"},
+        {"first": 5},
+        [],
+        (True, False),
     ),
 }
 
@@ -498,12 +508,14 @@ def test_root_keyset_mixed_cursor_page_flags_follow_relay(case: str) -> None:
     ``first`` + ``before`` and ``last`` + ``after`` with a short remainder answer
     false and the overfetch rows answer true. A supplied cursor still answers the
     opposite flag: ``after`` on a forward page, ``before`` on a backward page or
-    one with no ``first``.
+    one with no ``first``. Supplied together, ``after`` and ``before`` serve the
+    rows strictly between them, none when they cross.
     """
     _seed_periodicals()
-    argument, title, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
+    cursor_titles, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
     cursors = _cursors_by_title(_root_page(first=8))
-    page = _root_page(**page_arguments, **{argument: cursors[title]})
+    seeks = {argument: cursors[title] for argument, title in cursor_titles.items()}
+    page = _root_page(**page_arguments, **seeks)
     assert _titles(page) == titles
     assert _page_flags(page) == flags
 
@@ -530,14 +542,15 @@ async def test_async_keyset_mixed_cursor_page_flags_follow_relay(case: str) -> N
         return models.Issue.objects.all()
 
     await sync_to_async(_seed_periodicals)()
-    argument, title, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
+    cursor_titles, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
     schema = _issue_holder_schema(_async_resolver)
     full = await _post_async_holder(schema, _HOLDER_MIXED_QUERY, variables={"first": 8})
     cursors = _cursors_by_title(json_at(full, "data", "issues"))
+    seeks = {argument: cursors[title] for argument, title in cursor_titles.items()}
     payload = await _post_async_holder(
         schema,
         _HOLDER_MIXED_QUERY,
-        variables={**page_arguments, argument: cursors[title]},
+        variables={**page_arguments, **seeks},
     )
     assert payload.get("errors") is None, payload
     page = json_at(payload, "data", "issues")
@@ -855,6 +868,28 @@ def test_nested_keyset_after_uniform_value_position_and_pre_seek_totals() -> Non
     assert json_at(empty, "totalCount") == 0
     assert json_at(empty, "pageInfo", "hasPreviousPage") is True
     assert json_at(empty, "pageInfo", "hasNextPage") is False
+
+
+@pytest.mark.django_db
+def test_nested_keyset_counted_last_page_has_no_next_page() -> None:
+    """A counted page ending its partition answers ``hasNextPage`` false beside a larger total.
+
+    The page's row numbers restart past the cursor, so its last one is compared
+    with the rows past the cursor, never with the pre-seek ``totalCount``.
+    """
+    _seed_periodicals()
+    cursor = json_at(_nested_by_periodical(first=4), "Astronomy Weekly", "pageInfo", "endCursor")
+
+    by_name = _nested_by_periodical(first=2, after=cursor)
+
+    assert [
+        (
+            _titles(by_name[name]),
+            json_at(by_name[name], "totalCount"),
+            json_at(by_name[name], "pageInfo", "hasNextPage"),
+        )
+        for name in ("Astronomy Weekly", "Botany Monthly")
+    ] == [(["Astro #1"], 5, False), (["Bot #2", "Bot #1"], 3, False)]
 
 
 @pytest.mark.django_db

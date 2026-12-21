@@ -246,24 +246,27 @@ def test_snapshot_detaches_lists_preserving_error_identity(count: int) -> None:
     assert snapshot.errors == expected
 
 
-async def test_drain_cancels_the_settled_sibling_and_outlasts_its_owner_cancellation() -> None:
+async def test_drain_cancels_every_settled_sibling_and_outlasts_its_owner_cancellation() -> None:
     release = asyncio.Event()
-    ended: list[bool] = []
+    ended: list[str] = []
 
-    async def sibling() -> list[object]:
+    async def sibling(name: str) -> list[object]:
         try:
             _ = await release.wait()
         finally:
-            ended.append(True)
+            ended.append(name)
         return []
 
-    settling: list[asyncio.Future[list[object]]] = [asyncio.ensure_future(sibling())]
+    settling: list[asyncio.Future[list[object]]] = [
+        asyncio.ensure_future(sibling("first")),
+        asyncio.ensure_future(sibling("second")),
+    ]
     draining = asyncio.create_task(completion.drain_settling(settling))
     await asyncio.sleep(0)
     _ = draining.cancel()
     with pytest.raises(asyncio.CancelledError):
         await draining
-    assert ended == [True]
+    assert sorted(ended) == ["first", "second"]
     assert settling == []
 
 
