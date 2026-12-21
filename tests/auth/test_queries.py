@@ -5,14 +5,14 @@ The ``current_user`` residue a live fakeshop request cannot drive: the
 its pre-bind ``register_subsystem_clear`` row), the surface-keyed
 current-user-only bind (its no-``UserType`` arm + no orphan payloads), the
 one-declaration conflict error, the sync/async dispatch counting, the
-mapping-context request shape, the absent-user arms (the Channels adapter
-shape, a lazy ``None``, a custom actor), the bare-string ``directives``
-rejection, the gated-anonymous ``GraphQLError`` and its exact denial string,
-a raising ``is_authenticated``'s propagation, and the async lazy-user forcing inside the one
+mapping-context request shape, the Channels adapter's absent user, the
+bare-string ``directives`` rejection, the gated-anonymous ``GraphQLError`` and
+its exact denial string, and the async lazy-user forcing inside the one
 ``sync_to_async`` boundary. The live ``me`` behavior (authenticated /
-anonymous / no-``AuthenticationMiddleware`` / hide-everyone ``get_queryset``
-skip / ``me: UserType`` SDL / unplanned relation under ``strictness="raise"``)
-is earned in
+anonymous / no-``AuthenticationMiddleware`` / planted actors read as anonymous
+or raising to the error policy / hide-everyone ``get_queryset`` skip /
+``me: UserType`` SDL / unplanned relation under ``strictness="raise"``) is
+earned in
 ``examples/fakeshop/test_query/test_auth_api.py``.
 """
 
@@ -219,16 +219,16 @@ def test_me_accepts_a_regular_mapping_context_with_a_django_request() -> None:
 
 
 @pytest.mark.django_db
-def test_me_is_null_not_a_crash_when_the_request_user_is_absent() -> None:
-    """An absent request user is anonymous -> ``null``, never a ``'NoneType'`` crash.
+def test_me_is_null_when_a_channels_adapter_carries_no_user() -> None:
+    """A Channels adapter with no user is anonymous -> ``null``, never a ``'NoneType'`` crash.
 
     ``request.user`` is ``None`` for a Strawberry-Channels
     ``ChannelsRequestAdapter`` whose scope carries no
     ``AuthMiddlewareStack``-populated user (spec-041's supported adapter shape;
-    ``tests/utils/test_permissions.py`` pins ``.user`` -> ``None`` there).
-    The no-``AuthenticationMiddleware`` Django HTTP arm lives in
-    ``examples/fakeshop/test_query/test_auth_api.py``. Remaining arms here are
-    the Channels adapter plus actor shapes a live request cannot mint.
+    ``tests/utils/test_permissions.py`` pins ``.user`` -> ``None`` there);
+    fakeshop mounts no Channels consumer. The HTTP arms (no
+    ``AuthenticationMiddleware``, and every actor a consumer middleware plants) live in
+    ``examples/fakeshop/test_query/test_auth_api.py``.
     """
     schema = _me_schema()
 
@@ -241,50 +241,6 @@ def test_me_is_null_not_a_crash_when_the_request_user_is_absent() -> None:
     assert channels.errors is None, channels.errors
     assert channels.data is not None
     assert channels.data["me"] is None
-
-    # A SimpleLazyObject returning None (lazy unauthenticated user resolving to None).
-    lazy_none = RequestFactory().post("/graphql/")
-    # basedpyright: the non-user object planted on request.user is the hostile input under
-    # test; django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    lazy_none.user = SimpleLazyObject(lambda: None)  # pyright: ignore[reportAttributeAccessIssue]
-    lazy_none_res = schema.execute_sync(_ME_Q, context_value=lazy_none)
-    assert lazy_none_res.errors is None, lazy_none_res.errors
-    assert lazy_none_res.data is not None
-    assert lazy_none_res.data["me"] is None
-
-    # A custom actor object without is_authenticated attribute.
-    custom_actor = RequestFactory().post("/graphql/")
-    # basedpyright: the non-user object planted on request.user is the hostile input under
-    # test; django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    custom_actor.user = object()  # pyright: ignore[reportAttributeAccessIssue]
-    custom_res = schema.execute_sync(_ME_Q, context_value=custom_actor)
-    assert custom_res.errors is None, custom_res.errors
-    assert custom_res.data is not None
-    assert custom_res.data["me"] is None
-
-
-@pytest.mark.django_db
-def test_a_raising_is_authenticated_propagates_to_the_error_policy() -> None:
-    """The user model's ``is_authenticated`` is consumer behaviour: its exception propagates.
-
-    It is never collapsed to anonymous ``null``; the field errors, and the
-    schema's error policy masks the unexpected exception on the wire.
-    """
-
-    class RaisingIsAuth:
-        @property
-        def is_authenticated(self) -> bool:
-            raise ValueError("is_authenticated failed")
-
-    schema = _me_schema()
-    req = RequestFactory().post("/graphql/")
-    # basedpyright: the non-user object planted on request.user is the input under test;
-    # django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    req.user = RaisingIsAuth()  # pyright: ignore[reportAttributeAccessIssue]
-    res = schema.execute_sync(_ME_Q, context_value=req)
-    assert res.errors is not None
-    assert res.errors[0].message == "An unexpected error occurred."
-    assert res.errors[0].path == ["me"]
 
 
 def test_current_user_bare_string_directives_raise_configuration_error() -> None:

@@ -1278,8 +1278,9 @@ so the two fields cannot drift. It returns:
   [`DjangoType`][glossary-djangotype], when the request carries an authenticated
   actor;
 - `null` otherwise, never an error: every shape that definition reads as anonymous
-  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations], whose docstring
-  is the classification table), a request with **no `user` attribute at all**
+  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations] over
+  [`utils/sessions.py::is_authenticated_actor`][utils-sessions], whose docstrings are the
+  classification table), a request with **no `user` attribute at all**
   included. It is a classification, not a guard: a `DatabaseError` from forcing the
   lazy user propagates, so a real store outage is never disguised as an anonymous read.
 
@@ -1761,7 +1762,7 @@ Rationale companion: [Decision 12][rationale-d12].
 | Slice | Files | Tests |
 | --- | --- | --- |
 | 1 — auth substrate + `login` / `logout`, earned live | `auth/__init__.py` (the four re-exports), [`auth/mutations.py`][auth-mutations] (`login_mutation` / `logout_mutation`, the `_make_permission_holder` holders reusing `check_permission` / `authorize_or_raise` by call, the declaration ledger and its full-clear-only [`register_subsystem_clear`][registry] row, `bind_auth_mutations()`, the `_make_auth_field` dispatcher, the split sync / async session bodies and their Channels twins), [`auth/sessions.py`][auth-sessions] (`classify_transport`, `require_session`, `scope_session_lock`, the capability predicates), [`types/finalizer.py`][types-finalizer] (the `loaded_attr` reach to `bind_auth_mutations()` after the pre-bind reset loop, before `bind_mutations()`), `examples/fakeshop/apps/accounts/` (the schema-only app: `UserType` over `auth.User`, the auth `Query` / `Mutation`), [`config/schema.py`][config-schema] + [`config/settings.py`][config-settings] (compose + install the app), [`schema_reload.py`][schema-reload] (the `"apps.accounts.schema"` `_PROJECT_APP_SCHEMA_MODULES` row) | **Primary: `test_query/test_auth_api.py`** (login happy path + session cookie, the session-key branches, the failed-login envelope classes, logout round trip + anonymous logout, the sessionless refusals, CSRF, the complete-reload fixture). **Internals: `tests/auth/test_mutations.py`** (ledger lifecycle, bind arms, post-finalize raise, dispatch spies, async-permission `SyncMisuseError`, gate variants on throwaway schemas, session-store failure injection, the Channels / WebSocket transport) + **`tests/auth/test_sessions.py`** (classification, capability, the per-scope lock) |
-| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and `resolve_sync` override, the password-aware `_register_decode_step` / `_register_write_step` pair over `run_write_pipeline_sync`), `auth/queries.py` (`current_user`, its holder, the `CurrentUserAlias` namespace trio and its pre-bind `register_subsystem_clear` row), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the anonymity classification, gated `me`) |
+| 2 — `register` + `current_user`, earned live | [`auth/mutations.py`][auth-mutations] (`register_mutation`, `derive_register_fields`, the cached `Register` rider with its `RegisterInput` name seam and `resolve_sync` override, the password-aware `_register_decode_step` / `_register_write_step` pair over `run_write_pipeline_sync`), `auth/queries.py` (`current_user`, its holder, the `CurrentUserAlias` namespace trio and its pre-bind `register_subsystem_clear` row), the shared seams it rides in [`mutations/inputs.py`][mutations-inputs] (the `EXCLUDED` kind via `mutation_input_field_specs(…, excluded_attrs=…)`) and [`mutations/resolvers.py`][mutations-resolvers] (the four-tuple `_model_decode_step`), `examples/fakeshop/apps/accounts/schema.py` (`register` + `me`) | **Primary: `test_query/test_auth_api.py`** (register → login → `me` → logout round trip with hashed storage, duplicate-username / weak-password / surrogate / decode-failure envelopes, anonymous `me: null`, the anonymity classification, the SDL shapes, the async mount, the strictness holder). **Internals: `tests/auth/test_mutations.py` + `tests/auth/test_queries.py`** (factory cache identity, reload-idempotence, the register / current-user arms, `derive_register_fields`, the exclusion seam, decode / write defense-in-depth, a register over a username-keyed user model raced by a competing account, alias lifecycle, the Channels adapter's absent user, gated `me`) |
 | 3 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
 The small footprint is the dividend of riding the foundation: no new
@@ -2124,6 +2125,12 @@ auth test hand-rolls a `User` outside the seed helper.
 - the sessionless refusals: `login` / `logout` with no session middleware raise the
   error naming both middleware stacks; `logout` / `me` without
   `AuthenticationMiddleware` read as anonymous;
+- the shared anonymity definition's classification table
+  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations] over
+  [`utils/sessions.py::is_authenticated_actor`][utils-sessions]), read by `me` and
+  `logout`'s `ok` off an actor a consumer middleware plants on the request: each
+  anonymous shape, a truthy non-bool flag, and a raising `is_authenticated` that
+  propagates to the error policy, for `logout` before any session teardown;
 - anonymous `me: null`; `login` / `me` returning the session actor even when
   `UserType.get_queryset` hides everyone (the actor-not-lookup rule,
   [Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset));
@@ -2232,11 +2239,8 @@ schemas (below).
   **including an async `me` under a permission gate whose `instance=request.user`
   argument forces the lazy object inside the boundary, asserting no
   `SynchronousOnlyOperation` leaks**;
-- the shared anonymity definition's classification table
-  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations]), pinned for `me`
-  in `tests/auth/test_queries.py` and for `logout`'s `ok` in
-  `tests/auth/test_mutations.py`, where a raising `is_authenticated` propagates before
-  any session teardown;
+- the Channels adapter's absent user reading as an anonymous `me: null`
+  (`tests/auth/test_queries.py`);
 - **the transport contract**
   ([Decision 11](#decision-11--transport-contract-classify-first-refuse-a-transport-that-cannot-honour-the-surface-truthfully)),
   in `tests/auth/test_sessions.py` for the classification / capability layer and in

@@ -184,13 +184,9 @@
 "tests/auth/test_mutations.py::test_auth_permission_holder_head_is_sealed" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_mutations.py::test_derive_register_fields_rejects_unknown_names_via_editable_input_fields" = { reportArgumentType = 1 }
 "tests/auth/test_mutations.py::test_gate_introspecting_the_mutation_object_raises_on_the_model_less_fields.ModelIntrospectingGate.has_permission" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1 }
-"tests/auth/test_mutations.py::test_logout_propagates_a_raising_is_authenticated_before_any_teardown" = { reportAttributeAccessIssue = 1 }
-"tests/auth/test_mutations.py::test_logout_with_lazy_none_or_modeless_actor_is_anonymous" = { reportAttributeAccessIssue = 2 }
 "tests/auth/test_mutations.py::test_sealed_holder_rebind_message_names_the_holder" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_mutations.py::test_the_logout_teardown_holds_both_locks_in_the_documented_order.observing_logout" = { reportArgumentType = 1 }
-"tests/auth/test_queries.py::test_a_raising_is_authenticated_propagates_to_the_error_policy" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_queries.py::test_async_gated_me_forces_the_lazy_user_inside_the_one_sync_boundary" = { reportAttributeAccessIssue = 1 }
-"tests/auth/test_queries.py::test_me_is_null_not_a_crash_when_the_request_user_is_absent" = { reportAttributeAccessIssue = 2 }
 "tests/extensions/test_debug.py::_as_connection" = { reportReturnType = 1 }
 "tests/extensions/test_debug.py::test_a_nan_duration_costs_only_its_own_row_and_the_rest_keep_their_order._InjectingQuery.ok" = { reportArgumentType = 1 }
 "tests/extensions/test_debug.py::test_a_non_bool_acknowledgement_is_refused_at_construction" = { reportArgumentType = 1 }

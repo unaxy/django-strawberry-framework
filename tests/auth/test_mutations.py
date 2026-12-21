@@ -54,17 +54,15 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.sessions.backends.base import SessionBase, UpdateError
 from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
-from django.contrib.sessions.middleware import SessionMiddleware
 from django.contrib.sessions.models import Session
 from django.db import connection
 from django.db import models as djmodels
 from django.db.models.signals import pre_save
 from django.dispatch import Signal
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import re_path
-from django.utils.functional import SimpleLazyObject
 from strawberry import relay
 from strawberry.channels import GraphQLHTTPConsumer, GraphQLWSConsumer
 from strawberry.types import ExecutionResult
@@ -708,72 +706,6 @@ def test_logout_only_schema_binds_with_no_user_type_and_no_orphan_payloads() -> 
     assert "LogoutPayload" in _materialized_names
     assert "LoginPayload" not in _materialized_names
     assert "logout" in str(schema)
-
-
-@pytest.mark.django_db
-def test_logout_with_lazy_none_or_modeless_actor_is_anonymous() -> None:
-    """Actor shapes with no ``is_authenticated`` classify logout as anonymous ``ok: false``.
-
-    A live ``/graphql/`` request always carries ``AuthenticationMiddleware``'s
-    ``AnonymousUser`` or a real user; these shapes (a ``SimpleLazyObject``
-    resolving to ``None``, a bare ``object()``) have no HTTP equivalent. The
-    session-only-no-auth-middleware arm lives in
-    ``examples/fakeshop/test_query/test_auth_api.py``.
-    """
-
-    @strawberry.type
-    class Mutation:
-        logout = logout_mutation()
-
-    schema = _finalize_schema(Mutation)
-
-    lazy_req = RequestFactory().post("/graphql/")
-    SessionMiddleware(lambda _request: HttpResponse()).process_request(lazy_req)
-    # basedpyright: the non-user object planted on request.user is the hostile input under
-    # test; django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    lazy_req.user = SimpleLazyObject(lambda: None)  # pyright: ignore[reportAttributeAccessIssue]
-    lazy_res = schema.execute_sync(_LOGOUT_Q, context_value=lazy_req)
-    assert lazy_res.errors is None, lazy_res.errors
-    assert lazy_res.data is not None
-    assert lazy_res.data["logout"] == {"ok": False, "errors": []}
-
-    custom_req = RequestFactory().post("/graphql/")
-    SessionMiddleware(lambda _request: HttpResponse()).process_request(custom_req)
-    # basedpyright: the non-user object planted on request.user is the hostile input under
-    # test; django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    custom_req.user = object()  # pyright: ignore[reportAttributeAccessIssue]
-    custom_res = schema.execute_sync(_LOGOUT_Q, context_value=custom_req)
-    assert custom_res.errors is None, custom_res.errors
-    assert custom_res.data is not None
-    assert custom_res.data["logout"] == {"ok": False, "errors": []}
-
-
-class _RaisingIsAuthenticatedUser:
-    """A user-like actor whose ``is_authenticated`` property raises."""
-
-    @property
-    def is_authenticated(self) -> bool:
-        raise TypeError("is_authenticated failed")
-
-
-@pytest.mark.django_db
-def test_logout_propagates_a_raising_is_authenticated_before_any_teardown() -> None:
-    """The actor's ``is_authenticated`` is consumer behaviour: its exception propagates.
-
-    The ``ok`` capture reads it before any session mutation, so the raise ends the
-    field with the original error, no success payload, and the session untouched.
-    """
-    schema = _login_logout_schema()
-    request = _session_request()
-    # basedpyright: the non-user object planted on request.user is the input under test;
-    # django-stubs types the slot as AbstractBaseUser | AnonymousUser
-    request.user = _RaisingIsAuthenticatedUser()  # pyright: ignore[reportAttributeAccessIssue]
-    request.session["logout_residue"] = "must survive"
-    request.session.save()
-    res = schema.execute_sync(_LOGOUT_Q, context_value=request)
-    assert res.errors is not None
-    assert isinstance(res.errors[0].original_error, TypeError)
-    assert request.session.get("logout_residue") == "must survive"
 
 
 def test_login_only_bind_emits_no_orphan_logout_payload() -> None:

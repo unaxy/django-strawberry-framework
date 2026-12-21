@@ -15,7 +15,10 @@ request itself (or ``{"request": request}``).
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
 ``login { node }`` is the ``OptimizerError`` on the wire; shipped ``UserType``
-has no relation field.
+has no relation field. A ``MIDDLEWARE`` override naming ``PlantedActorMiddleware``
+plants a consumer's own actor object on the request, so ``logout { ok }`` and ``me``
+show which actors count as anonymous and that a raising ``is_authenticated`` reaches
+the error policy before any session teardown.
 
 Per AGENTS.md, every test's first line seeds via ``create_users(N)`` - including
 the register / anonymous-``me`` cases, which still seed first and then exercise
@@ -44,6 +47,7 @@ from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.urls import clear_url_caches, path
+from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     async_schema_view,
@@ -509,6 +513,129 @@ def test_logout_round_trip_and_anonymous_logout() -> None:
     anonymous = _graphql_data(_LOGOUT, client=anonymous_client)["logout"]
     assert anonymous == {"ok": False, "errors": []}
     assert "logout_residue" not in anonymous_client.session
+
+
+class _FlagActor:
+    """An actor whose ``is_authenticated`` is a plain, non-bool value."""
+
+    def __init__(self, flag: int) -> None:
+        self.is_authenticated: int = flag
+
+
+class _RaisingActor:
+    """An actor whose ``is_authenticated`` read raises ``error``."""
+
+    def __init__(self, error: type[Exception]) -> None:
+        self._error: type[Exception] = error
+
+    @property
+    def is_authenticated(self) -> bool:
+        raise self._error("is_authenticated failed")
+
+
+#: Actors that count as anonymous, by the name a session plants them under.
+_ANONYMOUS_ACTORS: dict[str, object] = {
+    "none": None,
+    "lazy-none": SimpleLazyObject(lambda: None),
+    "no-flag": object(),
+    "falsy-flag": _FlagActor(0),
+    "attribute-error": _RaisingActor(AttributeError),
+}
+_PLANTED_ACTORS: dict[str, object] = {
+    **_ANONYMOUS_ACTORS,
+    "truthy-flag": _FlagActor(1),
+    "value-error": _RaisingActor(ValueError),
+}
+_PLANTED_ACTOR_KEY = "planted_actor"
+_PLANTED_ACTOR_MIDDLEWARE = {
+    "MIDDLEWARE": [*middleware(), "test_auth_api.PlantedActorMiddleware"],
+}
+
+
+class PlantedActorMiddleware:
+    """Replaces ``request.user`` with the actor the session's ``planted_actor`` key names.
+
+    A consumer's authentication middleware may install any object as the actor. Named
+    as a settings string (``test_query/`` is on ``pythonpath``), after Django's own.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]) -> None:
+        """Keep the next handler in the chain."""
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        vars(request)["user"] = _PLANTED_ACTORS[request.session[_PLANTED_ACTOR_KEY]]
+        return self.get_response(request)
+
+
+def _planted_actor_client(actor: str) -> Client:
+    """A client whose stored session names the planted ``actor``."""
+    client = Client()
+    session = client.session
+    session[_PLANTED_ACTOR_KEY] = actor
+    session.save()
+    return client
+
+
+@pytest.mark.django_db
+def test_logout_ok_is_true_for_a_planted_actor_with_a_truthy_flag() -> None:
+    """``ok`` reads ``is_authenticated`` by truthiness: ``1`` is an authenticated actor."""
+    create_users(1)
+    with override_settings(**_PLANTED_ACTOR_MIDDLEWARE):
+        payload = _graphql_data(_LOGOUT, client=_planted_actor_client("truthy-flag"))
+    assert payload == {"logout": {"ok": True, "errors": []}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("actor", list(_ANONYMOUS_ACTORS))
+def test_logout_ok_is_false_for_a_planted_actor_read_as_anonymous(actor: str) -> None:
+    """No actor, no ``is_authenticated`` (an ``AttributeError`` included) and a falsy one: not ``ok``."""
+    create_users(1)
+    with override_settings(**_PLANTED_ACTOR_MIDDLEWARE):
+        payload = _graphql_data(_LOGOUT, client=_planted_actor_client(actor))
+    assert payload == {"logout": {"ok": False, "errors": []}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("actor", list(_ANONYMOUS_ACTORS))
+def test_me_is_null_for_a_planted_actor_read_as_anonymous(actor: str) -> None:
+    """``me`` shares ``logout``'s anonymity read: each anonymous actor is ``null``, not an error."""
+    create_users(1)
+    with override_settings(**_PLANTED_ACTOR_MIDDLEWARE):
+        payload = _graphql_data(_ME, client=_planted_actor_client(actor))
+    assert payload == {"me": None}
+
+
+@pytest.mark.django_db
+def test_logout_propagates_a_raising_is_authenticated_before_any_teardown() -> None:
+    """A ``ValueError`` from ``is_authenticated`` is not anonymity: the error policy masks it.
+
+    ``ok`` is read before any session mutation, so the stored session, the key naming
+    the actor included, survives the failed logout.
+    """
+    create_users(1)
+    with override_settings(**_PLANTED_ACTOR_MIDDLEWARE):
+        client = _planted_actor_client("value-error")
+        payload = graphql_payload(_LOGOUT, client=client)
+    assert payload["data"] is None, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [("An unexpected error occurred.", ["logout"])], payload
+    assert client.session.get(_PLANTED_ACTOR_KEY) == "value-error"
+
+
+@pytest.mark.django_db
+def test_me_propagates_a_raising_is_authenticated_to_the_error_policy() -> None:
+    """A ``ValueError`` from ``is_authenticated`` is a masked error on ``me``, never a bare ``null``."""
+    create_users(1)
+    with override_settings(**_PLANTED_ACTOR_MIDDLEWARE):
+        payload = graphql_payload(_ME, client=_planted_actor_client("value-error"))
+    assert payload["data"] == {"me": None}, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [("An unexpected error occurred.", ["me"])], payload
 
 
 @pytest.mark.django_db

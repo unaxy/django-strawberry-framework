@@ -469,22 +469,10 @@ def _authenticated_actor_or_none(request: object) -> _User | None:
     """Return the request's authenticated actor, or ``None`` when anonymous.
 
     The ONE anonymity definition the session-auth surfaces share (spec-040
-    Decision 5 / Decision 7). ``logout``'s ``ok`` flag and ``current_user``'s
-    nullable return both derive from this result (``actor is not None`` / the
-    actor itself) so the classification cannot drift between the two fields.
-
-    Anonymous: a request with no ``user`` attribute (SessionMiddleware without
-    AuthenticationMiddleware; ``getattr``'s default reads an ``AttributeError``
-    from that read as the attribute being absent), and every user
-    ``utils/sessions.py::is_authenticated_actor`` classifies as anonymous - a
-    ``None`` user (a Channels adapter whose scope carries no auth-middleware user),
-    a user with no ``is_authenticated`` attribute, and a falsy ``is_authenticated``.
-    That predicate is the classification the WebSocket revalidation applies too;
-    this helper adds only the request read and the returned actor.
-
-    Anything else the attribute reads or the truthiness test raises propagates to
-    the schema's error policy like any other consumer behaviour, and never
-    classifies the request as anonymous.
+    Decision 5 / Decision 7): ``logout``'s ``ok`` and ``current_user``'s nullable
+    return both derive from it. Anonymous: a request with no ``user`` attribute
+    (SessionMiddleware without AuthenticationMiddleware; ``getattr``'s default),
+    or a user ``utils/sessions.py::is_authenticated_actor`` reads as anonymous.
     """
     user: object = getattr(request, "user", None)
     # The auth middleware's ``user`` is the ``AUTH_USER_MODEL`` instance or
