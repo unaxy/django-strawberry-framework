@@ -12,12 +12,12 @@ connection pipeline and HTTP view. Its fixture table lifecycle remains explicit.
 
 A consumer ``get_queryset`` order is the page's effective order too: a JSON
 column is refused by name, and a relation itself, a related path through an
-optional or multivalued relation or an annotation alias as no anchorable column,
-beside controls ordering the same holders by a scalar column, annotated or not. On
-a multi-table child the primary key is the parent link: the pk tiebreaker the
-connection appends, and a ``pk`` term, page as that column, and a relation primary
-key declared in ``Meta.cursor_field`` as ``pk`` or by its attname (a parent link,
-a one-to-one key) anchors the declared order.
+optional or multivalued relation or a ``GenericForeignKey``, or an annotation alias
+as no anchorable column, beside controls ordering the same holders by a scalar
+column, annotated or not. On a multi-table child the primary key is the parent link:
+the pk tiebreaker the connection appends, and a ``pk`` term, page as that column, and
+a relation primary key declared in ``Meta.cursor_field`` as ``pk`` or by its attname
+(a parent link, a one-to-one key) anchors the declared order.
 """
 
 import datetime
@@ -33,10 +33,12 @@ from apps.library.models import (
     Patron,
     PatronProfile,
     Periodical,
+    TaggedItem,
 )
 from apps.scalars.models import ScalarSpecimen
+from django.contrib.contenttypes.models import ContentType
 from django.db import connection
-from django.db.models import Count, Model, QuerySet
+from django.db.models import Count, F, Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -296,7 +298,7 @@ def test_foreign_object_keyset_order_seeks_over_all_scalar_carriers() -> None:
 def _hook_ordered_keyset_schema(
     model: type[Model],
     fields: tuple[str, ...],
-    hook_order: tuple[str, ...],
+    hook_order: tuple[str | F, ...],
     *,
     annotations: Mapping[str, Count] | None = None,
 ) -> DjangoSchema:
@@ -635,6 +637,35 @@ def test_keyset_hook_order_by_a_relation_itself_is_refused() -> None:
     payload = _post(
         _hook_ordered_keyset_schema(Issue, ("id", "title"), ("periodical", "id")),
         "{ rows(first: 1) { edges { node { title } } } }",
+    )
+    assert payload["data"] is None, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [(_UNANCHORED_ORDER_REFUSAL, ["rows"])]
+
+
+@pytest.mark.django_db
+def test_keyset_hook_order_through_a_generic_foreign_key_is_refused() -> None:
+    """A path through a ``GenericForeignKey`` names no column a cursor can carry.
+
+    Django's ``order_by`` refuses the string spelling at the call; an ``F()`` is not
+    resolved until the query compiles, so the hook returns it and the keyset boundary
+    refuses it by the same message as any other unanchorable entry.
+    """
+    periodical = Periodical.objects.create(name="public")
+    TaggedItem.objects.create(
+        tag="kept",
+        content_type=ContentType.objects.get_for_model(Periodical),
+        object_id=periodical.pk,
+    )
+    payload = _post(
+        _hook_ordered_keyset_schema(
+            TaggedItem,
+            ("id", "tag"),
+            (F("content_object__name"), "id"),
+        ),
+        "{ rows(first: 1) { edges { node { tag } } } }",
     )
     assert payload["data"] is None, payload
     assert [

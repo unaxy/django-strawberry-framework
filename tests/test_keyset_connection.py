@@ -25,18 +25,20 @@ The private contracts in this module include:
   (``test_nested_keyset_backward_falls_back_per_parent_with_same_cursors``).
 - ``_keyset_order_state`` derivation (``plans.py::effective_cursor_state``)
   with hand-built states: column-object reuse. The expression, NULLS-positioned,
-  nullable-column, JSON-column, optional-or-multivalued related-path and
-  annotation-alias refusals are live through a consumer ``get_queryset`` order
+  nullable-column, JSON-column, relation-itself, optional-or-multivalued
+  related-path, generic-foreign-key and annotation-alias refusals are live
+  through a consumer ``get_queryset`` order
   (``test_unanchorable_hook_order_raises_the_root_keyset_error_nested``,
   ``test_nullable_hook_order_column_raises_the_root_keyset_error_nested``,
   ``test_keyset_order_terms_api.py::test_keyset_hook_order_by_a_json_column_is_refused``,
   ``test_keyset_order_terms_api.py::test_keyset_hook_order_through_an_optional_or_multivalued_relation_is_refused``,
+  ``test_keyset_order_terms_api.py::test_keyset_hook_order_by_a_relation_itself_is_refused``,
+  ``test_keyset_order_terms_api.py::test_keyset_hook_order_through_a_generic_foreign_key_is_refused``,
   ``test_keyset_order_terms_api.py::test_keyset_hook_order_by_an_annotation_alias_is_refused``),
   and related-path acceptance too
   (``test_root_keyset_order_by_related_path_seeks_via_annotation``).
-- Pure ``plans.py`` helper ``_resolve_order_path_field``
-  (including detached / virtual fields, and the ``LendingDesk.venue_ptr``
-  parent link no keyset type orders through).
+- Pure ``plans.py`` helper ``_resolve_order_path_field``, the
+  ``LendingDesk.venue_ptr`` parent link spelled as an explicit hop included.
 - Nested-planner ``_keyset_window_slice_from_arguments`` returning ``None`` /
   ``UnwindowableConnection`` (the walker swallows those internally). Live
   nested first/after/last rows pin the consumer consequence.
@@ -421,121 +423,37 @@ def test_related_keyset_order_state_names_the_identity_paths(spelling: str) -> N
     assert [column.name for column in columns] == ["periodical__name", "number"]
 
 
-def _resolved_name(model: type[Model], path: str) -> str:
-    """Resolve ``path`` on ``model`` and return the terminal field's name, failing on ``None``."""
-    field = _resolve_order_path_field(model, path)
-    assert field is not None
-    return field.name
-
-
 @pytest.mark.parametrize(
-    (
-        "model",
-        "path",
-        "expected_name",
-        "shape",
-    ),
+    ("model", "path", "expected_name"),
     [
-        (
-            Issue,
-            "number",
-            "number",
-            "real",
-        ),
-        (
-            Issue,
-            "pk",
-            "id",
-            "real",
-        ),
-        (
-            Issue,
-            "periodical__name",
-            "name",
-            "real",
-        ),
-        (
-            Issue,
-            "nope",
-            None,
-            "real",
-        ),
-        (
-            Issue,
-            "periodical",
-            "periodical",
-            "real",
-        ),
-        (
-            Issue,
-            "title__x",
-            None,
-            "real",
-        ),
-        (
-            Patron,
-            "card__barcode",
-            None,
-            "real",
-        ),
-        (
-            Patron,
-            "loans__note",
-            None,
-            "real",
-        ),
-        (
-            Issue,
-            "relation__value",
-            None,
-            "detached",
-        ),
+        (Issue, "number", "number"),
+        (Issue, "pk", "id"),
+        (Issue, "periodical__name", "name"),
+        (LendingDesk, "venue_ptr__name", "name"),
+        (Issue, "nope", None),
+        (Issue, "title__x", None),
+        (Patron, "card__barcode", None),
+        (Patron, "loans__note", None),
     ],
     ids=[
         "local-column",
         "pk-alias",
         "required-related-column",
+        "parent-link-column",
         "missing-column",
-        "relation-terminal",
         "through-scalar",
         "optional-reverse-one",
         "reverse-many",
-        "detached-relation",
     ],
 )
 def test_resolve_order_path_field_arms(
-    monkeypatch: pytest.MonkeyPatch,
     model: type[Model],
     path: str,
     expected_name: str | None,
-    shape: str,
 ) -> None:
     """Each arm resolves the order path to its terminal field, or ``None`` where it may not order."""
-    if shape != "real":
-        field = SimpleNamespace(
-            is_relation=shape == "detached",
-            auto_created=False,
-            many_to_many=False,
-            one_to_many=False,
-            null=False,
-            concrete=True,
-            related_model=None,
-        )
-
-        def _field(_name: str) -> object:
-            return field
-
-        monkeypatch.setattr(model._meta, "get_field", _field)
     resolved = _resolve_order_path_field(model, path)
     assert (resolved.name if resolved is not None else None) == expected_name
-
-
-def test_resolve_order_path_field_accepts_mti_parent_link() -> None:
-    """A concrete auto-created parent link is a safe non-null forward hop."""
-    parent_link = LendingDesk._meta.pk
-    assert parent_link.name == "venue_ptr"
-
-    assert _resolved_name(LendingDesk, "venue_ptr__name") == "name"
 
 
 # =============================================================================
