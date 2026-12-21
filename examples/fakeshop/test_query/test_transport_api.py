@@ -105,7 +105,6 @@ from strawberry.file_uploads import Upload
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import DjangoSchema, strawberry_config
-from django_strawberry_framework._boundary_ordering import _BOUNDARY_MARKER
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.utils._narrowing import call_method, require_instance
@@ -3414,8 +3413,8 @@ def test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount() -> N
     entry is installed, it precedes the CSRF entry, and the callback the URL resolver
     hands ``process_view`` for the real ``/graphql/`` mount is one the middleware
     actually recognizes. ``ensure_csrf_cookie`` wraps that mount, so the third fact
-    is also the assertion that ``functools.wraps`` carries BOTH ordering marks
-    through a real decorator rather than only the exemption.
+    is also the assertion that ``functools.wraps`` carries the boundary marker and
+    Django's ``as_view`` bookkeeping through a real decorator.
     """
     chain = middleware()
     boundary = (
@@ -3430,12 +3429,9 @@ def test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount() -> N
     )
 
     callback = resolve("/graphql/").func
-    assert getattr(callback, _BOUNDARY_MARKER, False), (
-        "the real mount's callback lost the boundary marker, so the chain would "
-        "decline it and fall back to the view-local arrangement"
-    )
     assert _package_view_instance(callback) is not None, (
-        "the middleware no longer recognizes the real mount"
+        "the middleware no longer recognizes the real mount, so the chain would "
+        "decline it and fall back to the view-local arrangement"
     )
 
 

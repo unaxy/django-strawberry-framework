@@ -107,13 +107,14 @@ from typing_extensions import override
 import django_strawberry_framework
 from django_strawberry_framework import views as views_module
 from django_strawberry_framework._boundary_ordering import (
-    _BOUNDARY_ENFORCED,
     _BOUNDARY_MARKER,
     _BOUNDARY_METHOD,
     _BOUNDARY_MOUNT,
     _BOUNDARY_PREPARED_VIEW,
     _CSRF_ORDERING_EXEMPTION,
     _boundary_middleware_request,
+    boundary_enforced,
+    stamp_boundary_enforced,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -2321,7 +2322,7 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
 
         @override
         def run(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-            seen.append((getattr(request, _BOUNDARY_ENFORCED, False), request.body))
+            seen.append((boundary_enforced(request), request.body))
             return call_forwarded(super().run, (request, *args), kwargs)
 
     with _chain(_ORDERED_CHAIN):
@@ -2369,18 +2370,16 @@ def test_middleware_ignores_a_callback_without_a_mount_handoff() -> None:
         middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
         assert middleware.process_view(request, Callback(), (), {}) is None
 
-    assert getattr(request, _BOUNDARY_ENFORCED) is True
+    assert boundary_enforced(request) is True
     assert not hasattr(request, _BOUNDARY_PREPARED_VIEW)
 
 
 def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
     """Preparing the shared instance cannot bypass ``View.as_view``'s setup call.
 
-    An absent ``setup`` remains valid for the protocol's minimal boundary-only
-    foreign callback, but an existing non-callable attribute is a different state:
-    Django calls it and raises. The package callback without the chain and the
-    middleware preparation must therefore fail the same way, before either can
-    dispatch or stamp the request.
+    A non-callable ``setup`` shadows Django's own, and Django calls it and raises.
+    The package callback without the chain and the middleware preparation must
+    therefore fail the same way, before either can dispatch or stamp the request.
     """
 
     def request() -> WSGIRequest:
@@ -2400,7 +2399,7 @@ def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
         with pytest.raises(TypeError, match="not callable"):
             middleware.process_view(prepared_request, _NON_CALLABLE_SETUP_CALLBACK, (), {})
 
-    assert getattr(prepared_request, _BOUNDARY_ENFORCED, False) is False
+    assert boundary_enforced(prepared_request) is False
 
 
 def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup() -> None:
@@ -2565,14 +2564,14 @@ async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_ca
     ``CsrfViewMiddleware.process_view`` consults, and the three of them inside the
     downstream call are what pin BOTH clauses of its predicate: a request the
     middleware is handling whose boundary it has not run answers true - the view
-    still owns the ordering - and only the ``_BOUNDARY_ENFORCED`` stamp
+    still owns the ordering - and only the enforced stamp
     ``process_view`` writes turns it false. Then true again afterwards, including
     when the chain raised, which is the reset.
     """
 
     async def downstream(request: HttpRequest) -> NoReturn:
         assert bool(_CSRF_ORDERING_EXEMPTION) is True
-        setattr(request, _BOUNDARY_ENFORCED, True)
+        stamp_boundary_enforced(request)
         assert bool(_CSRF_ORDERING_EXEMPTION) is False
         raise RuntimeError("the downstream chain failed")
 
@@ -2677,7 +2676,7 @@ def test_the_middleware_runs_the_boundary_the_protocol_names() -> None:
 
     assert answer is None
     assert [request] == _MINIMAL_BOUNDARY_RUNS
-    assert getattr(request, _BOUNDARY_ENFORCED, False) is True
+    assert boundary_enforced(request) is True
 
 
 def test_duplicate_boundary_entries_do_not_run_the_request_boundary_twice() -> None:
