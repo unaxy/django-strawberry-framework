@@ -3,6 +3,9 @@
 These native Relay types use real Meta strategies and emit identifiers over HTTP.
 The JSON consumer applies its associated FilterSet; a typed GlobalID consumer uses
 its bound public filter primitive to preserve Strawberry's already-decoded value.
+A FilterSet built directly, with no schema, accepts the type name its two Relay owners
+share, though decoding that name with no schema is ambiguous, and refuses another Relay
+type's id.
 A GlobalID filter into a model no type exposes compares the node id on the relation's
 key, through a ``GenericRelation`` too; one on a ``GenericForeignKey`` is refused at an
 unbound set's first use unless a ``method`` filters it. So is a model-choice filter on
@@ -328,6 +331,88 @@ def test_a_bound_globalid_filter_accepts_a_typed_globalid_argument() -> None:
     )
 
     _accepts(payload, "decoded")
+
+
+def _shared_name_payload(minter: str) -> JSONObject:
+    """Filter branches through a direct ``.qs`` by the ``Target`` key as ``minter`` mints it.
+
+    ``SharedBranch`` names both Relay owners of the filterset, ``OtherShelf`` a Relay type
+    over another model.
+    """
+    _branches()
+
+    class SharedBranchFilter(FilterSet):
+        chosen = GlobalIDFilter(field_name="id")
+
+        class Meta:
+            model = models.Branch
+            fields = []
+
+    owner, _second_owner = (
+        make_django_type(
+            "SharedBranch",
+            models.Branch,
+            ("id", "name"),
+            meta_extra={
+                "primary": primary,
+                "globalid_strategy": "type",
+                "filterset_class": SharedBranchFilter,
+            },
+        )
+        for primary in (True, False)
+    )
+    other = make_django_type(
+        "OtherShelf",
+        models.Shelf,
+        ("id",),
+        meta_extra={"globalid_strategy": "type"},
+    )
+
+    @strawberry.type
+    class Query:
+        def _rows(self, where: JSON) -> QuerySet[models.Branch]:
+            rows = models.Branch.objects.order_by("pk")
+            return SharedBranchFilter(data=json_object(where), queryset=rows).qs
+
+        rows: QuerySet[models.Branch] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(owner),
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    minters = {"SharedBranch": owner, "OtherShelf": other}
+    target = models.Branch.objects.get(name="Target")
+    return _filter(schema, global_id_for(minters[minter], saved_pk(target)))
+
+
+@pytest.mark.django_db
+def test_a_direct_filterset_accepts_the_type_name_its_two_relay_owners_share() -> None:
+    """With no schema the slot is compared with the target's own spelling, never decoded.
+
+    Relay owners share a filterset only under one ``graphql_type_name``
+    (``types/finalizer.py::_check_set_owner_axes``), which names two registered types, so
+    decoding it without a schema is ambiguous.
+    """
+    _accepts(_shared_name_payload("SharedBranch"))
+
+
+@pytest.mark.django_db
+def test_a_direct_filterset_two_relay_owners_share_refuses_another_types_id() -> None:
+    """With no schema a type name other than the owners' is a mismatch, whatever row its key names."""
+    payload = _shared_name_payload("OtherShelf")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": (
+                    "GlobalID type mismatch: filter expects SharedBranch but received OtherShelf"
+                ),
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["rows"],
+            },
+        ],
+    }, payload
 
 
 @pytest.mark.django_db

@@ -2721,11 +2721,10 @@ def _slot_names_target(
     slot this schema publishes for another type is refused even when it equals the
     target's own default spelling. With no schema at hand (a filterset applied
     outside the request pipeline) the target's ``graphql_type_name`` is the one
-    accepted spelling, compared rather than decoded through
-    ``registry.definition_for_graphql_name``: decode must choose one definition from a
-    name, while the filter already holds its target and only asks whether the slot is
-    a spelling that target emits, so owners sharing a ``graphql_type_name`` (and one
-    filterset) each accept it, so an id minted for one of them filters the other too.
+    accepted spelling, compared rather than decoded: the filter already holds its
+    target, so the name two Relay owners of one filterset share is accepted, whichever
+    of them minted the id, though ``registry.definition_for_graphql_name`` refuses it
+    as ambiguous.
     """
     strategy = definition.effective_globalid_strategy
     if "." in type_name:
