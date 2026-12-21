@@ -3,8 +3,7 @@
 Covers ``django_strawberry_framework/write_mixins.py``: the shared ``Meta``
 vocabulary each flavor composes its allowed keys from; the ``Meta`` validation
 primitives (``normalize_meta_field_selection``,
-``require_subclass`` / ``require_model_class`` / ``require_operation`` /
-``require_non_delete_operation``,
+``require_subclass`` / ``require_model_class`` / ``require_operation``,
 ``_validate_permission_classes``, ``validate_select_for_update``,
 ``model_backed_permission_and_lock``), including their hostile-input reads; the
 declaration-ledger factory and the ``Meta``-validating metaclass; the frozen
@@ -45,6 +44,7 @@ from django_strawberry_framework.forms.sets import (
     iter_form_mutations,
 )
 from django_strawberry_framework.mutations.inputs import _materialized_names
+from django_strawberry_framework.mutations.operations import NON_DELETE_WRITE_OPERATIONS
 from django_strawberry_framework.mutations.sets import (
     _ALLOWED_MUTATION_META_KEYS,
     bind_mutations,
@@ -68,7 +68,7 @@ from django_strawberry_framework.write_mixins import (
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
-    require_non_delete_operation,
+    require_operation,
     require_subclass,
     validate_select_for_update,
 )
@@ -271,20 +271,43 @@ def test_require_subclass_accepts_expected_and_rejects_with_rendered_value() -> 
         )
 
 
-def test_require_non_delete_operation_accepts_create_update_and_rejects_delete() -> None:
-    """The shared create/update lookup is the membership test both model-backed flavors use."""
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_require_operation_returns_an_operation_in_the_allowed_set(operation: str) -> None:
+    """An operation the flavor's set holds is returned as declared."""
     assert (
-        require_non_delete_operation("ProbeBase", "Probe", _meta_class(operation="create"))
-        == "create"
+        require_operation(
+            "ProbeBase",
+            "Probe",
+            _meta_class(operation=operation),
+            allowed=NON_DELETE_WRITE_OPERATIONS,
+        )
+        == operation
     )
-    assert (
-        require_non_delete_operation("ProbeBase", "Probe", _meta_class(operation="update"))
-        == "update"
+
+
+@pytest.mark.parametrize(
+    ("attrs", "got"),
+    [
+        pytest.param({"operation": "delete"}, "'delete'", id="delete"),
+        pytest.param({}, "None", id="unset"),
+    ],
+)
+def test_require_operation_refuses_a_delete_or_an_unset_operation_with_the_redirect(
+    attrs: dict[str, object],
+    got: str,
+) -> None:
+    """A set without ``delete`` ends every refusal, an unset operation's too, with the redirect."""
+    with pytest.raises(ConfigurationError) as exc:
+        require_operation(
+            "ProbeBase",
+            "Probe",
+            _meta_class(**attrs),
+            allowed=NON_DELETE_WRITE_OPERATIONS,
+        )
+    assert str(exc.value) == (
+        "ProbeBase Probe.Meta.operation must be one of ['create', 'update']; "
+        f"got {got}. {_NO_DELETE_NOTE}"
     )
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-        require_non_delete_operation("ProbeBase", "Probe", _meta_class(operation="delete"))
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-        require_non_delete_operation("ProbeBase", "Probe", _meta_class())
 
 
 def test_require_model_class_accepts_model_and_rejects_string_or_instance() -> None:
@@ -380,18 +403,19 @@ def test_model_and_plain_form_binds_ride_bind_write_declarations() -> None:
 
 
 @pytest.mark.parametrize("invalid_op", UNHASHABLE_AND_NON_STRING_OPERATIONS)
-def test_require_non_delete_operation_rejects_unhashable_and_non_string_operation(
+def test_require_operation_rejects_unhashable_and_non_string_operation(
     invalid_op: object,
 ) -> None:
-    """require_non_delete_operation raises ConfigurationError for unhashable or non-string operations."""
+    """require_operation raises ConfigurationError for unhashable or non-string operations."""
     with pytest.raises(
         ConfigurationError,
         match=r"Meta\.operation must be one of \['create', 'update'\]; got ",
     ):
-        require_non_delete_operation(
+        require_operation(
             "DjangoModelFormMutation",
             "BadOpMutation",
             _meta_class(operation=invalid_op),
+            allowed=NON_DELETE_WRITE_OPERATIONS,
         )
 
 
@@ -580,12 +604,13 @@ def test_validate_permission_classes_reads_a_simple_lazy_none_as_unset() -> None
     ) == (DjangoModelPermission,)
 
 
-def test_require_non_delete_operation_reads_a_hostile_hash_operation_as_its_text() -> None:
-    """The shared non-delete check also reads the operation as plain text, never hashing it."""
-    operation = require_non_delete_operation(
+def test_require_operation_reads_a_hostile_hash_operation_as_its_text() -> None:
+    """The shared operation check reads the operation as plain text, never hashing it."""
+    operation = require_operation(
         "SerializerMutation",
         "HashOpMutation",
         _meta_class(operation=HostileHashStr("create")),
+        allowed=NON_DELETE_WRITE_OPERATIONS,
     )
     assert operation == "create"
     assert type(operation) is str

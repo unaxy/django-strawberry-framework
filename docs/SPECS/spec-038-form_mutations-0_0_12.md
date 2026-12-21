@@ -2158,7 +2158,7 @@ argument. `bind_form_mutations()` is likewise one call to the shared
 `bind_write_declarations`, and the operation vocabulary the sentences above spell out
 (`NON_DELETE_WRITE_OPERATIONS`, `NON_DELETE_OPERATION_INPUT_KIND`) is owned by
 [`mutations/operations.py`][mutations-operations] so no flavor re-spells it, with the
-refusal of any other operation in `write_mixins.py::require_non_delete_operation`. A
+refusal of any other operation in `write_mixins.py::require_operation`. A
 `ModelForm`'s
 [`form.save()`][upstream-forms-mutation] with `commit=True` writes its M2M rows
 (`save_m2m()` runs inside `save()`), so a create is a single `form.save()` inside the

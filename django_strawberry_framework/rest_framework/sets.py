@@ -45,7 +45,10 @@ from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.inputs import CREATE
-from django_strawberry_framework.mutations.operations import NON_DELETE_OPERATION_INPUT_KIND
+from django_strawberry_framework.mutations.operations import (
+    NON_DELETE_OPERATION_INPUT_KIND,
+    NON_DELETE_WRITE_OPERATIONS,
+)
 from django_strawberry_framework.mutations.sets import DjangoMutation
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import dict_of, is_mapping, require
@@ -60,7 +63,7 @@ from django_strawberry_framework.write_mixins import (
     normalize_meta_field_selection,
     own_backing_class,
     require_backing_class,
-    require_non_delete_operation,
+    require_operation,
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
@@ -349,7 +352,7 @@ class SerializerMutation(DjangoMutation):
           clean error, never a raw ``AttributeError``.
         - **bad ``operation``** - missing or not in ``NON_DELETE_WRITE_OPERATIONS``
           (``"delete"`` rejected - DRF serializers do not delete, Decision 10) via
-          the shared ``require_non_delete_operation``.
+          the shared ``require_operation``.
         - **``fields`` and ``exclude``** - normalize the selectors, then validate their
           names against the effective writable serializer fields. Supplying both selectors,
           a bare string, duplicate names, unknown names, or an empty effective field set
@@ -402,7 +405,12 @@ class SerializerMutation(DjangoMutation):
             noun="ModelSerializer",
         )
 
-        operation = require_non_delete_operation("SerializerMutation", name, meta)
+        operation = require_operation(
+            "SerializerMutation",
+            name,
+            meta,
+            allowed=NON_DELETE_WRITE_OPERATIONS,
+        )
 
         # Materialize selectors once before any validation/bind phase can reuse
         # them.  A public Meta declaration may provide a one-shot iterable; the

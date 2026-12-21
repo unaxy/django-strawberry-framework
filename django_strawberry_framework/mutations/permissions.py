@@ -232,13 +232,13 @@ class DenyAll:
     ``add`` / ``change`` / ``delete`` codename, neither of which a model-less
     ``"form"`` mutation provides (it would raise at request time, not deny). So an
     *unset* ``Meta.permission_classes`` on a plain form installs this class
-    instead (spec-038 Decision 11): it **denies every request**, keeping the
-    safe-by-default posture ``036`` established rather than silently shipping an
-    unauthenticated write surface.
+    instead (spec-038 Decision 11): it **denies every request**, keeping the model
+    flavors' ``DjangoModelPermission`` safe-by-default posture rather than silently
+    shipping an unauthenticated write surface.
 
     A public plain-form write is the explicit opt-in ``Meta.permission_classes =
-    []`` (the ``036`` AllowAny posture - an empty class list authorizes every
-    request, because ``check_permission`` iterates no classes). This class inspects
+    []`` (the AllowAny posture every flavor shares - an empty class list authorizes
+    every request, because ``check_permission`` iterates no classes). This class inspects
     **no** model metadata, so it is safe for the model-less flavor; its
     ``has_permission`` signature matches the seam every permission class exposes.
 
