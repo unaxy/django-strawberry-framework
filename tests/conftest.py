@@ -19,10 +19,7 @@ from django.db.models.sql import Query
 from typing_extensions import Self
 
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.resource_policy import (
-    begin_resource_budget,
-    end_resource_budget,
-)
+from django_strawberry_framework.resource_policy import resource_budget
 from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
 
@@ -30,7 +27,6 @@ if TYPE_CHECKING:
     from django.db.models.options import Options
 
     from django_strawberry_framework import ResourcePolicy
-    from django_strawberry_framework.resource_policy import _BudgetScope
 
 
 @pytest.fixture
@@ -109,19 +105,17 @@ def stop_signals_at_default() -> Iterator[None]:
 def arm_resource_budget() -> "Iterator[Callable[[object, ResourcePolicy], None]]":
     """Return ``arm(context, policy)``, arming a budget the way the resource extension does.
 
-    ``begin_resource_budget`` is the production entry point: it arms the policy
-    the enforcement seams read and publishes the consumer-readable mirror. Every
+    ``resource_budget`` is the production entry point: it arms the policy the
+    enforcement seams read and publishes the consumer-readable mirror. Every
     budget armed through ``arm`` is ended at teardown, so no armed budget
     outlives the test that armed it.
     """
-    scopes: list[_BudgetScope] = []
+    with contextlib.ExitStack() as stack:
 
-    def arm(context: object, policy: "ResourcePolicy") -> None:
-        scopes.append(begin_resource_budget(context, policy))
+        def arm(context: object, policy: "ResourcePolicy") -> None:
+            stack.enter_context(resource_budget(context, policy))
 
-    yield arm
-    for scope in reversed(scopes):
-        end_resource_budget(scope)
+        yield arm
 
 
 #: The value a shaped manager hides in its model's ``field``.
