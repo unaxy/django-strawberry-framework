@@ -21,12 +21,15 @@ the optimized wire against the optimizer-off wire and pins the optimized query c
 
 A raw JSON filter holder deliberately registers no parent type, so a two-column
 relation's ``isnull`` filter tests the stored carriers instead of joining a parent.
+
+A serializer create over fakeshop's ``ShelfLabel`` writes such a link through its carriers.
 """
 
 from collections.abc import Callable, Iterator
 
 import pytest
 import strawberry
+from apps.library import models
 from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
@@ -35,27 +38,32 @@ from graphql_client import (
     SchemaMount,
     assert_graphql_success,
     captured_sql,
+    json_at,
     statement_counts,
 )
+from rest_framework import serializers
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnection,
     DjangoConnectionField,
     DjangoListField,
+    DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     OptimizerHint,
+    SerializerMutation,
     finalize_django_types,
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import is_dict, is_list, is_str, require
-from tests._idioms import is_object_dict, is_object_list
+from tests._idioms import ModelSerializerBase, PingQuery, is_object_dict, is_object_list, saved_pk
 from tests.optimizer._link_models import (
     LnkBoth,
     LnkColumnChild,
@@ -902,4 +910,91 @@ def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
     statements = _link_statements(captured)
     assert statement_counts(statements) == {"products_lnkboth": 1, _SECOND_PARENT_BATCH[row]: 1}, (
         statements
+    )
+
+
+class _ShelfLabelSerializer(ModelSerializerBase[models.ShelfLabel]):
+    shelf_code: serializers.CharField = serializers.CharField(required=False)
+
+    class Meta:
+        model = models.ShelfLabel
+        fields = ("text", "branch", "shelf_code")
+
+
+def _label_schema() -> DjangoSchema:
+    """``ShelfLabel`` creates over a serializer; the shelf primary hides secret shelves."""
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("id", "code")
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Shelf],
+            info: strawberry.Info,
+            **kwargs: object,
+        ) -> QuerySet[models.Shelf]:
+            return queryset.exclude(topic="secret")
+
+    make_django_type("BranchType", models.Branch, ("id",), node=False)
+    make_django_type("ShelfLabelType", models.ShelfLabel, ("id", "text"), node=False)
+
+    class CreateLabel(SerializerMutation):
+        class Meta:
+            serializer_class = _ShelfLabelSerializer
+            operation = "create"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_label = DjangoMutationField(CreateLabel)
+
+    finalize_django_types()
+    return DjangoSchema(query=PingQuery, mutation=Mutation, types=(ShelfType,))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("code", "topic", "refused"),
+    [
+        ("A-1", "", []),
+        ("A-1", "secret", ["branchId", "shelfCode"]),
+        (None, "", []),
+        (None, "secret", ["branchId"]),
+    ],
+    ids=[
+        "visible",
+        "hidden",
+        "default-visible",
+        "default-hidden",
+    ],
+)
+def test_serializer_create_reads_a_link_as_its_save_stores_it(
+    code: str | None,
+    topic: str,
+    refused: list[str],
+) -> None:
+    """The row a relation input names and an unsent column's default both complete the link.
+
+    The label names its shelf by ``(branch, shelf_code)``: a hidden shelf refuses each
+    carrier sent and stores nothing, and a visible one is stored.
+    """
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    shelf = models.Shelf.objects.create(code=code or "", topic=topic, branch=branch)
+    sent = "" if code is None else f', shelfCode: "{code}"'
+
+    data = _post(
+        _label_schema(),
+        f'mutation {{ createLabel(data: {{ text: "L", branchId: {saved_pk(branch)}{sent} }}) '
+        "{ errors { field messages } } }",
+    )
+
+    assert json_at(data, "createLabel", "errors") == [
+        {"field": name, "messages": [f"Invalid id for relation '{name}'."]} for name in refused
+    ]
+    assert [label.shelf for label in models.ShelfLabel.objects.all()] == (
+        [] if refused else [shelf]
     )

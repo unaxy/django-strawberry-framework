@@ -8,8 +8,12 @@ optimizer planning the relation and without it. A relation left to the primary k
 primary's rule, and staff, whom the secondary admits, reads every row. The optimizer
 plans the level below such a relation against the secondary's own fields, so a relation
 only the secondary publishes is fetched in the plan's statements, never lazily per row,
-and a connection only the secondary synthesizes is window-planned.
+and a connection only the secondary synthesizes is window-planned. A relation annotated
+through ``strawberry.lazy`` reads the secondary it names.
 """
+
+import sys
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -349,3 +353,66 @@ def test_secondary_connection_below_an_override_is_window_planned() -> None:
         "library_book",
     ], sql
     assert "ROW_NUMBER" in sql[2], sql
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_lazily_annotated_relation_applies_the_secondary_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    optimizer: bool,
+) -> None:
+    """A ``strawberry.lazy`` annotation publishes the secondary it names, whose rule hides a row."""
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+            primary = True
+
+    class LazyShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Shelf],
+            info: Info,
+            **kwargs: object,
+        ) -> QuerySet[models.Shelf]:
+            return queryset.exclude(topic="secret")
+
+    monkeypatch.setattr(sys.modules[__name__], "LazyShelfType", LazyShelfType, raising=False)
+
+    class BookType(DjangoType):
+        shelf: Annotated["LazyShelfType", strawberry.lazy(__name__)] | None
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "shelf")
+
+    @strawberry.type
+    class Query:
+        books: list[BookType] = DjangoListField(BookType)
+        shelves: list[ShelfType] = DjangoListField(ShelfType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+    _seed()
+
+    assert _post(schema, "{ books { title shelf { code } } }") == {
+        "data": {
+            "books": [
+                {"title": "Kindred", "shelf": {"code": "A-1"}},
+                {"title": "Hidden", "shelf": None},
+            ],
+        },
+    }
