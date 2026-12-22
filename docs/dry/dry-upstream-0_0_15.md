@@ -1129,7 +1129,7 @@ The candidates below were checked and thrown out, so the next sweep can skip the
 - **Transport:** `routers.py`; `_request_body.py::body_exceeds_limit`; `views.py::_form_encoding_is_utf8` /
   `_declared_content_length` / `_evaluate_request_user` / `_RawBodyRequestAdapter`.
 - **Resource policy and extensions:** `extensions/resource_policy.py::scan_document_text` (`max_tokens` is absent at
-  3.2.0), `_variable_names`; the Strawberry depth and alias limiters; `MaskErrors`.
+  3.2.0); `utils/typing.py::variable_names`; the Strawberry depth and alias limiters; `MaskErrors`.
 - **Auth and test tooling:** `auth/` (it already calls `authenticate`, `login`, `validate_password` and the channels
   helpers); `testing/client.py::_build_body`.
 - **Context and execution utils:** `utils/context.py`, `directives.py`, `execution_mode.py`, `operation_lease.py`.
