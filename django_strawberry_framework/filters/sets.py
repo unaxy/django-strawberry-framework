@@ -8981,11 +8981,10 @@ class FilterSet(
         instance against the constrained ``queryset``. Its ``filter_queryset`` (its
         ``qs``, for a class overriding django-filter's) runs the leaf-clause path
         against the child's normalized data AND composes, in its own ``filter_queryset``,
-        any deeper ``and`` / ``or`` / ``not`` keys the branch carries. A branch whose rows
-        come back as
-        ``queryset`` itself, or as a queryset keeping every row ``queryset`` holds
-        (``_constrains_nothing``: a filter answering its value with ``qs.distinct()``),
-        constrained nothing and composes as ``Q()``.
+        any deeper ``and`` / ``or`` / ``not`` keys the branch carries. A branch naming no
+        related branch, whose filters return the rows the sibling holds or a queryset keeping
+        every one of them (``_constrains_nothing``: a filter answering its value with
+        ``qs.distinct()``), constrained nothing and composes as ``Q()``.
 
         The related re-application is essential: ``_normalize_input``
         STRIPS related-branch keys from the child's form data (the parent
@@ -9029,7 +9028,8 @@ class FilterSet(
         was never awaited); its ``queryset`` becomes ``constrained`` before it
         runs. A sibling whose ``__init__`` replaced the queryset handed to it is
         built again over ``constrained``, keeping the probe's verdicts, since
-        what it narrowed cannot be carried onto other rows. Outside the pipeline
+        what it narrowed cannot be carried onto other rows, and filters the rows
+        that ``__init__`` left it. Outside the pipeline
         (no probed sibling) it is built here and starts from
         ``_absent_leaf_verdicts``, the calling set's.
 
@@ -9100,8 +9100,11 @@ class FilterSet(
             # A consumer ``qs`` override (django-filter's seam) runs inside the arm as it
             # does at the top level; its rows compose as ``pk__in`` like any other arm.
             return models.Q(pk__in=child_set.qs.values("pk"))
-        child_qs = child_set.filter_queryset(constrained)
-        if _constrains_nothing(child_qs, queryset):
+        # The arm filters the rows its set holds, as django-filter's ``qs`` does: ``constrained``,
+        # or what a consumer ``__init__`` made of it.
+        rows = child_set.queryset
+        child_qs = child_set.filter_queryset(rows)
+        if constrained is queryset and _constrains_nothing(child_qs, rows):
             # The arm applied no constraint at all (no active leaf, branch or nested
             # logical key, or only filters returning a queryset that keeps every row,
             # ``qs.distinct()`` as well as ``qs``): it is Django's ``Q()`` identity, as

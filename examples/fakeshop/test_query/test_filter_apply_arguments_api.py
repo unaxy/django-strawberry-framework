@@ -27,7 +27,9 @@ no relation is refused. A condition may read the queryset's annotations, but one
 the alias's own joins would rebind is refused; a to-many alias key whose ``filter`` override
 reads its own path, supplied or absent, answers over the visible rows. Each logical arm asks a
 leaf its input left absent over the rows the root set was built over, never the rows the root's
-leaves left, under ``apply_sync`` and ``apply_async`` alike.
+leaves left, under ``apply_sync`` and ``apply_async`` alike. An arm filters the rows its own
+set holds, as django-filter's ``qs`` does: a constructor's restriction or annotation of its
+queryset applies in the arm whose input asked for it.
 A value a consumer form's ``clean`` supplies for a field its ``__init__`` removed applies as
 django-filter applies it, in every logical arm and child set, its bind refusal keyed to
 ``__all__``; a ``RelatedFilter`` head so supplied runs as declared, as one whose field remains.
@@ -10945,3 +10947,116 @@ def test_a_raw_arm_rebuilt_under_a_native_error_cleans_its_disabled_initial(
     payload = _post(schema, where, transport="sync", selection="label")
     assert payload == answer, payload
     assert calls == ["default"]
+
+
+class _CodeOpensShelves(FilterSet):
+    """A set whose ``__init__`` keeps the open shelves wherever its own input holds ``code``.
+
+    ``letters`` reads an annotation the ``__init__`` adds wherever its own input holds it.
+    """
+
+    code = CharFilter()
+    letters = NumberFilter(field_name="code_letters")
+
+    class Meta:
+        model = models.Shelf
+        fields = []
+
+    def __init__(
+        self,
+        data: Mapping[str, object] | None = None,
+        queryset: QuerySet[Model] | None = None,
+        *,
+        request: HttpRequest | None = None,
+        prefix: str | None = None,
+    ) -> None:
+        super().__init__(data, queryset, request=request, prefix=prefix)
+        if "code" in self.data:
+            self.queryset = self.queryset.filter(topic="open")
+        if "letters" in self.data:
+            self.queryset = self.queryset.annotate(code_letters=Length("code"))
+
+
+def _post_shelves(where: JSONObject, transport: str) -> JSONObject:
+    for number, (code, topic) in enumerate(
+        [("pick", "open"), ("pick", "shut"), ("other", "shut")],
+    ):
+        branch = models.Branch.objects.create(name=f"branch {number}")
+        models.Shelf.objects.create(branch=branch, code=code, topic=topic)
+    schema = _schema(
+        _CodeOpensShelves,
+        models.Shelf,
+        transport=transport,
+        fields=("code", "topic"),
+    )
+    return _post(schema, where, transport=transport, selection="code topic")
+
+
+def _shelves(*rows: tuple[str, str]) -> JSONObject:
+    return {"data": {"rows": [{"code": code, "topic": topic} for code, topic in rows]}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "rows"),
+    [
+        pytest.param({"and_": [{"code": "pick"}]}, [("pick", "open")], id="and"),
+        pytest.param({"or_": [{"code": "pick"}]}, [("pick", "open")], id="or"),
+        pytest.param(
+            {"not_": {"code": "pick"}},
+            [("pick", "shut"), ("other", "shut")],
+            id="not",
+        ),
+        pytest.param({"or_": [{"and_": [{"code": "pick"}]}]}, [("pick", "open")], id="nested"),
+        pytest.param({"not_": {"not_": {"code": "pick"}}}, [("pick", "open")], id="nested-not"),
+    ],
+)
+def test_a_logical_arm_filters_the_rows_its_constructor_kept(
+    transport: str,
+    where: JSONObject,
+    rows: list[tuple[str, str]],
+) -> None:
+    payload = _post_shelves(where, transport)
+    assert payload == _shelves(*rows), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "rows"),
+    [
+        pytest.param({"and_": [{"letters": 5}]}, [("other", "shut")], id="and"),
+        pytest.param({"or_": [{"letters": 5}]}, [("other", "shut")], id="or"),
+        pytest.param({"not_": {"letters": 5}}, [("pick", "open"), ("pick", "shut")], id="not"),
+    ],
+)
+def test_a_logical_arm_reads_the_annotation_its_constructor_added(
+    transport: str,
+    where: JSONObject,
+    rows: list[tuple[str, str]],
+) -> None:
+    payload = _post_shelves(where, transport)
+    assert payload == _shelves(*rows), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("where", "rows"),
+    [
+        pytest.param(
+            {"not_": {"code": ""}},
+            [("pick", "open"), ("pick", "shut"), ("other", "shut")],
+            id="not",
+        ),
+        pytest.param({"or_": [{"code": ""}, {"letters": 5}]}, [("other", "shut")], id="or"),
+    ],
+)
+def test_an_arm_whose_filters_skip_is_the_identity_whatever_its_constructor_kept(
+    transport: str,
+    where: JSONObject,
+    rows: list[tuple[str, str]],
+) -> None:
+    payload = _post_shelves(where, transport)
+    assert payload == _shelves(*rows), payload
