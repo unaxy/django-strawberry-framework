@@ -2981,11 +2981,10 @@ async def test_async_child_delegated_ordering_still_orders_and_pages(
 async def test_async_iterable_with_awaitable_children_completes_over_http() -> None:
     """An async-iterable list whose child fields are awaitable completes to resolved data.
 
-    graphql-core materializes the ``AsyncIterable`` then recursively completes
-    the list, and returns that recursive completion without awaiting it when a
-    child field is awaitable. A request that selected only synchronous children
-    would still succeed with that second await removed, so this row selects an
-    async field on purpose.
+    graphql-core completes each item as the ``AsyncIterable`` yields it and awaits,
+    once the iterable ends, the items an awaitable child field left pending. A
+    request that selected only synchronous children would leave none, so this row
+    selects an async field on purpose.
     """
 
     @strawberry.type

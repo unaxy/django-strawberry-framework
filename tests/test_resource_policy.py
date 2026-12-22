@@ -2249,7 +2249,7 @@ class _WriteProbe:
 
     The ID-scalar fallback in ``_charge_list_family`` exists for exactly this
     schema shape: a mutation the package did not generate carries no
-    ``_input_field_specs`` map, so an id list is classified by its scalar name.
+    ``_input_field_specs`` map, so an id list is classified by its scalar type.
     """
 
     @strawberry.mutation
@@ -2296,7 +2296,7 @@ def test_an_id_list_in_a_plain_mutation_charges_the_relation_fallback() -> None:
 
     The spec rule only ever ADDS a classification signal for writes the
     package generated; a plain ``strawberry.Schema`` mutation has none, and its
-    ``[ID]`` list must keep charging ``max_relation_ids_per_mutation`` by name -
+    ``[ID]`` list must keep charging ``max_relation_ids_per_mutation`` by its type -
     the same contract the GlobalID twins pin live over the generated write.
     """
     _charge_write("mutation T($tags: [ID!]) { tag(tags: $tags) }", {"tags": ["a", "b"]})

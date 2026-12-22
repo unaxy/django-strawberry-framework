@@ -50,8 +50,9 @@ Teardown snapshots the error list on both schema shapes. Later resolver
 errors cannot append to the published list during result collection.
 Managed schemas also snapshot at final return to cover hook failures.
 
-``mask_execution_result`` RETURNS a masked value; each seam adopts its error list onto
-the result the client receives. A streamed frame IS the engine's own result object, so
+``mask_execution_result`` RETURNS a masked value: the teardown and streamed-frame seams
+adopt its error list onto the result they hold, and the schema's return hands the value
+itself back. A streamed frame IS the engine's own result object, so
 on a streamed operation every extension hook that runs after this one's
 ``on_stream_result`` - each consumer ``on_stream_result`` and every ``on_operation``
 teardown - reads the masked errors rather than ``original_error``.
@@ -162,8 +163,8 @@ def _masked(error: GraphQLError, policy: ErrorPolicy) -> GraphQLError:
     - is deliberately RETAINED. It names which field of the client's own document
     failed, which the client already knows and which a client needs in order to
     report the failure usefully; nothing about it comes from the server's
-    internals. What is dropped is the message and ``original_error``, which are
-    the parts written by whatever raised.
+    internals. What is dropped is the message, ``original_error`` and any
+    ``extensions``, which are the parts written by whatever raised.
     """
     correlation_id = new_correlation_id()
     logger.error(
@@ -186,7 +187,7 @@ def _masked(error: GraphQLError, policy: ErrorPolicy) -> GraphQLError:
 def masking_is_active(policy: ErrorPolicy) -> bool:
     """Whether ``policy`` masks anything for the operation being answered now.
 
-    Masking is off only under a ``DEBUG`` that is exactly ``True``. ``enabled``
+    An enabled policy is off only under a ``DEBUG`` that is exactly ``True``. ``enabled``
     is an exact ``bool`` field of an exact ``ErrorPolicy`` and is read as stored.
     """
     return policy.enabled and django_setting("DEBUG") is not True
@@ -237,9 +238,8 @@ def mask_execution_result(
     so the caller can test identity to learn whether the policy did anything.
     ``snapshot=True`` instead owns a fresh list even when every entry is deliberate
     or the list is empty; error identity and order remain unchanged. A SHALLOW
-    COPY carries the rewritten error list: the object the engine assigned to
-    ``execution_context.result`` keeps its originals, so an extension reading
-    ``original_error`` after this ran still reads what was raised.
+    COPY carries the rewritten error list, and ``result`` itself keeps its originals
+    until a seam adopts that list onto it.
 
     Order and arity are preserved - every error keeps its position whether it was
     masked or not, so a client matching errors to its document by index is
@@ -259,9 +259,9 @@ def mask_execution_result(
 class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
     """Replace unexpected exception messages with a stable message plus a correlation id.
 
-    ``DjangoSchema`` installs one of these on every operation and is the only
-    thing that can: the policy object is resolved once at schema construction
-    and read from ``schema.error_policy``. A ``DjangoSchema(extensions=[...])``
+    ``DjangoSchema`` installs one of these on every operation: the policy object
+    is resolved once at schema construction and read from ``schema.error_policy``
+    (``schema_error_policy`` states the fallback). A ``DjangoSchema(extensions=[...])``
     entry that IS this class, or an exact instance of it, is read as a
     declaration of the schema's own masker and does not travel into the chain.
 

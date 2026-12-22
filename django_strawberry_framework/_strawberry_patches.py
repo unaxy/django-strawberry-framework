@@ -4,10 +4,10 @@
 (no ``edges``, ``hasNextPage: false``) unless
 ``strawberry/relay/utils.py::should_resolve_list_connection_edges`` answers
 ``True``, and that check looks for a selection spelled ``edges`` or ``pageInfo``
-on the wire. Under a ``NameConverter`` that respells both - a custom converter,
-or ``auto_camel_case=False`` with only ``page_info { has_next_page }``
-selected - a query that selects the page gets an empty one. The same check also
-answers ``True`` for a fragment spread merely named ``edges``.
+on the wire. Under a ``NameConverter`` that respells each page field the query
+selects (``page_info`` under ``auto_camel_case=False``), a query that selects the
+page gets an empty one. Before 0.343.3 the same check also answers ``True`` for a
+fragment spread merely named ``edges``.
 
 :func:`apply` rebinds the ``strawberry.relay.types`` global that branch reads to
 ``connection.py::_page_requested``, which answers by the two fields matched by the
@@ -27,10 +27,10 @@ serves the empty page again.
 A ``ListConnection.resolve_connection`` that no longer reads the global by name
 fails :func:`apply` loudly, since the rebind would then change nothing.
 
-Unfixed upstream through ``strawberry-graphql`` 0.341.2: every published release
-from 0.322.2 on matches the literal ``{"edges", "pageInfo"}`` against
-``selection.name``. Retire the rebind once upstream decides by the schema's own
-field names and ignores fragment-spread names.
+Unfixed upstream through ``strawberry-graphql`` 0.348.0: every published release
+from the supported floor on matches the literal ``{"edges", "pageInfo"}`` against
+the wire name. Retire the rebind once upstream decides by the schema's own field
+names and the floor ignores fragment-spread names.
 """
 
 from types import FunctionType

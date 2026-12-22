@@ -21,7 +21,7 @@ extension - asserted here against the project's real ``/graphql/`` - and the
 probe URLconf is the established way to exercise an opt-in schema shape
 without changing every acceptance response.
 
-Because the suite runs with ``settings.DEBUG`` false - now the extension's
+Because the suite runs with ``settings.DEBUG`` false - the extension's
 fail-closed condition - every payload-expecting scenario here spells the
 acknowledgement factory ``_acknowledged_debug`` rather than flipping the
 setting, except the two rows that must read Django's own debug-cursor log or

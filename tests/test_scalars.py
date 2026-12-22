@@ -15,7 +15,7 @@ These tests cover direct Python calls, package imports, and schema construction.
 - ``_serialize_bigint`` on ``None`` (graphql-core completes ``None`` before
   ``serialize`` runs);
 - ``_parse_bigint`` on ``None`` (graphql-core handles GraphQL null before parsing) and on
-  an object whose metaclass ``__name__`` hook raises (no argument carries an object);
+  a bare ``object()`` (no argument carries one);
   bool/float literal rejections belong to the live scalar filter matrix;
 - a warning-free fresh package import in a subprocess;
 - ``strawberry_config()`` construction (scalar_map merge, collisions,

@@ -17,13 +17,10 @@ from types import FunctionType
 from unittest.mock import patch
 
 import pytest
-from graphql import ExecutionResult, GraphQLError
 from graphql.pyutils import gather_with_cancel
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 
 from django_strawberry_framework import _completion as completion
-from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
-from django_strawberry_framework.extensions.error_policy import mask_execution_result
 from django_strawberry_framework.utils._narrowing import read_attr
 from tests._subprocess import run_in_fresh_process
 
@@ -228,22 +225,6 @@ async def test_overlapping_owners_keep_distinct_owners() -> None:
         await task
         assert completion._owner.get() is first
     assert completion._owner.get() is None
-
-
-@pytest.mark.parametrize("count", [0, 1], ids=["empty", "populated"])
-def test_snapshot_detaches_lists_preserving_error_identity(count: int) -> None:
-    deliberate = GraphQLError("deliberate", extensions={"code": "EXPECTED"})
-    errors = [deliberate][:count]
-    expected = list(errors)
-    result = ExecutionResult(data={"value": None}, errors=errors)
-    snapshot = mask_execution_result(result, DEFAULT_ERROR_POLICY, snapshot=True)
-    assert snapshot is not result
-    assert snapshot.data is result.data
-    assert snapshot.errors is not errors
-    assert snapshot.errors == errors
-    assert [id(error) for error in snapshot.errors or []] == [id(error) for error in expected]
-    errors.append(GraphQLError("late", original_error=ValueError("late")))
-    assert snapshot.errors == expected
 
 
 async def test_drain_cancels_every_settled_sibling_and_outlasts_its_owner_cancellation() -> None:

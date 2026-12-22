@@ -277,7 +277,7 @@ def _error_policy_factory() -> DjangoErrorPolicyExtension:
 
 
 class _FactoryHookWitness(SchemaExtension):
-    """Record every hook a consumer entry gets to run on the factory mount."""
+    """Record the operation, parse and execute hooks run on the factory mount."""
 
     ran: list[str] = []
 
@@ -982,10 +982,8 @@ def test_two_unexpected_errors_in_one_response_carry_two_different_ids(
         DEFAULT_ERROR_POLICY.message,
     }
 
-    logged = " ".join(
-        record.getMessage() for record in caplog.records if record.name == _PACKAGE_LOGGER
-    )
-    assert all(value in logged for value in ids)
+    logged = [record.getMessage() for record in caplog.records if record.name == _PACKAGE_LOGGER]
+    assert [sum(value in message for message in logged) for value in ids] == [1, 1], logged
 
 
 # ---------------------------------------------------------------------------

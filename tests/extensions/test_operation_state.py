@@ -331,22 +331,26 @@ async def test_a_closed_stream_leaves_no_state_bound_and_the_next_operation_is_c
 
 @pytest.mark.asyncio
 async def test_a_cancelled_stream_leaves_no_state_bound_either() -> None:
-    """Cancellation unwinds the generator's ``finally``, and the binding resets there.
+    """A driving task cancelled between frames holds no binding of the suspended stream.
 
     A transport that drops a subscription cancels the task driving it rather than
-    closing it politely. The runner's operation scope is inside that generator,
-    so this is the path its reset has to survive; what the NEXT operation starts
-    with is the assertion.
+    closing it politely. The generator stays suspended at its ``yield`` and unwinds
+    nothing, so the task has to be free of the operation already; so does the NEXT
+    operation.
     """
     shared = _Probe()
     schema = DjangoSchema(query=_Query, extensions=[lambda: shared])
     started = asyncio.Event()
+    bound: list[object] = []
 
     async def _drive() -> None:
         stream = await schema.stream("{ hello }")
-        async for _frame in stream:
-            started.set()
-            await asyncio.sleep(3600)
+        try:
+            async for _frame in stream:
+                started.set()
+                await asyncio.sleep(3600)
+        finally:
+            bound.append(shared._operation_state())
 
     task = asyncio.create_task(_drive())
     await asyncio.wait_for(started.wait(), timeout=5)
@@ -354,6 +358,7 @@ async def test_a_cancelled_stream_leaves_no_state_bound_either() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
 
+    assert bound == [None]
     assert shared.execution_context is None
     assert shared._operation_state() is None
 
@@ -760,12 +765,12 @@ async def test_a_stream_closed_from_another_task_leaves_every_scope_terminal() -
 
 @pytest.mark.asyncio
 async def test_a_stream_cancelled_in_one_task_is_closable_from_another() -> None:
-    """Cancellation leaves the generator suspended; the close still has to work.
+    """Cancelling a pending pull unwinds the stream there; the close still has to work.
 
-    The frame the cancelled task was waiting for never arrives, so the operation
-    is still open when the connection drops it - which is the ordinary shape of
-    a client disconnect. Closing from the connection's own task is what runs the
-    teardown, and it must not raise a token error on the way.
+    The cancellation is thrown into the generator where it waits for the next frame
+    - the ordinary shape of a client disconnect - so the resolver's ``finally`` has
+    run by the time the connection closes the stream from its own task. Neither the
+    unwinding nor that close may raise a token error.
     """
     seen: dict[str, object] = {"rows": []}
     schema = _ticking_schema(seen, held=asyncio.Event())
@@ -777,10 +782,9 @@ async def test_a_stream_cancelled_in_one_task_is_closable_from_another() -> None
     pending.cancel()
     with pytest.raises(asyncio.CancelledError):
         await pending
+    assert seen["closed"] is True
 
     await asyncio.ensure_future(stream.aclose())
-
-    assert seen["closed"] is True
 
 
 @pytest.mark.asyncio
@@ -1056,11 +1060,12 @@ async def test_every_frame_of_a_stream_carries_the_operations_mode() -> None:
 
 @pytest.mark.asyncio
 async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
-    """Cancellation unwinds the generator's ``finally``, and the mode resets there.
+    """A driving task cancelled between frames holds no mode of the suspended stream.
 
-    A transport that drops a subscription cancels the task driving it. The
-    binding has to come off that path too, or the next operation in that task
-    starts with a mode that belongs to a request nobody is serving.
+    A transport that drops a subscription cancels the task driving it, which leaves
+    the generator suspended at its ``yield``. A mode still bound there would start
+    the next operation in that task with one that belongs to a request nobody is
+    serving.
     """
     seen: dict[str, object] = {"rows": []}
 
@@ -1077,12 +1082,16 @@ async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
 
     schema = DjangoSchema(query=_Query, subscription=TickingSubscription)
     started = asyncio.Event()
+    bound: list[object] = []
 
     async def _drive() -> None:
         stream = await schema.subscribe("subscription { ticks }")
-        async for _frame in stream:
-            started.set()
-            await asyncio.sleep(3600)
+        try:
+            async for _frame in stream:
+                started.set()
+                await asyncio.sleep(3600)
+        finally:
+            bound.append(current_operation_mode())
 
     task = asyncio.create_task(_drive())
     await asyncio.wait_for(started.wait(), timeout=5)
@@ -1090,6 +1099,7 @@ async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
 
+    assert bound == [None]
     assert seen["rows"] == [OperationMode.ASYNC]
     assert current_operation_mode() is None
     assert (await schema.execute("{ hello }")).errors is None

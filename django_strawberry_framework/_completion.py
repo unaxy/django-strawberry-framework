@@ -44,8 +44,8 @@ if TYPE_CHECKING:
     _GraphQLOutputType: TypeAlias = (
         _GraphQLNullableOutputType | GraphQLNonNull[_GraphQLNullableOutputType]
     )
-    #: What graphql-core settles in the background during the open window: siblings of a
-    #: field whose synchronous failure bubbled, awaited (``drain_settling``) before it closes.
+    #: What graphql-core settles in the background during the open window: the pending fields
+    #: or list items a failed completion left, awaited (``drain_settling``) before it closes.
     _Settling: TypeAlias = list[asyncio.Future[list[object]]]
 
     class _ListCompletion(Protocol):
@@ -137,8 +137,9 @@ def _as_list_completion(view: "_ListCompletion") -> "_ListCompletion":
 def owned_completion(context: object) -> "Generator[_Settling]":
     """Mark only this generated-mutation context's async completion window.
 
-    Yields the window's settle list, which the owner drains (``drain_settling``) before
-    the window closes.
+    Auditing the three upstream methods first refuses an unsupported body before any
+    completion work starts. Yields the window's settle list, which the owner drains
+    (``drain_settling``) before the window closes.
     """
     _ = _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields)
     _ = _completion_method(_LIST_COMPLETION.complete_async_iterator_value)
@@ -184,11 +185,13 @@ async def drain_settling(settling: "_Settling", *, cancelled: bool = False) -> N
 
 
 async def _gather_with_cancel(*awaitables: "Awaitable[object]") -> list[object]:
-    """Join siblings before propagating failure; cancel them only on caller cancellation.
+    """Join siblings before propagating failure; cancel them only on cancellation.
 
     graphql-core's own ``gather_with_cancel`` cancels every sibling on the first
     failure; this join cancels none on an ordinary failure, which must not cancel a
-    shared DataLoader future that a surviving branch also awaits. The shielded drain
+    shared DataLoader future that a surviving branch also awaits. A ``CancelledError``
+    that ends the join first, the caller's or a child's own, cancels the pending ones.
+    The shielded drain
     keeps repeated caller cancellation from ending the owning mutation window before
     cleanup finishes. GeneratorExit is deliberately outside this handler: closing a
     coroutine cannot await cleanup.
@@ -340,7 +343,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         async_iterator: "AsyncIterator[object]",
         position_context: "DeliveryGroupMap | None",
     ) -> list[object]:
-        """Join an async iterator's items under the owner's sibling rule."""
+        """Join an async iterator's items under the sibling rule, only inside its owner."""
         if not self._owns_completion():
             return await _as_list_completion(super()).complete_async_iterator_value(
                 item_type,
@@ -373,7 +376,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         items: "Iterable[object]",
         position_context: "DeliveryGroupMap | None",
     ) -> "AwaitableOrValue[list[object]]":
-        """Join an iterable's items under the owner's sibling rule."""
+        """Join an iterable's items under the sibling rule, only inside its owner."""
         if self._owns_completion():
             complete_iterable: _CompleteIterableValue = _completion_method(
                 _LIST_COMPLETION.complete_iterable_value,

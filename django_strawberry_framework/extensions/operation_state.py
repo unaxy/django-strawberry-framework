@@ -318,9 +318,9 @@ def operation_scope() -> object | None:
 def operation_is_nested() -> bool:
     """Whether the operation running here belongs to a runner inside another one.
 
-    ``False`` outside every package runner, which is what a direct call into a
-    resolver and a plain ``strawberry.Schema`` operation both are: neither has a
-    runner, so neither is inside one.
+    ``False`` outside every package runner. A direct call into a resolver and a plain
+    ``strawberry.Schema`` operation have no runner of their own, so inside another
+    operation each reads the answer of the runner around it.
     """
     scope = _RUNNER_SCOPES.get()
     return scope is not None and scope.nested
@@ -652,8 +652,8 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     Every scope the engine can read an extension's state through is bound here:
     the operation, which covers parsing, validation, execution, resolver
     middleware and every ordinary exception path; result collection, which
-    upstream performs AFTER the synchronous operation teardown and, on the async
-    path, both inside an early-return operation scope and after a completed one;
+    upstream performs inside the operation scope for a stream and on a parse or
+    validation early return, and AFTER its teardown otherwise;
     and every resumption of a streamed operation, which is the only one of them
     that can happen in a task the operation never started in. Upstream enters
     every streaming-result hook inside the operation scope, and each resumption
@@ -725,8 +725,9 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     def get_extensions_results_sync(self) -> dict[str, object]:
         """Collect results with the operation's bindings in force.
 
-        Upstream calls this after the synchronous operation teardown has
-        already unwound. Without this scope an extension whose payload is
+        Upstream calls this after the synchronous operation teardown has already
+        unwound, except on a parse or validation early return, which collects
+        inside it. Without this scope an extension whose payload is
         operation state would answer for no operation at all - and the way back
         from that is to leave the payload on the shared extension, which is the
         stale-payload disclosure itself.

@@ -647,9 +647,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 
     Async execution:
     A ``Manager`` a custom resolver returns is coerced in a ``sync_to_async`` worker.
-    Under asynchronous execution the field returns its final sliced queryset unevaluated,
+    Under asynchronous execution a queryset source's final slice is returned unevaluated,
     and graphql-core's list completion fetches its rows through ``QuerySet.__aiter__``,
-    off the event loop, after the root optimizer has planned it.
+    off the event loop, after any root optimizer has planned it.
 
     Optimizer cooperation rides the root-gated optimizer extension hook, so
     root-position list selections receive automatic select_related / prefetch_related

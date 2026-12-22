@@ -478,11 +478,28 @@ def test_masking_returns_the_same_object_when_nothing_needed_masking() -> None:
     )
 
 
+@pytest.mark.parametrize("count", [0, 1], ids=["empty", "populated"])
+def test_snapshot_detaches_lists_preserving_error_identity(count: int) -> None:
+    """A snapshot owns a fresh list of the same error objects, so a later append misses it."""
+    deliberate = GraphQLError("deliberate", extensions={"code": "EXPECTED"})
+    errors = [deliberate][:count]
+    expected = list(errors)
+    result = GraphQLExecutionResult(data={"value": None}, errors=errors)
+    snapshot = mask_execution_result(result, DEFAULT_ERROR_POLICY, snapshot=True)
+    assert snapshot is not result
+    assert snapshot.data is result.data
+    assert snapshot.errors is not errors
+    assert snapshot.errors == errors
+    assert [id(error) for error in snapshot.errors or []] == [id(error) for error in expected]
+    errors.append(GraphQLError("late", original_error=ValueError("late")))
+    assert snapshot.errors == expected
+
+
 def test_masking_leaves_the_original_result_holding_its_originals() -> None:
     """The helper hands back a COPY; each seam decides where the masked list goes.
 
-    Every seam adopts the copy's error list onto the result the client receives,
-    so a caller still holding the original reads ``original_error`` unchanged.
+    Until one adopts it, a caller holding the original reads ``original_error``
+    unchanged.
     """
     original = GraphQLError(_SENSITIVE, original_error=ValueError(_SENSITIVE))
     result = GraphQLExecutionResult(data={"leaky": None}, errors=[original])

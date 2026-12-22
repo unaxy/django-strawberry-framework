@@ -66,7 +66,7 @@ class ConfigurationError(DjangoStrawberryFrameworkError):
         - Several ``DjangoType`` subclasses for one model with none declared
           primary, which ``types/finalizer.py`` detects at finalization
           rather than at registration.
-        - A non-mapping ``DJANGO_STRAWBERRY_FRAMEWORK`` settings value.
+        - A ``DJANGO_STRAWBERRY_FRAMEWORK`` setting that is neither a mapping nor ``None``.
 
     ``SyncMisuseError`` also inherits ``RuntimeError`` for unsupported synchronous execution,
     including a synchronous resolver invoking an asynchronous hook.
@@ -169,11 +169,11 @@ class OptimizerError(DjangoStrawberryFrameworkError):
           unsatisfied relation access. This includes an unsafe planned
           foreign-key elision and a nested connection's per-parent fallback
           when the planned window cannot serve it.
-        - Window fetch-mode contract: ``utils/connections.py::
-          assert_window_fetch_mode`` rejects a window that engages the
-          count-free ``hasNextPage`` probe while also annotating the partition
-          count (a planner/strategy bug that would otherwise pass the n+1
-          sentinel through as a real edge).
+        - Window fetch-mode contract:
+          ``utils/connections.py::assert_window_fetch_mode`` rejects a window
+          that engages the count-free ``hasNextPage`` probe while also
+          annotating the partition count (a planner/strategy bug that would
+          otherwise pass the n+1 sentinel through as a real edge).
         - Window bounds: ``utils/connections.py::window_range_plan`` rejects
           a negative offset or limit on a direct window request.
         - Reversed keyset window: ``optimizer/plans.py::apply_window_pagination``

@@ -33,8 +33,8 @@ fail-closed condition, so every case that expects a published payload declares
 the debug posture it exercises: ``override_settings(DEBUG=True)`` where the
 case is about the BARE CLASS entry's own semantics (fresh-per-operation
 instances, coordinator restore, list ordering), and the acknowledgement factory
-``lambda: DjangoDebugExtension(allow_unsafe_production=True)`` only where
-keeping ``DEBUG`` false is itself the point.
+``lambda: DjangoDebugExtension(allow_unsafe_production=True)`` only where the
+case keeps ``DEBUG`` false.
 
 Deliberate test rules:
 
@@ -1362,11 +1362,10 @@ def _exception_row(message: str, stack: str = "") -> _DebugExceptionRow:
 async def test_streaming_seam_publishes_the_payload_the_engine_reads() -> None:
     """A streamed operation carries ``extensions["debug"]`` like execute does.
 
-    Regression for the streaming seam: ``Schema.stream`` reads the extension
-    results inside the operation context, so the payload must be stashed at
-    the executing hook's teardown. Without that stash a WS-served schema
-    published no debug key at all while still paying the capture cost, and
-    the same schema diverged by transport (execute published, stream did not).
+    ``Schema.stream`` reads the extension results inside the operation context,
+    so the payload must be stashed at the executing hook's teardown. Without that
+    stash a WS-served schema would publish no debug key while still paying the
+    capture cost, and the same schema would diverge by transport.
     The engine calls ``stream()``-as-coroutine (the shape the package's own
     ``_StopAwareSchema`` wraps), so the probe here follows it exactly.
     """
