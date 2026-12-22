@@ -258,10 +258,7 @@ def test_get_returns_none_for_unregistered_model(fresh_registry: TypeRegistry) -
 
 
 def test_model_for_type_returns_none_for_none(fresh_registry: TypeRegistry) -> None:
-    """Passing ``None`` short-circuits to ``None`` so the optimizer can pipeline.
-
-    ``DjangoOptimizerExtension`` resolves GraphQL return types with ``get_named_type`` and
-    then calls ``model_for_type``; the registry must accept a missing origin without raising.
+    """``None`` is a probe like any other: no registered type, so no model and no raise.
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.

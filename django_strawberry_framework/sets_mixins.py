@@ -146,7 +146,6 @@ class LazyRelatedClassMixin:
 
         Callables that are not classes are invoked as zero-arg factories
         (their exceptions propagate); everything else is returned as-is.
-        The owner's module is its ``__module__``.
         """
         if is_str(class_ref):
             ref = introspection.text(class_ref)
@@ -165,9 +164,8 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     """Idempotent owner-bind + lazy target-class resolution for a related-set declaration.
 
     The machinery shared by ``RelatedFilter`` / ``RelatedOrder``: ``_bind_owner``, which records
-    the owning set ONCE (a second, possibly divergent, bind is a no-op - strict
-    cross-owner mismatch is caught later at finalize), and a lazy ``.<target>``
-    property that resolves a string / callable target through
+    the first owning set (a later bind, by a subclass or a second set, is a no-op),
+    and a lazy ``.<target>`` property that resolves a string / callable target through
     ``resolve_lazy_class`` and validates it through the family gate. Later reads
     and declaration copies can reuse the accepted class by identity.
 

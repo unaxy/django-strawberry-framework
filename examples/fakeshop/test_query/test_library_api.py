@@ -9811,7 +9811,7 @@ def test_library_books_order_by_multi_field_priority() -> None:
 
 @pytest.mark.django_db
 def test_library_books_order_by_flat_shorthand_path() -> None:
-    """Spec-028 test plan - flat-shorthand ``shelfCode: ASC``.
+    """The flat-shorthand ``shelfCode: ASC`` orders books by their shelf's code.
 
     ``BookOrder.Meta.fields = [..., "shelf__code"]`` renders as
     ``shelfCode: Ordering`` on the GraphQL input type; the runtime

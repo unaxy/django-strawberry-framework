@@ -191,7 +191,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _resolve_bare_name(name: str, name_converter: NameConverter) -> type[DjangoType]:
-        """Resolve a bare type name via a unique SDL / Meta.name / Python name match.
+        """Resolve a bare type name via a unique SDL-name or Python-class-name match.
 
         Matches the converter-applied SDL name (``_sdl_type_name`` - honors both a
         custom schema ``NameConverter`` and ``Meta.name``) and ``type_cls.__name__``,

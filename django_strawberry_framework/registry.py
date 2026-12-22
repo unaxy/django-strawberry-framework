@@ -111,13 +111,11 @@ class TypeRegistry:
         ) = GLOBALID_SETTING_UNSET
 
     def _check_mutable(self) -> None:
-        """Defense-in-depth guard: refuse mutation after ``mark_finalized``.
+        """Refuse mutation after ``mark_finalized``.
 
-        ``DjangoType.__init_subclass__`` already rejects new subclasses
-        once the registry is finalized; this check pins the same contract
-        at the registry boundary so any out-of-band mutator (e.g., a late
-        import triggered from a request handler) fails loud instead of
-        silently corrupting the post-finalization snapshot.
+        ``DjangoType.__init_subclass__`` already refuses a new concrete type by then;
+        this holds a direct registry call to the same rule, so it fails loud instead
+        of silently corrupting the finalized snapshot.
         """
         if self._finalized:
             raise ConfigurationError(
@@ -281,15 +279,7 @@ class TypeRegistry:
         return None
 
     def model_for_type(self, type_cls: object) -> type[models.Model] | None:
-        """Reverse-lookup: return the Django model for a registered ``DjangoType``.
-
-        Used by ``DjangoOptimizerExtension`` to trace a resolver's
-        GraphQL return type back to a Django model so it can walk
-        ``model._meta.get_fields()`` against the resolver's selection set.
-        Returns ``None`` for any unregistered probe (and for ``None`` itself,
-        so the optimizer can pipeline through unwrapped wrapper types
-        without an extra guard).
-        """
+        """Return the Django model of a registered ``DjangoType``, ``None`` for any other probe."""
         definition = self.get_definition(type_cls)
         return None if definition is None else definition.model
 
@@ -342,19 +332,14 @@ class TypeRegistry:
 
         The SCHEMA-LESS GlobalID type-name decode (spec-031 Decision 8's candidate
         resolution from a type-name slot, for a ``types/relay.py::decode_global_id`` call made
-        outside a request). The ``type`` strategy's live slot is the name the
-        executing schema published for the type; with no schema at hand this
-        resolves the spelling the default ``NameConverter`` publishes,
-        ``definition.graphql_type_name``, by scanning ``iter_definitions()`` for a
-        unique match over **Relay-Node definitions only** - a non-Node type can
-        never be the target of a ``GlobalID``. Request-time decode goes through
-        ``types/relay.py::node_definition_for_published_name`` instead, which
-        reads the schema's own published-name map.
+        outside a request). It scans **Relay-Node definitions only** (a non-Node type
+        can never be the target of a ``GlobalID``) for the spelling the default
+        ``NameConverter`` publishes, ``definition.graphql_type_name``. That name honors
+        ``Meta.name``, so an ``ItemType`` with ``Meta.name = "Item"`` decodes under ``Item``.
 
-        Keyed on ``definition.graphql_type_name`` (which honors ``Meta.name``),
-        NOT the class's own name, so a class ``ItemType`` with ``Meta.name =
-        "Item"`` emits ``Item:<pk>`` under the default converter and decodes by
-        inverting the same function.
+        Request-time decode reads the executing schema's published names first
+        (``types/relay.py::node_definition_for_published_name``) and falls back to this
+        scan only for a name that schema publishes nothing under.
 
         A second production name-to-definition path, a decode key other than
         ``graphql_type_name``, or a wider population than Relay-Node types
@@ -366,11 +351,7 @@ class TypeRegistry:
                 ambiguity).
 
         """
-        # In-function import: ``registry.py`` is imported very early and must not
-        # couple its module top to ``types.relay``; the ``clear()`` helpers and the
-        # ``TYPE_CHECKING`` definition import follow the same in-function /
-        # type-only convention. ``definition_for_graphql_name`` is a decode-time
-        # call, well after module load, so the local import resolves cheaply.
+        # Imported at decode time: ``types.relay`` imports this module at load.
         from .types.relay import implements_relay_node  # noqa: PLC0415 - import cycle
 
         matches = [
@@ -437,13 +418,12 @@ class TypeRegistry:
     def clear(self) -> None:
         """Drop all registered types and enums and undo registered class artifacts.
 
-        Test-only - production code should never need to call this.
-        Wire into ``pytest`` autouse fixtures so each registry-using test
-        starts with a clean registry. ``_check_mutable`` is intentionally
-        not called so test teardown can reset a finalized registry; this
-        is the only public mutator that bypasses the guard. Finalized
-        consumer classes remain otherwise mutated; callbacks cover only
-        explicitly registered, identity-safe framework artifacts.
+        Test-only - production code should never need to call this. A ``pytest``
+        autouse fixture gives each registry-using test a clean registry, so
+        ``_check_mutable`` is intentionally not called: teardown must reset a
+        finalized one. Per-type callbacks undo the class artifacts they were
+        registered for, and subsystem callbacks reset their own state, a set
+        class's binding included; finalized consumer classes remain otherwise mutated.
         """
         for type_cls in reversed(list(self._type_teardowns)):
             self._run_type_teardowns(type_cls)

@@ -85,15 +85,10 @@ def test_finalizer_materializes_both_input_families_in_their_own_namespaces() ->
 def test_filter_and_order_share_lazy_related_class_mixin_via_neutral_module() -> None:
     """Both subsystems' ``Related*`` primitives inherit the shared mixin.
 
-    Spec-028 pinned the mixin's neutral home at
-    ``django_strawberry_framework/sets_mixins.py``. ``RelatedFilter``
-    (declared at ``django_strawberry_framework.filters.base.RelatedFilter``)
-    AND ``RelatedOrder`` (declared at
-    ``django_strawberry_framework.orders.base.RelatedOrder``) BOTH inherit
-    ``LazyRelatedClassMixin`` directly via sibling-imports from the
-    neutral module -- the mixin object is shared, not duplicated. A
-    future refactor that re-declares a sibling copy under either
-    subsystem fails this MRO-identity pin loudly.
+    ``RelatedFilter`` and ``RelatedOrder`` reach ``LazyRelatedClassMixin``
+    through ``RelatedSetTargetMixin``, both imported from the neutral
+    ``django_strawberry_framework/sets_mixins.py`` (spec-028 Decision 2). A
+    sibling copy re-declared under either subsystem fails this MRO-identity pin.
     """
     # Both ``Related*`` primitives inherit the shared mixin.
     assert LazyRelatedClassMixin in RelatedFilter.__mro__

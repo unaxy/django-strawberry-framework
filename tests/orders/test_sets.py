@@ -1071,12 +1071,12 @@ def _classified(orderset: type[OrderSet], input_value: object) -> list[ActiveFie
 
 
 def test_orderset_active_permission_leaf_paths_returns_empty_for_none_input() -> None:
-    """Covers utils/input_values.py::iter_active_fields #"is_inactive_value(input_value"."""
+    """A ``None`` input has no active leaf path to gate."""
     assert OrderSet._active_permission_targets(_classified(OrderSet, None))[0] == []
 
 
 def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input() -> None:
-    """Covers utils/input_values.py::iter_active_fields #"if items is None:".
+    """A plain object is refused as an order input before any gate fires.
 
     A plain object (no ``__dataclass_fields__``, not a ``dict``) makes
     ``iter_input_items`` return ``None``; the order permission walk refuses it
@@ -1090,7 +1090,7 @@ def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input(
 
 
 def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
-    """Covers utils/input_values.py::iter_input_items #"if is_real_instance(input_value, dict):".
+    """A dict input's active fields are gated like a dataclass's.
 
     Dict-shaped inputs are walked through ``dict.items`` so the
     active-input walker treats a dict like a dataclass.
@@ -1115,7 +1115,7 @@ def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
 def test_orderset_active_permission_leaf_paths_falls_back_to_python_attr_when_no_field_spec_entry() -> (
     None
 ):
-    """Covers ``ActiveInputPermissionMixin._active_permission_targets`` fallback path.
+    """A leaf with no field-spec row is gated under its python attr.
 
     When ``_field_specs`` has no entry for ``(cls, python_attr)`` (e.g.
     a permission check fired outside the apply pipeline before

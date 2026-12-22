@@ -44,7 +44,8 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
     - An absolute import path (e.g. ``"apps.library.orders.ShelfOrder"``).
     - An unqualified class name resolved against the owning orderset's
       module (e.g. ``"ShelfOrder"`` when both ordersets live in the same
-      file).
+      file); an instance shared by two ordersets uses the first one's module, so
+      give a shared or inherited one a class or an absolute path.
     - A zero-argument factory returning an ``OrderSet`` class or ``None``.
     - ``None`` as a placeholder that omits the branch from the generated input.
 

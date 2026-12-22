@@ -809,11 +809,7 @@ def finalize_django_types() -> None:
     # a schema-shape error and must fail at build time, not on first traffic.
     # The check lives at finalization (not field construction) because the
     # factories run at class-body time, typically before any DjangoType
-    # imports - only the finalizer sees the settled registry. The import is
-    # function-local (cycle-safe: top-level ``relay.py`` imports from
-    # ``types/``) and PLAIN - unlike ``registry.clear()``'s best-effort
-    # teardown blocks, a contract check must never be silently skipped, so
-    # there is deliberately no try/except-ImportError here.
+    # imports - only the finalizer sees the settled registry.
     from django_strawberry_framework.relay import _node_fields_declared  # noqa: PLC0415 - import cycle
 
     if _node_fields_declared and not any(

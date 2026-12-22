@@ -1704,7 +1704,7 @@ _stored_column_apps = Apps([AppConfig("test_relations_stored_column", sys.module
 
 
 class _ScGenerated(models.Model):
-    """A model with a generated column, a shape no fakeshop or shared fixture model has.
+    """A model with a generated column over a plain integer one.
 
     It lives in the private ``_stored_column_apps`` registry: ``migrate`` and the
     system checks never see it, and no test creates its table (only model metadata

@@ -303,8 +303,8 @@ def emit_set_input_field_triples(
       for a leaf): a ``Related*(None, ...)`` placeholder target skips silently;
       otherwise emit the lazy forward-ref
       ``Annotated[<target input name>, strawberry.lazy(module_path)] | None``
-      and record the source path (``top_name`` for filters; ``field_name or
-      top_name`` for orders).
+      and record the source path (``top_name`` for filters;
+      ``utils/permissions.py::declared_relation_text`` for orders).
     - **leaf**: ``leaf_of`` owns the family's leaf semantics (the filter side's
       operator-bag class build + lookup-table gate path; the order side's fixed
       ``Ordering | None``) and returns the final
@@ -1352,12 +1352,10 @@ def build_strawberry_input_class(
     (``field_name_collision_remedy``).
 
     The class is constructed via ``type(name, (), namespace)`` rather than
-    ``dataclasses.make_dataclass`` because ``make_dataclass`` replaces any
-    ``strawberry.field(...)`` default with a plain ``dataclasses.Field`` and
-    strips the strawberry-specific metadata (an explicit ``name=`` would be
-    lost). Setting the ``strawberry.field`` as a class-level attribute
-    alongside ``__annotations__`` preserves the metadata through the
-    ``@strawberry.input`` decoration.
+    ``dataclasses.make_dataclass`` so each ``strawberry.field(...)`` stays a class
+    attribute, where the ``@strawberry.input`` decoration reads its name and
+    description. ``make_dataclass`` replaces that attribute with the field's default,
+    or removes it when there is none, so both would be lost.
 
     ``strawberry.input(name=...)`` stores ``name`` on the definition; without it the
     decorator derives the name from the class name and recases underscore-digit stems

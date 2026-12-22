@@ -799,10 +799,10 @@ def _make_relation_resolver(
 def _make_file_resolver(field: "ModelField") -> "Callable[[object], object]":
     """Generate the parent resolver for a ``FileField`` / ``ImageField`` column.
 
-    Object nullability ONLY (spec-037 Decision 4): a Django file column's
-    attribute is a ``FieldFile`` descriptor that is falsy when no file is
-    attached, so the resolver returns ``None`` for an empty / falsy
-    ``FieldFile`` and otherwise the bound ``FieldFile`` itself. Strawberry then
+    Object nullability ONLY (spec-037 Decision 4): a Django file column reads
+    as a bound ``FieldFile`` that is falsy when no file is attached, so the
+    resolver returns ``None`` for a falsy one and otherwise the bound
+    ``FieldFile`` itself. Strawberry then
     resolves each selected subfield off that ``FieldFile`` through
     ``DjangoFileType`` / ``DjangoImageType``'s own resolver-backed fields, whose
     per-subfield ``_safe_file_attr`` guard owns storage-failure degradation.

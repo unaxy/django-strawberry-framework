@@ -1022,6 +1022,8 @@ def _relation_spelled(
 ) -> object | None:
     """Return the relation of ``model`` that ``part`` names in ``spelling``, or ``None``.
 
+    A scalar field answers to its name too, so the caller checks ``is_relation``.
+
     Each vocabulary is asked through the Django metadata that defines it, so a
     query name of one relation that equals the accessor of another resolves to
     the relation the spelling means. Under ``"query"`` it is ``_meta.get_field``

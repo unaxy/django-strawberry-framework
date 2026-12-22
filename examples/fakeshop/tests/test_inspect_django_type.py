@@ -368,8 +368,8 @@ def test_inspect_reads_resolved_annotation_not_field_null() -> None:
     The command runs over the ``NullabilityOverrideBookType`` acceptance
     type. ``title`` is a ``NOT NULL`` column flipped to ``String`` by
     ``nullable_overrides``; ``subtitle`` is a ``null=True`` column flipped to
-    ``String!`` by ``required_overrides``. The command reads the resolved
-    annotation from ``origin.__annotations__`` (which the override bakes in),
+    ``String!`` by ``required_overrides``. The command reads the finalized
+    Strawberry field (built from the annotation the override bakes into),
     NOT a ``convert_scalar`` re-run - a re-run would reproduce the column-native
     ``field.null`` and report the OPPOSITE result, so this distinguishes the two.
     """

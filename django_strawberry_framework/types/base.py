@@ -18,7 +18,6 @@ the authoritative set.
 Selection lives in ``Meta.fields`` / ``Meta.exclude``. A field may also be
 written as a class annotation ``name: auto`` ("declare-but-infer"): the name
 must still be selected via ``Meta.fields``, and its GraphQL type is synthesized
-from collections.abc import Mapping, Sequence
 from the Django field exactly as bare selection would. ``auto`` never adds a
 field; it only lets a selected field appear as a class annotation alongside
 sibling overrides (or for IDE/type-checker visibility).
@@ -889,7 +888,7 @@ class DjangoType:
 
 
 def _normalize_fields_spec(value: object) -> tuple[str, ...] | Literal["__all__"] | None:
-    """Normalize ``Meta.fields`` for storage on ``DjangoTypeDefinition``."""
+    """Normalize ``Meta.fields`` for the ``_ValidatedMeta`` snapshot field selection reads."""
     if value is None:
         return value
     if is_str(value) and introspection.text(value) == "__all__":
@@ -1775,7 +1774,7 @@ def _select_fields(
     """Filter ``model._meta.get_fields()`` per ``Meta.fields`` / ``Meta.exclude``.
 
     Called once from ``DjangoType.__init_subclass__`` and the resulting
-    list is reused by ``_build_annotations`` (in this module) and
+    tuple is reused by ``_build_annotations`` (in this module) and
     ``_attach_generated_resolvers`` (in ``types.resolvers``) so the field
     walk does not happen twice. Selection preserves the relative order returned
     by ``model._meta.get_fields()``, including the placement of inherited and

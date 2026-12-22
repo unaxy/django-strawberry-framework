@@ -37,13 +37,7 @@ class AOrder(OrderSet):
 
 
 class BOrder(OrderSet):
-    """Sibling ``OrderSet`` declared in the same module as ``AOrder``.
-
-    Used by the unqualified-string resolution test: the
-    ``LazyRelatedClassMixin`` falls back to
-    ``bound_orderset.__module__`` when the absolute import fails, so an
-    unqualified ``"AOrder"`` should resolve here.
-    """
+    """Replacement target for the ``orderset`` setter test."""
 
 
 def test_related_order_accepts_class_reference() -> None:
@@ -69,9 +63,8 @@ def test_related_order_accepts_absolute_import_path_string() -> None:
 def test_related_order_accepts_unqualified_name_in_same_module() -> None:
     """Unqualified strings resolve against ``bound_orderset.__module__``.
 
-    The first ``import_string`` attempt fails (no absolute module
-    ``"AOrder"`` exists); the mixin's fallback prefixes with the owning
-    class's module and succeeds.
+    ``"AOrder"`` has no module part, so the first ``import_string`` attempt fails;
+    the mixin's fallback prefixes with the owning class's module and succeeds.
     """
 
     class Owner(OrderSet):
@@ -104,7 +97,6 @@ def test_related_order_imports_lazy_mixin_from_sets_mixins_not_filters_base() ->
     ``sets_mixins`` home keeps the Layer-3 packages independent.
     """
     assert sets_mixins.LazyRelatedClassMixin in RelatedOrder.__mro__
-    # The mixin lives in the neutral module - confirm by source file.
     mixin = next(base for base in RelatedOrder.__mro__ if base.__name__ == "LazyRelatedClassMixin")
     assert mixin.__module__ == "django_strawberry_framework.sets_mixins"
 
