@@ -339,6 +339,8 @@ KINDS = (
     "hand",
 )
 DIRENV_HOOK = 'eval "$(direnv hook bash)"'
+#: The one line ``ssh-keygen -t ed25519`` writes to its ``.pub`` file: type, key, comment.
+PUBLIC_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}(?: [^\x00-\x1f\x7f]*)?")
 #: The probe ``row`` runs on a box: cores, then total memory in KiB.
 FACTS = "nproc; awk '/MemTotal/ {print $2}' /proc/meminfo"
 
@@ -1703,8 +1705,13 @@ def on(
     *,
     tty: bool = False,
     stdin: str | None = None,
+    stderr: bool = True,
 ) -> tuple[int, str]:
-    """Run ``command`` here (``host`` ``None``) or on ``host`` over ssh; return code and output."""
+    """Run ``command`` here (``host`` ``None``) or on ``host`` over ssh; return code and output.
+
+    The output is stdout then stderr; with ``stderr`` false, stdout alone (an answer to use as
+    a value, which a warning must not join).
+    """
     if host is None:
         argv = ["bash", "-c", command]
     else:
@@ -1727,7 +1734,8 @@ def on(
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return 255, str(error)
-    return completed.returncode, (completed.stdout + completed.stderr).strip()
+    out = completed.stdout + (completed.stderr if stderr else "")
+    return completed.returncode, out.strip()
 
 
 def reachable(host: str) -> bool:
@@ -1869,11 +1877,16 @@ def link(
     keygen = 'test -f ~/.ssh/id_ed25519.pub || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519'
     if on(a, keygen)[0]:
         return False
-    code, key = on(a, "cat ~/.ssh/id_ed25519.pub")
-    if code or not key.startswith("ssh-"):
+    code, key = on(a, "cat ~/.ssh/id_ed25519.pub", stderr=False)
+    if code or not PUBLIC_KEY.fullmatch(key):
+        print(
+            f"fleet_setup: {a or 'this machine'}'s ~/.ssh/id_ed25519.pub did not read as "
+            "one ssh-ed25519 public key",
+            file=sys.stderr,
+        )
         return False
     quoted = shlex.quote(b_name)
-    code, resolved = on(a, f"ssh -G {quoted} | sed -n 's/^user //p'")
+    code, resolved = on(a, f"ssh -G {quoted} | sed -n 's/^user //p'", stderr=False)
     if code == 0 and b_account and resolved != b_account:
         block = shlex.quote(f"Host {b_name}\n  User {b_account}\n")
         line = (

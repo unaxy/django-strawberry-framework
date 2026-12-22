@@ -430,6 +430,108 @@ def test_verify_names_each_tool_a_non_interactive_ssh_misses(
     assert capsys.readouterr().out.splitlines()[-1] == verdict
 
 
+# -- mesh: the key one machine gives another ---------------------------------------------------
+
+#: An ``ssh`` that runs the command here, in the named host's folder under ``$FLEET_HOMES``,
+#: after a warning on stderr; ``ssh -G`` answers the account ``rio``.
+_FAKE_SSH = """#!/bin/sh
+echo "warning: this host greets every session" >&2
+if [ "$1" = -G ]; then echo "user rio"; exit 0; fi
+while [ "$1" = -o ]; do shift 2; done
+HOME="$FLEET_HOMES/$1"; export HOME; shift
+exec sh -c "$*"
+"""
+_PUBLIC_KEY = f"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{'B' * 43} rio@a"
+
+
+@pytest.fixture
+def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return the folder holding the homes of machines ``a`` and ``b``, reached by a fake ssh."""
+    for name in ("a", "b", "here"):
+        (tmp_path / name / ".ssh").mkdir(parents=True)
+    ssh = tmp_path / "bin" / "ssh"
+    ssh.parent.mkdir()
+    _ = ssh.write_text(_FAKE_SSH, encoding="utf-8")
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ssh.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path / "here"))
+    monkeypatch.setenv("FLEET_HOMES", str(tmp_path))
+    return tmp_path
+
+
+def test_on_joins_stderr_unless_told_to_leave_it_out(pair: Path) -> None:
+    assert (pair / "a").is_dir()
+    warning = "warning: this host greets every session"
+    assert fleet_setup.on("a", "echo out") == (0, f"out\n{warning}")
+    assert fleet_setup.on("a", "echo out", stderr=False) == (0, "out")
+
+
+def test_link_grants_the_public_key_alone_when_the_source_prints_a_warning(pair: Path) -> None:
+    _ = (pair / "a/.ssh/id_ed25519.pub").write_text(f"{_PUBLIC_KEY}\n", encoding="utf-8")
+    assert fleet_setup.link("a", "b", "b", "rio")
+    granted = (pair / "b/.ssh/authorized_keys").read_text(encoding="utf-8")
+    assert granted == f"{_PUBLIC_KEY}\n"
+
+
+def test_link_adds_no_host_block_when_the_account_already_matches(pair: Path) -> None:
+    _ = (pair / "a/.ssh/id_ed25519.pub").write_text(f"{_PUBLIC_KEY}\n", encoding="utf-8")
+    assert fleet_setup.link("a", "b", "b", "rio")
+    assert not (pair / "a/.ssh/config").exists()
+
+
+def test_link_adds_a_host_block_naming_another_account(pair: Path) -> None:
+    _ = (pair / "a/.ssh/id_ed25519.pub").write_text(f"{_PUBLIC_KEY}\n", encoding="utf-8")
+    assert fleet_setup.link("a", "b", "b", "ada")
+    assert (pair / "a/.ssh/config").read_text(encoding="utf-8") == "Host b\n  User ada\n"
+
+
+def test_link_grants_the_key_it_generates(pair: Path) -> None:
+    assert fleet_setup.link("a", "b", "b", "rio")
+    generated = (pair / "a/.ssh/id_ed25519.pub").read_text(encoding="utf-8")
+    assert generated.startswith("ssh-ed25519 ")
+    assert (pair / "b/.ssh/authorized_keys").read_text(encoding="utf-8") == generated
+
+
+def test_link_adds_a_key_already_granted_only_once(pair: Path) -> None:
+    _ = (pair / "a/.ssh/id_ed25519.pub").write_text(f"{_PUBLIC_KEY}\n", encoding="utf-8")
+    held = f"ssh-rsa AAAA other\n{_PUBLIC_KEY}\n"
+    _ = (pair / "b/.ssh/authorized_keys").write_text(held, encoding="utf-8")
+    assert fleet_setup.link("a", "b", "b", "rio")
+    assert (pair / "b/.ssh/authorized_keys").read_text(encoding="utf-8") == held
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"{_PUBLIC_KEY}\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{'C' * 43} other",
+        f"{_PUBLIC_KEY}\nwelcome",
+        f"welcome\n{_PUBLIC_KEY}",
+        _PUBLIC_KEY[:60],
+        "ssh-rsa AAAAB3NzaC1yc2E= rio@a",
+        "",
+    ],
+    ids=[
+        "two-keys",
+        "line-after",
+        "line-before",
+        "cut-short",
+        "another-type",
+        "empty",
+    ],
+)
+def test_link_grants_nothing_unless_the_answer_is_one_public_key(
+    pair: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+) -> None:
+    _ = (pair / "a/.ssh/id_ed25519.pub").write_text(f"{answer}\n", encoding="utf-8")
+    assert not fleet_setup.link("a", "b", "b", "rio")
+    assert not (pair / "b/.ssh/authorized_keys").exists()
+    assert capsys.readouterr().err == (
+        "fleet_setup: a's ~/.ssh/id_ed25519.pub did not read as one ssh-ed25519 public key\n"
+    )
+
+
 # -- reference sources ------------------------------------------------------------------------
 
 #: The environment a test's own ``git`` and the lines run in: no ``GIT_*`` from the caller.
