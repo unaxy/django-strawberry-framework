@@ -10,6 +10,8 @@ import pytest
 import strawberry
 from apps.library.models import Book, Genre
 from strawberry.exceptions import MissingReturnAnnotationError
+from strawberry.permission import BasePermission
+from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -18,6 +20,40 @@ from django_strawberry_framework.orders import OrderSet, order_input_type
 from django_strawberry_framework.registry import registry
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
+
+
+class _Denied(BasePermission):
+    @override
+    def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
+        return False
+
+
+@pytest.mark.parametrize("name", ["title", "genres"], ids=["scalar", "relation"])
+def test_a_generated_field_never_replaces_a_guarded_interface_field(name: str) -> None:
+    """Selecting a column or relation an interface guards raises instead of dropping the guard."""
+
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+    @strawberry.interface
+    class Guarded:
+        title: str = strawberry.field(permission_classes=[_Denied])
+        genres: list[GenreType] = strawberry.field(permission_classes=[_Denied])
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", name)
+            interfaces = (Guarded,)
+
+    assert registry.get(Book) is BookType
+    with pytest.raises(
+        ConfigurationError,
+        match=rf"BookType: Meta\.fields selects '{name}', which Guarded declares with permission",
+    ):
+        finalize_django_types()
 
 
 def test_filterset_multi_owner_model_mismatch_raises_on_secondary_owner() -> None:

@@ -229,6 +229,31 @@ def _audit_field_surface(type_cls: type[DjangoType], definition: DjangoTypeDefin
         )
 
 
+def _audit_interface_guards(type_cls: type[DjangoType], definition: DjangoTypeDefinition) -> None:
+    """Reject a generated field over an interface field that has permissions or extensions.
+
+    The generated annotation or resolver replaces the interface's field, and a
+    relation's generated connection sits beside it: before strawberry-graphql
+    0.342 the type publishes the value without the interface's guard and says
+    nothing, and later releases raise or keep the guard by the field's kind.
+    ``permission_classes`` are read as the extension Strawberry adds for them. A
+    field the consumer authored on the type is Strawberry's own override.
+    """
+    generated = {field.name for field in definition.selected_fields}
+    generated -= definition.consumer_authored_fields
+    for base in type_cls.__mro__[1:]:
+        base_definition = get_object_definition(base)
+        for field in () if base_definition is None else base_definition.fields:
+            if field.python_name in generated and field.extensions:
+                raise ConfigurationError(
+                    f"{type_cls.__name__}: Meta.fields selects {field.python_name!r}, which "
+                    f"{base.__name__} declares with permission classes or extensions the "
+                    "generated field would not run. Leave the name out of Meta.fields to publish "
+                    "the interface's field, or assign it on the type with strawberry.field(...) "
+                    "and the permission_classes / extensions it should have.",
+                )
+
+
 def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject multi-type models whose primary cannot decode emitted model-label IDs.
 
@@ -898,6 +923,7 @@ def finalize_django_types() -> None:
     # otherwise report an empty type later without attributing it to the DjangoType.
     for type_cls, definition in _unfinalized_definitions():
         _audit_field_surface(type_cls, definition)
+        _audit_interface_guards(type_cls, definition)
 
     for type_cls, definition in _unfinalized_definitions():
         # A lazy ``Meta.description`` renders here, once, in the active language;

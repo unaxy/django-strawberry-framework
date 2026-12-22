@@ -214,7 +214,7 @@ class ItemType(DjangoType):
         interfaces = (Auditable,)
 ```
 
-Same shape, no Relay-specific wiring runs. Non-Relay interface entries are still validated as Strawberry interfaces so the package can fail with `ConfigurationError` before Strawberry decoration when the `Meta` value is malformed.
+Same shape, no Relay-specific wiring runs. A model field `Meta.fields` selects under a name an interface declares with permission classes or extensions raises `ConfigurationError` at finalization (`django_strawberry_framework/types/finalizer.py::_audit_interface_guards`): the generated field would publish the value without them. Non-Relay interface entries are still validated as Strawberry interfaces so the package can fail with `ConfigurationError` before Strawberry decoration when the `Meta` value is malformed.
 ## Architectural decisions
 ### Decision 1: where interfaces are applied
 Interfaces are applied in `finalize_django_types()` in a new step that runs after Phase 2 (`_attach_generated_resolvers`) and before Phase 3 (`strawberry.type(cls, ...)`). Reference: `django_strawberry_framework/types/finalizer.py::finalize_django_types`.
