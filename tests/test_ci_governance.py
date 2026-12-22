@@ -446,16 +446,13 @@ def _planted(
             f"from dsf import {_OPTIMIZER} as Opt\nextensions = [Opt, lambda: Opt()]\n",
             [
                 "2: [optimizer-extensions] bare class in a sequence: Opt",
-                "2: [optimizer-extensions] constructing lambda: lambda: Opt()",
+                "2: [optimizer-extensions] constructing lambda: Opt()",
             ],
         ),
         (
             f"extensions = [lambda: dsf.My{_OPTIMIZER}(strict=1)] if on else []\n",
             [
-                (
-                    "1: [optimizer-extensions] constructing lambda: "
-                    f"lambda: dsf.My{_OPTIMIZER}(strict=1)"
-                ),
+                f"1: [optimizer-extensions] constructing lambda: dsf.My{_OPTIMIZER}(strict=1)",
             ],
         ),
         (

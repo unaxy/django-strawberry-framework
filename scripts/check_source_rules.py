@@ -281,7 +281,7 @@ def optimizer_entries(source: Source) -> list[Entry]:
         if isinstance(node, ast.Lambda) and isinstance(node.body, ast.Call):
             built = node.body.func
             if OPTIMIZER in ast.unparse(built) or is_optimizer(built):
-                found.append(Entry(node.lineno, f"constructing lambda: {ast.unparse(node)}"))
+                found.append(Entry(node.lineno, f"constructing lambda: {ast.unparse(node.body)}"))
         elif (
             isinstance(node, (ast.List, ast.Tuple))
             and isinstance(node.ctx, ast.Load)
