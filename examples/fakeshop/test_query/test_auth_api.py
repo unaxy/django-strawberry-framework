@@ -11,7 +11,9 @@ permission-gate coverage lives in ``tests/auth/`` on isolated throwaway schemas
 (the documented placement exception for genuinely-unreachable-live behavior).
 Async colour of login/register uses a ``/graphql-async/`` mount in this module,
 and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
-request itself (or ``{"request": request}``).
+request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount
+reports, as response headers, the actor ``request.user`` and ``request.auser()``
+answer once the operation is over.
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
 ``login { node }`` is the ``OptimizerError`` on the wire; shipped ``UserType``
@@ -43,6 +45,7 @@ from django.contrib.auth.models import Group, User
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import QuerySet
+from django.dispatch import Signal
 from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
@@ -1313,6 +1316,20 @@ async def _request_context_graphql_view(request: HttpRequest) -> HttpResponseBas
     return await _RequestContextView.as_view(schema=config_schema.schema)(request)
 
 
+@wraps(_async_shipped_graphql_view)
+async def _actor_reporting_graphql_view(request: HttpRequest) -> HttpResponseBase:
+    """The shipped async view inside project code that reads the actor around it.
+
+    ``request.auser()`` is awaited before the operation, so its per-request cache holds
+    the caller, and both accessors' answers after the operation go out as headers.
+    """
+    await request.auser()
+    response = await _async_shipped_graphql_view(request)
+    response["X-User"] = request.user.get_username()
+    response["X-Async-User"] = (await request.auser()).get_username()
+    return response
+
+
 @wraps(DjangoGraphQLView.as_view())
 def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
     schema = _CURRENT["schema"]
@@ -1323,6 +1340,7 @@ def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
 urlpatterns = [
     path("graphql-async/", _async_shipped_graphql_view),
     path("graphql-async-request-context/", _request_context_graphql_view),
+    path("graphql-async-actor/", _actor_reporting_graphql_view),
     path("graphql-test/", _holder_graphql_view),
 ]
 
@@ -1546,6 +1564,61 @@ async def test_async_request_context_logs_in_and_out_on_the_django_session(
     logout_payload = await _post_async_shipped(_LOGOUT, client=client, context_shape=context_shape)
     assert "errors" not in logout_payload, logout_payload
     assert json_at(logout_payload, "data", "logout") == {"ok": True, "errors": []}
+
+
+async def _actors_after(query: str, client: AsyncClient) -> tuple[JSONObject, str, str]:
+    """POST ``query`` to the actor-reporting mount: payload, ``user`` name, ``auser()`` name."""
+    with override_settings(ROOT_URLCONF=__name__):
+        result = await AsyncTestClient(client=client).query(
+            query,
+            variables={"u": "staff_1", "p": TEST_USER_PASSWORD} if query == _LOGIN else None,
+            assert_no_errors=False,
+            url="/graphql-async-actor/",
+        )
+    response = result.response
+    return response_json(response), response["X-User"], response["X-Async-User"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("query", "signal"),
+    [
+        pytest.param(_LOGIN, auth_signals.user_logged_in, id="login"),
+        pytest.param(_LOGOUT, auth_signals.user_logged_out, id="logout"),
+    ],
+)
+@override_settings(**_ERROR_POLICY_PASS_THROUGH)
+async def test_async_auth_signal_failure_leaves_both_actor_accessors_anonymous(
+    query: str,
+    signal: Signal,
+) -> None:
+    """After a raising receiver, ``request.user`` and ``request.auser()`` are both anonymous."""
+    await sync_to_async(create_users)(1)
+    client = AsyncClient()
+    await client.aforce_login(await User.objects.aget(username="staff_1"))
+
+    def _boom(**_kwargs: object) -> None:
+        raise RuntimeError("auth-signal boom")
+
+    signal.connect(_boom)
+    try:
+        payload, user, async_user = await _actors_after(query, client)
+    finally:
+        signal.disconnect(_boom)
+
+    assert "auth-signal boom" in json_str(payload, "errors", 0, "message"), payload
+    assert (user, async_user) == ("", "")
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_login_success_leaves_both_actor_accessors_on_the_user() -> None:
+    """A signed-in caller logging in again is still the actor of the rest of the request."""
+    await sync_to_async(create_users)(1)
+    client = AsyncClient()
+    await client.aforce_login(await User.objects.aget(username="staff_1"))
+    payload, user, async_user = await _actors_after(_LOGIN, client)
+    assert "errors" not in payload, payload
+    assert (user, async_user) == ("staff_1", "staff_1")
 
 
 @pytest.mark.django_db(transaction=True)

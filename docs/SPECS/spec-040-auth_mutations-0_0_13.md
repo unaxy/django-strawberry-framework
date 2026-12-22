@@ -1700,7 +1700,8 @@ failure is an execution error **before** the success payload, leaving `modified`
 `SessionMiddleware` still emits the rotated cookie; Channels' `login` does not persist
 the keys it writes, so an explicit `await session.asave()` is the durability step there;
 and Channels' `logout` flushes durably on its own, so no save is added to it. Every
-post-authentication failure is fail-closed on both paths — the actor is made anonymous,
+post-authentication failure is fail-closed on both paths — the actor is made anonymous
+(on Django HTTP `request.user` and `request.auser()` answer the same anonymous object),
 partially established durable state is flushed, and the original error is re-raised with
 any cleanup failure chained through `__context__` — never a success payload, and never a
 clean-state claim the teardown did not reach. A `logout` teardown failure makes the local
@@ -2136,7 +2137,8 @@ auth test hand-rolls a `User` outside the seed helper.
   [Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset));
 - fail-closed establishment and teardown over Django HTTP: a raising
   `user_logged_in` receiver leaves the caller anonymous with no session; a raising
-  `user_logged_out` receiver is an error that keeps the durable session;
+  `user_logged_out` receiver is an error that keeps the durable session, and after either one
+  `request.user` and `request.auser()` are both anonymous for the rest of the request;
 - the post-login `last_login` on the payload object (sync and async), behind the
   default-off `FAKESHOP_TEST_USER_LAST_LOGIN` flag that otherwise keeps `UserType`
   at its identity trio;

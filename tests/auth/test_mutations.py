@@ -51,6 +51,7 @@ from django.contrib.auth import (
 )
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.sessions.backends.base import SessionBase, UpdateError
 from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
@@ -59,7 +60,7 @@ from django.db import connection
 from django.db import models as djmodels
 from django.db.models.signals import pre_save
 from django.dispatch import Signal
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import re_path
@@ -2003,6 +2004,56 @@ def test_login_cleanup_cancellation_propagates_with_the_primary_as_context() -> 
     primary = excinfo.value.__context__
     assert isinstance(primary, RuntimeError)
     assert "login-signal boom" in str(primary)
+
+
+# --- Both actor accessors of a request the authentication middleware prepared ---
+
+
+def _signed_in_request(store: SessionBase) -> HttpRequest:
+    """``staff_1``'s request as ``AuthenticationMiddleware`` leaves it: lazy ``user``, ``auser``."""
+    user = get_user_model().objects.get(username="staff_1")
+    request = _establish_authenticated_django_session(user, store)
+    AuthenticationMiddleware(lambda _request: HttpResponse()).process_request(request)
+    return request
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_login_cleanup_failure_leaves_both_accessors_on_one_anonymous_actor() -> None:
+    """The actor is replaced before the session cleanup, so a failing cleanup keeps it so."""
+    await _acreate_users(1)
+    schema = await database_sync_to_async(_login_logout_schema)()
+    request = await database_sync_to_async(_signed_in_request)(_DeleteRaises())
+    assert (await request.auser()).is_authenticated
+    with _raising_login_receiver():
+        res = await database_sync_to_async(_login_exec)(schema, request)
+    assert res.errors is not None
+    assert isinstance(request.user, AnonymousUser)
+    assert await request.auser() is request.user
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_logout_flush_failure_leaves_both_accessors_on_one_anonymous_actor() -> None:
+    """A store outage during the teardown answers one anonymous actor from both accessors."""
+    await _acreate_users(1)
+    schema = await database_sync_to_async(_login_logout_schema)()
+    request = await database_sync_to_async(_signed_in_request)(_DeleteRaises())
+    assert (await request.auser()).is_authenticated
+    res = await database_sync_to_async(schema.execute_sync)(_LOGOUT_Q, context_value=request)
+    assert res.errors is not None
+    assert isinstance(request.user, AnonymousUser)
+    assert await request.auser() is request.user
+
+
+@pytest.mark.django_db
+def test_failed_login_adds_no_async_accessor_to_a_request_without_one() -> None:
+    """A request no authentication middleware prepared gets ``user`` alone."""
+    create_users(1)
+    schema = _login_logout_schema()
+    request = _request_with_store(_ExplicitSaveRaises())
+    res = _login_exec(schema, request)
+    assert res.errors is not None
+    assert isinstance(request.user, AnonymousUser)
+    assert not hasattr(request, "auser")
 
 
 # --- WebSocket login rejection (before authenticate) --------------------------

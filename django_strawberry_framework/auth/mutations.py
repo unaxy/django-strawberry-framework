@@ -598,6 +598,23 @@ def _login_authenticate(
     return request, transport, session, payload_cls, slot, user
 
 
+def _anonymize_django_request(request: HttpRequest) -> None:
+    """Make ``request.user`` and ``request.auser()`` answer one ``AnonymousUser``.
+
+    ``AuthenticationMiddleware`` installs the two accessors with separate caches, and
+    Django's own ``login`` may already have replaced both, so a failed login or logout
+    resets both. A request without ``auser`` (no such middleware) gets ``user`` alone.
+    """
+    actor = AnonymousUser()
+    request.user = actor
+    if hasattr(request, "auser"):
+
+        async def auser() -> AnonymousUser:
+            return actor
+
+        request.auser = auser
+
+
 def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
     """Establish + durably persist the Django HTTP session; compensate fail-closed.
 
@@ -627,7 +644,7 @@ def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
         request.session.save()
     except BaseException as primary:  # incl. asyncio.CancelledError: compensate + re-raise
         try:
-            request.user = AnonymousUser()
+            _anonymize_django_request(request)
             request.session.flush()
         except Exception:  # noqa: BLE001 - cleanup failure must not mask the primary
             raise primary  # noqa: B904 - cleanup failure chains via __context__ (PEP 3134)
@@ -920,7 +937,7 @@ def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, o
         try:
             auth.logout(http_request)
         except BaseException:  # incl. asyncio.CancelledError: anonymize, then re-raise
-            http_request.user = AnonymousUser()
+            _anonymize_django_request(http_request)
             raise
         return payload
 
