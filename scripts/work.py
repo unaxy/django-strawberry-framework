@@ -94,6 +94,10 @@ Layout (all under ``.work/``, which ``.gitignore`` lists)
         delete, and a fleet sync's apply from its user check to its last move
         (tried once; held, the stem waits for the next full sync). A kernel
         lock, released however its holder ends; the files are never deleted.
+    ``state/``
+        What ``scripts/prove_failability.py`` and ``scripts/workspace.py`` keep past a restart
+        (``prove_failability.py::state_home``): a live mutation's marker and pristine copies,
+        and each flow's ``state.json``. This machine's alone: no sync carries it.
     ``land.lock``
         A file one ``land`` (or ``repair``) at a time holds an exclusive kernel
         lock on (``flock``; ``msvcrt.locking`` on Windows): released however
@@ -645,6 +649,8 @@ TOMBSTONES = "tombstones"
 EVIDENCE_GRAVES = "evidence-tombstones"
 #: One lock file per evidence stem (:func:`stem_lock`), never deleted.
 STEM_LOCKS = "stem-locks"
+#: What the proof and workspace scripts keep past a restart (``prove_failability.py::state_home``).
+STATE = "state"
 DIR_CONTAINERS = (
     CLONES,
     WORKTREES,
@@ -656,6 +662,7 @@ DIR_CONTAINERS = (
     TOMBSTONES,
     EVIDENCE_GRAVES,
     STEM_LOCKS,
+    STATE,
 )
 FILE_ENTRIES = (
     LAND_LOCK,

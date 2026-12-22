@@ -223,10 +223,14 @@ It also runs the stray check (`fleet_setup.py`'s `strays`, the one `verify` runs
 other than the checkout and its `.work/` copies (found by its `origin` or its root commit; the
 walk skips `~/Library`, `~/.nvm`, the trash folders, `~/snap`, `~/.npm`, uv caches and
 `node_modules`), and for every `~/projects/` entry other than the checkout, the two reference
-folders, `AGENTS.md`, `AGENTS_READ_THIS_FIRST.md` and Finder's `.DS_Store`. A machine whose
+folders, `AGENTS.md`, `AGENTS_READ_THIS_FIRST.md` and Finder's `.DS_Store`. It also names every
+entry of `~` or `~/projects` that keeps this repo's files outside the checkout: one named for the
+repo, or one holding an unpacked copy of the package or an archive or patch of its files (dot
+entries and other git repositories are left out). A machine whose
 [machines.json][machines-json] row sets `"other_projects": true` (rio-air only) may hold other
-`~/projects/` entries; clones of this repo are still named there. Nothing is deleted: remove a
-stray by hand once its work is saved.
+`~/projects/` entries; clones and leftovers of this repo are still named there. Nothing is
+deleted: remove a stray by hand once its work is saved (a file worth keeping goes in the
+checkout's `.work/evidence/<stem>/`).
 `apply` never downgrades Claude Code past its pin (it updates itself: `ahead`), installs npm and
 Codex after switching to nvm's default node (`nvm use default`, whatever node its own `PATH`
 holds), runs a `latest` tool's installer every time, runs `brew update` and `brew upgrade

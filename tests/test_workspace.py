@@ -1867,6 +1867,19 @@ def test_state_is_written_under_the_state_home_never_under_the_temporary_base(
     assert [path.name for path in layout.base.rglob("*") if path.is_file()] == []
 
 
+@pytest.mark.parametrize("cell", ["default", "sharded"])
+def test_a_command_in_a_copy_is_given_this_checkouts_state_home(
+    layout: workspace.Layout,
+    monkeypatch: pytest.MonkeyPatch,
+    cell: str,
+) -> None:
+    # Without it a proof in the copy would keep its marker in the copy, which a resync rewrites.
+    monkeypatch.delenv(prove_failability.STATE_HOME_ENV)
+    env, _database = workspace.cell_env(layout, "slot-1", cell)
+
+    assert env[prove_failability.STATE_HOME_ENV] == str(prove_failability.state_home().resolve())
+
+
 def test_bindings_survive_a_purge_of_every_file_and_keep_their_slots(
     layout: workspace.Layout,
     syncs: list[Path],

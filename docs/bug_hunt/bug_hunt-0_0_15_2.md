@@ -4636,7 +4636,7 @@ reference only: main has been refactored since.
 - [ ] 114. Request-rejection precedence: is the admission-seam rewrite still wanted? It changes only which rejection a
   request past the deadline gets (item 113: `FILTER_INVALID` instead of the deadline rejection), touches about 31 files,
   and D-A / D-B below were never ratified. The design (approved 2026-10-08, all 7 decisions;
-  `~/dst-handoff/2026-10-08/admission-design.md`, which also holds the wire-change table and the CHANGELOG text):
+  `.work/evidence/spec-i114-admission/admission-design.md`, which also holds the wire-change table and the CHANGELOG text):
   - One order: P0 document admission, P1 field-argument errors, P2 the deadline, P3 the consumer pipeline, P4 slice and database.
     One seam: a new `admission.py` (`admit_connection_page`, `admit_list_page`, `admit_node_refetch`); connections enter it
     through a package `DjangoConnectionExtension(ConnectionExtension)` built with `strawberry.field(extensions=...)`, replacing
@@ -4797,7 +4797,7 @@ reference only: main has been refactored since.
 - [ ] 242. Decide removing the dry-0015 worktree, `~/t3code-1cc21548-pre-ff.tgz` and, after item 114 lands,
   `refs/scratch/admission-wip`
   - Regraded 2026-12-05: the dry-0015 worktree, `~/t3code-1cc21548-pre-ff.tgz` and `refs/scratch/admission-wip` are gone
-    from rio-air, rio-mini, rio-bee and origin (the admission WIP survives as patches in `~/dst-handoff/2026-10-08/`);
+    from rio-air, rio-mini, rio-bee and origin (the admission WIP survives as patches in `.work/evidence/spec-i114-admission/`);
     rio-ubu was unreachable over ssh (TCP open, no banner). Check rio-ubu; if absent there too, close as moot.
 
 <!-- LINK DEFINITIONS -->

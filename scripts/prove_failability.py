@@ -57,8 +57,9 @@ Deliberate properties, each one a hand-run failure mode this encodes away:
   interpreter crash) still leaves a mutation live.
 * **A crash leaves evidence where every later run looks.** Each repository
   root has one state directory, ``<state home>/prove_failability/tree-<digest>``,
-  the digest naming the root and the state home being ``$XDG_STATE_HOME`` when it
-  is an absolute path and ``~/.local/state`` otherwise; the directories the run
+  the digest naming the root and the state home (:func:`state_home`) being
+  ``.work/state`` of the shared checkout, or ``$DSF_STATE_HOME`` when that is an
+  absolute path; the directories the run
   creates there are mode ``0700``. Nothing a run is given moves it: not
   ``--scratch-root``, not the manifest, not ``TMPDIR``. While a mutation is live
   it holds the pristine copies and an ``ACTIVE-MUTATION.json`` marker naming the
@@ -315,11 +316,16 @@ if TYPE_CHECKING:
 REPO_ROOT = _git.CHECKOUT_ROOT
 # ``json.loads`` returns ``Any``; this alias hands callers an ``object`` to narrow.
 _loads: Callable[[str], object] = json.loads
-# The XDG base directory variable for state that outlives a restart; an unset, empty or
-# relative value falls back to ``~/.local/state`` as the specification says.
-STATE_HOME_ENV = "XDG_STATE_HOME"
+# Replaces the state home (:func:`state_home`); an unset, empty or relative value does not.
+# ``scripts/workspace.py`` hands it to every command it runs in a copy, whose own root is in
+# the temporary directory.
+STATE_HOME_ENV = "DSF_STATE_HOME"
+# The state home, relative to the shared checkout: state that outlives a restart stays in the
+# project folder, in its git-ignored ``.work``.
+WORK_DIRECTORY_NAME = ".work"
+STATE_HOME_NAME = "state"
 STATE_DIRECTORY_NAME = "prove_failability"
-# The XDG specification's mode for a directory created under the state home.
+# The mode of a directory created under the state home: this user's alone.
 STATE_DIRECTORY_MODE = 0o700
 # Without --scratch-root, scratch is
 # ``<system temporary directory>/failability-<uid>/tree-<digest>``, one parent per user.
@@ -1239,11 +1245,16 @@ def _refuse_inside_repository(directory: Path) -> None:
 
 
 def state_home() -> Path:
-    """Return the XDG state home: ``$XDG_STATE_HOME`` when absolute, else ``~/.local/state``."""
+    """Return ``$DSF_STATE_HOME`` when absolute, else ``.work/state`` of the shared checkout.
+
+    The shared checkout is this checkout's (``scripts/_locks.py::shared_checkout``), so a run
+    in a copy under its ``.work`` and a command in the checkout itself name one folder, which
+    lies outside every such copy.
+    """
     configured = os.environ.get(STATE_HOME_ENV, "")
     if configured and Path(configured).is_absolute():
         return Path(configured)
-    return Path.home() / ".local" / "state"
+    return _locks.shared_checkout(REPO_ROOT) / WORK_DIRECTORY_NAME / STATE_HOME_NAME
 
 
 def tree_state_directory(repo_root: Path) -> Path:
@@ -1265,10 +1276,12 @@ def _tree_state_directory() -> Path:
     there with the restore-failed marker; at rest it does not exist. Its path
     is a function of the repository root and the state home alone, so every run
     against one tree finds the marker a crashed run left there, whatever scratch
-    root either run was given.
+    root either run was given. Inside the tree it may lie only in the
+    git-ignored ``.work``, where a checkout that is no copy keeps it.
     """
     directory = tree_state_directory(REPO_ROOT)
-    _refuse_inside_repository(directory)
+    if not _is_within(directory, REPO_ROOT.resolve() / WORK_DIRECTORY_NAME):
+        _refuse_inside_repository(directory)
     return directory
 
 
@@ -1333,10 +1346,17 @@ def claim_private_directory(directory: Path, remedy: str) -> None:
     _refuse_unless_private(directory, remedy)
 
 
+def make_state_home() -> None:
+    """Create the state home, and the ``.work`` holding it, with ``STATE_DIRECTORY_MODE``."""
+    home = state_home().resolve()
+    for directory in (home.parent, home):
+        directory.mkdir(mode=STATE_DIRECTORY_MODE, parents=True, exist_ok=True)
+
+
 def _claim_state_home() -> None:
     """Create the state home and its ``prove_failability`` directory, refusing a foreign one."""
+    make_state_home()
     home = state_home().resolve()
-    home.mkdir(mode=STATE_DIRECTORY_MODE, parents=True, exist_ok=True)
     claim_private_directory(
         home / STATE_DIRECTORY_NAME,
         f"remove it or point {STATE_HOME_ENV} at a state home of your own",
@@ -1367,7 +1387,7 @@ def _sweep_orphaned_copies(directory: Path) -> None:
 def _open_tree_state_directory() -> Path:
     """Create the tree's state directory and its ``pristine`` directory; return the latter.
 
-    Both get ``STATE_DIRECTORY_MODE``, as the XDG specification asks, under the
+    Both get ``STATE_DIRECTORY_MODE``, under the
     state home and ``prove_failability`` claimed (again) as the run claimed them.
     """
     directory = _tree_state_directory()
@@ -3188,8 +3208,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "directory for the probe plugin, run logs and the pristine copies of proved "
             "restores; must be OUTSIDE the repository. The run works in <root>/tree-<digest of "
             "the repository root>. While a mutation is live its pristine copies and the "
-            "ACTIVE-MUTATION.json marker sit in the tree's state directory ($XDG_STATE_HOME or "
-            "~/.local/state, then prove_failability/tree-<digest>) whatever this is, and a "
+            "ACTIVE-MUTATION.json marker sit in the tree's state directory (the shared "
+            "checkout's .work/state/prove_failability/tree-<digest>) whatever this is, and a "
             "marker there refuses the run. Default: the system temporary directory's "
             "failability-<uid>/tree-<digest>, one per user, where failability-<uid> must be a "
             "real directory owned by this user"

@@ -251,7 +251,7 @@ def fleet(
         pytest.skip("neither /proc nor lsof can take a process census here")
     for name in work.LOCATING_NAMES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DSF_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(workspace.ROOT_ENV, str(tmp_path / "ws"))
     state = Fleet(tmp_path, monkeypatch, capsys)
     _make_checkout(state.repo_a)

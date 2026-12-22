@@ -8,6 +8,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -934,6 +935,54 @@ def test_an_extra_projects_entry_is_a_stray_unless_the_machine_allows_others(
     assert _strays(fleet_home, other_projects=True) == [
         ("~/projects/dsf-2", "a clone of this repo"),
     ]
+
+
+def _tarred(archive: Path, member: str) -> None:
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.addfile(tarfile.TarInfo(member))
+
+
+def test_a_backup_or_handoff_of_this_repo_in_the_home_folder_is_a_stray(fleet_home: Path) -> None:
+    for name in (
+        "backup",
+        "handoff/2026",
+        "unpacked/tree/django_strawberry_framework",
+        "wheels",
+    ):
+        (fleet_home / name).mkdir(parents=True)
+    _tarred(fleet_home / "backup" / "tree.tgz", "./django_strawberry_framework/views.py")
+    patch = "Subject: x\n\ndiff --git a/examples/fakeshop/urls.py b/examples/fakeshop/urls.py\n"
+    _ = (fleet_home / "handoff" / "2026" / "0001-x.patch").write_text(patch)
+    with zipfile.ZipFile(fleet_home / "projects" / "old.zip", "w") as archive:
+        archive.writestr("examples/fakeshop/manage.py", "")
+    _ = (fleet_home / "dsf-notes.md").write_text("notes")
+    keep = "move what is worth keeping into .work/evidence/<stem>/"
+    assert _strays(fleet_home, other_projects=True) == [
+        ("~/backup", f"keeps this repo's files (tree.tgz); {keep}"),
+        ("~/dsf-notes.md", f"named for this repo; {keep}"),
+        ("~/handoff", f"keeps this repo's files (2026/0001-x.patch); {keep}"),
+        ("~/projects/old.zip", f"keeps this repo's files; {keep}"),
+        ("~/unpacked", f"keeps this repo's files (tree/django_strawberry_framework); {keep}"),
+    ]
+
+
+def test_files_that_are_not_this_repos_are_no_strays(fleet_home: Path) -> None:
+    mine = fleet_home / "mine"
+    installed = mine / "env" / "lib" / "site-packages" / "django_strawberry_framework"
+    installed.mkdir(parents=True)
+    _tarred(mine / "photos.tgz", "photos/a.jpg")
+    _ = (mine / "broken.tgz").write_text("no archive")
+    _ = (mine / "x.patch").write_text(
+        "about django_strawberry_framework/\ndiff --git a/x.py b/x.py\n",
+    )
+    settings = fleet_home / ".tool"
+    settings.mkdir()
+    _tarred(settings / "cache.tgz", "django_strawberry_framework/views.py")
+    other = fleet_home / "other"
+    other.mkdir()
+    _ = _git(other, "init", "-q")
+    _tarred(other / "vendored.tgz", "django_strawberry_framework/views.py")
+    assert _strays(fleet_home) == []
 
 
 @pytest.mark.parametrize(

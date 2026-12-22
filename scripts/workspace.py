@@ -133,10 +133,10 @@ id; ``audit`` checks it.
 Layout: ``$TMPDIR/dsf-ws/<sha16 of the repo root>/<flow>/`` holds
 ``slots/slot-N/`` (the copies), ``gate/``, ``gate-floor/`` (the floor suite's
 virtualenv) and ``evidence/``. The flow's ``state.json`` (bindings and item
-baselines) lives in the XDG state home, ``$XDG_STATE_HOME`` or
-``~/.local/state`` (the prover's, ``scripts/prove_failability.py::state_home``),
-at ``dsf-ws/<sha16 of that workspace folder>/<flow>/state.json``. Both live
-outside the repository, keyed per checkout (so a git worktree gets its own),
+baselines) lives in the state home, the shared checkout's ``.work/state``
+(the prover's, ``scripts/prove_failability.py::state_home``),
+at ``dsf-ws/<sha16 of that workspace folder>/<flow>/state.json``. Both are
+keyed per checkout (so a git worktree gets its own)
 and are harness-agnostic. The root ``dsf-ws`` sits in the system temporary
 directory, resolved (``$TMPDIR``, else ``/tmp``), and is named
 ``dsf-ws-<uid>`` instead when that directory is not a real directory owned by
@@ -235,7 +235,8 @@ Guarantees, each one a hand-run failure this encodes away:
   folder's marker, so
   ``gc`` finishes it on the next run. The state directory is the one the
   prover names (``scripts/prove_failability.py::tree_state_directory``) under
-  the state home this script sees, which every command inherits. A crashed
+  the state home this script sees, which every command is given
+  (``DSF_STATE_HOME``, :func:`cell_env`). A crashed
   run's locks last while its command runs and die with it; a crashed sync,
   ``--fresh`` included, resyncs on the address's next run.
 * **A copy is settled under its own lock.** A run holds its copy's lock
@@ -376,7 +377,7 @@ DEFAULT_SLOTS = 4
 MIN_FREE_BYTES = 6 * 1024**3
 REFUSED = 125
 MARKER_NAME = ".dsf-ws"
-# The folder under the XDG state home (``prove_failability.py::state_home``) that holds each
+# The folder under the state home (``prove_failability.py::state_home``) that holds each
 # flow's ``state.json``, out of the temporary directory the OS cleans.
 STATE_DIRECTORY_NAME = "dsf-ws"
 # The signals that ask a run to stop (``scripts/_stop_signals.py``). A run relays each to its
@@ -1183,7 +1184,7 @@ def workspace_base(repo_root: Path, environ: dict[str, str] | None = None) -> Pa
 
 
 def state_root(base: Path) -> Path:
-    """Return the folder under the XDG state home that holds the flows' state of ``base``.
+    """Return the folder under the state home that holds the flows' state of ``base``.
 
     It is ``<state home>/dsf-ws/<sha16 of base>``, ``base`` being the
     checkout's workspace folder (:func:`workspace_base`), so two checkouts, or
@@ -1226,7 +1227,7 @@ class Layout:
 
     @property
     def state_dir(self) -> Path:
-        """The flow's folder under the XDG state home, holding :attr:`state_path` alone."""
+        """The flow's folder under the state home, holding :attr:`state_path` alone."""
         return state_root(self.base) / self.flow
 
     @property
@@ -1953,7 +1954,7 @@ def forget_proof_state(copy: Path, preserved: frozenset[str]) -> None:
     there until the marker is resolved or ``gc`` deletes the copy. The path is
     the prover's own (:func:`prove_failability.tree_state_directory`) for the
     root a run in the copy resolves, under the state home this process sees,
-    which the clean environment hands every command unchanged. A
+    which :func:`cell_env` hands every command. A
     ``prove_failability`` directory that is not a real directory owned by this
     user (a symlink, another user's) is left alone, as the prover refuses to
     use it.
@@ -2325,7 +2326,7 @@ def _held_state(layout: Layout) -> _PoolState:
 
 
 def _make_state_dir(layout: Layout) -> None:
-    """Make the flow's state folder and each missing parent with the XDG mode, as the prover does.
+    """Make the flow's state folder and each missing parent with the prover's mode.
 
     Each level gets ``STATE_DIRECTORY_MODE`` (``0o700``), and the levels are
     made again when a ``gc`` of another flow removed the empty parents
@@ -2337,7 +2338,7 @@ def _make_state_dir(layout: Layout) -> None:
     levels = (home / STATE_DIRECTORY_NAME, layout.state_dir.parent, layout.state_dir)
     while True:
         try:
-            home.mkdir(mode=mode, parents=True, exist_ok=True)
+            prove_failability.make_state_home()
             for level in levels:
                 level.mkdir(mode=mode, exist_ok=True)
         except FileExistsError:
@@ -2622,17 +2623,22 @@ def sync_slot(
 
 
 def cell_env(layout: Layout, slot: str, cell: str) -> tuple[dict[str, str], str | None]:
-    """Return the clean environment for ``cell`` and the copy's Postgres database, if any."""
+    """Return the clean environment for ``cell`` and the copy's Postgres database, if any.
+
+    It names this script's state home: a copy lies in the temporary directory, where the
+    prover would otherwise keep its live-mutation marker inside the copy a resync rewrites.
+    """
+    state = str(prove_failability.state_home().resolve())
     if cell == "default":
-        return clean_env(), None
+        return clean_env(DSF_STATE_HOME=state), None
     if cell == "sharded":
-        return clean_env(FAKESHOP_SHARDED="1"), None
+        return clean_env(DSF_STATE_HOME=state, FAKESHOP_SHARDED="1"), None
     database = layout.db_name(slot)
     postgres = Postgres(layout.repo_root)
     _ = postgres.ensure()
     if not postgres.databases(database, exact=True):
         postgres.recreate(database)
-    return clean_env(FAKESHOP_PG_DSN=postgres.dsn(database)), database
+    return clean_env(DSF_STATE_HOME=state, FAKESHOP_PG_DSN=postgres.dsn(database)), database
 
 
 class _ProbeDatabase(TypedDict):

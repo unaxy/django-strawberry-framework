@@ -85,7 +85,7 @@ Each phase finishes completely (every agent it dispatched has reported) before t
 - Work only in the private copy the coordinator names (`.work/clones/fix-i<N>-<slug>`, a `-verify` sibling for
   the verifier, made with `work.py new`, which syncs its venv; START.md "Private working copies"). Run commands
   through `work.py run <name> -- <cmd>`, which asserts `django_strawberry_framework.__file__` lies inside it. The shared checkout is read-only to every agent; only the coordinator writes it, at landing.
-- Never touch `~/.t3/` (read-only), any `hunt-ws/`, or `~/dst-handoff/`. Never mention feedback.md / feedback2.md.
+- Never touch `~/.t3/` (read-only), any `hunt-ws/`, or `.work/evidence/spec-i114-admission/` (item 114's handoff). Never mention feedback.md / feedback2.md.
 - Pytest only `uv run pytest -q -p no:randomly --no-cov -n 2 <node ids or a narrow -k>`, one run at a time, in the
   foreground (never `run_in_background`), never the full suite and never a whole big live module such as
   `examples/fakeshop/test_query/test_library_api.py`; anything costlier is listed as unverified, since the full suite

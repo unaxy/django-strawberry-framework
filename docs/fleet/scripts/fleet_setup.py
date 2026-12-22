@@ -100,8 +100,15 @@ Strays
     - every entry of ``~/projects`` but :data:`PROJECT_ENTRIES` (the checkout, the two
       reference folders, the agent rules files ``setup/ubuntu/personal.py`` writes, and
       Finder's ``.DS_Store``), unless the machine's ``machines.json`` row sets
-      ``other_projects`` (a machine that also holds personal projects there; the first rule
-      still applies).
+      ``other_projects`` (a machine that also holds personal projects there; the other rules
+      still apply).
+    - every entry of ``~`` or ``~/projects`` that keeps this repo's files outside the checkout
+      (:func:`leftovers`): one named for the repo (:data:`THIS_NAME`), or one holding an
+      unpacked copy of the package, or an archive or a patch of the repo's files
+      (:func:`holds_repo_files`). Lasting files belong in the checkout's ``.work/``
+      (AGENTS.md). Dot entries, the folders the walk above does not enter, and git repositories
+      (the first rule reads those) are left out. A git bundle, or notes naming no such file, is
+      found by its name alone.
 
 ``mesh``
     Every ordered pair of machines in ``docs/fleet/machines.json`` (``--add HOST`` adds one
@@ -169,7 +176,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import time
+import zipfile
+import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -222,6 +232,32 @@ FILTERS_URL = "https://github.com/riodw/django-graphene-filters.git"
 FILTERS_ORIGIN = re.compile(r"[/:]riodw/django-graphene-filters(?:\.git)?/?$")
 #: An ``origin`` naming this repository (module docstring, "Strays").
 THIS_ORIGIN = re.compile(r"[/:]django-strawberry-framework(?:\.git)?/?$")
+#: The folders whose files only this repository holds: the package and the example project.
+THIS_FOLDERS = frozenset({"django_strawberry_framework", "fakeshop"})
+#: An entry's name that names this repository (module docstring, "Strays").
+THIS_NAME = re.compile(
+    r"(?<![a-z0-9])(?:dsf|fakeshop|django[-_]strawberry[-_]framework)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+#: A patch's line naming a file of :data:`THIS_FOLDERS`.
+THIS_PATCH_LINE = re.compile(
+    rb"^(?:diff --git|\+\+\+|---) .*\b(?:django_strawberry_framework|fakeshop)/",
+)
+#: The archives and patches the stray check opens, by suffix, and the largest it reads.
+TAR_SUFFIXES = (
+    ".tar",
+    ".tgz",
+    ".txz",
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+)
+PATCH_SUFFIXES = (".patch", ".diff")
+#: The package's folder: one outside every repository is an unpacked copy.
+PACKAGE = "django_strawberry_framework"
+#: Where a stray's files go instead, ending its reason.
+KEEP_IN_WORK = "move what is worth keeping into .work/evidence/<stem>/"
+MAX_READ_BYTES = 256 * 1024**2
 #: Every entry ``~/projects`` may hold (module docstring, "Strays").
 PROJECT_ENTRIES = frozenset(
     {
@@ -1008,6 +1044,96 @@ def _repository_kind(here: Path, folders: Sequence[str], files: Sequence[str]) -
     return "a bare clone" if "HEAD" in files and {"objects", "refs"} <= set(folders) else ""
 
 
+def _holds_this_folder(names: Iterable[str]) -> bool:
+    """Return whether any of an archive's member ``names`` lies in one of :data:`THIS_FOLDERS`."""
+    return any(not THIS_FOLDERS.isdisjoint(name.split("/")) for name in names)
+
+
+def holds_repo_files(path: Path) -> bool:
+    """Return whether ``path`` is an archive or a patch of this repo's files.
+
+    Read by its suffix, names only, nothing unpacked. One that is larger than
+    :data:`MAX_READ_BYTES`, unreadable or not what its suffix says is none.
+    """
+    name = path.name.lower()
+    try:
+        if not name.endswith((*TAR_SUFFIXES, *PATCH_SUFFIXES, ".zip")):
+            return False
+        if path.stat().st_size > MAX_READ_BYTES:
+            return False
+        if name.endswith(".zip"):
+            with zipfile.ZipFile(path) as archive:
+                return _holds_this_folder(archive.namelist())
+        if name.endswith(TAR_SUFFIXES):
+            with tarfile.open(path) as archive:
+                return _holds_this_folder(member.name for member in archive)
+        with path.open("rb") as patch:
+            return any(THIS_PATCH_LINE.match(line) for line in patch)
+    except (
+        OSError,
+        EOFError,
+        ValueError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+        zlib.error,
+    ):
+        return False
+
+
+def _kept_in(top: Path, fixed: frozenset[Path], checkout: Path) -> Path | None:
+    """Return the first path under ``top`` that keeps this repo's files, ``None`` when none does.
+
+    A git repository, ``top`` itself included, is not entered, nor is a dot folder, an installed
+    ``site-packages`` or a folder the stray walk leaves out (:func:`is_pruned`).
+    """
+    if not top.is_dir():
+        return top if holds_repo_files(top) else None
+    for folder, folders, files in os.walk(top):
+        here = Path(folder)
+        if ".git" in folders or ".git" in files:
+            folders[:] = []
+            continue
+        for name in sorted(folders):
+            if name == PACKAGE:
+                return here / name
+        for name in sorted(files):
+            if holds_repo_files(here / name):
+                return here / name
+        folders[:] = [
+            name
+            for name in folders
+            if not name.startswith(".")
+            and name != "site-packages"
+            and not is_pruned(here / name, fixed, checkout)
+        ]
+    return None
+
+
+def leftovers(home: Path, checkout: Path) -> dict[Path, str]:
+    """Return each entry of ``home`` and its ``projects`` keeping this repo's files, with why.
+
+    The module docstring's "Strays" states the rule. The entries :data:`PROJECT_ENTRIES` names
+    and a git repository are never one.
+    """
+    fixed = pruned_folders(home)
+    projects = home / PROJECTS
+    entries = [entry for entry in home.iterdir() if entry != projects]
+    if projects.is_dir():
+        entries += [entry for entry in projects.iterdir() if entry.name not in PROJECT_ENTRIES]
+    found: dict[Path, str] = {}
+    for entry in entries:
+        if entry.name.startswith(".") or entry in {*fixed, checkout} or (entry / ".git").exists():
+            continue
+        if THIS_NAME.search(entry.name):
+            found[entry] = f"named for this repo; {KEEP_IN_WORK}"
+            continue
+        kept = _kept_in(entry, fixed, checkout)
+        if kept is not None:
+            where = "" if kept == entry else f" ({kept.relative_to(entry).as_posix()})"
+            found[entry] = f"keeps this repo's files{where}; {KEEP_IN_WORK}"
+    return found
+
+
 def strays(
     home: Path,
     checkout: Path,
@@ -1044,6 +1170,9 @@ def strays(
         for entry in sorted(projects.iterdir()):
             if entry.name not in PROJECT_ENTRIES:
                 found.setdefault(entry, []).append(f"no entry ~/{PROJECTS} holds")
+    for entry, why in leftovers(home, checkout).items():
+        if entry not in found:
+            found[entry] = [why]
     return [Stray(path, "; ".join(why)) for path, why in sorted(found.items())]
 
 

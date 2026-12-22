@@ -1,4 +1,4 @@
-"""Keep agents out of the shared checkout: an edit hook for Claude Code and a pytest guard.
+"""Keep agents out of the shared checkout, and project files in it: an edit hook and a pytest guard.
 
 Every change to the package, its tests and its docs is made in a private copy
 (``scripts/work.py new <name>``), tested there (``work.py run <name> -- <cmd>``) and
@@ -15,7 +15,9 @@ copies"). Two entry points enforce it:
   exempt (:func:`reaches_tracked`, asked of the checkout's own index), so no case or
   Unicode alias, hard link or inherited ``GIT_*`` variable reaches one. It covers
   every Claude session and subagent; other harnesses meet :func:`pytest_refusal` and
-  AGENTS.md.
+  AGENTS.md. It also denies a write that would leave a file of this project loose in the
+  home folder (:func:`outside_refusal`); one a shell command makes there is found later, by
+  the stray check (``docs/fleet/scripts/fleet_setup.py``, "Strays").
 - :func:`pytest_refusal`, called by the repo-root ``conftest.py`` with its own folder:
   a pytest run that loads the shared checkout's conftest (whatever ``--rootdir`` or
   ``-c`` says) stops with the copy command. A terminal proves nothing (``ssh -t``
@@ -72,6 +74,25 @@ PYTEST_OVERRIDE_ENV = "DSF_SHARED_PYTEST"
 
 #: ``json.loads``, its result typed ``object`` for the caller to narrow.
 _loads: Callable[[str], object] = json.loads
+
+#: The folder under the home folder that holds every project's checkout.
+PROJECTS_FOLDER = "projects"
+#: Folders of the home folder that are the maintainer's or the system's, never a project's.
+PERSONAL_FOLDERS = frozenset(
+    {
+        "Applications",
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Library",
+        "Movies",
+        "Music",
+        "Pictures",
+        "Public",
+        "Templates",
+        "Videos",
+    },
+)
 
 _COPY_HOWTO = (
     "Make a private copy and work there: `uv run python scripts/work.py new <kind>-<id>-<slug> "
@@ -249,6 +270,32 @@ def is_ignored(root: Path, relative: str) -> bool:
     return _git(root, "check-ignore", "--no-index", "-q", "--", relative).returncode == 0
 
 
+def outside_refusal(target: Path, home: Path) -> str | None:
+    """Return why a write to ``target``, outside every shared checkout, is refused, else ``None``.
+
+    Refused: a loose file or a folder of its own in ``home``, or a new entry of
+    ``home/projects``. Allowed: anything outside ``home`` (the temporary directories), a dot
+    entry (tool settings, agent memory), :data:`PERSONAL_FOLDERS`, a folder ``projects``
+    already holds, and a git repository anywhere. ``target`` and ``home`` are resolved.
+    """
+    if home not in target.parents:
+        return None
+    first, *rest = target.relative_to(home).parts
+    if first.startswith(".") or (rest and first in PERSONAL_FOLDERS):
+        return None
+    if first == PROJECTS_FOLDER and len(rest) > 1 and (home / first / rest[0]).is_dir():
+        return None
+    inside = [folder for folder in target.parents if home in folder.parents]
+    if any((folder / ".git").exists() for folder in inside):
+        return None
+    return (
+        f"Refused: {target} would leave a file of this project loose in the home folder. A file "
+        "to keep goes in the checkout's .work/evidence/<stem>/ (a backup, a handoff), a copy of "
+        "the tree in .work/ (`scripts/work.py new`), a temporary file in the session scratchpad. "
+        f"{EDIT_OVERRIDE_ENV}=1 in the maintainer's own environment lifts this."
+    )
+
+
 def edit_refusal(payload: Mapping[str, object], environ: Mapping[str, str]) -> str | None:
     """Return why the write a ``PreToolUse`` ``payload`` describes is refused, else ``None``.
 
@@ -275,7 +322,7 @@ def edit_refusal(payload: Mapping[str, object], environ: Mapping[str, str]) -> s
     target = Path(os.path.realpath(target))
     root = shared_root(target.parent)
     if root is None:
-        return None
+        return outside_refusal(target, Path(os.path.realpath(Path.home())))
     relative = canonical(root, target).relative_to(root).as_posix()
     if relative.startswith(".work/"):
         return None
@@ -329,14 +376,20 @@ def _payload(text: str) -> dict[str, object]:
 def main() -> int:
     """Run as the ``PreToolUse`` hook: print a deny decision when the write is refused.
 
-    An unreadable payload (``ValueError``), an unexpected shape (``TypeError``) or a
-    failed path or git lookup (``OSError``) denies the write, naming the error.
+    An unreadable payload (``ValueError``), an unexpected shape (``TypeError``), a failed
+    path or git lookup (``OSError``) or no home folder (``RuntimeError``) denies the write,
+    naming the error.
     """
     if os.environ.get(EDIT_OVERRIDE_ENV) == "1":
         return 0
     try:
         reason = edit_refusal(_payload(sys.stdin.read()), os.environ)
-    except (ValueError, TypeError, OSError) as error:
+    except (
+        ValueError,
+        TypeError,
+        OSError,
+        RuntimeError,
+    ) as error:
         reason = (
             f"Refused: shared_checkout_guard could not classify this write ({error!r}), so it "
             f"denies it. Fix the cause, or set {EDIT_OVERRIDE_ENV}=1 in the maintainer's own session."

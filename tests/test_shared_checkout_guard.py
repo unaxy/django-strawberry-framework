@@ -132,6 +132,52 @@ def test_writes_outside_any_shared_checkout_are_allowed(tmp_path: Path) -> None:
     assert guard.edit_refusal(_edit(tmp_path / "scratch" / "probe.py"), _AGENTLESS) is None
 
 
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home folder holding one other project and one git repository outside ``projects``."""
+    folder = tmp_path / "home"
+    (folder / "projects" / "other").mkdir(parents=True)
+    _git_init(folder / "forge" / "tool")
+    monkeypatch.setenv("HOME", str(folder))
+    return folder
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "notes.md",
+        "Desktop",
+        "dry-backup-2026-10-11/tree.tgz",
+        "projects/notes.md",
+        "projects/dsf-copy/pkg/module.py",
+        "forge/notes.md",
+    ],
+)
+def test_a_file_left_loose_in_the_home_folder_is_refused(home: Path, relative: str) -> None:
+    reason = guard.edit_refusal(_edit(home / relative), _AGENTLESS)
+    assert reason is not None
+    assert ".work/evidence/<stem>/" in reason
+    assert guard.edit_refusal(_edit(home / relative), {guard.EDIT_OVERRIDE_ENV: "1"}) is None
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        ".zshrc",
+        ".claude/projects/p/memory/note.md",
+        "Desktop/chart.png",
+        "Library/LaunchAgents/x.plist",
+        "projects/other/src/new.py",
+        "forge/tool/src/new.py",
+    ],
+)
+def test_settings_personal_folders_and_other_projects_are_allowed(
+    home: Path,
+    relative: str,
+) -> None:
+    assert guard.edit_refusal(_edit(home / relative), _AGENTLESS) is None
+
+
 def test_the_override_and_unguarded_tools_allow(shared: Path) -> None:
     target = shared / "pkg" / "module.py"
     assert guard.edit_refusal(_edit(target), {guard.EDIT_OVERRIDE_ENV: "1"}) is None

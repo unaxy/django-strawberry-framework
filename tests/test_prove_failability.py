@@ -50,7 +50,7 @@ it writes anything, involves no file, and leaves nothing behind when its holder
 dies. The original single-anchor shape reads and grades exactly as it did.
 
 ``REPO_ROOT`` is monkeypatched to a ``tmp_path`` fake repo (as
-``tests/test_clean_up.py`` does), ``XDG_STATE_HOME`` and the system temporary
+``tests/test_clean_up.py`` does), ``DSF_STATE_HOME`` and the system temporary
 directory (``tempfile.tempdir`` and ``TMPDIR``) point into ``tmp_path``, and
 ``_run_scope`` is stubbed or given a stand-in command for pytest, so no test
 here mutates a real file, writes under the home or temporary directory or spawns
@@ -76,6 +76,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -601,15 +602,35 @@ def test_a_state_home_inside_the_repository_is_refused(
 
 
 @pytest.mark.parametrize("value", ["", "relative/state"], ids=["empty", "relative"])
-def test_a_state_home_that_is_not_an_absolute_path_falls_back_to_the_xdg_default(
+def test_the_state_home_is_in_the_shared_checkouts_work_folder(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     value: str,
 ) -> None:
+    # A run in a copy and a command in the checkout itself name one folder, in the project and
+    # never in the home folder.
     monkeypatch.setenv(prove_failability.STATE_HOME_ENV, value)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    shared = tmp_path.resolve() / "shared"
+    copy = shared / ".work" / "clones" / "fix-copy"
+    for root in (shared, copy):
+        (root / ".git").mkdir(parents=True)
 
-    assert prove_failability.state_home() == tmp_path / "home" / ".local" / "state"
+    for root in (shared, copy):
+        monkeypatch.setattr(prove_failability, "REPO_ROOT", root)
+        assert prove_failability.state_home() == shared / ".work" / "state"
+        assert prove_failability._tree_state_directory().is_relative_to(shared / ".work" / "state")
+
+
+def test_the_state_home_and_its_work_folder_are_made_private(
+    fake_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(prove_failability.STATE_HOME_ENV)
+    prove_failability._claim_state_home()
+
+    home = fake_repo.resolve() / ".work" / "state"
+    made = (home.parent, home, home / prove_failability.STATE_DIRECTORY_NAME)
+    assert [stat.S_IMODE(folder.stat().st_mode) for folder in made] == [0o700] * 3
 
 
 def test_the_state_directory_named_for_a_root_is_the_one_a_run_against_it_uses(

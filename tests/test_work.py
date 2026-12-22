@@ -93,7 +93,7 @@ def _texts(folder: Path) -> dict[str, str]:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in work.LOCATING_NAMES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DSF_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv(workspace.ROOT_ENV, str(tmp_path / "ws"))
     root = tmp_path / "repo"
     _ = _write(root / PACKAGE / "__init__.py", "VALUE = 1\n")
