@@ -4336,18 +4336,23 @@ class FilterSet(
         form's own field before it cleans, as a Django form limits a ``ModelChoiceField``'s
         choices. An absent head, a head that does not walk (``_flat_leaf_walk``: a
         ``method=`` head, one crossing a hop with no registered target type), a field that
-        is no ``ModelChoiceField``, a declared ``ModelChoiceFilter`` (which keeps its own
-        validation) and every head of a set the request pipeline builds (GraphQL names
-        none) keep the choices django-filter built and run no ``get_queryset``. A sliced
-        queryset, which Django can no longer filter (and whose ``get`` refuses every key), is
-        kept too; the walk still scopes what the head matches, within the rows the slice
-        holds (``_admitted_rows``). Before any choice clean, a terminal declaration's
-        choices refuse a pin off the request's alias (``_check_related_queryset_alias``);
-        unpinned choices follow the parent connection, as its scope subquery does.
+        is no ``ModelChoiceField``, a ``Meta.form``'s own field no filter answers for, a
+        declared ``ModelChoiceFilter`` (which keeps its own validation) and every head of a
+        set the request pipeline builds (GraphQL names none) keep the choices django-filter
+        built and run no ``get_queryset``. A sliced queryset, which Django can no longer
+        filter (and whose ``get`` refuses every key), is kept too; the walk still scopes what
+        the head matches, within the rows the slice holds (``_admitted_rows``). Before any
+        choice clean, a terminal declaration's choices refuse a pin off the request's alias
+        (``_check_related_queryset_alias``); unpinned choices follow the parent connection,
+        as its scope subquery does.
         """
         built = require(self.queryset, is_queryset)
         for name, field in list(form.fields.items()):
             if not is_instance(field, _MODEL_CHOICE_FIELD):
+                continue
+            if name not in self._copied_filters and (
+                self._filters_settled or name not in self._copy_source
+            ):
                 continue
             filter_instance = self._filter_named(name)
             if not isinstance(filter_instance, RelatedFilter) or self._leaf_absent(name):

@@ -8,7 +8,8 @@ split range bound whose wall clock in the current time zone leaves years 1..9999
 field's ``FILTER_INVALID`` refusal, an empty-permitted form cleaning itself in ``__init__``
 included. A consumer form cleaned again over new data is asked about that data alone.
 A form class a typed request generated, reused as ``Meta.form``, reads a later raw
-construction's data under its own widget keys alone.
+construction's data under its own widget keys alone. A model-choice field a ``Meta.form``
+declares for its own ``clean`` is that form's, typed or raw.
 The native holder orders its branch rows by primary key.
 """
 
@@ -1321,3 +1322,60 @@ def test_a_custom_opaque_json_reader_keeps_its_explicit_physical_grouping() -> N
 
     payload = _post(_schema(PhysicalFilter), {"pick": [["Alpha", "Beta"], "go"]})
     assert payload == _expected(("Alpha", "Beta")), payload
+
+
+class _LimitedForm(forms.Form):
+    """Checks ``name`` against a branch of its own, then takes that field out as django-filter needs."""
+
+    limit = forms.ModelChoiceField(queryset=models.Branch.objects.all(), required=False)
+
+    @override
+    def clean(self) -> dict[str, object]:
+        cleaned: dict[str, object] = self.cleaned_data
+        limit = cleaned.pop("limit", None)
+        if (
+            limit is not None
+            and cleaned.get("name") != require_instance(limit, models.Branch).name
+        ):
+            raise ValidationError("Name the limiting branch.", code="outside_limit")
+        return cleaned
+
+
+class _LimitedFilter(FilterSet):
+    class Meta:
+        model = models.Branch
+        fields = {"name": ["exact"]}
+        form = _LimitedForm
+
+
+@pytest.mark.django_db
+def test_a_meta_forms_own_model_choice_field_is_left_to_the_form() -> None:
+    """A ``ModelChoiceField`` no filter answers for never stops a typed request."""
+    _branches()
+
+    payload = _post(_schema(_LimitedFilter), {"name": {"exact": "Beta"}})
+
+    assert payload == _expected(("Beta",)), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("limit", "codes"),
+    [("Beta", []), ("Alpha", ["outside_limit"])],
+    ids=["admitted", "refused"],
+)
+def test_a_meta_forms_own_model_choice_field_cleans_its_raw_value(
+    limit: str,
+    codes: list[str],
+) -> None:
+    """Raw data naming the form's own field reaches the form's ``clean`` as the chosen row."""
+    _branches()
+    chosen = models.Branch.objects.get(name=limit)
+
+    filterset = _LimitedFilter(
+        data={"name": "Beta", "limit": str(chosen.pk)},
+        queryset=models.Branch.objects.order_by("pk"),
+    )
+
+    assert [error.code for error in filterset.form.errors.as_data().get("__all__", [])] == codes
+    assert list(filterset.qs.values_list("name", flat=True)) == ["Beta"]
