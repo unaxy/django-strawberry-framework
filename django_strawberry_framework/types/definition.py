@@ -364,7 +364,12 @@ class DjangoTypeDefinition:
 
 
 def _resolves_id_off_pk(origin: type[object], pk_name: str) -> bool:
-    """Return whether a Relay ``NodeID`` maps the id to a non-``pk_name`` column.
+    """Return whether a Relay ``NodeID`` maps the id to a non-``pk_name`` column."""
+    return _off_pk_id_attr(origin, pk_name) is not None
+
+
+def _off_pk_id_attr(origin: type[object], pk_name: str) -> str | None:
+    """Return the attribute a Relay ``NodeID`` maps the id to, ``None`` when it is the key.
 
     A consumer ``relay.NodeID[...]`` annotation on a non-pk field (e.g.
     ``slug: relay.NodeID[str]``) makes the GlobalID derive from a column the
@@ -375,13 +380,13 @@ def _resolves_id_off_pk(origin: type[object], pk_name: str) -> bool:
     is likewise safe.
     """
     if not issubclass(origin, relay.Node):
-        return False
+        return None
     try:
         id_attr = origin.resolve_id_attr()
     except NodeIDAnnotationError:
         # No ``NodeID`` annotation: the framework default resolves to "pk".
-        return False
-    return id_attr not in ("pk", pk_name)
+        return None
+    return None if id_attr in ("pk", pk_name) else id_attr
 
 
 def _class_has_custom_id_resolver(type_cls: type[object], name: str) -> bool:

@@ -76,7 +76,7 @@ from django_strawberry_framework.utils.typing import object_result
 
 from .base import DEFAULT_RELATION_SHAPE
 from .converters import resolved_relation_annotation
-from .definition import DjangoTypeDefinition
+from .definition import DjangoTypeDefinition, _off_pk_id_attr
 from .relations import PendingRelationAnnotation
 from .relay import (
     MODEL_LABEL_STRATEGIES,
@@ -1029,6 +1029,22 @@ def _bind_filterset_owner(
     )
 
 
+def _own_pk_identity(definition: DjangoTypeDefinition) -> dict[str, object]:
+    """Return what decides the ids a filterset's own primary key decodes under ``definition``.
+
+    A non-Relay owner's key is a plain scalar, whatever its name; a Relay owner's is a
+    GlobalID read by its type name, its strategy and the attribute its id carries.
+    """
+    if not implements_relay_node(definition.origin):
+        return {"relay_node": False}
+    return {
+        "relay_node": True,
+        "type_name": definition.graphql_type_name,
+        "globalid_strategy": definition.effective_globalid_strategy,
+        "node_id": _off_pk_id_attr(definition.origin, definition.model._meta.pk.name) or "pk",
+    }
+
+
 def _check_set_owner_axes(
     set_cls: type[FilterSet | OrderSet],
     previous: DjangoTypeDefinition,
@@ -1071,26 +1087,23 @@ def _check_set_owner_axes(
             f"share a {noun}. Declare separate {family} subclasses per owner.",
         )
     # Own-PK Relay identity: a filterset's own primary key resolves to a ``GlobalID``
-    # typed to the owner, keyed on its Relay-node-ness and ``graphql_type_name``. Not
-    # an order axis: ``ORDER BY id`` uses the column, not the GraphQL ID type
-    # (spec-028 Decision 6).
+    # read by ``_own_pk_identity``. The owners' models are not in it: each owner's label
+    # is accepted (``filters/base.py::_slot_names_target``). Not an order axis:
+    # ``ORDER BY id`` uses the column, not the GraphQL ID type (spec-028 Decision 6).
     if pk_axis:
-        prev_is_relay = implements_relay_node(previous.origin)
-        new_is_relay = implements_relay_node(new.origin)
-        if prev_is_relay != new_is_relay or (
-            prev_is_relay and previous.graphql_type_name != new.graphql_type_name
-        ):
+        identities = [_own_pk_identity(owner) for owner in (previous, new)]
+        if identities[0] != identities[1]:
+            first, second = (
+                f"{owner.origin.__qualname__} "
+                f"({', '.join(f'{key}={value!r}' for key, value in identity.items())})"
+                for owner, identity in zip((previous, new), identities, strict=True)
+            )
             raise ConfigurationError(
                 f"FilterSet {set_cls.__qualname__} cannot bind to multiple owners with "
-                f"diverging own-primary-key Relay identity: "
-                f"{previous.origin.__qualname__} "
-                f"(relay_node={prev_is_relay}, "
-                f"type_name={previous.graphql_type_name!r}) vs "
-                f"{new.origin.__qualname__} "
-                f"(relay_node={new_is_relay}, "
-                f"type_name={new.graphql_type_name!r}). The filterset's own `id` filter "
-                "resolves to a GlobalID typed to its owner, so owners diverging on "
-                "Relay-node-ness or GraphQL type name cannot share one FilterSet. Declare "
+                f"diverging own-primary-key Relay identity: {first} vs {second}. The "
+                "filterset's own `id` filter resolves to a GlobalID typed to its owner, so "
+                "owners diverging on Relay-node-ness, GraphQL type name, GlobalID strategy "
+                "or NodeID attribute cannot share one FilterSet. Declare "
                 "separate FilterSet subclasses for the diverging owners.",
             )
     # Visibility: both families read it from the bound owner

@@ -5,7 +5,9 @@ The JSON consumer applies its associated FilterSet; a typed GlobalID consumer us
 its bound public filter primitive to preserve Strawberry's already-decoded value.
 A FilterSet built directly, with no schema, accepts the type name its two Relay owners
 share, though decoding that name with no schema is ambiguous, and refuses another Relay
-type's id.
+type's id. Whichever owner of a shared filterset a schema publishes, or both under a
+converter's two names, its served ``id`` filter takes the ids that owner emits, a proxy
+model's label included, and refuses another Relay type's.
 A GlobalID filter into a model no type exposes compares the node id on the relation's
 key, through a ``GenericRelation`` too; one on a ``GenericForeignKey`` is refused at an
 unbound set's first use unless a ``method`` filters it. So is a model-choice filter on
@@ -102,7 +104,7 @@ from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types import Info
-from strawberry.types.base import StrawberryList
+from strawberry.types.base import StrawberryList, StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -410,6 +412,178 @@ def test_a_direct_filterset_two_relay_owners_share_refuses_another_types_id() ->
                 ),
                 "locations": [{"line": 1, "column": 24}],
                 "path": ["rows"],
+            },
+        ],
+    }, payload
+
+
+class _SharedOwners(NamedTuple):
+    """Two Relay owners of one filterset, and a Relay type over another model."""
+
+    filterset: type[FilterSet]
+    owners: list[type[DjangoType]]
+    other: type[DjangoType]
+
+
+def _shared_owners(strategy: str, *, proxy: bool = False) -> _SharedOwners:
+    """Declare both ``SharedBranch`` owners, the second over ``ProxyBranch`` when ``proxy``."""
+    _branches()
+
+    class SharedBranchFilter(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = {"id": ["exact", "in"]}
+
+    owners = [
+        make_django_type(
+            "SharedBranch",
+            models.ProxyBranch if proxy and index else models.Branch,
+            ("id", "name"),
+            meta_extra={
+                "primary": proxy or index == 0,
+                "globalid_strategy": strategy,
+                "filterset_class": SharedBranchFilter,
+            },
+            namespace_extra={"published_as": f"Owner{index}"},
+        )
+        for index in range(2)
+    ]
+    other = make_django_type(
+        "OtherShelf",
+        models.Shelf,
+        ("id",),
+        meta_extra={"globalid_strategy": strategy},
+    )
+    return _SharedOwners(SharedBranchFilter, owners, other)
+
+
+def _one_owner_schema(shared: _SharedOwners, published: int) -> DjangoSchema:
+    """Serve one owner through a connection, whose ``filter:`` the set generates."""
+
+    @strawberry.type
+    class Query:
+        rows = DjangoConnectionField(shared.owners[published])
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+def _served_filter(schema: DjangoSchema, lookup: str, value: object) -> JSONObject:
+    literal = json.dumps(value)
+    return _post(
+        schema,
+        f"{{ rows(filter: {{id: {{{lookup}: {literal}}}}}) {{ edges {{ node {{ name }} }} }} }}",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("published", [0, 1], ids=["first-owner", "second-owner"])
+@pytest.mark.parametrize("proxy", [False, True], ids=["one-model", "proxy"])
+@pytest.mark.parametrize("strategy", ["model", "type", "type+model"])
+def test_each_owner_of_a_shared_filterset_filters_by_the_id_it_emits(
+    strategy: str,
+    published: int,
+    *,
+    proxy: bool,
+) -> None:
+    """The set is bound to its first owner, but serves the ids of whichever owner is published."""
+    schema = _one_owner_schema(_shared_owners(strategy, proxy=proxy), published)
+    emitted = _post(schema, "{ rows { edges { node { id name } } } }")
+    assert json_at(emitted, "data", "rows", "edges", 0, "node", "name") == "Target", emitted
+    own_id = json_at(emitted, "data", "rows", "edges", 0, "node", "id")
+    for lookup, value in (("exact", own_id), ("in", [own_id])):
+        payload = _served_filter(schema, lookup, value)
+        assert payload == {"data": {"rows": {"edges": [{"node": {"name": "Target"}}]}}}, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "strategy",
+        "proxy",
+        "expected",
+        "received",
+    ),
+    [
+        pytest.param("type", False, "SharedBranch", "OtherShelf", id="type"),
+        pytest.param(
+            "model",
+            True,
+            "library.branch or library.proxybranch",
+            "library.shelf",
+            id="proxy-model",
+        ),
+    ],
+)
+def test_a_second_owners_filter_refuses_an_id_neither_owner_emits(
+    strategy: str,
+    expected: str,
+    received: str,
+    *,
+    proxy: bool,
+) -> None:
+    """Another Relay type's id is a mismatch naming what the owners emit."""
+    shared = _shared_owners(strategy, proxy=proxy)
+    schema = _one_owner_schema(shared, 1)
+    target = models.Branch.objects.get(name="Target")
+    payload = _served_filter(schema, "exact", global_id_for(shared.other, saved_pk(target)))
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": _mismatch(expected, received, listed=False),
+                "locations": [{"line": 1, "column": 3}],
+                "path": ["rows"],
+            },
+        ],
+    }, payload
+
+
+class _OwnerNames(NameConverter):
+    """Publish a class carrying ``published_as`` under that name."""
+
+    @override
+    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
+        published = getattr(object_type.origin, "published_as", None)
+        return published if is_str(published) else super().from_object(object_type)
+
+
+@pytest.mark.django_db
+def test_a_shared_filterset_takes_both_owners_ids_where_one_schema_publishes_both() -> None:
+    """Under a converter's two names each owner's id filters, and a mismatch names both."""
+    shared = _shared_owners("type")
+
+    def _rows(info: Info[object, object], where: JSON | None = None) -> QuerySet[models.Branch]:
+        rows = models.Branch.objects.order_by("pk")
+        return rows if where is None else shared.filterset.apply_sync(where, rows, info)
+
+    @strawberry.type
+    class Query:
+        first: QuerySet[models.Branch] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(shared.owners[0]),
+        )
+        second: QuerySet[models.Branch] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(shared.owners[1]),
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config(name_converter=_OwnerNames()))
+    query = "query($where: JSON!) { second(where: $where) { name } }"
+    emitted = _post(schema, "{ first { __typename id } second { __typename id } }")
+    for index, field in enumerate(("first", "second")):
+        assert json_at(emitted, "data", field, 0, "__typename") == f"Owner{index}", emitted
+        own_id = json_at(emitted, "data", field, 0, "id")
+        _accepts(_post(schema, query, {"where": {"id": own_id}}), "second")
+    payload = _post(schema, query, {"where": {"id": global_id_for(shared.other, 1)}})
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": _mismatch("Owner0 or Owner1", "OtherShelf", listed=False),
+                "locations": [{"line": 1, "column": 24}],
+                "path": ["second"],
             },
         ],
     }, payload

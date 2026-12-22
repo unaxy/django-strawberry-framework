@@ -2899,9 +2899,9 @@ def test_accepted_globalid_type_names_per_strategy() -> None:
     model_owner = _owner("model")
     type_owner = _owner("type")
     both_owner = _owner("type+model")
-    assert _accepted_globalid_type_names(model_owner) == {"library.book"}
-    assert _accepted_globalid_type_names(type_owner) == {"OwnerType"}
-    assert _accepted_globalid_type_names(both_owner) == {"library.book", "OwnerType"}
+    assert _accepted_globalid_type_names((model_owner,)) == {"library.book"}
+    assert _accepted_globalid_type_names((type_owner,)) == {"OwnerType"}
+    assert _accepted_globalid_type_names((both_owner,)) == {"library.book", "OwnerType"}
 
 
 def test_accepted_globalid_type_names_keep_the_default_spelling_for_an_unpublished_target() -> (
@@ -2919,8 +2919,8 @@ def test_accepted_globalid_type_names_keep_the_default_spelling_for_an_unpublish
         ping: str = "pong"
 
     schema = strawberry.Schema(query=Query)
-    assert _accepted_globalid_type_names(_owner("type"), schema) == {"OwnerType"}
-    assert _accepted_globalid_type_names(_owner("type+model"), schema) == {
+    assert _accepted_globalid_type_names((_owner("type"),), schema) == {"OwnerType"}
+    assert _accepted_globalid_type_names((_owner("type+model"),), schema) == {
         "library.book",
         "OwnerType",
     }

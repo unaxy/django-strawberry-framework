@@ -128,6 +128,7 @@ from django_filters import (
 from django_filters.fields import ChoiceField as ChoiceFormField
 from django_filters.filters import BaseRangeFilter, QuerySetRequestMixin
 from django_filters.filters import RangeFilter as DjangoFilterRangeFilter
+from strategy_schemas import make_django_type
 from strawberry import relay
 from typing_extensions import override
 
@@ -338,6 +339,66 @@ def test_phase_2_5_rejects_multi_owner_with_diverging_pk_identity() -> None:
     assert "BookFilter" in msg
     assert "RelayBookType" in msg
     assert "PlainBookType" in msg
+
+
+@pytest.mark.parametrize("diverging_first", [False, True], ids=["second", "first"])
+@pytest.mark.parametrize(
+    ("strategy", "namespace_extra", "identity"),
+    [
+        pytest.param("type", None, "globalid_strategy='type', node_id='pk'", id="strategy"),
+        pytest.param(
+            "type+model",
+            {"__annotations__": {"name": relay.NodeID[str]}},
+            "globalid_strategy='type+model', node_id='name'",
+            id="node-id",
+        ),
+    ],
+)
+def test_phase_2_5_rejects_multi_owner_reading_one_id_differently(
+    strategy: str,
+    namespace_extra: Mapping[str, object] | None,
+    identity: str,
+    *,
+    diverging_first: bool,
+) -> None:
+    """Relay owners sharing a name still diverge on GlobalID strategy or ``NodeID`` attribute.
+
+    The set decodes by its first binding, so the second owner's own ids would be refused
+    (another strategy) or compared with another column and match no row (another ``NodeID``).
+    """
+
+    class BranchFilter(FilterSet):
+        class Meta:
+            model = Branch
+            fields = {"id": ["exact"]}
+
+    for diverging in (diverging_first, not diverging_first):
+        _ = make_django_type(
+            "SharedBranch",
+            Branch,
+            ("id", "city"),
+            meta_extra={
+                "globalid_strategy": strategy if diverging else "type+model",
+                "filterset_class": BranchFilter,
+                "primary": not diverging,
+            },
+            namespace_extra=namespace_extra if diverging else None,
+        )
+
+    plain = "globalid_strategy='type+model', node_id='pk'"
+    first, second = (identity, plain) if diverging_first else (plain, identity)
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+    assert str(exc_info.value) == (
+        f"FilterSet {BranchFilter.__qualname__} cannot bind to multiple owners with diverging "
+        "own-primary-key Relay identity: "
+        f"SharedBranch (relay_node=True, type_name='SharedBranch', {first}) vs "
+        f"SharedBranch (relay_node=True, type_name='SharedBranch', {second}). "
+        "The filterset's own `id` filter resolves to a GlobalID typed to its owner, so owners "
+        "diverging on Relay-node-ness, GraphQL type name, GlobalID strategy or NodeID attribute "
+        "cannot share one FilterSet. Declare separate FilterSet subclasses for the diverging "
+        "owners."
+    )
 
 
 def test_phase_2_5_rejects_multi_owner_with_diverging_get_queryset() -> None:

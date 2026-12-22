@@ -2376,12 +2376,16 @@ class _GlobalIDTarget:
     leaf as declared, a ``_KeyLeaf`` under ``_KEY_LEAF_ATTR``, over a face or set whose
     rows another type scopes, ``_rows_definition``), so, as across a relation, an id slot
     only ``definition``'s own ``get_queryset`` annotates is not on them.
+    ``owners`` are the types an id may name: ``definition``, and for a set's own key every
+    other type sharing the set, which the finalizer holds to one id identity
+    (``types/finalizer.py::_check_set_owner_axes``) though only the first is bound.
     """
 
     definition: DjangoTypeDefinition
     row_path: str
     slot: _OffPkIdSlot | None
-    foreign_rows: bool = False
+    foreign_rows: bool
+    owners: tuple[DjangoTypeDefinition, ...]
 
 
 class _OffPkIdSlot(NamedTuple):
@@ -2539,7 +2543,15 @@ def _globalid_target(
         and _resolves_id_off_pk(origin, definition.model._meta.pk.name)
         else None
     )
-    return _GlobalIDTarget(definition, row_path, slot, foreign_rows)
+    # A set's own key names a row of whichever owner the executing schema publishes.
+    set_cls = type(parent)
+    shares_set = not row_path and definition is set_bound_definition(set_cls)
+    others = (
+        other
+        for _origin, other in registry.iter_definitions()
+        if shares_set and other.filterset_class is set_cls and other is not definition
+    )
+    return _GlobalIDTarget(definition, row_path, slot, foreign_rows, (definition, *others))
 
 
 def _rows_definition(parent: object) -> DjangoTypeDefinition | None:
@@ -2666,10 +2678,13 @@ def _resolve_globalid_target(
 
 
 def _accepted_globalid_type_names(
-    definition: DjangoTypeDefinition,
+    owners: tuple[DjangoTypeDefinition, ...],
     schema: Schema | None = None,
 ) -> set[str]:
-    """Return the accepted ``type_name`` payload(s) for a resolved definition's strategy.
+    """Return the accepted ``type_name`` payload(s) for a filter target's ``owners``.
+
+    ``owners`` (``_GlobalIDTarget.owners``) share one strategy and one
+    ``graphql_type_name``; their models may be a concrete model and its proxies.
 
     Strategy-aware target validation keyed on the resolved owner/target
     definition's recorded ``effective_globalid_strategy`` (spec-031 Decision 13) -
@@ -2678,13 +2693,13 @@ def _accepted_globalid_type_names(
     (the ``expected`` side of the mismatch error); whether a received slot names the
     target is ``_slot_names_target``, which resolves a type-name slot the way decode does:
 
-    - ``model`` -> the model label only (``definition.model._meta.label_lower``).
-    - ``type`` -> the type name only: the name the executing ``schema`` published
-      for the target (what a ``type``-strategy id of this schema carries, under
+    - ``model`` -> each owner's model label only (``definition.model._meta.label_lower``).
+    - ``type`` -> the type name only: each name the executing ``schema`` published
+      for an owner (what a ``type``-strategy id of this schema carries, under
       whatever ``NameConverter`` it runs); the ``graphql_type_name`` - the default
       converter's spelling - when no schema is at hand (a filterset applied
       outside the request pipeline) or the schema publishes no object type for
-      the target (no id of this schema can name it, so only its own spelling
+      any owner (no id of this schema can name one, so only their own spelling
       remains).
     - ``type+model`` -> either the model label or that type name.
 
@@ -2694,29 +2709,36 @@ def _accepted_globalid_type_names(
     definition passed here always carries a framework strategy and always yields a
     non-empty accepted set.
     """
-    strategy = definition.effective_globalid_strategy
+    strategy = owners[0].effective_globalid_strategy
     accepted: set[str] = set()
     if strategy in MODEL_LABEL_STRATEGIES:
-        accepted.add(definition.model._meta.label_lower)
+        accepted.update(owner.model._meta.label_lower for owner in owners)
     if strategy in TYPE_NAME_STRATEGIES:
-        published = None if schema is None else published_node_type_name(schema, definition.origin)
-        accepted.add(definition.graphql_type_name if published is None else published)
+        published = {
+            name
+            for owner in owners
+            if schema is not None
+            and (name := published_node_type_name(schema, owner.origin)) is not None
+        }
+        accepted.update(published or {owners[0].graphql_type_name})
     return accepted
 
 
 def _slot_names_target(
-    definition: DjangoTypeDefinition,
+    owners: tuple[DjangoTypeDefinition, ...],
     type_name: str,
     schema: Schema | None,
 ) -> bool:
-    """Return whether a decoded ``type_name`` slot names the filter target ``definition``.
+    """Return whether a decoded ``type_name`` slot names one of a filter target's ``owners``.
 
-    One authority with decode: a model-label slot (a dot) names the target when
-    its strategy emits model labels and the slot resolves to the target model through
+    ``owners`` is ``_GlobalIDTarget.owners``: the target alone, or every type sharing the
+    set whose own key is filtered, any of which the schema may publish.
+    One authority with decode: a model-label slot (a dot) names an owner when
+    their strategy emits model labels and the slot resolves to its model through
     ``types/relay.py::model_for_label_slot`` - the reading decode runs, so the app
     label is exact and the model name case-insensitive; a
     type-name slot names it when the strategy decodes type names and the slot
-    resolves to the target through ``types/relay.py::node_definition_for_published_name``
+    resolves to an owner through ``types/relay.py::node_definition_for_published_name``
     - the same resolution ``node(id:)`` runs under the executing ``schema`` - so a
     slot this schema publishes for another type is refused even when it equals the
     target's own default spelling. With no schema at hand (a filterset applied
@@ -2726,20 +2748,19 @@ def _slot_names_target(
     of them minted the id, though ``registry.definition_for_graphql_name`` refuses it
     as ambiguous.
     """
-    strategy = definition.effective_globalid_strategy
+    strategy = owners[0].effective_globalid_strategy
     if "." in type_name:
-        return (
-            strategy in MODEL_LABEL_STRATEGIES
-            and model_for_label_slot(type_name) is definition.model
-        )
+        model = model_for_label_slot(type_name)
+        return strategy in MODEL_LABEL_STRATEGIES and any(o.model is model for o in owners)
     if strategy not in TYPE_NAME_STRATEGIES:
         return False
     if schema is None:
-        return type_name == definition.graphql_type_name
+        return type_name == owners[0].graphql_type_name
     try:
-        return node_definition_for_published_name(schema, type_name) is definition
+        named = node_definition_for_published_name(schema, type_name)
     except ConfigurationError:
         return False
+    return any(owner is named for owner in owners)
 
 
 def _filter_schema(filter_instance: Filter) -> Schema | None:
@@ -2910,8 +2931,8 @@ def _decode_and_validate_global_id(
             extensions=coded_error_extensions(GLOBALID_UNVALIDATABLE_ERROR_CODE),
         )
     schema = _filter_schema(filter_instance)
-    if definition is not None and not _slot_names_target(definition, decoded.type_name, schema):
-        accepted = _accepted_globalid_type_names(definition, schema)
+    if target is not None and not _slot_names_target(target.owners, decoded.type_name, schema):
+        accepted = _accepted_globalid_type_names(target.owners, schema)
         expected = " or ".join(sorted(accepted))
         # An accepted spelling refused anyway names a different type in this schema.
         shadowed = (
