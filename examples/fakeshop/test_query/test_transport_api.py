@@ -31,7 +31,7 @@ multipart, the parse-and-execution witnesses, which of the two ceilings fired,
 the three precedence rungs, and a GET with a hostile ``Content-Length`` still
 answering ``200`` on ``cap-tiny/``. The parse witness's mount also shows a GET's
 ``variables`` / ``extensions`` reaching the view's own ``parse_json`` with the
-request-body envelope guard off. Floor parity (the py3.10 / Django 5.2.16 floor) is a
+request-body envelope guard off. Floor parity (the py3.10 / Django 5.2.20 floor) is a
 separately-invoked run of this same file, not a separate test.
 
 The multipart delegates are pinned on the same mounts: every structurally invalid

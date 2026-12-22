@@ -814,7 +814,7 @@ _LOWER_BOUND = re.compile(r">=\s*([^,;\s]+)")
 
 
 #: The pyproject rows the floor cell pins, so each must state exactly one floor.
-_FLOOR_ROWS = ("Django", "strawberry-graphql", *SOFT_FLOOR_PACKAGES)
+_FLOOR_ROWS = (*FLOOR_PACKAGES, *SOFT_FLOOR_PACKAGES)
 
 
 def _lower_bounds_of(pyproject_text: str) -> dict[str, str]:
@@ -1030,8 +1030,8 @@ def _floor_cell_problems(workflow_text: str, bounds: dict[str, str]) -> list[str
         (match.group(1), match.group(2))
         for match in re.finditer(r'"([^"=]+)==([^"]+)"', installs[0] if len(installs) == 1 else "")
     ]
-    if [name for name, _version in pinned] != list(SOFT_FLOOR_PACKAGES):
-        problems.append(f"the soft floor step pins {installs}, not each of {SOFT_FLOOR_PACKAGES}")
+    if [name for name, _version in pinned] != list(_FLOOR_ROWS[2:]):
+        problems.append(f"the soft floor step pins {installs}, not each of {_FLOOR_ROWS[2:]}")
     problems.extend(
         f"the soft floor step pins {name} off its floor"
         for name, version in pinned
@@ -1048,9 +1048,9 @@ def test_every_floor_literal_in_the_django_workflow_is_its_pyproject_lower_bound
     of the floor matrix nodes (the push/PR list and the full matrix alike) and
     each ``name==version`` pin of the soft-dependency install step those nodes
     run. Each must equal the ``>=`` bound of its pyproject row, extras
-    included, and every soft dependency must be pinned, so a floor raised on
-    either side alone fails here instead of the cell silently running a point
-    the project no longer declares. Every node at the floor Python and Django
+    included, and every required and soft dependency must be pinned, so a floor
+    raised on either side alone fails here instead of the cell silently running a
+    point the project no longer declares. Every node at the floor Python and Django
     carries ``compatibility_only`` (the floor steps' condition) and every node
     carrying it is at the floor. The Django install runs after the job's one
     ``uv sync``, both floor steps after the two of them, and the test run after
@@ -1058,7 +1058,10 @@ def test_every_floor_literal_in_the_django_workflow_is_its_pyproject_lower_bound
     the pins away.
     """
     text = (WORKFLOW_DIR / "django.yml").read_text(encoding="utf-8")
+    pyproject = object_result(tomli.loads, (REPO_ROOT / "pyproject.toml").read_text("utf-8"))
+    required = json_list(pyproject, "project", "dependencies")
 
+    assert [str(row).partition(">=")[0] for row in required] == list(FLOOR_PACKAGES)
     assert _floor_cell_problems(text, _pyproject_lower_bounds()) == []
 
 

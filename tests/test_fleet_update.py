@@ -1686,6 +1686,8 @@ def test_strays_make_check_exit_1_and_each_row_names_its_path(
         return opened
 
     monkeypatch.setattr(fleet_update.Host, "here", classmethod(here))
+    assert fleet_update.main(["check"]) == 1
+    _ = (projects / "dsf-old").rename(projects / "old")
     assert fleet_update.main(["check"]) == 0
 
 

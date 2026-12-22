@@ -40,6 +40,8 @@ jobs:
           # A release build never restores a cache another workflow could have
           # written: what ships is built from the tagged tree alone.
           enable-cache: false
+      - name: Check a wheel built from this tree
+        run: sh scripts/check_wheel.sh
       - name: Build
         run: uv build
       - name: Refuse a tag that does not name the built version

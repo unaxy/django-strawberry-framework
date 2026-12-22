@@ -111,7 +111,7 @@ distinct exposures:
 - Every CI job holds the narrowest token scope that lets it do its work, executes only
   reviewed action code and container images, and bounds its own wall-clock time.
 - The distinction between *compatibility support* and *secure-deployment support* is stated
-  where it can be acted on: the declared `Django>=5.2.16` floor does not read as a security
+  where it can be acted on: the declared `Django>=5.2.20` floor does not read as a security
   recommendation, because the next Django security release moves past it.
 - The posture is asserted by a test, so it degrades loudly rather than silently.
 
@@ -142,9 +142,9 @@ actually run.
 None. This card adds no importable symbol, no `Meta` key, no settings key, and no schema
 change; the entire delivery is governance configuration plus one test.
 
-The consumer-facing output is a **security statement**: `Django>=5.2.16` in `pyproject.toml`
+The consumer-facing output is a **security statement**: `Django>=5.2.20` in `pyproject.toml`
 is the floor at which this package's API is compatible and the oldest Django it supports
-(`5.2.0`–`5.2.15` are unsupported), and it is **not** a statement that `5.2.16` is safe to
+(`5.2.0`–`5.2.19` are unsupported), and it is **not** a statement that `5.2.20` is safe to
 deploy. Production consumers install the newest patch release in their supported Django
 series. The statement lives in the user guide's
 [Production security profile][docs-readme-production-profile] and, condensed, in
@@ -160,8 +160,8 @@ floors move only for a compatibility or support reason.
 
 The two express different things, and conflating them is the error available here. A
 declared floor answers "below which version does this package's API stop working, and which
-versions does the project support?" — for Django that is `5.2.16`, a support boundary that
-deliberately coincides with a patched release (the one carrying the CVE-2026-48588 fix), and
+versions does the project support?" — for Django that is `5.2.20`, a support boundary that
+deliberately coincides with a patched release, and
 the exact-floor matrix cell is the evidence. A lock entry answers "which version does this
 project build, test, and install today?" — and that must be the newest audited release,
 always. Deriving a floor from a security preference alone would break every consumer pinned
@@ -186,7 +186,7 @@ for advisories that have a fixed release — suppression, not remediation.
 
 ### Decision 2 — The exact-floor cell is a compatibility contract, not a deployment target
 
-The exact-floor matrix nodes in `django.yml` install `Django==5.2.16` on Python `3.10` and
+The exact-floor matrix nodes in `django.yml` install `Django==5.2.20` on Python `3.10` and
 force-install `strawberry-graphql` at its declared floor (`0.328.0`). Push and pull-request
 runs carry the single-DB node; manual dispatch adds the multi-DB one. Each carries a
 `compatibility_only: "1"` matrix key, which renders a `[compatibility floor]` suffix into the
@@ -538,7 +538,7 @@ each pinned action SHA are observable only on GitHub.
 
 Slice 5, all of it fold-in rather than new surface:
 
-- `docs/README.md` — the secure-version statement, written against the `Django>=5.2.16`
+- `docs/README.md` — the secure-version statement, written against the `Django>=5.2.20`
   floor, in the [Production security profile][docs-readme-production-profile], the section a
   deployment review walks.
 - [`SECURITY.md`][security] — the condensed statement beside its supported-versions table,
@@ -605,7 +605,7 @@ never by hand.
 
 - [ ] `uv.lock` resolves Django behind the `python_full_version < '3.12'` / `>= '3.12'`
       split at the top of the audited range; `uv lock --check` passes; `pyproject.toml`
-      declares `Django>=5.2.16`, and no supported configuration resolves Django below it.
+      declares `Django>=5.2.20`, and no supported configuration resolves Django below it.
 - [ ] `osv-scanner --lockfile=uv.lock` exits 0, and the only suppression file is
       `osv-scanner.toml`, whose every entry carries a `reason` and an `ignoreUntil` date.
 - [ ] Every workflow declares `permissions: contents: read` at the top level; no job grants
@@ -616,7 +616,7 @@ never by hand.
       is pinned by `@sha256:` digest.
 - [ ] Every `actions/checkout` sets `persist-credentials: false`; every job declares a
       positive `timeout-minutes`.
-- [ ] The exact-floor matrix cell runs `Django==5.2.16` with `strawberry-graphql` at its
+- [ ] The exact-floor matrix cell runs `Django==5.2.20` with `strawberry-graphql` at its
       declared floor, carries the `[compatibility floor]` job-name label and contract
       comment, and is not an input to the audit.
 - [ ] `.github/workflows/dependency-audit.yml` runs on `pull_request`, on a `schedule`, and

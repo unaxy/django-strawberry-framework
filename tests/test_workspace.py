@@ -3283,13 +3283,21 @@ SOFT_PINS = {
     for row in re.finditer(r'"([^">]+)>=([^"]+)"', SOFT_DEV_GROUP)
     if row.group(1) in workspace.SOFT_FLOOR_PACKAGES
 }
-#: The ``[project].dependencies`` items stating the Django and strawberry-graphql floors.
-FLOOR_DEPENDENCIES = '"Django>=5.2.16", "strawberry-graphql>=0.328.0"'
+#: The ``[project].dependencies`` items stating each required dependency's floor.
+FLOOR_DEPENDENCIES = (
+    '"Django>=5.2.20", "strawberry-graphql>=0.328.0", "graphql-core>=3.3.1,<3.4", '
+    '"django-filter>=25.2", "typing-extensions>=4.14.0", "asgiref>=3.9.1", "cross-web>=0.6.0"'
+)
 #: The floor pins a pyproject of ``FLOOR_DEPENDENCIES`` and ``SOFT_DEV_GROUP`` yields.
 FLOOR_PINS = {
     "python": "3.10",
-    "Django": "5.2.16",
+    "Django": "5.2.20",
     "strawberry-graphql": "0.328.0",
+    "graphql-core": "3.3.1",
+    "django-filter": "25.2",
+    "typing-extensions": "4.14.0",
+    "asgiref": "3.9.1",
+    "cross-web": "0.6.0",
     **SOFT_PINS,
 }
 
@@ -3300,9 +3308,10 @@ def test_floor_pins_are_the_pyproject_lower_bounds(tmp_path: Path) -> None:
         "[project]\n"
         'requires-python = ">=3.10,<4.0"\n'
         "dependencies = [\n"
-        '    "django>=5.2.16",\n'
+        '    "django>=5.2.20",\n'
         "    \"Strawberry_Graphql[debug] >= 0.328.0, <1 ; python_version >= '3.10'\",\n"
-        '    "graphql-core>=3.2.0,<3.3",\n'
+        '    "Graphql.Core>=3.3.1,<3.4", "django-filter>=25.2", "typing-extensions>=4.14.0",\n'
+        '    "asgiref>=3.9.1", "cross-web>=0.6.0", "sqlparse>=0.5.0",\n'
         "]\n"
         "[dependency-groups]\n"
         "dev = [\n"
@@ -3317,14 +3326,14 @@ def test_floor_pins_are_the_pyproject_lower_bounds(tmp_path: Path) -> None:
     pins = workspace.floor_pins(pyproject)
 
     assert pins == FLOOR_PINS
-    assert list(pins)[3:] == list(workspace.SOFT_FLOOR_PACKAGES)
+    assert list(pins)[1:] == [*workspace.FLOOR_PACKAGES, *workspace.SOFT_FLOOR_PACKAGES]
 
 
 @pytest.mark.parametrize(
     ("dependencies", "dev_group", "match"),
     [
-        ('"Django>=5.2.16"', SOFT_DEV_GROUP, "lists no strawberry-graphql"),
-        ('"Django==5.2.16", "strawberry-graphql>=0.328.0"', SOFT_DEV_GROUP, "states no >= floor"),
+        ('"Django>=5.2.20"', SOFT_DEV_GROUP, "lists no strawberry-graphql"),
+        (FLOOR_DEPENDENCIES.replace("Django>=", "Django=="), SOFT_DEV_GROUP, "states no >= floor"),
         (FLOOR_DEPENDENCIES, "", "dependency-groups"),
         (
             FLOOR_DEPENDENCIES,
@@ -3403,27 +3412,20 @@ def test_the_floor_pins_are_the_points_build_md_and_the_ci_floor_cell_state() ->
     """
     pins = workspace.floor_pins(workspace.REPO_ROOT / "pyproject.toml")
     build = (workspace.REPO_ROOT / "docs" / "builder" / "BUILD.md").read_text(encoding="utf-8")
-    stated = re.search(
-        r"The supported floor is Django \*\*([^*]+)\*\* on Python \*\*([^*]+)\*\* "
-        r"with strawberry-graphql \*\*([^*]+)\*\*, and the soft dependencies at "
-        r"(\S+) \*\*([^*]+)\*\*, (\S+) \*\*([^*]+)\*\*, (\S+) \*\*([^*]+)\*\* "
-        r"and (\S+) \*\*([^*]+)\*\*",
-        build,
-    )
+    statement = build.partition("The supported floor is ")[2].partition(" (each the ")[0]
+    stated: list[tuple[str, str]] = re.findall(r"(\S+) \*\*([^*]+)\*\*", statement)
     recipe = re.findall(
         r"^<run> uv pip install --python <evidence>/dsf-floor/bin/python ('.*')$",
         build,
         re.MULTILINE,
     )
-    soft = [(name, pins[name]) for name in workspace.SOFT_FLOOR_PACKAGES]
     node = _ci_floor_node(pins)
+    floors = list(pins.items())[1:]
 
-    assert stated is not None
-    assert stated.groups()[:3] == (pins["Django"], pins["python"], pins["strawberry-graphql"])
-    assert list(zip(stated.groups()[3::2], stated.groups()[4::2], strict=True)) == soft
+    assert stated == [floors[0], ("Python", pins["python"]), *floors[1:]]
     assert recipe == [
         f"'django=={pins['Django']}' 'strawberry-graphql=={pins['strawberry-graphql']}'",
-        " ".join(f"'{name}=={version}'" for name, version in soft),
+        " ".join(f"'{name}=={version}'" for name, version in floors[2:]),
     ]
     assert node["strawberry"] == pins["strawberry-graphql"]
 
@@ -3435,7 +3437,7 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
 
     That job syncs the lock at the floor Python with the floor cell's sync
     (``uv sync --locked``), installs Django over it with
-    ``--upgrade-package Django``, then strawberry-graphql, then every soft
+    ``--upgrade-package Django``, then strawberry-graphql, then every other
     dependency in one install, and runs pytest with ``addopts`` that drop
     ``--cov``; the suite does each of those against its own virtualenv and only
     adds ``-p no:cacheprovider``. CI splits the run into a ``load`` shard of two
@@ -3445,7 +3447,7 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
     lines = job_segments(_django_workflow_job("test"))
     ci_addopts: list[str] = re.findall(r'addopts="(-[^"]*)"', "\n".join(lines))
     pins = FLOOR_PINS
-    soft = [f"{name}=={version}" for name, version in SOFT_PINS.items()]
+    others = [f"{name}=={version}" for name, version in list(pins.items())[3:]]
     venv = tmp_path / "gate-floor"
     python = str(venv / "bin" / "python")
 
@@ -3454,7 +3456,7 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
     assert 'uv sync --locked --python "$PYTHON"' in lines
     assert 'uv pip install --upgrade-package Django "Django==$DJANGO"' in lines
     assert 'uv pip install "strawberry-graphql==$STRAWBERRY"' in lines
-    assert "uv pip install " + " ".join(f'"{pin}"' for pin in soft) in lines
+    assert "uv pip install " + " ".join(f'"{pin}"' for pin in others) in lines
     pip = [
         "uv",
         "pip",
@@ -3480,10 +3482,10 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
             *pip,
             "--upgrade-package",
             "Django",
-            "Django==5.2.16",
+            "Django==5.2.20",
         ],
         [*pip, "strawberry-graphql==0.328.0"],
-        [*pip, *soft],
+        [*pip, *others],
     ]
     arguments, cell = workspace.GATE_SUITES[workspace.FLOOR_SUITE]
     no_cov = [opts for opts in ci_addopts if "--cov" not in opts]
@@ -3651,13 +3653,13 @@ def test_a_floor_pin_move_rebuilds_the_floor_venv(
     _write(
         layout.gate_dir / "pyproject.toml",
         '[project]\nrequires-python = ">=3.10"\n'
-        'dependencies = ["Django>=5.2.17", "strawberry-graphql>=0.328.0"]\n' + SOFT_DEV_GROUP,
+        f"dependencies = [{FLOOR_DEPENDENCIES.replace('5.2.20', '5.2.21')}]\n" + SOFT_DEV_GROUP,
     )
 
     rebuilt = workspace.ensure_floor_venv(layout)
 
     assert rebuilt["key"] != built["key"]
-    assert calls[-3][0][-1] == "Django==5.2.17"
+    assert calls[-3][0][-1] == "Django==5.2.21"
 
 
 def test_a_soft_dependency_floor_move_rebuilds_the_floor_venv(

@@ -11,7 +11,7 @@ pip install django-strawberry-framework
 uv add django-strawberry-framework
 ```
 
-Requires Python 3.10-3.14 and Django 5.2.16 or later (5.2, 6.0 and 6.1 are tested). pip pulls in `strawberry-graphql>=0.328.0`, `graphql-core>=3.3.1,<3.4`, `django-filter>=25.2` and `typing-extensions>=4.14.0`. Four optional packages are never installed for you, and each enables one feature: `channels>=4.3.2` the WebSocket router (`DjangoGraphQLProtocolRouter`), `djangorestframework>=3.17.0` `SerializerMutation`, `cryptography>=44.0.0` `Meta.cursor_field` keyset cursors, and `django-debug-toolbar>=7.0.0` the toolbar middleware.
+Requires Python 3.10-3.14 and Django 5.2.20 or later (5.2, 6.0 and 6.1 are tested). pip pulls in `strawberry-graphql>=0.328.0`, `graphql-core>=3.3.1,<3.4`, `django-filter>=25.2`, `typing-extensions>=4.14.0`, `asgiref>=3.9.1` and `cross-web>=0.6.0`. Four optional packages are never installed for you, and each enables one feature: `channels>=4.3.2` the WebSocket router (`DjangoGraphQLProtocolRouter`), `djangorestframework>=3.17.0` `SerializerMutation`, `cryptography>=44.0.0` `Meta.cursor_field` keyset cursors, and `django-debug-toolbar>=7.0.0` the toolbar middleware.
 
 Add `"django_strawberry_framework"` to `INSTALLED_APPS`: the package's `AppConfig.ready()` applies its one upstream-bug patch, the Relay connection-page check rebind (gated by the `APPLY_UPSTREAM_PATCHES` setting), and app registration is what makes the `inspect_django_type` / `export_schema` management commands and the debug-toolbar middleware's app template resolve.
 
@@ -726,7 +726,7 @@ For a `multipart/form-data` POST the view checks only the **declared** `Content-
 
 One auditable list for taking a schema from "runs" to "internet-facing". Start with Django's own [deployment checklist and `manage.py check --deploy`][django-deploy-checklist], which audits the Django-settings half; nothing below repeats it. Two settings it will not flag: set `SECURE_PROXY_SSL_HEADER` and `USE_X_FORWARDED_HOST` **only** behind a proxy you control that strips the client's own values for those headers, since each turns a client-forgeable header into trusted fact.
 
-**The declared Django floor is not a secure-version recommendation.** `pyproject.toml` declares `Django>=5.2.16` as an API-compatibility statement frozen at release time; install the newest security patch in whichever supported series you have chosen (`5.2.x`, `6.0.x`, `6.1.x`).
+**The declared Django floor is not a secure-version recommendation.** `pyproject.toml` declares `Django>=5.2.20` as an API-compatibility statement frozen at release time; install the newest security patch in whichever supported series you have chosen (`5.2.x`, `6.0.x`, `6.1.x`).
 
 ### The trust boundary
 

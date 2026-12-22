@@ -645,10 +645,8 @@ def _entry_by_mro(
 # and the effective relation-target reads) BEFORE the upper bound moves.
 #
 # Audited today: the 25.x and 26.x families. The package test suite runs against
-# django-filter 26.2 (the locked version on Python 3.11 and later, the CI latest cells)
-# and 26.1 (the locked version on Python 3.10, the Django 5.2.16 compatibility-floor
-# cell); 25.2, the audited lower edge and the ``pyproject.toml`` bound, runs only in a
-# floor venv (BUILD.md "Floor verification").
+# django-filter 26.2 (the locked version on Python 3.11 and later) and 25.2, the audited
+# lower edge and the ``pyproject.toml`` bound, in the CI compatibility-floor cell.
 #
 # The generated ``in`` filter (``filters/base.py::membership_in_filter_class``) also reads
 # these upstream bodies, identical in every published release from 25.2 through 26.2:

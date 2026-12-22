@@ -344,8 +344,8 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         executor before any context, ``AsyncToSync.__call__`` publishes its
         executor before copying the context ``complete`` runs in, and a
         cancelled ``SyncToAsync`` cancels the task recorded in ``task_context`` -
-        is unchanged in every release from 3.8.1 (the minimum the Django floor
-        requires) through 3.13.0.
+        is unchanged in every release from 3.9.1 (the ``pyproject.toml`` floor)
+        through 3.13.0.
         """
         cancelled = False
 

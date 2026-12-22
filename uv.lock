@@ -897,6 +897,9 @@ wheels = [
 name = "django-strawberry-framework"
 source = { editable = "." }
 dependencies = [
+    { name = "asgiref", version = "3.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "asgiref", version = "3.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "cross-web" },
     { name = "django", version = "5.2.20", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "django", version = "6.1.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "django-filter", version = "26.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -943,7 +946,9 @@ pg = [
 
 [package.metadata]
 requires-dist = [
-    { name = "django", specifier = ">=5.2.16" },
+    { name = "asgiref", specifier = ">=3.9.1" },
+    { name = "cross-web", specifier = ">=0.6.0" },
+    { name = "django", specifier = ">=5.2.20" },
     { name = "django-filter", specifier = ">=25.2" },
     { name = "graphql-core", specifier = ">=3.3.1,<3.4" },
     { name = "strawberry-graphql", specifier = ">=0.328.0" },

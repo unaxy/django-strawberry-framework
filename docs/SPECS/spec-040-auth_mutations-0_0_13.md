@@ -1578,7 +1578,7 @@ gate-through-`authenticate` prologue) in one sync helper run via
 `await sync_to_async(helper)(...)`. **Every auth async body calls asgiref's
 `sync_to_async` itself** (Helper-reuse D17): the package keeps no wrapper around it, and
 no call site spells `thread_sensitive=True` because that is asgiref's default at every
-supported version (the floor, asgiref 3.8.1, declares `thread_sensitive: bool = True` on
+supported version (the floor, asgiref 3.9.1, declares `thread_sensitive: bool = True` on
 both `asgiref/sync.py::sync_to_async` and `asgiref/sync.py::SyncToAsync.__init__`; the
 read-side seams in [`utils/querysets.py`][utils-querysets] call it the same way).
 `DjangoMutation.resolve_async`

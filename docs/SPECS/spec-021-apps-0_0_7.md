@@ -259,7 +259,7 @@ Slice 2 depends on Slice 1 (the class must exist before tests import it); Slice 
 
 ## Edge cases and constraints
 
-- **Single-AppConfig discovery.** `pyproject.toml #"Django>=5.2"` pins `Django>=5.2.16`; Django's "a single `AppConfig` subclass in `apps.py` becomes the default" behavior dates from 3.2, well below the floor. No fallback for older Django exists.
+- **Single-AppConfig discovery.** `pyproject.toml #"Django>=5.2"` pins `Django>=5.2.20`; Django's "a single `AppConfig` subclass in `apps.py` becomes the default" behavior dates from 3.2, well below the floor. No fallback for older Django exists.
 - **`INSTALLED_APPS` ordering.** Django calls `ready()` in `INSTALLED_APPS` order. This package's `ready()` installs process-global replacements on upstream classes, reads no other app's state, and every `apply()` is idempotent, so its position in the consumer's `INSTALLED_APPS` is irrelevant.
 - **Multiple AppConfigs in `apps.py`.** Only one class is declared. If a second is ever added, an explicit `default = True` on one of them becomes load-bearing, and the same change removes `"default"` from the negative-shape test's forbidden set `{"label", "default_auto_field", "default"}`. Any card declaring a currently-forbidden attribute removes its key from the set in the same change.
 - **`django.apps.apps.get_app_config("dsf")` (or any other label shortcut).** Raises `LookupError` — the label is `"django_strawberry_framework"`, with no alias. A drive-by `label = "dsf"` fails the negative-shape test's `label` row.

@@ -9,7 +9,7 @@
 | `0.0.15`   | :white_check_mark: |
 | `< 0.0.15` | :x:                |
 
-The table is about *this* package. Its dependency floors are a separate question: `pyproject.toml` declares `Django>=5.2.16`, and Django `5.2.0`-`5.2.15` are not supported at all. Which Django releases carry security fixes is Django's own policy to state, not this project's.
+The table is about *this* package. Its dependency floors are a separate question: `pyproject.toml` declares `Django>=5.2.20`, and Django `5.2.0`-`5.2.19` are not supported at all. Which Django releases carry security fixes is Django's own policy to state, not this project's.
 
 ## Reporting a vulnerability
 
@@ -37,9 +37,9 @@ graphql-core returns the `str()` of any unhandled resolver exception in the resp
 
 Two configurations still put exception text on the wire, both deliberate: the explicit opt-out (`error_policy={"enabled": False}`), which is for consumers who own their own masking (Strawberry's `MaskErrors` extension or a `Schema.process_errors` override), and a plain `strawberry.Schema`, which never had the policy — a query-only schema built without `DjangoSchema` must bring its own masking.
 
-### The `Django>=5.2.16` floor is a compatibility bound, not a secure-version recommendation
+### The `Django>=5.2.20` floor is a compatibility bound, not a secure-version recommendation
 
-The Django floor in `pyproject.toml` is an API-compatibility statement frozen at release time — the oldest Django this package is written against — and never advice about which Django is safe to run. Deploy the **newest security patch in your chosen supported Django series** (`5.2.x`, `6.0.x`, or `6.1.x`); that version moves past any floor this package can encode. The floor was deliberately set at a patched release (`5.2.16`, carrying the CVE-2026-48588 fix) so no supported configuration starts out behind a published advisory, but the next Django security release makes "the floor" and "the secure version" diverge again. The project's exact-floor CI cell is labelled `[compatibility floor]` for exactly this reason and is never a deployment target. Longer form: [the user guide's "Production security profile" section][docs-readme-production-profile].
+The Django floor in `pyproject.toml` is an API-compatibility statement frozen at release time — the oldest Django this package is written against — and never advice about which Django is safe to run. Deploy the **newest security patch in your chosen supported Django series** (`5.2.x`, `6.0.x`, or `6.1.x`); that version moves past any floor this package can encode. The floor was deliberately set at a patched release (`5.2.20`) so no supported configuration starts out behind a published advisory, but the next Django security release makes "the floor" and "the secure version" diverge again. The project's exact-floor CI cell is labelled `[compatibility floor]` for exactly this reason and is never a deployment target. Longer form: [the user guide's "Production security profile" section][docs-readme-production-profile].
 
 ### Production security profile
 

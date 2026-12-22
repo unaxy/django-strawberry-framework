@@ -84,7 +84,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "Django>=5.2.16",
+    "Django>=5.2.20",
     # 0.328.0 is the first release on graphql-core 3.3, whose ``Executor`` the
     # package's execution context builds on. Every earlier fix the floor once held
     # for (the ``first`` + ``before`` page bound of 0.322.2, per-operation extension
@@ -102,6 +102,11 @@ dependencies = [
     # ``management/commands/inspect_django_type.py``. The floor is 4.14.0 because
     # strawberry-graphql 0.328.0, the Strawberry floor, itself requires it.
     "typing-extensions>=4.14.0",
+    # 3.9.1 is what Django 6.0 requires; 3.9.0 fixed a deadlock in nested
+    # ``async_to_sync`` / ``sync_to_async`` calls, and channels 4.3.2 requires it.
+    "asgiref>=3.9.1",
+    # ``views.py`` subclasses its Django request adapter. Strawberry's own floor.
+    "cross-web>=0.6.0",
 ]
 
 [project.urls]

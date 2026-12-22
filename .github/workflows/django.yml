@@ -117,6 +117,9 @@ jobs:
         # requires a 100% score with no diagnostic outside the script's exact-match
         # allowlist (scripts/check_public_types.py).
         run: uv run python scripts/check_public_types.py
+      - name: Built distributions (every tracked package file, declared dependencies only)
+        # Builds the sdist and, from it, the wheel, and checks its files and its imports.
+        run: uv run sh scripts/check_wheel.sh
       - name: Source layout (trailing commas, md link scaffold, JSON/GraphQL braces, ASCII-only)
         run: uv run python scripts/check_trailing_commas.py --check
 
@@ -225,12 +228,11 @@ jobs:
         # take about half the suite's time; `remainder` is everything else. The
         # run step below maps each shard to its paths.
         #
-        # `compatibility_only: "1"` marks the exact-Django-5.2.16 nodes. They
+        # `compatibility_only: "1"` marks the exact-Django-5.2.20 nodes. They
         # prove the ADVERTISED API FLOOR still imports and behaves -- a
-        # compatibility contract. 5.2.16 is itself a patched release -- it
-        # carries the security fixes the earlier 5.2.x releases lack -- so this
-        # cell installs nothing under a published advisory today. That
-        # does NOT make the cell a secure-deployment statement: a floor is a
+        # compatibility contract. 5.2.20 had no published advisory when it
+        # became the floor, but the cryptography and djangorestframework floors
+        # do, so the cell is NOT a secure-deployment statement: a floor is a
         # point-in-time API claim, and the next Django security release makes it
         # older than the newest patch again. So the label stays -- this cell must
         # never be cited as a supported deployment target, copied into a
@@ -241,21 +243,21 @@ jobs:
         # environment, so the cell cannot turn the audit red either
         # (spec-049 Decision 5).
         #
-        # The minimum-support nodes (Django 5.2.16 / Python 3.10) also
+        # The minimum-support nodes (Django 5.2.20 / Python 3.10) also
         # force-install exactly strawberry-graphql==0.328.0 so the advertised
         # floor (the first release on graphql-core 3.3, past the `first` +
         # `before` page bound and spec-044 Decision 6's per-operation extension
         # isolation) is durably exercised on every push/PR,
         # coverage-free (the latest node keeps the coverage gate). They then
-        # install every soft dependency at its floor (the step after it).
+        # install every other dependency at its floor (the step after it).
         # tests/test_ci_governance.py holds each floor literal in this file to
         # its pyproject.toml lower bound.
         include: >-
           ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && fromJSON('[
-            {"django": "5.2.16", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.16", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
-            {"django": "5.2.16", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.16", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
+            {"django": "5.2.20", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
+            {"django": "5.2.20", "python": "3.10", "database": "multi DB", "fakeshop_sharded": "1", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
             {"django": "5.2.*", "python": "3.11", "database": "single DB", "fakeshop_sharded": "0", "shard": "library-keyset"},
             {"django": "5.2.*", "python": "3.11", "database": "single DB", "fakeshop_sharded": "0", "shard": "remainder"},
             {"django": "5.2.*", "python": "3.11", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
@@ -293,8 +295,8 @@ jobs:
             {"django": "latest", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "library-keyset"},
             {"django": "latest", "python": "3.14", "database": "multi DB", "fakeshop_sharded": "1", "shard": "remainder"}
           ]') || fromJSON('[
-            {"django": "5.2.16", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
-            {"django": "5.2.16", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "library-keyset"},
+            {"django": "5.2.20", "python": "3.10", "database": "single DB", "fakeshop_sharded": "0", "strawberry": "0.328.0", "compatibility_only": "1", "shard": "remainder"},
             {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "library-keyset"},
             {"django": "latest", "python": "3.14", "database": "single DB", "fakeshop_sharded": "0", "coverage": "1", "shard": "remainder"}
           ]') }}
@@ -374,18 +376,17 @@ jobs:
           uv pip install "strawberry-graphql==$STRAWBERRY"
           uv run --no-sync python -c "import importlib.metadata as m; print('strawberry-graphql', m.version('strawberry-graphql'))"
 
-      - name: Install the soft dependencies at their floors (minimum supported floor)
-        # channels[daphne], cryptography, django-debug-toolbar and
-        # djangorestframework are never in [project].dependencies; the floor each
-        # one supports is the `>=` bound of its [dependency-groups].dev row in
-        # pyproject.toml, and `uv sync` resolves the newer release uv.lock
-        # carries. The minimum-support nodes replace each with that exact floor,
-        # so the whole suite runs every soft-dependency path at it; the other
-        # nodes run the locked releases. The second line records the versions.
+      - name: Install the soft and remaining dependencies at their floors (minimum supported floor)
+        # The rest of [project].dependencies, then the soft dependencies, which
+        # are never in it: the floor of each is the `>=` bound of its
+        # [dependency-groups].dev row. `uv sync` resolves the newer releases
+        # uv.lock carries, so the minimum-support nodes replace each with its
+        # exact floor and the whole suite runs at it; the other nodes run the
+        # locked releases. The second line records the versions.
         if: matrix.compatibility_only == '1'
         run: |
-          uv pip install "channels[daphne]==4.3.2" "cryptography==44.0.0" "django-debug-toolbar==7.0.0" "djangorestframework==3.17.0"
-          uv pip show channels cryptography django-debug-toolbar djangorestframework
+          uv pip install "graphql-core==3.3.1" "django-filter==25.2" "typing-extensions==4.14.0" "asgiref==3.9.1" "cross-web==0.6.0" "channels[daphne]==4.3.2" "cryptography==44.0.0" "django-debug-toolbar==7.0.0" "djangorestframework==3.17.0"
+          uv pip show graphql-core django-filter typing-extensions asgiref cross-web channels cryptography django-debug-toolbar djangorestframework
 
       - name: Run Tests (${{ matrix.database }}, ${{ matrix.shard }})
         # The latest single-DB node's two shards trace coverage; the `coverage`

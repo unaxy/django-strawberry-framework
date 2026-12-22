@@ -137,7 +137,7 @@ CI: exact-floor cell + latest cell every push/PR. Every cell runs as two shard j
 uv venv <scratch>/dsf-floor --python <floor python>
 uv pip install --python <scratch>/dsf-floor/bin/python -e . --group dev
 uv pip install --python <scratch>/dsf-floor/bin/python 'django==<floor>' 'strawberry-graphql==<floor>'
-uv pip install --python <scratch>/dsf-floor/bin/python '<each soft dep>==<floor>'
+uv pip install --python <scratch>/dsf-floor/bin/python '<each other dep>==<floor>'
 <scratch>/dsf-floor/bin/python -m pytest <focused scope> --no-cov
 ```
 
@@ -199,7 +199,7 @@ Local hooks, `.pre-commit-config.yaml`, run order. All via `uv run` (shared ruff
 20. **ruff-whole-tree** (`ruff check .` + `ruff format --check .`, check-only) — hooks 3 and 4 read staged Python alone, so a commit touching only a ruff config, `.gitignore` or `uv.lock` skips them; fires on those files.
 21. **source-rules** (`scripts/check_source_rules.py`, whole tree, `pass_filenames: false`) — the text rules over every first-party `.py`, one parse per file: `optimizer-extensions` (no optimizer built per operation), `staged-anchor` (every `TODO(spec-NNN ...)` names an open card), `provenance`, `release`, `plan-label` and `spec-ordinal` ("Style the maintainer cares about"), `raw-post` (a live-tier raw `.post(` / `.generic(` declares its exemption), plus `corpus` (every committable `.py` is read) and `archive-layout` (`docs/SPECS/`). `tests/test_ci_governance.py` holds the planted controls. Fires on any staged `.py`, `KANBAN.md` or spec file.
 
-CI `lint` job (`django.yml` is authoritative for the order): `ruff check` / `ruff format --check`, `typos`, `zizmor --persona=pedantic --strict-collection .`, `check_dead_code.py` (vulture), `basedpyright`, the floor `basedpyright -p pyrightconfig.floor.json`, `check_type_suppressions.py`, `check_noqa_suppressions.py`, `check_public_types.py`, source-layout `--check`, truthful-reads `--check`, annotation subscripts, the package line count, citations `--check --substrings`, source rules, tracked-path constants `--check`, kanban anchors, `import_spec_terms --check`, `check_all_spec_glossaries.py`, then `--check` on every generator (`build_kanban_md`, `build_kanban_html`, `build_glossary_md`, `build_tree_md`). Hand-edit to a rendered doc goes red THERE, not locally.
+CI `lint` job (`django.yml` is authoritative for the order): `ruff check` / `ruff format --check`, `typos`, `zizmor --persona=pedantic --strict-collection .`, `check_dead_code.py` (vulture), `basedpyright`, the floor `basedpyright -p pyrightconfig.floor.json`, `check_type_suppressions.py`, `check_noqa_suppressions.py`, `check_public_types.py`, `check_wheel.sh` (the built wheel holds every tracked package file and imports on declared dependencies only), source-layout `--check`, truthful-reads `--check`, annotation subscripts, the package line count, citations `--check --substrings`, source rules, tracked-path constants `--check`, kanban anchors, `import_spec_terms --check`, `check_all_spec_glossaries.py`, then `--check` on every generator (`build_kanban_md`, `build_kanban_html`, `build_glossary_md`, `build_tree_md`). Hand-edit to a rendered doc goes red THERE, not locally.
 
 The model-annotation rows (`tests/test_model_field_annotations.py`) run only in CI's test jobs: no hook, gate or commit check reads them.
 

@@ -1701,12 +1701,12 @@ library cases in `test_library_api.py`, inline creates):
 - Nested-connection search: correct results under the per-parent
   fallback, no dead cached window, strictness reporting behavior.
 - Compatibility floor: the live production-shaped search reproduction runs
-  under **Python 3.10 with an exact `Django==5.2.16` pin** (isolated venv
-  per the matrix-testing rule — `Django>=5.2.16` resolves to the newest
+  under **Python 3.10 with an exact `Django==5.2.20` pin** (isolated venv
+  per the matrix-testing rule — `Django>=5.2.20` resolves to the newest
   compatible release and proves nothing about the floor), through the real
   `/graphql/` path rather than import-only coverage, with the
   latest-Django CI job retained as the other end of the supported range.
-  New code relies on no API added after Django 5.2.16 or in Python 3.11+
+  New code relies on no API added after Django 5.2.20 or in Python 3.11+
   (including convenience typing APIs without an existing project
   compatibility import).
 
@@ -1907,7 +1907,7 @@ compiler shape.
   condition).
 - [ ] The non-gating PostgreSQL plan-evidence artifact is retained.
 - [ ] The exact compatibility floor is proven: the live production-shaped
-  search reproduction passes under Python 3.10 + `Django==5.2.16`, and
+  search reproduction passes under Python 3.10 + `Django==5.2.20`, and
   the latest-Django job stays green.
 - [ ] Slice 5 card-local docs updated; GLOSSARY moves to the precise
   intermediate status; the three Slice-0 fold-in obligations are audited

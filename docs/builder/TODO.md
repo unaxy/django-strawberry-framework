@@ -99,7 +99,7 @@ From the full entries, 2026-10-21. Item numbers are that file's.
     job that prints the seed (S). C: keep as-is. Then name the enforcer in START.md's order-independence bullet
 - [ ] 23. `postgres.yml` runs only on dispatch and weekly, on Python 3.14 and the latest Django; there is no Postgres row
   for the Django 5.2 floor, psycopg2, or more than one alias
-  - Research: add matrix rows: a 3.10 / `Django==5.2.16` floor row (pins as in `django.yml`), a psycopg2 row (uninstall
+  - Research: add matrix rows: a 3.10 / `Django==5.2.20` floor row (pins as in `django.yml`), a psycopg2 row (uninstall
     psycopg, install `psycopg2-binary`), and a sharded row (`settings.py` must define `shard_b` on Postgres when both
     env vars are set; "mutually exclusive" is not enforced today). About 3.4 times the runner minutes. Decide the rows
     and shards. Size M

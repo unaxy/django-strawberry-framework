@@ -2030,7 +2030,7 @@ def test_each_csrf_continuation_matches_the_transport_it_protects() -> None:
     continuation were the sync function, the wrapper would hand a coroutine to
     ``process_response`` as if it were a response - so the async wrapper being a
     coroutine function IS the load-bearing fact, on the oldest supported Django
-    (the ``5.2.16`` floor) as well as on current.
+    (the ``5.2.20`` floor) as well as on current.
 
     Neither continuation may be ``csrf_exempt``: the exemption belongs to the outer
     callback alone, and one on the inner function would turn the re-entry into the

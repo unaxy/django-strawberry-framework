@@ -459,6 +459,7 @@ LINT_COMMANDS = (
     'python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL"',
     'python scripts/check_noqa_suppressions.py --since "$SINCE" --until "$UNTIL"',
     "python scripts/check_public_types.py",
+    "sh scripts/check_wheel.sh",
     "python scripts/check_trailing_commas.py --check",
     "python scripts/check_truthful_reads.py --check",
     "python scripts/check_annotation_subscripts.py",
@@ -483,9 +484,17 @@ LINT_ENV = ("ZIZMOR_OFFLINE=true",)
 FLOOR_SUITE = "floor"
 #: The ``[project].dependencies`` CI's floor cell pins to their ``>=`` lower bound, in the
 #: order that cell installs them; BUILD.md "Floor verification" states the same points.
-FLOOR_PACKAGES = ("Django", "strawberry-graphql")
+FLOOR_PACKAGES = (
+    "Django",
+    "strawberry-graphql",
+    "graphql-core",
+    "django-filter",
+    "typing-extensions",
+    "asgiref",
+    "cross-web",
+)
 #: The soft dependencies (``[dependency-groups].dev`` rows, never in ``[project].dependencies``)
-#: CI's floor cell pins to their ``>=`` lower bound in one install after ``FLOOR_PACKAGES``,
+#: CI's floor cell pins to their ``>=`` lower bound at the end of its last floor install,
 #: each spelled with the extras its dev row declares, in the order that install names them.
 SOFT_FLOOR_PACKAGES = (
     "channels[daphne]",
@@ -1802,7 +1811,7 @@ def floor_install_commands(copy: Path, venv: Path, pins: Mapping[str, str]) -> l
 
     The ``test`` job of ``.github/workflows/django.yml`` syncs the lock at the
     floor Python with ``--locked``, then replaces Django and strawberry-graphql with the exact
-    floor points, then every soft dependency in one install; the lock resolves
+    floor points, then every other required and soft dependency in one install; the lock resolves
     newer releases of each for that Python, so they are installed over the
     sync rather than beside it.
     """
@@ -1817,7 +1826,7 @@ def floor_install_commands(copy: Path, venv: Path, pins: Mapping[str, str]) -> l
         python,
         "-q",
     ]
-    django, strawberry = FLOOR_PACKAGES
+    django, strawberry, *others = FLOOR_PACKAGES
     return [
         [
             "uv",
@@ -1836,7 +1845,7 @@ def floor_install_commands(copy: Path, venv: Path, pins: Mapping[str, str]) -> l
             f"{django}=={pins[django]}",
         ],
         [*pip, f"{strawberry}=={pins[strawberry]}"],
-        [*pip, *(f"{name}=={pins[name]}" for name in SOFT_FLOOR_PACKAGES)],
+        [*pip, *(f"{name}=={pins[name]}" for name in (*others, *SOFT_FLOOR_PACKAGES))],
     ]
 
 
