@@ -102,6 +102,7 @@ from strawberry.utils.await_maybe import await_maybe
 from typing_extensions import override
 
 from ._completion import CompletionExecutionContext, drain_settling, owned_completion
+from .connection import refuse_merged_connection_edges
 from .error_policy import ErrorPolicy, resolve_error_policy
 from .exceptions import ConfigurationError
 from .extensions.error_policy import (
@@ -488,6 +489,13 @@ class DjangoSchema(strawberry.Schema):
     arguments. If Strawberry serves one specialisation for another,
     DjangoSchema names the converter and both type arguments.
 
+    **A connection whose edges hold another node type is refused.** Two node types of one
+    GraphQL name behind connections share a connection name, which Strawberry refuses with
+    ``DuplicatedTypeName``. A ``NameConverter`` naming the types and their connections apart
+    but not their edges raises ``ConfigurationError`` here
+    (``connection.py::refuse_merged_connection_edges``); a plain ``strawberry.Schema`` serves
+    one type's rows as the other.
+
     **A typed node field that cannot return its target is refused.**
     ``DjangoNodeField(GenreType)`` / ``DjangoNodesField(GenreType)`` whose published
     return type cannot hold ``GenreType``, or whose target this schema does not
@@ -573,6 +581,7 @@ class DjangoSchema(strawberry.Schema):
                 raise
             raise restated from exc
         _refuse_field_name_collisions(self)
+        refuse_merged_connection_edges(self)
         refuse_unreturnable_node_targets(self)
 
     @property

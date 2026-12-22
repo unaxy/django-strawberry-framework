@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import functools
 import inspect
+import itertools
 import types
 from collections.abc import (
     AsyncIterable,
@@ -64,15 +65,17 @@ from typing import (
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import models
-from graphql import GraphQLError
+from graphql import GraphQLError, GraphQLObjectType, get_named_type
 from strawberry import relay
 from strawberry.relay.types import NodeIterableType
 from strawberry.types import Info, get_object_definition
 from strawberry.types.arguments import StrawberryArgument
+from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.types.field import StrawberryField
 from strawberry.utils.await_maybe import AwaitableOrValue, await_maybe
 from typing_extensions import override
 
+from .exceptions import ConfigurationError
 from .keyset import (
     CursorColumn,
     CursorState,
@@ -114,6 +117,7 @@ from .optimizer.selections import (
 )
 from .registry import register_subsystem_clear, registry
 from .resource_policy import check_deadline
+from .types.relay import published_node_type_name
 from .types.resolvers import _check_n1
 from .utils._narrowing import (
     is_awaitable,
@@ -163,11 +167,19 @@ from .utils.querysets import (
     related_manager_rows,
     selected_order,
 )
-from .utils.typing import is_async_callable, object_result, peel_strawberry_containers
+from .utils.typing import (
+    graphql_fields,
+    graphql_type_of,
+    is_async_callable,
+    object_result,
+    peel_strawberry_containers,
+)
 
 if TYPE_CHECKING:
     from typing import TypeAlias
 
+    from graphql import GraphQLNamedType
+    from strawberry import Schema
     from typing_extensions import Self, TypeIs
 
     from .filters.sets import FilterSet
@@ -1341,6 +1353,12 @@ def _generate_connection_class(
     Strawberry re-cases a class ``__name__`` that carries an underscore, so an
     unpinned ``Meta.name = "Cat_Node"`` would publish ``CatNodeconnection``.
 
+    Two targets may still share a ``graphql_type_name`` (a ``BranchType`` in each of two
+    apps). Strawberry merges two classes of one module and qualname as one type, so
+    each further connection of one name takes its own qualname (``BranchTypeConnection[1]``)
+    and a schema serving both is refused with ``DuplicatedTypeName``; two schemas may each
+    serve one.
+
     ``definition`` is the caller's captured read, never a fresh one: the name
     this class is generated under and the sidecar arguments the field publishes
     beside it come from the same object, so a stateful target cannot answer a
@@ -1358,6 +1376,12 @@ def _generate_connection_class(
 
     name = f"{definition.graphql_type_name}Connection"
     generated = types.new_class(name, (DjangoConnection[target_type],), exec_body=_populate)
+    taken = {held.__qualname__ for held in _connection_type_cache.values()}
+    generated.__qualname__ = next(
+        qualname
+        for index in itertools.count()
+        if (qualname := f"{name}[{index}]" if index else name) not in taken
+    )
     return strawberry.type(generated, name=name, description=description)
 
 
@@ -1510,6 +1534,55 @@ def _connection_type_for(
         registry.register_type_teardown(target_type, evict)
     _connection_type_cache[target_type] = connection_type
     return connection_type
+
+
+def refuse_merged_connection_edges(schema: Schema) -> None:
+    """Refuse a generated connection whose published edges hold another node type.
+
+    ``DjangoSchema`` asks this once it is built. Strawberry names an edge type from the
+    node's own name (``NameConverter.get_name_from_type``) and merges every
+    ``relay.Edge`` specialisation published under one name, so a ``NameConverter`` that
+    names two same-named node types and their connections apart, but not their edges, would
+    serve one connection's rows as the other's node type.
+
+    Raises:
+        ConfigurationError: a published connection's edge type holds a node type other
+            than the one the connection is generated for.
+
+    """
+    targets = {generated: target for target, generated in _connection_type_cache.items()}
+    name_converter = schema.config.name_converter
+
+    def published_type(
+        owner: type[object],
+        python_name: str,
+        published: object,
+    ) -> GraphQLNamedType:
+        """Return the named type ``owner``'s ``python_name`` field returns on ``published``."""
+        field = require_instance(
+            get_object_definition(owner, strict=True).get_field(python_name),
+            StrawberryField,
+        )
+        fields = graphql_fields(require_instance(published, GraphQLObjectType))
+        return get_named_type(graphql_type_of(fields[name_converter.from_field(field)]))
+
+    for name, concrete in schema.schema_converter.type_map.items():
+        definition = concrete.definition
+        if not isinstance(definition, StrawberryObjectDefinition):
+            continue
+        target = targets.get(definition.origin)
+        if target is None:
+            continue
+        edge = published_type(definition.origin, "edges", concrete.implementation)
+        node = published_type(relay.Edge, "node", edge)
+        if node.name != published_node_type_name(schema, target):
+            raise ConfigurationError(
+                f"{name}: the connection of {target.__module__}.{target.__qualname__} publishes "
+                f"{edge.name} edges of {node.name}, because this schema's name converter "
+                f"({type(name_converter).__qualname__}) gives the edges of two node types one "
+                "name, so one type's rows would be served as the other. Give the node types "
+                "different Meta.name values, or name their relay.Edge specialisations apart.",
+            )
 
 
 # =============================================================================

@@ -4,6 +4,8 @@ A holder is required for this consumer configuration: one library declaration is
 both the default converter and a converter renaming every Relay selection and its page-size
 argument. Offset and keyset variants share the same real Genre rows and native package mounts.
 A node field whose arguments do not coerce leaves its error to the field that resolves it.
+Two node types of one name, which a converter names apart with their connections and edges,
+each serve their own rows and fields.
 """
 
 import asyncio
@@ -17,11 +19,15 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    json_at,
+    json_list,
     post_graphql,
     response_json,
 )
+from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
+from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -34,6 +40,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.testing import AsyncTestClient
+from django_strawberry_framework.utils.typing import peel_strawberry_containers
 
 
 class _RelayNameConverter(NameConverter):
@@ -342,3 +349,71 @@ def test_an_argument_that_does_not_coerce_fails_only_the_field_that_resolves_it(
             },
         ],
     }
+
+
+class _PrefixedNodeNames(NameConverter):
+    """Publish a node type, and each connection and edge over it, under its ``wire_prefix``."""
+
+    @override
+    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
+        edges = object_type.get_field("edges")
+        holder = object_type
+        if edges is not None:
+            edge = peel_strawberry_containers(edges.resolve_type(type_definition=object_type))[1]
+            holder = get_object_definition(edge, strict=True)
+        node = next(iter(holder.type_var_map.values()), holder.origin)
+        return f"{getattr(node, 'wire_prefix', '')}{super().from_object(object_type)}"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("color", ["sync", "async"])
+def test_a_converter_naming_two_node_types_apart_serves_each_its_own_rows(color: str) -> None:
+    """Two ``BranchNode`` types: the public connection never serves the staff type's fields."""
+    models.Branch.objects.create(name="Central", city="Boston")
+    roots = {
+        root: DjangoConnectionField(
+            make_django_type(
+                "BranchNode",
+                models.Branch,
+                fields,
+                meta_extra={"primary": root == "staff"},
+                namespace_extra={"wire_prefix": root.capitalize()},
+            ),
+        )
+        for root, fields in (("staff", ("id", "name", "city")), ("public", ("id", "name")))
+    }
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=strawberry.type(type("Query", (), roots)),
+        config=strawberry_config(name_converter=_PrefixedNodeNames()),
+    )
+    page = "__typename edges { __typename node { __typename name %s } }"
+    payload = _post(
+        schema,
+        f"{{ staff {{ {page % 'city'} }} public {{ {page % ''} }} }}",
+        color,
+    )
+    assert payload == {
+        "data": {
+            root: {
+                "__typename": f"{prefix}BranchNodeConnection",
+                "edges": [
+                    {
+                        "__typename": f"{prefix}BranchNodeEdge",
+                        "node": {"__typename": f"{prefix}BranchNode", "name": "Central", **extra},
+                    },
+                ],
+            }
+            for root, prefix, extra in (
+                ("staff", "Staff", {"city": "Boston"}),
+                ("public", "Public", {}),
+            )
+        },
+    }, payload
+    refused = _post(schema, f"{{ public {{ {page % 'city'} }} }}", color)
+    assert len(json_list(refused, "errors")) == 1, refused
+    assert (
+        json_at(refused, "errors", 0, "message")
+        == "Cannot query field 'city' on type 'PublicBranchNode'."
+    )

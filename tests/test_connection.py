@@ -22,10 +22,14 @@ from apps.products.models import Category, Item
 from django.db import models
 from graphql import GraphQLError
 from strawberry import relay
+from strawberry.exceptions import DuplicatedTypeName
+from strawberry.schema.name_converter import NameConverter
 from strawberry.types import get_object_definition
+from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoSchema,
     DjangoType,
     finalize_django_types,
     strawberry_config,
@@ -220,6 +224,82 @@ def test_generated_connection_name_uses_graphql_type_name_not_python_name() -> N
     # Each connection exposes its own edge type - no cross-wiring of node edges.
     assert "PublicCategoryEdge" in sdl
     assert "PublicItemEdge" in sdl
+
+
+def _same_named_connections(*, total_count: bool = False) -> type[object]:
+    """A ``Query`` serving two ``CatalogNode`` types, one per model, through connections."""
+    roots = {
+        root: DjangoConnectionField(
+            declare_django_type(
+                "CatalogNode",
+                {
+                    "Meta": type(
+                        "Meta",
+                        (),
+                        {
+                            "model": model,
+                            "fields": ("id", "name"),
+                            "interfaces": (relay.Node,),
+                            "connection": {"total_count": True} if total_count else None,
+                        },
+                    ),
+                    "tag": root.capitalize(),
+                },
+            ),
+        )
+        for root, model in (("categories", Category), ("items", Item))
+    }
+    finalize_django_types()
+    return strawberry.type(type("Query", (), roots))
+
+
+@pytest.mark.parametrize("schema_class", [strawberry.Schema, DjangoSchema])
+@pytest.mark.parametrize("total_count", [False, True], ids=["bare", "total_count"])
+def test_two_node_types_of_one_name_behind_connections_are_refused(
+    schema_class: type[strawberry.Schema],
+    *,
+    total_count: bool,
+) -> None:
+    """Strawberry's duplicate-name check sees both connections, never one merged pair.
+
+    Merged, the second field would serve its rows as the first field's node type.
+    """
+    query = _same_named_connections(total_count=total_count)
+    with pytest.raises(
+        DuplicatedTypeName,
+        match=r"^Type CatalogNodeConnection is defined multiple times in the schema$",
+    ):
+        schema_class(query=query, config=strawberry_config())
+
+
+class _NodeAndConnectionNames(NameConverter):
+    """Prefix a tagged node type, and its connection, with the type's ``tag``."""
+
+    @override
+    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
+        name = super().from_object(object_type)
+        origin = object_type.origin
+        for target, generated in _connection_type_cache.items():
+            if origin in (target, generated):
+                return f"{read_attr(target, 'tag')}{name}"
+        return name
+
+
+def test_a_converter_leaving_two_node_types_edges_one_name_is_refused() -> None:
+    """Types and connections named apart still share ``CatalogNodeEdge``, which holds one node."""
+    query = _same_named_connections()
+    with pytest.raises(ConfigurationError) as raised:
+        DjangoSchema(
+            query=query,
+            config=strawberry_config(name_converter=_NodeAndConnectionNames()),
+        )
+    assert str(raised.value) == (
+        "ItemsCatalogNodeConnection: the connection of tests._idioms.CatalogNode publishes "
+        "CatalogNodeEdge edges of CategoriesCatalogNode, because this schema's name converter "
+        "(_NodeAndConnectionNames) gives the edges of two node types one name, so one type's "
+        "rows would be served as the other. Give the node types different Meta.name values, or "
+        "name their relay.Edge specialisations apart."
+    )
 
 
 @pytest.mark.parametrize("total_count", [None, True], ids=["bare", "total_count"])
