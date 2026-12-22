@@ -66,8 +66,7 @@ authentication provenance, and the actor lease that keeps a transition and a
 checkpoint's whole validate/commit/send sequence mutually exclusive - in both
 directions, which is why the group carries a parked-send row and a
 parked-transition row rather than one of them. Those rows build their schema per
-test, behind a registry-clearing fixture and with every auth import
-function-local, so this module's own import stays auth-free.
+test, behind a registry-clearing fixture.
 
 The execution schema is module-local and ORM-free: the async consumers execute
 on the event loop, where sync ORM would raise ``SynchronousOnlyOperation`` -
@@ -1958,7 +1957,7 @@ def _mounted_ws_callback(router: ProtocolTypeRouter) -> _MountedConsumerApp:
 
 
 def test_the_default_websocket_consumer_is_the_packages_revalidating_subclass() -> None:
-    """Spec-046 checklist boxes 2-3: the default mount is the package consumer.
+    """The default mount is the package consumer.
 
     ``websocket_consumer_class=None`` selects ``consumers.py``'s revalidating
     subclass - a real ``GraphQLWSConsumer`` subclass that is NOT
@@ -6445,14 +6444,10 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
 # and can complete while a revalidation read is suspended. Those are the two
 # states no external-revocation row can reach.
 #
-# The schema is per-test rather than module-level, and that is load-bearing
-# twice: ``logout_mutation()`` is declared through the package registry (a
-# process-wide ledger the fixture below clears on both sides, the discipline
-# ``tests/auth/test_mutations.py``'s autouse fixture follows), and importing the
-# opt-in auth subsystem at collection time would leave it in ``sys.modules``
-# where
-# ``test_routers.py::test_revalidation_resolves_its_session_store_outside_the_opt_in_auth_package``
-# reads it. Every auth import below is therefore function-local.
+# The schema is per-test rather than module-level because ``logout_mutation()`` is
+# declared through the package registry, a process-wide ledger the fixture below
+# clears on both sides (the discipline ``tests/auth/test_mutations.py``'s autouse
+# fixture follows).
 # ---------------------------------------------------------------------------
 
 _LOGOUT_MUTATION = "mutation{ logout{ ok } }"

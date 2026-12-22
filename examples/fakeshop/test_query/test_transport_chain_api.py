@@ -107,6 +107,7 @@ def _in_process_upload(
 ) -> HttpRequest:
     """A cookie-bearing upload no middleware chain has handled."""
     csrf_token = get_token(RequestFactory().get(url))
+    # raw-envelope exemption: multipart framing, token headers and declared body size.
     request = factory.generic(
         "POST",
         url,

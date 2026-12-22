@@ -914,7 +914,7 @@ body boundary and before CSRF and execution. It evaluates the proxy in place, by
 `is_authenticated`, rather than assigning `await request.auser()`: Django 5.2's synchronous
 `login` replaces `request.user` but not `request.auser`, so a primed `auser` cache would keep
 answering the pre-login actor for the rest of a request that ran `login`. A request without
-`AuthenticationMiddleware` has no `user` and is left as it is; a failure inside the evaluation
+`AuthenticationMiddleware` has no `user` and skips the worker; a failure inside the evaluation
 (a session or user store outage) propagates. The sync view needs no counterpart, because its
 resolvers already run in a sync context.
 
@@ -2792,7 +2792,8 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     stopped at the failure rather than retrying, `_body` absent, the consumed stream neither
     closed nor replaced, `request.body` raising Django's `RawPostDataException` so no partial
     body can reach Strawberry, and exactly one `WARNING` naming the stream's class and
-    carrying the `UnreadablePostError` traceback
+    carrying the `UnreadablePostError` traceback; a third row covers a consumed stream whose
+    `close` raises
     ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
     "The bounded read is guarded against a broken client").
 16. Which ceiling fired: package cap vs. Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`, both

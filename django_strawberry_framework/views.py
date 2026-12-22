@@ -68,8 +68,8 @@ asymmetry is deliberate and pinned by test.
 
 This module is ``channels``-free, and so is everything it imports:
 ``strawberry.django.views`` reaches only for the standard library, ``asgiref``,
-``cross_web``, ``django``, ``strawberry.http``, and its own
-``strawberry.django.context`` sibling; ``cross_web`` is part of that same
+``cross_web``, ``django``, ``strawberry.http``, ``strawberry.subscriptions``, and
+its own ``strawberry.django.context`` sibling; ``cross_web`` is part of that same
 existing hard dependency chain; and no first-party module it imports reaches
 for ``channels`` either. A WSGI-only project can therefore adopt the package's GraphQL
 HTTP endpoint without ever touching the soft ``channels`` dependency that
@@ -327,7 +327,7 @@ def _form_encoding_is_utf8(request: HttpRequest) -> bool:
     fallback chain: Django applies no such order, and reading them as one is a
     bypass. What Django actually does, read out of
     ``django/http/request.py`` and ``django/http/multipartparser.py`` and
-    confirmed by execution at both supported versions:
+    confirmed by execution on the supported Django versions:
 
     * the declaration is consulted exactly **once**, at
       ``HttpRequest._set_content_type_params``, which promotes a *usable*
@@ -548,9 +548,9 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
        multipart control documents Django decodes before the package sees them,
        by :meth:`_enforce_multipart_form_encoding` and
        :meth:`_reject_lossy_multipart_control_fields`. Overriding ``decode_json``
-       answers the one document upstream's ``json.loads`` refuses without a
-       ``json.JSONDecodeError`` - an integer literal past the interpreter's
-       digit limit - through upstream's own ``400``.
+       answers an integer literal past the interpreter's digit limit, which
+       upstream's ``json.loads`` refuses without a ``json.JSONDecodeError``,
+       through upstream's own ``400``.
 
     The same ``parse_json`` also answers the parse failures upstream leaves as a
     ``500``: a document nested past the parser's C stack, and a body that parses
@@ -953,7 +953,7 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         reaches upstream's ``decode_json`` through ``parse_json``, which answers only a
         ``json.JSONDecodeError``. An integer literal past CPython's integer string
         conversion limit raises a plain ``ValueError`` there instead;
-        ``_json_decode.py::decode_json`` re-raises exactly that refusal as the
+        ``_json_decode.py::decode_json`` re-raises any exact ``ValueError`` as the
         ``JSONDecodeError`` upstream's ``parse_json`` turns into its own ``400`` and
         literal, on both views.
         """
@@ -1112,7 +1112,7 @@ _csrf_protected_async_run: Callable[
 ] = csrf_protect(_async_run_after_csrf_check)
 
 
-def _evaluate_request_user(request: HttpRequest) -> None:
+def _evaluate_request_user(user: object) -> None:
     """Evaluate the request's lazy ``user`` so no later read of it performs I/O.
 
     Django's ``AuthenticationMiddleware`` installs ``request.user`` as a
@@ -1131,11 +1131,9 @@ def _evaluate_request_user(request: HttpRequest) -> None:
     cache behind ``request.auser`` stays unprimed. That matters on Django 5.2, whose
     synchronous ``login`` replaces ``request.user`` but not ``request.auser``: a
     primed cache would keep answering the pre-login anonymous actor for the rest of
-    the request. A request with no ``user`` attribute (no
-    ``AuthenticationMiddleware``) has nothing to evaluate, and an exception from
-    the evaluation itself (a session or user store outage) propagates.
+    the request. An exception from the evaluation itself (a session or user store
+    outage) propagates.
     """
-    user: object = getattr(request, "user", None)
     _ = getattr(user, "is_authenticated", None)
 
 
@@ -1145,44 +1143,44 @@ _evaluate_request_user_async = sync_to_async(_evaluate_request_user)
 class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValue]):
     """The package's synchronous Django GraphQL view.
 
-        A subclass of ``strawberry.django.views.GraphQLView`` that overrides the
-        request's way in. The raw request body: the cumulative cap, enforced at the
-        top of ``run`` (spec-046 Decision 7), and the strict UTF-8 decode of the
-        bytes that survive it (``parse_json``, Decision 9). The documents the
-        request carries: the GET ``variables`` / ``extensions`` parameters
-        (``parse_query_params``), the multipart ``operations`` / ``map`` fields
-        (``parse_multipart``, which refuses lossily-decoded control fields and a
-        malformed ``map``), and the JSON decode of each of those and of the body
-        (``decode_json``), which answers an integer literal past the interpreter's
-        digit limit with upstream's own ``400`` instead of a ``500`` (Decision 9).
-        Everything else is inherited: every upstream ``as_view()`` keyword still
-        applies and behaves identically - ``schema``, ``graphql_ide``,
-        ``allow_queries_via_get``, and ``multipart_uploads_enabled`` - as do the
-        ``get_context`` / ``get_root_value`` / ``process_result`` hooks a consumer
-        may override. The one package keyword it adds is
-        ``max_request_body_bytes=``, whose contract lives on
-        ``_RequestBodyBoundaryMixin``.
+    A subclass of ``strawberry.django.views.GraphQLView`` that overrides the
+    request's way in. The raw request body: the cumulative cap, enforced at the
+    top of ``run`` (spec-046 Decision 7), and the strict UTF-8 decode of the
+    bytes that survive it (``parse_json``, Decision 9). The documents the
+    request carries: the GET ``variables`` / ``extensions`` parameters
+    (``parse_query_params``), the multipart ``operations`` / ``map`` fields
+    (``parse_multipart``, which refuses lossily-decoded control fields and a
+    malformed ``map``), and the JSON decode of each of those and of the body
+    (``decode_json``), which answers an integer literal past the interpreter's
+    digit limit with upstream's own ``400`` instead of a ``500`` (Decision 9).
+    Everything else is inherited: every upstream ``as_view()`` keyword still
+    applies and behaves identically - ``schema``, ``graphql_ide``,
+    ``allow_queries_via_get``, and ``multipart_uploads_enabled`` - as do the
+    ``get_context`` / ``get_root_value`` / ``process_result`` hooks a consumer
+    may override. The one package keyword it adds is
+    ``max_request_body_bytes=``, whose contract lives on
+    ``_RequestBodyBoundaryMixin``.
 
-        Like upstream's view it is generic over Strawberry's ``Context`` and
-        ``RootValue`` type variables (each defaulting to ``None``), so a consumer
-        whose ``get_context`` returns its own context type subclasses
-        ``DjangoGraphQLView[MyContext, None]``; the async twin takes the same two
-        parameters.
+    Like upstream's view it is generic over Strawberry's ``Context`` and
+    ``RootValue`` type variables (each defaulting to ``None``), so a consumer
+    whose ``get_context`` returns its own context type subclasses
+    ``DjangoGraphQLView[MyContext, None]``; the async twin takes the same two
+    parameters.
 
-        It exists as a package-owned symbol so the URLconf entry, the migration
-        note, and the transport bounds the package owns on the HTTP path all name
-        one class instead of forking between "upstream's view" and "the package's"
-        (spec-046 Decision 6).
+    It exists as a package-owned symbol so the URLconf entry, the migration
+    note, and the transport bounds the package owns on the HTTP path all name
+    one class instead of forking between "upstream's view" and "the package's"
+    (spec-046 Decision 6).
 
-        Beyond those it overrides upstream's ``request_adapter_class``, with a subclass
-        that hands the raw body bytes to ``parse_json`` instead of decoding them inside
-        a property, so the strict decode is reached on the sync transport; see
-        :class:`_RawBodyRequestAdapter`.
+    Beyond those it overrides upstream's ``request_adapter_class``, with a subclass
+    that hands the raw body bytes to ``parse_json`` instead of decoding them inside
+    a property, so the strict decode is reached on the sync transport; see
+    :class:`_RawBodyRequestAdapter`.
 
     The ordering half of the body boundary - the ``csrf_exempt`` mark on the
-        callback ``as_view`` returns - comes from the shared mixin, so it cannot
-        diverge between the two transports; see
-        ``_boundary_view`` and :func:`_run_after_csrf_check`.
+    callback ``as_view`` returns - comes from the shared mixin, so it cannot
+    diverge between the two transports; see
+    ``_boundary_view`` and :func:`_run_after_csrf_check`.
     """
 
     #: The package's own body source (see :class:`_RawBodyRequestAdapter`), so
@@ -1290,10 +1288,14 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
         because ``csrf_protect`` decides whether to await by inspecting the
         callable it wraps; and the actor evaluation, which runs once the body
         boundary has admitted the request, so a refused body never costs a
-        session or user lookup.
+        session or user lookup. A request with no ``user`` (no
+        ``AuthenticationMiddleware``) skips the worker-thread hop.
         """
         self._enforce_request_boundary_once(request)
-        await _evaluate_request_user_async(request)
+        # Reads the lazy proxy itself; only an attribute read on it loads the actor.
+        user: object = getattr(request, "user", None)
+        if user is not None:
+            await _evaluate_request_user_async(user)
         return await _csrf_protected_async_run(request, super().run, args, kwargs)
 
     @override

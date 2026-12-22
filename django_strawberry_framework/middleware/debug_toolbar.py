@@ -18,11 +18,10 @@ skipped, spec-042 Decision 8). Everything else - panels, request tracking,
 history storage, handle rendering, show-toolbar gating - stays the stock
 toolbar's own (spec-042 Decision 6).
 
-``django-debug-toolbar`` is a SOFT dependency (the package's third, after
-djangorestframework and channels). Importing THIS leaf module is the opt-in
-boundary - Django's ``MIDDLEWARE`` dotted path reaches it via ``import_string``
-at server startup - so its ``utils/imports.py::require_optional_module`` guard runs at
-module import time
+``django-debug-toolbar`` is a SOFT dependency. Importing THIS leaf module is the
+opt-in boundary - Django's ``MIDDLEWARE`` dotted path reaches it via
+``import_string`` at server startup - so its
+``utils/imports.py::require_optional_module`` guard runs at module import time
 (the ``rest_framework/`` shape, spec-042 Decision 5) and a toolbar-less machine
 gets one actionable install-hint ``ImportError`` at the first moment the
 integration is reached for, while ``import django_strawberry_framework`` and
@@ -91,12 +90,7 @@ _DEBUG_TOOLBAR_INSTALL_HINT: str = (
 )
 
 # The single "debug_toolbar app not in INSTALLED_APPS" hint (spec-042 Error
-# shapes). django-debug-toolbar's ``middleware`` import chain defines a Django
-# model (``debug_toolbar.models.HistoryEntry`` via ``debug_toolbar.store``), so
-# importing this leaf without ``"debug_toolbar"`` in ``INSTALLED_APPS`` would
-# otherwise fail with Django's cryptic model-registration ``RuntimeError``
-# (naming ``HistoryEntry``, never the missing app). The ``apps.is_installed``
-# gate below turns that into one actionable ``ImproperlyConfigured``.
+# shapes); the ``apps.is_installed`` gate below raises it and says why.
 _DEBUG_TOOLBAR_APP_HINT: str = (
     'DebugToolbarMiddleware requires "debug_toolbar" in INSTALLED_APPS. Add "debug_toolbar" to '
     "INSTALLED_APPS before using "
@@ -158,11 +152,12 @@ def _get_payload(
 
     ``None`` when the toolbar assigned no ``request_id`` (nothing to reference),
     when the response bytes cannot be decoded with their declared charset, when
-    the decoded text is not valid JSON, or when the decoded body is not a JSON
-    object. Those response-shape guards leave an unusual declared-JSON response
-    untouched instead of turning a development diagnostic into a 500. Otherwise
-    the decoded body gains a top-level ``debugToolbar`` object carrying the
-    toolbar ``requestId`` plus, per enabled panel, its ``title`` (only when
+    the decoded text is not JSON this interpreter decodes (an integer past its digit
+    limit included), or when the decoded body is not a JSON object. Those
+    response-shape guards leave an unusual declared-JSON response untouched instead
+    of turning a development diagnostic into a 500. Otherwise the decoded body gains
+    a top-level ``debugToolbar`` object carrying the toolbar ``requestId`` plus, per
+    enabled panel, its ``title`` (only when
     ``panel.has_content`` - ``None`` tells the frontend not to touch that panel's
     content area) and ``nav_subtitle``, each called when callable.
     ``TemplatesPanel`` is skipped (upstream's deliberate exclusion: its nav
@@ -175,7 +170,7 @@ def _get_payload(
     try:
         content = force_str(response.content, encoding=response.charset)
         payload = _load_json(content)
-    except (json.JSONDecodeError, LookupError, UnicodeError):
+    except (LookupError, ValueError):  # ValueError covers JSON, Unicode and digit-limit refusals
         return None
     if not is_dict(payload):
         return None

@@ -25,8 +25,8 @@ Which consumer sits at the end of that chain is the ``websocket_consumer_class``
 seam (spec-046 Decision 11): by default ``consumers.py``'s revalidating
 ``GraphQLWSConsumer`` subclass, otherwise a consumer class or factory the
 project injects. All three wrappers are the ROUTER's either way, so an injected
-consumer cannot escape the Host check, the Origin check, or authentication - and
-those are two separate checks, in that order, neither standing in for the other.
+consumer cannot escape the Host check, the Origin check, or authentication. Host
+and Origin are separate checks, in that order, neither standing in for the other.
 Upstream's consumer-side Origin hook is answered in Channels' favour by the
 package consumer (``consumers.py``, "The Host boundary"); an injected consumer
 keeps upstream's own answer.
@@ -226,8 +226,7 @@ def _require_django_application(value: object) -> None:
     """Refuse a ``django_application`` that is not callable, ``None`` included.
 
     The annotation is the contract; this is the boundary for a caller with no type
-    checker, documented in ``docs/README.md`` (``None`` or any non-callable is a
-    ``ConfigurationError``), per GOAL.md "Trust boundary" configuration validation.
+    checker, per GOAL.md "Trust boundary" configuration validation.
     """
     if not callable(value):
         raise ConfigurationError(_MISSING_DJANGO_APPLICATION_HINT)
@@ -483,10 +482,11 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
         named number of seconds during which a revoked session still executes. It
         configures the package's consumer only, so pairing a positive window with
         ``websocket_consumer_class`` is a construction error rather than a
-        silently ignored knob. See
-        ``consumers.py::GraphQLWebSocketConsumer`` for which frame types are
-        gated, the maximum-connection-lifetime statement, and the knobs an
-        injected class can set.
+        silently ignored knob. See ``consumers.py``'s module docstring for
+        which frame types are gated, and
+        ``consumers.py::GraphQLWebSocketConsumer`` for the
+        maximum-connection-lifetime statement and the knobs an injected class
+        can set.
         """
 
         def __init__(

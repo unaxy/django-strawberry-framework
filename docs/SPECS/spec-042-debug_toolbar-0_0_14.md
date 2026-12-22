@@ -28,7 +28,7 @@ contributes — Strawberry-view tagging and payload injection — plus the
 template that teaches the toolbar's frontend to consume the injected payload.
 `django-debug-toolbar` is a **[soft dependency][glossary-soft-dependency]**
 ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)) —
-the package's third, after `djangorestframework` ([`spec-039`][spec-039]) and
+beside `djangorestframework` ([`spec-039`][spec-039]) and
 `channels` ([`spec-041`][spec-041]): `import django_strawberry_framework` and
 `import django_strawberry_framework.middleware` both succeed without it, and the
 install-hint `ImportError` fires when the consumer actually imports the
@@ -54,7 +54,7 @@ Predecessors: [`spec-041-channels_router-0_0_14.md`][spec-041] (the card that la
 [`require_optional_module`][glossary-require-optional-module] in
 [`utils/imports.py`][utils-imports] — the raising optional-import primitive this
 card's guard rides — and generalized the [soft-dependency][glossary-soft-dependency]
-architecture to a second integration; `django-debug-toolbar` is the third);
+architecture this card reuses);
 [`spec-039-serializer_mutations-0_0_13.md`][spec-039] (the original
 soft-dependency card — the single `require_*()` guard with one install-hint
 string, the dev-group + lockfile dependency gate, and the
@@ -84,7 +84,7 @@ used throughout the spec:
   and this spec preserves the boundary
   ([Decision 2](#decision-2--card-scope-boundary-the-server-side-toolbar-integration-ships-the-in-response-surface-and-async-verification-stay-out)).
 - [Soft dependency][glossary-soft-dependency] — the pattern this card
-  instantiates a third time: one `require_*()` guard over the
+  reuses: one `require_*()` guard over the
   `utils/imports.py` optional-import owner, one install-hint constant,
   [eviction-simulated absence][glossary-eviction-simulated-absence] tests, and
   the dev-group + lockfile dependency gate. The lazy-resolution *mechanism*
@@ -351,7 +351,7 @@ carries the Required 🍓 parity tag for exactly that module (the
 not fabricated).
 
 The work is small — two overrides, one helper, one template — but it introduces
-the package's **third soft dependency** (`django-debug-toolbar`, after
+a **soft dependency** (`django-debug-toolbar`, beside
 `djangorestframework` and `channels`), so the real design weight is in doing
 that the way [`spec-039`][spec-039] and [`spec-041`][spec-041] already proved:
 one guard, one install-hint string, a package import that never pays for the
@@ -968,8 +968,8 @@ Alternatives rejected: [rationale][rationale-d4].
 
 ### Decision 5 — Soft `django-debug-toolbar` dependency: an import-time `require_optional_module` guard (the `rest_framework/` shape)
 
-`django-debug-toolbar` joins `djangorestframework` and `channels` as the
-package's third [soft dependency][glossary-soft-dependency], with the
+`django-debug-toolbar` joins `djangorestframework` and `channels` as a
+[soft dependency][glossary-soft-dependency], with the
 established three-part architecture — but using the **import-time guard**
 variant (the `rest_framework/` shape), not the router's [PEP 562
 lazy-symbol][glossary-pep-562-lazy-export] variant:
@@ -1089,7 +1089,8 @@ guards and native dictionary handling are described in
 - **`_get_payload`** — `None` when the toolbar assigned no `request_id`
   (nothing to reference); `None` again on any **response-shape** failure — the
   bytes cannot be decoded with the response's declared charset, the decoded text
-  is not valid JSON, or the decoded body is not a JSON object. That family is the
+  is not JSON the interpreter decodes (an integer past its digit limit
+  included), or the decoded body is not a JSON object. That family is the
   module's second deliberate divergence from upstream, which decodes and
   subscript-assigns unconditionally: a declared-JSON response the middleware
   cannot read is left alone rather than turned into a 500, because a dev-only
@@ -1454,7 +1455,8 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)).
 - **A declared-JSON response the middleware cannot read.** If the body's bytes
   do not decode under the response's own charset, or the decoded text is not
-  valid JSON, or it parses to something other than an object, `_get_payload`
+  JSON the interpreter decodes (an integer past its digit limit included), or
+  it parses to something other than an object, `_get_payload`
   returns `None` and the response is passed through unmodified. A GraphQL
   response is none of those things, so this is the guard against a mislabelled
   or hand-rolled response. When the package decodes or re-encodes a deeply

@@ -1,8 +1,8 @@
 """Live ``/graphql/`` transport-boundary acceptance tests.
 
 The HTTP-boundary tier: every proof that Django's real request lifecycle
-executes on the package's GraphQL HTTP route; ``routers.py`` serves no HTTP at
-all (Decision 2). Fakeshop mounts
+executes on the package's GraphQL HTTP route; ``routers.py`` hands HTTP to the
+project's own Django application (Decision 2). Fakeshop mounts
 ``django_strawberry_framework.views.DjangoGraphQLView`` at ``/graphql/``
 (Decision 6), so these are proofs about the shipped package view rather than
 about a package reimplementation of Django's boundary.
@@ -2165,7 +2165,7 @@ async def test_the_async_package_view_enforces_the_same_body_cap() -> None:
 # An integer literal past CPython's integer string conversion limit. ``json.loads``
 # refuses it with a plain ``ValueError`` rather than a ``json.JSONDecodeError``,
 # which upstream's ``parse_json`` does not catch; the package views' ``decode_json``
-# (``_json_decode.py::decode_json``) re-raises exactly that refusal as the
+# (``_json_decode.py::decode_json``) re-raises any exact ``ValueError`` as the
 # ``JSONDecodeError`` upstream answers, so every JSON document a request carries
 # gets upstream's own ``400`` and literal.
 # ---------------------------------------------------------------------------

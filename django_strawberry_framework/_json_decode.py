@@ -1,4 +1,4 @@
-"""Strawberry's JSON decode seam, answered for every document a client can send.
+"""Strawberry's JSON decode seam, refusing an over-long integer literal as malformed JSON.
 
 Strawberry decodes every JSON document a request carries through one method,
 ``strawberry.http.base.BaseView.decode_json`` (``json.loads``): the HTTP body, the
@@ -25,15 +25,16 @@ containment on WebSocket, not here.)
 :func:`decode_json` is the package's override body for that seam, shared by
 ``views.py::_RequestBodyBoundaryMixin.decode_json`` (both HTTP views) and the
 package WebSocket consumer (``consumers.py::build_revalidating_consumer_class``).
-It delegates to upstream's own ``decode_json`` and re-raises that one refusal as
+It delegates to the caller's ``super().decode_json`` and re-raises that refusal as
 the ``json.JSONDecodeError`` upstream's callers already answer, so the client gets
 upstream's own response and literal on every path, and the package writes no
-status, message or close of its own. The interpreter's ``ValueError`` rides as
+status, message or close of its own. The original ``ValueError`` rides as
 ``__cause__``.
 
 The translation is scoped by type, never by message: CPython's text differs
 between 3.10 and 3.11+, and a configured limit changes the number in it. It
-applies only to an exception of exactly ``ValueError`` (``JSONDecodeError`` and
+applies to any exception of exactly ``ValueError`` from the decode chain, a
+cooperating consumer decoder's own included (``JSONDecodeError`` and
 ``UnicodeDecodeError`` are subclasses and pass through untouched).
 
 Package policy, not gated by ``APPLY_UPSTREAM_PATCHES``: the package's resource
@@ -54,11 +55,11 @@ __all__ = ("decode_json",)
 
 
 def decode_json(decode: Callable[[str | bytes], object], data: str | bytes) -> object:
-    """Return ``decode(data)``, re-raising the integer digit-limit refusal as ``JSONDecodeError``.
+    """Return ``decode(data)``, re-raising an exact ``ValueError`` as ``JSONDecodeError``.
 
     ``decode`` is the caller's ``super().decode_json``. The translated error
     carries no document or position (the scanner reports neither); the
-    interpreter's ``ValueError`` is its ``__cause__``.
+    original ``ValueError`` is its ``__cause__``.
     """
     try:
         return decode(data)

@@ -274,11 +274,11 @@ the containment as a server-side failure, so the override re-raises it as the
 
 Importing this module is ``channels``-free, which is what lets ``routers.py`` import
 it above its own guard: the module level reaches only for the standard library,
-Django's own ``ASGIRequest`` / ``DisallowedHost`` (a HARD dependency, and the whole
-point of the Host boundary below), this package's logger, the decode helper in
-``_json_decode.py`` (whose own imports add ``strawberry.http.base``, a HARD
-dependency), ``exceptions.ConfigurationError``, the readers in
-``utils/introspection.py`` and ``utils/_narrowing.py``, and the connection-actor helpers from
+``typing_extensions``, Django's own ``ASGIRequest`` / ``DisallowedHost`` (a HARD
+dependency, and the whole point of the Host boundary below), this package's logger,
+the decode helper in ``_json_decode.py`` (standard library only),
+``exceptions.ConfigurationError``, the helpers in ``utils/introspection.py``,
+``utils/_narrowing.py`` and ``utils/typing.py``, and the connection-actor helpers from
 ``utils/sessions.py``. The session utilities can be imported independently of Channels
 and the opt-in auth package. The transport imports the session-store resolver from shared
 session utilities. The revalidation coroutine imports Channels' actor reader on demand.
@@ -487,10 +487,10 @@ _DEFAULT_REVALIDATION_WINDOW = 0.0
 
 #: The ONE close the package uses for a revoked connection, at BOTH checkpoints
 #: and on both protocols: upstream's own ``4403`` / ``"Forbidden"``, byte-identical
-#: to what ``handle_connection_init`` sends when ``on_ws_connect`` raises
-#: ``ConnectionRejectionError``. Reusing it verbatim is the non-disclosure
-#: property, by construction: a revocation close is indistinguishable from every
-#: other refusal to authorize this socket, so the wire cannot tell "your session
+#: to what ``graphql-transport-ws``'s ``handle_connection_init`` sends when
+#: ``on_ws_connect`` raises ``ConnectionRejectionError``. Reusing it verbatim is the
+#: non-disclosure property, by construction: a revocation close is indistinguishable from
+#: every other refusal to authorize this socket, so the wire cannot tell "your session
 #: was revoked" from "your session was flushed", from "the user was disabled",
 #: from "the revalidation read failed", or from a connect-time rejection. The
 #: neighbouring codes upstream spends (4400 invalid message, 4401 unauthorized,
@@ -990,11 +990,10 @@ async def send_revalidated_operation_frame(
 async def _actor_is_current(consumer: _RevalidatedConsumer) -> bool:
     """Return whether the connection's scope actor is valid **now**.
 
-    The ONE decision both checkpoints await (spec-046 Helper-reuse: "every
-    decision - window expiry, session reload, actor write-back - lives in the
-    shared function"). It never sends, never closes, and never cancels: the two
-    callers own the response to a ``False``, which is what keeps admission and
-    the outbound gate from drifting apart.
+    The ONE decision both checkpoints await: window expiry, session reload and
+    actor write-back all live here. It never sends, never closes, and never
+    cancels: the two callers own the response to a ``False``, which is what keeps
+    admission and the outbound gate from drifting apart.
 
     Callers hold the connection's actor lease, so the provenance test, the window
     comparison, the reload, and the cache write below are atomic against every
@@ -1603,8 +1602,8 @@ def build_revalidating_consumer_class(
             the frame dropped on legacy ``graphql-ws``). An integer literal past CPython's
             integer string conversion limit raises a plain ``ValueError`` instead, which
             would unwind the message loop into the internal-error close as though the
-            server had failed; ``_json_decode.py::decode_json`` re-raises exactly that
-            refusal as the ``JSONDecodeError`` upstream answers, the same seam
+            server had failed; ``_json_decode.py::decode_json`` re-raises any exact
+            ``ValueError`` as the ``JSONDecodeError`` upstream answers, the same seam
             ``views.py::_RequestBodyBoundaryMixin.decode_json`` overrides on HTTP.
             """
             return decode_json(super().decode_json, data)
@@ -1742,9 +1741,8 @@ class DjangoWebSocketHostValidator:
     is not a promise of stability.
 
     It is applied by the router, so an injected ``websocket_consumer_class`` sits
-    inside it by construction - which is what finally makes Decision 11's "an
-    injected consumer cannot escape Host/Origin validation" true rather than
-    aspirational.
+    inside it by construction and cannot escape Host validation (spec-046
+    Decision 11).
     """
 
     def __init__(self, application: ASGI3Application) -> None:

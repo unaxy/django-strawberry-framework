@@ -195,7 +195,7 @@ Source: `django_strawberry_framework/`
 django_strawberry_framework/    # Public API of django-strawberry-framework, a DRF-inspired Django integration for Strawberry GraphQL.
 ├── _boundary_ordering.py         # The marks and the method name the request-body boundary's ordering rests on.
 ├── _completion.py                # Join graphql-core-owned concurrent completion before returning to its owner.
-├── _json_decode.py               # Strawberry's JSON decode seam, answered for every document a client can send.
+├── _json_decode.py               # Strawberry's JSON decode seam, refusing an over-long integer literal as malformed JSON.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.
 ├── _request_body.py              # The one place the package touches Django's private request-body internals.
 ├── _strawberry_patches.py        # Rebind Strawberry's Relay connection-page check, applied at app load.
@@ -336,7 +336,7 @@ Source: `django_strawberry_framework/ (+ planned card paths)`
 django_strawberry_framework/    # Public API of django-strawberry-framework, a DRF-inspired Django integration for Strawberry GraphQL.
 ├── _boundary_ordering.py         # The marks and the method name the request-body boundary's ordering rests on.
 ├── _completion.py                # Join graphql-core-owned concurrent completion before returning to its owner.
-├── _json_decode.py               # Strawberry's JSON decode seam, answered for every document a client can send.
+├── _json_decode.py               # Strawberry's JSON decode seam, refusing an over-long integer literal as malformed JSON.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.
 ├── _request_body.py              # The one place the package touches Django's private request-body internals.
 ├── _strawberry_patches.py        # Rebind Strawberry's Relay connection-page check, applied at app load.

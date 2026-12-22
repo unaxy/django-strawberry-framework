@@ -212,9 +212,9 @@ def test_views_module_imports_with_channels_absent() -> None:
     the module cache. Modules already imported BELOW that boundary
     (``strawberry.http``, ``cross_web``, ``django``, and the package's own
     ``conf`` / ``exceptions``) stay cached; the first three are upstream's own
-    contract and the last two are proven ``channels``-free by inspection - their
-    whole import surface is ``django.conf`` / ``django.test.signals`` and the
-    standard library.
+    contract and the last two are proven ``channels``-free by inspection - they
+    reach only for the standard library, ``typing_extensions``, ``django.conf`` and
+    the package's own ``utils`` readers.
 
     Upstream's side is pinned by UPSTREAM's own class identity rather than by the
     package view's ``__base__``: ``_RequestBodyBoundaryMixin`` sits first in
@@ -382,6 +382,25 @@ async def test_async_as_view_dispatches_fresh_and_middleware_prepared_instances(
     assert isinstance(prepared_response, HttpResponse)
     assert prepared_response.content == b"prepared"
     assert not hasattr(prepared_request, _BOUNDARY_PREPARED_VIEW)
+
+
+async def test_the_async_view_skips_the_actor_hop_when_the_request_has_no_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mount with no ``AuthenticationMiddleware`` never pays the worker-thread hop."""
+    evaluated: list[object] = []
+
+    async def record_evaluation(user: object) -> None:
+        evaluated.append(user)
+
+    monkeypatch.setattr(views_module, "_evaluate_request_user_async", record_evaluation)
+
+    request = AsyncRequestFactory().get("/graphql/", {"query": "{ ping }"})
+    response = await AsyncDjangoGraphQLView.as_view(schema=SCHEMA)(request)
+
+    assert isinstance(response, HttpResponse)
+    assert json.loads(response.content) == {"data": {"ping": "pong"}}
+    assert evaluated == []
 
 
 async def test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_auser() -> None:
@@ -976,6 +995,14 @@ class _ReadRaisingAfterPrefixStream(_RecordingNonSeekableStream):
         return chunk
 
 
+class _CloseRaisingStream(_RecordingNonSeekableStream):
+    """Delivers its whole body, then fails to close."""
+
+    @override
+    def close(self) -> NoReturn:
+        raise OSError("this stream cannot be closed")
+
+
 @contextlib.contextmanager
 def _spooled(
     raw: bytes,
@@ -1292,6 +1319,7 @@ def test_a_genuinely_empty_spooled_body_is_verified_by_reading_and_allowed(
 def _assert_the_unreadable_stream_was_recorded(
     caplog: pytest.LogCaptureFixture,
     stream: object,
+    error: type[OSError] = UnreadablePostError,
 ) -> None:
     """Exactly one ``WARNING`` naming the unreadable stream, with its traceback attached.
 
@@ -1301,9 +1329,9 @@ def _assert_the_unreadable_stream_was_recorded(
     rather than by a re-typed string; ``args`` keeps the stream's class name - the
     culprit is whatever the ASGI server or a middleware installed; the level keeps
     the record from drifting to ``logger.exception``'s ``ERROR``; and the attached
-    exception - Django's own ``UnreadablePostError``, wrapping the stream's
-    ``OSError`` - is what tells an operator the client's stream died rather than
-    the package's limit being wrong.
+    exception - the stream's ``OSError``, which Django wraps in its own
+    ``UnreadablePostError`` subclass when a read raises it - is what tells an
+    operator the stream failed rather than the package's limit being wrong.
     """
     records = [record for record in caplog.records if record.name == "django_strawberry_framework"]
 
@@ -1312,7 +1340,7 @@ def _assert_the_unreadable_stream_was_recorded(
     assert records[0].msg is _UNREADABLE_STREAM_LOG_MESSAGE
     assert records[0].args == (type(stream).__name__,)
     assert records[0].exc_info is not None
-    assert isinstance(records[0].exc_info[1], UnreadablePostError)
+    assert type(records[0].exc_info[1]) is error
 
 
 @pytest.mark.parametrize(
@@ -1371,6 +1399,30 @@ def test_a_request_stream_that_cannot_be_read_is_refused_rather_than_escaping(
     with pytest.raises(RawPostDataException):
         _ = request.body  # the raise IS the assertion
     _assert_the_unreadable_stream_was_recorded(caplog, stream)
+
+
+@pytest.mark.parametrize("view_class", _VIEW_CLASSES)
+def test_a_stream_that_cannot_be_closed_is_refused_rather_than_escaping(
+    view_class: _ViewClass,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An under-limit body whose consumed stream will not close is the same controlled ``413``."""
+    view = _capped_view(_PROBE_CAP, view_class=view_class)
+    stream = _CloseRaisingStream(_UNDER_LIMIT_BODY)
+    request = _asgi_request(stream, None)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="django_strawberry_framework"),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        view._enforce_request_body_limit(request)
+
+    assert excinfo.value.status_code == 413
+    assert excinfo.value.reason == _BODY_LIMIT_REASON
+    assert stream.delivered == len(_UNDER_LIMIT_BODY)
+    assert request._stream is stream
+    assert hasattr(request, "_body") is False
+    _assert_the_unreadable_stream_was_recorded(caplog, stream, OSError)
 
 
 @pytest.mark.parametrize("view_class", _VIEW_CLASSES)
@@ -1654,7 +1706,7 @@ def test_decode_json_reports_the_integer_digit_limit_as_a_json_decode_error(
 
 
 def test_decode_json_leaves_a_value_error_subclass_untranslated() -> None:
-    """Only an exact ``ValueError`` is the digit-limit refusal.
+    """Only an exact ``ValueError`` is translated.
 
     ``json.loads`` on undecodable ``bytes`` raises ``UnicodeDecodeError``, a
     ``ValueError`` subclass, from the same upstream frame; it passes through as
@@ -1778,22 +1830,17 @@ def test_both_package_views_resolve_parse_json_to_the_one_shared_mixin_method() 
 
 
 # ---------------------------------------------------------------------------
-# Multipart: the effective form encoding is a codec question,
-# not a string-matching one, so the alias matrix is a pure-function contract
-# that belongs here. The wire outcomes - real multipart requests carrying a
+# Multipart: which guard owns a request's encoding, and the Django decode that makes
+# the check necessary. The wire outcomes - real multipart requests carrying a
 # malformed byte, an explicit Latin-1 declaration, genuine multibyte UTF-8, and
 # an escaped replacement character - are live in
 # ``examples/fakeshop/test_query/test_transport_api.py``.
 #
 # The gate is TWO independent conditions, so each one and
-# each sub-rung of the effective encoding gets its own row that fails on its own.
-# One row pinning two rungs at once would mean removing either of them costs the
-# suite the same single failure, so neither would really be pinned:
+# each sub-rung of the effective encoding gets its own row that fails on its own:
 #
-#   * the declared charset            -> ``..._is_refused_even_when_django_would_decode_utf8``
-#     (plus the alias matrix below, and the masking-direction row)
-#   * ``request.encoding``            -> ``..._non_utf8_request_encoding_is_refused_on_its_own``
-#     and ``..._does_not_mask_a_middleware_set_request_encoding``
+#   * the declared charset and its aliases, and ``request.encoding`` -> live in
+#     ``examples/fakeshop/test_query/test_transport_encoding_api.py``
 #   * ``settings.DEFAULT_CHARSET``    -> live in
 #     ``test_transport_api.py::test_a_project_that_reconfigured_default_charset_is_refused_unless_the_client_declares_utf8``  # noqa: E501 - citation path cannot wrap
 # ---------------------------------------------------------------------------

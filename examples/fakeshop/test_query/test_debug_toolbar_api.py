@@ -272,11 +272,13 @@ _batching_graphql_view = schema_view(
 _UNDECODABLE_DEPTH = 1_000_000
 
 #: The fixed declared-JSON bodies ``_MalformedJsonView`` answers with: text that is not
-#: JSON, bytes the declared ``utf-8`` charset cannot decode, and a JSON object nested
-#: deeper than the thread can decode. The re-encode test adds a fourth entry at run time,
-#: an object the thread decodes but cannot re-encode.
+#: JSON, an integer past the interpreter's digit limit, bytes the declared ``utf-8``
+#: charset cannot decode, and a JSON object nested deeper than the thread can decode. The
+#: re-encode test adds an entry at run time, an object the thread decodes but cannot
+#: re-encode.
 _MALFORMED_JSON_BODIES = {
     "not-json": b"not json",
+    "digit-limit": b'{"data":' + b"1" * 5000 + b"}",
     "undecodable": b"\xff",
     "too-deep": b'{"data":' + b"[" * _UNDECODABLE_DEPTH + b"1" + b"]" * _UNDECODABLE_DEPTH + b"}",
 }
@@ -396,7 +398,7 @@ class TestToolbarPresent:
     def test_no_toolbar_baseline_under_shipped_settings(self, stock_client: Client) -> None:
         """Fakeshop's shipped wiring is INERT under ``DEBUG=False`` (production safety).
 
-        The middleware is now in fakeshop's shipped ``MIDDLEWARE``, but
+        The middleware is in fakeshop's shipped ``MIDDLEWARE``, but
         ``debug_toolbar``'s ``show_toolbar`` returns ``False`` when ``DEBUG`` is
         false (pytest-django's forced default) - so a normal ``/graphql/`` request
         emits neither the stock handle nor the package bridge. This pins that the
@@ -588,8 +590,8 @@ class TestToolbarPresent:
 
         Fakeshop ships no JSON view of its own; the holder URL (rung 3) is
         tagged ``_is_graphiql`` false by ``process_view``. ``djdt:render_panel``
-        is also JSON-shaped but its content-type is not the media type the
-        JSON branch sniffs, so it cannot pin this gate.
+        is also JSON-shaped but the stock middleware returns the toolbar's own
+        requests before ``_postprocess``, so it cannot pin this gate.
         """
         with override_settings(ROOT_URLCONF=__name__):
             response = toolbar_client.get("/unrelated.json")
@@ -621,7 +623,7 @@ class TestToolbarPresent:
         assert b"debugToolbar" not in response.content
         _assert_content_length_matches_body(response)
 
-    @pytest.mark.parametrize("shape", ["not-json", "undecodable", "too-deep"])
+    @pytest.mark.parametrize("shape", list(_MALFORMED_JSON_BODIES))
     def test_a_declared_json_body_that_does_not_decode_is_not_rewritten(
         self,
         toolbar_client: Client,
@@ -629,10 +631,10 @@ class TestToolbarPresent:
     ) -> None:
         """A tagged ``application/json`` body that is not JSON, not text, or too deep passes through.
 
-        A consumer view's encoder can answer bytes that are not JSON, that the
-        declared charset cannot decode, or that nest deeper than the thread's stack
-        decodes; the development middleware must neither rewrite that body nor turn
-        the response into a 500.
+        A consumer view's encoder can answer bytes that are not JSON, that carry an
+        integer past the interpreter's digit limit, that the declared charset cannot
+        decode, or that nest deeper than the thread's stack decodes; the development
+        middleware must neither rewrite that body nor turn the response into a 500.
         """
         with override_settings(ROOT_URLCONF=__name__):
             response = TestClient(
