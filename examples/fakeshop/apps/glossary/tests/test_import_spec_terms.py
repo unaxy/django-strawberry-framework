@@ -774,3 +774,148 @@ def test_import_spec_terms_refuses_two_done_cards_on_one_spec(
     with pytest.raises(CommandError, match="nothing written"):
         _ = _sync(tmp_path)
     assert _snapshot() == before
+
+
+def _link(tmp_path: Path, link: str, target: str) -> None:
+    """Make ``link`` a symbolic link to ``target``, an empty file unless it exists."""
+    link_path, target_path = tmp_path / link, tmp_path / target
+    for path in (link_path, target_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.touch()
+    link_path.symlink_to(target_path)
+
+
+STALE_SPEC = "docs/spec-099-example-0_0_9.md"
+OUTSIDE_SPEC = "docs/../notes/spec-099-example-0_0_9.md"
+SPEC_TERMS = "docs/SPECS/spec-099-example-0_0_9-terms.csv"
+OUTSIDE_TERMS = "notes/spec-099-example-0_0_9-terms.csv"
+
+
+# ``csv_spec`` places the terms CSV, ``links`` maps each symbolic link to its
+# target, and ``refused`` is the path the message names.
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "stored",
+        "csv_spec",
+        "links",
+        "refused",
+    ),
+    [
+        pytest.param(
+            OUTSIDE_SPEC,
+            OUTSIDE_SPEC,
+            {},
+            OUTSIDE_SPEC,
+            id="stored-path-leaves-docs",
+        ),
+        pytest.param(
+            OUTSIDE_SPEC,
+            "docs/../notes/appx/spec-099-example-0_0_9.md",
+            {},
+            OUTSIDE_SPEC,
+            id="stored-path-leaves-docs-with-an-appx-companion",
+        ),
+        pytest.param(
+            OUTSIDE_SPEC,
+            SPEC_PATH,
+            {SPEC_PATH: "docs/README.md"},
+            OUTSIDE_SPEC,
+            id="stored-path-leaves-docs-and-its-basename-is-in-docs",
+        ),
+        pytest.param(
+            STALE_SPEC,
+            SPEC_PATH,
+            {SPEC_PATH: "notes/spec.md"},
+            SPEC_PATH,
+            id="basename-match-links-out-of-docs",
+        ),
+        pytest.param(
+            SPEC_PATH,
+            "notes/spec-099-example-0_0_9.md",
+            {SPEC_TERMS: OUTSIDE_TERMS},
+            SPEC_TERMS,
+            id="sibling-csv-links-out-of-docs",
+        ),
+        pytest.param(
+            SPEC_PATH,
+            "notes/spec-099-example-0_0_9.md",
+            {"docs/SPECS/appx": "notes"},
+            "docs/SPECS/appx/spec-099-example-0_0_9-terms.csv",
+            id="appx-folder-links-out-of-docs",
+        ),
+    ],
+)
+def test_import_spec_terms_refuses_a_path_outside_docs(
+    tmp_path: Path,
+    stored: str,
+    csv_spec: str,
+    links: dict[str, str],
+    refused: str,
+) -> None:
+    _ = _terms("djangotype")
+    (tmp_path / "docs").mkdir()
+    _write_terms_csv(tmp_path, csv_spec, [("DjangoType", "djangotype", "")])
+    for link, target in links.items():
+        _link(tmp_path, link, target)
+    card = _make_done_card_with_spec(stored)
+    before = _snapshot()
+    refusal = (
+        f"Done card {card} path is outside the repo docs/ folder: {tmp_path.resolve() / refused}"
+    )
+
+    assert refusal in _check_failure(tmp_path)
+    with pytest.raises(CommandError, match="nothing written") as raised:
+        _ = _sync(tmp_path)
+
+    assert refusal in str(raised.value)
+    assert _snapshot() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("stored", "csv_spec", "links"),
+    [
+        pytest.param(
+            STALE_SPEC,
+            SPEC_PATH,
+            {SPEC_PATH: "docs/README.md"},
+            id="stale-path-found-by-basename",
+        ),
+        pytest.param(
+            SPEC_PATH,
+            "docs/shared/spec-099-example-0_0_9.md",
+            {SPEC_TERMS: "docs/shared/spec-099-example-0_0_9-terms.csv"},
+            id="csv-links-within-docs",
+        ),
+        pytest.param(
+            SPEC_PATH,
+            "handbook/SPECS/spec-099-example-0_0_9.md",
+            {"docs": "handbook"},
+            id="docs-folder-is-a-link",
+        ),
+    ],
+)
+def test_import_spec_terms_imports_a_path_that_resolves_inside_docs(
+    tmp_path: Path,
+    stored: str,
+    csv_spec: str,
+    links: dict[str, str],
+) -> None:
+    _ = _terms("djangotype")
+    _write_terms_csv(tmp_path, csv_spec, [("DjangoType", "djangotype", "Note.")])
+    for link, target in links.items():
+        _link(tmp_path, link, target)
+    card = _make_done_card_with_spec(stored)
+
+    _ = _sync(tmp_path)
+
+    assert list(
+        glossary_models.GlossarySpecMention.objects.values_list(
+            "spec_path",
+            "term__anchor",
+            "notes",
+        ),
+    ) == [(SPEC_PATH, "djangotype", "Note.")]
+    assert [link.term.anchor for link in card.glossary_links.all()] == ["djangotype"]
+    _check(tmp_path)

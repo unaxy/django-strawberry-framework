@@ -5,11 +5,11 @@ rows equal its terms CSV and writes only the rows that differ, so a repeat run w
 nothing and an unchanged row keeps its ``updated_date``. Mention rows at a spec path no
 done card's spec resolves to (left behind by a spec archive or a reopened card) are
 deleted. ``--check`` compares every column the writing run sets and names, in one run,
-every done card it cannot plan (missing CSV, repeated or unknown anchor, a spec another
-done card already resolves to) and every row the writing run would create, update or
-delete: it passes exactly when the writing run would write nothing. While any done card
-cannot be planned the writing run writes nothing and fails, and ``--dry-run`` lists
-everything and then fails the same way.
+every done card it cannot plan (missing CSV, a spec or CSV path that resolves outside
+``docs/``, repeated or unknown anchor, a spec another done card already resolves to) and
+every row the writing run would create, update or delete: it passes exactly when the
+writing run would write nothing. While any done card cannot be planned the writing run
+writes nothing and fails, and ``--dry-run`` lists everything and then fails the same way.
 """
 
 from __future__ import annotations
@@ -271,11 +271,17 @@ class Command(BaseCommand):
         spec = getattr(card, "spec", None)
         if not isinstance(spec, kanban_models.SpecDoc):
             raise CommandError(f"Done card {card} has no linked spec doc.")
-        spec_path = _spec_path_from_url(spec.url)
-        if not spec_path:
+        stored_path = _spec_path_from_url(spec.url)
+        if not stored_path:
             raise CommandError(f"Done card {card} spec URL has no repo docs/ path: {spec.url}")
-        spec_path = _resolve_spec_path(repo_root, spec_path)
+        spec_path = _resolve_spec_path(repo_root, stored_path)
         terms_path = _terms_path(repo_root, spec_path)
+        docs_root = (repo_root / SPEC_PATH_MARKER).resolve()
+        for path in (repo_root / stored_path, repo_root / spec_path, terms_path):
+            if not path.resolve().is_relative_to(docs_root):
+                raise CommandError(
+                    f"Done card {card} path is outside the repo docs/ folder: {path}",
+                )
         return CardPlan(
             card=card,
             spec_path=spec_path,
