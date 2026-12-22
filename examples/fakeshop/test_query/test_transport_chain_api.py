@@ -2,8 +2,9 @@
 
 They also pin that a resolver's context request is the boundary middleware's current request
 while the operation runs, that a request the resolver dispatches in-process leaves it current
-whether that request answers, raises or is cancelled, and that the middleware clears it
-afterwards.
+whether that request answers, raises or is cancelled, that the middleware clears it
+afterwards, and that a mount the resolver calls under ``csrf_protect`` measures its own
+request before CSRF reads it.
 """
 
 from __future__ import annotations
@@ -20,9 +21,16 @@ import strawberry
 from django.core.files.uploadhandler import MemoryFileUploadHandler
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware, get_token
-from django.test import AsyncClient, Client, RequestFactory, override_settings
+from django.test import (
+    AsyncClient,
+    AsyncRequestFactory,
+    Client,
+    RequestFactory,
+    override_settings,
+)
 from django.test.client import encode_multipart
-from django.urls import URLPattern, path
+from django.urls import URLPattern, path, resolve
+from django.views.decorators.csrf import csrf_protect
 from graphql_client import SchemaMount
 from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
@@ -34,6 +42,12 @@ from django_strawberry_framework._boundary_ordering import (
 )
 from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
+from django_strawberry_framework.utils._narrowing import (
+    is_awaitable,
+    require,
+    require_instance,
+)
+from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -68,6 +82,40 @@ async def _nested_cancel(_request: HttpRequest) -> NoReturn:
 
 #: Each nested in-process dispatch, by the route it is mounted at.
 _NESTED_ROUTES = {"answer": _nested_answer, "raise": _nested_raise, "cancel": _nested_cancel}
+
+
+def _upload_body(*, oversized: bool) -> bytes:
+    """A multipart ``ping`` operation on one side of ``_CAP``."""
+    body = encode_multipart(
+        _BOUNDARY,
+        {
+            "operations": json.dumps({"query": "{ ping }"}),
+            "map": "{}",
+            "padding": "x" * (2 * _CAP if oversized else 1),
+        },
+    )
+    assert (len(body) > _CAP) is oversized
+    return body
+
+
+def _in_process_upload(
+    factory: RequestFactory | AsyncRequestFactory,
+    url: str,
+    *,
+    oversized: bool,
+    token: bool,
+) -> HttpRequest:
+    """A cookie-bearing upload no middleware chain has handled."""
+    csrf_token = get_token(RequestFactory().get(url))
+    request = factory.generic(
+        "POST",
+        url,
+        data=_upload_body(oversized=oversized),
+        content_type=f"multipart/form-data; boundary={_BOUNDARY}",
+        headers={"X-CSRFToken": csrf_token} if token else {},
+    )
+    request.COOKIES["csrftoken"] = csrf_token
+    return request
 
 
 @strawberry.type
@@ -111,6 +159,22 @@ class _Query:
         else:
             raise AssertionError("the nested dispatch was not cancelled")
         return _boundary_middleware_request.get() is info.context.request
+
+    @strawberry.field
+    def protected_upload(self, *, oversized: bool, token: bool) -> int:
+        """Call the capped mount under ``csrf_protect`` with a request of its own."""
+        url = _path(is_async=False, shape="marked")
+        request = _in_process_upload(RequestFactory(), url, oversized=oversized, token=token)
+        response = object_result(csrf_protect(resolve(url).func), request)
+        return require_instance(response, HttpResponse).status_code
+
+    @strawberry.field
+    async def protected_async_upload(self, *, oversized: bool, token: bool) -> int:
+        """The async twin of ``protected_upload``, over the async mount."""
+        url = _path(is_async=True, shape="marked")
+        request = _in_process_upload(AsyncRequestFactory(), url, oversized=oversized, token=token)
+        answer = object_result(csrf_protect(resolve(url).func), request)
+        return require_instance(await require(answer, is_awaitable), HttpResponse).status_code
 
     @strawberry.field
     def request_is_current(self, info: strawberry.Info[StrawberryDjangoContext, object]) -> bool:
@@ -361,15 +425,7 @@ async def _multipart_response(*, is_async: bool, shape: str, oversized: bool) ->
         AsyncClient(enforce_csrf_checks=True) if is_async else Client(enforce_csrf_checks=True)
     )
     client.cookies["csrftoken"] = csrf_token
-    body = encode_multipart(
-        _BOUNDARY,
-        {
-            "operations": json.dumps({"query": "{ ping }"}),
-            "map": "{}",
-            "padding": "x" * (2 * _CAP if oversized else 1),
-        },
-    )
-    assert (len(body) > _CAP) is oversized
+    body = _upload_body(oversized=oversized)
     if isinstance(client, AsyncClient):
         # raw-envelope exemption: multipart framing, token headers and declared body size.
         response = await client.generic(
@@ -467,6 +523,45 @@ async def test_a_cancelled_nested_dispatch_restores_the_enclosing_boundary_reque
 
 _TRANSPORTS = pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 _OVER_CAP_BODY = b"Request body exceeded the configured GraphQL request-body limit."
+
+
+@pytest.mark.parametrize(
+    (
+        "oversized",
+        "token",
+        "status",
+        "parses",
+    ),
+    [
+        pytest.param(True, True, 413, [], id="oversized"),
+        pytest.param(False, False, 403, ["parse"], id="tokenless"),
+        pytest.param(False, True, 200, ["parse"], id="admitted"),
+    ],
+)
+@_TRANSPORTS
+async def test_a_protected_callback_called_in_a_resolver_measures_before_csrf(
+    status: int,
+    parses: list[str],
+    *,
+    is_async: bool,
+    oversized: bool,
+    token: bool,
+) -> None:
+    """A mount a resolver calls under ``csrf_protect`` refuses an oversized upload unparsed.
+
+    The inner request travelled no chain, so the view orders its own cap ahead of CSRF
+    although the chain measured the enclosing request, and an upload within the cap still
+    passes one complete CSRF check.
+    """
+    field = "protectedAsyncUpload" if is_async else "protectedUpload"
+    arguments = f"oversized: {str(oversized).lower()}, token: {str(token).lower()}"
+    url = _path(is_async=is_async, shape="marked")
+    query = {"query": f"{{ {field}({arguments}) }}"}
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        response = await AsyncClient().get(url, query) if is_async else Client().get(url, query)
+        uploads = list(_UPLOAD_CALLS)
+    assert response.json() == {"data": {field: status}}
+    assert uploads == parses
 
 
 @_TRANSPORTS

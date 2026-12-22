@@ -2165,7 +2165,10 @@ proven measured — and **true for every other request**. So there are three sta
 
 The guarantee is scoped to the chain that handles the request. A nested handler invoked inside
 another handler's response cycle is a different chain, and the arrangement each request gets is
-the one its own chain supplies.
+the one its own chain supplies. The package callback clears the request's stamp on entry, after
+every `process_view` has run, so a package callback a resolver calls under `csrf_protect` with a
+request of its own, which travelled no chain, keeps the view-local arrangement
+(`examples/fakeshop/test_query/test_transport_chain_api.py::test_a_protected_callback_called_in_a_resolver_measures_before_csrf`).
 
 **Which callbacks the middleware runs a boundary for.** It recognizes a package view by
 attribute, never by importing the view classes: the marker `views.py::_boundary_view` stamps,

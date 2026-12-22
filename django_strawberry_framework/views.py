@@ -98,6 +98,7 @@ from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
     _BOUNDARY_MOUNT,
     _CSRF_ORDERING_EXEMPTION,
+    clear_boundary_enforced,
     consume_prepared_view,
 )
 from django_strawberry_framework._json_decode import decode_json
@@ -496,6 +497,7 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
         Upstream's own callback when the middleware prepared none. Its dispatch is
         sync on one view and returns a coroutine on the other.
         """
+        clear_boundary_enforced(request)
         prepared = consume_prepared_view(request, mount)
         if prepared is None:
             return upstream_view

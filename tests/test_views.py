@@ -2306,11 +2306,10 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
     second measurement - which would cost a second probe of a seekable stream or a
     second bounded read of bytes already proven to be within the limit, on every
     request the endpoint serves. The witness is the request object the view was
-    handed: the chain's stamp is present, the limit was measured once, and the body
-    it carries is still the client's, byte for byte, after passing through both
-    owners.
+    handed: the chain stamped it, the limit was measured once, and the body it
+    carries is still the client's, byte for byte, after passing through both owners.
     """
-    seen: list[tuple[object, bytes]] = []
+    seen: list[bytes] = []
     measurements: list[HttpRequest] = []
     body = json.dumps({"query": "{ ping }"}).encode()
 
@@ -2322,7 +2321,7 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
 
         @override
         def run(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-            seen.append((boundary_enforced(request), request.body))
+            seen.append(request.body)
             return call_forwarded(super().run, (request, *args), kwargs)
 
     with _chain(_ORDERED_CHAIN):
@@ -2336,9 +2335,10 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
         view = _Recording.as_view(schema=SCHEMA)
 
         assert middleware.process_view(request, view, (), {}) is None
+        assert boundary_enforced(request) is True
         view(request)
 
-    assert seen == [(True, body)]
+    assert seen == [body]
     assert measurements == [request]
 
 

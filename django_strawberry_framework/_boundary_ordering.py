@@ -24,7 +24,9 @@ writes it, so a request without it is one whose ordering the view still owns: th
 exemption is keyed on the stamp, a property of the request, rather than on the
 middleware being installed, a property of the chain. The stamp never lets a view
 skip its own check: a wrapper can dispatch a mount other than the one the chain
-measured, so each view instance records the request it has checked.
+measured, so each view instance records the request it has checked. The callback
+clears it on entry, once every ``process_view`` has run, so it never answers for
+another request the operation dispatches in-process.
 
 :data:`_BOUNDARY_MOUNT` is the token ``views.py::_boundary_view`` mints for each
 callback it returns. The middleware sets the mount's view instance up through
@@ -54,8 +56,9 @@ if TYPE_CHECKING:
 #: reader pair here.
 _BOUNDARY_MARKER = "graphql_request_body_boundary"
 
-#: ``True``, on the request. Written and read only through
-#: :func:`stamp_boundary_enforced` and :func:`boundary_enforced`.
+#: ``True`` until a package callback takes the request. Written and read only through
+#: :func:`stamp_boundary_enforced`, :func:`clear_boundary_enforced` and
+#: :func:`boundary_enforced`.
 _BOUNDARY_ENFORCED = "graphql_request_body_boundary_enforced"
 
 #: An opaque token, on the callback; Django decorators copy it with the callback's other
@@ -76,6 +79,16 @@ _BOUNDARY_METHOD = "_enforce_request_boundary"
 def stamp_boundary_enforced(request: HttpRequest) -> None:
     """Record that a chain participant ran a boundary for this request and it passed."""
     setattr(request, _BOUNDARY_ENFORCED, True)
+
+
+def clear_boundary_enforced(request: HttpRequest) -> None:
+    """End the chain's claim on this request as a package callback takes it.
+
+    The exemption cannot see which request a CSRF check is about. A callback the
+    operation calls under ``csrf_protect`` with a request of its own travelled no
+    chain, so an outer stamp still standing would let CSRF parse that body unmeasured.
+    """
+    setattr(request, _BOUNDARY_ENFORCED, False)
 
 
 def boundary_enforced(request: HttpRequest) -> bool:
