@@ -97,12 +97,9 @@ from django_strawberry_framework.sets_mixins import RelatedSetTargetMixin
 from django_strawberry_framework.types.converters import _field_label
 from django_strawberry_framework.types.definition import DjangoTypeDefinition, _resolves_id_off_pk
 
-# ``filters -> types`` is the documented safe (acyclic) import direction:
-# ``types/relay.py`` module-top imports are stdlib/django/strawberry/``..exceptions``
-# only - it reaches into ``filters`` / ``registry`` solely via in-function imports -
-# so a module-top ``filters/base.py -> types/relay.py`` import does not close a load
-# cycle. These are the single source of truth for the
-# strategy->payload-shape mapping shared with the encoder and the decoder.
+# ``types/relay.py`` never imports ``filters``, so this import closes no load cycle.
+# The strategy sets are the single source of truth for the strategy->payload-shape
+# mapping shared with the encoder and the decoder.
 from django_strawberry_framework.types.relay import (
     MODEL_LABEL_STRATEGIES,
     TYPE_NAME_STRATEGIES,
@@ -1605,8 +1602,8 @@ class ArrayFilter(_ElementCleanedFilter):
     Empty-list contract:
         Without a method, the downstream meaning depends on the bound lookup.
 
-        - `__contains=[]` matches every row on Postgres `ArrayField`
-          (every list contains the empty list as a subset).
+        - `__contains=[]` matches every row whose array is not null on Postgres
+          `ArrayField` (every list contains the empty list as a subset).
         - `__overlap=[]` matches no rows (empty overlap is vacuously
           false).
         - `__contained_by=[]` matches only rows whose array is empty.
@@ -3055,7 +3052,7 @@ def _globalid_predicate_path(
     slot names the target column itself, so a forward relation's stored link
     (a non-pk ``to_field`` included) is joined through, never compared. Every
     other target keeps ``_marked_pk_field_name``: ``<relation>__pk`` for a
-    forward relation linked off the target's primary key, else ``None``.
+    relation whose link onto the target reads non-pk columns, else ``None``.
     """
     if target is not None and target.slot is not None:
         id_attr = target.slot.id_attr
@@ -3236,10 +3233,7 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
         Upstream ``MultipleChoiceFilter.filter`` instead ORs one predicate
         PER element, which for ``lookup_expr="in"`` produced
         ``pk__in="26"`` - Django iterates the STRING and the clause
-        explodes to ``IN ('2','6')``. That was correct by accident for
-        single-digit pks, which is all a fresh-per-test SQLite database
-        ever produces; the first Postgres run surfaced it the moment a
-        sequence (which never rewinds across rolled-back tests) passed 9.
+        explodes to ``IN ('2','6')``, right only for a single-digit pk.
         Non-``in`` lookups (per-element semantics, e.g. a multi-valued
         relation's ``exact``) keep the upstream OR delegation for non-empty
         lists only, on a copy carrying the predicate path when the target's id
@@ -3593,31 +3587,33 @@ def _compared_value_column(
     return columns[0] if len(columns) == 1 else None
 
 
-def _coerce_relation_identity(filter_instance: Filter, value: object, alias: str) -> object:
-    """Coerce one raw identity value through the target key column; ``None`` if it names no row.
+def _relation_identity_members(
+    filter_instance: Filter,
+    members: Sequence[object],
+    alias: str,
+) -> list[object]:
+    """Coerce raw identity values through the target key column, dropping each that names no row.
 
-    The column is the one ``_compared_columns`` reads off the filter's ORM path, so a
-    key leaf compared through its relation and one compared on the target's key column
-    across a visibility hop coerce alike. A value the column cannot hold (one the
-    queryset's database ``alias`` cannot bind, out of the column's range there, wrong
-    shape) identifies no row, the same verdict ``_identifying_members`` gives an integer
-    ``in`` member; the column's own validators are not run, so a key they would refuse
-    still matches a row that holds it. A relation linked by more than one column, or by
-    none (``_compared_columns``), has no single column one value can name, so every value
+    The column, resolved once for the whole list, is the one ``_compared_columns`` reads off
+    the filter's ORM path, so a key leaf compared through its relation and one compared on
+    the target's key column across a visibility hop coerce alike. A value the column cannot
+    hold (one the queryset's database ``alias`` cannot bind, out of the column's range there,
+    wrong shape) identifies no row, the same verdict ``_identifying_members`` gives an
+    integer ``in`` member; the column's own validators are not run, so a key they would
+    refuse still matches a row that holds it. A relation linked by more than one column, or
+    by none (``_compared_columns``), has no single column one value can name, so every value
     identifies no row. The relation is the field each value is compared as
     (``_bound_lookup_operand``), the one ``filters/inputs.py::_relation_identity_annotation``
-    types the input from: the path's own relation, or the relation a transform between
-    the column and the lookup outputs, whose key the value names rather than the
-    column's. A filter whose path names no such field (no model to walk, or nothing on
-    it) has no column and passes the value through unchanged.
+    types the input from: the path's own relation, or the relation a transform between the
+    column and the lookup outputs, whose key the value names rather than the column's. A
+    filter whose path names no such field (no model to walk, or nothing on it) has no column
+    and passes each value but ``None`` through unchanged.
     """
     field = _bound_lookup_operand(filter_instance).field
     if field is None:
-        return value
+        return [member for member in members if member is not None]
     columns = _compared_columns(filter_instance, field)
-    if len(columns) != 1:
-        return None
-    return coerce_field_value_or_none(columns[0], value, alias=alias)
+    return _identifying_members(columns[0], members, alias) if len(columns) == 1 else []
 
 
 @final
@@ -3674,10 +3670,10 @@ class RelationPkFilter(Filter):
         """
         if value is None:
             return qs
-        coerced = _coerce_relation_identity(self, value, qs.db)
-        if coerced is None:
+        kept = _relation_identity_members(self, [value], qs.db)
+        if not kept:
             return _match_none_queryset(self, qs)
-        return _apply_lookup_predicate(self, qs, coerced, field_name=_marked_pk_field_name(self))
+        return _apply_lookup_predicate(self, qs, kept[0], field_name=_marked_pk_field_name(self))
 
 
 class RelationPkMultipleFilter(Filter):
@@ -3709,12 +3705,7 @@ class RelationPkMultipleFilter(Filter):
         if value is None:
             return qs
         members = _list_value(value, "Invalid filter value: expected a list of primary keys.")
-        kept = [
-            coerced
-            for coerced in (_coerce_relation_identity(self, member, qs.db) for member in members)
-            if coerced is not None
-        ]
-        if not kept:
+        if not members or not (kept := _relation_identity_members(self, members, qs.db)):
             return _match_none_queryset(self, qs)
         path = _lookup_lhs_path(
             qs.query,
@@ -4184,10 +4175,7 @@ def _related_column_path(field: ModelField, path: str, *, through: bool = False)
     key (a multi-table parent link, a one-to-one primary key), which ``through`` follows to
     the column it stores (``utils/relations.py::stored_value_link``).
     """
-    if not isinstance(
-        field,
-        (models.ForeignObject, models.ManyToManyField, models.ForeignObjectRel),
-    ):
+    if not isinstance(field, _JOINED_RELATIONS):
         return None
     targets = field.path_infos[-1].target_fields
     if len(targets) != 1 or (targets[0].is_relation and not through):
@@ -4282,6 +4270,7 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     Target acceptance shapes:
 
     - A `FilterSet` class.
+    - A zero-argument factory returning one, or ``None``.
     - An absolute import path (e.g. ``"apps.library.filters.ShelfFilter"``).
     - An unqualified class name resolved against the owning filterset's
       module (e.g. ``"ShelfFilter"`` when both filtersets live in the
@@ -4405,16 +4394,12 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
 
     @property
     def filterset(self) -> type[FilterSet] | None:
-        """Resolve `self._filterset` lazily on first access.
+        """Resolve the target on first access; ``RelatedSetTargetMixin._resolved_target`` owns it.
 
-        Re-stores an accepted class (or the ``None`` placeholder) so the
-        next access is a plain attribute read; setter remains usable when a
-        caller wants to substitute the target. String / callable resolution is delegated
-        to ``LazyRelatedClassMixin.resolve_lazy_class`` via the shared
-        ``RelatedSetTargetMixin._resolved_target``, which also fires the
-        family's target-TYPE gate (``_validate_target``): a resolved value
-        must be ``None`` (the skip-silently placeholder) or a ``FilterSet``
-        subclass.
+        A string or factory resolves through ``LazyRelatedClassMixin.resolve_lazy_class``, and
+        the answer must be ``None`` (the skip-silently placeholder) or a ``FilterSet`` subclass
+        (``_validate_target``). It replaces the declaration, so later reads resolve nothing;
+        the setter substitutes a new target.
         """
         return self._resolved_target()
 

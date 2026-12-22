@@ -2611,6 +2611,19 @@ def _rebound_terminal(
     return terminal
 
 
+def _positive_twin(filter_instance: Filter, *, negated: bool) -> Filter:
+    """Return a copy of ``filter_instance`` that includes, for its caller to negate if ``negated``.
+
+    django-filter excludes each value of a conjoined filter in turn, which drops a parent ANY
+    value matches, so a ``negated`` twin is unconjoined.
+    """
+    twin = copy.copy(filter_instance)
+    twin.exclude = False
+    if negated and isinstance(twin, MultipleChoiceFilter):
+        twin.conjoined = False
+    return twin
+
+
 def _require_correlated_target(
     owner: type[FilterSet],
     declared_attr: str,
@@ -3730,7 +3743,7 @@ class FilterSet(
         request: HttpRequest | None = None,
         prefix: str | None = None,
     ) -> None:
-        """Copy the set's own filters and the flat copies ``data`` names; the rest when read.
+        """Copy every filter; a pipeline instance copies an unnamed flat copy only when read.
 
         The set's first construction is its first use: a set not yet published
         publishes its filter table here (``_filter_table``), before django-filter
@@ -4158,7 +4171,8 @@ class FilterSet(
         form: forms.BaseForm,
     ) -> tuple[tuple[str, forms.Field, Filter], ...]:
         """Ask the actual route and widget before acquiring a missing parser owner."""
-        if cleaning_route(form) is not True or read_attr(form, "_errors", None):
+        route = cleaning_route(form, partial(_unstorable_text_errors, self))
+        if route is not True or read_attr(form, "_errors", None):
             return ()
         fields: list[tuple[str, forms.Field, Filter]] = []
         for name, raw_field in form.fields.items():
@@ -4249,12 +4263,13 @@ class FilterSet(
         form = self.form
         if read_attr(form, "_errors", None) is not None:
             return form
-        if cleaning_route(form) is not True:
+        unstorable_text = partial(_unstorable_text_errors, self)
+        if cleaning_route(form, unstorable_text) is not True:
             return form
         refusals = (
             form._text_refusals()
             if isinstance(form, BindAskingFilterForm)
-            else _unstorable_text_errors(self, form)
+            else unstorable_text(form)
         )
         if refusals:
             add_preflight_errors(form, refusals)
@@ -4885,8 +4900,8 @@ class FilterSet(
         - **Whole-set sweep narrowing** (when ``fields`` is the STRING
           ``"__all__"`` itself, or is unset while ``Meta.exclude`` is set, an
           empty ``exclude`` included, which ``django-filter`` resolves to the
-          same sweep): ``django-filter`` treats the PK as a non-filterable
-          column and includes M2M in the sweep; the package's preferred shape
+          same sweep): ``django-filter`` leaves out an auto field or parent-link
+          PK and includes M2M in the sweep; the package's preferred shape
           is the opposite (PK is a canonical filter; M2M needs an explicit
           `RelatedFilter`). A name ``Meta.exclude`` lists stays out, the PK
           included, so both spellings publish the same filters.
@@ -7745,11 +7760,8 @@ class FilterSet(
         to_many_key = _ToManyKey(key_attname, filter_instance)
         if shipped:
             return _LeafChain(hops, terminal, to_many_key=to_many_key)
-        key_terminal = copy.copy(terminal)
-        key_terminal.exclude = False
-        if filter_instance.exclude and isinstance(key_terminal, MultipleChoiceFilter):
-            # Negated at the parent as its unconjoined positive twin (``_apply_relation_leaf``).
-            key_terminal.conjoined = False
+        # Negated at the parent (``_apply_relation_leaf``).
+        key_terminal = _positive_twin(terminal, negated=filter_instance.exclude)
         return _LeafChain(
             (),
             filter_instance,
@@ -8498,13 +8510,7 @@ class FilterSet(
         terminal = chain.terminal
         negate = _own_filter(terminal) is None and terminal.exclude
         if negate:
-            terminal = copy.copy(terminal)
-            terminal.exclude = False
-            if isinstance(terminal, MultipleChoiceFilter):
-                # django-filter excludes each value of a conjoined filter in turn, which drops
-                # a parent ANY value matches: the positive twin negated at the parent is the
-                # unconjoined one.
-                terminal.conjoined = False
+            terminal = _positive_twin(terminal, negated=True)
         value = chain.terminal_value(value, queryset, terminal=terminal)
         null_extends = (
             terminal.method is None and terminal.lookup_expr == "isnull" and value is True
@@ -8639,13 +8645,8 @@ class FilterSet(
         if reading.keys is None:
             return apply(queryset, reading.null_test, part_value=True)
         negate = reads.exclude
-        keys = copy.copy(reading.keys)
-        keys.exclude = False
-        if negate and isinstance(keys, MultipleChoiceFilter):
-            # django-filter excludes each value in turn: the positive twin is unconjoined.
-            keys.conjoined = False
-        null_test = copy.copy(reading.null_test)
-        null_test.exclude = False
+        keys = _positive_twin(reading.keys, negated=negate)
+        null_test = _positive_twin(reading.null_test, negated=negate)
         inner = correlated_inner_root(queryset)
         reached = [
             Q(Exists(apply(inner, part, part_value)))

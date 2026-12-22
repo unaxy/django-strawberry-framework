@@ -10,15 +10,19 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 
 import django_filters
+import pytest
 from django import forms
 from django.http import QueryDict
 from typing_extensions import Self, override
 
+from django_strawberry_framework.filters import form_binding
 from django_strawberry_framework.filters.form_binding import (
     FilterFormBindings,
     NormalizedFormValue,
     bound_filter_form_class,
 )
+from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils.widgets import widget_keys
 
 
 class _PairField(forms.MultiValueField):
@@ -92,3 +96,22 @@ def test_single_key_alias_does_not_copy_unrequested_querydict_values() -> None:
     assert form.cleaned_data == {"pick": ["Alpha", "Beta"]}
     assert form.data is data
     assert "search-pick" not in data
+
+
+def test_a_field_read_asks_its_widgets_keys_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One field read hands the keys it asked its widget for to the binding it renders."""
+    keyed: list[str] = []
+
+    class SearchForm(forms.Form):
+        name = forms.CharField()
+
+    def counting_keys(widget: object, key: str) -> list[str]:
+        keyed.append(key)
+        return widget_keys(widget, key)
+
+    monkeypatch.setattr(form_binding, "widget_keys", counting_keys)
+    bindings = FilterFormBindings({"name": NormalizedFormValue("name", django_filters.Filter())})
+    form = bound_filter_form_class(SearchForm, bindings)(data={"name": "Alpha"})
+
+    assert read_attr(form["name"], "data") == "Alpha"
+    assert keyed == ["name"]

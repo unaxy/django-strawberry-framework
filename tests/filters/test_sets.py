@@ -1,7 +1,7 @@
 """FilterSet construction, generation provenance, form data, callback counts, and object identity.
 
 Covers the metaclass (`FilterSetMetaclass`), `FilterSet`'s class-creation
-behavior (cycle-safe `get_filters` expansion + `_get_fields` narrowing),
+behavior (cycle-safe `get_filters` expansion + `get_fields` narrowing),
 the spec-027 Decision 4 Relay-vs-scalar conditional in
 `filter_for_field`, and the spec-027 Decision 8 apply pipeline
 (`apply_sync` / `apply_async` / `apply` + the five named helpers).
@@ -1476,7 +1476,7 @@ def test_a_published_filter_read_does_not_repeat_the_consumer_override(
     """Publishing invokes the child override twice; each consumer path then reuses its published table.
 
     Callback counts are private. Runtime copied-filter payloads are owned by
-    test_library_api.py::test_a_published_filter_override_runs_through_every_wire_spelling.
+    `examples/fakeshop/test_query/test_library_api.py::test_a_published_filter_override_runs_through_every_wire_spelling`.
     """
     calls: list[str] = []
 
@@ -2659,7 +2659,7 @@ def _seed_desk_ring_rows() -> dict[str, int]:
 
 
 def test_a_request_copies_the_sets_own_filters_and_the_flat_copies_its_data_names() -> None:
-    """An instance copies its own filters and the named flat copies; reading ``filters`` copies all.
+    """A pipeline instance copies its own filters and the named flat copies; ``filters`` copies all.
 
     The named copy is bound like every copy django-filter makes, and the copies
     already made are the ones ``filters`` returns, in the class's order.

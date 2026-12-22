@@ -932,6 +932,55 @@ def test_an_empty_permitted_form_cleaning_itself_early_keeps_its_widgets_refusal
 
 
 @pytest.mark.django_db
+def test_a_plain_empty_permitted_forms_widget_refusal_is_filter_invalid() -> None:
+    """A consumer ``form`` override's empty-permitted form answers its widget's refusal as an error.
+
+    Change detection reads the refusing widget before any field cleans.
+    """
+    _branches()
+
+    class RefusingWidget(forms.TextInput):
+        @override
+        def value_from_datadict(
+            self,
+            data: Mapping[str, object],
+            files: object,
+            name: str,
+        ) -> object:
+            raise ValidationError("The widget refuses this value.", code="invalid")
+
+    class PlainForm(forms.Form):
+        name = forms.CharField(widget=RefusingWidget(), required=False)
+
+    class PlainFilter(FilterSet):
+        name = django_filters.CharFilter(field_name="name")
+
+        class Meta:
+            model = models.Branch
+            fields = []
+
+        @property
+        @override
+        def form(self) -> forms.Form:
+            if not hasattr(self, "_form"):
+                self._form = PlainForm(
+                    self.data,
+                    empty_permitted=True,
+                    use_required_attribute=False,
+                )
+            return self._form
+
+    payload = _post(_schema(PlainFilter), {"name": "x"})
+
+    assert payload["data"] is None, payload
+    assert json_at(payload, "errors", 0, "message") == "Invalid filter input"
+    assert json_at(payload, "errors", 0, "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {"name": [{"message": "The widget refuses this value.", "code": "invalid"}]},
+    }
+
+
+@pytest.mark.django_db
 def test_a_form_cleaned_again_over_new_data_asks_that_data() -> None:
     """A consumer form falling back to other data and cleaning again is asked about that data.
 

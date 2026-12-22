@@ -1,9 +1,10 @@
 """Filtering subsystem - declarative ``FilterSet`` classes that become GraphQL ``filter:`` arguments.
 
 Re-exports the foundational primitives from `base.py`, the `FilterSet`
-+ `FilterSetMetaclass` pair from `sets.py`, and the spec-027 Decision 11
-consumer helper in its two spellings: the type-checkable annotation
-`FilterInput[MyFilter]` and the call `filter_input_type(MyFilter)`. The
++ `FilterSetMetaclass` pair from `sets.py`, `LazyRelatedClassMixin` from
+`sets_mixins.py`, and the spec-027 Decision 11 consumer helper in its two
+spellings: the type-checkable annotation `FilterInput[MyFilter]` and the
+call `filter_input_type(MyFilter)`. The
 finalizer's phase 2.5 wires the orphan check that compares
 `_helper_referenced_filtersets` against the set of
 `Meta.filterset_class`-wired filtersets.
@@ -71,7 +72,7 @@ def filter_input_type(filterset_class: type[FilterSet]) -> object:
     """Return the `strawberry.LazyType` naming a filterset's generated input class.
 
     The returned annotation is
-    ``strawberry.LazyType("<Name>FilterInputType", "django_strawberry_framework.filters.inputs")``,
+    ``strawberry.LazyType("<class name>InputType", "django_strawberry_framework.filters.inputs")``,
     the lazy reference Strawberry itself resolves a ``strawberry.lazy(...)``
     annotation into. Consumer resolvers use it as the type annotation for a
     ``filter:`` argument, eagerly or under ``from __future__ import

@@ -82,6 +82,7 @@ from django_strawberry_framework.filters import (
     TypedFilter,
     validate_range,
 )
+from django_strawberry_framework.filters import base as base_mod
 from django_strawberry_framework.filters.base import (
     _GLOBALID_RELATION_PK_ATTR,
     IntegerInFilter,
@@ -91,7 +92,6 @@ from django_strawberry_framework.filters.base import (
     RelationPkMultipleFilter,
     _accepted_globalid_type_names,
     _bound_field_name,
-    _coerce_relation_identity,
     _column_form_field,
     _declared_field_name,
     _decode_and_validate_global_id,
@@ -104,6 +104,7 @@ from django_strawberry_framework.filters.base import (
     _held_column_value,
     _integer_compared_column,
     _marked_pk_field_name,
+    _relation_identity_members,
     _resolve_globalid_target,
     membership_in_filter_class,
     relation_identity_column,
@@ -158,7 +159,7 @@ from tests.optimizer._link_models import (
 
 if TYPE_CHECKING:
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
 _FilterT = TypeVar("_FilterT", bound=Filter)
 
@@ -1245,8 +1246,7 @@ def test_a_relation_no_one_column_holds_has_no_integer_column_to_hold_to() -> No
 
     Its value is compared on two columns at once, so no one integer column's range holds
     it; Django refuses such a scalar itself (``'exact' lookup of 'shelf' must have 2
-    elements``) without converting it, at the parent commit and here alike, so no live row
-    tells the two apart.
+    elements``) without converting it, so no live row shows the difference.
     """
     filterset_class = _declared_set(
         FilterSet,
@@ -2991,7 +2991,7 @@ def test_filter_model_strategy_reads_the_model_name_case_insensitively() -> None
 def test_filter_encode_only_strategy_rejects_fail_closed(strategy: str) -> None:
     """A privately installed encode-only strategy retains its runtime decoder refusal.
 
-    Rungs 1-3 cannot serve this deliberately incomplete lifecycle state: finalization
+    No schema serves this deliberately incomplete lifecycle state: finalization
     rejects bound callable/custom GlobalID tables before constructing any schema.
     ``test_finalizer.py::test_phase_2_5_rejects_globalid_filter_on_callable_strategy_target``
     and its custom-strategy sibling pin that public configuration refusal. The
@@ -3015,7 +3015,7 @@ def test_filter_encode_only_strategy_rejects_fail_closed(strategy: str) -> None:
 def test_multi_value_filter_encode_only_reject_names_index() -> None:
     """The private encode-only lifecycle backstop retains its offending Python list index.
 
-    Rungs 1-3 cannot publish this manually installed binding: finalization refuses
+    No schema publishes this manually installed binding: finalization refuses
     bound encode-only GlobalID tables. Ordinary finalized list refusals live in
     ``test_library_api.py::test_library_genres_filter_malformed_own_pk_global_id_in_names_index``.
     """
@@ -3556,11 +3556,40 @@ def test_raw_key_on_a_multi_column_link_identifies_no_row(
     """A declared raw-key leaf on a multi-column link coerces every value to no row.
 
     No single value can name a row across every link column, so the leaf matches
-    nothing (``_coerce_relation_identity``) rather than handing Django a scalar it
+    nothing (``_relation_identity_members``) rather than handing Django a scalar it
     refuses for the multi-column link.
     """
     f = _bound(RelationPkFilter(field_name=relation, lookup_expr="exact"), None, model=model)
-    assert _coerce_relation_identity(f, "1", DEFAULT_DB_ALIAS) is None
+    assert _relation_identity_members(f, ["1"], DEFAULT_DB_ALIAS) == []
+
+
+@pytest.mark.django_db
+def test_a_raw_key_list_resolves_its_key_column_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every member of one ``in`` coerces through the column resolved for the predicate."""
+    branch = models.Branch.objects.create(name="Keyed")
+    kept = models.Shelf.objects.create(code="K-1", branch=branch)
+    _ = models.Shelf.objects.create(
+        code="K-2",
+        branch=models.Branch.objects.create(name="Other"),
+    )
+    compared_columns = base_mod._compared_columns
+    resolved: list[object] = []
+
+    def counting(filter_instance: Filter, field: ModelField) -> tuple[ConcreteField, ...]:
+        resolved.append(field)
+        return compared_columns(filter_instance, field)
+
+    monkeypatch.setattr(base_mod, "_compared_columns", counting)
+    f = _bound(
+        RelationPkMultipleFilter(field_name="branch", lookup_expr="in"),
+        None,
+        model=models.Shelf,
+    )
+
+    rows = f.filter(models.Shelf.objects.all(), [str(branch.pk), "no key", 10**30])
+
+    assert list(rows) == [kept]
+    assert len(resolved) == 1
 
 
 @pytest.mark.parametrize(("model", "relation"), _MULTI_COLUMN_LINKS)
