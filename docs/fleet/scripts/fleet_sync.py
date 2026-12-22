@@ -128,9 +128,11 @@ two other machines hold is reported, for their own runs)
     bundle; the rest travel as a bundle over the ssh pipe whose negatives (the
     target's pin commits) leave out any a tip is an ancestor of, so a copy made at an
     older main never makes an empty bundle (the copy's ``HEAD`` bundle for a worktree
-    likewise). A pin a tombstone records dropping (that leaf at that commit), and any
-    pin of a name held by a replica of an incarnation whose home ran ``rm
-    --drop-saves``, is never carried, so a dropped save never comes back.
+    likewise). This machine creates from a bundle only the refs the run listed, each at its
+    listed commit; any other head is one ``skip`` row and is not created. A pin a tombstone
+    records dropping (that leaf at that commit), and any pin of a name held by a replica of
+    an incarnation whose home ran ``rm --drop-saves``, is never carried, so a dropped save
+    never comes back.
 
     Evidence: ``.work/evidence/<stem>/`` file by file, both ways, union; only an
     evidence tombstone (below) deletes. Both inventories omit local caches and downloaded
@@ -313,7 +315,10 @@ Commands
     ``sync [--dry-run] [--machine M]... [--copy NAME]... [--main-only | --pins-only | --timer]``
         Sync with every qualifying peer (or those ``--machine`` names: a row
         name, ssh alias or machine name). ``--copy`` limits the run to those copies
-        (their pins and evidence) and leaves main alone; ``--main-only`` syncs
+        (their pins, tombstones and evidence, a ``-verify`` or ``-rN`` name's under its
+        stem) and leaves main alone; whatever else a peer's inventory answers is ignored,
+        one ``skip`` row naming it (``status --copy``, ``fetch-pins`` and ``handoff``
+        too); ``--main-only`` syncs
         main alone; ``--pins-only`` carries tombstones (evidence tombstones too, never
         applied) and the pins that never move (``save-N``, ``start``) both ways and
         nothing else; ``--timer`` (the timer's run) does what ``--pins-only`` does,
@@ -421,7 +426,7 @@ import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, NoReturn
+from typing import IO, TYPE_CHECKING, NoReturn, TypeVar
 
 if __package__:  # imported as ``docs.fleet.scripts.fleet_sync`` (repo root on path)
     from docs.fleet.scripts import fleet
@@ -2032,8 +2037,16 @@ def _import_bundle(repo: Path, data: bytes) -> Path:
     return path
 
 
-def agent_pins_import(repo: Path, data: bytes) -> dict[str, object]:
-    """Create every pin a bundle carries that this store lacks; report the ones it holds otherwise."""
+def agent_pins_import(
+    repo: Path,
+    data: bytes,
+    asked: Mapping[str, str] | None = None,
+) -> dict[str, object]:
+    """Create every pin a bundle carries that this store lacks; report the ones it holds otherwise.
+
+    With ``asked`` (``<name>/<leaf>`` to commit: the pins the run listed) only those, each at
+    its listed commit, are created; any other head is answered as ``unasked``.
+    """
     if not data:
         return {"created": [], "conflicts": []}
     store = work.make_pin_store(repo)
@@ -2041,6 +2054,7 @@ def agent_pins_import(repo: Path, data: bytes) -> dict[str, object]:
     incoming = f"{work.INCOMING_PREFIX}{work._token()}/"
     created: list[str] = []
     conflicts: list[str] = []
+    unasked: list[str] = []
     try:
         heads = _git(store, "bundle", "list-heads", str(bundle))
         _ = _git(
@@ -2056,6 +2070,9 @@ def agent_pins_import(repo: Path, data: bytes) -> dict[str, object]:
             oid, _, ref = line.partition(" ")
             if not ref.startswith(work.PIN_PREFIX):
                 continue
+            if asked and asked.get(ref.removeprefix(work.PIN_PREFIX)) != oid:
+                unasked.append(ref.removeprefix(work.PIN_PREFIX))
+                continue
             existing = work._resolve_commit(store, ref)
             if not existing and work._git_ok(store, "update-ref", ref, oid, ""):
                 created.append(ref.removeprefix(work.PIN_PREFIX))
@@ -2065,7 +2082,7 @@ def agent_pins_import(repo: Path, data: bytes) -> dict[str, object]:
         bundle.unlink(missing_ok=True)
         for ref in _git(store, "for-each-ref", "--format=%(refname)", incoming).split():
             _ = _git_runner.run_git(store, "update-ref", "-d", ref)
-    return {"created": created, "conflicts": conflicts}
+    return {"created": created, "conflicts": conflicts, "unasked": unasked}
 
 
 def agent_head_export(repo: Path, name: str, haves: Sequence[str]) -> bytes:
@@ -2352,7 +2369,8 @@ def _agent_output(repo: Path, args: _Args) -> dict[str, object] | bytes:
     if operation == "pins-export":
         return agent_pins_export(repo, args.ref, args.have)
     if operation == "pins-import":
-        return agent_pins_import(repo, sys.stdin.buffer.read())
+        asked = {ref: oid for ref, _, oid in (pin.rpartition("=") for pin in args.pin)}
+        return agent_pins_import(repo, sys.stdin.buffer.read(), asked)
     if operation == "pins-link":
         return agent_pins_link(repo, sys.stdin.buffer.read())
     if operation == "head-export":
@@ -3082,6 +3100,9 @@ class CopyInfo:
         return ""
 
 
+_Entry = TypeVar("_Entry")
+
+
 @dataclasses.dataclass(frozen=True)
 class Inventory:
     """One machine's copies, pins and evidence, and the tombstones it holds.
@@ -3106,6 +3127,41 @@ class Inventory:
     links: Mapping[str, Mapping[str, str]] = dataclasses.field(
         default_factory=dict[str, dict[str, str]],
     )
+    #: The names and stems the machine answered for that the read did not name (:meth:`only`).
+    unasked: tuple[str, ...] = ()
+
+    def only(self, names: Sequence[str]) -> Inventory:
+        """Return the inventory of ``names`` alone (all of it when none is given).
+
+        The scope is :func:`agent_inventory`'s: copies, pins and tombstones by name, evidence
+        and evidence tombstones by the names' stems. What it leaves out ``unasked`` names.
+        """
+        wanted = set(names)
+        if not wanted:
+            return self
+        stems = {_stem(name) for name in wanted}
+        unasked: set[str] = set()
+
+        def kept(
+            entries: Mapping[str, _Entry],
+            scope: Collection[str],
+            owner: Callable[[str], str] = str,
+        ) -> dict[str, _Entry]:
+            unasked.update(owner(key) or key for key in entries if owner(key) not in scope)
+            return {key: entry for key, entry in entries.items() if owner(key) in scope}
+
+        return dataclasses.replace(
+            self,
+            copies=kept(self.copies, wanted),
+            pins=kept(self.pins, wanted, _pin_name),
+            evidence=kept(self.evidence, stems),
+            links=kept(self.links, stems),
+            tombstones=kept(self.tombstones, wanted, _record_key),
+            tombstone_ids=kept(self.tombstone_ids, wanted, _record_key),
+            evidence_tombstones=kept(self.evidence_tombstones, stems, _record_key),
+            evidence_tombstone_ids=kept(self.evidence_tombstone_ids, stems, _record_key),
+            unasked=tuple(sorted(unasked)),
+        )
 
     @classmethod
     def read(
@@ -3115,7 +3171,7 @@ class Inventory:
         *,
         evidence: bool = True,
     ) -> Inventory:
-        """Ask ``endpoint`` for its inventory (of ``names`` only, when given).
+        """Ask ``endpoint`` for its inventory, held to ``names`` when given (:meth:`only`).
 
         An endpoint with :data:`IDS_FEATURE` lists its tombstones by id (bodies stay there
         until :func:`with_graves` asks for one) and, without ``evidence``, no evidence
@@ -3159,7 +3215,7 @@ class Inventory:
                 tombstone_ids=_moments(answer.get("tombstones")),
                 evidence_tombstone_ids=_moments(answer.get("evidence_tombstones")),
                 links=links,
-            )
+            ).only(names)
         graves = answer.get("tombstones")
         parsed = [
             work.Tombstone.parse(raw) for raw in (graves if fleet.is_json_array(graves) else [])
@@ -3184,13 +3240,18 @@ class Inventory:
                 key: grave.removed_at for key, grave in evidence_bodies.items()
             },
             links=links,
-        )
+        ).only(names)
 
 
 def _moments(value: object) -> dict[str, float]:
     """Return an ``{id: removedat}`` answer's entries whose moment is a real time (``work.record_moment``)."""
     moments = ((key, work.record_moment(moment)) for key, moment in _object(value).items())
     return {key: moment for key, moment in moments if moment is not None}
+
+
+def _pin_name(ref: str) -> str:
+    """Return the copy name a pin (``<name>/<leaf>``) leads with."""
+    return ref.partition("/")[0]
 
 
 def _record_key(file_name: str) -> str:
@@ -3959,7 +4020,10 @@ def _carry_pins(
         for oid in sorted(set(want.values())):
             args += ["--have", oid]
         bundle = source.bytes_of(*args)
-        answer = target.call("pins-import", "--token", token, stdin=bundle)
+        # Only this machine's own agent takes the list: a peer's may predate ``--pin``, and the
+        # bundle it gets is one this machine made.
+        asked = [f"--pin={ref}={have[ref]}" for ref in rest] if target.local else []
+        answer = target.call("pins-import", *asked, "--token", token, stdin=bundle)
         rows += _pin_rows(answer, source, target, peer)
 
 
@@ -3969,7 +4033,7 @@ def _pin_rows(
     target: Endpoint,
     peer: Endpoint,
 ) -> list[Row]:
-    """Return the rows of one ``pins-link`` or ``pins-import`` answer: created, then conflicts."""
+    """Return the rows of a ``pins-link`` or ``pins-import`` answer: created, conflicts, unasked."""
     return [
         *(
             Row(ref, peer.label, "synced", f"pin {source.label} -> {target.label}")
@@ -3978,6 +4042,16 @@ def _pin_rows(
         *(
             Row(ref, peer.label, "conflict", f"pin differs on {target.label}; both kept")
             for ref in _strings(answer.get("conflicts"))
+        ),
+        *(
+            Row(
+                ref,
+                peer.label,
+                "skip",
+                f"pin {source.label} -> {target.label}: not a ref and commit this run asked for; "
+                "not created",
+            )
+            for ref in _strings(answer.get("unasked"))
         ),
     ]
 
@@ -4720,6 +4794,15 @@ class Row:
 TROUBLE = frozenset({"conflict", "skip", "failed"})
 
 
+def _unasked_rows(endpoint: Endpoint, inventory: Inventory) -> list[Row]:
+    """Return one ``skip`` row naming what ``endpoint`` answered beyond the names asked for."""
+    if not inventory.unasked:
+        return []
+    listed = ", ".join(inventory.unasked)
+    detail = f"answered for {listed}, which this run did not name: ignored"
+    return [Row("inventory", endpoint.label, "skip", detail)]
+
+
 def _endpoint(machine: Machine) -> Endpoint:
     if machine.endpoint is None:
         msg = f"{machine.label} is not reached: {machine.reason}"
@@ -4786,6 +4869,7 @@ def sync_pins_with_peer(
                 ),
                 carry=not args.dry_run,
             )
+            rows += _unasked_rows(their_end, theirs)
             rows += sync_tombstones(
                 mine_end,
                 their_end,
@@ -4840,6 +4924,7 @@ def _sync_pair(
             evidence=True,
             carry=not args.dry_run,
         )
+        rows += _unasked_rows(their_end, theirs)
         rows += sync_tombstones(mine_end, their_end, mine, theirs, tokens, dry_run=args.dry_run)
         rows += sync_evidence_tombstones(
             mine_end,
@@ -4883,6 +4968,7 @@ def _sync_pair(
                 evidence=True,
                 known=(mine, theirs),
             )
+            rows += [row for row in _unasked_rows(their_end, theirs) if row not in rows]
         rows += sync_pins(mine_end, their_end, mine, theirs, tokens, dry_run=args.dry_run)
         rows += sync_evidence(
             mine_end,
@@ -5033,6 +5119,8 @@ def cmd_status(args: _Args) -> int:
             )
         except FleetError as error:
             rows.append(Row("inventory", machine.label, "failed", str(error)))
+        else:
+            rows += _unasked_rows(_endpoint(machine), inventories[machine.label])
     copies = copy_overview(inventories)
     for machine in reached:
         state, detail = main_relation(machine, fetch=False)
@@ -5184,6 +5272,7 @@ def cmd_fetch_pins(args: _Args) -> int:
                             Inventory.read(remote, [args.name], evidence=False),
                         ),
                     )
+                    rows += _unasked_rows(remote, theirs)
                     graves = [*mine.tombstones.values(), *theirs.tombstones.values()]
                     live = [
                         ref
@@ -5200,7 +5289,7 @@ def cmd_fetch_pins(args: _Args) -> int:
                             ),
                         )
                     else:
-                        rows += sync_pins(
+                        carried = sync_pins(
                             local,
                             remote,
                             mine,
@@ -5209,7 +5298,8 @@ def cmd_fetch_pins(args: _Args) -> int:
                             dry_run=args.dry_run,
                             pull_only=True,
                         )
-                        if not rows:
+                        rows += carried
+                        if not carried:
                             rows.append(
                                 Row(
                                     args.name,
@@ -5481,9 +5571,11 @@ def handoff(
     """
     held: dict[str, tuple[Machine, CopyInfo]] = {}
     inventories: dict[str, Inventory] = {}
+    rows: list[Row] = []
     for machine in [here, *peers]:
         inventory = Inventory.read(_endpoint(machine), [name], evidence=False)
         inventories[machine.id] = inventory
+        rows += _unasked_rows(_endpoint(machine), inventory)
         info = inventory.copies.get(name)
         if info is not None:
             held[machine.id] = (machine, info)
@@ -5495,16 +5587,15 @@ def handoff(
             (one, _endpoint(one_machine)),
             (two, _endpoint(two_machine)),
         )
-        return [Row(name, target.label, "conflict", f"{detail}; resolve that first")]
+        return [*rows, Row(name, target.label, "conflict", f"{detail}; resolve that first")]
     if not held:
-        return [Row(name, target.label, "failed", "no reached machine holds it")]
+        return [*rows, Row(name, target.label, "failed", "no reached machine holds it")]
     if homes and homes[0] == target.id:
-        return [Row(name, target.label, "fresh", "already its home")]
+        return [*rows, Row(name, target.label, "fresh", "already its home")]
     for holder, info in held.values():
         if info.problem:
-            return [Row(name, holder.label, "skip", info.problem)]
+            return [*rows, Row(name, holder.label, "skip", info.problem)]
     target_info = held.get(target.id, (target, None))[1]
-    rows: list[Row] = []
     lineage = ("", "")
     #: The home's attributed pins and landing marker, including for an edited target.
     carried: dict[str, str] = {}
@@ -5514,6 +5605,7 @@ def handoff(
         carried = _promotion_note(home_info.note)
         if here.id not in {home_machine.id, target.id}:
             return [
+                *rows,
                 Row(
                     name,
                     target.label,
@@ -5523,7 +5615,7 @@ def handoff(
             ]
         busy = home_info.busy()
         if busy:
-            return [Row(name, home_machine.label, "skip", f"its home: {busy}")]
+            return [*rows, Row(name, home_machine.label, "skip", f"its home: {busy}")]
         target_changed = target_info is not None and target_info.changed
         if target_info is not None and target_changed:
             with contextlib.suppress(ConflictError):
@@ -5531,6 +5623,7 @@ def handoff(
                 target_changed = False
         if target_info is not None and target_changed and not target_info.synced_with(home_info):
             return [
+                *rows,
                 Row(
                     name,
                     target.label,
@@ -5592,6 +5685,7 @@ def handoff(
         rows.append(Row(name, home_machine.label, "synced", f"now a replica of {target.label}"))
     elif target_info is None or target_info.changed:
         return [
+            *rows,
             Row(
                 name,
                 target.label,
@@ -5603,6 +5697,7 @@ def handoff(
         reached = {machine.id for machine in [here, *peers]}
         if target_info.home not in reached and not force_offline_home:
             return [
+                *rows,
                 Row(
                     name,
                     target.label,
@@ -5725,6 +5820,7 @@ class _Args(argparse.Namespace):
     former: str
     ref: list[str]
     have: list[str]
+    pin: list[str]
     ids: bool
     no_evidence: bool
 
@@ -5840,6 +5936,7 @@ def build_parser() -> argparse.ArgumentParser:
     _ = agent.add_argument("--former", default="")
     _ = agent.add_argument("--ref", action="append", default=[])
     _ = agent.add_argument("--have", action="append", default=[])
+    _ = agent.add_argument("--pin", action="append", default=[], help="a pin asked for: REF=OID")
     _ = agent.add_argument("--ids", action="store_true", help="tombstones as ids alone")
     _ = agent.add_argument("--no-evidence", action="store_true", help="no evidence listing")
     return parser

@@ -3350,6 +3350,199 @@ def test_an_inventory_by_id_stays_one_size_however_many_files_or_pins_a_record_l
 
 
 # --------------------------------------------------------------------------------------------
+# A peer that answers with more than it was asked for
+# --------------------------------------------------------------------------------------------
+
+OTHER = "spike-fleet-other"
+UNNAMED = ("skip", "inventory", f"answered for {OTHER}, which this run did not name: ignored")
+
+
+def _answer_everything(patch: pytest.MonkeyPatch) -> None:
+    """Make machine ``b`` answer an inventory of named copies with all it holds."""
+    call = fleet_sync.Endpoint.call
+
+    def unfiltered(
+        self: fleet_sync.Endpoint,
+        *args: str,
+        stdin: bytes | None = None,
+    ) -> dict[str, object]:
+        if self.machine == "b" and args[0] == "inventory":
+            args = ("inventory", *(arg for arg in args if arg in {"--ids", "--no-evidence"}))
+        return call(self, *args, stdin=stdin)
+
+    patch.setattr(fleet_sync.Endpoint, "call", unfiltered)
+
+
+def _saved_on_b(fleet: Fleet, *names: str) -> None:
+    """Make each copy at ``b``, with a save and one evidence file."""
+    fleet.at_b()
+    for name in names:
+        copy = _new(name)
+        _ = _write(copy / "saved.txt", f"{name}\n")
+        assert work.main(["save", name]) == 0
+        _age(copy)
+        _ = _write(_evidence(fleet.repo_b, name) / "f.txt", f"{name}\n")
+    fleet.at_a()
+
+
+@pytest.mark.parametrize("by_id", [True, False], ids=["by-id", "older-peer"])
+def test_a_copy_run_takes_only_the_named_copy_from_a_peer_that_answers_with_all_it_holds(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    by_id: bool,
+) -> None:
+    _saved_on_b(fleet, NAME, OTHER)
+    held = _evidence(fleet.repo_b, OTHER) / "f.txt"
+    assert work.write_tombstone(fleet.repo_b, _tombstone(OTHER))
+    assert work.write_evidence_tombstone(fleet.repo_b, _grave(OTHER, {"g.txt": held}))
+    if not by_id:
+        _without_feature(monkeypatch, "b", fleet_sync.IDS_FEATURE)
+    _answer_everything(monkeypatch)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert (code, _results(document).count(UNNAMED)) == (1, 1), document
+    assert set(work.discover(fleet.repo_a)) == set(work.pins(fleet.repo_a)) == {NAME}
+    assert [path.name for path in _evidence(fleet.repo_a).parent.iterdir()] == [NAME]
+    assert _records(fleet.repo_a) == (set(), set())
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            (
+                "sync",
+                "--copy",
+                NAME,
+                "--pins-only",
+            ),
+            1,
+        ),
+        (
+            (
+                "fetch-pins",
+                NAME,
+                "--machine",
+                "b",
+            ),
+            1,
+        ),
+        (("handoff", NAME), 1),
+        (("status", "--copy", NAME), 0),
+    ],
+    ids=[
+        "pins-only",
+        "fetch-pins",
+        "handoff",
+        "status",
+    ],
+)
+def test_every_command_that_names_a_copy_reports_what_else_a_peer_answers_and_takes_none(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    command: tuple[str, ...],
+    expected: int,
+) -> None:
+    _saved_on_b(fleet, NAME, OTHER)
+    _answer_everything(monkeypatch)
+    code, document = fleet.run(*command)
+    assert (code, UNNAMED in _results(document)) == (expected, True), document
+    assert OTHER not in {*work.discover(fleet.repo_a), *work.pins(fleet.repo_a)}
+
+
+def test_a_refused_handoff_still_reports_what_else_a_peer_answers(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _saved_on_b(fleet, OTHER)
+    _answer_everything(monkeypatch)
+    code, document = fleet.run("handoff", NAME)
+    assert code == 1
+    assert _results(document) == [UNNAMED, ("failed", NAME, "no reached machine holds it")]
+
+
+def test_a_run_naming_a_verify_copy_carries_its_stems_evidence_with_nothing_ignored(
+    fleet: Fleet,
+) -> None:
+    held = _write(_evidence(fleet.repo_b) / "f.txt", "proof\n")
+    grave = _grave(NAME, {"gone.txt": held}, whole=False)
+    assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    code, document = fleet.run("sync", "--copy", f"{NAME}-verify")
+    assert code == 0, document
+    assert (_evidence(fleet.repo_a) / "f.txt").read_text(encoding="utf-8") == "proof\n"
+    assert _records(fleet.repo_a) == (set(), {grave.file_name})
+
+
+def _bundle_every_pin(fleet: Fleet, patch: pytest.MonkeyPatch) -> None:
+    """Make machine ``b`` answer a pin export with every pin it holds now."""
+    refs = [f"{name}/{leaf}" for name, held in work.pins(fleet.repo_b).items() for leaf in held]
+    bundle = fleet_sync.agent_pins_export(fleet.repo_b, refs, [])
+    bytes_of = fleet_sync.Endpoint.bytes_of
+
+    def unfiltered(self: fleet_sync.Endpoint, *args: str) -> bytes:
+        exporting = self.machine == "b" and args[0] == "pins-export"
+        return bundle if exporting else bytes_of(self, *args)
+
+    patch.setattr(fleet_sync.Endpoint, "bytes_of", unfiltered)
+
+
+def _not_asked_for(ref: str) -> tuple[str, str, str]:
+    detail = "pin b -> a: not a ref and commit this run asked for; not created"
+    return ("skip", ref, detail)
+
+
+def test_a_bundle_creates_only_the_pins_the_run_listed(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _saved_on_b(fleet, NAME, OTHER)
+    _bundle_every_pin(fleet, monkeypatch)
+    code, document = fleet.run("fetch-pins", NAME, "--machine", "b")
+    assert code == 1, document
+    assert work.pins(fleet.repo_a) == {NAME: work.pins(fleet.repo_b)[NAME]}
+    assert _not_asked_for(f"{OTHER}/save-1") in _results(document)
+
+
+def test_a_bundle_creates_no_listed_pin_at_another_commit(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _saved_on_b(fleet, NAME)
+    listed = work.pins(fleet.repo_b)[NAME]
+    ref = f"{work.PIN_PREFIX}{NAME}/save-1"
+    store = work.pin_store(fleet.repo_b)
+    assert store is not None
+    _ = _git_out(store, "update-ref", ref, listed["start"])
+    _bundle_every_pin(fleet, monkeypatch)
+    _ = _git_out(store, "update-ref", ref, listed["save-1"])
+    code, document = fleet.run("fetch-pins", NAME, "--machine", "b")
+    assert code == 1, document
+    assert work.pins(fleet.repo_a) == {NAME: {"start": listed["start"]}}
+    assert _not_asked_for(f"{NAME}/save-1") in _results(document)
+
+
+def test_only_this_machines_own_agent_is_sent_the_list_of_pins_asked_for(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer's agent may be older than ``--pin``, so its import keeps the arguments it knows."""
+    _saved_on_b(fleet, OTHER)
+    copy = _new()
+    _ = _write(copy / "saved.txt", "saved on a\n")
+    assert work.main(["save", NAME]) == 0
+    seen = _record_calls(monkeypatch)
+    code, document = fleet.run("sync", "--pins-only")
+    assert code == 0, document
+    sent = {
+        call.machine: any(arg.startswith("--pin") for arg in call.args)
+        for call in seen
+        if call.args[0] == "pins-import"
+    }
+    assert sent == {"a": True, "b": False}
+    assert work.pins(fleet.repo_a) == work.pins(fleet.repo_b)
+
+
+# --------------------------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------------------------
 
