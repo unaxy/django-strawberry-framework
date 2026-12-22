@@ -29,8 +29,9 @@ broken. Without even this file, the same stop is one line per machine::
 
     ssh <machine> 'cd ~/projects/django-strawberry-framework && mkdir -p .work && touch .work/fleet-stop'
 
-and the timer itself goes with ``launchctl bootout gui/$(id -u)
-~/Library/LaunchAgents/com.django-strawberry-framework.fleet-pins.plist`` (macOS) or
+and the timer itself goes with ``launchctl bootout user/$(id -u)
+~/Library/LaunchAgents/com.django-strawberry-framework.fleet-pins.plist`` (macOS; an older
+install loaded it in ``gui/$(id -u)``) or
 ``systemctl --user disable --now dsf-fleet-pins.timer`` (Linux).
 """
 

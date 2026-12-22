@@ -3261,6 +3261,84 @@ def test_an_agent_refuses_an_imported_body_sent_under_another_id(fleet: Fleet) -
     assert created == [grave.file_name]
 
 
+def test_the_timer_reads_no_content_of_a_copy_and_a_full_sync_does(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that plans no replica asks for none of what takes seconds per copy."""
+    _save()
+    seen = _record_calls(monkeypatch)
+    code, document = fleet.run("sync", "--timer")
+    assert code == 0, document
+    inventories = [call for call in seen if call.args[0] == "inventory"]
+    assert {call.machine for call in inventories} == {"a", "b"}
+    assert all("--no-content" in call.args for call in inventories)
+    listed = [
+        json_object(json_loads(call.stdout.decode()), "copies", NAME)
+        for call in inventories
+        if call.machine == "a"
+    ]
+    assert [(copy["tree"], copy["head"], copy["users"]) for copy in listed] == [("", "", None)]
+    assert "save-1" in work.pins(fleet.repo_b)[NAME]
+    seen.clear()
+    _ = fleet.run("sync")
+    assert not any("--no-content" in call.args for call in seen)
+
+
+def test_status_says_when_each_machines_timer_last_ran_and_names_a_dead_one(
+    fleet: Fleet,
+) -> None:
+    def timers() -> dict[str, tuple[object, object]]:
+        _, document = fleet.run("status")
+        return {
+            name: (entry["timer"], entry["timer_stale"])
+            for name, entry in _machines(document).items()
+        }
+
+    assert timers() == {"a": ("timer never ran", True), "b": ("timer never ran", True)}
+    assert fleet.run("sync", "--timer", "--dry-run")[0] == 0
+    assert timers()["a"] == ("timer never ran", True)
+    assert fleet.run("sync", "--timer")[0] == 0
+    ran = fleet.repo_b / ".work" / work.FLEET / fleet_sync.TIMER_RAN
+    _ = _write(ran, "")
+    past = time.time() - 39 * 86400
+    os.utime(ran, (past, past))
+    assert timers() == {"a": ("timer ran 0 min ago", False), "b": ("timer ran 39 days ago", True)}
+    _ = fleet.capsys.readouterr()
+    assert fleet_sync.main(["status", "--remote-scripts", SCRIPTS]) == 0
+    assert fleet.capsys.readouterr().out.count("TIMER NOT RUNNING") == 1
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((), 1),
+        (("--pins-only",), 1),
+        (("--main-only",), 1),
+        (("--timer",), 0),
+    ],
+    ids=[
+        "full",
+        "pins-only",
+        "main-only",
+        "timer",
+    ],
+)
+def test_a_sync_that_leaves_an_online_fleet_machine_out_says_so_and_exits_1(
+    fleet: Fleet,
+    flags: tuple[str, ...],
+    expected: int,
+) -> None:
+    """A device no row names (``phone``) is no fleet machine, so it is never one left out."""
+    fleet.peer("phone", None, os_name="iOS")
+    with fleet_sync.holding(fleet.repo_b):
+        code, document = fleet.run("sync", *flags)
+    assert code == expected, document
+    left_out = [row for row in _results(document) if row[1] == "machine"]
+    skipped = [("skip", "machine", "another fleet_sync run holds its lock")]
+    assert left_out == (skipped if expected else [])
+
+
 def test_a_peer_without_tombstone_ids_gets_the_full_exchange_and_both_sides_still_converge(
     fleet: Fleet,
     monkeypatch: pytest.MonkeyPatch,
@@ -4594,10 +4672,22 @@ def test_the_macos_schedule_is_a_launchd_agent_running_sync_timer(tmp_path: Path
     assert agent["StartInterval"] == 120
     assert agent["WorkingDirectory"] == str(fleet_sync.REPO_ROOT)
     assert agent["StandardOutPath"] == str(fleet_sync.REPO_ROOT / ".work" / "fleet-pins.log")
-    commands = fleet_sync.schedule_commands(files, "darwin")
-    assert [command[:2] for command in commands] == [
-        ["launchctl", "bootout"],
-        ["launchctl", "bootstrap"],
+    # The user's own domain, which a restarted Mac has with nobody logged in; the desktop
+    # login's is only left, for a timer an older install loaded there.
+    assert agent["LimitLoadToSessionType"] == "Background"
+    uid = os.getuid()
+    assert fleet_sync.schedule_commands(files, "darwin") == [
+        [
+            "launchctl",
+            action,
+            domain,
+            str(path),
+        ]
+        for action, domain in (
+            ("bootout", f"gui/{uid}"),
+            ("bootout", f"user/{uid}"),
+            ("bootstrap", f"user/{uid}"),
+        )
     ]
 
 

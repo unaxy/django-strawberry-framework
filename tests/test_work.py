@@ -3350,8 +3350,84 @@ def test_gc_removes_only_what_is_finished(repo: Path, capsys: pytest.CaptureFixt
     assert live.is_dir()
     assert running.is_dir()
     assert not (trash / "spike-dead-1-999999").exists()
-    assert set(_pins(repo)) == {"build-live", "bench-saved", "spike-gone"}
+    assert set(_pins(repo)) == {"build-live", "bench-saved"}
     assert work.worktree_entries(repo) == []
+
+
+def test_gc_of_a_gone_worktree_leaves_the_tombstone_that_removes_its_replicas(
+    repo: Path,
+) -> None:
+    gone = _new("spike-gone", "--worktree")
+    note = dict(work.locate(repo, "spike-gone").note)
+    work.delete_tree(gone)
+    assert work.main(["gc", "--dry-run"]) == 0
+    assert work.tombstones(repo) == []
+    assert work.main(["gc"]) == 0
+    [grave] = work.tombstones(repo)
+    assert grave.buries("spike-gone", {**note, "replica": "true"})
+    assert grave.dropped_pins == (("start", note["start"]),)
+    assert not (repo / ".work" / "names" / "spike-gone").exists()
+
+
+@pytest.mark.parametrize("form", [(), ("--worktree",)], ids=["clone", "worktree"])
+def test_an_rm_killed_while_it_deletes_has_already_recorded_the_removal(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    form: tuple[str, ...],
+) -> None:
+    """Deleting takes seconds, so it comes last: only the trash entry is left, for ``gc``."""
+    path = _new("spike-killed", *form)
+    note = dict(work.locate(repo, "spike-killed").note)
+    real = work.delete_tree
+
+    def killed(target: Path) -> None:
+        if target.parent.name == "trash":
+            raise KeyboardInterrupt
+        real(target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(work, "delete_tree", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _ = work.main(["rm", "spike-killed"])
+    [grave] = work.tombstones(repo)
+    assert grave.buries("spike-killed", {**note, "replica": "true"})
+    assert not path.exists()
+    assert "spike-killed" not in work.discover(repo)
+    assert not (repo / ".work" / "names" / "spike-killed").exists()
+    trash = repo / ".work" / "trash"
+    assert len(list(trash.iterdir())) == 1
+    assert work.main(["gc"]) == 0
+    assert list(trash.iterdir()) == []
+
+
+def test_grave_moments_reads_a_record_once_and_again_only_when_its_file_changed(
+    repo: Path,
+) -> None:
+    for name in ("spike-one", "spike-two"):
+        _ = _new(name)
+        assert work.main(["rm", name]) == 0
+    read: list[str] = []
+
+    def reading(root: Path, file_name: str) -> work.Tombstone | None:
+        read.append(file_name)
+        return work.read_tombstone(root, file_name)
+
+    def moments() -> tuple[dict[str, float], list[str]]:
+        read.clear()
+        return work.grave_moments(repo, work.TOMBSTONES, reading), sorted(read)
+
+    listed = {grave.file_name: grave.removed_at for grave in work.tombstones(repo)}
+    names = sorted(listed)
+    assert moments() == (listed, names)
+    assert moments() == (listed, [])
+    broken, kept = names
+    _ = (repo / ".work" / work.TOMBSTONES / broken).write_text("{", encoding="utf-8")
+    assert moments() == ({kept: listed[kept]}, [broken])
+    (repo / ".work" / work.TOMBSTONES / broken).unlink()
+    assert moments() == ({kept: listed[kept]}, [])
+    cache = repo / ".work" / work.FLEET / f"moments-{work.TOMBSTONES}.json"
+    _ = cache.write_text("not json", encoding="utf-8")
+    assert moments() == ({kept: listed[kept]}, [kept])
 
 
 def test_rm_on_the_home_leaves_a_tombstone_of_this_copy_and_off_the_home_none(

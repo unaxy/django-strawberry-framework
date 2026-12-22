@@ -125,6 +125,10 @@ SSH_CONFIG_TIMEOUT = 10
 #: Names this machine instead of its hostname (module docstring, "Identity"): a hostname
 #: that is not its row's name, two fake machines on one host in the tests.
 MACHINE_ENV = "DSF_MACHINE_ID"
+#: The launchd session a fleet timer's agent loads in (its plist's ``LimitLoadToSessionType``):
+#: the user's own ``user/<uid>`` domain, which an ssh login starts too. The ``gui/<uid>`` domain
+#: exists only once someone logs in at the Mac, so an agent there stays dead after a restart.
+LAUNCHD_SESSION = "Background"
 
 # ``json.loads`` returns ``Any``; this alias hands callers an ``object`` to narrow.
 _loads: Callable[[str], object] = json.loads
@@ -510,6 +514,29 @@ def reached_as(host: str, listed: Sequence[Machine]) -> Machine | None:
         ),
         None,
     )
+
+
+# -- timers -------------------------------------------------------------------------------
+
+
+def launchd_load(plists: Sequence[Path]) -> list[list[str]]:
+    """Return the ``launchctl`` commands that (re)load the timer agents ``plists``.
+
+    Each leaves the ``gui/<uid>`` domain (where an older install loaded it) and the
+    ``user/<uid>`` one, then loads in the latter (:data:`LAUNCHD_SESSION`). A ``bootout`` of an
+    agent that is not loaded fails: the caller ignores its status.
+    """
+    uid = os.getuid()
+    return [
+        [
+            "launchctl",
+            action,
+            f"{domain}/{uid}",
+            str(plist),
+        ]
+        for plist in plists
+        for action, domain in (("bootout", "gui"), ("bootout", "user"), ("bootstrap", "user"))
+    ]
 
 
 # -- ssh ----------------------------------------------------------------------------------

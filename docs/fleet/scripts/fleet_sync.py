@@ -196,7 +196,10 @@ two other machines hold is reported, for their own runs)
     ``tombstone-ids`` feature (an older script) gets the inventory, imports and no
     export call it knows: it sends every body, the run sends it a body list. The timer's
     and ``--pins-only``'s inventories carry no evidence listing either (``--no-evidence``,
-    the same feature).
+    the same feature) and read no copy's content (``--no-content``, the
+    ``inventory-no-content`` feature). Each machine keeps its records' ids and moments in
+    ``.work/fleet/moments-*.json`` (``work.grave_moments``), so a listing parses only the
+    records it has not listed before.
 
     Evidence tombstones: ``.work/evidence-tombstones/<stem>@<digest>.json``, written
     only by ``work.py rm --evidence`` (never on a replica) and ``work.py evidence-rm``: the
@@ -313,7 +316,8 @@ Commands
         Read-only: machines found, qualified or why not; per copy its home, its
         replicas with freshness (``fresh``, ``stale``, ``changed``, ``syncing``)
         and conflicts; main ahead or behind per machine (commits a peer has and
-        this machine lacks read ``unknown`` until a sync fetches them).
+        this machine lacks read ``unknown`` until a sync fetches them); when each machine's
+        timer last ran, ``TIMER NOT RUNNING`` under one that has not for half an hour.
     ``sync [--dry-run] [--machine M]... [--copy NAME]... [--main-only | --pins-only | --timer]``
         Sync with every qualifying peer (or those ``--machine`` names: a row
         name, ssh alias or machine name). ``--copy`` limits the run to those copies
@@ -353,7 +357,8 @@ Commands
     ``schedule [--every SECONDS] [--install]``
         Print this machine's timer for ``sync --timer --json`` every
         ``--every`` seconds (default 120, at least 30): a launchd agent on macOS,
-        a systemd user service and timer on Linux, each logging to the checkout's
+        in the user's own launchd domain (no login at the Mac needed after a restart, once
+        one ssh login reaches it), a systemd user service and timer on Linux, each logging to the checkout's
         ``.work/fleet-pins.log``. Each start is put off a random 0 to 30 seconds
         (``SCHEDULE_JITTER``) so the fleet's timers never start in lockstep: the
         systemd timer's ``RandomizedDelaySec=30s`` with ``AccuracySec=1s``, and in the
@@ -368,7 +373,8 @@ Commands
     ``handoff <name> [--to M] [--force-offline-home]``
         Move a copy's home (above).
     ``--json`` on each prints one document for agents. Exit codes: ``0`` synced
-    or clean, ``1`` a conflict or skipped work, ``2`` bad setup (no Tailscale, an
+    or clean, ``1`` a conflict or skipped work (an online fleet machine left out of a ``sync``
+    included: busy, unreachable or stopped), ``2`` bad setup (no Tailscale, an
     unreadable machine list, a checkout outside ``~/projects``, Windows here, and
     for ``sync``, ``fetch-pins`` and ``handoff`` a host no row names).
 
@@ -553,7 +559,14 @@ IDS_FEATURE = "tombstone-ids"
 #: ``evidence-links`` and the inventory's ``links``: an evidence symlink travels as a link
 #: through the agents, never through rsync (:func:`sync_evidence`).
 LINKS_FEATURE = "evidence-links"
-FEATURES = (EVIDENCE_FEATURE, IDS_FEATURE, LINKS_FEATURE)
+#: ``inventory --no-content``: copies without their content, for a run that plans no replica.
+NO_CONTENT_FEATURE = "inventory-no-content"
+FEATURES = (
+    EVIDENCE_FEATURE,
+    IDS_FEATURE,
+    LINKS_FEATURE,
+    NO_CONTENT_FEATURE,
+)
 CALL_TIMEOUT = 600.0
 PROBE_TIMEOUT = 60.0
 #: Seconds a peer's ``hold`` may take to print its token.
@@ -580,6 +593,12 @@ FETCH_TIMEOUT = 600.0
 TIMER_LOCK_WAIT = 60.0
 #: Seconds between two tries for ``.work/fleet.lock`` while a wait lasts.
 LOCK_POLL = 1.0
+#: The file under ``.work/fleet/`` a ``--timer`` run touches as it ends: this machine's timer
+#: is alive.
+TIMER_RAN = "timer-ran"
+#: Seconds after its latest run a timer counts as dead: past any run's
+#: :data:`SCHEDULE_TIME_LIMIT` and a few skipped ticks.
+TIMER_STALE = 1800.0
 
 #: The wrapper a peer runs: find the checkout and its scripts, then the agent.
 REMOTE_WRAPPER = """\
@@ -833,6 +852,18 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def timer_age(repo: Path) -> float:
+    """Return the seconds since this machine's last ``--timer`` run ended, ``-1`` when none did.
+
+    By this machine's own clock on both ends, so a peer's clock changes nothing.
+    """
+    try:
+        ran = (work.work_dir(repo) / work.FLEET / TIMER_RAN).stat().st_mtime
+    except FileNotFoundError:
+        return -1.0
+    return max(time.time() - ran, 0.0)
+
+
 def agent_probe(repo: Path) -> dict[str, object]:
     """Return what qualifies this machine: identity, checkout, main, locks, tools."""
     roots = _git_runner.run_git(repo, "rev-list", "--max-parents=0", "HEAD").stdout.split()
@@ -853,6 +884,7 @@ def agent_probe(repo: Path) -> dict[str, object]:
         "python": ".".join(str(part) for part in sys.version_info[:3]),
         "stopped": stop_reason(repo),
         "features": list(FEATURES),
+        "timer_age": timer_age(repo),
     }
 
 
@@ -860,8 +892,12 @@ def _stem(name: str) -> str:
     return work.stem_of(name)
 
 
-def copy_record(repo: Path, copy: work.Copy) -> dict[str, object]:
+def copy_record(repo: Path, copy: work.Copy, *, content: bool = True) -> dict[str, object]:
     """Return what a sync needs to know of one copy: home, replica state, content, users.
+
+    Without ``content`` nothing that reads the working files or the process table is asked
+    (seconds per copy): ``head``, ``tree``, ``refs`` and ``doubts`` are empty, ``users`` unknown
+    and a replica reads as ``changed``, so a plan made from such a record writes to no copy.
 
     The carried note always holds ``work.PINS_NOTE``: for a note older than the key, the pins
     ``work.legacy_pins`` attributes to the copy from this machine's pins.
@@ -877,7 +913,7 @@ def copy_record(repo: Path, copy: work.Copy) -> dict[str, object]:
         "syncing": note.get("syncing") == "true",
         "syncedtree": note.get("syncedtree", ""),
         "syncedhead": note.get("syncedhead", ""),
-        "changed": False,
+        "changed": not content and work.is_replica(note),
         "doubts": {},
         "note": {key: carried[key] for key in NOTE_CARRIED if key in carried},
         "head": "",
@@ -898,7 +934,7 @@ def copy_record(repo: Path, copy: work.Copy) -> dict[str, object]:
         record.update(problem="an unregistered folder (no work.py note)", ignored=True)
     elif not copy.healthy:
         record["problem"] = "its .git is missing or broken (work.py repair)"
-    else:
+    elif content:
         record["head"] = head = work._head(copy.path)
         try:
             record["tree"] = tree = work.content_tree(copy.path)
@@ -919,6 +955,7 @@ def agent_inventory(
     *,
     ids: bool = False,
     evidence: bool = True,
+    content: bool = True,
 ) -> dict[str, object]:
     """Return every copy (or those ``names``), their pins, evidence and tombstones.
 
@@ -930,12 +967,12 @@ def agent_inventory(
     each kind of tombstone is ``{file name: removedat}`` (its body comes from
     ``tombstones-export``, by id), so the answer's size never grows with the files a record
     lists; without ``evidence`` the evidence listing is ``{}`` (a run that carries no
-    evidence file).
+    evidence file); without ``content`` each copy is listed as :func:`copy_record` does then.
     """
     work.check_layout(repo)
     wanted = set(names)
     copies = {
-        name: copy_record(repo, copy)
+        name: copy_record(repo, copy, content=content)
         for name, copy in work.discover(repo).items()
         if copy.form != "pins" and (not wanted or name in wanted)
     }
@@ -957,17 +994,36 @@ def agent_inventory(
                 listed[folder.name], targets = work.evidence_listing(folder)
                 if targets:
                     links[folder.name] = targets
-    held = [
-        tombstone for tombstone in work.tombstones(repo) if not wanted or tombstone.name in wanted
-    ]
-    evidence_held = [
-        grave for grave in work.evidence_tombstones(repo) if not wanted or grave.stem in stems
-    ]
-    graves: object = [tombstone.as_json() for tombstone in held]
-    evidence_graves: object = [grave.as_json() for grave in evidence_held]
     if ids:
-        graves = {tombstone.file_name: tombstone.removed_at for tombstone in held}
-        evidence_graves = {grave.file_name: grave.removed_at for grave in evidence_held}
+        graves: object = {
+            key: moment
+            for key, moment in work.grave_moments(
+                repo,
+                work.TOMBSTONES,
+                work.read_tombstone,
+            ).items()
+            if not wanted or _record_key(key) in wanted
+        }
+        evidence_graves: object = {
+            key: moment
+            for key, moment in work.grave_moments(
+                repo,
+                work.EVIDENCE_GRAVES,
+                work.read_evidence_tombstone,
+            ).items()
+            if not wanted or _record_key(key) in stems
+        }
+    else:
+        graves = [
+            tombstone.as_json()
+            for tombstone in work.tombstones(repo)
+            if not wanted or tombstone.name in wanted
+        ]
+        evidence_graves = [
+            grave.as_json()
+            for grave in work.evidence_tombstones(repo)
+            if not wanted or grave.stem in stems
+        ]
     return {
         "copies": copies,
         "pins": pin_map,
@@ -2326,7 +2382,13 @@ def _agent_output(repo: Path, args: _Args) -> dict[str, object] | bytes:
     if operation == "probe":
         return agent_probe(repo)
     if operation == "inventory":
-        return agent_inventory(repo, args.copy, ids=args.ids, evidence=not args.no_evidence)
+        return agent_inventory(
+            repo,
+            args.copy,
+            ids=args.ids,
+            evidence=not args.no_evidence,
+            content=not args.no_content,
+        )
     if operation == "tombstones-export":
         return agent_tombstones_export(repo, sys.stdin.buffer.read())
     if operation in {"prepare", "finish"}:
@@ -2654,10 +2716,31 @@ class Probe:
     rsync: str
     stopped: str = ""
     features: tuple[str, ...] = ()
+    #: Seconds since its last ``--timer`` run (:func:`timer_age`); ``None`` from an older script.
+    timer_age: float | None = None
+
+    @property
+    def timer(self) -> str:
+        """Return when its save-sync timer last ran, in words; ``""`` from an older script."""
+        if self.timer_age is None:
+            return ""
+        if self.timer_age < 0:
+            return "timer never ran"
+        minutes = int(self.timer_age // 60)
+        if minutes < 120:
+            return f"timer ran {minutes} min ago"
+        hours = minutes // 60
+        return f"timer ran {hours} h ago" if hours < 48 else f"timer ran {hours // 24} days ago"
+
+    @property
+    def timer_stale(self) -> bool:
+        """Return whether its timer is known not to run (:data:`TIMER_STALE`)."""
+        return self.timer_age is not None and not 0 <= self.timer_age <= TIMER_STALE
 
     @classmethod
     def parse(cls, answer: Mapping[str, object]) -> Probe:
         """Return the probe an agent's JSON answer describes."""
+        age = answer.get("timer_age")
         return cls(
             id=_string(answer, "id"),
             os=_string(answer, "os"),
@@ -2672,6 +2755,7 @@ class Probe:
             rsync=_string(answer, "rsync"),
             stopped=_string(answer, "stopped"),
             features=tuple(_strings(answer.get("features"))),
+            timer_age=float(age) if isinstance(age, (int, float)) else None,
         )
 
 
@@ -3172,12 +3256,15 @@ class Inventory:
         names: Sequence[str],
         *,
         evidence: bool = True,
+        content: bool = True,
     ) -> Inventory:
         """Ask ``endpoint`` for its inventory, held to ``names`` when given (:meth:`only`).
 
         An endpoint with :data:`IDS_FEATURE` lists its tombstones by id (bodies stay there
         until :func:`with_graves` asks for one) and, without ``evidence``, no evidence
-        listing; an older one answers with every body and its whole listing.
+        listing; an older one answers with every body and its whole listing. Without
+        ``content`` (a run that plans no replica) an endpoint with :data:`NO_CONTENT_FEATURE`
+        reads no copy's working files.
         """
         args = ["inventory"]
         for name in names:
@@ -3187,6 +3274,8 @@ class Inventory:
             args.append("--ids")
             if not evidence:
                 args.append("--no-evidence")
+            if not content and NO_CONTENT_FEATURE in endpoint.features:
+                args.append("--no-content")
         answer = endpoint.call(*args)
         listing: dict[str, dict[str, tuple[int, int]]] = {}
         for stem, files in _object(answer.get("evidence")).items():
@@ -4866,8 +4955,8 @@ def sync_pins_with_peer(
             mine, theirs = with_graves(
                 (mine_end, their_end),
                 (
-                    Inventory.read(mine_end, args.copy, evidence=False),
-                    Inventory.read(their_end, args.copy, evidence=False),
+                    Inventory.read(mine_end, args.copy, evidence=False, content=False),
+                    Inventory.read(their_end, args.copy, evidence=False, content=False),
                 ),
                 carry=not args.dry_run,
             )
@@ -5060,6 +5149,9 @@ def machine_rows(here: Machine, others: Sequence[Machine]) -> list[dict[str, obj
             "reason": machine.reason,
             "listed": bool(machine.row),
         }
+        if machine.probe is not None and machine.probe.timer:
+            entry["timer"] = machine.probe.timer
+            entry["timer_stale"] = machine.probe.timer_stale
         if machine.qualified and not machine.row:
             entry["suggested_row"] = machine.suggested_row()
         entries.append(entry)
@@ -5080,7 +5172,13 @@ def _render(document: Mapping[str, object], *, as_json: bool) -> None:
             if entry.get("qualified") is True
             else f"not synced: {_string(entry, 'reason')}"
         )
-        print(f"  {_string(entry, 'machine'):<22} {where:<24} {state}")
+        timer = _string(entry, "timer")
+        print(
+            f"  {_string(entry, 'machine'):<22} {where:<24} {state}"
+            + (f"; {timer}" if timer else ""),
+        )
+        if entry.get("timer_stale") is True:
+            print("    TIMER NOT RUNNING: run `fleet_sync.py schedule --install` there")
         if "suggested_row" in entry:
             print(f"    not in machines.json; suggested row: {json.dumps(entry['suggested_row'])}")
     for section in ("copies", "rows"):
@@ -5178,7 +5276,12 @@ def copy_overview(inventories: Mapping[str, Inventory]) -> list[dict[str, object
 
 
 def cmd_sync(args: _Args) -> int:
-    """Sync with every qualifying peer."""
+    """Sync with every qualifying peer.
+
+    An online fleet machine left out (its lock held, unreachable, stopped) is a ``skip`` row,
+    so the run exits 1; a tailnet device no row names is not one, unless ``--machine`` asked
+    for it. A ``--timer`` run leaves both to the machine list and its next tick.
+    """
     here, others = find_machines(args.remote_scripts, args.machine, member=True)
     rows = [
         Row(
@@ -5188,7 +5291,7 @@ def cmd_sync(args: _Args) -> int:
             machine.reason,
         )
         for machine in others
-        if machine.reason and args.machine
+        if machine.reason and (args.machine or (machine.row and not args.timer))
     ]
     peers = [machine for machine in others if machine.qualified]
     for machine in peers:
@@ -5226,6 +5329,7 @@ def timer_run(here: Machine, others: Sequence[Machine], args: _Args) -> list[Row
     under ``.work/land.lock`` and :func:`fast_forward`'s guards, and reads each peer's main from
     its probe and a fetch into this repository's objects (no hold, no ref), so it runs whoever
     holds a lock, and takes a peer whose probe disqualified it only for a held lock too.
+    A run that ends touches :data:`TIMER_RAN`, which ``status`` reads on every machine.
     """
     rows: list[Row] = []
     lock = contextlib.nullcontext("") if args.dry_run else holding(REPO_ROOT, TIMER_LOCK_WAIT)
@@ -5246,6 +5350,8 @@ def timer_run(here: Machine, others: Sequence[Machine], args: _Args) -> list[Row
     if not args.copy:
         mains = [machine for machine in others if machine.qualified or machine.busy]
         rows += sync_main(mains, dry_run=args.dry_run, timer=True)
+    if not args.dry_run:
+        (work._container(REPO_ROOT, work.FLEET, create=True) / TIMER_RAN).touch()
     return rows
 
 
@@ -5270,8 +5376,8 @@ def cmd_fetch_pins(args: _Args) -> int:
                     mine, theirs = with_graves(
                         (local, remote),
                         (
-                            Inventory.read(local, [args.name], evidence=False),
-                            Inventory.read(remote, [args.name], evidence=False),
+                            Inventory.read(local, [args.name], evidence=False, content=False),
+                            Inventory.read(remote, [args.name], evidence=False, content=False),
                         ),
                     )
                     rows += _unasked_rows(remote, theirs)
@@ -5384,7 +5490,8 @@ def schedule_line(jitter: int = 0) -> str:
 def schedule_files(home: Path, every: int, platform: str = sys.platform) -> dict[Path, str]:
     """Return the timer files that run ``sync --timer --json`` every ``every`` seconds.
 
-    A launchd agent on macOS, a systemd user service and timer on Linux; each runs the
+    A launchd agent on macOS (in the session ``fleet.LAUNCHD_SESSION``, so a restarted Mac
+    needs no login), a systemd user service and timer on Linux; each runs the
     checkout's ``.venv`` Python from the checkout and appends to ``.work/fleet-pins.log``;
     only the timer file itself sits outside the checkout, where the OS reads it. Each start
     is put off a random 0 to :data:`SCHEDULE_JITTER` seconds: launchd has no jitter of its
@@ -5401,6 +5508,7 @@ def schedule_files(home: Path, every: int, platform: str = sys.platform) -> dict
         command = ["/bin/sh", "-c", schedule_line(SCHEDULE_JITTER)]
         agent = {
             "Label": SCHEDULE_LABEL,
+            "LimitLoadToSessionType": fleet.LAUNCHD_SESSION,
             "ProgramArguments": command,
             "WorkingDirectory": str(REPO_ROOT),
             "StartInterval": every,
@@ -5439,22 +5547,7 @@ def schedule_files(home: Path, every: int, platform: str = sys.platform) -> dict
 def schedule_commands(files: Mapping[Path, str], platform: str = sys.platform) -> list[list[str]]:
     """Return the commands that (re)load ``files``' timer."""
     if platform == "darwin":
-        domain = f"gui/{os.getuid()}"
-        plist = str(next(iter(files)))
-        return [
-            [
-                "launchctl",
-                "bootout",
-                domain,
-                plist,
-            ],
-            [
-                "launchctl",
-                "bootstrap",
-                domain,
-                plist,
-            ],
-        ]
+        return fleet.launchd_load(list(files))
     return [
         ["systemctl", "--user", "daemon-reload"],
         [
@@ -5825,6 +5918,7 @@ class _Args(argparse.Namespace):
     pin: list[str]
     ids: bool
     no_evidence: bool
+    no_content: bool
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -5941,6 +6035,7 @@ def build_parser() -> argparse.ArgumentParser:
     _ = agent.add_argument("--pin", action="append", default=[], help="a pin asked for: REF=OID")
     _ = agent.add_argument("--ids", action="store_true", help="tombstones as ids alone")
     _ = agent.add_argument("--no-evidence", action="store_true", help="no evidence listing")
+    _ = agent.add_argument("--no-content", action="store_true", help="no copy's content")
     return parser
 
 

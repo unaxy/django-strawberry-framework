@@ -381,11 +381,12 @@ Commands
         moves nothing, and exits ``1`` when the commit would refuse.
     ``rm <name> [--discard] [--drop-saves] [--evidence]``
         Remove one copy: move it into ``.work/trash/`` (one rename, which a
-        running process holding a file refuses on Windows), then delete it,
-        granting the owner ``rwx`` on its folders (never a file's mode, which a
+        running process holding a file refuses on Windows), record the removal
+        (its tombstone, metadata, pins and claim), and delete it last, so an
+        ``rm`` killed while deleting is complete but for the trash entry ``gc``
+        clears; the delete grants the owner ``rwx`` on its folders (never a file's mode, which a
         hard link shares outside ``.work``; on Windows a read-only file with no
-        other link gets its write bit), drop its worktree metadata, its start pin
-        and its name claim. Files git ignores in the copy are not content:
+        other link gets its write bit). Files git ignores in the copy are not content:
         ``rm`` and ``gc`` delete them without a refusal. Refused for an unsafe path (above), a copy a process
         has its current directory in or one the process census cannot vouch
         for, a copy modified in the last 10 minutes and after its last save or
@@ -461,7 +462,8 @@ Commands
         landing as ``land`` reads one) whose ``landed`` pin, attributed as
         ``land`` attributes it, the shared ``HEAD`` holds (each ``rm`` refusal
         still applies), worktree
-        metadata of this script's copies whose folder is gone, start and
+        metadata of this script's copies whose folder is gone (removed as by
+        ``rm``, tombstone included), start and
         landed pins of names with no copy left once the shared ``HEAD`` holds
         them, ``.work/trash/`` entries whose ``rm`` is no longer running (a
         ``-kept`` entry once 7 days have passed), tombstones older than 30
@@ -1156,6 +1158,53 @@ def read_tombstone(repo: Path, file_name: str) -> Tombstone | None:
     """
     tombstone = Tombstone.parse(_record_text(work_dir(repo) / TOMBSTONES, file_name))
     return tombstone if tombstone is not None and tombstone.file_name == file_name else None
+
+
+def grave_moments(
+    repo: Path,
+    folder_name: str,
+    read: Callable[[Path, str], Tombstone | EvidenceTombstone | None],
+) -> dict[str, float]:
+    """Return ``{file name: removedat}`` of every readable record in ``.work/<folder_name>``.
+
+    ``read`` (:func:`read_tombstone`, :func:`read_evidence_tombstone`) parses and checks a
+    record once: a record never changes under its name, so its moment is kept in
+    ``.work/fleet/moments-<folder_name>.json`` and read again only when the file's size or
+    mtime differs. An evidence record lists every file it deleted (tens of MB for one), and
+    the fleet timer lists all records on both machines of every pair, every two minutes.
+    The kept file is a cache: missing, unreadable or unwritable, the records are read.
+    """
+    folder = work_dir(repo) / folder_name
+    if not folder.is_dir():
+        return {}
+    cache = work_dir(repo) / FLEET / f"moments-{folder_name}.json"
+    try:
+        document = _loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        document = None
+    known = document if fleet.is_json_object(document) else {}
+    kept: dict[str, list[float]] = {}
+    for path in sorted(folder.glob("*.json")):
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        state = [info.st_size, info.st_mtime_ns]
+        entry = known.get(path.name)
+        moment = None
+        if fleet.is_json_array(entry) and len(entry) == 3 and entry[:2] == state:
+            moment = record_moment(entry[2])
+        if moment is None:
+            grave = read(repo, path.name)
+            moment = None if grave is None else grave.removed_at
+        if moment is not None:
+            kept[path.name] = [*state, moment]
+    if kept != known:
+        with contextlib.suppress(OSError):
+            staged = _container(repo, FLEET, create=True) / f".{cache.name}.{_token()}"
+            _ = staged.write_text(json.dumps(kept), encoding="utf-8")
+            _ = staged.replace(cache)
+    return {name: entry[2] for name, entry in kept.items()}
 
 
 def past_retention(removed_at: float, retention: float, now: float | None = None) -> bool:
@@ -6733,7 +6782,7 @@ def remove(
     if reasons:
         msg = f"{copy.name}: not removed: " + "; ".join(reasons)
         raise WorkError(msg)
-    undeleted: str | None = None
+    trash: Path | None = None
     keep_in_trash = keep_in_trash or is_replica(copy.note)
     if copy.path is not None and copy.present:
         trash = _trash_path(repo, copy.name, kept=keep_in_trash)
@@ -6747,13 +6796,6 @@ def remove(
             # git finds the worktree by the path its metadata records, so the moved folder
             # is still the one unlocked.
             _ = _git_runner.run_git(repo, "worktree", "unlock", str(copy.path))
-        try:
-            if not keep_in_trash:
-                delete_tree(trash)
-        except OSError as error:
-            undeleted = (
-                f"cannot delete {trash}: {error.strerror or error}; it stays in .work/trash"
-            )
     held = pins(repo).get(copy.name, {})
     wanted = {leaf: sha for leaf, sha in held.items() if leaf == START_PIN or drop_saves}
     kept = {} if copy.form == "pins" else foreign_pins(attributed_note(repo, copy.note), wanted)
@@ -6766,9 +6808,17 @@ def remove(
     buried = drop_buried_pins(repo, copy.name)
     kept = {leaf: sha for leaf, sha in kept.items() if leaf not in buried}
     release_name(repo, copy.name)
-    if undeleted is not None:
-        msg = f"{copy.name}: removed, but {undeleted}" + kept_pins_note(copy.name, kept)
-        raise WorkError(msg)
+    if trash is not None and not keep_in_trash:
+        # Last, since it takes seconds: a removal killed here is recorded and whole, and `gc`
+        # deletes the trash entry it left.
+        try:
+            delete_tree(trash)
+        except OSError as error:
+            msg = (
+                f"{copy.name}: removed, but cannot delete {trash}: {error.strerror or error}; "
+                "it stays in .work/trash"
+            ) + kept_pins_note(copy.name, kept)
+            raise WorkError(msg) from error
     return kept
 
 
@@ -7298,11 +7348,14 @@ def _gc_gone_worktree(
     repo: Path,
     name: str,
     copy: Copy,
-    admin: Path,
     *,
     dry_run: bool,
 ) -> int:
-    """Prune a worktree whose folder is gone; return 1 when its ``HEAD`` keeps it."""
+    """Prune a worktree whose folder is gone; return 1 when its ``HEAD`` keeps it.
+
+    Through :func:`remove`, as ``rm`` does, so its home leaves the tombstone that removes the
+    replicas.
+    """
     reasons = removal_refusals(repo, copy, discard=False)
     if reasons:
         if dry_run:
@@ -7310,10 +7363,15 @@ def _gc_gone_worktree(
             return 0
         _say(f"{name}: not pruned: {'; '.join(reasons)}")
         return 1
-    print(f"{'would prune' if dry_run else 'pruned'} {name} (folder gone)")
-    if not dry_run:
-        delete_tree(admin)
-        release_name(repo, name)
+    if dry_run:
+        print(f"would prune {name} (folder gone)")
+        return 0
+    try:
+        kept = remove(repo, copy, discard=False, drop_saves=False)
+    except WorkError as error:
+        _say(str(error))
+        return 1
+    print(f"pruned {name} (folder gone){kept_pins_note(name, kept)}")
     return 0
 
 
@@ -7329,7 +7387,7 @@ def cmd_gc(args: _Args) -> int:
             _gc_pins(repo, name, dry_run=args.dry_run)
         elif not copy.present:
             if copy.form == "worktree" and copy.admin is not None and not copy.adopted:
-                status |= _gc_gone_worktree(repo, name, copy, copy.admin, dry_run=args.dry_run)
+                status |= _gc_gone_worktree(repo, name, copy, dry_run=args.dry_run)
         elif landing_recorded(copy) and not copy.adopted:
             if is_replica(copy.note) or home_of(copy.note) != machine_id():
                 print(f"keep {name}: a replica of {home_of(copy.note)}; fleet_sync.py removes it")

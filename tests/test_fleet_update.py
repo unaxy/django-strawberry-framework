@@ -1174,6 +1174,7 @@ def test_the_macos_schedule_is_a_daily_launchd_agent_logging_to_work(tmp_path: P
     ]
     assert agent["StandardOutPath"] == "/r/.work/fleet-update.log"
     assert "StartInterval" not in agent
+    assert agent["LimitLoadToSessionType"] == "Background"
     assert fleet_update.schedule_commands(files, "darwin")[-1][:2] == ["launchctl", "bootstrap"]
 
 

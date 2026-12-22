@@ -314,6 +314,11 @@ install:
 cd ~/projects/django-strawberry-framework && uv run python docs/fleet/scripts/fleet_update.py schedule --install
 ```
 
+On a Mac both this and the save-sync timer load in the user's own launchd domain (`user/<uid>`),
+not the desktop login's (`gui/<uid>`), which does not exist after a restart until someone logs in at
+the Mac. A Mac whose timers were installed before that needs both `schedule --install` commands
+once more; they unload the old ones.
+
 **By hand, once per Mac**: Codex is npm under nvm's default node everywhere. A Mac's older Codex
 (rio-air: npm with prefix `~/.local`; rio-mini: a standalone binary in `~/.local/bin`) shows as a
 `codex shadow` row naming the file and the command that removes it; run that command after `apply`
@@ -363,7 +368,8 @@ by hand:
    ```
 
 Check from another machine after a restart with nobody logged in: `tailscale status` lists the
-Mac as online and `ssh <mac> true` succeeds.
+Mac as online, `ssh <mac> true` succeeds, and `uv run python docs/fleet/scripts/fleet_sync.py`
+shows its timer ran within the last few minutes (`TIMER NOT RUNNING` names one that did not).
 
 <!-- LINK DEFINITIONS -->
 

@@ -116,7 +116,8 @@ Busy
 
 ``schedule``
     Two timers, as ``fleet_sync.py schedule`` builds its own: a launchd agent each on
-    macOS (``StartCalendarInterval``, missed runs fire on wake), systemd user units on Linux
+    macOS (in ``fleet.LAUNCHD_SESSION``, so a restarted Mac needs no login;
+    ``StartCalendarInterval``, missed runs fire on wake), systemd user units on Linux
     (``OnCalendar`` with ``Persistent=true``), running from the checkout's ``.venv`` Python
     ``apply`` daily at :data:`SCHEDULE_HOUR` and :data:`SCHEDULE_MINUTE` local time and
     ``apply --deferred`` hourly at :data:`RETRY_MINUTE` past the hour, each put off
@@ -2262,6 +2263,7 @@ def schedule_files(
         for label, _unit, action, calendar, _when in TIMERS:
             agent = {
                 "Label": label,
+                "LimitLoadToSessionType": fleet.LAUNCHD_SESSION,
                 "ProgramArguments": [
                     "/bin/sh",
                     "-c",
@@ -2310,26 +2312,7 @@ def schedule_commands(
 ) -> list[list[str]]:
     """Return the commands that (re)load ``files``' timers."""
     if platform_name == "darwin":
-        domain = f"gui/{os.getuid()}"
-        commands: list[list[str]] = []
-        for path in files:
-            commands.append(
-                [
-                    "launchctl",
-                    "bootout",
-                    domain,
-                    str(path),
-                ],
-            )
-            commands.append(
-                [
-                    "launchctl",
-                    "bootstrap",
-                    domain,
-                    str(path),
-                ],
-            )
-        return commands
+        return fleet.launchd_load(list(files))
     return [
         ["systemctl", "--user", "daemon-reload"],
         [
