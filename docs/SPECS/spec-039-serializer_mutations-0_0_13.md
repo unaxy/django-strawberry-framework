@@ -607,7 +607,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     `serializer.errors` onto the [`FieldError` envelope][glossary-fielderror-envelope]
     via a **dedicated recursive flattener** (`serializer_errors_to_field_errors`, dotted
     path `items.0.name`, DRF's `non_field_errors` / `NON_FIELD_ERRORS_KEY` bucket → the
-    `"__all__"` sentinel `036` defines at every level — NOT the one-level `036`
+    `"__all__"` sentinel `036` defines at every serializer level — NOT the one-level `036`
     `validation_error_to_field_errors`) and returns a null-object payload; **write** via
     `serializer.save()`, **wrapped by the shared `036` `save_or_field_errors` save-time
     mapper** (an `IntegrityError` or a Django `ValidationError` → envelope) over a savepointed
@@ -2272,8 +2272,10 @@ that produce nested errors. So [`rest_framework/resolvers.py`][rf-resolvers] own
 `036` mapper) with a **pinned path convention**: it walks the error tree depth-first,
 joining dict keys and list indices with `.` into a dotted path (`items.0.name`,
 `tags.2`); it normalizes DRF's `NON_FIELD_ERRORS_KEY` to the package's `"__all__"`
-sentinel at **every** level (a top-level `validate()` error → `"__all__"`; a nested
-non-field error → `<path>.__all__`); and it emits **one
+sentinel at **every serializer** level (a top-level `validate()` error → `"__all__"`; a nested
+non-field error → `<path>.__all__`), while the keys inside a JSON, dict or list input are the
+value's own and keep their spelling, so a `DictField(child=<serializer>)` member's non-field
+error stays `<path>.non_field_errors`; and it emits **one
 [`FieldError`][glossary-fielderror-envelope] per leaf path** with all leaf
 `ErrorDetail` values coerced to `str`. No nested structure is stringified into a single
 message, and **no child error is dropped** — the failure mode an ad-hoc `str(errors)`
@@ -3618,7 +3620,7 @@ The completion contract.
    `serializer.errors` maps onto the
    [`FieldError` envelope][glossary-fielderror-envelope] via the **dedicated recursive
    flattener** (`serializer_errors_to_field_errors`; dotted path `items.0.name`;
-   `non_field_errors` → `"__all__"` at every level; not the one-level `036` mapper); the
+   `non_field_errors` → `"__all__"` at every serializer level; not the one-level `036` mapper); the
    write is wrapped by the shared `036` `save_or_field_errors` mapper over a savepointed
    **value-preserving closure** (`serializer.save()` called once, its returned object captured for the
    re-fetch); a **save-time `ValidationError` is routed to the envelope by exception

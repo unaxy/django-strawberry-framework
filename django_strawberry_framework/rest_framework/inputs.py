@@ -602,9 +602,9 @@ def resolve_effective_serializer_fields(
     every field whose write lands on the row's primary key (``_writes_primary_key``):
     DRF's ``ModelSerializer.update`` would assign it and ``save()`` would update or
     insert a different row. A partial serializer skips an absent field, so the located
-    row keeps its key. The same fail-loud rule applies to naming one. ``None`` (a create,
-    or a nested serializer level, whose rows the consumer's own ``update()`` writes) keeps
-    the full writable basis.
+    row keeps its key. Naming one in ``fields`` raises; ``exclude`` accepts it, since the
+    update input already leaves it out. ``None`` (a create, or a nested serializer level,
+    whose rows the consumer's own ``update()`` writes) keeps the full writable basis.
     """
     discovered = get_serializer_for_schema(serializer_class) if field_map is None else field_map
     # Drop read-only + HiddenField: neither is an input field. ``read_only``

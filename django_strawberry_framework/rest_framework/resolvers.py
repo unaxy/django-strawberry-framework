@@ -73,7 +73,7 @@ The serializer-specific invariants this module owns:
   ``serializer.errors`` onto the ``FieldError`` envelope via the dedicated
   **recursive** ``serializer_errors_to_field_errors`` flattener (dotted path
   ``items.0.name``; DRF's ``non_field_errors`` / ``NON_FIELD_ERRORS_KEY`` bucket ->
-  the ``"__all__"`` sentinel at every level - NOT the one-level ``036``
+  the ``"__all__"`` sentinel at every serializer level - NOT the one-level ``036``
   ``validation_error_to_field_errors``), and returns a null-object payload. A
   validated date, datetime, time or duration the pinned alias cannot store (or, on
   PostgreSQL, read back), or a decimal past PostgreSQL ``numeric``'s format its column's
@@ -245,6 +245,7 @@ from .accessors import (
     bound_fields,
     child_relation_of,
     is_drf_field,
+    list_child_of,
     serializer_errors,
     validated_data_of,
 )
@@ -753,11 +754,7 @@ def _validation_tree(serializer: DRFField, *, path: str = "") -> Iterator[tuple[
     def _field_nodes(field: DRFField, field_path: str) -> Iterator[tuple[DRFField, str]]:
         yield field, f"{serializer_name}.{field_path}"
         if isinstance(field, serializers.ListSerializer):
-            # ``ListSerializer.__init__`` asserts a ``child``; drf-stubs keep the class-level None.
-            yield from _validation_tree(
-                require(read_attr(field, "child"), is_drf_field),
-                path=field_path,
-            )
+            yield from _validation_tree(list_child_of(field), path=field_path)
             return
         if isinstance(field, serializers.BaseSerializer):
             yield from _validation_tree(field, path=field_path)

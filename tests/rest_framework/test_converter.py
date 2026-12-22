@@ -441,7 +441,7 @@ def test_serializer_only_many_related_field_maps_to_id_list() -> None:
 
 
 def test_nested_serializer_field_raises() -> None:
-    """A nested ``Serializer`` field raises (the 036 nested-write non-goal)."""
+    """A nested ``Serializer`` field raises (a nested write is an explicit opt-in)."""
 
     class Inner(serializers.Serializer[object]):
         x = serializers.CharField()

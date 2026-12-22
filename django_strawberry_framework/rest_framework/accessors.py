@@ -2,13 +2,13 @@
 
 djangorestframework-stubs spells ``Serializer.fields`` (a ``BindingDict`` over a
 bare ``Field``), ``Serializer._declared_fields``, ``Serializer.get_fields()``,
-``ManyRelatedField.child_relation``, ``ListField.child`` and ``Serializer.errors``
-(a bare ``ReturnDict``) with
-unparametrized generics, so every direct read is partially Unknown to the type
-checker. Each read is spelled here once, under the all-``Any`` parametrization the
-package's ``DRFField`` alias already uses (DRF's stub generics are invariant, so it
-is the one form every field takes), and the package and its tests go through these
-functions instead of the attribute.
+``ManyRelatedField.child_relation``, ``ListField.child``, ``ListSerializer.child``
+and ``Serializer.errors`` (a bare ``ReturnDict``) with unparametrized generics, so
+every direct read is partially Unknown to the type checker. Each read is spelled
+here once, under the all-``Any`` parametrization the package's ``DRFField`` alias
+already uses (DRF's stub generics are invariant, so it is the one form every field
+takes). Package code reads them through these functions, except where it probes for
+a ``child`` or ``child_relation`` the field may not have.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def bound_fields(serializer: DRFSerializer) -> Mapping[str, DRFField]:
 
 
 def declared_fields_of(serializer_class: type[DRFSerializer]) -> Mapping[str, DRFField]:
-    """Return ``serializer_class._declared_fields``: the fields its class body declares."""
+    """Return ``serializer_class._declared_fields``: its declared fields, inherited ones included."""
     # basedpyright: drf-stubs types ``_declared_fields`` as ``dict[str, Field]`` over the bare
     # generic ``Field``, so the read is partially Unknown
     return serializer_class._declared_fields  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
@@ -79,8 +79,8 @@ def child_relation_of(field: serializers.ManyRelatedField) -> DRFRelatedField:
     return field.child_relation  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
 
 
-def list_child_of(field: serializers.ListField) -> DRFField:
-    """Return ``field.child``: the field each element of a ``ListField`` is validated by."""
+def list_child_of(field: serializers.ListField | DRFBaseSerializer) -> DRFField:
+    """Return ``field.child``: what each element of a ``ListField`` / ``ListSerializer`` is validated by."""
     return require(read_attr(field, "child"), is_drf_field)
 
 

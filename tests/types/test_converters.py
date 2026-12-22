@@ -14,19 +14,18 @@ delegation rows. Primary-type relation resolution over HTTP lives in
 Native HTTP consumer declarations and real unsaved PostgreSQL containers live in
 ``examples/fakeshop/test_query/test_converter_outputs_api.py``. Private annotation
 identities, class-construction refusals, optional-import sentinels and registry
-caches remain package contracts. The unsupported-field,
-``DurationField`` and ``BinaryField`` owners pin
-the ``Unsupported Django field type`` raise in
-``django_strawberry_framework/types/converters.py::scalar_for_field``; the
-``FakeArrayField`` / ``FakeHStoreField`` owners pin, on SQLite, the
-PostgreSQL container branches of
-``django_strawberry_framework/types/converters.py::convert_scalar``; and
-``ChoiceFixture``'s hyphenated, digit-led and keyword choice values pin
-``django_strawberry_framework/types/converters.py::_sanitize_member_name``,
-which ``Book.circulation_status`` never reaches. The ``CharField`` /
-``ImageField`` subclass owners model a legal consumer shape no fakeshop model
-carries; they pin the MRO walks in ``scalar_for_field`` and
-``django_strawberry_framework/types/converters.py::_field_output_type_for``.
+caches remain package contracts. The unsupported-field, ``DurationField`` and
+``BinaryField`` tests exercise the missing-entry error in
+``django_strawberry_framework/types/converters.py::_scalar_map_entry``.
+``FakeArrayField`` and ``FakeHStoreField`` exercise the PostgreSQL container
+branches of ``django_strawberry_framework/types/converters.py::convert_scalar``
+without a PostgreSQL driver. ``ChoiceFixture`` exercises
+``django_strawberry_framework/types/converters.py::_sanitize_member_name``
+with hyphenated, digit-led and keyword values absent from ``Book.circulation_status``.
+The ``CharField`` and ``ImageField`` subclass tests cover the shared scalar MRO
+lookup in ``django_strawberry_framework/types/converters.py::_registered_scalar_entry``
+and the file output lookup in
+``django_strawberry_framework/types/converters.py::_field_output_type_for``, respectively.
 This module also keeps the diagnostic labels, ``force_nullable``, and
 import-order primary-resolution traps that introspection of the shipped schema
 cannot phrase, and the choice-enum rules: registry caching keyed on
@@ -1253,10 +1252,8 @@ def test_convert_scalar_unknown_field_type_still_raises() -> None:
     Guard against the MRO walk accidentally swallowing the unsupported
     case: ``object`` is on every MRO but is not in ``SCALAR_MAP``.
 
-    Exposing this column is what the package refuses to build (the package raises), so
-    no fakeshop model carries it; this owner alone reaches the ``Unsupported Django
-    field type`` raise in
-    ``django_strawberry_framework/types/converters.py::scalar_for_field``.
+    With no matching scalar, ``convert_scalar`` reaches the missing-entry error in
+    ``django_strawberry_framework/types/converters.py::_scalar_map_entry``.
     """
 
     class _UnsupportedField(models.Field[object, object]):
@@ -1284,10 +1281,8 @@ def test_convert_scalar_duration_field_raises_unsupported() -> None:
     grep-stable for the consumer. A custom scalar is the supported
     extension path (``SCALAR_MAP[DurationField] = MyDurationScalar``).
 
-    The ``DurationField`` column itself is legal Django; *exposing* it is what the
-    package refuses to build, so no fakeshop type can carry it, and this owner alone
-    pins its absence from ``SCALAR_MAP`` at the
-    ``django_strawberry_framework/types/converters.py::scalar_for_field`` raise.
+    Without an explicit mapping, ``convert_scalar`` raises at
+    ``django_strawberry_framework/types/converters.py::_scalar_map_entry``.
     """
 
     class _Owner(models.Model):
@@ -1309,10 +1304,8 @@ def test_convert_scalar_binary_field_raises_unsupported() -> None:
     documented extension hook is
     ``SCALAR_MAP[BinaryField] = strawberry.scalars.Base64``.
 
-    The ``BinaryField`` column itself is legal Django; *exposing* it is what the package
-    refuses to build, so no fakeshop type can carry it, and this owner alone pins its
-    absence from ``SCALAR_MAP`` at the
-    ``django_strawberry_framework/types/converters.py::scalar_for_field`` raise.
+    Without an explicit mapping, ``convert_scalar`` raises at
+    ``django_strawberry_framework/types/converters.py::_scalar_map_entry``.
     """
 
     class _Owner(models.Model):
@@ -1327,28 +1320,7 @@ def test_convert_scalar_binary_field_raises_unsupported() -> None:
 
 
 # ---------------------------------------------------------------------------
-# BigInt scalar - package-internal contract tests
-#
-# The field-mapping introspection tests and the basic outbound/inbound
-# round-trip tests live on the scalars app
-# (``examples/fakeshop/test_query/test_scalars_api.py``), including
-# ``BigAutoField -> Int``
-# (``test_scalar_specimen_id_maps_big_auto_pk_to_int``). What remains here
-# is unreachable from a real HTTP path:
-#
-# - Two BigInt edge tests with no wire shape of their own: a nullable
-#   ``BigInt`` argument given ``null`` (Strawberry strips it before the
-#   parser runs, so the claim is about what the RESOLVER receives), and a
-#   resolver returning ``bool`` for a ``BigInt`` annotation (no fakeshop
-#   field can return the wrong Python type). Literal rejection over the
-#   wire is pinned live on the scalars filter surface
-#   (``test_query/test_scalars_api.py::test_filter_specimens_by_bigint_exact_rejects_non_integer_literal``).
-#
-# Synthetic models live under ``app_label = "test_bigint"`` so they do not
-# collide with the choice-enum fixture's ``app_label = "test_choice_enums"``.
-# ``managed = False`` per spec-017 Decision 7
-# (spec-017-deferred_scalars-0_0_6.md #"**Test-model `Meta` requirement**"):
-# no migration implication; test rows are instantiated directly when needed.
+# Schema introspection helpers for container and relation fields.
 # ---------------------------------------------------------------------------
 
 
@@ -1361,13 +1333,7 @@ class _IntrospectedTypeRef(TypedDict):
 
 
 def _walk_introspected_type(type_field: _IntrospectedTypeRef) -> _IntrospectedTypeRef:
-    """Walk a GraphQL introspection ``type`` payload to the terminal scalar.
-
-    Wrapping types (``NON_NULL``, ``LIST``) have ``name: None`` in GraphQL
-    introspection, so the helper walks ``ofType`` rather than asserting on
-    ``field.type.name``. Walking the chain surfaces the inner
-    ``SCALAR { name: "BigInt" }`` regardless of nullability / list wrapping.
-    """
+    """Follow ``ofType`` through list and non-null wrappers to the named scalar, enum or object."""
     current = type_field
     while (inner := current.get("ofType")) is not None:
         current = inner
@@ -1401,15 +1367,10 @@ def _introspect_field_type(
 # ---------------------------------------------------------------------------
 # ArrayField -> list[T] sentinel-guarded recursion
 #
-# Synthetic models live under ``app_label = "test_arrayfield"`` so they do
-# not collide with the prior synthetic apps (``test_bigint``,
-# ``test_choice_enums``). Sentinel-branch tests point
-# ``ARRAY_FIELD_CLS`` at ``FakeArrayField`` (``patch_array_field``) BEFORE declaring the
-# ``DjangoType`` (spec-017 Decision 7,
+# Before declaring a ``DjangoType`` for a ``test_arrayfield`` model, tests use
+# ``patch_array_field`` to set ``ARRAY_FIELD_CLS`` to ``FakeArrayField`` for conversion
+# or ``None`` for a missing import (spec-017 Decision 7,
 # spec-017-deferred_scalars-0_0_6.md #"**Sentinel-swap requirement**").
-# The introspection helpers (``_introspect_field_type`` /
-# ``_walk_introspected_type``) defined in the BigInt section above are
-# reused verbatim by every owner-introspection test below.
 #
 # Fake-sentinel construction and annotation probes run without a PostgreSQL
 # driver. Real fields on unsaved model instances can serialize over HTTP on
@@ -1421,12 +1382,7 @@ def _introspect_field_type(
 def test_array_field_of_int_maps_to_list_int_via_fake_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ArrayField(IntegerField())`` maps to ``list[int]`` (non-null outer + inner).
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """``ArrayField(IntegerField())`` maps to ``list[int]`` (non-null outer + inner)."""
     patch_array_field(monkeypatch)
 
     class ArrayIntOwner(models.Model):
@@ -1468,12 +1424,7 @@ def test_array_field_of_int_maps_to_list_int_via_fake_sentinel(
 def test_array_field_of_char_maps_to_list_str_via_fake_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ArrayField(CharField())`` maps to ``list[str]`` (terminal SCALAR name "String").
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """``ArrayField(CharField())`` maps to ``list[str]`` (terminal SCALAR name "String")."""
     patch_array_field(monkeypatch)
 
     class ArrayCharOwner(models.Model):
@@ -1514,10 +1465,6 @@ def test_array_field_nullable_inner_via_fake_sentinel(monkeypatch: pytest.Monkey
 
     Inner ``null=True`` drops the inner ``NON_NULL`` wrapper; outer stays
     non-null. Introspection chain: ``NON_NULL -> LIST -> SCALAR``.
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
     """
     patch_array_field(monkeypatch)
 
@@ -1563,10 +1510,6 @@ def test_array_field_outer_nullable_via_fake_sentinel(monkeypatch: pytest.Monkey
 
     Outer ``null=True`` drops the outer ``NON_NULL`` wrapper; inner stays
     non-null. Introspection chain: ``LIST -> NON_NULL -> SCALAR``.
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
     """
     patch_array_field(monkeypatch)
 
@@ -1634,12 +1577,7 @@ def test_array_field_multidim_rejected_via_fake_sentinel(monkeypatch: pytest.Mon
 def test_annotation_override_of_arrayfield_with_nested_array_is_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Consumer ``arr: list[list[int]]`` annotation bypasses nested-ArrayField rejection.
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """Consumer ``arr: list[list[int]]`` annotation bypasses nested-ArrayField rejection."""
     patch_array_field(monkeypatch)
 
     class NestedArrayOverrideOwner(models.Model):
@@ -1663,13 +1601,7 @@ def test_annotation_override_of_arrayfield_with_nested_array_is_allowed(
 def test_array_field_choices_inner_via_fake_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
     """``ArrayField(CharField(choices=...))`` produces ``list[<TypeName><FieldName>Enum]``.
 
-    The recursive ``convert_scalar(field.base_field, type_name)`` call hits
-    the existing choice-enum branch on ``base_field``, so the inner type is
-    an enum scalar.
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
+    Recursive conversion applies the element field's choices to the list's inner type.
     """
     patch_array_field(monkeypatch)
 
@@ -1844,11 +1776,9 @@ def test_array_field_sentinel_none_path(monkeypatch: pytest.MonkeyPatch) -> None
 # ---------------------------------------------------------------------------
 # HStoreField -> strawberry.scalars.JSON sentinel-guarded branch
 #
-# Synthetic models live under ``app_label = "test_hstorefield"`` so they do
-# not collide with the prior synthetic apps (``test_bigint``,
-# ``test_arrayfield``, ``test_choice_enums``). Sentinel-branch tests
-# monkey-patch ``converters._HSTORE_FIELD_CLS = FakeHStoreField`` BEFORE
-# declaring the ``DjangoType`` (spec-017 Decision 7,
+# Before declaring a ``DjangoType`` for a ``test_hstorefield`` model, tests set
+# ``converters._HSTORE_FIELD_CLS`` to ``FakeHStoreField`` for conversion or ``None``
+# for a missing import (spec-017 Decision 7,
 # spec-017-deferred_scalars-0_0_6.md #"**Sentinel-swap requirement**").
 # The sentinel's soft-import resolution is covered once in ``tests/utils/test_imports.py``,
 # not here (spec-017-deferred_scalars-0_0_6.md #"**Soft-import branch coverage** is NOT").
@@ -1862,12 +1792,7 @@ def test_array_field_sentinel_none_path(monkeypatch: pytest.MonkeyPatch) -> None
 def test_hstore_field_maps_to_json_scalar_via_fake_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``HStoreField`` (non-null) appears as ``JSON!`` in the schema.
-
-    ``HStoreField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this
-    unmanaged ``FakeHStoreField`` owner is the only route on SQLite into the ``HStoreField``
-    branch of ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """``HStoreField`` (non-null) appears as ``JSON!`` in the schema."""
     monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)
 
     class HStoreOwner(models.Model):
@@ -1901,12 +1826,7 @@ def test_hstore_field_maps_to_json_scalar_via_fake_sentinel(
 
 
 def test_hstore_field_nullable_via_fake_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``HStoreField(null=True)`` appears as ``JSON`` (nullable).
-
-    ``HStoreField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this
-    unmanaged ``FakeHStoreField`` owner is the only route on SQLite into the ``HStoreField``
-    branch of ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """``HStoreField(null=True)`` appears as ``JSON`` (nullable)."""
     monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)
 
     class HStoreNullableOwner(models.Model):
@@ -2271,10 +2191,6 @@ def test_convert_scalar_force_nullable_on_array_field(monkeypatch: pytest.Monkey
     ``base_field.null`` and is NOT affected by the outer override (Edge cases).
     A nullable-outer ``ArrayField(..., null=True)`` with ``force_nullable=False``
     narrows back to bare ``list[int]``.
-
-    ``ArrayField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this unmanaged
-    ``FakeArrayField`` owner is the only route on SQLite into the ``ArrayField`` branch of
-    ``django_strawberry_framework/types/converters.py::convert_scalar``.
     """
     patch_array_field(monkeypatch)
 
@@ -2299,12 +2215,7 @@ def test_convert_scalar_force_nullable_on_array_field(monkeypatch: pytest.Monkey
 
 
 def test_convert_scalar_force_nullable_on_hstore_field(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The override flips ``HStoreField`` between ``JSON | None`` and ``JSON``.
-
-    ``HStoreField`` is PostgreSQL-only and fakeshop migrates on SQLite, so this
-    unmanaged ``FakeHStoreField`` owner is the only route on SQLite into the ``HStoreField``
-    branch of ``django_strawberry_framework/types/converters.py::convert_scalar``.
-    """
+    """The override flips ``HStoreField`` between ``JSON | None`` and ``JSON``."""
     monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)
 
     class _HStoreOwner(models.Model):

@@ -352,7 +352,7 @@ def nested_serializer_child(
     # The supported nested shapes are a ``Serializer`` item (``many=True`` builds a
     # ``ListSerializer`` around one); any other child fails loud at its guarded ``.fields`` read.
     if isinstance(field, serializers.ListSerializer):
-        return cast("DRFSerializer", field.child), True
+        return cast("DRFSerializer", list_child_of(field)), True
     return cast("DRFSerializer", field), False
 
 
@@ -584,14 +584,13 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
       ``list[list[str]]``);
     - ``MultipleChoiceField`` -> ``list[str]`` (it subclasses ``ChoiceField`` so
       it must precede the scalar ``ChoiceField`` -> ``str``);
-    - a nested ``Serializer`` / ``ListSerializer`` field raises (the nested-write
-      non-goal);
+    - a nested ``Serializer`` / ``ListSerializer`` field raises (a nested write is
+      opted in through ``Meta.nested_fields``);
     - then the scalar registry MRO walk;
     - else the fallthrough RAISES ``ConfigurationError`` naming the field + class.
 
-    **Nullability:** the annotation nullability the build site applies
-    follows ``field.allow_null`` (orthogonal to requiredness); this converter
-    returns the BASE (non-nullable) scalar annotation and the build site widens.
+    **Nullability:** this converter returns the BASE (non-nullable) scalar annotation;
+    the build site widens it when ``field.allow_null`` is true or the input field is optional.
     A ``ListField``'s element nullability follows its child's ``allow_null`` and is
     encoded here (``list[str | None]``). ``allow_blank`` does not change a ``CharField``'s
     ``str`` (``String`` already carries ``""``); on a ``ChoiceField`` /
@@ -1083,9 +1082,7 @@ def _reject_choice_values_the_column_does_not_list(field: DRFField, column: Conc
     if blank_from_allow_blank:
         admitted.append("")
     missing = [
-        value
-        for value in admitted
-        if not any(_stored_choice_value(column, value) == listed for listed in listed_values)
+        value for value in admitted if _stored_choice_value(column, value) not in listed_values
     ]
     if not missing:
         return

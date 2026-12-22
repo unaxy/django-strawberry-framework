@@ -306,7 +306,7 @@ SCALAR_MAP: "dict[type[ConcreteField], TypeForm[object]]" = {
     models.JSONField: strawberry.scalars.JSON,
     models.UUIDField: uuid.UUID,
     # FileField / ImageField stay ``str`` here on purpose: SCALAR_MAP is the
-    # SHARED scalar/filter-input map (``scalar_for_field`` walks it for both the
+    # SHARED scalar/filter-input map (``_scalar_map_entry`` reads it for both the
     # selected-field side and ``filters/inputs.py::_scalar_from_model_field``). The
     # structured read-output objects live in FIELD_OUTPUT_TYPE_MAP below, so a
     # FilterSet over a file column still generates a scalar ``str`` input and no
@@ -489,17 +489,14 @@ def _scalar_map_entry(field: "ModelField") -> "tuple[type[ConcreteField], TypeFo
 
 
 def scalar_for_field(field: "ModelField") -> "TypeForm[object]":
-    """Resolve a Django field to its ``SCALAR_MAP`` Python / Strawberry scalar.
+    """Return a Django field's ``SCALAR_MAP`` scalar: the input side's read of the map.
 
-    Walks ``type(field).__mro__`` so consumer-defined subclasses of a supported
-    field resolve to the parent's scalar, and raises ``ConfigurationError`` for
-    an unsupported field class. This is the single field-class -> scalar lookup
-    shared by :func:`convert_scalar` (full DjangoType field conversion) and the
-    filter-input converter (``filters/inputs.py::_scalar_from_model_field``), so a
-    column resolves to the SAME scalar on the selected-field side and the
-    filter-input side -- including consumer-registered ``SCALAR_MAP`` entries.
-    It does NOT apply choice substitution or null widening; callers layer those
-    on (``convert_scalar`` does; filter inputs handle choices separately).
+    ``_scalar_map_entry`` resolves it through the field class's MRO and raises
+    ``ConfigurationError`` for an unsupported one. ``scalar_route`` reads the same
+    entry, so a column resolves to the SAME scalar on the selected-field side and
+    in filter and write inputs -- including consumer-registered ``SCALAR_MAP``
+    entries. It does NOT apply choice substitution or null widening; callers layer
+    those on.
     """
     return _scalar_map_entry(field)[1]
 
