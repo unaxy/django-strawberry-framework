@@ -729,7 +729,7 @@ examples/fakeshop/apps/    # Per-Django-app, non-live tests that stay beside the
 │       └── test_schema.py        # Library schema test for the declaration-order invariant the app deliberately carries.
 ├── products/
 │   └── tests/    # Non-live app tests for products admin, commands, models, and services.
-│       ├── test_admin.py         # Products admin tests for changelist query-param branches.
+│       ├── test_admin.py         # Products admin tests for the seed and delete actions on the user and item changelists.
 │       ├── test_commands.py      # Products command tests for catalog/user lifecycle and shard seeding.
 │       ├── test_models.py        # Products model tests for example-domain __str__ implementations.
 │       └── test_services.py      # Products service tests for Faker discovery, catalog lifecycle, and user lifecycle.

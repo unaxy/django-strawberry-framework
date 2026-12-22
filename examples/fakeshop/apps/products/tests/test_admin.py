@@ -1,10 +1,10 @@
-"""Products admin tests for changelist query-param branches."""
+"""Products admin tests for the seed and delete actions on the user and item changelists."""
 
 import pytest
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.test import Client
 
-from apps.products.models import Category, Item
+from apps.products.models import Category, Entry, Item, Property
 from apps.products.services import create_users, seed_data
 
 # ---------------------------------------------------------------------------
@@ -24,7 +24,7 @@ def _admin_client() -> Client:
 
 
 # ---------------------------------------------------------------------------
-# UserAdmin: create_users / delete_users query params
+# UserAdmin: create_users / delete_users actions
 # ---------------------------------------------------------------------------
 
 
@@ -41,7 +41,7 @@ def test_user_admin_create_users_success() -> None:
     create_users(1)
     admin_client = _admin_client()
     before = {user.username for user in User.objects.all()}
-    response = admin_client.get("/admin/auth/user/?create_users=2")
+    response = admin_client.post("/admin/auth/user/?create_users=2")
     assert response.status_code == 302
     expected_new = {username.rsplit("_", 1)[0] + "_2" for username in before}
     assert set(User.objects.values_list("username", flat=True)) == before | expected_new
@@ -52,7 +52,7 @@ def test_user_admin_create_users_zero_does_not_create() -> None:
     create_users(1)
     admin_client = _admin_client()
     before = set(User.objects.values_list("pk", flat=True))
-    response = admin_client.get("/admin/auth/user/?create_users=0")
+    response = admin_client.post("/admin/auth/user/?create_users=0")
     assert response.status_code == 302
     assert set(User.objects.values_list("pk", flat=True)) == before
 
@@ -65,7 +65,7 @@ def test_user_admin_delete_users_int_mode_success() -> None:
     removed = set(
         User.objects.filter(is_superuser=False).order_by("pk").values_list("pk", flat=True)[:3],
     )
-    response = admin_client.get("/admin/auth/user/?delete_users=3")
+    response = admin_client.post("/admin/auth/user/?delete_users=3")
     assert response.status_code == 302
     assert set(User.objects.values_list("pk", flat=True)) == before - removed
 
@@ -76,14 +76,14 @@ def test_user_admin_delete_users_no_data_warns() -> None:
     admin_client = _admin_client()
     User.objects.filter(is_superuser=False).delete()
     before = set(User.objects.values_list("pk", flat=True))
-    response = admin_client.get("/admin/auth/user/?delete_users=5")
+    response = admin_client.post("/admin/auth/user/?delete_users=5")
     assert response.status_code == 302
     # No non-superusers to delete; admin survives
     assert set(User.objects.values_list("pk", flat=True)) == before
 
 
 # ---------------------------------------------------------------------------
-# ItemAdmin: seed_data / delete_data query params
+# ItemAdmin: seed_data / delete_data actions
 # ---------------------------------------------------------------------------
 
 
@@ -99,7 +99,7 @@ def test_item_admin_changelist_no_query_params() -> None:
 def test_item_admin_seed_data_success() -> None:
     create_users(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?seed_data=1")
+    response = admin_client.post("/admin/products/item/?seed_data=1")
     assert response.status_code == 302
     assert Category.objects.count() > 0
 
@@ -108,7 +108,7 @@ def test_item_admin_seed_data_success() -> None:
 def test_item_admin_seed_data_zero_does_not_create() -> None:
     create_users(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?seed_data=0")
+    response = admin_client.post("/admin/products/item/?seed_data=0")
     assert response.status_code == 302
     assert Category.objects.count() == 0
 
@@ -119,7 +119,7 @@ def test_item_admin_delete_data_int_mode() -> None:
     admin_client = _admin_client()
     before = set(Item.objects.values_list("pk", flat=True))
     removed = set(Item.objects.order_by("pk").values_list("pk", flat=True)[:3])
-    response = admin_client.get("/admin/products/item/?delete_data=3")
+    response = admin_client.post("/admin/products/item/?delete_data=3")
     assert response.status_code == 302
     assert set(Item.objects.values_list("pk", flat=True)) == before - removed
 
@@ -128,7 +128,7 @@ def test_item_admin_delete_data_int_mode() -> None:
 def test_item_admin_delete_data_all_mode() -> None:
     seed_data(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?delete_data=all")
+    response = admin_client.post("/admin/products/item/?delete_data=all")
     assert response.status_code == 302
     assert Item.objects.count() == 0
 
@@ -137,7 +137,7 @@ def test_item_admin_delete_data_all_mode() -> None:
 def test_item_admin_delete_data_everything_mode() -> None:
     seed_data(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?delete_data=everything")
+    response = admin_client.post("/admin/products/item/?delete_data=everything")
     assert response.status_code == 302
     assert Category.objects.count() == 0
 
@@ -146,13 +146,13 @@ def test_item_admin_delete_data_everything_mode() -> None:
 def test_item_admin_delete_data_nothing_to_delete() -> None:
     create_users(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?delete_data=5")
+    response = admin_client.post("/admin/products/item/?delete_data=5")
     assert response.status_code == 302
     assert Item.objects.count() == 0
 
 
 # ---------------------------------------------------------------------------
-# Both admins: an unparsable query-param value is reported, not acted on
+# Both admins: an unparsable value is reported, not acted on
 # ---------------------------------------------------------------------------
 
 
@@ -175,6 +175,93 @@ def test_item_admin_delete_data_nothing_to_delete() -> None:
 def test_admin_invalid(url: str, param: str) -> None:
     create_users(1)
     admin_client = _admin_client()
-    response = admin_client.get(url, follow=True)
+    response = admin_client.post(url, follow=True)
     assert response.status_code == 200
     assert f"Invalid value for {param}".encode() in response.content
+
+
+# ---------------------------------------------------------------------------
+# Both admins: an action runs on POST alone, for a user holding its permissions
+# ---------------------------------------------------------------------------
+
+CATALOG = (
+    "category",
+    "property",
+    "item",
+    "entry",
+)
+ACTIONS = {
+    "/admin/auth/user/?create_users=2": ["add_user"],
+    "/admin/auth/user/?delete_users=all": ["delete_user"],
+    "/admin/products/item/?seed_data=2": [f"add_{model}" for model in CATALOG],
+    "/admin/products/item/?delete_data=everything": [f"delete_{model}" for model in CATALOG],
+}
+
+
+def _staff_client(codenames: list[str]) -> Client:
+    """Log in the seeded non-superuser staff user holding exactly these permissions."""
+    staff = User.objects.get(username="staff_1")
+    staff.user_permissions.set(Permission.objects.filter(codename__in=codenames))
+    client = Client()
+    client.force_login(staff)
+    return client
+
+
+def _rows() -> list[list[int]]:
+    """Every stored user and catalog key, by model."""
+    return [
+        sorted(model.objects.values_list("pk", flat=True))
+        for model in (
+            User,
+            Category,
+            Property,
+            Item,
+            Entry,
+        )
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("url", ACTIONS)
+def test_admin_action_get_changes_nothing(url: str) -> None:
+    seed_data(1)
+    admin_client = _admin_client()
+    before = _rows()
+    assert admin_client.get(url).status_code == 405
+    assert _rows() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("url", ACTIONS)
+def test_admin_action_refuses_staff_without_permission(url: str) -> None:
+    seed_data(1)
+    create_users(1)
+    client = _staff_client([])
+    before = _rows()
+    assert client.post(url).status_code == 403
+    assert _rows() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("url", "missing"),
+    [(url, codename) for url, needed in ACTIONS.items() for codename in needed],
+)
+def test_admin_action_needs_each_permission(url: str, missing: str) -> None:
+    create_users(1)
+    held = Permission.objects.exclude(codename=missing).values_list("codename", flat=True)
+    client = _staff_client(list(held))
+    before = _rows()
+    assert client.post(url).status_code == 403
+    assert _rows() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("url", "needed"), ACTIONS.items())
+def test_admin_action_runs_for_staff_with_permission(url: str, needed: list[str]) -> None:
+    seed_data(1)
+    create_users(1)
+    client = _staff_client(needed)
+    before = _rows()
+    assert client.post(url).status_code == 302
+    assert _rows() != before

@@ -913,7 +913,7 @@ uv run python examples/fakeshop/manage.py migrate
 uv run python examples/fakeshop/manage.py runserver
 ```
 
-The dev landing page at `/` links to GraphiQL, the admin, and the seed/delete triggers. For the full walkthrough see [`../examples/fakeshop/README.md`][fakeshop-readme].
+The dev landing page at `/` links to GraphiQL and the admin, and has buttons that seed and delete the example data once you are logged in to the admin as a superuser. For the full walkthrough see [`../examples/fakeshop/README.md`][fakeshop-readme].
 
 ### Seeding the example database
 

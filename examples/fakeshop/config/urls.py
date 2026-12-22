@@ -4,16 +4,19 @@ from debug_toolbar.toolbar import debug_toolbar_urls
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.http import HttpRequest, HttpResponse
+from django.middleware.csrf import get_token
 from django.urls import path
+from django.utils.html import format_html
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from config.schema import schema
 from django_strawberry_framework.views import DjangoGraphQLView
 
 
-def index(_request: HttpRequest) -> HttpResponse:
-    """Landing page with quick links to all dev actions."""
-    return HttpResponse("""
+def index(request: HttpRequest) -> HttpResponse:
+    """Landing page with links to the dev pages and one POST button per admin dev action."""
+    page = format_html(
+        """
         <h2>Fakeshop Dev Links</h2>
         <h3>Pages</h3>
         <ul>
@@ -21,28 +24,38 @@ def index(_request: HttpRequest) -> HttpResponse:
             <li><a href="/admin/">Admin</a></li>
             <li><a href="/login/">Login</a></li>
         </ul>
+        <p>
+            The buttons below need an admin user who may add and delete these rows:
+            <a href="/admin/login/?next=/">log in</a> first.
+        </p>
+        <form method="post">
+        <input type="hidden" name="csrfmiddlewaretoken" value="{}">
         <h3>Seed Data</h3>
-        <ul>
-            <li><a href="/admin/products/item/?seed_data=5">Seed 5 per provider</a></li>
-            <li><a href="/admin/products/item/?seed_data=50">Seed 50 per provider</a></li>
-        </ul>
+        <p>
+            <button formaction="/admin/products/item/?seed_data=5">Seed 5 per provider</button>
+            <button formaction="/admin/products/item/?seed_data=50">Seed 50 per provider</button>
+        </p>
         <h3>Delete Data</h3>
-        <ul>
-            <li><a href="/admin/products/item/?delete_data=10">Delete first 10 items</a></li>
-            <li><a href="/admin/products/item/?delete_data=all">Delete all items &amp; entries</a></li>
-            <li><a href="/admin/products/item/?delete_data=everything">Wipe all tables</a></li>
-        </ul>
+        <p>
+            <button formaction="/admin/products/item/?delete_data=10">Delete first 10 items</button>
+            <button formaction="/admin/products/item/?delete_data=all">Delete all items &amp; entries</button>
+            <button formaction="/admin/products/item/?delete_data=everything">Wipe all tables</button>
+        </p>
         <h3>Create Users</h3>
-        <ul>
-            <li><a href="/admin/auth/user/?create_users=1">Create 1 set of test users</a></li>
-            <li><a href="/admin/auth/user/?create_users=3">Create 3 sets of test users</a></li>
-        </ul>
+        <p>
+            <button formaction="/admin/auth/user/?create_users=1">Create 1 set of test users</button>
+            <button formaction="/admin/auth/user/?create_users=3">Create 3 sets of test users</button>
+        </p>
         <h3>Delete Users</h3>
-        <ul>
-            <li><a href="/admin/auth/user/?delete_users=5">Delete first 5 users</a></li>
-            <li><a href="/admin/auth/user/?delete_users=all">Delete all non-superusers</a></li>
-        </ul>
-        """)
+        <p>
+            <button formaction="/admin/auth/user/?delete_users=5">Delete first 5 users</button>
+            <button formaction="/admin/auth/user/?delete_users=all">Delete all non-superusers</button>
+        </p>
+        </form>
+        """,
+        get_token(request),
+    )
+    return HttpResponse(page)
 
 
 urlpatterns = [

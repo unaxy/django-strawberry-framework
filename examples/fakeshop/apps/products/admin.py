@@ -4,8 +4,11 @@ from django.contrib import admin, messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.contrib.auth.decorators import permission_required
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
+from django.utils.decorators import method_decorator
+from django.views.decorators.http import require_POST
 from typing_extensions import override
 
 from apps.products.models import Category, Entry, Item, Property
@@ -13,16 +16,27 @@ from apps.products.services import create_users, delete_data, delete_users, seed
 
 User = get_user_model()
 
+# The permissions the catalog-wide actions on ``ItemAdmin`` need.
+CATALOG_MODELS = (
+    "category",
+    "property",
+    "item",
+    "entry",
+)
+CATALOG_ADD = [f"products.add_{model}" for model in CATALOG_MODELS]
+CATALOG_DELETE = [f"products.delete_{model}" for model in CATALOG_MODELS]
 
-# --- Custom UserAdmin with create_users / delete_users via query params ---
+
+# --- Custom UserAdmin with create_users / delete_users actions ---
 admin.site.unregister(User)
 
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin[AbstractBaseUser]):
-    """The stock user admin, plus changelist query parameters that seed and delete test users.
+    """The stock user admin, plus changelist actions that seed and delete test users.
 
-    ``?create_users=N`` seeds ``N`` users; ``?delete_users=N`` (or ``all``) deletes them.
+    A POST to ``?create_users=N`` seeds ``N`` sets of users and needs the add permission; a
+    POST to ``?delete_users=N`` (or ``all``) deletes users and needs the delete permission.
     """
 
     list_display = (
@@ -47,51 +61,49 @@ class UserAdmin(BaseUserAdmin[AbstractBaseUser]):
         request: HttpRequest,
         extra_context: dict[str, object] | None = None,
     ) -> HttpResponse:
-        # --- create_users ---
-        create_count = request.GET.get("create_users")
-        if create_count:
-            try:
-                count = int(create_count)
-                if count > 0:
-                    result = create_users(count)
-                    self.message_user(
-                        request,
-                        f"Created {result['users']} test users.",
-                        messages.SUCCESS,
-                    )
-                new_get = request.GET.copy()
-                del new_get["create_users"]
-                return redirect(f"{request.path}?{new_get.urlencode()}")
-            except (ValueError, TypeError):
-                self.message_user(
-                    request,
-                    "Invalid value for create_users. Must be an integer.",
-                    messages.ERROR,
-                )
-
-        # --- delete_users ---
-        delete_target = request.GET.get("delete_users")
-        if delete_target:
-            try:
-                result = delete_users(delete_target)
-                self.message_user(
-                    request,
-                    f"Deleted {result['users']} users."
-                    if result["users"]
-                    else "Nothing to delete.",
-                    messages.SUCCESS if result["users"] else messages.WARNING,
-                )
-                new_get = request.GET.copy()
-                del new_get["delete_users"]
-                return redirect(f"{request.path}?{new_get.urlencode()}")
-            except (ValueError, TypeError):
-                self.message_user(
-                    request,
-                    'Invalid value for delete_users. Use an integer or "all".',
-                    messages.ERROR,
-                )
-
+        if "create_users" in request.GET:
+            return self.create_users_view(request)
+        if "delete_users" in request.GET:
+            return self.delete_users_view(request)
         return super().changelist_view(request, extra_context=extra_context)
+
+    @method_decorator(require_POST)
+    @method_decorator(permission_required("auth.add_user", raise_exception=True))
+    def create_users_view(self, request: HttpRequest) -> HttpResponse:
+        """Seed the requested number of test user sets."""
+        try:
+            result = create_users(int(request.GET["create_users"]))
+            self.message_user(
+                request,
+                f"Created {result['users']} test users.",
+                messages.SUCCESS,
+            )
+        except ValueError:
+            self.message_user(
+                request,
+                "Invalid value for create_users. Must be an integer.",
+                messages.ERROR,
+            )
+        return redirect(request.path)
+
+    @method_decorator(require_POST)
+    @method_decorator(permission_required("auth.delete_user", raise_exception=True))
+    def delete_users_view(self, request: HttpRequest) -> HttpResponse:
+        """Delete the requested non-superusers."""
+        try:
+            result = delete_users(request.GET["delete_users"])
+            self.message_user(
+                request,
+                f"Deleted {result['users']} users." if result["users"] else "Nothing to delete.",
+                messages.SUCCESS if result["users"] else messages.WARNING,
+            )
+        except ValueError:
+            self.message_user(
+                request,
+                'Invalid value for delete_users. Use an integer or "all".',
+                messages.ERROR,
+            )
+        return redirect(request.path)
 
 
 class ItemInline(admin.TabularInline[Item, Category]):
@@ -134,7 +146,11 @@ class EntryInline(admin.TabularInline[Entry, Item]):
 
 @admin.register(Item)
 class ItemAdmin(admin.ModelAdmin[Item]):
-    """Administers items with their property entries inline."""
+    """Administers items with entries inline, plus actions that seed and delete the catalog.
+
+    A POST to ``?seed_data=N`` needs the add permission on all four catalog models; a POST to
+    ``?delete_data=N`` (or ``all``, or ``everything``) needs the delete permission on them.
+    """
 
     list_display = (
         "name",
@@ -154,58 +170,55 @@ class ItemAdmin(admin.ModelAdmin[Item]):
         request: HttpRequest,
         extra_context: dict[str, object] | None = None,
     ) -> HttpResponse:
-        # --- seed_data ---
-        seed_count = request.GET.get("seed_data")
-        if seed_count:
-            try:
-                count = int(seed_count)
-                if count > 0:
-                    result = seed_data(count)
-                    self.message_user(
-                        request,
-                        f"Created {result['categories']} categories, "
-                        f"{result['properties']} properties, "
-                        f"{result['items']} items, "
-                        f"{result['entries']} entries.",
-                        messages.SUCCESS,
-                    )
-                new_get = request.GET.copy()
-                del new_get["seed_data"]
-                return redirect(f"{request.path}?{new_get.urlencode()}")
-            except (ValueError, TypeError):
-                self.message_user(
-                    request,
-                    "Invalid value for seed_data. Must be an integer.",
-                    messages.ERROR,
-                )
-
-        # --- delete_data ---
-        delete_target = request.GET.get("delete_data")
-        if delete_target:
-            try:
-                result = delete_data(delete_target)
-                parts: list[str] = []
-                if result["categories"]:
-                    parts.append(f"{result['categories']} categories")
-                if result["properties"]:
-                    parts.append(f"{result['properties']} properties")
-                if result["items"]:
-                    parts.append(f"{result['items']} items")
-                if result["entries"]:
-                    parts.append(f"{result['entries']} entries")
-                summary = ", ".join(parts) if parts else "nothing"
-                self.message_user(request, f"Deleted {summary}.", messages.SUCCESS)
-                new_get = request.GET.copy()
-                del new_get["delete_data"]
-                return redirect(f"{request.path}?{new_get.urlencode()}")
-            except (ValueError, TypeError):
-                self.message_user(
-                    request,
-                    'Invalid value for delete_data. Use an integer, "all", or "everything".',
-                    messages.ERROR,
-                )
-
+        if "seed_data" in request.GET:
+            return self.seed_data_view(request)
+        if "delete_data" in request.GET:
+            return self.delete_data_view(request)
         return super().changelist_view(request, extra_context=extra_context)
+
+    @method_decorator(require_POST)
+    @method_decorator(permission_required(CATALOG_ADD, raise_exception=True))
+    def seed_data_view(self, request: HttpRequest) -> HttpResponse:
+        """Seed the catalog up to the requested number of items per provider."""
+        try:
+            count = int(request.GET["seed_data"])
+            if count > 0:
+                result = seed_data(count)
+                self.message_user(
+                    request,
+                    f"Created {result['categories']} categories, "
+                    f"{result['properties']} properties, "
+                    f"{result['items']} items, "
+                    f"{result['entries']} entries.",
+                    messages.SUCCESS,
+                )
+        except ValueError:
+            self.message_user(
+                request,
+                "Invalid value for seed_data. Must be an integer.",
+                messages.ERROR,
+            )
+        return redirect(request.path)
+
+    @method_decorator(require_POST)
+    @method_decorator(permission_required(CATALOG_DELETE, raise_exception=True))
+    def delete_data_view(self, request: HttpRequest) -> HttpResponse:
+        """Delete the requested part of the catalog."""
+        try:
+            result = delete_data(request.GET["delete_data"])
+            parts = [f"{count} {name}" for name, count in result.items() if count]
+            self.message_user(
+                request,
+                f"Deleted {', '.join(parts) or 'nothing'}.",
+                messages.SUCCESS,
+            )
+        except ValueError:
+            self.message_user(
+                request,
+                'Invalid value for delete_data. Use an integer, "all", or "everything".',
+                messages.ERROR,
+            )
+        return redirect(request.path)
 
 
 @admin.register(Property)

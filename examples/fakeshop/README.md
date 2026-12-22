@@ -1014,7 +1014,9 @@ examples/fakeshop/
 ### Management commands
 
 All from the repository root, all idempotent where that makes sense. The landing page
-at `/` links the admin equivalents of the products commands.
+at `/` has a button for the admin equivalent of each products command. The buttons POST
+to the admin, so log in there first as the superuser from Part 1, or as a staff user who
+holds the add and delete permissions for the rows.
 
 ```bash
 uv run python examples/fakeshop/manage.py seed_data 50        # 50 items per Faker provider
