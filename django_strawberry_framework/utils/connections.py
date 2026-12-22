@@ -265,13 +265,13 @@ def relation_connection_to_attr(relation_field_name: str, response_key: str | No
 class FetchMode(Enum):
     """The single fetch policy one window shape + its selection observers imply.
 
-    The ONE source of truth for the count/probe decision, so the policy cannot
-    drift between the planner
-    (``optimizer/nested_planner.py::plan_connection_relation``, which derives
-    ``with_total_count`` / ``next_page_probe`` from the mode) and the resolver
-    (``connection.py::_resolve_from_window``, which reads the mode's shared shape
-    predicates - ``probe_shape`` / ``constant_false_shape`` - off the returned
-    rows' physical shape). Four disjoint modes, computed by
+    The ONE source of truth for the count/probe decision: the planner
+    (``optimizer/nested_planner.py::plan_connection_relation``) derives
+    ``with_total_count`` / ``next_page_probe`` from the mode. The resolver
+    (``connection.py::_resolve_from_window``) never recomputes it. It asks
+    ``window_range_plan`` for a probe when the returned rows carry no count, and
+    reads ``constant_false_shape``. Both sides test probe eligibility with
+    ``_is_probe_shape``. Four disjoint modes, computed by
     ``WindowRangePlan.fetch_mode`` from ``(shape, total_selected,
     has_next_selected)``:
 
@@ -309,8 +309,7 @@ def _is_probe_shape(*, limit: int | None, reverse: bool) -> bool:
     ``limit``); ``window_range_plan`` refuses a negative offset, so together
     they are every forward page with a positive ``limit``. Shared by
     ``window_range_plan`` (deciding whether to honor a ``next_page_probe``
-    request) and ``WindowRangePlan.probe_shape`` (which the resolver and
-    ``fetch_mode`` read), so the three cannot drift.
+    request) and ``WindowRangePlan.probe_shape`` (which ``fetch_mode`` reads).
     """
     return not reverse and limit is not None and limit > 0
 
@@ -326,11 +325,8 @@ class WindowRangePlan:
     is the inclusive ceiling; ``add_marker_rows`` keeps each partition's absolute
     first row for ambiguous empty-window shapes; ``plain_first_page`` marks the
     unambiguous ``first: N`` shape a renderer may express as plain
-    ``ORDER BY``/``LIMIT``. The count-vs-probe policy is NOT a stored field: it
-    is derived on demand from ``fetch_mode`` (the single ``FetchMode`` source of
-    truth), whose ``COUNTED`` / ``PROBED`` values the planner maps to
-    ``with_total_count`` / ``next_page_probe`` and whose shape predicates
-    (``probe_shape`` / ``constant_false_shape``) the resolver reads off the rows.
+    ``ORDER BY``/``LIMIT``. The count-vs-probe policy is NOT a stored field: the
+    planner derives it on demand from ``fetch_mode`` (see ``FetchMode``).
 
     ``next_page_probe`` marks the count-free ``hasNextPage`` overfetch (the
     n+1 probe): a window that fetches ONE sentinel row past the page so
@@ -353,8 +349,7 @@ class WindowRangePlan:
     The renderers use ``fetch_upper_bound`` and ``fetch_limit``, which add
     ``_probe_increment`` to the page bounds used by the splitter and marker
     predicate. Same-argument aliases share the window planned from their merged
-    selection. The resolver reads the probe from the physical window shape
-    through ``probe_shape`` (``connection.py::_resolve_from_window``).
+    selection.
     """
 
     offset: int
@@ -403,11 +398,7 @@ class WindowRangePlan:
         bounded forward offset page (``offset > 0`` with a positive ``limit``) -
         the shapes whose ``hasNextPage`` a single overfetched sentinel row
         settles. Observer-free (the SHAPE half of ``FetchMode.PROBED``); the
-        selection observers are layered on in ``fetch_mode``. The resolver reads
-        this predicate off the window's physical shape to decide whether a
-        count-absent window was overfetched, so the plan-time and resolve-time
-        views of "is this a probe shape" cannot drift (both go through the shared
-        ``_is_probe_shape``).
+        selection observers are layered on in ``fetch_mode``.
         """
         return _is_probe_shape(limit=self.limit, reverse=self.reverse)
 
@@ -438,9 +429,7 @@ class WindowRangePlan:
         (``optimizer/selections.py``). The resolver deliberately does NOT call
         this: same-argument aliases share one window planned from the MERGED
         selection, so re-deriving the mode per alias from each response key's
-        ``info`` would drift - it reads the mode's shared shape predicates
-        (``probe_shape`` / ``constant_false_shape``) off the window's physical
-        shape instead (``connection.py::_resolve_from_window``).
+        ``info`` would drift (see ``FetchMode`` for what it reads instead).
 
         ``COUNTED`` wins when ``totalCount`` is observed or the page has the
         ``first: 0`` marker shape. A probe-eligible page with an observed
@@ -573,8 +562,8 @@ def split_window_rows(
     - ``add_marker_rows`` and ``next_page_probe`` (the composed offset page): the
       page proper is ``offset < rn <= upper_bound``; the marker (``rn == 1``) and
       the probe sentinel (``rn == fetch_upper_bound``) are both excluded from it.
-      ``probe_row_seen`` reports whether the sentinel was present, which IS
-      ``hasNextPage``.
+      Every non-empty partition returns its marker, so a second dropped row is
+      the sentinel. ``probe_row_seen`` reports it, which IS ``hasNextPage``.
     - ``add_marker_rows`` alone: the marker distinguishes an empty page from a
       childless parent. The page includes rows past the offset, and a zero limit
       returns no edges. A counted keyset page uses a page-relative row number
@@ -592,26 +581,15 @@ def split_window_rows(
     ``rn == upper_bound + 1`` row regardless of which renderer produced it.
     """
     row_list = list(rows) if not isinstance(rows, list) else rows
-    if range_plan.add_marker_rows and range_plan.next_page_probe:
-        # Composed offset page: the marker (rn == 1) and the probe sentinel
-        # (rn == fetch_upper_bound == upper_bound + 1) are both dropped; the page
-        # proper is the rows strictly past the offset and within the page ceiling.
-        page_rows = [
-            row
-            for row in row_list
-            if range_plan.offset < getattr(row, row_number) <= range_plan.upper_bound
-        ]
-        probe_row_seen = any(
-            getattr(row, row_number) == range_plan.fetch_upper_bound for row in row_list
-        )
-        return page_rows, probe_row_seen
+    offset, upper_bound = range_plan.offset, range_plan.upper_bound
+    if range_plan.next_page_probe and upper_bound is not None:
+        page_rows = [row for row in row_list if offset < getattr(row, row_number) <= upper_bound]
+        # Rows outside the page are the marker (offset pages) and the sentinel.
+        return page_rows, len(page_rows) + int(range_plan.add_marker_rows) < len(row_list)
     if range_plan.add_marker_rows:
         if range_plan.limit == 0:
             return [], False
-        return [row for row in row_list if getattr(row, row_number) > range_plan.offset], False
-    if range_plan.next_page_probe and range_plan.upper_bound is not None:
-        page_rows = [row for row in row_list if getattr(row, row_number) <= range_plan.upper_bound]
-        return page_rows, len(page_rows) < len(row_list)
+        return [row for row in row_list if getattr(row, row_number) > offset], False
     return list(row_list), False
 
 

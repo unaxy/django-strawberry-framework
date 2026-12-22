@@ -66,7 +66,7 @@ class SingleParentWindowSpec:
     parent ``__in``. The bound includes an extra row when the plan requests a
     next-page probe.
 
-    The planned JOIN graph and ``(table, attname, column)`` projection let the
+    The planned ``select_related`` and ``(table, attname, column)`` projection let the
     recognizer compare the prepared window with the pristine re-query, including
     fields stored on a multi-table inheritance parent. A keyset first page
     without a seek can use this spec.
@@ -149,9 +149,9 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
     """Execute the plain page when one parent link and the planned query match.
 
     The shortcut requires the live setting, the planned order and row-number
-    annotation name, the captured range predicates, and the planned JOIN graph.
-    After recognizing one effective parent link, compare the projection before
-    re-querying.
+    annotation name, the captured range predicates, and the planned
+    ``select_related``. After recognizing one effective parent link, compare the
+    projection before re-querying.
     The shared wrapper runs the prepared window when this returns ``None``.
     """
     spec = queryset._dst_single_parent_spec

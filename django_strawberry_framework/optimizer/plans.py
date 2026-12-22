@@ -1263,9 +1263,9 @@ def effective_cursor_state(
     end cursors can be minted without per-row traversal), and the fingerprint
     pins THIS order. The pk tiebreaker ``deterministic_order`` appends is the
     key's attname, which that rule admits for a relation primary key too. Entries
-    a value cursor cannot anchor (aggregate aliases, expressions, explicit NULLS
-    positioning, other relation or nullable columns, backend-specific JSON
-    ordering) raise a ``GraphQLError`` naming the keyset boundary rather than
+    a value cursor cannot anchor (aggregate aliases, expressions other than a
+    plain ``F``, explicit NULLS positioning, other relation or nullable columns,
+    JSON columns) raise a ``GraphQLError`` naming the keyset boundary rather than
     paginating wrongly. A related value an ``OrderSet`` reads through a relation
     whose type hides rows (``optimizer/predicates.py::visible_value``) is ``NULL``
     for a hidden related row, so it is refused as nullable.

@@ -1184,8 +1184,7 @@ def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     assert (mode is FetchMode.COUNTED) is want_count
     assert (mode is FetchMode.PROBED) is want_probe
     assert not (want_count and want_probe)
-    # The mode's shared SHAPE predicates the resolver reads off the rows: a PROBED mode
-    # implies the probe shape, a CONSTANT_FALSE mode the constant-false shape.
+    # A PROBED mode implies the probe shape, a CONSTANT_FALSE mode the constant-false shape.
     assert (
         want_probe and not plan.probe_shape,
         want_constant_false and not plan.constant_false_shape,

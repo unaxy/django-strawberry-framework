@@ -1,8 +1,8 @@
 """Tests for the single-parent window fast path (``optimizer/single_parent_fetch.py``).
 
-Plan-time eligibility (``single_parent_spec``) and fetch-time recognition
-(``_fetch_single_parent_rows``) are queryset-shape inspection: they return a spec
-or ``None`` with no HTTP envelope. A request cannot observe those return values.
+Plan-time eligibility (``single_parent_spec`` returns a spec or ``None``) and
+fetch-time recognition (``_fetch_single_parent_rows`` returns the page's rows or
+``None``) inspect queryset shape. A request cannot observe those return values.
 Wire SQL (``OVER (`` present/absent, ``LIMIT 3`` probe, M2M window kept, setting
 off) is
 ``examples/fakeshop/test_query/test_single_parent_fastpath_api.py``.

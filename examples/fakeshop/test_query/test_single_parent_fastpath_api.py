@@ -7,25 +7,19 @@ exactly ONE and the shape is the count-free plain first page. It is a
 ``"windowed"``-strategy feature (fakeshop's default) and it degrades - never
 breaks - back to the window for any unrecognized shape.
 
-Test substrate (a DEVIATION from the plan, forced by the schema - see the file
-report): the plan named ``ShelfType.booksConnection`` for the DIRECT_FK offset
-tests, but ``ShelfType`` is NOT Relay-Node-shaped, so no relation connection is
-synthesized on it (``types/finalizer.py::_synthesize_relation_connections``
-gates on ``implements_relay_node(type_cls)``). The ONLY DIRECT_FK connection on
-a Relay-Node parent in the library app is ``PeriodicalType.issuesConnection``
-(reverse FK ``Issue.periodical`` -> Relay-Node ``IssueType``), so every DIRECT_FK
-case rides it AS STAFF - as staff, ``IssueType.get_queryset`` returns the
-queryset unchanged, so the child WHERE tree is just "window range + one parent
-IN" and the fast path engages. ``IssueType`` is keyset-cursored
-(``cursor_field = ("-number", "id")``), so the first page (``keyset_seek is
-None``) still engages while an ``after:`` seek page keeps the window (this
-subsumes the plan's separate offset-page test). The anonymous run is the
-visibility-degradation case: the non-staff ``get_queryset`` embargo filter lands
-as an extra WHERE qual, the recognizer refuses, and the window (``OVER (``) is
-kept. The M2M exclusion rides ``genre.booksConnection`` (a THROUGH_TABLE join).
+Every direct-FK case rides ``PeriodicalType.issuesConnection`` (reverse FK
+``Issue.periodical`` -> Relay-Node ``IssueType``) AS STAFF: for staff,
+``IssueType.get_queryset`` returns the queryset unchanged, so the child WHERE
+tree is just "window range + one parent IN" and the fast path engages.
+``IssueType`` is keyset-cursored (``cursor_field = ("-number", "id")``), so the
+first page (``keyset_seek is None``) engages while an ``after:`` seek page keeps
+the window. The anonymous run is the visibility-degradation case: the non-staff
+``get_queryset`` embargo filter lands as an extra WHERE qual, the recognizer
+refuses, and the window (``OVER (``) is kept. The M2M exclusion rides
+``genre.booksConnection`` (a THROUGH_TABLE join).
 
-Every assertion scans ``CaptureQueriesContext`` for the presence/absence of the
-``OVER (`` window construct in the captured child-table SQL.
+Every test checks the page it serves and scans the captured SQL for the
+presence/absence of the ``OVER (`` window construct.
 """
 
 import pytest

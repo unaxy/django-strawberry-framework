@@ -405,7 +405,7 @@ def _make_cascading_item_node(name: str) -> type[DjangoType]:
 
     ``_make_sidecar_node_type`` is hardcoded to ``Category`` (the chain TOP, no
     forward FK to cascade), so the connection cascade pin needs a minimal local
-    variant over ``Item`` (plan discretion item (a)): same Relay-Node /
+    variant over ``Item``: same Relay-Node /
     ``total_count`` shape, sidecars omitted (the pin exercises visibility, not
     filter/order), and a ``get_queryset`` that calls ``apply_cascade_permissions``
     so items whose ``category`` is hidden drop out of the connection.

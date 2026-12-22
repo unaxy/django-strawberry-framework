@@ -251,8 +251,9 @@ class _WindowedConnectionRows:
     annotated model instances (each carrying ``_dst_row_number`` /
     conditionally ``_dst_total_count``), and ``fallback`` re-runs the shipped
     per-parent pipeline only when the wrapper cannot be served safely. Planned
-    ``first: 0``, overshot offset ``after:``, and corresponding forward keyset
-    empty pages retain marker rows and are served directly. The callable remains
+    ``first: 0``, overshot offset ``after:``, and exhausted counted keyset
+    pages retain marker rows, an exhausted count-free keyset page has no rows,
+    and all are served directly. The callable remains
     the defensive recovery seam for a window whose planned bounds differ from
     the ones ``resolve_connection``'s own arguments derive, a backward keyset
     wrapper, or missing required count/seek annotations.
@@ -535,14 +536,11 @@ def _resolve_from_window(
     # observable-but-not-overfetched. A future optimization that produced a
     # count-free non-overfetched page while ``hasNextPage`` is selected would
     # under-report it - keep that invariant if the count/overfetch decision ever
-    # changes. The probe-shape classification DELEGATES to the shared
-    # ``range_plan.probe_shape`` predicate (the SHAPE half of ``FetchMode.PROBED``)
-    # rather than re-hardcoding the plain-first / bounded-offset shapes; only the
-    # physical overfetch signal (``count_absent``) is inferred here. Passing it
-    # as ``next_page_probe`` lets ``window_range_plan`` honor it only on a probe
-    # shape, so ``add_marker_rows`` and the probe COMPOSE on the bounded offset
-    # page: ``split_window_rows`` then reads the marker (rn 1) and the sentinel
-    # together.
+    # changes. Only the physical overfetch signal (``count_absent``) is inferred
+    # here. Passing it as ``next_page_probe`` lets ``window_range_plan`` honor it
+    # only on a probe shape (``_is_probe_shape``, the planner's own test), so
+    # ``add_marker_rows`` and the probe COMPOSE on the bounded offset page and
+    # ``split_window_rows`` drops the marker (rn 1) and the sentinel together.
     count_absent = bool(rows) and getattr(rows[-1], WINDOW_TOTAL_COUNT, None) is None
     # A COUNTED keyset-seek window (a ``cursor_field`` page resolving
     # ``after:`` whose count is annotated) numbers rows PAGE-RELATIVELY (the
@@ -860,7 +858,7 @@ def _consume_fallback(
     want_count: bool,
     **kwargs: object,
 ) -> AwaitableOrValue[_ConnectionT]:
-    """Run the non-window keyset-or-offset path over a queryset.
+    """Run the non-window keyset-or-offset path over a connection source.
 
     The one dispatch tail a non-wrapper source and the unservable-window
     recovery share: a KEYSET connection routes to the
@@ -1075,7 +1073,7 @@ def _resolve_keyset_connection(
         # is selected, so no row is fetched and the placeholder flags are
         # inert. ``totalCount`` is its own sibling selection and still
         # counts when requested. Upstream's wire-name check is not asked: it
-        # misses renamed fields and matches a fragment spread named ``edges``.
+        # misses renamed fields (see ``_page_requested``).
         empty = _page_connection(cls, [])
         # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
         # async arm is decided by the execution mode alone.
@@ -1151,9 +1149,10 @@ def _page_requested(info: Info[object, object]) -> bool:
     primitive ``optimizer/selections.py::connection_page_selected``, so the
     answer holds under any wire names the schema publishes. Strawberry's check
     matches the wire names ``edges`` / ``pageInfo`` and answers ``False`` when a
-    ``NameConverter`` respells both (``page_info`` under
-    ``auto_camel_case=False``), which serves an empty page with
-    ``hasNextPage: false``; it also matches a fragment spread named ``edges``. The
+    ``NameConverter`` respells each one the query selects (``page_info`` alone
+    under ``auto_camel_case=False``), which serves an empty page with
+    ``hasNextPage: false``; before strawberry-graphql 0.343.3 it also matches a
+    fragment spread named ``edges``. The
     keyset page, the offset page's early empty page in ``_consume_fallback`` and
     the offset check ``_strawberry_patches.py::apply`` rebinds to this function
     therefore ask this alone.
@@ -1238,9 +1237,9 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
         synthesized relation-connection resolver returns when the walker's
         windowed prefetch fired, and build the Relay object straight from the
         row-number, conditional-count, keyset-seek, or probe annotations - one
-        window query for every parent's page, zero per-parent queries. Planned
-        marker rows directly serve empty ``first: 0`` and overshot ``after:``
-        pages. Non-window keyset sources use the package's codec-aware slicer;
+        window query for every parent's page, zero per-parent queries, empty
+        ``first: 0`` and overshot ``after:`` pages included.
+        Non-window keyset sources use the package's codec-aware slicer;
         only ordinary offset sources fall through to ``ListConnection``.
         Correctness never depends on a plan having fired.
 
@@ -1338,8 +1337,8 @@ def _generate_connection_class(
     The single-sited generation tail shared by both ``_connection_type_for``
     branches: ``populate`` (when given) fills the class namespace (the
     ``totalCount`` variant's members); ``description`` is forwarded to
-    ``strawberry.type`` (the bare variant preserves the parent's inherited SDL
-    description; the opted variant ships description-less).
+    ``strawberry.type`` (the bare variant passes the parent's SDL description;
+    the opted variant ships description-less).
 
     Name the generated connection from the node type's canonical GraphQL type
     name (``graphql_type_name`` - ``Meta.name`` when set, else the Python
@@ -1521,7 +1520,6 @@ def _connection_type_for(
         connection_type = _generate_connection_class(
             target_type,
             definition,
-            # ``ListConnection``'s ``strawberry.type`` decoration is inherited here.
             description=get_object_definition(DjangoConnection, strict=True).description,
         )
     # Standalone and finalized targets rely on the full cache clear.
@@ -2202,8 +2200,8 @@ def _build_relation_connection_resolver(
     bounds that differ from the page's own arguments, a backward keyset
     wrapper, or required-annotation drift), and the window the plan published
     under this field's resolver key, so ``resolve_connection`` serves the rows
-    only for the bounds they were fetched under. Planned ``first: 0``
-    and overshot ``after:`` marker pages are served directly. The resolver never
+    only for the bounds they were fetched under, empty ``first: 0`` and
+    overshot ``after:`` pages included. The resolver never
     sees the pagination arguments - ``ConnectionExtension`` consumes them.
 
     A sync resolver whose per-parent pipeline is colored per call

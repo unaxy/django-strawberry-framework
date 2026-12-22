@@ -122,8 +122,8 @@ def _django_fetch_mode_classes() -> frozenset[type[object]]:
 
 # The fetch modes the framework carries from one queryset onto another it builds: an
 # instance of exactly one of Django's own fetch-mode classes. ``FetchMode.fetch`` runs on
-# every deferred-field and relation load of every row the queryset yields, so anything
-# else (a ``FetchMode`` subclass, a foreign object) is consumer code at row-load time.
+# every deferred-field and uncached single-valued relation load of the queryset's rows, so
+# anything else (a ``FetchMode`` subclass, a foreign object) is consumer code at row load.
 _DJANGO_FETCH_MODE_CLASSES = _django_fetch_mode_classes()
 
 

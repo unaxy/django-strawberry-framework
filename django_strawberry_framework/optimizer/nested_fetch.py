@@ -13,7 +13,8 @@ order, and the slice window - then hands each ``NestedConnectionRequest`` to
 the active strategy, which attaches its fetch directives to an isolated
 candidate plan. Not every refusal is the planner's own: a window the slice
 arithmetic cannot express is raised by
-``utils/connections.py::derive_connection_window_bounds``, the relation kind is
+``utils/connections.py::derive_connection_window_bounds`` or its keyset twin
+``utils/connections.py::derive_keyset_window_bounds``, the relation kind is
 classified by ``optimizer/join_taxonomy.py::classify_relation_join``, and an
 unwindowable child queryset is classified by
 ``unwindowable_child_queryset_reason`` in THIS module. The candidate is merged
@@ -22,7 +23,7 @@ the planner result.
 
 The default strategy is ``WindowedPrefetchStrategy`` - the windowed prefetch
 (spec-033 Decision 4): ``apply_window_pagination`` over the child queryset,
-carried as a ``Prefetch(..., to_attr="_dst_<field>_connection")``. Strategies
+carried as a ``Prefetch(..., to_attr=request.to_attr)``. Strategies
 attach model rows under ``request.to_attr`` in the deterministic forward order.
 Rows carry ``_dst_row_number`` and, when ``with_total_count`` is set,
 ``_dst_total_count``. The shared ``utils/connections.py::window_range_plan``

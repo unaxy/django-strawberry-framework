@@ -341,7 +341,7 @@ _JSON_ORDER_REFUSAL = (
 
 
 def _seed_two_specimens() -> None:
-    """Two specimens whose ``label`` order is the reverse of their pk order."""
+    """Two specimens whose ``-label`` order is the reverse of their pk order."""
     for index, label in enumerate(("alpha", "bravo")):
         ScalarSpecimen.objects.create(
             label=label,

@@ -621,7 +621,7 @@ def test_divergent_alias_per_key_window_preferred_over_shared() -> None:
     """Rows under the per-key attr serve the alias even when the shared attr exists.
 
     The resolver probes ``_dst_books$<key>_connection`` FIRST and only falls
-    back to the legacy shared ``_dst_books_connection``; planting DIFFERENT
+    back to the shared ``_dst_books_connection``; planting DIFFERENT
     annotated rows under each proves the routing order (a desync here would
     silently serve another alias's window).
     """
