@@ -3,7 +3,7 @@
 The standing tracker for basedpyright, the project's one type checker. It records:
 
 - which rules are on where;
-- how many suppressions (`# pyright: ignore[...]` comments and `typing.cast` calls) each part of the tree holds;
+- where the suppressions (`# pyright: ignore[...]` comments and `typing.cast` calls) sit and why;
 - what is still to do.
 
 Rules of the road:
@@ -18,14 +18,17 @@ Rules of the road:
 - `scripts/check_type_suppressions.py` (pre-commit and the CI lint job) holds the line:
   - It refuses an ignore naming a rule `pyproject.toml` marks `# Locked`.
   - It refuses any file-level `# pyright:` directive.
-  - It refuses an ignore with no `# basedpyright: <why>` line directly above its line or its statement (or after
-    it on its line), and an inert `# type: ignore`.
+  - It refuses an ignore with no `# basedpyright: <why>` line, in words or an issue number, directly above its line
+    or its statement (or after it on its line), and an inert `# type: ignore`.
   - It refuses an environment layout that would hand a new file the tests' leniency: the lenient environment rooted
     at `.` must be listed last, and no tracked file outside tests/ may fall through to it.
+  - It refuses a rule below `error` in any table of `[tool.basedpyright]` unless the script's `RELAXED` names it, a
+    `typeCheckingMode` other than `all`, and a tracked file `exclude` covers. Every other checker setting is left to review.
   - It refuses any per-site count above the generated ledger `scripts/type_suppressions.toml`. A count may only
     fall.
   - In CI, a commit that raises a total (casts, or one rule's ignores) fails unless it carries the maintainer's
     `Suppression-Growth-Approved:` trailer. Moving a suppression between sites with the totals unchanged needs none.
+- `ruff check` refuses `no_type_check`, which turns every diagnostic off in the function it decorates (TID251).
 - The ledger sees syntax only. `scripts/typing_delta.py <base-rev>` reports the weakenings it cannot see:
   - narrowing predicates claiming more than they check;
   - signatures widened to `object` / `Any`;
@@ -33,91 +36,27 @@ Rules of the road:
   - suppressions moved into an `object` parameter.
 
   Run it on any change that touches typing.
-- Update the numbers below in the same change that moves them; [Measuring](#measuring) has the commands.
+- This page keeps no count a commit can change; [Measuring](#measuring) has the commands that print them.
 
 ## Status
 
-Measured 2026-11-15 on the tree after 2567a406, basedpyright 1.40.2 (pyright 1.1.414).
-
-| | Count |
-| --- | --- |
-| Errors, main and floor passes | 0 / 0 |
-| Rules locked (on everywhere, no suppression left) | 66 |
-| Ignore comments (rule hits) | 680, on 628 lines in 154 files (1,897 at the start of the 0.0.15 sweep) |
-| `typing.cast` calls | 101 (432 at the start of the cast work) |
-| Public API type completeness (`check_public_types.py`) | 100% |
+- Both passes report no error and no warning.
+- Public API type completeness (`check_public_types.py`) is 100%.
+- `check_type_suppressions.py` prints the ignores (one per rule a comment names) and the casts.
 
 ## Coverage by area
 
-basedpyright reads every tracked Python file. The table shows what each area checks and how many suppressions it
-holds. The density is the number of suppressions (ignore lines plus casts) per 1,000 lines of source.
-
-| Area | Files | Lines | Rules relaxed | Ignore lines | Casts | Per 1k lines |
-| --- | --- | --- | --- | --- | --- | --- |
-| Package (`django_strawberry_framework/`) | 129 | 114,039 | none | 114 | 68 | 1.60 |
-| tests/ | 219 | 262,927 | `reportUnannotatedClassAttribute`, `reportUnusedCallResult` | 456 | 22 | 1.82 |
-| examples/ | 272 | 207,549 | `reportUnannotatedClassAttribute`; `reportUnusedCallResult` in its test folders | 55 | 0 | 0.26 |
-| scripts/ | 43 | 41,120 | none | 3 | 11 | 0.34 |
-| docs/fleet/scripts/ | 7 | 13,005 | none | 0 | 0 | 0 |
-| Root (`conftest.py`, `line_count.py`, `docs/dry/export_dry_review.py`) | 3 | 2,254 | none | 0 | 0 | 0 |
-
-Rules relaxed in every area are listed under [Rules off](#rules-off).
-
-### Package, by subpackage
-
-| Part | Files | Lines | Ignore lines | Casts | Per 1k lines |
-| --- | --- | --- | --- | --- | --- |
-| `utils/` | 29 | 21,733 | 26 | 13 | 1.79 |
-| top-level modules | 26 | 21,674 | 25 | 14 | 1.80 |
-| `filters/` | 6 | 19,458 | 22 | 9 | 1.59 |
-| `optimizer/` | 14 | 13,130 | 4 | 16 | 1.52 |
-| `types/` | 8 | 8,676 | 4 | 2 | 0.69 |
-| `rest_framework/` | 8 | 7,138 | 11 | 3 | 1.96 |
-| `forms/` | 5 | 5,808 | 4 | 2 | 1.03 |
-| `mutations/` | 7 | 5,151 | 5 | 1 | 1.16 |
-| `extensions/` | 5 | 4,430 | 4 | 2 | 1.35 |
-| `orders/` | 5 | 2,141 | 2 | 0 | 0.93 |
-| `auth/` | 4 | 2,071 | 3 | 5 | 3.86 |
-| `testing/` | 4 | 1,025 | 1 | 1 | 1.95 |
-| `management/` | 5 | 872 | 1 | 0 | 1.15 |
-| `middleware/` | 3 | 732 | 2 | 0 | 2.73 |
+basedpyright reads every tracked Python file. No rule is relaxed for the package, scripts/, docs/fleet/scripts/ or
+the root files beyond the ones off everywhere. tests/ and examples/ relax the two rules under
+[Rules off](#rules-off). tests/ holds most of the suppressions and the package most of the rest.
 
 Where the package suppressions sit:
 
-- `utils/_queryset_private.py` (15 ignore lines) is the one seam reading Django's private QuerySet state.
+- `filters/` and `utils/` hold the most. `utils/_queryset_private.py` is the one seam reading Django's private
+  QuerySet state.
 - `auth/` holds the `AUTH_USER_MODEL` and `SESSION_ENGINE` casts. Django does not check the type of either, so a
   runtime check would refuse a project that works today.
 - `optimizer/` casts are reads of Django's own slots on package-built querysets, on per-row paths.
-
-### Ignores by rule
-
-From the ledger. Lines naming two rules count once per rule.
-
-| Rule | Hits | Package | Tests | Examples | Scripts |
-| --- | --- | --- | --- | --- | --- |
-| `reportArgumentType` | 251 | 20 | 219 | 12 | 0 |
-| `reportAttributeAccessIssue` | 96 | 19 | 76 | 1 | 0 |
-| `reportIncompatibleVariableOverride` | 63 | 8 | 47 | 8 | 0 |
-| `reportIncompatibleMethodOverride` | 50 | 7 | 39 | 4 | 0 |
-| `reportAny` | 36 | 10 | 10 | 16 | 0 |
-| `reportAssignmentType` | 28 | 0 | 25 | 1 | 2 |
-| `reportExplicitAny` | 28 | 26 | 0 | 1 | 1 |
-| `reportUnknownMemberType` | 23 | 19 | 4 | 0 | 0 |
-| `reportReturnType` | 20 | 0 | 19 | 1 | 0 |
-| `reportUnknownVariableType` | 19 | 17 | 2 | 0 | 0 |
-| `reportUnknownArgumentType` | 12 | 3 | 2 | 7 | 0 |
-| `reportUnsafeMultipleInheritance` | 12 | 6 | 4 | 2 | 0 |
-| `reportCallIssue` | 11 | 1 | 9 | 1 | 0 |
-| `reportInvalidTypeArguments` | 5 | 1 | 4 | 0 | 0 |
-| `reportPropertyTypeMismatch` | 5 | 5 | 0 | 0 | 0 |
-| `reportUndefinedVariable` | 5 | 0 | 5 | 0 | 0 |
-| `reportGeneralTypeIssues` | 4 | 0 | 4 | 0 | 0 |
-| `reportIndexIssue` | 4 | 0 | 4 | 0 | 0 |
-| `reportMissingSuperCall` | 3 | 2 | 0 | 1 | 0 |
-| `reportUnnecessaryIsInstance` | 2 | 2 | 0 | 0 | 0 |
-| `reportDeprecated` | 1 | 1 | 0 | 0 | 0 |
-| `reportFunctionMemberAccess` | 1 | 1 | 0 | 0 | 0 |
-| `reportIncompatibleUnannotatedOverride` | 1 | 1 | 0 | 0 | 0 |
 
 Most test ignores are deliberately ill-typed input: hostile values, forged classes and rejected writes that the test
 exists to send. The package's `reportExplicitAny` / `reportAny` lines are `Any`s the package does not own:
@@ -126,23 +65,6 @@ exists to send. The package's `reportExplicitAny` / `reportAny` lines are `Any`s
 - `DjangoType.get_queryset`'s `info`;
 - the root `__getattr__`;
 - Strawberry's overloaded `run`.
-
-### Most ignores per file
-
-| File | Lines |
-| --- | --- |
-| `tests/utils/test_querysets.py` | 51 |
-| `tests/test_resource_policy.py` | 20 |
-| `tests/test_list_field.py` | 16 |
-| `django_strawberry_framework/utils/_queryset_private.py` | 15 |
-| `tests/optimizer/test_hints.py` | 15 |
-| `tests/types/test_relay_interfaces.py` | 15 |
-| `tests/filters/test_sets.py` | 14 |
-| `tests/optimizer/test_extension.py` | 13 |
-| `django_strawberry_framework/filters/sets.py` | 12 |
-| `tests/auth/test_mutations.py` | 12 |
-| `tests/filters/test_inputs.py` | 12 |
-| `tests/optimizer/test_field_meta.py` | 12 |
 
 ## Rules off
 
@@ -361,6 +283,8 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
     - `BindAskingFilterForm` flags read as attributes;
     - the `_HopKey` alias;
     - `typing_delta.py` written to catch the class.
+50. A locked rule lowered in any environment, `no_type_check`, a wordless reason and a tracked file `exclude` covers
+    are refused; `.pyi` files are covered.
 
 ## Measuring
 
@@ -370,10 +294,27 @@ uv run python scripts/check_type_suppressions.py          # prints the ignore an
 uv run python scripts/typing_delta.py <base-rev> --worktree
 ```
 
-To get the per-area and per-rule tables, sum `scripts/type_suppressions.toml` by path prefix: each key is
-`path::Symbol` and each value maps `cast` or a rule to a count. To get ignore lines and the per-file table, count
-`# pyright: ignore[` in comment tokens, not raw grep, so docstrings that quote one are skipped. Run every command
-in a `work.py` copy, never in the shared checkout.
+The totals per rule, then per folder or file at a depth (the argument: `1` is an area, `2` a package folder, `9` a
+file), from the site ledger:
+
+```bash
+uv run python - 1 <<'EOF'
+import sys
+from collections import Counter
+
+import tomli
+
+sites = tomli.load(open("scripts/type_suppressions.toml", "rb"))
+rules, areas = Counter(), Counter()
+for site, kinds in sites.items():
+    rules.update(kinds)
+    areas["/".join(site.partition("::")[0].split("/")[: int(sys.argv[1])])] += sum(kinds.values())
+for table in (rules, areas):
+    print(*(f"{count:5} {name}" for name, count in table.most_common()), sep="\n", end="\n\n")
+EOF
+```
+
+Run every command in a `work.py` copy, never in the shared checkout.
 
 <!-- LINK DEFINITIONS -->
 

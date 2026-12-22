@@ -1,9 +1,10 @@
 """Script tests for the ``check-noqa-suppressions`` gate in ``scripts/check_noqa_suppressions.py``.
 
-Pins what the gate refuses (a file-level ``ruff: noqa`` or ``flake8: noqa`` in any form, a
-blanket ``# noqa``, a site's count of a code or of reasonless ``# noqa`` lines off its ledger
-entry either way), what it counts (each code a ``# noqa`` names, after another comment too,
-each code a ``# ruff: disable[...]`` fence opens, and ``bare`` for a ``# noqa`` with no reason),
+Pins what the gate refuses (a file-level exemption in any form, a blanket suppression, a rule
+named without its code, an import-sorting or formatter switch, a setting that lets ruff pass a
+file, a site's count of a code or of reasonless suppressions off its ledger entry either way),
+what it counts (each code a suppression names, after another comment too, and ``bare`` for one
+with no reason),
 what it leaves alone (comment text quoted in a string or docstring, prose that mentions noqa
 mid-comment, a fence's ``enable``), how ``--write`` and ``--allow-new`` treat the ledger, the
 ``--since`` walk over the noqa ledger, the exit codes, and that the tree itself passes. The
@@ -41,6 +42,7 @@ def _found(source: str) -> list[tuple[int, str]]:
         "# ruff: noqa: E501",
         "# flake8: noqa",
         "# Ruff: NOQA",
+        "# ruff: file-ignore[S102, BLE001] - generated",
     ],
 )
 def test_a_file_level_exemption_is_refused(comment: str) -> None:
@@ -59,12 +61,15 @@ def test_a_file_level_exemption_is_refused(comment: str) -> None:
         "# noqa F401",
         "# noqa:f401",
         "# noqa:",
+        "# ruff: ignore",
+        "# ruff: ignore[F401, unused-import] - reason",
+        "# ruff: disable[mutable-argument-default] - reason",
     ],
 )
-def test_a_blanket_or_malformed_noqa_is_refused(comment: str) -> None:
-    """A ``# noqa`` naming no code, or naming codes ruff may read as none, is refused."""
+def test_a_blanket_or_malformed_suppression_is_refused(comment: str) -> None:
+    """One naming no code, codes ruff may read as none, or a rule by its name is refused."""
     assert _refused(f"x = 1  {comment}\n") == [
-        (1, "blanket or malformed `# noqa`: name its codes as `# noqa: E501, F401`"),
+        (1, f"blanket or malformed `{comment}`: name its codes as `# noqa: E501, F401`"),
     ]
 
 
@@ -74,6 +79,8 @@ def test_each_named_code_counts_once_per_line() -> None:
         "a = f()  # noqa: A002, FBT001 - the GraphQL argument is named id\n"
         "b = f()  # pyright: ignore[reportAny]  # noqa: ANN401 - a consumer hook\n"
         "c = f()  # noqa:E501 the citation cannot wrap\n"
+        "d = f()  # noqa: E501F841 - one list with no separator\n"
+        "e = f()  # ruff: ignore[A002, FBT001,] - the GraphQL argument is named id\n"
     )
 
     assert _found(source) == [
@@ -81,6 +88,10 @@ def test_each_named_code_counts_once_per_line() -> None:
         (1, "FBT001"),
         (2, "ANN401"),
         (3, "E501"),
+        (4, "E501"),
+        (4, "F841"),
+        (5, "A002"),
+        (5, "FBT001"),
     ]
 
 
@@ -91,9 +102,10 @@ def test_each_named_code_counts_once_per_line() -> None:
         "# noqa: A002 - ",
         "# noqa: A002  # pyright: ignore[reportAny]",
         "# noqa: A002, FBT001",
+        "# ruff: ignore[A002, FBT001] -",
     ],
 )
-def test_a_noqa_with_no_reason_also_counts_bare(comment: str) -> None:
+def test_a_suppression_with_no_reason_also_counts_bare(comment: str) -> None:
     """Nothing but separators after the codes is no reason; ``bare`` counts once per line."""
     found = _found(f"x = 1  {comment}\n")
 
@@ -157,6 +169,19 @@ _FORMS = [
     "# ruff: disable\nimport os",
     "# ruff: disable[ALL]\nimport os",
     "import os  # ruff: disable[F401]",
+    "# ruff: disable[unused-import]\nimport os",
+    "import os  #ruff:ignore[F401]",
+    "import os  # ruff : ignore [ F401 , E501 , ]",
+    "import os  # ruff: ignore[F401]reason",
+    "import os  # ruff: ignore[unused-import]",
+    "import os  # ruff: ignore[unknown, F401]",
+    "import os  # noqa: E501 # ruff: ignore[F401]",
+    "# ruff: ignore[F401]\n# ruff: ignore[E501]\nimport os",
+    "# ruff : file-ignore [ F401 ] - reason\nimport os",
+    "#ruff:file-ignore[unused-import]\nimport os",
+    "import os\n# ruff: file-ignore[F401]",
+    "import os  # noqa: E501F401",
+    "import os  ## noqa: F401",
     'import os; x = """\na\n"""  # noqa: F401',
     "import os, \\\n  sys  # noqa: F401",
 ]
@@ -169,7 +194,8 @@ def test_no_form_ruff_honours_passes_uncounted(
     """Every comment form that silences ruff's F401 is counted as F401 or refused.
 
     The forms run through the installed ruff, so a ruff release that reads a new spelling
-    fails here rather than letting that spelling pass the gate.
+    fails here rather than letting that spelling pass the gate. They run under ``preview``,
+    as the tree does, where a rule's name reads as its code.
     """
     monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
     for index, form in enumerate(_FORMS):
@@ -177,6 +203,7 @@ def test_no_form_ruff_honours_passes_uncounted(
     report = cns._ruff(
         "check",
         "--isolated",
+        "--preview",
         "--select",
         "F401",
         "--exit-zero",
@@ -184,9 +211,10 @@ def test_no_form_ruff_honours_passes_uncounted(
         "concise",
         ".",
     )
-    reported = {Path(line.split(":")[0]).name for line in report.splitlines() if " F401 " in line}
+    reported = {line.split(":")[0] for line in report.splitlines() if " unused-import: " in line}
     honoured = [form for index, form in enumerate(_FORMS) if f"form_{index}.py" not in reported]
-    assert len(honoured) > 20
+    assert len(honoured) > 30
+    assert reported
 
     scanned = {form: cns.scan("form.py", f"{form}\n") for form in honoured}
     uncounted = [
@@ -197,6 +225,38 @@ def test_no_form_ruff_honours_passes_uncounted(
     assert uncounted == []
 
 
+_UNSORTED = "import sys\nimport os\n"
+_UNFORMATTED = "x  =  1\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"# isort: skip_file\n{_UNSORTED}",
+        f"# ruff: isort: off\n{_UNSORTED}",
+        "import sys\n\n# isort: split\nimport os\n",
+        "import sys  # isort:skip\nimport os  # path first, isort: skip\n",
+        f"# fmt: off\n{_UNFORMATTED}",
+        "x  =  1  # why #fmt:skip\n",
+        f"# yapf: disable\n{_UNFORMATTED}",
+    ],
+)
+def test_a_comment_that_switches_a_layout_check_off_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+) -> None:
+    """The installed ruff passes each unsorted or unformatted source, so the gate refuses it."""
+    monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
+    _ = (tmp_path / "form.py").write_text(source)
+    command = ["check", "--select", "I001"] if "import" in source else ["format", "--check"]
+    _ = cns._ruff(*command, "--isolated", "--preview", "form.py")  # raises on a finding
+
+    assert [line for line, _ in _refused(source)] == [
+        number for number, line in enumerate(source.splitlines(), start=1) if "#" in line
+    ]
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -204,6 +264,7 @@ def test_no_form_ruff_honours_passes_uncounted(
         '"""Quote ``# noqa: A002`` in prose, or ``# ruff: noqa``."""\n',
         "# the noqa on the next line is load-bearing\n",
         "x = 1  # pyright: ignore[reportAny]\n",
+        "# isort: split-on-trailing-comma keeps the import exploded\n",
     ],
 )
 def test_what_the_scan_leaves_alone(source: str) -> None:
@@ -256,11 +317,11 @@ _NONE: frozenset[str] = frozenset()
 def _config(
     *,
     linted: frozenset[str] = _NONE,
-    lint_exclude: tuple[str, ...] = (),
+    passing: tuple[str, ...] = (),
     off: frozenset[str] = _NONE,
     per_file: tuple[tuple[str, str], ...] = (),
 ) -> cns.RuffConfig:
-    return cns.RuffConfig(linted=linted, lint_exclude=lint_exclude, off=off, per_file=per_file)
+    return cns.RuffConfig(linted=linted, passing=passing, off=off, per_file=per_file)
 
 
 _REASONED = "def f(id: int) -> None:  # noqa: A002 - the argument is named id\n    pass\n"
@@ -281,7 +342,7 @@ def test_main_exits_one_and_lists_each_violation(
         "bare.py:1: `A002` at `bare.py::g`: 1, ledger 0: fix the new diagnostic instead of suppressing it",
         (
             "bare.py:1: `bare` at `bare.py::g`: 1, ledger 0: "
-            "give the `# noqa` or fence its reason after the codes"
+            "give the suppression its reason after the codes"
         ),
         f"{cns.LEDGER}:1: `A002` at `good.py::f`: 1, ledger 2: run `{cns.SCRIPT} --write`",
         (
@@ -514,13 +575,37 @@ def test_ruff_config_reads_the_effective_config_from_ruff(
     assert ("t/*.py", "F401") in config.per_file
     assert ("t/*.py", "F403") in config.per_file
     assert ("!keep.py", "E701") in config.per_file
-    assert config.lint_exclude == ('"unlinted.py"',)
+    assert config.passing == ('linter.exclude = "unlinted.py",',)
     assert "kept.py" in config.linted
     assert "skipped.py" not in config.linted
 
 
+@pytest.mark.parametrize(
+    ("setting", "passing"),
+    [
+        ("fix = true", "fix = true"),
+        ("fix-only = true", "fix_only = true"),
+        ("unsafe-fixes = true", "unsafe_fixes = enabled"),
+        ('format.exclude = ["*.md", "raw.py"]', 'formatter.exclude = "*.md", "raw.py",'),
+        ('unsafe-fixes = false\nformat.exclude = ["*.md"]', None),
+        ("", None),
+    ],
+)
+def test_a_setting_that_lets_ruff_pass_a_file_is_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    passing: str | None,
+) -> None:
+    """``ruff check`` exits 0 on a file it rewrites, ``ruff format`` on one it excludes."""
+    monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
+    _ = (tmp_path / cns.CONFIG).write_text(f"[tool.ruff]\n{setting}\n")
+
+    assert cns.ruff_config().passing == (() if passing is None else (passing,))
+
+
 def test_coverage_refuses_every_way_a_file_escapes_ruff(tmp_path: Path) -> None:
-    """An unlinted file, a nested config, a notebook and ``lint.exclude`` are each refused."""
+    """An unlinted file, a nested config, a notebook and a passing setting are each refused."""
     _ = (tmp_path / "sub").mkdir()
     _ = (tmp_path / "sub" / "pyproject.toml").write_text("[tool.ruff.lint]\nignore = []\n")
     _ = (tmp_path / "other").mkdir()
@@ -536,13 +621,13 @@ def test_coverage_refuses_every_way_a_file_escapes_ruff(tmp_path: Path) -> None:
         "other/pyproject.toml",
         "pyproject.toml",
     ]
-    config = _config(linted=frozenset({"a.py", "b.pyi"}), lint_exclude=('"x.py"',))
+    config = _config(linted=frozenset({"a.py", "b.pyi"}), passing=("fix = true",))
 
     assert [
         (v.path, v.message.split(":")[0])
         for v in cns.coverage_violations(tracked, config, tmp_path)
     ] == [
-        ("pyproject.toml", '`lint.exclude` skips "x.py"'),
+        ("pyproject.toml", "`fix = true` lets ruff pass a file it should report"),
         ("gone.py", "ruff never lints this file (an exclude or .gitignore skips it)"),
         ("nb.ipynb", "a tracked notebook"),
         ("pkg/ruff.toml", "a nested ruff config overrides pyproject.toml for its tree"),

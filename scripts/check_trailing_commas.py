@@ -137,7 +137,7 @@ What the fixer refuses to touch:
   ``(1, 2), (3, 4)``: its brackets are its elements', so a comma before the last
   ``)`` would land inside the last element.
 * An explode on a line that ends in a line-scoped suppression comment (ruff's
-  noqa, ``pyright: ignore``, ``type: ignore``). ``ruff format`` keeps the comment
+  noqa or ``ruff: ignore``, ``pyright: ignore``, ``type: ignore``). ``ruff format`` keeps the comment
   after the closing bracket while the elements -- and the diagnostics the comment
   silenced -- move onto lines of their own, so ruff's RUF100 would delete the
   noqa as unused and basedpyright would report the ignore as unnecessary. The
@@ -152,8 +152,13 @@ What the fixer refuses to touch:
   ``COM812`` adds both once a signature is multi-line; the bare ``*`` and ``/``
   markers are the genuine SyntaxError cases and are excluded from the parameter
   count instead.
+* A collection inside an f-string: ``ruff format`` drops the comma an explode adds, and
+  under ``f"{x=}"`` a comma is part of the string's value.
 * JSON that would not survive the round trip -- duplicate keys, ``NaN`` /
-  ``Infinity``, or a float whose precision ``repr`` cannot restore.
+  ``Infinity``, a float whose precision ``repr`` cannot restore, or an escaped lone
+  surrogate, which UTF-8 cannot encode.
+* GraphQL that would not: a ``#`` comment, or a description on an operation or a
+  fragment.
 * A markdown footer rebuild that would drop a line of the document.
 
 Every fixed ``.py`` file is re-parsed before writing, a file's original line
@@ -188,8 +193,9 @@ import tomli
 
 try:
     import _git
+    import _suppressions
 except ModuleNotFoundError:  # imported as ``scripts.check_trailing_commas`` (repo root on path)
-    from scripts import _git
+    from scripts import _git, _suppressions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -412,8 +418,10 @@ def _line_starts(text: str) -> list[int]:
     return starts
 
 
-# Nodes that never contain a collection literal or a ``def``: the walk does not descend into them.
+# Nodes the walk does not descend into: f-strings, and those that never contain a
+# collection literal or a ``def``.
 _LEAF_NODES = (
+    ast.JoinedStr,
     ast.Name,
     ast.Constant,
     ast.expr_context,
@@ -435,7 +443,7 @@ _WANTED = (*_COLLECTIONS, *_DEFS)
 def _collections_and_defs(tree: ast.AST) -> Iterator[ast.AST]:
     """Yield every collection literal and ``def`` node of ``tree``.
 
-    ``ast.walk`` minus the subtrees that can hold neither (names, constants,
+    ``ast.walk`` minus f-strings and the subtrees that can hold neither (names, constants,
     operators): most nodes of a module are leaves, and not queueing them halves the walk.
     """
     stack = [tree]
@@ -782,9 +790,9 @@ def _collapsible_len(
     return _display_width(head) + _rendered_len(toks) + _display_width(tail)
 
 
-# A line-scoped suppression comment: ruff's noqa, basedpyright's pyright-ignore and the
-# type-ignore spelling. Each silences diagnostics on its own physical line only.
-_SUPPRESSION = re.compile(r"(?i:noqa)\b|pyright:\s*ignore\b|type:\s*ignore\b")
+# basedpyright's pyright-ignore and the type-ignore spelling. Each silences diagnostics on
+# its own physical line only, as a trailing ruff suppression (``_suppressions.read``) does.
+_TYPE_SUPPRESSION = re.compile(r"(?:pyright|type):\s*ignore\b")
 
 
 def _trailing_suppression(tail: str) -> bool:
@@ -798,7 +806,9 @@ def _trailing_suppression(tail: str) -> bool:
         return False
     try:
         for token in tokenize.generate_tokens(io.StringIO(tail).readline):
-            if token.type == tokenize.COMMENT and _SUPPRESSION.search(token.string):
+            if token.type == tokenize.COMMENT and (
+                _TYPE_SUPPRESSION.search(token.string) or [*_suppressions.read(token.string)]
+            ):
                 return True
     except (tokenize.TokenError, SyntaxError):
         pass
@@ -1161,6 +1171,7 @@ def _format_json(content: str) -> str | None:
     # ``1.000000000000000000001`` into ``1.0`` and ``1e999`` into the invalid token
     # ``Infinity``; neither is a layout change, so neither is this fixer's to make.
     try:
+        _ = canonical.encode()  # an escaped lone surrogate has no UTF-8 encoding
         if _load_json(content, exact=True) != _load_json(canonical, exact=True):
             return None
     except (ValueError, TypeError, RecursionError):
@@ -1175,8 +1186,9 @@ def _format_graphql(content: str) -> str | None:
     values (strings, ints, floats, bools, null, enums, variables) and any
     node kind not handled here fall back to graphql-core's inline printer, so
     escaping and exotic constructs stay correct. Returns ``None`` if ``content``
-    does not parse as GraphQL or hits an unexpected node shape (-> not enforced,
-    never mangled). Deterministic, so re-formatting its own output is a no-op
+    does not parse as GraphQL, hits an unexpected node shape or would lose a
+    comment or a description (-> not enforced, never mangled). Deterministic, so
+    re-formatting its own output is a no-op
     (fixpoint-safe).
     """
     try:  # graphql-core (~65 ms) loads only when a GraphQL file is checked
@@ -1194,6 +1206,7 @@ def _format_graphql(content: str) -> str | None:
             OperationDefinitionNode,
             SelectionNode,
             SelectionSetNode,
+            TokenKind,
             ValueNode,
             parse,
             print_ast,
@@ -1208,6 +1221,12 @@ def _format_graphql(content: str) -> str | None:
         document = parse(content)
     except GraphQLError:
         return None
+    # The nodes carry no comments; the token chain the document starts does.
+    token = document.loc.start_token if document.loc else None
+    while token is not None:
+        if token.kind is TokenKind.COMMENT:
+            return None
+        token = token.next
 
     def pad(level: int) -> str:
         return "  " * level
@@ -1285,12 +1304,14 @@ def _format_graphql(content: str) -> str | None:
         return print_ast(node)  # type-system / unhandled defs -> graphql-core inline printer
 
     try:
-        return "\n\n".join(definition(d) for d in document.definitions)
+        canonical = "\n\n".join(definition(d) for d in document.definitions)
+        return canonical if print_ast(parse(canonical)) == print_ast(document) else None
     except (
         AttributeError,
         TypeError,
         KeyError,
         RecursionError,
+        GraphQLError,
     ):
         return None  # an unexpected node shape -> not enforced, never mangled
 

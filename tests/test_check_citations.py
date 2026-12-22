@@ -129,6 +129,18 @@ def _verdicts(outcomes: list[check_citations.Outcome]) -> list[tuple[str, bool]]
     return [(outcome.citation.text, outcome.resolved) for outcome in outcomes]
 
 
+@pytest.mark.parametrize("name", check_citations.LOOSE_SOURCES)
+def test_a_module_outside_every_tree_is_swept(
+    tree: Path,
+    name: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A rotted citation in a first-party module no source tree holds fails the gate."""
+    _write(tree, name, '"""See ``django_strawberry_framework/widgets.py::Gone``."""\n')
+    assert check_citations.main(["--check"]) == 1
+    assert f"{name}:1" in capsys.readouterr().out
+
+
 def test_module_and_class_scope_bindings_resolve(tree: Path) -> None:
     outcomes = _cite(
         tree,

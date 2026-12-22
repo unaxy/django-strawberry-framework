@@ -242,7 +242,7 @@ def census(root: Path = TESTS_ROOT) -> collections.Counter[str]:
     for path in sorted(root.rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
-        found = len(model_classes(path.read_text(), path))
+        found = len(model_classes(path.read_text(encoding="utf-8"), path))
         if found:
             counts[path.relative_to(root).as_posix()] = found
     return counts

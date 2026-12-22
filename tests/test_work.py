@@ -31,10 +31,23 @@ from pathlib import Path
 import pytest
 
 from docs.fleet.scripts import fleet
-from scripts import _git, _locks, prove_failability, work, workspace
+from scripts import (
+    _git,
+    _locks,
+    prove_failability,
+    work,
+    workspace,
+)
 from tests._idioms import json_at, json_list, json_loads, json_object
 from tests._subprocess import git_fixture
 from tests._subprocess import write_file as _write
+from tests._workflows import (
+    WORKFLOW_DIR,
+    job_segments,
+    load_workflow,
+    uv_command,
+    workflow_jobs,
+)
 
 #: ``sqlite3.Cursor.fetchall``, its rows typed for the caller.
 _fetchall: Callable[[sqlite3.Cursor], list[tuple[object, ...]]] = sqlite3.Cursor.fetchall
@@ -6547,8 +6560,11 @@ def committer(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _C
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     seams = _Committer()
 
-    def commands() -> tuple[str, ...]:
+    def commands(_copy_root: Path) -> tuple[str, ...]:
         return seams.commands
+
+    def settings(_copy_root: Path) -> dict[str, str]:
+        return {}
 
     def checks(
         root: Path,
@@ -6563,6 +6579,7 @@ def committer(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _C
         return seams.checks
 
     monkeypatch.setattr(work, "gate_commands", commands)
+    monkeypatch.setattr(work, "gate_settings", settings)
     monkeypatch.setattr(work, "commit_checks", checks)
     return seams
 
@@ -7073,6 +7090,41 @@ def test_commit_checks_audit_each_committed_workflow_and_no_other_file(tmp_path:
     assert [check for check in only_notes if check.name == "zizmor"] == []
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="pyproject.toml installs zizmor only for python_version >= '3.11'",
+)
+def test_commit_checks_refuse_a_workflow_that_does_not_parse(tmp_path: Path) -> None:
+    """Beside one that passes, which is all ``zizmor`` would otherwise report on."""
+    names = [".github/workflows/postgres.yml", ".github/workflows/broken.yml"]
+    _write(tmp_path / names[0], (_git.CHECKOUT_ROOT / names[0]).read_text(encoding="utf-8"))
+    _write(tmp_path / names[1], "on: push\njobs:\n  test:\n   - a: 1\n  b\n")
+    wanted: dict[str, work.State] = dict.fromkeys(names, ("100644", "0" * 40))
+    checks = work.commit_checks(tmp_path, names, ("a", "b", tmp_path), wanted)
+    assert [check.run()[0] for check in checks if check.name == "zizmor"] == [1]
+
+
+def test_gate_refuses_a_copy_started_before_main_gained_a_check(
+    repo: Path,
+    committer: _Committer,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A check the copy adds itself, or main only stages, refuses nothing."""
+    path = _new("fix-gate-old")
+    _fake_venv(path)
+    _ = _write(path / "scripts" / "check_own.py", "")
+    _ = _write(repo / "scripts" / "check_later.py", "")
+    _ = _git_out(repo, "add", "scripts/check_later.py")
+    assert work.main(["gate", "fix-gate-old"]) == 0
+    _ = _git_out(repo, "commit", "-q", "-m", "a later check")
+    committer.commands = ("echo reached; false",)
+    _ = capsys.readouterr()
+    assert work.main(["gate", "fix-gate-old"]) == 1
+    output = capsys.readouterr()
+    assert "started before main gained scripts/check_later.py;" in output.err
+    assert "reached" not in output.out
+
+
 def test_gate_stamps_the_content_it_passed_and_a_failure_clears_the_stamp(
     repo: Path,
     committer: _Committer,
@@ -7135,21 +7187,25 @@ def test_gate_puts_an_untracked_file_and_a_deletion_into_the_copies_own_index(
     assert work.locate(repo, "fix-gate-index").note["gated"] == work.content_tree(path)
 
 
+def _lint_list(copy: Path, *commands: str, setting: str = "ZIZMOR_OFFLINE=true") -> None:
+    """Give the copy a ``scripts/workspace.py`` that names ``commands`` and fails if it is run."""
+    _ = _write(
+        copy / work.LINT_LIST,
+        f"LINT_COMMANDS = {commands!r}\nLINT_ENV = ({setting!r},)\nraise SystemExit(7)\n",
+    )
+
+
 def test_the_gate_runs_zizmor_offline_whatever_the_caller_exported(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``gate`` sets ``workspace.LINT_ENV`` over the copy's environment, a caller's value too."""
-    assert work.gate_settings() == {"ZIZMOR_OFFLINE": "true"}
-
-    def offline_check() -> tuple[str, ...]:
-        return ('test "$ZIZMOR_OFFLINE" = true',)
-
-    monkeypatch.setattr(work, "gate_commands", offline_check)
+    """``gate`` sets the copy's ``LINT_ENV`` over its environment, a caller's value too."""
+    assert work.gate_settings(_git.CHECKOUT_ROOT) == {"ZIZMOR_OFFLINE": "true"}
+    monkeypatch.setattr(work, "GATE_SYNC", "true")
     monkeypatch.setenv("ZIZMOR_OFFLINE", "false")
     path = _new("fix-gate-offline")
     _fake_venv(path)
-    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+    _lint_list(path, 'test "$ZIZMOR_OFFLINE" = true')
     assert work.main(["gate", "fix-gate-offline"]) == 0
     assert "gated" in work.locate(repo, "fix-gate-offline").note
 
@@ -7159,17 +7215,59 @@ def test_the_gate_runs_cis_lint_commands_and_never_pytest(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert work.gate_commands() == workspace.LINT_COMMANDS
-    assert not any(work.is_pytest(shlex.split(command)) for command in work.gate_commands())
+    """The first command is the lint job's own sync, so a stale ``uv.lock`` fails both alike."""
+    lint = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))["lint"]
+    ci_syncs = [line for line in job_segments(lint) if uv_command(line)[0] == "sync"]
+    commands = work.gate_commands(_git.CHECKOUT_ROOT)
+    assert commands == (*ci_syncs, *workspace.LINT_COMMANDS)
+    assert not any(work.is_pytest(shlex.split(command)) for command in commands)
 
-    def with_pytest() -> tuple[str, ...]:
-        return ("true", "uv run pytest -x")
-
-    monkeypatch.setattr(work, "gate_commands", with_pytest)
+    monkeypatch.setattr(work, "GATE_SYNC", "true")
     path = _new("fix-gate-pytest")
     _fake_venv(path)
-    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+    _lint_list(path, "true", "uv run pytest -x")
     _ = capsys.readouterr()
     assert work.main(["gate", "fix-gate-pytest"]) == 1
     assert "gate never runs pytest" in capsys.readouterr().err
     assert "gated" not in work.locate(repo, "fix-gate-pytest").note
+
+
+def test_the_gate_runs_the_lint_list_of_the_copy_it_gates(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A gate the copy adds runs on the copy, and the copy's list is never executed to read it."""
+    monkeypatch.setattr(work, "GATE_SYNC", "true")
+    path = _new("fix-gate-own")
+    _fake_venv(path)
+    _lint_list(path, "true", "echo a new gate; false")
+    _ = capsys.readouterr()
+    assert work.main(["gate", "fix-gate-own"]) == 1
+    assert capsys.readouterr().out.strip() == "gate: FAIL (1 of 3: echo a new gate; false)"
+    assert "gated" not in work.locate(repo, "fix-gate-own").note
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        None,
+        "LINT_COMMANDS = (",
+        "OTHER = ('true',)",
+        "LINT_COMMANDS = ()",
+        "LINT_COMMANDS = ['true']",
+        "LINT_COMMANDS = ('true', 1)",
+        "LINT_COMMANDS = (*OTHER, 'true')",
+        "LINT_COMMANDS = ('true',) + OTHER",
+        "LINT_COMMANDS = ('true',)\nLINT_COMMANDS = ('false',)",
+    ],
+)
+def test_the_gate_refuses_a_lint_list_it_cannot_read_as_literals(
+    tmp_path: Path,
+    source: str | None,
+) -> None:
+    """A list the reader cannot prove whole refuses the gate instead of running part of it."""
+    if source is not None:
+        _ = _write(tmp_path / work.LINT_LIST, f"{source}\n")
+    with pytest.raises(work.WorkError, match="LINT_COMMANDS"):
+        _ = work.gate_commands(tmp_path)

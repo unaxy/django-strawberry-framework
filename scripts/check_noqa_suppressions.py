@@ -6,15 +6,17 @@ dropped from ``select``, a new per-file ignore, or an exclude. This gate closes 
 over every git-tracked file ruff lints, as ``check_type_suppressions.py`` does for
 basedpyright:
 
-1. a file-level ``# ruff: noqa`` or ``# flake8: noqa``, with or without codes, is refused.
-   ``[tool.ruff]`` and its per-file ignores own which rules a whole file skips;
-2. a blanket or malformed ``# noqa`` (no code, or codes not written ``# noqa: E501, F401``)
-   is refused;
+1. a comment no site's count can bound is refused: a file-level ``# ruff: noqa``,
+   ``# flake8: noqa`` or ``# ruff: file-ignore[...]`` (``[tool.ruff]`` and its per-file
+   ignores own which rules a whole file skips), and an ``# isort:``, ``# fmt:`` or
+   ``# yapf:`` switch;
+2. a blanket or malformed suppression is refused, and so is one naming a rule
+   (``unused-import``) in place of its code: a rule has one ledger kind;
 3. the comment ledger. ``scripts/noqa_suppressions.toml`` records, per site, how many times
-   each code is suppressed there, one count per ``# noqa`` line naming it and per
-   ``# ruff: disable[...]`` fence opening it, plus ``bare``: the ``# noqa`` lines and fences
-   whose comment gives no reason after the codes. A site is the innermost symbol enclosing
-   the suppression, keyed as a citation names it (``path::QualifiedName``, ``path`` alone at
+   each code is suppressed there, one count per ``# noqa`` line, ``# ruff: ignore[...]``
+   comment and ``# ruff: disable[...]`` fence naming it, plus ``bare``: those whose comment
+   gives no reason after the codes. A site is the innermost symbol enclosing the
+   suppression, keyed as a citation names it (``path::QualifiedName``, ``path`` alone at
    module level). A count above its entry, or at a site the ledger does not list, is a new
    suppression: fix the diagnostic instead, and give a ``# noqa`` that must stay its reason
    on the same comment (``# noqa: A002 - the GraphQL argument is named id``). A count below
@@ -29,7 +31,13 @@ basedpyright:
    ``ruff check --show-files`` (an ``exclude``, ``extend-exclude`` or ``.gitignore`` would
    drop it), ``lint.exclude`` must be empty, no tracked ``ruff.toml`` / ``.ruff.toml`` or
    nested ``pyproject.toml`` with a ``[tool.ruff`` table may override the root config, and
-   no notebook is tracked (ruff lints its cells, which this gate cannot site).
+   no notebook is tracked (ruff lints its cells, which this gate cannot site);
+6. a setting under which ruff passes a file it should report: ``fix``, ``fix-only`` or
+   ``unsafe-fixes`` on (a ``ruff check`` that rewrites a file exits 0 on it), or a
+   ``format.exclude`` beyond ``*.md``.
+
+A rule's own options (``max-*``, ``builtins``, ``task-tags``, ...) are not held: only review
+of ``pyproject.toml`` sees them.
 
 Both ledgers are generated, never edited by hand: ``--write`` only lowers or drops an entry
 and records a new or larger one only under ``--allow-new``. ``--since REV`` walks the
@@ -40,10 +48,7 @@ reads), the comment ledger's total of any kind or any single entry of the config
 glob does not. The commit that creates a ledger sets its baseline.
 
 Only comment tokens are read, so a string or docstring that quotes a ``# noqa`` is not a
-suppression. Each ``#``-separated part of a comment is read on its own, so
-``# pyright: ignore[...]  # noqa: X`` counts its ``X``. The reading errs toward counting: a
-form ruff ignores (two ``# noqa`` parts on one line) may count, a form ruff honours may not
-pass uncounted.
+suppression; ``scripts/_suppressions.py`` reads each one.
 
 Usage::
 
@@ -73,10 +78,11 @@ import tomli
 
 try:
     import _git
+    import _suppressions
     import check_citations
     import check_type_suppressions as type_suppressions
 except ModuleNotFoundError:  # imported as a ``scripts`` submodule (repo root on path)
-    from scripts import _git, check_citations
+    from scripts import _git, _suppressions, check_citations
     from scripts import check_type_suppressions as type_suppressions
 
 if TYPE_CHECKING:
@@ -91,36 +97,33 @@ LEDGER = "scripts/noqa_suppressions.toml"
 CONFIG_LEDGER = "scripts/ruff_config_suppressions.toml"
 #: This script, as a ledger violation tells the reader to run it.
 SCRIPT = "scripts/check_noqa_suppressions.py"
-#: The ledger kind of a noqa line or fence that gives no reason after its codes.
+#: The ledger kind of a suppression that gives no reason after its codes.
 BARE = "bare"
 #: The one ruff config, repo-relative.
 CONFIG = "pyproject.toml"
 #: The config-ledger site of the stable rules no file runs.
 OFF_SITE = f"{CONFIG}::lint.ignore"
 
-_CODE = r"[A-Z]+[0-9]+"
-#: A ``noqa`` part of a comment: its codes, then whatever the comment says after them.
-_NOQA = re.compile(
-    rf"\s*(?i:noqa)\b(?::\s*(?P<codes>{_CODE}(?:[\s,]+{_CODE})*))?(?P<rest>.*)",
-    re.DOTALL,
-)
-#: A file-level exemption in either spelling, any case (ruff reads some spellings only).
-_FILE_LEVEL = re.compile(r"\s*(?i:ruff|flake8)\s*:\s*(?i:noqa)\b")
-#: The opening of a ruff ``disable`` fence, spaced as ruff allows; ``enable`` counts nothing.
-_FENCE = re.compile(r"\s*ruff\s*:\s*disable\s*\[(?P<codes>[^\]]*)\](?P<rest>.*)", re.DOTALL)
-#: Separators a reason may open with; what is left must say something.
-_REASON_LEAD = " \t-:;,."
+#: Each setting under which ruff may pass a file it should report, and its printed values
+#: under which it does not.
+_REPORTING = {
+    "fix": ("false",),
+    "fix_only": ("false",),
+    "unsafe_fixes": ("hint", "disabled"),
+    "linter.exclude": ("[]",),
+    "formatter.exclude": ("[]", '"*.md",'),
+}
 #: A tracked file that would override the root config for its tree.
 _RUFF_TOML = re.compile(r"(?:^|/)\.?ruff\.toml$")
 #: A rule in ``ruff check --show-settings``: ``\tname (CODE),``, or ``\tname,`` for a rule
 #: ruff gives no code.
-_SETTINGS_RULE = re.compile(rf"\s*(?P<name>[\w-]+)(?: \((?P<code>{_CODE})\))?,?")
+_SETTINGS_RULE = re.compile(rf"\s*(?P<name>[\w-]+)(?: \((?P<code>{_suppressions.CODE})\))?,?")
 
 _HEADER = (
     "# Generated by scripts/check_noqa_suppressions.py --write; never edited by hand.\n"
     "# Each site (`path::QualifiedName`, `path` at module level) lists how many times it\n"
-    "# suppresses each ruff code (`# noqa` lines and `# ruff: disable[...]` fences) and\n"
-    "# its `# noqa` lines and fences with no reason (`bare`); a count may only fall.\n"
+    "# suppresses each ruff code and how many of its suppressions give no reason (`bare`);\n"
+    "# a count may only fall.\n"
 )
 _CONFIG_HEADER = (
     "# Generated by scripts/check_noqa_suppressions.py --write; never edited by hand.\n"
@@ -156,8 +159,8 @@ class RuffConfig(NamedTuple):
 
     #: The repo-relative files ``ruff check`` lints.
     linted: frozenset[str]
-    #: ``lint.exclude``'s patterns.
-    lint_exclude: tuple[str, ...]
+    #: ``setting = value`` per setting under which ruff passes a file it should report.
+    passing: tuple[str, ...]
     #: The stable rules no file runs.
     off: frozenset[str]
     #: ``(glob, code)`` per rule a per-file ignore turns off; a negated glob starts ``!``.
@@ -174,60 +177,27 @@ def _is_json_object(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict)
 
 
-def _comment_parts(source: str) -> Iterator[tuple[int, str]]:
-    """Yield ``(line, part)`` for each ``#``-separated part of each comment in ``source``."""
-    for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if token.type == tokenize.COMMENT:
-            for part in token.string.split("#")[1:]:
-                yield token.start[0], part
-
-
-def _codes(text: str) -> list[str]:
-    """Return the ruff codes a comma- or space-separated list names."""
-    return re.findall(_CODE, text)
-
-
-def _unreasoned(rest: str) -> bool:
-    """Return whether the text after a suppression's codes gives no reason."""
-    return not rest.strip(_REASON_LEAD)
-
-
 def scan(
     path: str,
     source: str,
 ) -> tuple[list[type_suppressions.Violation], list[tuple[int, str]]]:
     """Return ``source``'s refused comments and its ``(line, kind)`` suppressions.
 
-    A kind is a ruff code or :data:`BARE`. A ``# noqa`` line naming two codes counts once
-    for each; a ``# ruff: enable[...]`` closes a fence and counts nothing.
+    A kind is a ruff code or :data:`BARE`. A comment naming two codes counts once for
+    each; a ``# ruff: enable[...]`` closes a fence and counts nothing.
     """
     violations: list[type_suppressions.Violation] = []
     found: list[tuple[int, str]] = []
-    for line, part in _comment_parts(source):
-        if _FILE_LEVEL.match(part):
-            violations.append(
-                type_suppressions.Violation(
-                    path,
-                    line,
-                    f"file-level `#{part.rstrip()}` (pyproject.toml owns which rules a file skips)",
-                ),
-            )
-        elif (fence := _FENCE.match(part)) is not None:
-            found.extend((line, code) for code in _codes(fence.group("codes")))
-            if _unreasoned(fence.group("rest")):
-                found.append((line, BARE))
-        elif (noqa := _NOQA.match(part)) is not None:
-            if noqa.group("codes") is None:
-                violations.append(
-                    type_suppressions.Violation(
-                        path,
-                        line,
-                        "blanket or malformed `# noqa`: name its codes as `# noqa: E501, F401`",
-                    ),
-                )
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type != tokenize.COMMENT:
+            continue
+        line = token.start[0]
+        for codes, reasoned, refusal in _suppressions.read(token.string):
+            if refusal is not None:
+                violations.append(type_suppressions.Violation(path, line, refusal))
                 continue
-            found.extend((line, code) for code in _codes(noqa.group("codes")))
-            if _unreasoned(noqa.group("rest")):
+            found.extend((line, code) for code in codes)
+            if not reasoned:
                 found.append((line, BARE))
     return violations, found
 
@@ -266,6 +236,14 @@ def _setting(settings: str, name: str) -> list[str]:
                 raise RuffConfigError(f"`{name}` in ruff's settings is never closed") from None
             return lines[index + 1 : end]
     raise RuffConfigError(f"ruff's settings print no `{name}`")
+
+
+def passing_settings(settings: str) -> Iterator[str]:
+    """Yield ``setting = value`` per :data:`_REPORTING` setting printed at another value."""
+    for name, reporting in _REPORTING.items():
+        value = " ".join(line.strip() for line in _setting(settings, name))
+        if value not in reporting:
+            yield f"{name} = {value}"
 
 
 def _rule_key(rule: re.Match[str]) -> str:
@@ -385,12 +363,9 @@ def ruff_config() -> RuffConfig:
             linted.add(Path(line).resolve().relative_to(root).as_posix())
         except ValueError:
             continue
-    exclude = _setting(settings, "linter.exclude")
     return RuffConfig(
         linted=frozenset(linted),
-        lint_exclude=()
-        if exclude == ["[]"]
-        else tuple(line.strip().rstrip(",") for line in exclude),
+        passing=tuple(passing_settings(settings)),
         off=stable_rules(_ruff("rule", "--all", "--output-format", "json"))
         - enabled_rules(settings),
         per_file=per_file_ignores(settings),
@@ -440,12 +415,12 @@ def coverage_violations(
     config: RuffConfig,
     root: Path,
 ) -> Iterator[type_suppressions.Violation]:
-    """Yield each tracked file ruff never lints, each override config, and ``lint.exclude``."""
-    for pattern in config.lint_exclude:
+    """Yield each tracked file ruff never lints, each override config, and each passing setting."""
+    for setting in config.passing:
         yield type_suppressions.Violation(
             CONFIG,
             1,
-            f"`lint.exclude` skips {pattern}: no file may skip every rule",
+            f"`{setting}` lets ruff pass a file it should report: drop it",
         )
     for path in tracked:
         if path.endswith(".ipynb"):
@@ -476,7 +451,7 @@ def coverage_violations(
 def _hint(kind: str) -> str:
     """Return what to do about a new suppression of ``kind`` in a comment."""
     if kind == BARE:
-        return "give the `# noqa` or fence its reason after the codes"
+        return "give the suppression its reason after the codes"
     return "fix the new diagnostic instead of suppressing it"
 
 
@@ -520,7 +495,24 @@ def _walk(since: str, until: str) -> Iterator[type_suppressions.Violation]:
 
     """
     yield from type_suppressions.growth_violations(since, until, LEDGER)
-    yield from type_suppressions.growth_violations(since, until, CONFIG_LEDGER, per_entry=True)
+    yield from type_suppressions.growth_violations(
+        since,
+        until,
+        CONFIG_LEDGER,
+        raised=_raised_entries,
+    )
+
+
+def _raised_entries(
+    before: Counter[type_suppressions.Entry],
+    after: Counter[type_suppressions.Entry],
+) -> list[str]:
+    """Return each entry ``after`` raises: a per-file ignore moved to a wider glob is growth."""
+    return [
+        f"`{kind}` at `{site}` from {before[site, kind]} to {count}"
+        for (site, kind), count in sorted(after.items())
+        if count > before[site, kind]
+    ]
 
 
 def _parser() -> argparse.ArgumentParser:

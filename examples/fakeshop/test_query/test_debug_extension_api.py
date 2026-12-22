@@ -887,10 +887,9 @@ def _shared_entry(spelling: str) -> Callable[[], DjangoDebugExtension]:
     The bare-instance spelling is deliberately absent. Strawberry deprecated
     passing an instance and answers it with a ``DeprecationWarning``, which
     ``pytest.ini``'s ``filterwarnings = error`` makes fatal - the reading
-    ``tests/test_ci_governance.py::test_no_active_source_uses_a_forbidden_optimizer_extensions_form``
-    already states. A factory over a singleton is the supported spelling of the
-    same shape: both resolve to ONE object every operation, which is the
-    property this scenario is about.
+    ``scripts/check_source_rules.py::optimizer_entries`` already states. A factory
+    over a singleton is the supported spelling of the same shape: both resolve to
+    ONE object every operation, which is the property this scenario is about.
     """
     if spelling == "singleton-factory":
         return lambda: _SHARED_DEBUG

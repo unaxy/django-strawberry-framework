@@ -445,12 +445,13 @@ COMPOSE_PROJECT = "dsf-ws-postgres"
 #: suite still reddens CI through a stale generated doc or a layout rewrite, so the gate runs
 #: these too; ``tests/test_workspace.py`` holds this list to the workflow. A gate run sets
 #: neither ``SINCE`` nor ``UNTIL``, so the two suppression checks skip their growth walks, as a
-#: manual CI run does.
+#: manual CI run does. ``work.py gate`` reads this and :data:`LINT_ENV` out of the gated
+#: copy's source unexecuted, so both stay literal tuples of strings.
 LINT_COMMANDS = (
     "ruff check .",
     "ruff format --check .",
     "typos",
-    "zizmor --persona=pedantic .",
+    "zizmor --persona=pedantic --strict-collection .",
     "python scripts/check_dead_code.py",
     "basedpyright",
     "basedpyright -p pyrightconfig.floor.json",
@@ -462,6 +463,7 @@ LINT_COMMANDS = (
     "python scripts/check_annotation_subscripts.py",
     "python scripts/check_package_line_count.py",
     "python scripts/check_citations.py --check --substrings",
+    "python scripts/check_source_rules.py",
     "python scripts/build_kanban_tracked_path_constants.py --check",
     "python scripts/check_kanban_anchors.py",
     "python examples/fakeshop/manage.py import_spec_terms --check --skip-checks",

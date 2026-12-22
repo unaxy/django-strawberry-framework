@@ -60,16 +60,18 @@ jobs:
       - name: Ruff Format Check
         run: uv run ruff format --check .
       - name: Spell check (typos)
-        # Every tracked file; `[tool.typos]` in pyproject.toml owns the ignores.
+        # Every tracked text file but pyproject.toml, which typos never checks;
+        # `[tool.typos]` in it owns the ignores.
         run: uv run typos
       - name: Workflow audit (zizmor)
         # Every workflow, the Dependabot config and the pre-commit config, at the
         # pedantic persona (code smells too). The job token turns on the online audits
         # (impostor commits, known-vulnerable actions, a pin whose version comment
-        # names another ref); a run without one, the copy gate's, is offline.
+        # names another ref); a run without one, the copy gate's, is offline. A file that
+        # does not parse fails the step (`--strict-collection`; the default is a warning).
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run zizmor --persona=pedantic .
+        run: uv run zizmor --persona=pedantic --strict-collection .
       - name: Dead code (vulture)
         # `[tool.vulture]` in pyproject.toml owns the paths and the confidence floor;
         # the script runs vulture with quoted type expressions read as code.
@@ -88,9 +90,9 @@ jobs:
         # moot at 3.10, and that pass already gates it.
         run: uv run basedpyright -p pyrightconfig.floor.json
       - name: Locked type suppressions
-        # No `# pyright: ignore[...]` may name a rule pyproject.toml marks `# Locked`, no
-        # file-level `# pyright:` directive may lower a rule (pyproject.toml owns rule levels),
-        # and every site's casts and ignores match scripts/type_suppressions.toml. Each
+        # No `# pyright: ignore[...]` may name a rule pyproject.toml marks `# Locked` or go
+        # without its `# basedpyright: <why>`; no `# type: ignore`, file-level `# pyright:`
+        # directive; every site's casts and ignores match scripts/type_suppressions.toml. Each
         # commit the push or pull request adds may raise a ledger total (casts, or one
         # rule's ignores) only with a `Suppression-Growth-Approved:` trailer, the
         # maintainer's consent. A scheduled or manual run has no base and skips the walk.
@@ -99,13 +101,13 @@ jobs:
           UNTIL: ${{ github.event.pull_request.head.sha || github.sha }}
         run: uv run python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL"
       - name: Ruff noqa suppressions
-        # No file-level `# ruff: noqa` or blanket `# noqa`; every site's suppressed codes
-        # and reasonless `# noqa` lines and fences match scripts/noqa_suppressions.toml; the
-        # rules ruff's effective config turns off, everywhere or per glob, match
-        # scripts/ruff_config_suppressions.toml; and ruff lints every tracked `.py`. A commit
-        # may raise a noqa total, or add any config entry, only with the same
-        # `Suppression-Growth-Approved:` trailer; a scheduled or manual run has no base and
-        # skips the walk.
+        # No file-level or blanket suppression, rule name in place of a code, or import-order
+        # or format switch; every site's suppressed codes and reasonless suppressions match
+        # scripts/noqa_suppressions.toml; the rules ruff's effective config turns off,
+        # everywhere or per glob, match scripts/ruff_config_suppressions.toml; and ruff lints
+        # every tracked `.py` and fixes none. A commit may raise a suppression total or turn a
+        # rule off only with the same `Suppression-Growth-Approved:` trailer; a scheduled or
+        # manual run has no base and skips the walk.
         env:
           SINCE: ${{ github.event.pull_request.base.sha || github.event.before }}
           UNTIL: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -148,6 +150,10 @@ jobs:
         # the same sweep on every commit; this step is the backstop for commits made
         # with hooks skipped.
         run: uv run python scripts/check_citations.py --check --substrings
+
+      - name: Source rules (text rules over every first-party .py)
+        # The `source-rules` pre-commit hook's gate, for commits made with hooks skipped.
+        run: uv run python scripts/check_source_rules.py
 
       - name: Kanban tracked-path constants
         # Parity with the `kanban-tracked-path-constants` pre-commit hook, which

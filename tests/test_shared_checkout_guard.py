@@ -132,15 +132,11 @@ def test_writes_outside_any_shared_checkout_are_allowed(tmp_path: Path) -> None:
     assert guard.edit_refusal(_edit(tmp_path / "scratch" / "probe.py"), _AGENTLESS) is None
 
 
-def test_the_override_and_unguarded_tools_and_malformed_inputs_allow(shared: Path) -> None:
+def test_the_override_and_unguarded_tools_allow(shared: Path) -> None:
     target = shared / "pkg" / "module.py"
     assert guard.edit_refusal(_edit(target), {guard.EDIT_OVERRIDE_ENV: "1"}) is None
     assert guard.edit_refusal(_edit(target, tool="Read"), _AGENTLESS) is None
-    assert guard.edit_refusal({"tool_name": "Edit", "tool_input": "nope"}, _AGENTLESS) is None
-    assert (
-        guard.edit_refusal({"tool_name": "Edit", "tool_input": {"file_path": ""}}, _AGENTLESS)
-        is None
-    )
+    assert guard.edit_refusal({"tool_name": "Read"}, _AGENTLESS) is None
 
 
 def test_main_prints_a_deny_decision_for_a_refused_write(
@@ -180,12 +176,24 @@ def _decision(output: str) -> dict[str, object]:
     return decision
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        '{"tool_name": "Edit"}',
+        '{"tool_name": "Edit", "tool_input": "nope"}',
+        '{"tool_name": "Edit", "tool_input": {"path": "module.py"}}',
+        '{"tool_name": "Write", "tool_input": {"file_path": ""}}',
+        '{"tool_name": "MultiEdit", "tool_input": {"file_path": 7}}',
+    ],
+)
 def test_main_fails_closed_on_an_unreadable_payload(
+    payload: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.delenv(guard.EDIT_OVERRIDE_ENV, raising=False)
-    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload))
     assert guard.main() == 0
     decision = _decision(capsys.readouterr().out)
     assert decision["permissionDecision"] == "deny"

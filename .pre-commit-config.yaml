@@ -41,7 +41,8 @@ repos:
         name: ruff check
         entry: uv run ruff check --fix
         language: system
-        types: [python]
+        # A stub too: TID251 refuses `no_type_check` in either.
+        types_or: [python, pyi]
         require_serial: true
 
       - id: ruff-format
@@ -55,7 +56,8 @@ repos:
         name: typos (spell check)
         entry: uv run typos
         language: system
-        # Every staged text file; `[tool.typos]` in pyproject.toml owns the ignores.
+        # Every staged text file but pyproject.toml, which typos never checks;
+        # `[tool.typos]` in it owns the ignores.
         # The CI lint job runs it over the whole tree, the backstop for a rendered doc
         # or an ignore change that reaches files nobody staged.
         types: [text]
@@ -63,12 +65,13 @@ repos:
 
       - id: zizmor
         name: zizmor (GitHub Actions audit)
-        entry: uv run zizmor --offline --persona=pedantic
+        entry: uv run zizmor --offline --persona=pedantic --strict-collection
         language: system
         # Each staged workflow, Dependabot or pre-commit config, offline (no token,
         # no network). The CI lint job runs it over the whole tree with the job
         # token, which adds the online audits (impostor commits, known-vulnerable
-        # actions, a pin whose version comment names another ref).
+        # actions, a pin whose version comment names another ref). `--strict-collection`
+        # fails a file that does not parse, which zizmor otherwise skips with a warning.
         files: ^(\.github/(workflows/[^/]+|dependabot)\.ya?ml|\.pre-commit-(config|hooks)\.yaml|(.*/)?action\.ya?ml)$
         require_serial: true
 
@@ -89,9 +92,9 @@ repos:
         language: system
         # `pass_filenames: false`: `[tool.basedpyright]` owns the scope, and a file
         # list would check only the staged files, missing the callers whose types a
-        # signature change breaks. Fires on any staged `.py`, the config or
+        # signature change breaks. Fires on any staged `.py` / `.pyi`, the config or
         # the lock (the lock pins the checker and every stub and annotated package it reads).
-        files: ^(.*\.py|pyproject\.toml|uv\.lock)$
+        files: ^(.*\.pyi?|pyproject\.toml|uv\.lock)$
         pass_filenames: false
         require_serial: true
 
@@ -103,21 +106,21 @@ repos:
         # the `requires-python` floor: catches a 3.11+ stdlib or `typing` name the 3.11
         # pass reads as valid. Fires on the same files as `basedpyright` plus its own
         # config.
-        files: ^(.*\.py|pyrightconfig\.floor\.json|pyproject\.toml|uv\.lock)$
+        files: ^(.*\.pyi?|pyrightconfig\.floor\.json|pyproject\.toml|uv\.lock)$
         pass_filenames: false
         require_serial: true
 
       - id: check-type-suppressions
-        name: type suppressions (no ignore on a locked rule, no file-level directive, no file falling to the tests' environment, on the site ledger)
+        name: type suppressions (locked rules, reasons, no unread file; ignores and casts on the site ledger)
         entry: uv run python scripts/check_type_suppressions.py
         language: system
-        # Every tracked file, as in CI: the ledger covers the whole tree. Fires on any
-        # staged `.py`, the config that holds the locks and environments, or the ledger.
-        files: ^(.*\.py|pyproject\.toml|scripts/type_suppressions\.toml)$
+        # Every tracked file, as in CI: the ledger covers the whole tree. Fires on any staged
+        # `.py` / `.pyi`, the config that holds the locks and environments, or the ledger.
+        files: ^(.*\.pyi?|pyproject\.toml|scripts/type_suppressions\.toml)$
         pass_filenames: false
 
       - id: check-noqa-suppressions
-        name: ruff suppressions (no file-level or blanket noqa; noqa and config on their ledgers)
+        name: ruff suppressions (none file-level, blanket or by rule name; comments and rules off on their ledgers)
         entry: uv run python scripts/check_noqa_suppressions.py
         language: system
         # Every tracked file, as in CI: the ledgers cover the whole tree and ruff's effective
@@ -131,9 +134,11 @@ repos:
         name: public API type completeness (basedpyright --verifytypes, 100%)
         entry: uv run python scripts/check_public_types.py
         language: system
-        # Measures the INSTALLED package, so it builds its own environment. Fires on
-        # basedpyright's trigger plus its own source (which holds the diagnostic allowlist).
-        files: ^(django_strawberry_framework/.*\.py|pyproject\.toml|uv\.lock|scripts/check_public_types\.py)$
+        # Measures the INSTALLED package, so it builds its own environment. Fires on a staged
+        # package `.py` / `.pyi` or its `py.typed` (without it the verifier finds no package),
+        # pyproject.toml, `uv.lock`, or the script (which holds the diagnostic allowlist) and
+        # the `_git.py` it reads the checkout through.
+        files: ^(django_strawberry_framework/(.*\.pyi?|py\.typed)|pyproject\.toml|uv\.lock|scripts/(check_public_types|_git)\.py)$
         pass_filenames: false
         require_serial: true
 
@@ -215,8 +220,8 @@ repos:
         name: citations resolve (AGENTS.md source-refs rule, path::Symbol refs)
         entry: uv run python scripts/check_citations.py --substrings
         language: system
-        # Runs last: it resolves citations against the tree the earlier hooks have
-        # finished rewriting. `pass_filenames: false` is required, not an
+        # Runs after every hook that rewrites: it resolves citations against the tree
+        # they have finished rewriting. `pass_filenames: false` is required, not an
         # optimization -- renaming a symbol in the file you are committing rots
         # citations in files you are not, so only a full sweep can see it. And
         # `always_run` because DELETING a .py file is a prime rot source yet a
@@ -224,5 +229,25 @@ repos:
         # costs under a second. `--substrings` also checks every `#"substring"`
         # pinpoint, which a reflow or a reword of the cited line kills.
         always_run: true
+        pass_filenames: false
+        require_serial: true
+
+      - id: ruff-whole-tree
+        name: ruff over every file (a ruff config or lock change)
+        entry: uv run sh -c "ruff check . && ruff format --check ."
+        language: system
+        # The two ruff hooks read staged Python alone, so a commit of only these files skips
+        # them and can turn any file red. Check-only: nobody staged what it reads.
+        files: ^((.*/)?(pyproject\.toml|\.?ruff\.toml|\.gitignore)|uv\.lock)$
+        pass_filenames: false
+        require_serial: true
+
+      - id: source-rules
+        name: source rules (text rules over every first-party .py)
+        entry: uv run python scripts/check_source_rules.py
+        language: system
+        # Whole tree, since the corpus itself is a rule. The board says whose staged anchors
+        # are stale, the spec corpus which specs exist and where its archive files sit.
+        files: ^(.*\.py|KANBAN\.md|docs/(SPECS/.*|spec-.*\.md))$
         pass_filenames: false
         require_serial: true

@@ -357,8 +357,8 @@ _DATE_CHECKS = "_perform_date_checks"
 # ======================================  ==================================================
 # Django release                          ``_perform_date_checks`` body (comments may differ)
 # ======================================  ==================================================
-# 5.2.16, 5.2.19, 6.0.10, 6.1.2, 6.1.3    one body: ``ebf8e5b4...``, the row excluded on
-#                                         ``self._is_pk_set()``
+# 5.2.16, 5.2.19, 5.2.20, 6.0.10,         one body: ``ebf8e5b4...``, the row excluded on
+# 6.1.2, 6.1.3, 6.1.4                     ``self._is_pk_set()``
 # ======================================  ==================================================
 #
 # Any other body (an unseen release, a model's own override, a body without source) is not

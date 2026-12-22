@@ -22,8 +22,9 @@ Usage::
     uv run python scripts/check_dead_code.py --min-confidence 60  # the audit, read by hand
 
 Options pass through to vulture. ``[tool.vulture]`` in ``pyproject.toml`` owns the
-paths and the gated confidence floor; the exit code is vulture's, and ``2`` when the
-table names no path.
+paths and the gated confidence floor. The exit code is vulture's, and ``2`` when the table
+names no path, holds any other key (``ignore_names``, ``ignore_decorators`` and ``exclude``
+hide findings no ledger counts) or leaves a tracked module under none of its paths.
 """
 
 from __future__ import annotations
@@ -36,6 +37,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import tomli
+
+try:
+    import _git
+except ModuleNotFoundError:  # imported as ``scripts.check_dead_code`` (repo root on path)
+    from scripts import _git
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -114,20 +120,37 @@ def _is_array(value: object) -> TypeIs[list[object]]:
 
 
 def scanned_paths(root: Path) -> list[str]:
-    """Return ``[tool.vulture] paths`` of ``root``'s ``pyproject.toml``; empty when unset."""
+    """Return ``[tool.vulture] paths`` of ``root``'s ``pyproject.toml``.
+
+    Raises:
+        ValueError: The table names no path, holds a key that can hide a finding, or leaves
+            a tracked module out.
+
+    """
     # ``tomli.loads`` returns ``dict[str, Any]``; this alias hands the read an ``object``.
     toml_loads: Callable[[str], dict[str, object]] = tomli.loads
     table: object = toml_loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    for key in ("tool", "vulture", "paths"):
+    for key in ("tool", "vulture"):
         table = table.get(key) if _is_table(table) else None
-    return [path for path in table if isinstance(path, str)] if _is_array(table) else []
+    named = table.get("paths") if _is_table(table) else None
+    paths = [path for path in named if isinstance(path, str)] if _is_array(named) else []
+    if not _is_table(table) or not paths:
+        raise ValueError("paths names nothing to scan")
+    if hiding := sorted(table.keys() - {"paths", "min_confidence"}):
+        raise ValueError(f"{', '.join(hiding)} may hide a finding: fix it at its source")
+    tracked = _git.run_git(root, "ls-files", "-z", "--", "*.py", check=True).stdout.split("\0")
+    for module in filter(None, tracked):
+        if not any(Path(module).is_relative_to(path) for path in paths):
+            raise ValueError(f"paths does not hold {module}")
+    return paths
 
 
 def main(argv: Sequence[str], root: Path = REPO_ROOT) -> int:
     """Run vulture over ``root``'s configured paths and their quoted type expressions."""
-    paths = scanned_paths(root)
-    if not paths:
-        print("check-dead-code: [tool.vulture] paths names nothing to scan", file=sys.stderr)
+    try:
+        paths = scanned_paths(root)
+    except ValueError as error:
+        print(f"check-dead-code: [tool.vulture] {error}", file=sys.stderr)
         return 2
     expressions: set[str] = set()
     for path in paths:

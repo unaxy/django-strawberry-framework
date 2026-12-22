@@ -1815,7 +1815,7 @@ Where each part of the surface lives, keyed to the slice checklist:
 - Existing [relation handling][glossary-relation-handling] keeps nested raw-list pagination
   out of this root-only surface; nested pages remain connections.
 - A target the registry does not hold is rejected at the constructing line, not at schema
-  build. The registry lookup is by identity, so no target hook runs during the check.
+  build. The registry lookup is a `dict` read keyed by the target class.
 - The generated-connection cache holds one class per target; `registry.unregister` and
   `registry.clear` evict the entry, so a fresh registration regenerates rather than collides.
 - A relation target the registry holds WITHOUT a definition keeps the planner's
@@ -2277,8 +2277,7 @@ sync or async HTTP request cannot isolate:
   `test_async_http_rejects_an_async_resolver_that_resolves_to_another_awaitable`);
 - exact rejected-async-iterator no-advance and optional-`aclose` counts, and a cleanup
   failure raised in place of the rejection
-  (`test_list_field_rejected_async_iterator_cleanup`,
-  `test_list_field_rejected_async_iterator_is_closed_when_building_the_rejection_fails`);
+  (`test_list_field_rejected_async_iterator_cleanup`);
 - `check_deadline` invoked in pre-fetch position for argument-bearing requests
   (`test_list_field_deadline_check_position`);
 - the normalized record's independent fields - the window fields, `order_by_supplied` driving `queryset_required` for an empty list - and
@@ -2292,12 +2291,10 @@ sync or async HTTP request cannot isolate:
   afterward - the sync cleanup contract Decision 8 declines
   (`test_list_field_declined_sync_cleanup_generator_suspended`, beside
   `tests/test_resource_policy.py::test_bounded_rows_declined_sync_cleanup_resumable`);
-- the target guard: a target the registry has never seen is rejected at construction, the
-  accepted object IS `registry.get_definition(target)`, and the registry lookup never hashes
-  the target
+- the target guard: a target the registry has never seen is rejected at construction, and the
+  accepted object IS `registry.get_definition(target)`
   (`test_djangolistfield_rejects_a_target_the_registry_has_never_seen`,
-  `test_djangolistfield_accepts_and_captures_the_registries_exact_object`,
-  `test_djangolistfield_registry_lookup_never_hashes_the_target`);
+  `test_djangolistfield_accepts_and_captures_the_registries_exact_object`);
 - the executor read: a list field refuses a synchronous operation inside an event loop
   (`test_a_list_field_refuses_a_synchronous_operation_inside_an_event_loop`), with the live
   nested-operation row `test_async_a_nested_synchronous_operation_refuses_a_list_field`; the
@@ -2334,9 +2331,7 @@ routes through:
   write-marked source resolves through `db_for_write`
   (`test_routing_intent_resolves_a_write_marked_source_through_the_write_router`), a router
   that raises propagates its own error (`test_routing_intent_propagates_the_router_error`),
-  a non-string router answer is a typed `ConfigurationError`
-  (`test_routing_intent_fails_closed_on_a_non_string_router_answer`), and a member answer is
-  frozen as its exact text
+  and a member answer is frozen as its exact text
   (`test_routing_intent_freezes_a_member_router_answer_as_its_exact_text`);
 - deferred-filter state: a subclass carrying a pending `_deferred_filter` seals with that
   predicate baked into the compiled SQL

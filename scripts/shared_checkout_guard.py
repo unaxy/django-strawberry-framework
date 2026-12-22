@@ -30,8 +30,9 @@ has no ``.work`` either. ``DSF_SHARED_EDIT=1`` / ``DSF_SHARED_PYTEST=1`` in the
 environment lift each guard (the maintainer's own session).
 
 Stdlib only, Python 3.9+: the hook runs on the system ``python3``, once per write, and
-fails closed: an unreadable payload or an error classifying the target (git missing, a
-failed lookup) denies the write, names the error, and points at ``DSF_SHARED_EDIT=1``.
+fails closed: an unreadable payload, one naming no path, or an error classifying the
+target (git missing, a failed lookup) denies the write, names the error, and points at
+``DSF_SHARED_EDIT=1``.
 """
 
 from __future__ import annotations
@@ -249,15 +250,24 @@ def is_ignored(root: Path, relative: str) -> bool:
 
 
 def edit_refusal(payload: Mapping[str, object], environ: Mapping[str, str]) -> str | None:
-    """Return why the write a ``PreToolUse`` ``payload`` describes is refused, else ``None``."""
+    """Return why the write a ``PreToolUse`` ``payload`` describes is refused, else ``None``.
+
+    Raises:
+        TypeError: a guarded tool's payload names no readable path.
+        OSError: the target cannot be classified (:func:`reaches_tracked`).
+
+    """
     if environ.get(EDIT_OVERRIDE_ENV) == "1" or payload.get("tool_name") not in GUARDED_TOOLS:
         return None
     tool_input = payload.get("tool_input")
-    if not is_json_object(tool_input):
-        return None
-    raw = tool_input.get("file_path") or tool_input.get("notebook_path")
+    raw = (
+        tool_input.get("file_path") or tool_input.get("notebook_path")
+        if is_json_object(tool_input)
+        else None
+    )
     if not isinstance(raw, str) or not raw:
-        return None
+        msg = f"the {payload['tool_name']} payload names no file_path or notebook_path"
+        raise TypeError(msg)
     target = Path(raw)
     if not target.is_absolute():
         cwd = payload.get("cwd")

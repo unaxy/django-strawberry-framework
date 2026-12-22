@@ -205,7 +205,7 @@ HOT_PATH_HEURISTIC = (
 )
 #: History vocabulary the comments census flags as a lead for a reviewer, never a
 #: finding: wide on purpose, so it flags words such as ``now`` that often read fine.
-#: ``tests/test_ci_governance.py::PROVENANCE_PHRASES`` is the separate, narrower
+#: ``scripts/check_source_rules.py::PROVENANCE_PHRASES`` is the separate, narrower
 #: phrase set the CI gate refuses, where every hit fails and no exclusion exists.
 PROVENANCE_PATTERNS = {
     "spec-": re.compile(r"\bspec-", re.IGNORECASE),

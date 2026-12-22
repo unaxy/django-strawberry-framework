@@ -491,7 +491,7 @@ Adding an app → add to `_PROJECT_APP_SCHEMA_MODULES` in [`schema_reload.py`][s
 
 ## Clients, transports, credentials
 
-[`graphql_client.py`][graphql-client] helpers (sync) and [`AsyncTestClient`][testing-client] (async) = default for every ordinary row. A raw `.post(` / `.generic(` on a Django client is an exemption (spec-043 Decision 11), declared at the call, never inferred: a `# raw-envelope exemption: <what the envelope is>` comment in the comment block directly above the line the call starts on. [`tests/test_ci_governance.py`][tests-ci-governance]'s `test_no_live_tier_module_posts_raw_without_a_declared_exemption` fails any undeclared one, sync or async.
+[`graphql_client.py`][graphql-client] helpers (sync) and [`AsyncTestClient`][testing-client] (async) = default for every ordinary row. A raw `.post(` / `.generic(` on a Django client is an exemption (spec-043 Decision 11), declared at the call, never inferred: a `# raw-envelope exemption: <what the envelope is>` comment in the comment block directly above the line the call starts on. [`scripts/check_source_rules.py::raw_posts`][check-source-rules] (pre-commit and CI lint) fails any undeclared one, sync or async.
 
 - **Raw envelope.** `post_graphql_raw` = bare `client.post` for malformed bodies / content-type negotiation, where the body IS the subject and the client's builder would replace it. [`test_transport_api.py`][test-transport-api] = raw-envelope resident: hostile `Host`, `secure=` / `enforce_csrf_checks=` clients, in-process `ASGIHandler` for fragmented bodies, real multipart control fields.
 - **Async.** `async_schema_view` in [`graphql_client.py`][graphql-client] builds the async view at request time. Async rows drive the package's own [`AsyncTestClient`][testing-client] against a module-owned `AsyncDjangoGraphQLView` mount: [`test_relations_async_api.py`][test-relations-async-api] constructs it bare; the async mutation rows of [`test_products_api.py`][test-products-api] go through `AsyncTestClient(client=...)`, passing a `force_login`-ed `django.test.AsyncClient` where the row needs a user. [`test_list_field_async_api.py`][test-list-field-async-api] and [`test_relation_deadline_api.py`][test-relation-deadline-api] do the same. [`test_extension_isolation_api.py`][test-extension-isolation-api] and [`test_error_policy_api.py`][test-error-policy-api] use `drain_sse_stream` to read `graphql-sse` events through Django's `AsyncClient`. Async rows that touch the database: `@pytest.mark.django_db(transaction=True)`; an async row that reads no table (a DB-free stream or transport row) carries no `django_db` mark, so an unplanned read fails it. Both rely on the root pytest plugin [`tests/_db_connections.py`][tests-db-connections] to close task-local SQLite connections (else `ResourceWarning` = error here).
@@ -703,7 +703,6 @@ Outside this dir: [`../tests/`][fakeshop-tests] = project-level rows (urls, sett
 
 <!-- tests/ -->
 [tests-auth-mutations]: ../../../tests/auth/test_mutations.py
-[tests-ci-governance]: ../../../tests/test_ci_governance.py
 [tests-connection]: ../../../tests/test_connection.py
 [tests-consumers]: ../../../tests/test_consumers.py
 [tests-db-connections]: ../../../tests/_db_connections.py
@@ -846,6 +845,7 @@ Outside this dir: [`../tests/`][fakeshop-tests] = project-level rows (urls, sett
 [test-write-id-exact-value-api]: test_write_id_exact_value_api.py
 
 <!-- scripts/ -->
+[check-source-rules]: ../../../scripts/check_source_rules.py
 [prove-failability]: ../../../scripts/prove_failability.py
 
 <!-- .venv/ -->

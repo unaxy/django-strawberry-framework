@@ -1333,7 +1333,7 @@ class UUIDModel(TimeStampedModel):
     primary key here is the stable identifier for whichever single domain row
     the (one non-null) one-to-one link points at; each domain row reaches it via
     the reverse accessor ``instance.uuid.id``. Field names match
-    ``sender._meta.model_name`` so :func:`_create_uuid_row` needs no special
+    ``sender._meta.model_name`` so ``signals.py::create_uuid_row`` needs no special
     casing. The one-hot invariant is enforced by a check constraint (see
     :func:`_exactly_one_link_constraint`).
     """

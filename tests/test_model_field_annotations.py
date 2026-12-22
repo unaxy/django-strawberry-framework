@@ -55,12 +55,11 @@ from django_strawberry_framework.utils._narrowing import read_attr
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FAKESHOP_ROOT = REPO_ROOT / "examples" / "fakeshop"
-FAKESHOP_APP_LABELS = (
-    "glossary",
-    "kanban",
-    "library",
-    "products",
-    "scalars",
+# Every installed fakeshop app that declares a model, so a new one is read without being listed.
+FAKESHOP_APP_LABELS = tuple(
+    config.label
+    for config in apps.get_app_configs()
+    if config.name.startswith("apps.") and any(config.get_models())
 )
 FIXTURE_MODEL_FILES = ("tests/_relation_fixtures.py", "tests/optimizer/_link_models.py")
 DJANGO_FIELD_MODULES = frozenset(
@@ -830,5 +829,6 @@ def test_test_tree_field_annotation_agrees_with_the_field_call(case: Case) -> No
 
 
 def test_the_gate_reaches_every_fakeshop_app_and_both_fixture_modules() -> None:
+    assert FAKESHOP_APP_LABELS
     assert {case.origin for case in FAKESHOP_CASES} == set(FAKESHOP_APP_LABELS)
     assert set(FIXTURE_MODEL_FILES) <= {case.origin for case in TEST_TREE_CASES}

@@ -307,13 +307,13 @@ def _materialize_and_inspect(
     """
     contents = _file_at_commit(commit, path, env_base=env_base)
     if contents is None:
-        _ = (out_dir / f"{_stem_for(path)}.stripped.py").write_text("")
+        _ = (out_dir / f"{_stem_for(path)}.stripped.py").write_text("", encoding="utf-8")
         return
     with tempfile.TemporaryDirectory() as tmp:
         tmp_root = Path(tmp)
         tmp_target = tmp_root / path
         tmp_target.parent.mkdir(parents=True, exist_ok=True)
-        _ = tmp_target.write_text(contents)
+        _ = tmp_target.write_text(contents, encoding="utf-8")
         _inspect_quiet(tmp_target, out_dir, tmp_root)
 
 

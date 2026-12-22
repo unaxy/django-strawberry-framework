@@ -463,6 +463,7 @@ For an `OrderSet` named `MyOrder`, the default GraphQL argument shape is **`orde
 GraphQL surface examples:
 
 ```graphql
+# single-field, ascending
 {
   allLibraryBranches(
     orderBy: [
@@ -475,6 +476,7 @@ GraphQL surface examples:
   }
 }
 
+# NULLS positioning (Book.subtitle is nullable)
 {
   allLibraryBooks(
     orderBy: [
@@ -487,6 +489,7 @@ GraphQL surface examples:
   }
 }
 
+# tie-breaker via list order
 {
   allLibraryBooks(
     orderBy: [
@@ -504,6 +507,7 @@ GraphQL surface examples:
   }
 }
 
+# M2M relation order
 {
   allLibraryBooks(
     orderBy: [

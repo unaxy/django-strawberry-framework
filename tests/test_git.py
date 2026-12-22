@@ -341,6 +341,18 @@ def test_the_suppression_corpus_keeps_a_non_ascii_or_spaced_name_whole(
     ]
 
 
+@pytest.mark.usefixtures("bare_caller")
+def test_the_suppression_corpus_holds_stub_files(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(repo / PACKAGE / "core.pyi", "CORE: int\n")
+    _ = _fixture_git(repo, "add", "-A")
+    monkeypatch.setattr(check_type_suppressions, "REPO_ROOT", repo)
+
+    assert f"{PACKAGE}/core.pyi" in check_type_suppressions.tracked_python_files()
+
+
 STATUS_SITES: list[Callable[[Path], object]] = [
     _plan_common.git_status_short,
     lambda repo: review_plan.build_scope(repo, "HEAD"),

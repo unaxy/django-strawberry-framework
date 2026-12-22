@@ -93,8 +93,8 @@ double-backtick example) and a span that names no symbol (``::integer[]``, a bar
 
 Two corpora, deliberately different strictness:
 
-* **First-party ``.py`` sources** (``django_strawberry_framework/``, ``tests/``,
-  ``examples/``, ``scripts/``) are fail-closed: an unresolvable *file* (or spec
+* **First-party ``.py`` sources** (every tracked ``.py``: the trees ``SOURCE_TREES``
+  names and the modules outside them, ``LOOSE_SOURCES``) are fail-closed: an unresolvable *file* (or spec
   number) is a violation too, because a bare upstream basename is exactly the
   ambiguity the source-refs rule exists to remove -- cite
   ``django_graphene_filters/connection_field.py::x``, not ``connection_field.py::x``.
@@ -194,6 +194,9 @@ SOURCE_TREES = (
     "scripts",
     "docs/fleet/scripts",
 )
+# The first-party modules outside every tree. ``tests/test_ci_governance.py`` holds the two
+# together to git's own list of committable ``.py`` files.
+LOOSE_SOURCES = ("conftest.py", "docs/dry/export_dry_review.py", "line_count.py")
 PACKAGE_ROOT = "django_strawberry_framework"
 
 # Markdown files inside the gate, checked under the softer "real rot only" rule.
@@ -492,14 +495,14 @@ class Outcome:
 
 
 def iter_python_sources() -> tuple[Path, ...]:
-    """Return every first-party ``.py`` file, sorted.
+    """Return every first-party ``.py`` file, in ``SOURCE_TREES`` or ``LOOSE_SOURCES``, sorted.
 
     A file under a ``[tool.ruff] extend-exclude`` name is an evidence copy of the repo,
     not first-party source, and is skipped; so is one git ignores, which is not repo
     content.
     """
     scope = git_visible_scope()
-    found: list[Path] = []
+    found = [path for name in LOOSE_SOURCES if (path := REPO_ROOT / name).is_file()]
     for tree in SOURCE_TREES:
         for directory, subdirs, files in git_visible_walk(REPO_ROOT / tree, scope):
             subdirs[:] = sorted(name for name in subdirs if not is_ruff_excluded_name(name))

@@ -419,7 +419,7 @@ const LIFECYCLE_DATA = {
               module: "connection.py pipeline" },
             { title: "check_*_permission gates fire BEFORE any WHERE", kind: "gate",
               detail: "Only ACTIVE input fields are walked; per-class dedupe, recursion into active related sub-filtersets, then the per-branch parent gate. A denial RAISES before the queryset touches the DB. Gates are sync-by-contract — an async gate on the async surface raises the authorization-bypass error.",
-              module: "filters/sets.py / orders/sets.py::_run_permission_checks",
+              module: "sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks",
               errors: ["PermissionDenied-style raise — denied filter/order field"] },
             { title: "Related branches re-check visibility", kind: "gate",
               detail: "A related filter branch also runs the TARGET type's get_queryset, so a joined branch cannot leak rows the anonymous user can't see.",

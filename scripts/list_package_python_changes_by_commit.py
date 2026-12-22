@@ -436,7 +436,7 @@ def write_report(report: str, output: Path | None) -> None:
         print(report, end="")
         return
     output.parent.mkdir(parents=True, exist_ok=True)
-    _ = output.write_text(report)
+    _ = output.write_text(report, encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

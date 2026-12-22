@@ -1613,7 +1613,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check:
         return check_rendered(args.md, rendered, max_hunks=args.max_hunks)
 
-    _ = args.md.write_text(rendered)
+    _ = args.md.write_text(rendered, encoding="utf-8")
     print(f"Wrote {args.md}")
     return 0
 

@@ -4,7 +4,7 @@ Pins which strings the gate hands vulture as code (each position where a type ch
 reads a string as a type), which strings stay values, and the verdicts of a real
 vulture run over a tree: an import named only in a quoted type expression is used, an
 import named nowhere is still reported, vulture's own options pass through, and a
-tree whose config names no path is refused.
+tree whose config names no path, hides a finding or leaves a module out is refused.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts import _git
 from scripts import check_dead_code as cdc
 
 _CONFIG = '[tool.vulture]\npaths = ["pkg", "tool.py"]\nmin_confidence = 90\n'
@@ -43,11 +44,13 @@ _QUOTED_ONLY_IN_A_FILE_PATH = (
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:
-    """Write ``files`` (relative path -> text) under ``root`` and return ``root``."""
+    """Track ``files`` (relative path -> text) in a new repository at ``root``; return it."""
     for relative, text in files.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         _ = path.write_text(text, encoding="utf-8")
+    _ = _git.run_git(root, "init", "-q", check=True)
+    _ = _git.run_git(root, "add", "-A", check=True)
     return root
 
 
@@ -161,16 +164,23 @@ def test_options_pass_through_to_vulture(
 
 
 @pytest.mark.parametrize(
-    "config",
-    ["", "[tool.vulture]\nmin_confidence = 90\n", "[tool.vulture]\npaths = []\n"],
+    ("config", "refusal"),
+    [
+        ("", "names nothing to scan"),
+        ("[tool.vulture]\nmin_confidence = 90\n", "names nothing to scan"),
+        ("[tool.vulture]\npaths = []\n", "names nothing to scan"),
+        (f'{_CONFIG}ignore_names = ["os"]\nexclude = ["pkg"]\n', "exclude, ignore_names may hide"),
+        ('[tool.vulture]\npaths = ["tool.py"]\n', "paths does not hold pkg/a.py"),
+    ],
 )
-def test_a_config_naming_no_path_is_refused(
+def test_a_config_under_which_a_finding_is_missed_is_refused(
     config: str,
+    refusal: str,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A run that would scan only the gate's own module is not a pass."""
+    """No path to scan, a key that hides findings, or a module outside the paths."""
     root = _tree(tmp_path, {"pyproject.toml": config, "pkg/a.py": "import os\n"})
 
     assert cdc.main([], root) == 2
-    assert "names nothing to scan" in capsys.readouterr().err
+    assert refusal in capsys.readouterr().err

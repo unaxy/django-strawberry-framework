@@ -8,10 +8,11 @@ ignore, which basedpyright's own ``reportIgnoreCommentWithoutRule`` refuses, com
 quoted in a string or docstring, a ``cast`` that is not ``typing``'s), how a suppression
 is keyed to its site, the execution-environment layout (the lenient ``.`` environment
 listed last and claiming tests/ alone, matched as basedpyright itself matches, which a run
-of basedpyright pins), how the ledger is read and written (``--write`` only lowers it;
+of basedpyright pins), what ``pyproject.toml`` may not do (lower a locked rule, exclude a tracked
+file, allow ``no_type_check``), how the ledger is read and written (``--write`` only lowers it;
 ``--allow-new`` records growth), the ``--since`` walk (a commit raising a kind's total needs
-the consent trailer; a move between sites or a fall does not), the exit codes, and that the tree
-itself passes. The
+the consent trailer; a move between sites or a fall does not), the exit codes, the pre-commit
+triggers, and that the tree itself passes. The
 script inspects source files, not a GraphQL request, so there is no live sibling in
 ``examples/fakeshop/test_query/``.
 """
@@ -27,6 +28,7 @@ import pytest
 from scripts import _git
 from scripts import check_type_suppressions as cts
 from tests._idioms import json_at, json_list, json_loads, json_object
+from tests._workflows import load_workflow, yaml_mapping
 
 _LOCKED = frozenset({"reportUnusedVariable", "reportRedeclaration"})
 
@@ -35,8 +37,9 @@ _PYPROJECT = """\
 reportOutside = "error"  # Locked
 
 [tool.basedpyright]
+typeCheckingMode = "all"
 reportRedeclaration = "error"  # Locked
-reportAny = "none"
+reportAny = "error"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "bad.py"
@@ -138,7 +141,7 @@ _NO_REASON = (
 @pytest.mark.parametrize(
     "source",
     [
-        "# basedpyright: why\nx = f()  # pyright: ignore[reportArgumentType]\n",
+        "# basedpyright: #1234 why\nx = f()  # pyright: ignore[reportArgumentType]\n",
         "x = f()  # pyright: ignore[reportArgumentType]  # basedpyright: why\n",
         "# basedpyright: why\n# more of why\nx = f(\n    a,  # pyright: ignore[reportArgumentType]\n)\n",
         "x = f(\n    # basedpyright: why\n    a,  # pyright: ignore[reportArgumentType]\n)\n",
@@ -180,6 +183,8 @@ def test_an_ignore_with_its_reason_passes(source: str) -> None:
             ),
             3,
         ),
+        ("# basedpyright:\nx = f()  # pyright: ignore[reportArgumentType]\n", 2),
+        ("# basedpyright:  # noqa: F841\nx = f()  # pyright: ignore[reportArgumentType]\n", 2),
     ],
     ids=[
         "none",
@@ -187,12 +192,50 @@ def test_an_ignore_with_its_reason_passes(source: str) -> None:
         "blank-line-between",
         "above-a-with",
         "above-a-try",
+        "no-word",
+        "another-comment-after-the-marker",
     ],
 )
 def test_an_ignore_without_its_reason_is_refused_once(source: str, line: int) -> None:
     """One refusal per ignore line, however many rules it names; an enclosing header's reason is not one."""
     assert [(v.line, v.message) for v in cts.reason_violations("probe.py", source)] == [
         (line, _NO_REASON),
+    ]
+
+
+def test_ruff_bans_every_spelling_of_no_type_check() -> None:
+    """The decorator silences a whole function uncounted; each import path of it is TID251."""
+    source = """\
+import typing
+import typing_extensions as te
+from typing import no_type_check as quiet
+
+a = typing.no_type_check_decorator
+b = te.no_type_check
+c = te.no_type_check_decorator
+"""
+    ruff = [
+        sys.executable,
+        "-m",
+        "ruff",
+        "check",
+        "--select=TID251",
+        "--output-format=concise",
+        "-",
+    ]
+    report = subprocess.run(
+        ruff,
+        cwd=cts.REPO_ROOT,
+        input=source,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert re.findall(r"^-:(\d+):.* is banned", report.stdout, re.MULTILINE) == [
+        "3",
+        "5",
+        "6",
+        "7",
     ]
 
 
@@ -394,10 +437,10 @@ def test_load_environments_reads_each_root_in_order(tmp_path: Path) -> None:
     pyproject = tmp_path / "pyproject.toml"
     _ = pyproject.write_text(_PYPROJECT.replace('root = "more.py"', 'root = "./lib/"'))
     assert cts.load_environments(pyproject) == [
-        cts.Environment(8, "bad.py"),
-        cts.Environment(12, "good.py"),
-        cts.Environment(15, "lib"),
-        cts.Environment(18, "."),
+        cts.Environment(9, "bad.py"),
+        cts.Environment(13, "good.py"),
+        cts.Environment(16, "lib"),
+        cts.Environment(19, "."),
     ]
 
 
@@ -542,6 +585,25 @@ def test_environment_of_matches_basedpyright(tmp_path: Path) -> None:
     assert len(reported) == 6
 
 
+def test_excluded_violations_read_each_kind_of_pattern() -> None:
+    """A name at any depth, one folder's worth of ``*``, and a folder with all below it."""
+    patterns = ["**/.*", "docs/*/temp", "gen"]
+    hidden = [
+        ".github/x.py",
+        "a/b/.c/x.py",
+        "docs/a/temp/x.py",
+        "gen/a/x.py",
+    ]
+    read = [
+        "a/b.c/x.py",
+        "docs/a/b/temp/x.py",
+        "docs/a/temper/x.py",
+        "lib/gen/x.py",
+    ]
+
+    assert [v.path for v in cts.excluded_violations(patterns, [*hidden, *read])] == hidden
+
+
 def _tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> Path:
     """Lay out a checkout of ``files`` with the fixture pyproject; return the ledger path."""
     monkeypatch.setattr(cts, "REPO_ROOT", tmp_path)
@@ -600,6 +662,55 @@ def test_write_lowers_the_ledger_but_refuses_growth_without_allow_new(
         {("good.py::f", "cast"): 1, ("more.py::TOP", "cast"): 1},
     )
     assert cts.main([]) == 0
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            'reportAny = "error"',
+            'reportAny = "none"',
+            "pyproject.toml:1: the root table lowers `reportAny`: fix its diagnostics",
+        ),
+        (
+            'root = "good.py"',
+            'root = "good.py"\nreportReturnType = "none"',
+            "pyproject.toml:1: the `good.py` environment lowers `reportReturnType`: fix its diagnostics",
+        ),
+        (
+            'typeCheckingMode = "all"',
+            'typeCheckingMode = "basic"',
+            'pyproject.toml:1: `typeCheckingMode` must stay "all"',
+        ),
+        (
+            "reportAny =",
+            'exclude = ["good.*"]\nreportAny =',
+            "good.py:1: `exclude` pattern `good.*` hides it from basedpyright",
+        ),
+    ],
+    ids=[
+        "rule-in-the-table",
+        "unlisted-rule-in-an-environment",
+        "mode",
+        "exclude",
+    ],
+)
+def test_main_refuses_a_config_that_hides_code(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+    message: str,
+) -> None:
+    """A rule holds in every table, listed or not, and every tracked file is read."""
+    _ = _tree(tmp_path, monkeypatch, {"good.py": "X = 1\n"})
+    assert cts.main([]) == 0
+    _ = capsys.readouterr()
+
+    _ = (tmp_path / "pyproject.toml").write_text(_PYPROJECT.replace(old, new))
+    assert cts.main([]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == message
 
 
 @pytest.mark.parametrize(
@@ -757,6 +868,25 @@ def test_main_since_fails_on_an_unapproved_rise_and_passes_an_approved_one(
     assert cts.main(["--since", base, *until]) == 0
 
 
+@pytest.mark.parametrize(
+    ("hook", "path"),
+    [
+        ("basedpyright", "scripts/probe.pyi"),
+        ("basedpyright-floor", "scripts/probe.pyi"),
+        ("check-type-suppressions", "scripts/probe.pyi"),
+        ("check-public-types", "django_strawberry_framework/probe.pyi"),
+        ("check-public-types", "django_strawberry_framework/py.typed"),
+        ("check-public-types", "scripts/_git.py"),
+    ],
+)
+def test_a_typing_hook_fires_on_each_file_its_gate_reads(hook: str, path: str) -> None:
+    """A staged stub, or another input of the gate, starts it before CI does."""
+    config = load_workflow(cts.REPO_ROOT / ".pre-commit-config.yaml")
+    hooks = [yaml_mapping(entry) for entry in json_list(config, "repos", 0, "hooks")]
+    [files] = [str(entry["files"]) for entry in hooks if entry["id"] == hook]
+    assert re.search(files, path) is not None
+
+
 def test_the_tracked_tree_matches_its_ledger() -> None:
-    """Every git-tracked ``.py`` file passes and every site matches the ledger, as CI requires."""
+    """Every git-tracked Python file passes and every site matches the ledger, as CI requires."""
     assert cts.main([]) == 0

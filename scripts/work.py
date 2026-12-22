@@ -317,8 +317,9 @@ Commands
         stays linear; a successful landing says so on stderr (``gate it``
         first when the copy's gate stamp is not the content it landed).
     ``gate <name> [--json]``
-        Run CI's lint job (``scripts/workspace.py``'s ``LINT_COMMANDS``, every
-        command check-only, never pytest) in the copy, as ``run`` runs a
+        Run ``uv sync --locked``, then CI's lint job (the ``LINT_COMMANDS`` and
+        ``LINT_ENV`` of the copy's own ``scripts/workspace.py``, read and never
+        imported; every command check-only, never pytest) in the copy, as ``run`` runs a
         command (the same environment, ``.venv`` rebuild and import check),
         each through ``sh -c`` with ``SINCE`` and ``UNTIL`` unset, so the
         suppression checkers skip their growth walks. Content equal to the
@@ -355,7 +356,7 @@ Commands
         blob; a symlinked folder, a gitlink or a live database journal
         refuses), whose tree must differ from the ``HEAD`` in exactly them;
         then check-only gates run (``commit_checks``: ``ruff check``, ``ruff
-        format --check``, ``typos``, pedantic ``zizmor --offline`` and the source-layout
+        format --check``, ``typos``, strict pedantic ``zizmor --offline`` and the source-layout
         ``--check`` on the held files,
         the tracked-path constants and citations ``--check`` against the
         private index, and the suppression checkers' growth walks over the new
@@ -571,10 +572,10 @@ module a command reads (a bare ``python3`` has no ``tomli``) once it needs it.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import dataclasses
 import hashlib
-import importlib
 import json
 import math
 import os
@@ -3343,7 +3344,7 @@ def _systemd_login_service(entry: Path, comm: str, cmdline: str) -> bool:
     else:
         return False
     try:
-        if (entry / "cgroup").read_text().splitlines() != [f"0::{group}"]:
+        if (entry / "cgroup").read_text(encoding="utf-8").splitlines() != [f"0::{group}"]:
             return False
         if comm == "ssh-agent":
             expected["WorkingDirectory"] = f"!{Path.home()}"
@@ -5846,6 +5847,7 @@ SUPPRESSION_WALK = (
 )
 #: What to run in the copy when a ``gate`` command fails, by a word of the command.
 GATE_HINTS = (
+    ("uv sync", "uv lock (then review what moved in uv.lock)"),
     ("ruff check", "uv run ruff check --fix ."),
     ("ruff format", "uv run ruff format ."),
     ("typos", "fix the misspelling at its source, or add the narrowest [tool.typos] ignore"),
@@ -5872,6 +5874,7 @@ GATE_HINTS = (
         "remove package lines: call the dependency, share one helper, delete dead code",
     ),
     ("check_citations.py", "fix the citations it names"),
+    ("check_source_rules.py", "fix each finding as its rule's closing line says"),
     (
         "build_kanban_tracked_path_constants.py",
         "python scripts/build_kanban_tracked_path_constants.py",
@@ -5881,6 +5884,11 @@ GATE_HINTS = (
     ("check_all_spec_glossaries.py", "fix the spec glossary rows it names"),
     ("--check", "run the generator without --check"),
 )
+#: The first ``gate`` command, as in CI's lint job: it refuses a ``uv.lock`` that
+#: ``pyproject.toml`` has moved past, which ``new``'s ``--frozen`` sync installs unasked.
+GATE_SYNC = "uv sync --locked"
+#: The file, in the copy being gated, whose ``LINT_COMMANDS`` and ``LINT_ENV`` ``gate`` reads.
+LINT_LIST = "scripts/workspace.py"
 #: How many trailing lines of a failed ``gate`` command's output are shown.
 GATE_OUTPUT_LINES = 40
 
@@ -6062,8 +6070,8 @@ def commit_checks(
 
     ``commit`` is ``(base, new, index)``: the shared ``HEAD`` the commit is made on, the
     commit made (no ref names it yet) and the private index holding its tree. ``ruff
-    check``, ``ruff format --check``, ``typos``, ``zizmor --offline --persona=pedantic``
-    on the committed workflow and config files (:data:`ZIZMOR_INPUT`; both binaries the
+    check``, ``ruff format --check``, ``typos``, ``zizmor --offline --persona=pedantic
+    --strict-collection`` on the committed workflow and config files (:data:`ZIZMOR_INPUT`; both binaries the
     interpreter's own scripts folder's, as ``ruff`` is its module) and the source-layout
     ``--check`` read the committed ``paths`` from the working tree, which holds exactly
     their landed bytes; the
@@ -6131,6 +6139,7 @@ def commit_checks(
                     str(Path(sysconfig.get_path("scripts")) / "zizmor"),
                     "--offline",
                     "--persona=pedantic",
+                    "--strict-collection",
                     "--",
                     *audited,
                 ),
@@ -6511,41 +6520,39 @@ class GateResult:
     output: str
 
 
-def _workspace_strings(name: str) -> tuple[str, ...]:
-    """Return ``workspace.<name>``, a tuple of strings.
-
-    ``scripts.workspace`` is the fallback only when ``workspace`` itself is not on the
-    path (``work`` imported as ``scripts.work``).
+def lint_strings(copy_root: Path, name: str) -> tuple[str, ...]:
+    """Return ``name`` as the copy's :data:`LINT_LIST` spells it, without importing the file.
 
     Raises:
-        WorkError: the value is not a tuple of strings.
+        WorkError: the file does not assign ``name`` once, as a literal tuple of strings.
 
     """
     try:
-        module = importlib.import_module("workspace")
-    except ModuleNotFoundError as error:
-        if error.name != "workspace":
-            raise
-        module = importlib.import_module("scripts.workspace")
-    values = _attribute(module, name)
-    if not _is_tuple(values):
-        msg = f"workspace.{name} is not a tuple"
-        raise WorkError(msg)
-    texts = tuple(value for value in values if isinstance(value, str))
-    if len(texts) != len(values):
-        msg = f"workspace.{name} holds a value that is not a string"
+        module = ast.parse((copy_root / LINT_LIST).read_text(encoding="utf-8"))
+        values: list[object] = [
+            ast.literal_eval(node.value)
+            for node in module.body
+            if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == name
+        ]
+    except (OSError, SyntaxError, ValueError) as error:
+        msg = f"cannot read {name} from the copy's {LINT_LIST}: {error}"
+        raise WorkError(msg) from None
+    value = values[0] if len(values) == 1 and _is_tuple(values[0]) else ()
+    texts = tuple(text for text in value if isinstance(text, str))
+    if not texts or len(texts) != len(value):
+        msg = f"the copy's {LINT_LIST} does not assign {name} once, as a tuple of strings"
         raise WorkError(msg)
     return texts
 
 
-def gate_commands() -> tuple[str, ...]:
-    """Return the commands ``gate`` runs: CI's lint job in check form (``workspace.LINT_COMMANDS``)."""
-    return _workspace_strings("LINT_COMMANDS")
+def gate_commands(copy_root: Path) -> tuple[str, ...]:
+    """Return the commands ``gate`` runs: :data:`GATE_SYNC`, then the copy's ``LINT_COMMANDS``."""
+    return (GATE_SYNC, *lint_strings(copy_root, "LINT_COMMANDS"))
 
 
-def gate_settings() -> dict[str, str]:
-    """Return what ``gate`` sets over the copy's environment (``workspace.LINT_ENV``)."""
-    settings = (setting.partition("=") for setting in _workspace_strings("LINT_ENV"))
+def gate_settings(copy_root: Path) -> dict[str, str]:
+    """Return what ``gate`` sets over the copy's environment (the copy's ``LINT_ENV``)."""
+    settings = (setting.partition("=") for setting in lint_strings(copy_root, "LINT_ENV"))
     return {name: value for name, _, value in settings}
 
 
@@ -6571,6 +6578,27 @@ def gate_hint(command: str) -> str:
     return next((hint for word, hint in GATE_HINTS if word in command), "read its output above")
 
 
+def refuse_outdated_gates(repo: Path, copy: Copy, copy_root: Path) -> None:
+    """Refuse a copy that started before main gained a check: its own list cannot run it.
+
+    Raises:
+        WorkError: main's ``HEAD`` tracks a ``scripts/check_*.py`` the copy's ``HEAD`` lacks.
+
+    """
+    held, wanted = (
+        set(_git(root, "ls-tree", "--name-only", "HEAD", "scripts/").splitlines())
+        for root in (copy_root, repo)
+    )
+    gained = [path for path in sorted(wanted - held) if path.startswith("scripts/check_")]
+    if gained:
+        msg = (
+            f"{copy.name} started before main gained {', '.join(gained)}; carry it over: "
+            f"`work.py land {copy.name} --dry-run --patch FILE`, `work.py new` a copy, "
+            "`git apply FILE` in it, and gate that one"
+        )
+        raise WorkError(msg)
+
+
 def cmd_gate(args: _Args) -> int:
     """Run CI's lint job check-only in a copy; stamp the content it passed."""
     copy = locate(args.repo, args.name)
@@ -6580,7 +6608,9 @@ def cmd_gate(args: _Args) -> int:
     if not copy_changes(copy_root, _head(copy_root), tree):
         print("nothing to gate")
         return 0
-    commands = gate_commands()
+    refuse_outdated_gates(args.repo, copy, copy_root)
+    commands = gate_commands(copy_root)
+    settings = gate_settings(copy_root)
     tests = [command for command in commands if is_pytest(shlex.split(command))]
     if tests:
         msg = f"gate never runs pytest (the suite runs in GitHub Actions): {'; '.join(tests)}"
@@ -6596,7 +6626,7 @@ def cmd_gate(args: _Args) -> int:
     root, env = copy_run_env(copy)
     for name in ("SINCE", "UNTIL"):
         _ = env.pop(name, None)
-    env.update(gate_settings())
+    env.update(settings)
     results: list[GateResult] = []
     for command in commands:
         code, output = run_in_copy(root, env, ("sh", "-c", command), capture=True)

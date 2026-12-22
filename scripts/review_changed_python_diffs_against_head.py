@@ -477,8 +477,8 @@ def _write_diff(
     """Write a unified diff between the OLD and NEW stripped files of ``change``."""
     old_stripped = dirs.old / f"{_stem_for(change.old_side_path)}.stripped.py"
     new_stripped = dirs.new / f"{_stem_for(change.path)}.stripped.py"
-    old_lines = old_stripped.read_text().splitlines(keepends=True)
-    new_lines = new_stripped.read_text().splitlines(keepends=True)
+    old_lines = old_stripped.read_text(encoding="utf-8").splitlines(keepends=True)
+    new_lines = new_stripped.read_text(encoding="utf-8").splitlines(keepends=True)
     if collapse_blank:
         old_lines, new_lines = _nonblank(old_lines), _nonblank(new_lines)
     diff = "".join(
@@ -489,7 +489,7 @@ def _write_diff(
             tofile=new_stripped.relative_to(dirs.label_base).as_posix(),
         ),
     )
-    _ = (dirs.diff / f"{_stem_for(change.path)}.diff").write_text(header + diff)
+    _ = (dirs.diff / f"{_stem_for(change.path)}.diff").write_text(header + diff, encoding="utf-8")
 
 
 def _render_change(
@@ -513,13 +513,17 @@ def _render_change(
             (new_src, change.path, dirs.new),
         ):
             view = "" if src is None else _code_view(src)
-            _ = (side_dir / f"{_stem_for(side_path)}.stripped.py").write_text(view)
+            _ = (side_dir / f"{_stem_for(side_path)}.stripped.py").write_text(
+                view,
+                encoding="utf-8",
+            )
     header = WORKTREE_HEADER if args.against == "worktree" else ""
     _write_diff(change, dirs, collapse_blank=args.collapse_blank, header=header)
     if args.prose:
         prose = _prose_diff(old_src, new_src, old_path, change.path)
         _ = (dirs.diff / f"{_stem_for(change.path)}.prose.diff").write_text(
             header + prose if prose else "",
+            encoding="utf-8",
         )
 
 

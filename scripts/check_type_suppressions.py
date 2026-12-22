@@ -3,7 +3,7 @@
 basedpyright can only be told whether ignore comments are read at all: it has no
 per-rule switch, keeps no count, and a file-level ``pyright:`` comment can lower any
 rule for a whole file, and a file no execution environment claims takes the root table's
-levels. This gate closes all five over every git-tracked ``.py`` file:
+levels. This gate closes all five over every git-tracked ``.py`` and ``.pyi`` file:
 
 1. an ignore comment naming a rule ``[tool.basedpyright]`` marks ``# Locked``. Each
    locked rule is on and has no suppression in the tree, so its diagnostics are fixed
@@ -22,15 +22,17 @@ levels. This gate closes all five over every git-tracked ``.py`` file:
 4. an ignore comment with no reason. Each one carries its ``# basedpyright: <why>`` line:
    in the contiguous comment lines directly above the ignore's own line, or directly above
    the statement it sits in (above its decorators, for a decorated definition), or after
-   the ignore on its own line. A reason above an enclosing ``with`` / ``try`` header
-   explains nothing about the statement inside it, so it does not count. An inert
+   the ignore on its own line. A marker with no word after it is no reason, and neither is
+   one above an enclosing ``with`` / ``try`` header. An inert
    ``# type: ignore``, which basedpyright is told never to read, is refused with them;
 5. the environment layout. The root table turns every rule on, and the environments that
    relax one say so; the last environment, rooted at ``.``, relaxes the rules tests/ is
    exempt from and catches whatever no earlier environment claims. A ``.`` environment
    listed anywhere but last, a last one rooted elsewhere, and a tracked file outside
    ``tests/`` that only the ``.`` environment claims are refused, so a new file never takes
-   the tests' leniency by falling through: give it an environment of its own.
+   the tests' leniency by falling through: give it an environment of its own;
+6. a tracked file ``exclude`` hides from the checker, a rule outside :data:`RELAXED` that any
+   table sets below ``"error"``, and a ``typeCheckingMode`` other than ``all``.
 
 The ledger is generated, never edited by hand. ``--write`` rewrites it from the tree and
 only ever lowers or drops an entry; it refuses to record a new or larger one unless
@@ -98,6 +100,19 @@ TRAILER = "Suppression-Growth-Approved"
 
 #: ``report<Rule> = "<level>"  # Locked`` in ``[tool.basedpyright]``.
 _LOCKED_LINE = re.compile(r'^(report\w+)\s*=\s*"\w+"\s*#\s*Locked\b', re.MULTILINE)
+
+#: The rules a table may set below ``error``; ``all`` mode has every other rule, listed or not, on.
+RELAXED = frozenset(
+    {
+        "reportImplicitStringConcatenation",
+        "reportImportCycles",
+        "reportPrivateUsage",
+        "reportUnannotatedClassAttribute",
+        "reportUninitializedInstanceVariable",
+        "reportUnusedCallResult",
+        "reportUnusedFunction",
+    },
+)
 
 # basedpyright reads a directive at the start of a comment or after a further ``#``
 # inside one (a ruff suppression, then the ignore).
@@ -192,6 +207,48 @@ def _is_toml_array(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
 
 
+def _checker_config(text: str) -> dict[str, object]:
+    """Return ``[tool.basedpyright]`` of the ``pyproject.toml`` ``text``."""
+    # ``tomli.loads`` returns ``dict[str, Any]``; this alias hands the walk an ``object``.
+    toml_loads: Callable[[str], dict[str, object]] = tomli.loads
+    tool = toml_loads(text).get("tool")
+    config = tool.get("basedpyright") if _is_toml_table(tool) else None
+    return config if _is_toml_table(config) else {}
+
+
+def _array(config: dict[str, object], key: str) -> list[object]:
+    """Return the array ``config`` holds under ``key``, or an empty one."""
+    value = config.get(key)
+    return value if _is_toml_array(value) else []
+
+
+def level_violations(config: dict[str, object]) -> Iterator[Violation]:
+    """Yield each rule the root table or an environment sets below ``error``, and a laxer mode."""
+    if config.get("typeCheckingMode") != "all":
+        yield Violation("pyproject.toml", 1, '`typeCheckingMode` must stay "all"')
+    environments = filter(_is_toml_table, _array(config, "executionEnvironments"))
+    for table in (config, *environments):
+        for rule in sorted(table.keys() - RELAXED):
+            if rule.startswith("report") and table[rule] != "error":
+                where = (
+                    f"the `{table['root']}` environment" if "root" in table else "the root table"
+                )
+                yield Violation(
+                    "pyproject.toml",
+                    1,
+                    f"{where} lowers `{rule}`: fix its diagnostics",
+                )
+
+
+def excluded_violations(patterns: Iterable[object], paths: Sequence[str]) -> Iterator[Violation]:
+    """Yield each of ``paths`` an ``exclude`` pattern covers (``**`` is any run of folders)."""
+    for pattern in map(str, patterns):
+        folders = re.escape(posixpath.normpath(pattern)).replace(r"\*\*/", "(?:[^/]+/)*")
+        covered = re.compile(folders.replace(r"\*", "[^/]*") + "(?:/|$)")
+        for path in filter(covered.match, paths):
+            yield Violation(path, 1, f"`exclude` pattern `{pattern}` hides it from basedpyright")
+
+
 def load_environments(pyproject: Path) -> list[Environment]:
     """Return the execution environments ``[tool.basedpyright]`` in ``pyproject`` lists, in order.
 
@@ -201,14 +258,9 @@ def load_environments(pyproject: Path) -> list[Environment]:
 
     """
     text = pyproject.read_text(encoding="utf-8")
-    # ``tomli.loads`` returns ``dict[str, Any]``; this alias hands the walk an ``object``.
-    toml_loads: Callable[[str], dict[str, object]] = tomli.loads
-    tool = toml_loads(text).get("tool")
-    config = tool.get("basedpyright") if _is_toml_table(tool) else None
-    none: list[object] = []
-    tables = config.get("executionEnvironments", none) if _is_toml_table(config) else none
+    tables = _array(_checker_config(text), "executionEnvironments")
     headers = [text.count("\n", 0, m.start()) + 1 for m in _ENVIRONMENT_HEADER.finditer(text)]
-    if not _is_toml_array(tables) or len(tables) != len(headers):
+    if len(tables) != len(headers):
         raise LedgerError(
             "spell each basedpyright execution environment as its own "
             "`[[tool.basedpyright.executionEnvironments]]` table",
@@ -360,6 +412,8 @@ def comment_violations(path: str, source: str, locked: frozenset[str]) -> Iterat
 
 
 REASON = "basedpyright:"
+#: The marker with a word or an issue number after it, before any further comment.
+_REASONED = re.compile(rf"{REASON}[^\n#]*(?:\w|#\d)")
 
 
 def _header_start(tree: ast.Module, line: int) -> int | None:
@@ -415,7 +469,7 @@ def reason_violations(path: str, source: str) -> Iterator[Violation]:
         candidates = [after, _comment_block_above(lines, line)]
         if start is not None:
             candidates.append(_comment_block_above(lines, start))
-        if not any(REASON in text for text in candidates):
+        if not any(map(_REASONED.search, candidates)):
             yield Violation(
                 path,
                 line,
@@ -552,11 +606,14 @@ def _approved(commit: str) -> bool:
     return bool(result.stdout.strip())
 
 
-def _labelled(counts: Counter[Entry], *, per_entry: bool) -> Counter[str]:
-    """Return ``counts`` keyed for the growth walk: per kind, or per site and kind."""
-    if not per_entry:
-        return Counter({f"`{kind}`": total for kind, total in kind_totals(counts).items()})
-    return Counter({f"`{kind}` at `{site}`": count for (site, kind), count in counts.items()})
+def raised_totals(before: Counter[Entry], after: Counter[Entry]) -> list[str]:
+    """Return each kind whose total ``after`` raises over ``before``, with both totals."""
+    old, new = kind_totals(before), kind_totals(after)
+    return [
+        f"`{kind}` from {old[kind]} to {new[kind]}"
+        for kind in sorted(new)
+        if new[kind] > old[kind]
+    ]
 
 
 def growth_violations(
@@ -564,15 +621,14 @@ def growth_violations(
     until: str,
     ledger_path: str = LEDGER,
     *,
-    per_entry: bool = False,
+    raised: Callable[[Counter[Entry], Counter[Entry]], list[str]] = raised_totals,
 ) -> Iterator[Violation]:
-    """Yield one violation per kind each unapproved commit after ``since`` raises in ``ledger_path``.
+    """Yield one violation per rise each unapproved commit after ``since`` makes in ``ledger_path``.
 
     The walk follows ``until``'s first parents back to ``since``, comparing each
-    commit's ledger totals with its parent's; the commit that first added the ledger
-    sets its baseline and is skipped. ``since`` empty or not in the history yields nothing.
-    ``per_entry`` compares each site's count instead of each kind's total, for a ledger
-    whose sites differ in reach, so moving an entry to another site is growth too.
+    commit's ledger with its parent's; the commit that first added the ledger sets its
+    baseline and is skipped. ``since`` empty or not in the history yields nothing.
+    ``raised(before, after)`` names what a commit raises.
 
     Raises:
         subprocess.CalledProcessError: git cannot list the range.
@@ -592,32 +648,30 @@ def growth_violations(
     for commit in commits:
         if commit == birth:
             continue
-        before = _labelled(_ledger_at(f"{commit}^", ledger_path), per_entry=per_entry)
-        after = _labelled(_ledger_at(commit, ledger_path), per_entry=per_entry)
-        grown = sorted(label for label in after if after[label] > before[label])
-        if grown and not _approved(commit):
-            for label in grown:
+        rises = raised(_ledger_at(f"{commit}^", ledger_path), _ledger_at(commit, ledger_path))
+        if rises and not _approved(commit):
+            for rise in rises:
                 yield Violation(
                     ledger_path,
                     1,
-                    f"{commit[:12]} raises {label} from {before[label]} to {after[label]} "
-                    f"without a `{TRAILER}:` trailer (the maintainer's consent)",
+                    f"{commit[:12]} raises {rise} without a `{TRAILER}:` trailer "
+                    "(the maintainer's consent)",
                 )
 
 
 def tracked_python_files() -> list[str]:
-    """Every git-tracked ``.py`` file, repo-relative.
+    """Every git-tracked ``.py`` and ``.pyi`` file, repo-relative.
 
     ``-z`` keeps a name with a non-ASCII byte or a space whole instead of C-quoting or
     splitting it; ``scripts/_git.py`` keeps ``GIT_INDEX_FILE`` (a hook's index) and drops the
     caller's global config and stray ``GIT_*`` variables such as ``GIT_LITERAL_PATHSPECS``.
     """
-    result = _git.run_git(REPO_ROOT, "ls-files", "-z", "--", "*.py", check=True)
+    result = _git.run_git(REPO_ROOT, "ls-files", "-z", "--", "*.py", "*.pyi", check=True)
     return [path for path in result.stdout.split("\0") if path]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Check (or ``--write``) every tracked ``.py`` file: locks, environment layout, ledger."""
+    """Check (or ``--write``) every tracked Python file: locks, environment layout, ledger."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     _ = parser.add_argument(
         "--write",
@@ -642,13 +696,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ledger_path = REPO_ROOT / LEDGER
     try:
         locked = load_locked(REPO_ROOT / "pyproject.toml")
+        config = _checker_config((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         environments = load_environments(REPO_ROOT / "pyproject.toml")
         ledger = load_ledger(ledger_path, locked)
     except (OSError, ValueError, tomli.TOMLDecodeError) as error:
         print(f"{error}", file=sys.stderr)
         return 2
     paths = tracked_python_files()
-    violations = list(environment_violations(environments, paths))
+    violations = [
+        *environment_violations(environments, paths),
+        *level_violations(config),
+        *excluded_violations(_array(config, "exclude"), paths),
+    ]
     measured: list[tuple[str, int, Entry]] = []
     for path in paths:
         try:

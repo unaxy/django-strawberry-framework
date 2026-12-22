@@ -42,7 +42,7 @@ Spec: [Decision 3 — Slice 1 adopts the singleton-factory `extensions=` form][s
 - No plan-cache relocation is needed — the singleton-factory shares one instance per construction site, exactly as the bare instance does.
 - The mechanism is read from the Strawberry release `uv.lock` resolves, not from an older extension-lifecycle model: an earlier model that split `_sync_extensions` / `_async_extensions` (the one [`docs/SPECS/spec-004-optimizer_beyond-0_0_3.md`][spec-004] spiked) does not describe the supported range, where one per-operation `Schema.get_extensions` serves both modes. The conclusion holds for any version with the `get_extensions` instance passthrough + instance-deprecation behavior.
 - **Per construction site, not per file or per module.** One shared instance per file would pollute the per-test `cache_info()` counters in [`tests/optimizer/test_extension.py`][test-extension] (order-dependent failures) and could not carry per-site `strictness=`; [`tests/optimizer/test_extension.py::test_plan_with_cascading_hook_uncacheable`][test-extension] builds two schemas inside one function whose counter streams must stay apart, which rules out per-function granularity too.
-- **A standing gate by form, not a one-shot sweep or a spelling list.** A build-time grep has nothing standing behind it, so the forbidden forms can come back unnoticed; [`tests/test_ci_governance.py::test_no_active_source_uses_a_forbidden_optimizer_extensions_form`][test-ci-governance] runs every time. Enumerating spellings under-reports — a sweep for `lambda: DjangoOptimizerExtension()` misses the keyword-carrying variants (`strictness=`, `nested_connection_strategy=`), which are the same form. The instance forms need no entry: Strawberry's instance-form `DeprecationWarning` meets `pytest.ini`'s `filterwarnings = error` and fails the suite on its own.
+- **A standing gate by form, not a one-shot sweep or a spelling list.** A build-time grep has nothing standing behind it, so the forbidden forms can come back unnoticed; [`scripts/check_source_rules.py::optimizer_entries`][check-source-rules] runs every time. Enumerating spellings under-reports — a sweep for `lambda: DjangoOptimizerExtension()` misses the keyword-carrying variants (`strictness=`, `nested_connection_strategy=`), which are the same form. The instance forms need no entry: Strawberry's instance-form `DeprecationWarning` meets `pytest.ini`'s `filterwarnings = error` and fails the suite on its own.
 
 ### Alternatives considered (and rejected)
 
@@ -246,12 +246,12 @@ Not a Decision, but its reasons hold:
 [field-meta]: ../../../django_strawberry_framework/optimizer/field_meta.py
 
 <!-- tests/ -->
-[test-ci-governance]: ../../../tests/test_ci_governance.py
 [test-extension]: ../../../tests/optimizer/test_extension.py
 
 <!-- examples/ -->
 
 <!-- scripts/ -->
+[check-source-rules]: ../../../scripts/check_source_rules.py
 
 <!-- .venv/ -->
 <!-- External -->

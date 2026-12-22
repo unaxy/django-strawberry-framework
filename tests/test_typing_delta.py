@@ -381,6 +381,8 @@ def test_channel_counts_reads_markers_codes_and_orphan_reasons() -> None:
     """A reason line counts as orphan only when its next logical line has no ignore."""
     source = (
         "b = f()  # noqa: ANN401, PLC0415\n"
+        "e = f()  # ruff: ignore[ANN401]\n"
+        "# ruff: disable[S608]\n"
         "# basedpyright: covered on a later line of the statement\n"
         "c = f(\n"
         "    x,  # pyright: ignore[reportArgumentType]\n"
@@ -391,8 +393,9 @@ def test_channel_counts_reads_markers_codes_and_orphan_reasons() -> None:
     )
 
     assert td.channel_counts(source) == {
-        "noqa ANN401": 1,
+        "noqa ANN401": 2,
         "noqa PLC0415": 1,
+        "noqa S608": 1,
         "basedpyright reason without ignore": 1,
     }
 

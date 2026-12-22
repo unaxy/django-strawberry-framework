@@ -21,6 +21,7 @@ and the consumer-annotation bypass of those converter raises in
 """
 
 import enum
+import importlib
 import sys
 import types
 import uuid
@@ -80,6 +81,7 @@ from tests._idioms import (
     resolver_function,
 )
 from tests.optimizer._link_models import LnkBoth
+from tests.types import fixtures
 
 if TYPE_CHECKING:
     from strawberry.types.execution import ExecutionResult
@@ -1886,12 +1888,16 @@ def test_filterset_class_resolves_across_module_boundary() -> None:
     contract that the finalizer's filter-binding pass works across
     module boundaries without ``ImportError``.
     """
-    # Drop any already-imported fixture module objects so the next
-    # import triggers a fresh execution that re-registers under the
-    # cleared registry. ``importlib.reload`` would leak the prior
-    # module's registered classes against the registry.
-    for stem in ("tests.types.fixtures.shelf_module", "tests.types.fixtures.branch_module"):
-        sys.modules.pop(stem, None)
+    # Each module may already be imported, registered into a registry since cleared:
+    # put it there, then drop it from ``sys.modules`` and from its package, whose
+    # attribute alone satisfies ``from ... import``, so the import below executes it
+    # afresh. ``importlib.reload`` would leak the prior module's registered classes.
+    for name in ("shelf_module", "branch_module"):
+        stem = f"{fixtures.__name__}.{name}"
+        importlib.import_module(stem)
+        sys.modules.pop(stem)
+        delattr(fixtures, name)
+    registry.clear()
 
     from tests.types.fixtures import branch_module, shelf_module  # noqa: PLC0415 - fresh execution
 

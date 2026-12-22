@@ -263,7 +263,7 @@ graded. Each is one of:
   "Style"; a bare `(spec-NNN)` is provenance), card, round, worker, review, "fix for", and "legacy",
   "moved from", "now", "no longer" where they set the code against an earlier state of itself
   (upstream's own "legacy" protocol, a bound "no longer than N" or a step "the row is now locked"
-  is not; the phrases `tests/test_ci_governance.py::PROVENANCE_PHRASES` names already fail CI)
+  is not; the phrases `scripts/check_source_rules.py::PROVENANCE_PHRASES` names already fail CI)
   ([START.md][start] "Style"); delete or rewrite as the present-tense rule.
 
 First lines, by kind:

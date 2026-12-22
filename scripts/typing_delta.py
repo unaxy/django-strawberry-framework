@@ -60,9 +60,11 @@ Sections, each listing its flagged rows first:
    a cleared suppression.
 
 5. **Other suppression channels.** Count deltas over the files the range changed:
-   ``noqa`` codes (per code) and ``# basedpyright:`` reason lines whose next logical
-   line carries no ``pyright: ignore``. A rise in orphan reason lines or in an ``ANN`` /
-   ``PGH003`` code is flagged; other ``noqa`` moves are listed.
+   ``noqa`` codes (per code, whichever ruff suppression comment names it as
+   ``scripts/_suppressions.py`` reads them; ``(bare)`` where one names none) and
+   ``# basedpyright:`` reason lines whose next logical line carries no
+   ``pyright: ignore``. A rise in orphan reason lines or in an ``ANN`` / ``PGH003`` code
+   is flagged; other ``noqa`` moves are listed.
 
 Usage::
 
@@ -102,9 +104,10 @@ from typing import TYPE_CHECKING
 
 try:
     import _git
+    import _suppressions
     import check_type_suppressions
 except ModuleNotFoundError:  # imported as a ``scripts`` submodule (repo root on path)
-    from scripts import _git, check_type_suppressions
+    from scripts import _git, _suppressions, check_type_suppressions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -158,10 +161,6 @@ _TYPING_NOQA = ("ANN", "PGH003")
 #: The section 5 key, besides the typing ``noqa`` codes, whose rise is flagged.
 _ORPHAN_KEY = "basedpyright reason without ignore"
 
-_NOQA = re.compile(
-    r"\bnoqa\b(?::\s*(?P<codes>[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*))?",
-    re.IGNORECASE,
-)
 _REASON = re.compile(r"^#\s*basedpyright:")
 _IGNORE = re.compile(r"pyright:\s*ignore")
 
@@ -999,7 +998,7 @@ def ledger_section(
 
 
 def channel_counts(text: str) -> Counter[str]:
-    """Count ``noqa`` codes and orphan ``# basedpyright:`` reason lines.
+    """Count the ruff codes comments suppress and orphan ``# basedpyright:`` reason lines.
 
     Raises:
         tokenize.TokenError: ``text`` does not tokenize.
@@ -1010,10 +1009,8 @@ def channel_counts(text: str) -> Counter[str]:
     for position, token in enumerate(tokens):
         if token.type != tokenize.COMMENT:
             continue
-        for match in _NOQA.finditer(token.string):
-            codes = match.group("codes")
-            for code in codes.split(",") if codes else ["(bare)"]:
-                counts[f"noqa {code.strip().upper()}"] += 1
+        for suppression in _suppressions.read(token.string):
+            counts.update(f"noqa {code}" for code in suppression.codes or ("(bare)",))
         if _REASON.match(token.string) and token.line.lstrip().startswith("#"):
             later = tokens[position + 1 :]
             start = next(

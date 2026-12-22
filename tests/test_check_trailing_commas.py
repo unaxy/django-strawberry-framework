@@ -4,8 +4,9 @@ Pins the anchored exclusion set (per-cycle docs/ artifacts and scratch subtrees
 stay out; the standing docs beside them, tracked ``.py`` under ``docs/`` and a
 same-named directory outside ``docs/`` are checked), the always-printed summary
 line, the failure on a named path that contributes nothing, the ``--json``
-document shape, the no-write guarantee of ``--diff``, and one positive plus one
-negative control for the comma-layout and markdown-scaffold rules. Every case
+document shape, the no-write guarantee of ``--diff``, one positive plus one
+negative control for the comma-layout and markdown-scaffold rules, and the
+f-string, GraphQL and JSON text the fixer must leave as written. Every case
 runs against a throwaway tree under ``tmp_path`` with ``REPO_ROOT`` pointed at
 it. The script inspects source files, not a GraphQL request, so there is no live
 sibling in ``examples/fakeshop/test_query/``.
@@ -433,6 +434,35 @@ def test_markdown_scaffold(text: str, missing: str | None) -> None:
     assert ctc._scaffold_in_canonical_order(text) == missing
 
 
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("mod.py", 'V = f"{[1, 2, 3, 4]}"\n'),
+        ("mod.py", 'V = f"{[1, 2,]=}"\n'),
+        ("query.graphql", "query { books(first: 2) { # only the first page\n id } }\n"),
+        ("query.graphql", '"""Every book."""\nquery A { books { id } }\n'),
+        ("data.json", '{"half": "\\ud800"}\n'),
+    ],
+)
+def test_text_a_new_layout_would_change_is_left_as_written(
+    repo: Path,
+    name: str,
+    source: str,
+) -> None:
+    """An f-string's value, a GraphQL comment or description, a surrogate UTF-8 cannot hold."""
+    path = _write(repo, name, source)
+    assert ctc.main(["--check", name]) == 0
+    assert ctc.main(["--fix", name]) == 0
+    assert path.read_text(encoding="utf-8") == source
+
+
+def test_graphql_with_a_hash_inside_a_string_is_exploded(repo: Path) -> None:
+    """A ``#`` in a string value is no comment, so the document is still laid out."""
+    path = _write(repo, "query.graphql", '{ books(title: "# 1") }\n')
+    assert ctc.main(["--fix", "query.graphql"]) == 0
+    assert path.read_text(encoding="utf-8") == '{\n  books(\n    title: "# 1"\n  )\n}\n'
+
+
 STRAWBERRY = "\U0001f353"
 ATOM_EMOJI = "\u269b\ufe0f"  # the kanban parity marker: U+269B ATOM + U+FE0F
 
@@ -529,6 +559,7 @@ def test_explode_comma_lands_inside_the_tuples_own_parentheses(
 SUPPRESSIONS = (
     "# noqa: T201",
     "# NOQA",
+    "# ruff: ignore[T201]",
     "# pyright: ignore[reportUnusedCallResult]",
     "# type: ignore",
 )

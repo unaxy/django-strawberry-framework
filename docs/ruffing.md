@@ -5,7 +5,7 @@ as configured in `pyproject.toml` `[tool.ruff]`. This file records:
 
 - what is on;
 - where each rule is relaxed and why;
-- how many `# noqa` comments each part of the tree carries;
+- why each code still carries `# noqa` comments;
 - what is still to do.
 
 Rules of the road:
@@ -13,140 +13,105 @@ Rules of the road:
 - A rule family is selected whole. A site the rule is wrong about carries `# noqa: CODE - reason`.
 - A folder the rule is wrong about gets a per-file ignore, with its reason in `pyproject.toml`.
 - A rule is off only by design (see [Off by design](#off-by-design)).
-- Update the numbers below in the same change that moves them; [Measuring](#measuring) has the commands.
+- A count a commit can change is not written here: [Measuring](#measuring) has the command that prints it.
 - `scripts/check_noqa_suppressions.py` (pre-commit and the CI lint job) holds every site to the generated ledger
-  `scripts/noqa_suppressions.toml`: each code suppressed there, and its `# noqa` lines and `# ruff: disable[...]`
-  fences with no reason (`bare`). A count may only fall; a new suppression, or a new one without a reason, fails.
-  It also refuses a file-level `# ruff: noqa`, a blanket or malformed `# noqa`, and every way a file escapes ruff
-  (an exclude, `lint.exclude`, a nested ruff config, a tracked notebook).
+  `scripts/noqa_suppressions.toml`: each code suppressed there by a `# noqa`, a `# ruff: ignore[...]` or a
+  `# ruff: disable[...]` fence, and those with no reason (`bare`). A count may only fall; a new suppression, or a
+  new one without a reason, fails. It also refuses every comment no count can hold: a file-level `# ruff: noqa`,
+  `# flake8: noqa` or `# ruff: file-ignore[...]`, a blanket or malformed suppression, a rule's name in place of its
+  code, and an `# isort:`, `# fmt:` or `# yapf:` comment that switches import sorting or the formatter off. And it
+  refuses every way a file escapes ruff (an exclude, `lint.exclude`, a `format.exclude` beyond `*.md`, a nested ruff
+  config, a tracked notebook) and the settings that make `ruff check` rewrite what it should report (`fix`,
+  `fix-only`, `unsafe-fixes`).
+- `scripts/_suppressions.py` is the one reader of those comments; `check_trailing_commas.py` and `typing_delta.py`
+  use it too. A test runs each form through the locked ruff and fails if one ruff honours goes uncounted.
 - The same script holds ruff's effective config to `scripts/ruff_config_suppressions.toml`, read from
   `ruff check --show-settings` so every spelling counts the same: each stable rule no file runs (unselected or
   ignored), and each rule a per-file ignore turns off, per glob, a prefix expanded to its codes. A new entry fails,
   and in CI a commit that adds one, even by moving a per-file ignore to a wider glob, needs the
   `Suppression-Growth-Approved:` trailer.
+- No gate holds a preview rule or a rule's options (`max-*`, `builtins`, `task-tags`, ...): a change to one is judged
+  in review of `pyproject.toml`.
 
 ## Status
 
-Measured 2026-11-11 on the tree after 21cc9c7f, ruff 0.17.4; `# noqa` counts include items 42-47.
+- Every stable rule is on except those under [Off by design](#off-by-design).
+- A preview rule is on only where `select` names its code (`preview` with `explicit-preview-rules`).
+- Every suppression gives its reason. Each `# ruff: disable[...]` fence is an `ERA001` one around a TODO-anchored
+  pseudo block or a quoted recipe.
+- Each complexity ceiling is a ratchet at the worst function of today: none may exceed it, and lowering a ceiling
+  lists the functions above it.
 
-| | Count |
-| --- | --- |
-| Stable rules | 815: 806 on, 9 off by design |
-| Preview-only rules | 142; 11 on, each selected by its code (`preview` with `explicit-preview-rules`) |
-| Lines carrying `# noqa` | 375, in 121 files |
-| `# noqa` lines with no reason | 0 |
-| Site ledger (`scripts/noqa_suppressions.toml`) | 385 suppressed codes and 0 `bare` lines, at 313 sites |
-| Config ledger (`scripts/ruff_config_suppressions.toml`) | 9 rules off everywhere, 59 per-file entries over 12 globs |
-| `# ruff: disable[...]` fences | 9, every one `ERA001` around a TODO-anchored pseudo block, each with its reason |
-| File-level `# ruff: noqa` | 0 |
-| Complexity ratchets | `max-complexity` 35, `max-branches` 38, `max-returns` 19, `max-args` 16, `max-statements` 125, `max-positional-args` 9, `max-locals` 42, `max-bool-expr` 13, `max-nested-blocks` 6, `max-public-methods` 23 |
-
-The complexity settings are ratchets at today's maxima: no new function may exceed the worst one. Lowering a
-threshold lists the functions above it.
+`uv run python scripts/check_noqa_suppressions.py` prints the totals, and `scripts/ruff_config_suppressions.toml`
+lists each rule off and each per-file entry.
 
 ## Coverage by area
 
-Every area runs all 806 rules except the per-file ignores listed for it. The density is the number of `# noqa` lines
-per 1,000 lines of source.
+Every area runs every rule that is on except the per-file ignores listed for it.
 
-| Area | Files | Lines | `# noqa` lines | Per 1k lines | Per-file ignores |
-| --- | --- | --- | --- | --- | --- |
-| Package (`django_strawberry_framework/`) | 131 | 115,070 | 164 | 1.43 | none |
-| tests/ | 217 | 257,748 | 102 | 0.40 | 17 codes, plus `D102` / `D103` on `test_*.py` |
-| examples/ | 266 | 202,432 | 94 | 0.46 | 12 codes, plus `D102` / `D103` on `test_*.py`, `D` / `DJ008` on migrations, `INP001` / `UP031` by folder |
-| scripts/ | 46 | 45,205 | 12 | 0.27 | 6 codes |
-| Root (`conftest.py`, `line_count.py`, `docs/dry/export_dry_review.py`) | 3 | 2,254 | 4 | 1.77 | `T201`, `INP001` per file |
-
-### Package, by subpackage
-
-| Part | Files | Lines | `# noqa` lines | Per 1k lines |
-| --- | --- | --- | --- | --- |
-| top-level modules | 28 | 22,356 | 51 | 2.28 |
-| `utils/` | 28 | 21,571 | 10 | 0.46 |
-| `filters/` | 6 | 18,529 | 23 | 1.24 |
-| `optimizer/` | 14 | 13,128 | 11 | 0.84 |
-| `rest_framework/` | 9 | 8,663 | 2 | 0.23 |
-| `types/` | 8 | 8,674 | 32 | 3.69 |
-| `forms/` | 5 | 5,725 | 1 | 0.17 |
-| `mutations/` | 7 | 5,111 | 12 | 2.35 |
-| `extensions/` | 5 | 4,431 | 3 | 0.68 |
-| `orders/` | 5 | 2,141 | 1 | 0.47 |
-| `auth/` | 4 | 2,084 | 7 | 3.36 |
-| `testing/` | 4 | 1,049 | 9 | 8.58 |
-| `management/` | 5 | 876 | 0 | 0 |
-| `middleware/` | 3 | 732 | 2 | 2.73 |
-
-`types/` is mostly `finalizer.py` (22 lines: local imports that break cycles). `testing/` is the PascalCase field
-factories and the unittest mixin.
+| Area | Per-file ignores |
+| --- | --- |
+| Package (`django_strawberry_framework/`) | none |
+| tests/ | its own list, plus `D102` / `D103` on `test_*.py` |
+| examples/ | its own list, plus `D102` / `D103` on `test_*.py`, `D` / `DJ008` on migrations, `INP001` / `UP031` by folder |
+| scripts/, docs/fleet/scripts/ | one shared list |
+| Root (`conftest.py`, `line_count.py`, `docs/dry/export_dry_review.py`) | `T201`, `INP001` per file |
 
 ### `# noqa` by code
 
-| Code | Lines | Package | Tests | Examples | Scripts / root | Why |
-| --- | --- | --- | --- | --- | --- | --- |
-| `PLC0415` | 121 | 80 | 27 | 6 | 8 | a local import: an import cycle, an optional dependency (Channels, DRF, the Postgres driver), or a subsystem bound only when imported |
-| `A002` | 71 | 9 | 2 | 60 | 0 | a `filter` / `id` parameter that is the GraphQL argument name or a public keyword |
-| `FBT001` | 5 | 2 | 2 | 1 | 0 | Django's positional `execute_wrapper(..., many, ...)` |
-| `BLE001` | 24 | 21 | 1 | 1 | 1 | deliberate containment: consumer code may raise anything, a boundary fails closed, cleanup must not mask the primary error |
-| `N802` | 14 | 10 | 4 | 0 | 0 | PascalCase field factories (graphene-django parity), unittest vocabulary |
-| `FBT003` | 12 | 0 | 11 | 1 | 0 | the bool is the value under test, or mirrors `execute_wrapper` |
-| `S101` | 11 | 11 | 0 | 0 | 0 | django-filter's own asserts, upstream invariants |
-| `S102` | 11 | 0 | 11 | 0 | 0 | `exec` of a literal program the test runs |
-| `S610`, `S611` | 20 | 0 | 9 | 11 | 0 | the hostile `.extra()` / `RawSQL` member term is the input under test |
-| `N815` | 11 | 0 | 6 | 5 | 0 | camelCase model fields the naming-collision tests need |
-| `E501` | 8 | 0 | 6 | 2 | 0 | a `path::Symbol` citation wider than the limit on its own line |
-| `DJ001` | 7 | 0 | 5 | 2 | 0 | NULL as fixture input |
-| `ANN401` | 6 | 6 | 0 | 0 | 0 | an `Any` the package does not own, each with a basedpyright reason |
-| Others | 55 | 25 | 18 | 5 | 7 | 31 codes, one to five lines each |
+The codes most often suppressed, and why; [Measuring](#measuring) prints each one's count.
 
-### Most `# noqa` per file
-
-| File | Lines |
+| Code | Why |
 | --- | --- |
-| `tests/utils/test_errors.py` | 34 |
-| `examples/fakeshop/apps/kanban/schema.py` | 23 |
-| `django_strawberry_framework/types/finalizer.py` | 22 |
-| `django_strawberry_framework/filters/inputs.py` | 13 |
-| `examples/fakeshop/test_query/test_library_shapes_api.py` | 13 |
-| `examples/fakeshop/apps/library/schema.py` | 12 |
-| `tests/filters/test_sets.py` | 12 |
-| `examples/fakeshop/apps/glossary/schema.py` | 10 |
-| `tests/forms/test_resolvers.py` | 10 |
-| `tests/utils/test_querysets.py` | 10 |
+| `PLC0415` | a local import: an import cycle, an optional dependency (Channels, DRF, the Postgres driver), or a subsystem bound only when imported |
+| `A002` | a `filter` / `id` parameter that is the GraphQL argument name or a public keyword |
+| `FBT001` | Django's positional `execute_wrapper(..., many, ...)` |
+| `BLE001` | deliberate containment: consumer code may raise anything, a boundary fails closed, cleanup must not mask the primary error |
+| `N802` | PascalCase field factories (graphene-django parity), unittest vocabulary |
+| `FBT003` | the bool is the value under test, or mirrors `execute_wrapper` |
+| `S102` | `exec` of a literal program the test runs |
+| `S610`, `S611` | the hostile `.extra()` / `RawSQL` member term is the input under test |
+| `N815` | camelCase model fields the naming-collision tests need |
+| `E501` | a `path::Symbol` citation wider than the limit on its own line |
+| `DJ001` | NULL as fixture input |
+| `ANN401` | an `Any` the package does not own, each with a basedpyright reason |
 
 ## Per-file ignores
 
-Each row gives the number of sites the ignore hides today and the reason.
+Each row names where the ignore applies and the reason; [Measuring](#measuring) counts the sites one hides.
 
-| Code | Tests | Examples | Scripts | Why |
-| --- | --- | --- | --- | --- |
-| `S101` | 20,396 | 10,618 | | assert is the pytest idiom |
-| `D102`, `D103` (`test_*.py`) | 1,468 | 419 | | the test name is the summary; most tests carry a contract docstring anyway |
-| `RUF012` | 1,232 | 969 | | `Meta.fields = [...]`, `permission_classes = [...]`, `Meta.ordering`: the consumer idiom, not a `ClassVar` |
-| `PLR2004` | 462 | 1,048 | 39 | assertions and reports compare against literal expected values |
-| `TC002`, `TC003` (tests/); `TC001`-`TC003` (examples/) | 290 | 459 | | strawberry / `DjangoType` classes built inside functions, mostly without `from __future__ import annotations`; the fix would quote hundreds of annotations |
-| `D401` | 544 | 431 | | a test docstring states the contract declaratively |
-| `TID253` | 197 | 378 | | pytest-django sets up Django and the fakeshop `pythonpath` before collection |
-| `DJ008` | 316 | 22 (migrations) | | throwaway test models; a migration's `TYPE_CHECKING`-only row shapes |
-| `D106` | 53 | 298 | | every site is `class Meta:` |
-| `N806` | 159 | | | a class built by `type(...)` or a factory binds to a PascalCase local |
-| `INP001` | | 120 | 46 | folders with no `__init__.py` by design: scripts/, fakeshop's top-level modules, `examples/fakeshop/tests/`, `test_query/` |
-| `D100`, `D101`, `D103`, `D104`, `D205` (migrations) | | 85 | | `makemigrations` writes them |
-| `UP031` (`test_query/`) | | 78 | | GraphQL text is all braces; `str.format` / f-strings would double them |
-| `SLOT000`, `SLOT001` | 52 | 4 | | hostile `str` / `tuple` subclasses model consumer values, which carry an instance `__dict__` |
-| `S603`, `S607` | 87 | | 42 | a fixed argv of git, uv, ruff or `sys.executable` |
-| `S105`-`S107` | 5 | 13 | | fixture credentials and the example's dev `SECRET_KEY` |
-| `T201` | | | 325 | print is the CLI output (also `line_count.py`, `docs/dry/export_dry_review.py`) |
-| `PERF203`, `PERF401` | | | 24 | one-shot scripts are not a performance surface |
+| Code | Where | Why |
+| --- | --- | --- |
+| `S101` | tests, examples | assert is the pytest idiom |
+| `D102`, `D103` | `test_*.py` | the test name is the summary; most tests carry a contract docstring anyway |
+| `RUF012` | tests, examples | `Meta.fields = [...]`, `permission_classes = [...]`, `Meta.ordering`: the consumer idiom, not a `ClassVar` |
+| `PLR2004` | tests, examples, scripts | assertions and reports compare against literal expected values |
+| `TC001` (examples), `TC002`, `TC003` | tests, examples | strawberry / `DjangoType` classes built inside functions, mostly without `from __future__ import annotations`; the fix would quote hundreds of annotations |
+| `D401` | tests, examples | a test docstring states the contract declaratively |
+| `TID253` | tests, examples | pytest-django sets up Django and the fakeshop `pythonpath` before collection |
+| `DJ008` | tests, migrations | throwaway test models; a migration's `TYPE_CHECKING`-only row shapes |
+| `D106` | tests, examples | every site is `class Meta:` |
+| `N806` | tests | a class built by `type(...)` or a factory binds to a PascalCase local |
+| `INP001` | scripts, examples by folder, `docs/dry/export_dry_review.py` | folders with no `__init__.py` by design: scripts/, fakeshop's top-level modules, `examples/fakeshop/tests/`, `test_query/` |
+| `D100`, `D101`, `D103`, `D104`, `D205` | migrations | `makemigrations` writes them |
+| `UP031` | `test_query/` | GraphQL text is all braces; `str.format` / f-strings would double them |
+| `SLOT000` (both), `SLOT001` (tests) | tests, examples | hostile `str` / `tuple` subclasses model consumer values, which carry an instance `__dict__` |
+| `S603`, `S607` | tests, scripts | a fixed argv of git, uv, ruff or `sys.executable` |
+| `S105` (examples), `S106`, `S107` (tests) | tests, examples | fixture credentials and the example's dev `SECRET_KEY` |
+| `T201` | scripts, `line_count.py`, `docs/dry/export_dry_review.py` | print is the CLI output |
+| `PERF203`, `PERF401` | scripts | one-shot scripts are not a performance surface |
+
+"scripts" is `scripts/` and `docs/fleet/scripts/`.
 
 ## Off by design
 
-| Code | Sites | Why |
-| --- | --- | --- |
-| `SLF001` | 3,454 | the package shares underscore names across its modules (basedpyright's `reportPrivateUsage` is off for the same reason) |
-| `TRY003`, `EM101`, `EM102` | 2,784 | exception-message style only |
-| `CPY001` | 663 | no copyright headers |
-| `FIX002`, `TD003` | 9 each | a TODO is the `TODO(spec-NNN slice N): ...` anchor, which names a spec or backlog entry, not an issue link; the rest of `TD` and `FIX` is on |
-| `D203`, `D213` | | the opposites of `D211` / `D212`, which the Google convention selects |
+| Code | Why |
+| --- | --- |
+| `SLF001` | the package shares underscore names across its modules (basedpyright's `reportPrivateUsage` is off for the same reason) |
+| `TRY003`, `EM101`, `EM102` | exception-message style only |
+| `CPY001` | no copyright headers |
+| `FIX002`, `TD003` | a TODO is the `TODO(spec-NNN slice N): ...` anchor, which names a spec or backlog entry, not an issue link; the rest of `TD` and `FIX` is on |
+| `D203`, `D213` | the opposites of `D211` / `D212`, which the Google convention selects |
 
 ## Config settings
 
@@ -163,7 +128,7 @@ Each row gives the number of sites the ignore hides today and the reason.
 - `pep8-naming.classmethod-decorators`: Django's `classonlymethod`; `pep8-naming.ignore-names = []` exempts no name.
 - `flake8-pytest-style.warns-require-match-for = ["*"]`: every `pytest.warns` names its text.
 - `pylint.allow-dunder-method-names`: Django's `__acall__` and `inspect`'s `__signature__`; `max-statements-in-try`
-  15 is a ratchet like the complexity ones.
+  is a ratchet like the complexity ones.
 - `preview` with `explicit-preview-rules`: a preview rule runs only when `select` names its exact code, so a ruff
   bump never turns one on unreviewed; `preview` also applies stable rules' preview behaviour (`F811` across a
   `TYPE_CHECKING` re-import, `S301` on a `pickle.loads` reference). `B043` and `FURB140` stay off: `del obj.attr`
@@ -214,9 +179,9 @@ What each side owns:
 
 Suppressions go on the element, not after a closing bracket:
 
-- The script refuses to explode a line that ends in `# noqa`, `# pyright: ignore` or `# type: ignore`. After the
-  explode the diagnostic moves to an element line, so `RUF100` would delete the noqa and basedpyright would report
-  the ignore as unneeded.
+- The script refuses to explode a line that ends in a ruff suppression (`# noqa`, `# ruff: ignore[...]`),
+  `# pyright: ignore` or `# type: ignore`. After the explode the diagnostic moves to an element line, so `RUF100`
+  would delete the ruff one and basedpyright would report the ignore as unneeded.
 - `--check` reports the line as not fixable, and `--fix` as an `unfixable` error.
 - The refusal holds in every `--fix` round. A construct that `ruff format` collapses onto such a line fails that
   round too, so `--fix` never exits 0 on a file `--check` then rejects.
@@ -236,24 +201,23 @@ Ruff against itself:
 ## To do
 
 - [ ] Preview `D421`: a property docstring states what the property is ("Whether ...", not "Return whether ..."),
-  the Google convention. 71 docstrings (package 12, scripts/ 38, docs/ 18, examples 3); select the code once they
-  are reworded.
+  the Google convention. Select the code once the docstrings it reports are reworded.
 
 ## Waiting on you
 
-- The 60 example `filter:` / `id:` resolver parameters (`A002`). A fakeshop-level Strawberry `NameConverter` that
+- The example `filter:` / `id:` resolver parameters (`A002`). A fakeshop-level Strawberry `NameConverter` that
   strips a trailing `_` would let them read `filter_` with the wire name unchanged. But `FilterInput`'s docstring
   prescribes `filter:` for consumers. Adopt the converter in the example project?
 - Keep the per-file ignores that are policy calls?
   - `DJ008`, `SLOT000` / `SLOT001` and `S105`-`S107` for tests/ and examples/;
   - `S603` / `S607` for tests/ and scripts/;
-  - `N806` (159 PascalCase class bindings in tests, which would read as instances if renamed lowercase);
-  - `D102` / `D103` on test functions (1,887 functions without a docstring; turning the rule on means writing that
-    many true contract docstrings).
+  - `N806` (PascalCase class bindings in tests, which would read as instances if renamed lowercase);
+  - `D102` / `D103` on test functions (turning the rule on means writing a true contract docstring on every function
+    that has none).
 - Preview `DOC201` / `DOC501` / `DOC402` / `DOC502` (pydoclint): a `Returns:`, `Raises:` or `Yields:` section on
-  every function that returns, raises or yields. Package 838 / 366 / 8 / 8 sites. Write the sections?
-- Preview `PLR6201` (a set literal for `in` over constants): 58 sites (package 28). Its fix hashes the left operand,
-  which changes what an unhashable consumer value does. Adopt it?
+  every function that returns, raises or yields: thousands of sites, mostly `DOC201`. Write the sections?
+- Preview `PLR6201` (a set literal for `in` over constants). Its fix hashes the left operand, which changes what an
+  unhashable consumer value does. Adopt it?
 - `[tool.ruff.format] docstring-code-format = true`: reformats the code examples in 7 docstrings (+17 / -13 lines,
   about +6 package lines). Adopt it?
 
@@ -286,7 +250,8 @@ Each item's commit holds the detail (`git log -S '<code>' -- pyproject.toml`).
 5. `ANN`, everywhere (item 31 annotated the tests: about 10,100 return types, no `Any`).
 6. `D`, Google convention.
 7. `A`.
-8. `ARG`, with `*args` / `**kwargs` padding exempt; an unused parameter a framework passes by keyword is `del`eted.
+8. `ARG`, `*args` / `**kwargs` padding included: an unused parameter a caller requires starts with an underscore
+   (`*_args`, `**_kwargs`), and one a framework passes by keyword is `del`eted.
 9. `ASYNC`.
 10. `B`.
 11. `N`.
@@ -346,15 +311,22 @@ Each item's commit holds the detail (`git log -S '<code>' -- pyproject.toml`).
 ```bash
 uv run ruff --version
 uv run ruff rule --all --output-format json     # count by "status": Stable / Preview / Removed
-uv run ruff check --show-settings django_strawberry_framework/__init__.py   # linter.rules.enabled
+uv run ruff check --show-settings pyproject.toml   # linter.rules.enabled, linter.per_file_ignores, linter.pylint.max_*
 uv run ruff check --exit-zero --statistics --config 'lint.per-file-ignores={}' --select <codes> tests   # sites a per-file ignore hides
-uv run ruff check --exit-zero --statistics --select SLF001,TRY003,EM101,EM102,CPY001,FIX002,TD003 .
-git grep -c '# noqa' -- '*.py'                  # then group by path prefix
-uv run python scripts/check_noqa_suppressions.py   # suppressed codes, bare lines, config off / per-file entries
-```
+uv run ruff check --exit-zero --statistics --select SLF001,TRY003,EM101,EM102,CPY001,FIX002,TD003 .   # off by design
+uv run ruff check --exit-zero --statistics --select D421,PLR6201,DOC201,DOC501,DOC402,DOC502 .   # a preview rule not on
+uv run python scripts/check_noqa_suppressions.py   # suppressed codes, bare, config off / per-file entries
+uv run python - <<'PY'                          # suppressed codes by rule, then by file
+from collections import Counter
 
-Sum `scripts/noqa_suppressions.toml` by path prefix or by code for the per-area and per-code tables: each key is a
-site (`path::QualifiedName`), each value its counts.
+from scripts.check_noqa_suppressions import LEDGER, REPO_ROOT
+from scripts.check_type_suppressions import kind_totals, load_ledger
+
+ledger = load_ledger(REPO_ROOT / LEDGER, frozenset())
+print(kind_totals(ledger).most_common())
+print(Counter(site.split("::")[0] for site, _ in ledger.elements()).most_common())
+PY
+```
 
 Count `# noqa` from comment tokens, not raw grep, so a docstring that quotes one is not counted. Run every
 command in a `work.py` copy, never in the shared checkout.

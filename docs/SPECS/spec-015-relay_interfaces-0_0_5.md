@@ -56,8 +56,7 @@ Each top-level item maps to one of the five steps in the "Implementation plan" s
   - [ ] Relay Node behavior tests (`tests/types/test_relay_interfaces.py`)
     - [ ] `test_relay_node_injects_default_resolvers`
     - [ ] `test_resolve_id_attr_falls_back_to_pk`
-    - [ ] `test_resolve_id_uses_dict_cache`
-    - [ ] `test_resolve_id_falls_back_to_getattr`
+    - [ ] `test_resolve_id_reads_the_loaded_pk_without_a_query`
     - [ ] `test_resolve_node_applies_get_queryset`
     - [ ] `test_resolve_nodes_accepts_generator_node_ids`
     - [ ] `test_resolve_nodes_required_raises_for_missing`

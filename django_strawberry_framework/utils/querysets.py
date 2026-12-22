@@ -1710,8 +1710,8 @@ def _rewrite_order_term(entry: str | Combinable, model: type[models.Model]) -> s
 # flips the outer ``standard_ordering``; an outer ``select_for_update()`` never
 # emits ``FOR UPDATE`` (``SQLCompiler.as_sql``), so it is no lost property. ``windowed``
 # reads ``WhereNode.contains_over_clause``, ``sql.Query.annotations`` and each value's
-# ``BaseExpression.contains_over_clause``, the same in 5.2.16 .. 5.2.19, 6.0 .. 6.0.10 and
-# 6.1 .. 6.1.3; ``SQLCompiler.pre_sql_setup`` splits the ``where`` by the first before
+# ``BaseExpression.contains_over_clause``, the same in 5.2.16 .. 5.2.20, 6.0 .. 6.0.10 and
+# 6.1 .. 6.1.4; ``SQLCompiler.pre_sql_setup`` splits the ``where`` by the first before
 # ``get_qualify_sql`` nests the other conditions inside the window's subquery.
 
 

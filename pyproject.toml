@@ -147,7 +147,7 @@ dev = [
     # ``26.1.*``), so bump it with the library.
     "types-channels>=4.3.0.20260518",
     "types-django-filter>=26.1.0.20260906",
-    # Spell checker over the whole tracked tree; config in [tool.typos].
+    # Spell checker over the tracked text files; config in [tool.typos].
     "typos>=1.53.0",
     # Dead-code finder, run through scripts/check_dead_code.py; config in [tool.vulture].
     "vulture>=2.16",
@@ -185,8 +185,9 @@ force-exclude = true
 exclude = ["*.md"]
 
 [tool.ruff.lint]
-# Every stable rule is either selected here or named in `ignore` below (docs/ruffing.md
-# keeps the count): a family is selected whole and its codes that still report are ignored.
+# Every stable rule is either selected here or named in `ignore` below: a family is selected
+# whole and its codes that still report are ignored. `scripts/ruff_config_suppressions.toml`
+# holds each rule off, everywhere or per file.
 # Preview rules run only where `select` names their exact code (`explicit-preview-rules`), so a
 # ruff bump never turns on a preview rule unreviewed; `preview` also applies the preview behaviour
 # of stable rules (F811 reads a runtime import re-imported under `TYPE_CHECKING`).
@@ -196,7 +197,7 @@ select = [
     "A",      # flake8-builtins
     "AIR",    # Airflow
     "ANN",    # flake8-annotations
-    "ARG",    # flake8-unused-arguments (contractual resolver/fixture args carry noqa)
+    "ARG",    # flake8-unused-arguments (an unread argument a caller requires is `_`-prefixed or `del`eted)
     "ASYNC",  # flake8-async: async/await antipatterns (blocking calls in async, etc.)
     "B",      # flake8-bugbear: likely bugs (mutable defaults, bad except order, etc.)
     "BLE",    # flake8-blind-except
@@ -338,6 +339,14 @@ ban-relative-imports = "parents"
 # `apps` / `config` only after `django.setup()`; scripts arrange both at run time, and the package
 # must never reach them. TID253 keeps every such import call-time (PLC0415 exempts exactly these).
 banned-module-level-imports = ["apps", "config", "schema_reload", "strategy_schemas"]
+
+# TID251. `no_type_check` turns every basedpyright diagnostic off in the function it decorates,
+# and no count sees it.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.no_type_check" = { msg = "it switches type checking off: fix the diagnostics" }
+"typing.no_type_check_decorator" = { msg = "it switches type checking off: fix the diagnostics" }
+"typing_extensions.no_type_check" = { msg = "it switches type checking off: fix the diagnostics" }
+"typing_extensions.no_type_check_decorator" = { msg = "it switches type checking off: fix the diagnostics" }
 
 [tool.ruff.lint.flake8-type-checking]
 # TC001-TC003 move an import used only in annotations under TYPE_CHECKING and quote the annotation
@@ -509,7 +518,8 @@ reportUnnecessaryTypeIgnoreComment = "error"  # Locked
 # Locked: on in every environment with no suppression left, so a diagnostic is fixed at
 # the root. `all` already turns each one on; a `# Locked` marker is what
 # scripts/check_type_suppressions.py reads, refusing any `# pyright: ignore[...]` that
-# names the rule. A rule whose last suppression is cleared gains the marker.
+# names the rule and a level below "error" in this table or an environment. A rule whose
+# last suppression is cleared gains the marker. `exclude` may cover no tracked file.
 reportAbstractUsage = "error"  # Locked
 reportAssertAlwaysTrue = "error"  # Locked
 reportAssertTypeFailure = "error"  # Locked
@@ -517,11 +527,13 @@ reportCallInDefaultInitializer = "error"  # Locked
 reportConstantRedefinition = "error"  # Locked
 reportDuplicateImport = "error"  # Locked
 reportEmptyAbstractUsage = "error"  # Locked
+reportFunctionMemberAccess = "error"  # Locked
 reportGeneralTypeIssues = "error"  # Locked
 reportIgnoreCommentWithoutRule = "error"  # Locked
 reportImplicitAbstractClass = "error"  # Locked
 reportImplicitOverride = "error"  # Locked
 reportImplicitRelativeImport = "error"  # Locked
+reportIncompatibleUnannotatedOverride = "error"  # Locked
 reportIncompleteStub = "error"  # Locked
 reportInconsistentConstructor = "error"  # Locked
 reportInconsistentOverload = "error"  # Locked
@@ -561,6 +573,7 @@ reportUnknownParameterType = "error"  # Locked
 reportUnnecessaryCast = "error"  # Locked
 reportUnnecessaryComparison = "error"  # Locked
 reportUnnecessaryContains = "error"  # Locked
+reportUnnecessaryIsInstance = "error"  # Locked
 reportUnreachable = "error"  # Locked
 reportUnsupportedDunderAll = "error"  # Locked
 reportUntypedBaseClass = "error"  # Locked
@@ -713,18 +726,31 @@ exclude_lines = [
 # unused imports, which ruff's F401 already checks).
 # The 60% level reports names read through ``getattr`` and framework hooks, so that
 # audit is read by hand: ``uv run python scripts/check_dead_code.py --min-confidence 60``.
-paths = ["django_strawberry_framework", "tests", "examples", "scripts"]
+# Every tracked module is under one of these paths, and no key but these two is accepted:
+# `ignore_names`, `ignore_decorators` and `exclude` hide findings no ledger counts.
+paths = [
+    "django_strawberry_framework",
+    "tests",
+    "examples",
+    "scripts",
+    "docs/fleet/scripts",
+    "docs/dry/export_dry_review.py",
+    "conftest.py",
+    "line_count.py",
+]
 min_confidence = 100
 
 [tool.typos.files]
 # Walk hidden files too (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`):
 # the `.gitignore` still keeps `.venv`, `.work` and other ignored trees out, and the
-# `.git` directory is excluded by name.
+# `.git` directory is excluded by name. So is each `[tool.ruff] extend-exclude` name, an
+# evidence tree kept as found (tests/test_ci_governance.py).
 ignore-hidden = false
-extend-exclude = [".git"]
+extend-exclude = [".git", "hunt-ws"]
 
 # typos (crate-ci/typos): the spell checker the `typos` pre-commit hook and the CI lint job
-# run over every tracked file. Each entry below names a real spelling typos misreads,
+# run over every tracked text file but this one (typos never checks a file it could read its
+# config from, whether named or walked). Each entry below names a real spelling typos misreads,
 # never a misspelling kept to avoid a fix.
 [tool.typos.default]
 extend-ignore-re = [
