@@ -1827,7 +1827,10 @@ whose own docstring pins it and which every write flavor rides.
      or set in place in the mapping it is handed), a
      `clean_<field>` or form `clean()` sets, or a model `clean()` sets for an omitted
      field is the consumer's and is written, as is anything a consumer `save()` writes
-     after; a value equal to the form field's own cleaning of the stored value cannot
+     after: an empty one over a column with a `default` too, which Django's
+     `construct_instance` alone would leave as stored, its field having read nothing posted
+     (`django_strawberry_framework/forms/resolvers.py::_write_empty_values`); a value
+     equal to the form field's own cleaning of the stored value cannot
      be told from that cleaning and keeps the stored value, so a consumer `save()` is
      where such a value is written. The resolver records the argument and result of the
      field's native cleaning inside Django's validation, copying mutable containers before
@@ -1839,7 +1842,9 @@ whose own docstring pins it and which every write flavor rides.
      stored `NULL`, as stored. An initial
      consumer code sets (a `get_form_kwargs` `initial=`, an `__init__`, a
      `get_initial_for_field` override) is written as the form cleans it when distinguishable
-     from the stored initial. Under a `get_form` hook that hands the form another instance (a fresh
+     from the stored initial; one that cleans empty is written over a column with a `default`
+     only where the column can hold it (a `None` where it is `null=True`, a `""` where it
+     stores the empty string), and the stored value stays otherwise. Under a `get_form` hook that hands the form another instance (a fresh
      copy of the row), the value that instance holds for the omitted column is the one
      kept. It
      matches the `036` model-driven `PartialInput` contract (consistent partial-update
@@ -2425,7 +2430,8 @@ Rationale companion: [Decision 14][rationale-d14].
   (`category`), the M2M (`genres`), and any file field (never disabled; omitted → kept:
   Django's `FileField` cleans to the stored file, and another file field's empty cleaned
   value never replaces it). An initial consumer code sets for an omitted field is
-  cleaned and written; a value a hook binds under any key the field reads, its widget's
+  cleaned and written (an empty one over a column with a `default`, only where the column can
+  hold it); a value a hook binds under any key the field reads, its widget's
   part keys included, is the consumer's and the field is not disabled; a consumer field
   whose `clean()` cannot take its Python initial raises. An omitted column keeps
   its stored value even where the form field's own cleaning would rewrite it (a
@@ -2755,7 +2761,11 @@ Rationale companion: [Decision 14][rationale-d14].
   create and update alike, as the model and serializer flavors store it on a
   `blank=True` column and Django's own form field cleans to there, never the column's
   `null` error: the value the form field had for the `None` is replaced on the
-  instance before the save. An update omitting the field keeps its stored value, `NULL`
+  instance before the save. The uniqueness and constraint checks that run before it read a
+  `""` the column cannot store as that `NULL`, so a rule a `NULL` breaks refuses it with its
+  own message. A column with a `default` stores the `NULL` too, under a `SelectDateWidget`
+  included; a `disabled` field reads nothing sent. An update omitting the
+  field keeps its stored value, `NULL`
   or another (`update` partial-update preservation, above), a text column's stored
   `NULL` included, and an explicit `[]` is a value (`SplitArrayField` keeping trailing
   nulls cleans it to `size` `None` elements, Django's own answer). A value the consumer
@@ -3272,6 +3282,21 @@ behavior reachable through `/graphql/`, package tests own internals.
     object and JSON list as stored, sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_omitting_a_column_keeps_its_stored_value`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_update_omitting_a_column_keeps_its_stored_value`);
+    a column with a `default` takes an empty value the form sets for it when omitted and a
+    `null` sent to its `SelectDateWidget` field, a `disabled` such field and an omitted one
+    sharing the widget object keep the default, and an omitted column's uniqueness is
+    checked on the `NULL` it stores
+    (`examples/fakeshop/test_query/test_form_construction_api.py::test_a_consumer_clear_of_an_omitted_column_with_a_default_is_written`,
+    `tests/forms/test_resolvers.py::test_modelform_null_under_a_select_date_widget_clears_a_column_with_a_default`,
+    `tests/forms/test_resolvers.py::test_modelform_create_sending_a_disabled_select_date_field_keeps_the_default`,
+    `tests/forms/test_resolvers.py::test_modelform_null_under_a_widget_two_fields_share_leaves_the_omitted_one_its_default`,
+    `tests/forms/test_resolvers.py::test_modelform_update_checks_an_omitted_column_with_a_default_as_stored`);
+    an empty initial the form sets for an omitted column with a `default` is written only
+    where the column can hold it, a value a model `clean()` sets outlasts its own
+    `clean_fields()` call, and a widget's own omission rule keeps the default
+    (`tests/forms/test_resolvers.py::test_modelform_empty_initial_over_a_default_is_written_only_where_the_column_holds_it`,
+    `tests/forms/test_resolvers.py::test_modelform_value_a_model_clean_sets_outlasts_its_own_clean_fields_call`,
+    `tests/forms/test_resolvers.py::test_modelform_null_a_widget_reads_as_omitted_keeps_the_column`);
     an update through `ScalarSpecimenLockedStampForm` keeps the disabled `occurred_at`,
     `occurred_time` and `external_id` as stored, microseconds included, omitted or sent,
     sync and async
@@ -3420,6 +3445,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     `tests/forms/test_resolvers.py::test_update_through_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
     `tests/forms/test_resolvers.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
     `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
+    `tests/forms/test_resolvers.py::test_modelform_empty_text_over_a_unique_column_never_reaches_its_uniqueness_query`,
+    `tests/forms/test_resolvers.py::test_modelform_empty_text_is_checked_as_the_null_it_is_stored_as`,
     `tests/forms/test_resolvers.py::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
     `tests/forms/test_resolvers.py::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
     `tests/forms/test_resolvers.py::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`),

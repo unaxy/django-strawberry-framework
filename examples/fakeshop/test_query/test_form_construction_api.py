@@ -1919,6 +1919,77 @@ def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("source", "stored"),
+    [
+        ("field-clean", ""),
+        ("form-clean", ""),
+        ("initial", ""),
+        ("nothing", "  Kept  "),
+    ],
+)
+def test_a_consumer_clear_of_an_omitted_column_with_a_default_is_written(
+    source: str,
+    stored: str,
+) -> None:
+    """An empty value the form sets for an omitted column is written over the column's default.
+
+    Django keeps a defaulted column whose field cleaned empty with nothing posted, which on
+    an update would keep the stored value and drop the form's own. A form that sets nothing
+    keeps the stored value as stored.
+    """
+    branch = library_models.Branch.objects.create(name="Before", city="  Kept  ")
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+        def clean_city(self) -> object:
+            return "" if source == "field-clean" else dict_of(self.cleaned_data)["city"]
+
+        @override
+        def clean(self) -> None:
+            if source == "form-clean":
+                self.cleaned_data["city"] = ""
+
+        @override
+        def get_initial_for_field(self, field: forms.Field, field_name: str) -> object:
+            if source == "initial" and field_name == "city":
+                return ""
+            return object_result(super().get_initial_for_field, field, field_name)
+
+    class UpdateBranch(DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_branch = DjangoMutationField(UpdateBranch)
+
+    finalize_django_types()
+    assert registry.get(library_models.Branch) is BranchType
+    result = _post(
+        _schema(Mutation),
+        'mutation($id: ID!) { updateBranch(id:$id,data:{name:"After"}) '
+        "{ result{ name city } errors{ field codes } } }",
+        {"id": str(branch.pk)},
+    )
+    assert result == {
+        "data": {"updateBranch": {"result": {"name": "After", "city": stored}, "errors": []}},
+    }
+    branch.refresh_from_db()
+    assert (branch.name, branch.city) == ("After", stored)
+
+
+@pytest.mark.django_db
 def test_a_hook_cleaning_another_value_with_the_field_keeps_the_omitted_value() -> None:
     """A ``clean_<field>`` running the field's ``clean()`` on another value keeps the stored one.
 
