@@ -456,6 +456,11 @@ its result source inside one task and never returns through `handle_subscribe`.
   avoids, and reusing upstream's own `Forbidden` close keeps every refusal to authorize this
   connection indistinguishable on the wire — the same argument that makes the nine
   encoding-rejection shapes share one `400` ([Decision 9][s65-d9]).
+- **A package-kept logout record for signed-cookie sessions**, written from Django's
+  `user_logged_out` signal and read at each checkpoint. Rejected: it is a second session store
+  beside the engine the project chose for having none. A cookie re-signed during the session is
+  a different value, so a record of the one that logged out would miss a socket opened with an
+  earlier one, and HTTP would go on accepting the cookie the socket had been refused for.
 
 **Why the revoked operation ends by termination rather than cancellation.** Rejected:
 cancelling the running operation task. `Task.cancel()` on the *running* task sets a

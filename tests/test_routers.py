@@ -171,6 +171,7 @@ from django.db.models import TextChoices
 from django.http import HttpRequest, JsonResponse
 from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import URLPattern, path
+from django.utils import timezone
 from django.utils.functional import SimpleLazyObject
 from strawberry.channels import GraphQLWSConsumer
 from strawberry.channels.handlers.ws_handler import ChannelsWebSocketAdapter
@@ -258,6 +259,18 @@ _AUTH_SUBSYSTEM_MODULES = (
 _TRANSPORT_WS = "graphql-transport-ws"
 _LEGACY_WS = "graphql-ws"
 _PROTOCOL_FRAMES = {_TRANSPORT_WS: ("subscribe", "next"), _LEGACY_WS: ("start", "data")}
+
+# Django's session engines, split by where the session lives. A server-side engine
+# keeps a record a logout deletes; the signed-cookie engine keeps none, so a logout
+# there only expires the browser's cookie.
+_DB_ENGINE = "django.contrib.sessions.backends.db"
+_SERVER_SIDE_ENGINES = (
+    _DB_ENGINE,
+    "django.contrib.sessions.backends.cached_db",
+    "django.contrib.sessions.backends.cache",
+    "django.contrib.sessions.backends.file",
+)
+_SIGNED_COOKIE_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 
 #: The frame types the outbound checkpoint gates. RE-TYPED, like every other
 #: contract literal in this module, so a drift fails a row instead of asserting
@@ -1009,6 +1022,8 @@ def _session_store_class() -> type[SessionBase]:
 def _make_user_and_session(
     username: str,
     password: str = "pw-9x-strong",
+    *,
+    expiry: int | None = None,
 ) -> tuple[AbstractBaseUser, str, str]:
     """Create a user plus a real logged-in session row; return (user, cookie, key).
 
@@ -1016,7 +1031,8 @@ def _make_user_and_session(
     ``make_user_and_session_cookie`` when the revalidation rows needed a fifth
     copy of it: same three session keys,
     same ``session.save()``, same cookie spelling. The session key is returned
-    too, because the revocation rows revoke the row out of band.
+    too, because the revocation rows revoke the row out of band. ``expiry`` is the
+    session's own ``set_expiry()`` in seconds; ``None`` leaves ``SESSION_COOKIE_AGE``.
     """
     users = get_user_model().objects
     assert isinstance(users, UserManager)
@@ -1025,6 +1041,8 @@ def _make_user_and_session(
     session[SESSION_KEY] = str(saved_pk(user))
     session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
     session[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    if expiry is not None:
+        session.set_expiry(expiry)
     session.save()
     session_key = session.session_key
     assert session_key is not None
@@ -1066,12 +1084,18 @@ def _disable_the_user(user: AbstractBaseUser, _session_key: str) -> None:
 
 
 @database_sync_to_async
+def _delete_the_user(user: AbstractBaseUser, _session_key: str) -> None:
+    """Delete the actor's row out of band; the session still names its primary key."""
+    user.delete()
+
+
+@database_sync_to_async
 def _rotate_the_password(user: AbstractBaseUser, _session_key: str) -> None:
     """Rotate the actor's password out of band, invalidating the session auth hash.
 
-    The shape a password change (or a ``logout`` elsewhere) produces:
-    ``get_session_auth_hash`` no longer matches the value stored in the session,
-    which ``get_user`` compares in constant time.
+    The shape a password change produces: ``get_session_auth_hash`` no longer
+    matches the value stored in the session, which ``get_user`` compares in
+    constant time.
     """
     user.set_password("pw-rotated-4k-strong")
     user.save(update_fields=["password"])
@@ -1089,6 +1113,18 @@ def _rename_and_promote_the_user(user: AbstractBaseUser, username: str) -> None:
     user.username = username
     user.is_staff = True
     user.save(update_fields=["username", "is_staff"])
+
+
+def _advance_the_session_clock(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
+    """Move the clock Django's session engines read ``seconds`` ahead.
+
+    The database engine compares ``expire_date`` with ``timezone.now()``; the
+    signed-cookie engine compares the cookie's signing time with the ``time`` module
+    of ``django.core.signing``. The event loop's clock is neither.
+    """
+    later = timezone.now() + datetime.timedelta(seconds=seconds)
+    monkeypatch.setattr("django.utils.timezone.now", lambda: later)
+    monkeypatch.setattr("django.core.signing.time", SimpleNamespace(time=later.timestamp))
 
 
 def _poison_the_session_store(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1553,8 +1589,7 @@ async def _logout_through_a_real_second_request(session_key: str, username: str)
     assert body["session_key_before"] == session_key
     assert body["username_before"] == username
     assert body["authenticated_before"] is True
-    # Django's logout flushed the record and expired the browser cookie, so the
-    # credential the socket is still holding no longer resolves.
+    # Django's logout flushed the request's session and expired the browser cookie.
     assert body["session_key_after"] is None
     assert response.cookies[cookie_name].value == ""
 
@@ -4130,24 +4165,35 @@ async def test_authenticated_session_round_trip_reaches_the_resolver() -> None:
 
 
 @pytest.mark.parametrize(
-    "revoke",
+    ("session_engine", "revoke"),
     [
-        pytest.param(_flush_the_session, id="session-flushed"),
-        pytest.param(_disable_the_user, id="user-disabled"),
-        pytest.param(_rotate_the_password, id="password-rotated"),
+        pytest.param(_DB_ENGINE, _flush_the_session, id="db-session-flushed"),
+        pytest.param(_DB_ENGINE, _disable_the_user, id="db-user-disabled"),
+        pytest.param(_DB_ENGINE, _delete_the_user, id="db-user-deleted"),
+        pytest.param(_DB_ENGINE, _rotate_the_password, id="db-password-rotated"),
+        pytest.param(_SIGNED_COOKIE_ENGINE, _disable_the_user, id="signed-cookie-user-disabled"),
+        pytest.param(_SIGNED_COOKIE_ENGINE, _delete_the_user, id="signed-cookie-user-deleted"),
+        pytest.param(
+            _SIGNED_COOKIE_ENGINE,
+            _rotate_the_password,
+            id="signed-cookie-password-rotated",
+        ),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 async def test_a_revoked_session_closes_the_socket_on_the_next_operation_without_reconnecting(
+    session_engine: str,
     revoke: Callable[[AbstractBaseUser, str], Awaitable[None]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Spec-046 Decision 16: one socket, three revocation shapes, no reconnect.
+    """Spec-046 Decision 16: one socket, one revocation shape per row, no reconnect.
 
     Operation 1 executes as the authenticated actor. The session is then revoked
-    out of band - its row deleted, the user disabled, or the password rotated,
-    the three shapes ``channels.auth.get_user`` collapses to ``AnonymousUser`` -
-    and operation 2 on the SAME communicator gets the connection-level close.
+    out of band - its record deleted, the user disabled or deleted, or the password
+    rotated, the shapes ``channels.auth.get_user`` collapses to ``AnonymousUser`` -
+    and operation 2 on the SAME communicator gets the connection-level close. The
+    user's row is read under every engine, so its three shapes hold for a
+    signed-cookie session too; only the deleted record needs a server-side engine.
     Nothing reconnects: the socket is opened exactly once, by ``_open_ws``, and
     every later frame rides it.
 
@@ -4165,6 +4211,7 @@ async def test_a_revoked_session_closes_the_socket_on_the_next_operation_without
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
+    monkeypatch.setattr(settings, "SESSION_ENGINE", session_engine)
     user, cookie, session_key = await _make_user_and_session("revalidation_probe")
     probe = _instrument_revalidation(monkeypatch)
     gate = _record_outbound_gate(monkeypatch)
@@ -4198,6 +4245,77 @@ async def test_a_revoked_session_closes_the_socket_on_the_next_operation_without
         assert not refused.started.is_set(), "a revoked connection admitted another operation"
         assert probe.reads == 3
         assert _connection_actor(consumer) is stale
+
+
+@pytest.mark.parametrize(
+    (
+        "session_engine",
+        "expiry",
+        "elapsed",
+        "answer",
+    ),
+    [
+        pytest.param(
+            _DB_ENGINE,
+            None,
+            3601,
+            ("websocket.close", _REVOKED_CLOSE_CODE),
+            id="db-cookie-age",
+        ),
+        pytest.param(
+            _SIGNED_COOKIE_ENGINE,
+            None,
+            3601,
+            ("websocket.close", _REVOKED_CLOSE_CODE),
+            id="signed-cookie-cookie-age",
+        ),
+        pytest.param(
+            _DB_ENGINE,
+            60,
+            61,
+            ("websocket.close", _REVOKED_CLOSE_CODE),
+            id="db-set-expiry",
+        ),
+        pytest.param(
+            _SIGNED_COOKIE_ENGINE,
+            60,
+            61,
+            ("websocket.send", None),
+            id="signed-cookie-set-expiry",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_an_expired_session_closes_the_socket_as_its_engine_reads_the_expiry(
+    session_engine: str,
+    expiry: int | None,
+    elapsed: int,
+    answer: tuple[str, int | None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec-046 Decision 16: the engine decides which expiry ends an open socket.
+
+    ``SESSION_COOKIE_AGE`` ends it under both engines. A shorter ``set_expiry()``
+    ends it only where a server-side record carries the date: the signed-cookie
+    engine checks a cookie's age against ``SESSION_COOKIE_AGE`` alone.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    monkeypatch.setattr(settings, "SESSION_ENGINE", session_engine)
+    monkeypatch.setattr(settings, "SESSION_COOKIE_AGE", 3600)
+    _user, cookie, _session_key = await _make_user_and_session("expiry_probe", expiry=expiry)
+
+    async with _open_ws(_router(), cookie=cookie) as communicator:
+        first = await _ws_operation(communicator, "{ username }", op_id="1")
+        assert json_at(first, "payload", "data") == {"username": "expiry_probe"}
+
+        _advance_the_session_clock(monkeypatch, elapsed)
+
+        await _send_operation(communicator, "{ username }", op_id="2")
+        second = await communicator.receive_output(timeout=10)
+
+    assert (second["type"], second.get("code")) == answer, second
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4600,14 +4718,16 @@ async def test_a_real_second_request_logout_denies_the_next_operation_on_the_ope
 
 
 @pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+@pytest.mark.parametrize("session_engine", _SERVER_SIDE_ENGINES)
 @pytest.mark.django_db(transaction=True)
 async def test_a_running_subscription_cannot_emit_a_result_after_revocation(
+    session_engine: str,
     subprotocol: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A revoked session cannot emit a result on an already-running subscription.
 
-    Holds on both protocols.
+    Holds on both protocols, under every server-side session engine.
 
     The sequence: authenticate, start a multi-yield subscription while the
     session is valid, receive result 1, log out through a
@@ -4632,6 +4752,7 @@ async def test_a_running_subscription_cannot_emit_a_result_after_revocation(
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
+    monkeypatch.setattr(settings, "SESSION_ENGINE", session_engine)
     _user, cookie, session_key = await _make_user_and_session("running_probe")
     controller = _controller("running")
     probe = _instrument_revalidation(monkeypatch)
@@ -4660,6 +4781,43 @@ async def test_a_running_subscription_cannot_emit_a_result_after_revocation(
     assert probe.reads == 3
     assert controller.finalized, "the subscription generator was never unwound"
     assert [task for task in asyncio.all_tasks() if task is not asyncio.current_task()] == []
+
+
+@pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+@pytest.mark.django_db(transaction=True)
+async def test_a_logout_elsewhere_leaves_a_signed_cookie_socket_open(
+    subprotocol: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The documented limit: a signed-cookie session has no record a logout could delete.
+
+    The same second HTTP request that ends a server-side session only expires the
+    browser's cookie here. The cookie the socket was opened with still verifies, so
+    the running subscription keeps emitting and a new operation is admitted, on both
+    protocols.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    monkeypatch.setattr(settings, "SESSION_ENGINE", _SIGNED_COOKIE_ENGINE)
+    _user, cookie, session_key = await _make_user_and_session("signed_probe")
+    controller = _controller("signed")
+    _operation_frame, success_frame = _PROTOCOL_FRAMES[subprotocol]
+
+    async with _open_ws(_router(), cookie=cookie, subprotocol=subprotocol) as communicator:
+        await _send_operation(communicator, _controlled_subscription("signed"), op_id="1")
+        await _reached(controller.started, "the operation was never admitted")
+
+        await _logout_through_a_real_second_request(session_key, "signed_probe")
+
+        controller.release(0)
+        emitted = await _receive_json(communicator)
+        assert emitted["type"] == success_frame, emitted
+        assert json_at(emitted, "payload", "data") == {"controlled": "signed-1"}
+
+        admitted = _controller("signed-next")
+        await _send_operation(communicator, _controlled_subscription("signed-next"), op_id="2")
+        await _reached(admitted.started, "the operation after the logout was never admitted")
 
 
 @pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])

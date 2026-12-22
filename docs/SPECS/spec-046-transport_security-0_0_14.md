@@ -298,7 +298,8 @@ UTF-16 and UTF-32, which creates a parser differential between the application a
 proxy, WAF, access log, and body scanner in front of it. And a WebSocket scope's actor is
 captured at handshake, so a logout, password reset, account disable, or session revocation
 performed anywhere else is invisible to an established connection unless something
-revalidates it.
+revalidates it, and a logout stays invisible even then where the session engine keeps no
+server-side record.
 
 The package therefore routes HTTP through the boundary Django already ships and tests,
 rather than reproducing a partial Django security stack around a bare Channels consumer.
@@ -639,8 +640,9 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   operation frame over an open socket.** The connection is revoked and closed at whichever
   checkpoint notices first — the next operation's admission, or the next `next` / `data` /
   operation `error` frame an already-running subscription tries to send. Detection is
-  event-boundary-driven: a socket sitting idle is not interrupted at the instant an external
-  logout happens, and it has no authorization capability while idle. From the decision onward
+  event-boundary-driven: a socket sitting idle is not interrupted at the instant of the
+  revocation, and it has no authorization capability while idle. A logout made elsewhere
+  revokes only under a server-side session engine. From the decision onward
   no JSON frame reaches that socket — not the suppressed payload, and not the `complete` the
   ended operation would otherwise produce. Closes are not gated by revocation: a close the
   connection's message handling issues afterwards still passes the adapter's `close`, and what
@@ -1368,8 +1370,8 @@ checkpoints produce.
 
 **What the revalidation does.** It reloads the session and resolves the actor for the
 scope, writes the refreshed actor back onto `scope["user"]`, and — when the session is no
-longer valid (revoked, flushed, the user disabled, the password rotated) — revokes and
-closes the whole connection
+longer valid (its server-side record gone, the session expired, the user disabled or
+deleted, the password rotated) — revokes and closes the whole connection
 ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)),
 rather than failing one operation and leaving the socket authorized. The reload
 goes through `channels.auth.get_user`, reused verbatim rather than reimplemented, over a
@@ -1979,10 +1981,20 @@ injected consumer
 DoS-relevant, documented as such, and **not** required to make the package's authorization
 boundary true. Conflating the two is exactly the error Decision 12 names.
 
+**What revokes, per session engine.** An actor is revoked when the reloaded session no longer
+resolves to a user the authentication backend accepts, so an event revokes only if that
+reload can read it. The user row and the session's expiry are read under every engine, though
+`signed_cookies` ignores `set_expiry()` and counts `SESSION_COOKIE_AGE` from the cookie's
+signing. A logout made elsewhere is read as a missing session record, which only a
+server-side engine has: under Django's `signed_cookies` engine the logout expires the browser's
+cookie, the cookie the socket was opened with still verifies, and the socket stays open. The
+[Connection-scoped revocation][glossary-connection-scoped-revocation] entry owns the full list
+and what a signed-cookie project can do.
+
 **The production claim, in the exact words the docs and docstrings use.** *A revoked
 actor cannot admit another operation or emit another information-bearing operation frame.
 Detection is event-boundary-driven, not an asynchronous promise to interrupt an idle resolver
-at the instant an external logout occurs.* The `GraphQLWebSocketConsumer` docstring
+at the instant of the revocation.* The `GraphQLWebSocketConsumer` docstring
 (`consumers.py::build_revalidating_consumer_class`) carries that claim in those words: on this
 contract the socket *does* end, and an already-running subscription is exactly the case a
 "the session stops executing" wording gets wrong.
@@ -2839,8 +2851,12 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     [Probe URLconf][glossary-probe-urlconf], while the communicator stays open, asserting it
     resolved the same session key and actor *before* asserting the denial, so the real
     cookie / middleware / session-backend lifecycle is what invalidates the socket — plus the
-    three direct mutators (session flush, user disabled, password rotated) as precise unit
-    controls, one revocation shape each.
+    direct mutators (session flush, user disabled, user deleted, password rotated) as precise
+    unit controls, one revocation shape each. The running-subscription row repeats the real
+    logout under every server-side engine; the user-row shapes and an age past
+    `SESSION_COOKIE_AGE` repeat under `signed_cookies`, where two rows pin the limit instead: a
+    logout elsewhere leaves the socket open on both protocols, and a shorter `set_expiry()` does
+    not end it.
 26. A valid session keeps executing, and the refreshed actor — not the connect-time one —
     is what the next operation observes at
     [`request_from_info`][glossary-request_from_info], the single read the

@@ -25,7 +25,7 @@ subscription. Admission alone can never see one again: both protocols park an
 admitted operation in their own ``async for result in result_source`` loop
 (upstream's ``run_operation`` / ``handle_async_results``) and keep sending from
 there without returning through the admission method, so an operation admitted
-one second before a logout kept emitting results for as long as it lived.
+one second before a revocation would keep emitting results for as long as it lived.
 
 **The seam, and why it is the right one.** ``AsyncBaseHTTPView.run`` instantiates
 ``self.websocket_adapter_class(self, request, websocket_response)`` **by name**
@@ -78,7 +78,8 @@ be validated against the same already-revoked actor, suppressed, and replaced by
 this close anyway. Exempting that one frame from the gate to let it through would
 be precisely the disclosure distinction the gated set exists to avoid.
 ``scope["user"]`` is never downgraded to anonymous - a revoked session must not
-quietly become an anonymous one.
+quietly become an anonymous one. Which events revoke depends on the session engine;
+``revalidate_operation_actor`` states the signed-cookie limit.
 
 **How a revoked operation stops: the stop-aware result source.**
 ``_StopAwareSchema`` wraps the ONE object both protocol handlers reach an
@@ -915,12 +916,13 @@ async def revalidate_operation_actor(handler: _HandlerShape) -> bool:
     suspends inside the lease can no longer be overtaken by a same-connection
     ``logout``, because that ``logout`` is waiting for it.
 
-    One caveat worth stating: with ``SESSION_ENGINE`` set to Django's
-    signed-cookie engine there is no server-side record, so a flush is not
-    observable server-side at all - which is why
-    ``auth/sessions.py::logout_supported`` already refuses logout on that
-    combination. The disabled-user and password-rotation shapes remain
-    observable there, because both are read off the user row.
+    With ``SESSION_ENGINE`` set to Django's signed-cookie engine there is no
+    server-side record, so a logout made elsewhere is not observable here and the
+    socket stays open - which is also why ``auth/sessions.py::logout_supported``
+    refuses a same-socket logout on that combination. A disabled or deleted user
+    and a rotated password remain observable there, because they are read off the
+    user row, and so does a cookie older than ``SESSION_COOKIE_AGE``, which the
+    engine itself refuses.
     """
     # The handshake is not complete, so upstream's own ``4401 Unauthorized``
     # close must be what the client sees. No session read.
@@ -1566,7 +1568,7 @@ def build_revalidating_consumer_class(
         weaker reading of it was wrong: **a revoked actor cannot admit another
         operation or emit another information-bearing operation frame**.
         Detection is event-boundary-driven, not an asynchronous promise to
-        interrupt an idle resolver at the instant an external logout occurs - so
+        interrupt an idle resolver at the instant of the revocation - so
         the security-relevant bound is the revalidation window plus the wait for
         the connection's next protected checkpoint, while socket lifetime, idle
         timeout, and connection count stay transport-resource policy the layers
