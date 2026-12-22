@@ -19367,7 +19367,7 @@ def test_unencodable_text_in_a_text_keyed_relation_id_is_field_error_over_http(
 
     The only ``Edition`` reads are the lookups of ids decoded before the refused one: the
     well-formed ``editionId`` (every ``boundWith`` row) and, in the form flavor, which
-    looks members up one at a time, the list's storable first member.
+    reports the first failing member in list order, the list's storable first member.
     """
     publisher = models.Publisher.objects.create(name="SurrogatePress", house_code="SP")
     edition = models.Edition.objects.create(isbn_13="9780000000001", publisher=publisher)
@@ -19418,7 +19418,7 @@ def test_unencodable_text_in_a_text_keyed_relation_id_is_field_error_over_http(
         (
             {"boundWith": ["9780000000001", "9789999999999"]},
             "boundWith",
-            {"model": 2, "form": 3, "serializer": 2},
+            {"model": 2, "form": 2, "serializer": 2},
             2,
         ),
     ],
@@ -19434,11 +19434,10 @@ def test_unknown_well_formed_text_keyed_relation_id_is_relation_error_over_http(
     """A storable ISBN naming no edition reaches its lookup and is the uniform relation error.
 
     The control for the surrogate rows: the same writes with a well-formed id run the
-    ``Edition`` lookup the refused id never reaches (one batched ``pk__in`` in the model and
-    serializer flavors, one per member in the form flavor) and answer the relation error
-    keyed to the input, without an element index. Beside a known ``boundWith`` member, the
-    ``editionId`` lookup and that member's lookup find a row, so each adds its post-lock
-    re-read.
+    ``Edition`` lookup the refused id never reaches (one batched ``pk__in`` for a list) and
+    answer the relation error keyed to the input, without an element index. Beside a known
+    ``boundWith`` member, the ``editionId`` lookup and the list's find a row, so each adds
+    its post-lock re-read.
     """
     publisher = models.Publisher.objects.create(name="SurrogatePress", house_code="SP")
     edition = models.Edition.objects.create(isbn_13="9780000000001", publisher=publisher)

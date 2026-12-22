@@ -57,6 +57,7 @@ import strawberry
 from strawberry.types import Info
 
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.forms.inputs import FORM
 from django_strawberry_framework.forms.sets import iter_form_mutations
 from django_strawberry_framework.utils._narrowing import class_namespace, is_class
 from django_strawberry_framework.utils.directives import validated_field_directives
@@ -64,7 +65,7 @@ from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.input_values import UNSET
 
 from .inputs import INPUTS_MODULE_PATH, payload_type_name
-from .operations import ID_OPERATIONS
+from .operations import ID_OPERATIONS, NON_DELETE_WRITE_OPERATIONS
 from .sets import iter_mutations
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ def _validate_mutation_target(mutation_cls: object) -> None:
     if not is_class(mutation_cls):
         raise ConfigurationError(
             f"DjangoMutationField requires a concrete DjangoMutation / DjangoFormMutation / "
-            f"DjangoModelFormMutation subclass; got {mutation_cls!r}.",
+            f"DjangoModelFormMutation / SerializerMutation subclass; got {mutation_cls!r}.",
         )
     if class_namespace(mutation_cls).get("_mutation_meta") is None:
         raise ConfigurationError(
@@ -205,7 +206,7 @@ def _synthesized_mutation_signature(mutation_cls: WriteMutationClass) -> inspect
     arguments: list[tuple[str, object]] = []
     if operation in ID_OPERATIONS:
         arguments.append(("id", strawberry.ID))
-    if operation in {"create", "update", "form"}:
+    if operation in NON_DELETE_WRITE_OPERATIONS or operation == FORM:
         data_ann = _lazy_ref(mutation_cls.input_type_name(meta), mutation_cls.input_module_path)
         arguments.append(("data", data_ann))
 
@@ -234,7 +235,7 @@ def DjangoMutationField(  # noqa: N802 - PascalCase like the other field factori
     _validate_mutation_target(mutation_cls)
     # The model-backed resolver takes an ID keyword even for create, which
     # supplies UNSET. The plain-form resolver's only input keyword is data.
-    takes_id = mutation_cls._mutation_meta.operation != "form"
+    takes_id = mutation_cls._mutation_meta.operation != FORM
 
     def _resolve(info: Info[object, object], **kwargs: object) -> object:
         data = kwargs.get("data", UNSET)

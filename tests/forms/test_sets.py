@@ -1627,6 +1627,39 @@ def test_stateful_shared_hook_requiredness_drift_is_loud() -> None:
         finalize_django_types()
 
 
+def test_stateful_shared_hook_decode_kind_drift_is_loud() -> None:
+    """A ``FileInput`` widget on one sibling's field lands on the LOUD collision.
+
+    Field class and requiredness agree, so only the widget tells the bases apart: one field
+    reads ``data``, the other an upload - never one sibling silently publishing the other's.
+    """
+
+    class NoteForm(forms.Form):
+        note = forms.CharField()
+
+    class StatefulBase(DjangoFormMutation):
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            widget = forms.FileInput() if cls.__name__ == "Uploaded" else forms.TextInput()
+            return {"note": forms.CharField(widget=widget)}
+
+    class Typed(StatefulBase):
+        class Meta:
+            form_class = NoteForm
+            permission_classes = []
+
+    class Uploaded(StatefulBase):
+        class Meta:
+            form_class = NoteForm
+            permission_classes = []
+
+    assert {Typed, Uploaded} <= set(iter_form_mutations())
+
+    with pytest.raises(ConfigurationError, match="materialized by two distinct"):
+        finalize_django_types()
+
+
 def test_stateful_shared_hook_choice_narrowing_drift_is_loud() -> None:
     """A shared hook narrowing a choice field differently per class lands on the LOUD collision.
 

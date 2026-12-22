@@ -1417,11 +1417,10 @@ def test_field_error_field_set_is_frozen() -> None:
     Every write flavor returns ``errors: list[FieldError]`` off the SAME class
     (spec-036 Decision 7; the form and serializer/auth flavor cards reuse it rather
     than declaring their own), so a field added or removed here changes the wire
-    contract for all of them and for every consumer client at once. The shape-by-
-    shape row above asserts the two legacy members individually and therefore
-    cannot see a third or fourth member arriving - which is how ``codes`` and
-    ``path`` landed with nothing failing. Set equality is the gate: a flavor that
-    wants a fifth field has to change this row on purpose.
+    contract for all of them and for every consumer client at once. The shape
+    row above asserts two members individually, so it cannot see another one
+    arriving. Set equality is the gate: a flavor that wants a fifth field has to
+    change this row on purpose.
     """
     definition = get_object_definition(FieldError, strict=True)
     assert {f.python_name for f in definition.fields} == {

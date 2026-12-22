@@ -35,10 +35,9 @@ and the form-specific invariants this module owns:
   *or* a raw pk, by target - is type-checked (``decode_model_global_id`` for the Relay
   branch, ``coerce_relation_pk_or_none`` for the raw-pk branch), then **resolved
   to the visible object through the related primary ``DjangoType.get_queryset``**
-  (``apply_type_visibility_sync(initial_queryset(...))``). The model flavor's
-  batched set decoder shares ``decode_visible_relation_ids`` (visibility on
-  every branch, including raw pk); the form still maps per element because it
-  projects each related object to its form key (``_form_key_of``). A hidden / wrong-model /
+  (``apply_type_visibility_sync(initial_queryset(...))``). A list is one batched
+  ``decode_visible_relation_ids`` (one visibility query, as in the model flavor), each
+  visible object projected to its form key (``_form_key_of``). A hidden / wrong-model /
   uncoercible id is a field-keyed ``FieldError`` (hidden and missing
   indistinguishable, no existence leak), and so is a visible row whose stored key
   (the column a ``to_field`` relation stores) is ``NULL``, whatever column the form
@@ -274,6 +273,7 @@ from django_strawberry_framework.utils.write_values import (
     decode_field_handlers,
     decode_provided_fields,
     decode_visible_relation,
+    decode_visible_relation_ids,
     hidden_carrier_errors,
     refused_save,
     unstorable_columns,
@@ -495,11 +495,11 @@ def _decode_form_relation_multi(
 ) -> tuple[list[object] | None, FieldError | None]:
     """Decode an M2M ``list[<id>]`` to a list of form-key values, visibility-checked.
 
-    Runs the shared ``decode_visible_relation`` spine over each element (so every member
-    is type-checked, visibility-checked on its own branch, and projected to its form key
-    by ``_form_key_of``) and returns the list under the form field name. Each member is passed
-    its index, so a text error keys to the element (``boundWith.1``). The first member
-    error short-circuits. An empty list is a valid clear.
+    Every member is type-checked, visibility-checked and projected to its form key
+    (``_form_key_of``) by the shared ``decode_visible_relation_ids``, in one visibility
+    query whatever the list's length; the first member in list order that fails answers for
+    the list, a text error keyed to its element (``boundWith.1``). An empty list is a valid
+    clear.
 
     **A list element is never a clear.** The ``empty_values`` skip applies to the whole
     value only (below); an element in ``empty_values`` (a raw text pk ``""``) is an id like
@@ -527,24 +527,15 @@ def _decode_form_relation_multi(
     """
     if values in form_field.empty_values:
         return [], None
-    keys: list[object] = []
-    for index, value in enumerate(list_of(values)):
-        key, error = decode_visible_relation(
-            value,
-            graphql_name=graphql_name,
-            related_model=related_model,
-            info=info,
-            async_recourse=_FORM_ASYNC_RECOURSE,
-            # A relation-id list element is always an id to decode.
-            skip=lambda _candidate: False,
-            project=_form_key_of(form_field, key_attname),
-            key_attname=key_attname,
-            index=index,
-        )
-        if error is not None:
-            return None, error
-        keys.append(key)
-    return keys, None
+    return decode_visible_relation_ids(
+        list_of(values),
+        graphql_name=graphql_name,
+        related_model=related_model,
+        info=info,
+        async_recourse=_FORM_ASYNC_RECOURSE,
+        key_attname=key_attname,
+        project_row=_form_key_of(form_field, key_attname),
+    )
 
 
 def _decode_form_data(

@@ -1251,18 +1251,19 @@ def test_decode_form_relation_single_uncoercible_raw_pk_is_field_error() -> None
 
 @pytest.mark.django_db
 def test_decode_form_relation_multi_returns_the_keys_of_a_valid_list() -> None:
-    """A list of visible members decodes to their keys with no error."""
-    genre = library_models.Genre.objects.create(name=_uniq("G"))
+    """A list of visible members decodes to their keys in list order, a repeat included."""
+    first = saved_pk(library_models.Genre.objects.create(name=_uniq("G")))
+    second = saved_pk(library_models.Genre.objects.create(name=_uniq("G")))
     field = forms.ModelMultipleChoiceField(queryset=library_models.Genre.objects.all())
     keys, error = form_resolvers._decode_form_relation_multi(
-        [saved_pk(genre)],
+        [second, first, second],
         graphql_name="genres",
         related_model=library_models.Genre,
         key_attname=None,
         form_field=field,
         info=unread_info(),
     )
-    assert (keys, error) == ([saved_pk(genre)], None)
+    assert (keys, error) == ([second, first, second], None)
 
 
 @pytest.mark.django_db

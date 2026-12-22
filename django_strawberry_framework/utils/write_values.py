@@ -13,7 +13,7 @@ runs at decode time:
   decode spine (type-check -> visible object -> flavor projection);
 - ``decode_visible_relation_ids`` - the batched id-set compose (type-check each
   id, batched NodeID mapping, then one visibility / existence ``pk__in`` query
-  answering the stored keys);
+  answering the stored keys, or each visible object's projection);
 - ``decoded_into`` / ``relation_into`` / ``decode_field_handlers`` - the SCALAR / RELATION / FILE
   store-into-dest vocabulary the write-flavor walks share;
 - ``decode_provided_fields`` - the kind-routed walk over a bound write input;
@@ -81,6 +81,7 @@ from .querysets import (
     identity_key,
     lookup_read_alias,
     names_visible_row,
+    objects_present,
     pks_present,
     related_visibility_queryset_or_default,
     visible_related_object,
@@ -228,8 +229,8 @@ def type_check_relation_id(
     single definition of "what counts as a well-formed relation id". Its callers are
     ``decode_visible_relation`` (the single spine the form and serializer decoders run,
     each adding its own ``skip`` and ``project``) and the raw-pk branch of
-    ``decode_visible_relation_ids`` (every model relation decoder and the serializer set
-    decoder), which calls it per element. The raw-pk
+    ``decode_visible_relation_ids`` (every model relation decoder and the form and
+    serializer set decoders), which calls it per element. The raw-pk
     branch touches no DB; the GlobalID branch resolves a non-pk NodeID value to
     its real pk with a query (batched per set by ``decode_visible_relation_ids``)
     - visibility is confirmed separately by the caller in both branches.
@@ -324,7 +325,6 @@ def decode_visible_relation(
     skip: Callable[[object], bool],
     project: Callable[[models.Model], object],
     key_attname: str | None,
-    index: int | None = None,
 ) -> tuple[object, FieldError | None]:
     """Decode ONE relation id to its visible, flavor-projected value.
 
@@ -343,8 +343,7 @@ def decode_visible_relation(
     existence leak); (iv) ``project(obj)`` reduces the visible object to the
     flavor's bound-data value (the form's form key, ``forms/resolvers.py::_form_key_of``:
     a model-choice field's ``prepare_value``, any other field the key the relation stores;
-    the serializer's ``obj.pk``). ``index`` is the id's position when a caller maps this over a
-    relation-id list; it keys the type-check's text error to that element.
+    the serializer's ``obj.pk``).
 
     ``key_attname`` is the column the relation stores when it is not the related pk
     (``InputFieldSpec.key_attname``), required so no caller can leave it out: a visible
@@ -352,10 +351,9 @@ def decode_visible_relation(
     (``utils/querysets.py::linkable_rows``) and is the same relation error, whatever key
     the flavor binds.
 
-    Returns ``(projected, None)`` on success or ``(None, FieldError)``. The
-    form MULTI decoder maps this per element (it projects each object to its form
-    key). The model and serializer MULTI decoders share ``decode_visible_relation_ids``
-    (one ``pk__in`` visibility query) instead.
+    Returns ``(projected, None)`` on success or ``(None, FieldError)``. Every flavor's
+    MULTI decoder runs ``decode_visible_relation_ids`` (one ``pk__in`` visibility query)
+    instead.
     """
     if skip(value):
         return value, None
@@ -364,7 +362,6 @@ def decode_visible_relation(
         graphql_name=graphql_name,
         related_model=related_model,
         info=info,
-        index=index,
     )
     if error is not None:
         return None, error
@@ -419,12 +416,13 @@ def decode_visible_relation_ids(
     async_recourse: str,
     key_attname: str | None = None,
     project: Callable[[object, object], object] | None = None,
+    project_row: Callable[[models.Model], object] | None = None,
     single: bool = False,
 ) -> tuple[list[object], None] | tuple[None, FieldError]:
     """Type-check each relation id, then confirm the whole set in one visibility query.
 
-    The batched compose the model FK / M2M set decoder and the serializer
-    ``RELATION_MULTI`` decoder share:
+    The batched compose the model FK / M2M set decoder and the form and serializer
+    ``RELATION_MULTI`` decoders share:
 
     The container must be a list even when a consumer input override publishes a
     wider scalar.
@@ -454,6 +452,11 @@ def decode_visible_relation_ids(
     field resolves pks (the serializer's ``PrimaryKeyRelatedField``); the NULL-key
     refusal holds either way.
 
+    ``project_row`` answers from the visible object instead (the form, whose field may key
+    its choices by any column), and judges the ids in list order: the ids before the first
+    malformed one are looked up too, so a hidden or missing row there is reported before the
+    later id's own error.
+
     Each element's type-check keys its text error to the element's index
     (``boundWith.1``); ``single`` marks ``values`` as one FK id the caller wrapped in a
     list, whose error keys to ``graphql_name`` alone.
@@ -474,7 +477,8 @@ def decode_visible_relation_ids(
     if not is_list(values):
         return None, relation_field_error(graphql_name)
     takes_global_id = relation_takes_global_id(registry.get(related_model))
-    pks: list[object] = [None] * len(values)
+    pks: list[object] = []
+    error: FieldError | None = None
     pending: list[tuple[int, type[_RelayDjangoType], object]] = []
     for position, value in enumerate(values):
         index = None if single else position
@@ -486,16 +490,15 @@ def decode_visible_relation_ids(
                 schema=strawberry_schema_from_info(info),
             )
             if intermediate.status is not GlobalIDDecode.OK:
-                return None, relation_field_error(graphql_name)
+                error = relation_field_error(graphql_name)
+                break
             # The coerced id is bound into the batched NodeID query below, so it meets the
             # same text preflight ``type_check_relation_id`` holds a raw pk to.
-            text_error = unstorable_text_error(
-                _relation_id_error_path(graphql_name, index),
-                intermediate.pk,
-            )
-            if text_error is not None:
-                return None, text_error
-            pending.append((position, intermediate.resolved_type, intermediate.pk))
+            pk = intermediate.pk
+            error = unstorable_text_error(_relation_id_error_path(graphql_name, index), pk)
+            if error is not None:
+                break
+            pending.append((position, intermediate.resolved_type, pk))
         else:
             pk, error = type_check_relation_id(
                 value,
@@ -505,24 +508,36 @@ def decode_visible_relation_ids(
                 index=index,
             )
             if error is not None:
-                return None, error
-            pks[position] = pk
+                break
+        pks.append(pk)
+    if error is not None and project_row is None:
+        return None, error
     if pending:
         resolved = _resolve_real_pks_batched(
             [(resolved_type, coerced) for _, resolved_type, coerced in pending],
         )
         for (position, _resolved_type, _coerced), real_pk in zip(pending, resolved, strict=True):
             if real_pk is None:
-                return None, relation_field_error(graphql_name)
+                error = relation_field_error(graphql_name)
+                del pks[position:]
+                break
             pks[position] = real_pk
+    if error is not None and (project_row is None or not pks):
+        return None, error
     if not pks:
         return [], None
-    visible = pks_present(
-        related_visibility_queryset_or_default(related_model, info, async_recourse),
-        pks,
-        key_attname,
-    )
+    queryset = related_visibility_queryset_or_default(related_model, info, async_recourse)
     pk_field = related_model._meta.pk
+    if project_row is not None:
+        rows = objects_present(queryset, pks, key_attname)
+        projected: list[object] = []
+        for pk in pks:
+            row = rows.get(identity_key(pk_field, pk))
+            if row is None:
+                return None, relation_field_error(graphql_name)
+            projected.append(project_row(row))
+        return (projected, None) if error is None else (None, error)
+    visible = pks_present(queryset, pks, key_attname)
     if not {identity_key(pk_field, pk) for pk in pks} <= visible.keys():
         return None, relation_field_error(graphql_name)
     keys = [visible[identity_key(pk_field, pk)] for pk in pks]
@@ -609,8 +624,8 @@ def decode_field_handlers(
     ``file_dest`` is the form ``provided_files`` split (Django ``files=``);
     omitted, FILE lands in ``dest`` (DRF ``data``). ``extra_handlers`` is the
     serializer nested map (spreads last, so it can override a default kind).
-    Flavor relation decoders stay arguments so the form's per-element form-key
-    projection and serializer batched ids cannot drift into a mode flag.
+    Flavor relation decoders stay arguments: each flavor passes its own projection
+    (the form its form key, the serializer the pk) to the shared decoders.
     The model rider composes its handler map directly from ``decoded_into`` and
     ``relation_into`` instead (its FILE and M2M dest policies replace every default
     but ``RELATION_SINGLE``).

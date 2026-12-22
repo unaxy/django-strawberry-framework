@@ -117,11 +117,9 @@ def _field_arg_map(schema: strawberry.Schema, field_name: str) -> dict[str, str]
 def test_no_class_attribute_annotation_builds_and_types_payload() -> None:
     """A field assigned with NO annotation builds a schema and types to ``<Name>Payload!``.
 
-    The primary-vs-``.field()``-fallback proof (Decision 5 / Decision 7): the
-    no-annotation ``create_item = DjangoMutationField(CreateItem)`` form must build
-    a schema after finalize and the field must type to the generated payload via
-    the lazy ref. (If this assertion ever fails at schema build, that triggers the
-    documented ``.field()`` contingency.)
+    The no-annotation ``create_item = DjangoMutationField(CreateItem)`` form (spec-036
+    Decision 5) must build a schema after finalize and the field must type to the
+    generated payload via the lazy ref.
     """
     item_category_primaries()
     CreateItem, _UpdateItem, _DeleteItem = _operation_mutations()
@@ -175,7 +173,7 @@ def test_non_mutation_target_raises_at_construction() -> None:
 
 def test_non_class_target_raises_at_construction() -> None:
     """A non-class value raises at the construction line."""
-    with pytest.raises(ConfigurationError, match="DjangoMutationField"):
+    with pytest.raises(ConfigurationError, match=r"DjangoMutationField.*SerializerMutation"):
         # basedpyright: the non-class value is the hostile input under test; DjangoMutationField
         # types the parameter as WriteMutationClass
         DjangoMutationField(object())  # pyright: ignore[reportArgumentType]

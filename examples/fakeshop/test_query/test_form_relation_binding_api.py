@@ -309,6 +309,38 @@ def test_form_relay_m2m_member_the_target_hook_hides_is_refused() -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("length", [1, 5, 20])
+def test_form_m2m_members_are_read_in_one_visibility_query(length: int) -> None:
+    """A form's M2M id list is visibility-checked in one query, however many ids it carries.
+
+    Every read through ``GenreNode.get_queryset`` carries its ``Hidden`` predicate, so the
+    count is the decode's alone: one read, plus its post-lock re-read where rows lock.
+    """
+    shelf = models.Shelf.objects.create(
+        code="Batched shelf",
+        branch=models.Branch.objects.create(name="Batched branch"),
+    )
+    genres = [models.Genre.objects.create(name=f"Batched {index}") for index in range(length)]
+    schema, shelf_type, genre_type = _hiding_genre_book_schema()
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(
+            schema,
+            "mutation($d: BookFormInput!){ createBook(data:$d){ errors{ field } } }",
+            {
+                "d": {
+                    "title": "Batched",
+                    "shelfId": global_id_for(shelf_type, shelf.pk),
+                    "genres": [global_id_for(genre_type, genre.pk) for genre in genres],
+                },
+            },
+        )
+    assert payload == {"data": {"createBook": {"errors": []}}}
+    assert set(models.Book.objects.get().genres.all()) == set(genres)
+    visibility_reads = [sql for sql in captured_sql(captured) if "Hidden" in sql]
+    assert len(visibility_reads) == 1 + post_lock_rereads(1), visibility_reads
+
+
+@pytest.mark.django_db
 def test_form_relay_m2m_member_the_target_hook_shows_is_attached() -> None:
     """A Relay ``GlobalID`` M2M member the target type shows is attached to the created book."""
     payload, genre = _create_book_with_relay_genre("Shown")
@@ -703,11 +735,10 @@ _SHOWN_ISBN = "9780000000268"
 
 
 def _create_printing_bound_with(
-    isbn: str,
-    *,
+    *isbns: str,
     hides_empty: bool,
 ) -> tuple[JSONObject, CaptureQueriesContext]:
-    """Create a printing of the shown edition, ``boundWith`` the edition keyed ``isbn``.
+    """Create a printing of the shown edition, ``boundWith`` the editions keyed ``isbns``.
 
     Stores an edition keyed ``""`` and one keyed ``_SHOWN_ISBN``; with ``hides_empty`` the
     edition type's hook hides the empty key. Returns the payload and the captured queries.
@@ -721,7 +752,7 @@ def _create_printing_bound_with(
             schema,
             "mutation($d: PrintingFormInput!){ createPrinting(data:$d){ "
             "node{ runSize } errors{ field messages codes path } } }",
-            {"d": {"editionId": _SHOWN_ISBN, "runSize": 1, "boundWith": [isbn]}},
+            {"d": {"editionId": _SHOWN_ISBN, "runSize": 1, "boundWith": list(isbns)}},
         )
     return payload, captured
 
@@ -738,6 +769,35 @@ def test_form_raw_text_m2m_members_are_decoded_even_when_the_key_is_empty(isbn: 
     assert list(
         models.Printing.bound_with.through.objects.values_list("edition_id", flat=True),
     ) == [isbn]
+
+
+_UNENCODABLE_ISBN = "978\ud800"
+
+_UNENCODABLE_MEMBER_ERROR: JSONObject = {
+    "field": "boundWith.1",
+    "messages": ["Text contains invalid Unicode (unpaired surrogate code points)."],
+    "codes": ["invalid"],
+    "path": ["boundWith", "1"],
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("unseen", ["", "9789999999999"], ids=["hidden", "missing"])
+@pytest.mark.parametrize("unseen_first", [True, False], ids=["unseen-first", "unencodable-first"])
+def test_form_m2m_refusal_is_the_first_failing_member_in_list_order(
+    unseen: str,
+    *,
+    unseen_first: bool,
+) -> None:
+    """An unseen member before an unencodable one is the relation error; after it, the text error.
+
+    A hidden member and a missing one answer alike on either side.
+    """
+    failing = (unseen, _UNENCODABLE_ISBN) if unseen_first else (_UNENCODABLE_ISBN, unseen)
+    payload, _ = _create_printing_bound_with(_SHOWN_ISBN, *failing, hides_empty=True)
+    error = _relation_error("boundWith") if unseen_first else _UNENCODABLE_MEMBER_ERROR
+    assert payload == {"data": {"createPrinting": {"node": None, "errors": [error]}}}
+    assert not models.Printing.objects.exists()
 
 
 @pytest.mark.django_db

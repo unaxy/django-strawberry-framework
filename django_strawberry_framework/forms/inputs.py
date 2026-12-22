@@ -263,13 +263,14 @@ def _form_basis_content_identity(
     form_fields: Mapping[str, forms.Field] | None = None,
     *,
     effective_field_names: frozenset[str],
-) -> tuple[tuple[str, type[forms.Field], bool, object, object], ...]:
+) -> tuple[tuple[str, type[forms.Field], str, bool, object, object], ...]:
     """Return a hashable projection of the hook basis that determines input content.
 
     The per-shape build cache (``forms/sets.py::_cached_build_form_input``) keys
     on the form class, operation kind, effective field set and this projection.
-    It records the name, declared field class, effective requiredness, queryset
-    model when present, and any narrowing of column choices for each basis field.
+    It records the name, declared field class, decode kind (a ``FileInput`` widget makes
+    any field an upload), effective requiredness, queryset model when present, and any
+    narrowing of column choices for each basis field.
     A column-less relation's ID type uses the queryset model. A column-backed
     relation uses the backing column's target.
 
@@ -296,7 +297,7 @@ def _basis_field_identity(
     field: forms.Field,
     *,
     emitted: bool,
-) -> tuple[str, type[forms.Field], bool, object, object]:
+) -> tuple[str, type[forms.Field], str, bool, object, object]:
     """Return one basis field's ``_form_basis_content_identity`` entry.
 
     The backing column is resolved once and shared by the requiredness decision and the
@@ -306,6 +307,7 @@ def _basis_field_identity(
     return (
         name,
         type(field),
+        form_field_kind(field),
         form_field_required(field, column=column),
         related_model_of_queryset(getattr(field, "queryset", None)),
         _choice_narrowing_identity(name, field, column, form_class, emitted=emitted),
@@ -440,7 +442,7 @@ def _model_column_for(form_class: FormClass, name: str) -> ConcreteField | None:
     # ``Meta.model`` class ``ModelFormMetaclass`` already read ``_meta`` from
     # (``fields_for_model``); a plain ``Form`` has no ``_meta``.
     model: type[models.Model] | None = getattr(
-        introspection.mro_attr(form_class, "_meta", None),
+        introspection.class_mro_attr(form_class, "_meta", None),
         "model",
         None,
     )

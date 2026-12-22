@@ -946,7 +946,7 @@ def locate_instance(
 
 
 def _column_field_names(model: type[models.Model]) -> set[str]:
-    """Return the name of every field of ``model`` that carries a column."""
+    """Return the name of every forward field of ``model``, a column-less one included."""
     return {field.name for field in model._meta.get_fields() if hasattr(field, "column")}
 
 
@@ -1569,8 +1569,8 @@ def _run_delete(
     Locate / authorize / alias-guard / rollback envelope are the shared skeleton.
     This rider supplies a no-op decode, the snapshot-then-delete ``write_step``,
     and a ``tail_step`` that returns the pre-delete snapshot (the row is gone, so
-    the default post-write refetch would miss it). ``data`` is ``None`` so
-    permission checks see the same value they did when delete owned its own body.
+    the default post-write refetch would miss it). ``data`` is ``None``:
+    a delete takes no input for the permission checks to read.
     """
     primary_type = mutation_cls._primary_type
     payload_cls = payload_cls_for(mutation_cls)

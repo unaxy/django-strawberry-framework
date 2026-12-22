@@ -184,7 +184,7 @@ _form_shape_build_cache: dict[
         FormClass,
         str,
         frozenset[str],
-        tuple[tuple[str, type[forms.Field], bool, object, object], ...],
+        tuple[tuple[str, type[forms.Field], str, bool, object, object], ...],
     ],
     tuple[type[object], list[InputFieldSpec]],
 ] = {}

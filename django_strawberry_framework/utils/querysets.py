@@ -2691,19 +2691,43 @@ def pks_present(
     concurrent commit hid while this read waited on its lock is absent. Read
     surfaces run with no pipeline context, so the lock and re-read are skipped.
     """
-    scoped = linkable_rows(pipeline_scoped_queryset(queryset, queryset.model), key_attname).filter(
-        pk__in=list(query_pks),
-    )
+    scoped = _present_rows(queryset, query_pks, key_attname)
     rows: list[tuple[object, object]] = list(scoped.values_list("pk", key_attname or "pk"))
-    still_visible = pipeline_rows_visible_after_lock(
-        queryset,
-        queryset.model,
-        [pk for pk, _key in rows],
-    )
-    if still_visible is not None:
-        rows = [(pk, key) for pk, key in rows if pk in still_visible]
-    pk_field = queryset.model._meta.pk
-    return {identity_key(pk_field, pk): key for pk, key in rows}
+    return _by_identity_after_lock(queryset, rows)
+
+
+def objects_present(
+    queryset: models.QuerySet[models.Model],
+    query_pks: Iterable[object],
+    key_attname: str | None = None,
+) -> dict[object, models.Model]:
+    """``pks_present`` answering each present row itself, for a caller that projects the object."""
+    rows = [(pk_of(row), row) for row in _present_rows(queryset, query_pks, key_attname)]
+    return _by_identity_after_lock(queryset, rows)
+
+
+def _present_rows(
+    queryset: models.QuerySet[models.Model],
+    query_pks: Iterable[object],
+    key_attname: str | None,
+) -> models.QuerySet[models.Model]:
+    """Scope ``queryset`` to the linkable rows among ``query_pks``, pinned and locked for a write."""
+    scoped = pipeline_scoped_queryset(queryset, queryset.model)
+    return linkable_rows(scoped, key_attname).filter(pk__in=list(query_pks))
+
+
+def _by_identity_after_lock(
+    queryset: models.QuerySet[models.Model],
+    rows: list[tuple[object, _T]],
+) -> dict[object, _T]:
+    """Key each ``(pk, value)`` still visible after its lock by the pk's ``identity_key``."""
+    model = queryset.model
+    still_visible = pipeline_rows_visible_after_lock(queryset, model, [pk for pk, _ in rows])
+    return {
+        identity_key(model._meta.pk, pk): value
+        for pk, value in rows
+        if still_visible is None or pk in still_visible
+    }
 
 
 def linkable_rows(

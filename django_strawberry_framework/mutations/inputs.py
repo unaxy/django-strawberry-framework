@@ -90,7 +90,7 @@ EXCLUDED: str = "excluded"
 # Operation kinds the input GENERATOR understands. ``CREATE`` honors the
 # per-field required rule; ``PARTIAL`` forces every field optional (the
 # ``update`` shape). The mutation ``operation`` ``Meta`` value ("create" /
-# "update" / "delete") is ``sets.py``'s namespace; the generator only distinguishes
+# "update" / "delete") is ``operations.py``'s namespace; the generator only distinguishes
 # "build a create input" from "build a partial input".
 CREATE: str = "create"
 PARTIAL: str = "partial"
@@ -156,9 +156,9 @@ def editable_input_fields(
     text / integer key Django does not assign itself, or each member column of a
     ``CompositePrimaryKey``), the one way a create names its
     row; it is required exactly when ``input_field_required`` says so (a key with a
-    ``default`` or a ``db_default`` is optional). Dropped: a primary key Django assigns itself (the auto
-    ``AutoField`` reports ``editable=True``, so the ``primary_key`` flag - not
-    ``editable`` - is what drops it; FK targets come via ``<field>_id``), every
+    ``default`` or a ``db_default`` is optional). Dropped: a primary key Django assigns itself (the
+    ``_meta.auto_field``, ``editable=True`` though it is, and a multi-table child's
+    parent link; FK targets come via ``<field>_id``), every
     primary-key column on the ``PARTIAL`` (update) input, a composite key's members
     included (``is_row_key_column``; the ``id`` argument names the
     row and an update never writes its key; naming it in ``fields`` raises the
@@ -576,8 +576,8 @@ def model_column_write_annotation(
 class MutationInputShape(NamedTuple):
     """A generated model input's ordered field selection, name, and cache identity.
 
-    ``selected`` follows explicit ``fields`` order or the model's editable basis
-    order. ``type_name`` follows the full or narrowed shape naming rule, and
+    ``selected`` is in the model's editable basis order, whatever order ``fields``
+    names it in. ``type_name`` follows the full or narrowed shape naming rule, and
     ``cache_key`` includes the model, operation kind, and an order-independent
     set of the selected names.
     """

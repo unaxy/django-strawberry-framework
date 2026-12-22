@@ -1262,7 +1262,9 @@ from the related primary [`DjangoType`][glossary-djangotype]'s
 `apply_type_visibility_sync(initial_queryset(...))` query every read surface applies) —
 a pk not in that visible set is the same no-existence-leak field-keyed `FieldError`,
 whether it arrived as a `GlobalID` or a raw pk — and (iv) projects the visible object
-to the flavor's bound value. The form's colouring is the `empty_values` skip and the
+to the flavor's bound value. An M2M list takes steps (ii)-(iv) as one batch,
+`utils/write_values.py::decode_visible_relation_ids`: one visibility query whatever its
+length, the first failing member in list order answering for the list. The form's colouring is the `empty_values` skip and the
 form-key projection below; `decode_field_handlers` /
 `decode_provided_fields` own the `UNSET` strip and the `kind` dispatch around it. The
 form's own `queryset` is then a *secondary* guard, not the only one.
@@ -1374,7 +1376,8 @@ effective field set)` ([`mutations/inputs.py`][mutations-inputs]
 `mutation_input_shape`) plus one component the form
 flavor needs. The fourth component is the **basis content** the `get_form_fields` hook
 contributes, not a fifth concept: `forms/inputs.py::_form_basis_content_identity`
-projects each basis field to its converter-dispatch type, its requiredness, a
+projects each basis field to its converter-dispatch type, its decode kind (which a
+`FileInput` widget makes `file`), its requiredness, a
 column-less relation field's related model and the column values a choice field narrows
 its enum to, so two mutations over one form whose hooks
 produce identical bases dedupe onto one input, and any content difference builds a
@@ -1543,7 +1546,9 @@ whose own docstring pins it and which every write flavor rides.
    `relation_single` / `relation_multi` field runs the **form relation decoder**
    ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) over the
    shared [`utils/write_values.py`][utils-write-values]`::decode_visible_relation`
-   spine, the single owner of the cross-flavor invariant that a writer never attaches
+   spine (a `relation_multi` list over its batched twin
+   [`utils/write_values.py`][utils-write-values]`::decode_visible_relation_ids`,
+   one visibility query per list), the single owner of the cross-flavor invariant that a writer never attaches
    a row it cannot see: it type-checks each id (`GlobalID` *or* raw pk; wrong-model /
    uncoercible / unencodable text → field-keyed `FieldError`, the `036` id-type-check contract), **resolves the
    visible object through the related primary `DjangoType.get_queryset` for BOTH
@@ -3110,8 +3115,9 @@ behavior reachable through `/graphql/`, package tests own internals.
     **`Meta.fields` bare-string / duplicate-name / unknown-name against
     `form.base_fields`**; `fields` + `exclude` both set; unknown key); **plain-form
     input dedupe via the `"form"` sentinel**; a stateful `get_form_fields` hook narrowing a
-    choice field differently per class → the materialize collision (the narrowed values are
-    part of the basis content identity); registration; phase-2.5 binding (both
+    choice field differently per class, or giving one class's field a `FileInput` widget → the
+    materialize collision (the narrowed values and the decode kind are part of the basis
+    content identity); registration; phase-2.5 binding (both
     paths); a `finalize_django_types()` retry after a pass that failed in `bind_mutations()`
     rebuilds the `ModelForm` input against the repaired registry
     (`tests/forms/test_sets.py::test_modelform_retry_after_failed_bind_rebuilds_its_input`);
@@ -3567,7 +3573,7 @@ The completion contract.
    operation component is the `DjangoModelFormMutation` verb or the plain `"form"`
    sentinel, and the fourth component is
    `forms/inputs.py::_form_basis_content_identity` (each basis field's dispatch type,
-   requiredness, column-less related model and narrowed choice values) — with canonical /
+   decode kind, requiredness, column-less related model and narrowed choice values) — with canonical /
    shape-derived names, dedupe (fields in basis order), and a finalize-time **collision
    [`ConfigurationError`][glossary-configurationerror]** for two distinct shapes on one
    name (incl. different forms sharing a `__name__`, which always collide);
@@ -3615,7 +3621,8 @@ The completion contract.
    `transaction.atomic()` / one `sync_to_async(thread_sensitive=True)`), **authorizing
    before the decode** so an unauthorized caller cannot probe relation visibility.
    Decode produces a **form-field-keyed** `provided_data` over the shared
-   `decode_visible_relation` spine: every relation id — `GlobalID`
+   `decode_visible_relation` spine (an M2M list over the batched
+   `decode_visible_relation_ids`, one visibility query per list): every relation id — `GlobalID`
    *or* **raw pk** — is type-checked, resolved to the **visible** object through the
    related primary `DjangoType.get_queryset` (both branches), and converted by
    `to_field_name`
