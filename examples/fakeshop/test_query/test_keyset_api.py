@@ -2863,7 +2863,11 @@ def test_raw_extra_hook_term_compiles_as_django_compiles_it(shape: str, spelling
         *_ordered_statements(last_captured, shape),
         *_ordered_statements(unplanned_captured, shape),
     ]
-    assert [f"{forward_page} LIMIT" in statement for statement in forward_statements] == [
+    # Whether a ``last:`` page's statement carries a ``LIMIT`` is the installed engine's choice.
+    assert [
+        statement.split(" LIMIT ", maxsplit=1)[0].endswith(forward_page)
+        for statement in forward_statements
+    ] == [
         True,
         True,
         True,

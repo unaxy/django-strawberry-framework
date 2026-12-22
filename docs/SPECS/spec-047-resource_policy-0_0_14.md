@@ -733,9 +733,10 @@ directly, at `utils/connections.py::derive_keyset_window_bounds` and
 `connection.py::_resolve_keyset_connection`. The two forks therefore cannot answer the same
 over-cap request with different errors, and a message change is one edit.
 
-**No cursor shape and no `last: 0` widens a page past the cap.** `SliceMetadata` applies its
-default page only when no `before` cursor set the window's end, and Strawberry's
-`ListConnection` slices a `last: 0` page as `edges[-0:]`, the whole list.
+**No cursor shape and no `last: 0` widens a page past the cap.** Before
+strawberry-graphql 0.343.2 `SliceMetadata` applies its default page only when no `before`
+cursor set the window's end, and before 0.343.1 `ListConnection` slices a `last: 0` page as
+`edges[-0:]`, the whole list.
 `utils/connections.py::page_arguments` rewrites the page arguments before anything slices:
 with neither an integer, the page is `first = <cap>` (the rule graphene-django's `max_limit`
 applies), and `last: 0` with no integer `first` is the `first: 0` page.
@@ -1226,7 +1227,8 @@ check runs rather than about how long anything takes.
   would end on `SliceMetadata`'s `sys.maxsize` sentinel, serves the empty past-the-end page
   (`hasPreviousPage: true`, `hasNextPage: false`) on the planned window and on every
   per-parent and root source alike: `utils/connections.py::offset_engine_arguments` ends the
-  page it hands the engine at `sys.maxsize - 1`.
+  page it hands the engine at `sys.maxsize - 1` and re-mints a cursor past `sys.maxsize // 2`,
+  the largest index strawberry-graphql 0.343.2 and later take, at that index.
 - **`last: 0`** serves the `first: 0` page on every connection, so it returns no edges and
   its zero-row admission charge is exact
   ([Decision 7](#decision-7--the-policy-is-a-ceiling-over-relay_max_results-never-a-replacement)).

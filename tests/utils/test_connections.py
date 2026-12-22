@@ -198,25 +198,14 @@ def test_after_with_first_stays_a_windowed_forward_offset() -> None:
 def test_inverted_after_before_is_unwindowable_not_a_negative_limit_window() -> None:
     """An inverted ``after`` + ``before`` window raises ``UnwindowableConnection``.
 
-    When ``before`` resolves at or before ``after``, ``SliceMetadata`` yields
-    ``start > end`` so ``expected`` is NEGATIVE (the range is empty). The helper
-    makes it an unwindowable fallback (spec-033 Decision 5) rather than passing
-    that negative ``expected`` through as ``limit``, so the per-parent
-    ``ListConnection`` serves its empty page.
+    When ``before`` resolves at or before ``after`` the range is empty, and
+    ``SliceMetadata`` yields a negative ``expected`` or, from strawberry-graphql
+    0.345.3 on, the slice ``0:0``. The helper makes either an unwindowable fallback
+    (spec-033 Decision 5) rather than a negative ``limit`` or the ``first: 0``
+    window, so the per-parent ``ListConnection`` serves its empty page.
     """
     after_cursor = to_base64("arrayconnection", "3")
     before_cursor = to_base64("arrayconnection", "2")
-    slice_meta = SliceMetadata.from_arguments(
-        unread_info(),
-        before=before_cursor,
-        after=after_cursor,
-        max_results=_MAX,
-    )
-    # The trap: a NEGATIVE expected (start 4 > end 2), which must never be
-    # forwarded as a negative ``limit``.
-    assert slice_meta.start == 4
-    assert slice_meta.expected == -2
-
     with pytest.raises(UnwindowableConnection):
         derive_connection_window_bounds(
             None,
@@ -343,6 +332,9 @@ def test_window_bounds_decode_under_the_connection_prefix(
 #: The largest offset cursor index ``decode_offset_cursor`` accepts.
 _LARGEST_INDEX = sys.maxsize - 1
 
+#: The largest one strawberry-graphql 0.343.2 and later accept, re-typed.
+_ENGINE_INDEX = sys.maxsize // 2
+
 
 @pytest.mark.parametrize("prefix", [_PREFIX, _CUSTOM_PREFIX], ids=["stock-edge", "custom-edge"])
 @pytest.mark.parametrize(
@@ -355,110 +347,112 @@ _LARGEST_INDEX = sys.maxsize - 1
     [
         (
             _LARGEST_INDEX,
-            0,
-            _LARGEST_INDEX - 1,
-            0,
+            2,
+            _ENGINE_INDEX,
+            2,
         ),
         (
-            _LARGEST_INDEX,
-            2,
-            _LARGEST_INDEX - 1,
+            _ENGINE_INDEX + 1,
             0,
-        ),
-        (
-            _LARGEST_INDEX - 1,
-            2,
-            _LARGEST_INDEX - 1,
+            _ENGINE_INDEX,
             0,
         ),
         (
-            _LARGEST_INDEX - 2,
+            _ENGINE_INDEX,
             2,
-            _LARGEST_INDEX - 2,
-            1,
+            _ENGINE_INDEX,
+            2,
         ),
         (
-            _LARGEST_INDEX - 3,
-            2,
-            _LARGEST_INDEX - 3,
-            2,
+            4,
+            sys.maxsize,
+            4,
+            sys.maxsize - 6,
+        ),
+        (
+            4,
+            sys.maxsize - 6,
+            4,
+            sys.maxsize - 6,
         ),
     ],
     ids=[
-        "largest-index-first-zero",
         "largest-index",
-        "start-on-ceiling",
+        "past-engine-index",
+        "engine-index",
         "end-past-ceiling",
         "end-on-ceiling",
     ],
 )
-def test_offset_engine_arguments_end_a_forward_page_below_the_sentinel(
+def test_offset_engine_arguments_stay_in_the_range_the_engine_takes(
     prefix: str,
     after_index: int,
     first: int,
     expected_after_index: int,
     expected_first: int,
 ) -> None:
-    """A forward page ending past ``sys.maxsize - 1`` reaches the engine as the page ending there.
+    """A cursor past the engine's largest is re-minted at it, and a page ends below its sentinel.
 
-    ``first`` becomes the rows left below the ceiling; a start past the ceiling
-    (the largest index's) moves onto it, with ``after`` re-minted under the
-    connection's prefix to name the index before it. A page ending on or below
-    the ceiling is handed over unchanged.
+    Both cursors are re-minted under the connection's prefix; ``first`` keeps the
+    rows below ``sys.maxsize - 1``. Arguments in range are handed over unchanged,
+    and ``first`` beside a ``before`` bound always is.
     """
-    engine_after, engine_first = offset_engine_arguments(
+    cursor = to_base64(prefix, after_index)
+    expected = to_base64(prefix, expected_after_index)
+    forward = offset_engine_arguments(
         before=None,
-        after=to_base64(prefix, after_index),
+        after=cursor,
         first=first,
         last=None,
-        cap=_MAX,
+        cap=sys.maxsize,
         prefix=prefix,
     )
-    assert engine_after == to_base64(prefix, expected_after_index)
-    assert decode_offset_cursor(engine_after, argument="after", prefix=prefix) == (
-        expected_after_index
+    bounded = offset_engine_arguments(
+        before=cursor,
+        after=None,
+        first=first,
+        last=None,
+        cap=sys.maxsize,
+        prefix=prefix,
     )
-    assert engine_first == expected_first
+    assert forward == (None, expected, expected_first)
+    assert bounded == (expected, None, first)
 
 
 @pytest.mark.parametrize("prefix", [_PREFIX, _CUSTOM_PREFIX], ids=["stock-edge", "custom-edge"])
 @pytest.mark.parametrize(
     ("after_index", "first", "expected"),
     [
-        (_LARGEST_INDEX, 0, ConnectionWindowBounds(offset=_LARGEST_INDEX, limit=0, reverse=False)),
-        (_LARGEST_INDEX, 2, ConnectionWindowBounds(offset=_LARGEST_INDEX, limit=0, reverse=False)),
+        (
+            _LARGEST_INDEX,
+            0,
+            ConnectionWindowBounds(offset=_ENGINE_INDEX + 1, limit=0, reverse=False),
+        ),
+        (
+            _LARGEST_INDEX,
+            2,
+            ConnectionWindowBounds(offset=_ENGINE_INDEX + 1, limit=2, reverse=False),
+        ),
         (
             _LARGEST_INDEX,
             None,
-            ConnectionWindowBounds(offset=_LARGEST_INDEX, limit=0, reverse=False),
-        ),
-        (
-            _LARGEST_INDEX - 2,
-            2,
-            ConnectionWindowBounds(offset=_LARGEST_INDEX - 1, limit=1, reverse=False),
+            ConnectionWindowBounds(offset=_ENGINE_INDEX + 1, limit=_MAX, reverse=False),
         ),
     ],
-    ids=[
-        "largest-index-first-zero",
-        "largest-index",
-        "largest-index-cap",
-        "end-past-ceiling",
-    ],
+    ids=["largest-index-first-zero", "largest-index", "largest-index-cap"],
 )
-def test_window_bounds_of_a_forward_page_past_the_ceiling_end_on_it(
+def test_window_bounds_past_the_engine_index_start_after_it(
     prefix: str,
     after_index: int,
     first: int | None,
     expected: ConnectionWindowBounds,
 ) -> None:
-    """The window is the engine's slice of the re-minted arguments: a page ending on the ceiling.
+    """The window is the engine's slice of the re-minted arguments: a bounded past-the-end page.
 
-    A forward page whose end passes the ceiling is windowed as the page ending
-    on it. An ``after`` at the largest index starts that page past the ceiling,
-    so its window starts on the ceiling with no rows, the page every
-    past-the-end cursor serves, rather than at ``sys.maxsize`` with no upper
-    bound. The wire cannot tell those two apart (both are an empty page), so the
-    bounds are read here.
+    An ``after`` at the largest index starts its window right after the engine's
+    largest index, rather than at ``sys.maxsize`` with no upper bound. The wire
+    cannot tell those two apart (both are an empty page), so the bounds are read
+    here.
     """
     bounds = derive_connection_window_bounds(
         None,

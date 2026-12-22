@@ -910,11 +910,11 @@ def _consume_fallback(
             max_results=max_results,
             **kwargs,
         )
-    # Validated here, synchronously and for every offset source, because
-    # ``ListConnection`` decodes the cursors with ``int()`` alone and an
-    # async-iterable source (a ``QuerySet`` from an async resolver) slices
-    # inside the coroutine it returns.
-    after, first = offset_engine_arguments(
+    # Validated here, synchronously and for every offset source, because before
+    # strawberry-graphql 0.343.2 ``ListConnection`` decodes the cursors with
+    # ``int()`` alone and an async-iterable source (a ``QuerySet`` from an async
+    # resolver) slices inside the coroutine it returns.
+    before, after, first = offset_engine_arguments(
         before=before,
         after=after,
         first=first,
@@ -930,8 +930,7 @@ def _consume_fallback(
         if isinstance(nodes, AsyncIterable) and operation_is_async():
             return _attach_count_async(empty, nodes, want_count=want_count)
         return _attach_count_sync(empty, nodes, want_count=want_count)
-    # The cast states the source as ``ListConnection`` takes it: it slices a ``__getitem__``-only
-    # source its iterable annotation leaves out.
+    # The cast states the source as ``ListConnection`` takes it.
     conn = super(DjangoConnection, cls).resolve_connection(
         cast("NodeIterableType[relay.Node]", nodes),
         info=info,

@@ -285,7 +285,7 @@ Rationale companion — this Decision's justification and its rejected alternati
 
 When the wrapper is absent, the generated connection class delegates to the per-parent path — correctness never depends on the plan having fired. No optimizer installed, any [Decision 6](#decision-6--refusal-arms-divergent-aliases-hints-and-scalar-only-connections) refusal arm, and a consumer's own prefetch are the common causes, and the list is deliberately open rather than exhaustive. An unwindowable child queryset needs no resolver-side branch of its own — because the relation is never window-planned, no `to_attr` is written, the probe misses, and the per-parent pipeline (which counts correctly) runs.
 
-**`last: 0` is the `first: 0` page.** Strawberry's `edges[-0:]` slices to the *whole* set rather than to nothing, so a raw `last: 0` would serve every edge, past the page cap. [`utils/connections.py::page_arguments`][utils-connections] rewrites `last: 0` with no integer `first` to `first: 0` before anything slices, on the planned window and the per-parent pipeline, offset and keyset alike, so the planner windows it exactly as it windows `first: 0`.
+**`last: 0` is the `first: 0` page.** Before strawberry-graphql 0.343.1 Strawberry's `edges[-0:]` slices to the *whole* set rather than to nothing, so a raw `last: 0` would serve every edge, past the page cap. [`utils/connections.py::page_arguments`][utils-connections] rewrites `last: 0` with no integer `first` to `first: 0` before anything slices, on the planned window and the per-parent pipeline, offset and keyset alike, so the planner windows it exactly as it windows `first: 0`.
 
 Rationale companion — this Decision's justification and its rejected alternatives: [Decision 5][rationale-d5].
 

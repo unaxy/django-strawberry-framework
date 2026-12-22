@@ -109,6 +109,7 @@ from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
 from graphql_client import post_graphql_raw as _post_graphql_raw
 from strawberry import relay
+from strawberry.relay.utils import SliceMetadata
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoMutation
@@ -117,6 +118,7 @@ from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.permissions import _GATE_ASYNC_RECOURSE
 from tests._idioms import NULL_IS_PRIVATE_ERROR
+from tests._info import unread_info
 
 #: Settings that open the spec-048 error policy's pass-through gate for ONE live
 #: request. ``settings.DEBUG`` is the gate, and on this tier it is the only
@@ -3900,10 +3902,10 @@ def test_products_categories_items_connection_fixed_query_count(seed_count: int)
 
 
 # ``after`` + ``before`` on the windowed nested ``itemsConnection``. An INVERTED
-# range (``before`` at or before ``after``) makes ``SliceMetadata`` yield a
-# NEGATIVE ``expected`` (``start > end``). ``utils/connections.py``'s
-# ``derive_connection_window_bounds`` must reject that shape as
-# ``UnwindowableConnection`` (fall back per-parent), so the optimizer-on page
+# range (``before`` at or before ``after``) is an empty slice no SQL window
+# states. ``utils/connections.py``'s ``derive_connection_window_bounds`` must
+# reject that shape as ``UnwindowableConnection`` (fall back per-parent), so the
+# optimizer-on page
 # is the empty page the per-parent ``ListConnection`` serves - optimizer-on /
 # optimizer-off cursor parity. ``window_range_plan`` raises on a negative limit
 # rather than reading it as "no upper bound".
@@ -3939,10 +3941,10 @@ def _items_connection_page(category_name: str, variables: dict[str, object]) -> 
 def test_products_items_connection_inverted_after_before_window_is_empty() -> None:
     """An inverted ``after`` + ``before`` nested window serves the empty page.
 
-    With ``before`` resolving at or before ``after`` the range is empty (a
-    negative ``expected`` count), so the
-    per-parent ``ListConnection`` serves ``edges: []`` with
-    ``hasPreviousPage = start > 0`` and ``hasNextPage = False``.
+    With ``before`` resolving at or before ``after`` the range is empty, so the
+    per-parent ``ListConnection`` serves ``edges: []`` with ``hasNextPage = False``
+    and ``hasPreviousPage`` as the installed engine reads the interval's start
+    (``True`` before strawberry-graphql 0.345.3, ``False`` from it on).
     ``derive_connection_window_bounds`` rejects the shape as
     ``UnwindowableConnection``, so the windowed and non-windowed paths agree on
     the empty page.
@@ -3965,10 +3967,17 @@ def test_products_items_connection_inverted_after_before_window_is_empty() -> No
         category.name,
         {"after": cursors[3], "before": cursors[2]},
     )
+    engine_slice = SliceMetadata.from_arguments(
+        unread_info(),
+        before=str(cursors[2]),
+        after=str(cursors[3]),
+        max_results=100,
+    )
+    has_previous = engine_slice.start > 0
     assert json_at(inverted, "edges") == []
     assert json_at(inverted, "pageInfo") == {
         "hasNextPage": False,
-        "hasPreviousPage": True,  # start (=4) > 0
+        "hasPreviousPage": has_previous,
         "startCursor": None,
         "endCursor": None,
     }
@@ -3980,7 +3989,7 @@ def test_products_items_connection_inverted_after_before_window_is_empty() -> No
     )
     assert json_at(inverted_last, "edges") == []
     assert json_at(inverted_last, "pageInfo", "hasNextPage") is False
-    assert json_at(inverted_last, "pageInfo", "hasPreviousPage") is True
+    assert json_at(inverted_last, "pageInfo", "hasPreviousPage") is has_previous
 
     # A NON-inverted ``before``-capped window still windows correctly (guards the
     # rejection against over-reaching): ``after`` index 1, ``before`` index 4 -> the

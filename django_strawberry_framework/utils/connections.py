@@ -207,10 +207,11 @@ def page_arguments(
 ) -> tuple[_FirstT | int, _LastT | None]:
     """Return the ``(first, last)`` every connection page is sliced with, offset and keyset alike.
 
-    ``last: 0`` with no ``int`` ``first`` is the ``first: 0`` page (Strawberry would slice
-    ``edges[-0:]``, the whole list). ``SliceMetadata`` applies its default page only when no
-    ``before`` cursor set ``end``; with neither page argument an ``int``, the page is
-    ``first = cap`` (graphene-django's rule), so every page is bounded by ``cap``.
+    ``last: 0`` with no ``int`` ``first`` is the ``first: 0`` page (before strawberry-graphql
+    0.343.1 the engine slices ``edges[-0:]``, the whole list). Before 0.343.2 ``SliceMetadata``
+    applies its default page only when no ``before`` cursor set ``end``; with neither page
+    argument an ``int``, the page is ``first = cap`` (graphene-django's rule), so every page is
+    bounded by ``cap``.
     """
     if last == 0 and not isinstance(first, int):
         return 0, None
@@ -655,10 +656,10 @@ def decode_offset_cursor(
     entries: the window derivation (``derive_connection_window_bounds``, at plan
     and resolve time) and the non-window slicing tail
     (``connection.py::_consume_fallback``) every other offset source reaches.
-    Strawberry's ``SliceMetadata.from_arguments`` checks only the prefix and runs
-    the payload through ``int()``, so a correctly prefixed negative index would
-    reach Python slicing (which wraps), ``islice`` or Django's ``QuerySet``
-    slicing (each with its own error text) as a position.
+    Before strawberry-graphql 0.343.2 ``SliceMetadata.from_arguments`` checks only
+    the prefix and runs the payload through ``int()``, so a correctly prefixed
+    negative index would reach Python slicing (which wraps), ``islice`` or Django's
+    ``QuerySet`` slicing (each with its own error text) as a position.
 
     Returns ``None`` when the cursor is absent by the engine's truthiness (``None``, ``""``, or a
     falsy sentinel such as ``UNSET``): ``SliceMetadata`` reads ``if after:``, so an empty string
@@ -672,7 +673,7 @@ def decode_offset_cursor(
     no Python sequence is longer than ``sys.maxsize``, ``SliceMetadata`` reserves ``sys.maxsize``
     as its unbounded-end sentinel, and ``after`` adds one, so ``sys.maxsize - 1`` is the last index
     whose start still fits a 64-bit SQL ``OFFSET`` (an ordinary past-the-end page under every page
-    argument: ``offset_engine_arguments`` keeps a forward page's end below that sentinel). The
+    argument: ``offset_engine_arguments`` keeps the cursors and the page's end in the engine's range). The
     pattern, which bounds the length too, is checked before ``int()`` runs, so ``int()`` is handed only ASCII
     digits it accepts and an arbitrarily long digit string is never converted: no undecodable
     payload escapes as ``ValueError``. Any other value raises ``PaginationArgumentError`` with
@@ -766,14 +767,15 @@ def derive_connection_window_bounds(
     so a negative or non-canonical index raises ``PaginationArgumentError``
     (malformed pagination) and ``start`` / ``end`` are never negative. Strawberry's metadata
     is a Python slice, so only a non-inverted interval can be translated to SQL
-    row numbers. An inverted ``after`` + ``before`` interval has a negative
-    ``expected`` and means an empty Python slice, not an unbounded SQL tail, so it
-    falls back per parent under spec-033 Decision 5.
+    row numbers. An inverted ``after`` + ``before`` interval means an empty Python
+    slice, not an unbounded SQL tail or a ``first: 0`` page, so it falls back per
+    parent under spec-033 Decision 5. The engine reports it as a negative
+    ``expected``, or from strawberry-graphql 0.345.3 on as the slice ``0:0``.
     """
     guard_first_and_last(first, last, info=info)
     effective_max_results = resolve_relay_max_results(info, max_results)
     first, last = page_arguments(first, last, cap=effective_max_results)
-    engine_after, first = offset_engine_arguments(
+    engine_before, engine_after, first = offset_engine_arguments(
         before=before,
         after=after,
         first=first,
@@ -786,7 +788,7 @@ def derive_connection_window_bounds(
         # The engine reads ``info`` only to find a cap when ``max_results`` is
         # ``None``, and ``effective_max_results`` is always an ``int``.
         cast("Info[object, object]", info),
-        before=before,
+        before=engine_before,
         after=engine_after,
         first=first,
         last=last,
@@ -806,9 +808,13 @@ def derive_connection_window_bounds(
         # Offset-bearing backward window: the reversed window's whole-partition
         # row numbering cannot honor the ``after`` offset (spec-033 Decision 5).
         raise UnwindowableConnection
-    if slice_meta.expected is not None and slice_meta.expected < 0:
+    if slice_meta.expected is not None and (
+        slice_meta.expected < 0 or (after_supplied and slice_meta.start == 0)
+    ):
         # SQL row numbers cannot reproduce an inverted Python slice. Fall back
-        # instead of approximating it as an unbounded forward tail.
+        # instead of approximating it as an unbounded forward tail or, where the
+        # engine empties it to ``0:0``, as the ``first: 0`` page: a page after a
+        # cursor starts at 1 or later.
         raise UnwindowableConnection
     limit = last if reverse else slice_meta.expected
     return ConnectionWindowBounds(slice_meta.start, limit, reverse)
@@ -851,6 +857,10 @@ def assert_relay_pagination_bound(
 #: ``OFFSET``, inside 64 bits.
 _OFFSET_PAGE_END_CEILING = sys.maxsize - 1
 
+#: The largest cursor index the engine takes: from strawberry-graphql 0.343.2 on
+#: ``SliceMetadata`` refuses a greater one (``strawberry/relay/utils.py::_MAX_CURSOR_OFFSET``).
+_ENGINE_CURSOR_CEILING = sys.maxsize // 2
+
 
 def offset_engine_arguments(
     *,
@@ -861,8 +871,8 @@ def offset_engine_arguments(
     cap: int,
     prefix: str,
     info: EitherInfo | None = None,
-) -> tuple[str | None, _FirstT | int]:
-    """Validate an offset page and return the ``(after, first)`` the engine is handed.
+) -> tuple[str | None, str | None, _FirstT | int]:
+    """Validate an offset page and return the ``(before, after, first)`` the engine is handed.
 
     The one owner of the arguments both offset slicers pass to Strawberry: the
     window derivation (``derive_connection_window_bounds``, at plan and resolve
@@ -885,33 +895,28 @@ def offset_engine_arguments(
     and ``ListConnection`` without a ``try``: anything they still raise comes
     from the source or the rows, not from the client's arguments.
 
-    Then a forward page (an ``int`` ``first`` and no ``before`` bound) whose end
-    ``start + first`` passes ``_OFFSET_PAGE_END_CEILING`` is handed as the page
-    that ends there:
-    ``first`` is the rows left below the ceiling, and a ``start`` past it (the
-    largest index's) is moved onto it with ``after`` re-minted to match. No
-    node source holds ``sys.maxsize - 1`` rows (a list of nodes is bounded by
-    the address space, a table by its 64-bit ``OFFSET``), so the rows, cursors
-    and page flags are the requested page's, ``hasPreviousPage`` included.
-    Every other page is returned unchanged, so its ``start`` and its engine
-    arithmetic are the client's own: with a ``before`` bound the engine ends the
-    page at the smaller of ``before`` and ``start + first``, and
-    ``decode_offset_cursor`` accepts no ``before`` past the ceiling; a
-    ``last``-only page reaches the sentinel by design, with its ``last`` set.
+    Then a cursor past ``_ENGINE_CURSOR_CEILING`` is re-minted at it, and a forward
+    page (an ``int`` ``first`` and no ``before`` bound) whose end ``start + first``
+    passes ``_OFFSET_PAGE_END_CEILING`` keeps only the rows below that end. No node
+    source holds ``sys.maxsize // 2`` rows (a list of nodes is bounded by the
+    address space), so the rows, cursors and page flags are the requested page's,
+    ``hasPreviousPage`` included. With a ``before`` bound the engine ends the page at
+    the smaller of ``before`` and ``start + first``; a ``last``-only page reaches the
+    sentinel by design, with its ``last`` set.
     """
     position = decode_offset_cursor(after, argument="after", prefix=prefix, info=info)
-    _ = decode_offset_cursor(before, argument="before", prefix=prefix, info=info)
+    bound = decode_offset_cursor(before, argument="before", prefix=prefix, info=info)
     assert_relay_pagination_bound("first", first, cap=cap, info=info)
     assert_relay_pagination_bound("last", last, cap=cap, info=info)
+    if bound is not None:
+        before = to_base64(prefix, min(bound, _ENGINE_CURSOR_CEILING))
+    if position is not None:
+        position = min(position, _ENGINE_CURSOR_CEILING)
+        after = to_base64(prefix, position)
     if before or not isinstance(first, int):
-        return after, first
+        return before, after, first
     start = 0 if position is None else position + 1
-    if start + first <= _OFFSET_PAGE_END_CEILING:
-        return after, first
-    if start > _OFFSET_PAGE_END_CEILING:
-        start = _OFFSET_PAGE_END_CEILING
-        after = to_base64(prefix, start - 1)
-    return after, _OFFSET_PAGE_END_CEILING - start
+    return before, after, min(first, _OFFSET_PAGE_END_CEILING - start)
 
 
 def resolve_relay_max_results(info: EitherInfo | None, max_results: int | None) -> int:

@@ -7274,7 +7274,7 @@ class _MountedHandler(Protocol):
 def _mounted_handler(handler_class: type[_MountedHandler], websocket: object) -> _MountedHandler:
     """Instantiate one generated handler class against a scripted websocket."""
     kwargs: dict[str, object] = {
-        "view": SimpleNamespace(),
+        "view": SimpleNamespace(connection_init_wait_timeout=None),
         "websocket": websocket,
         "context": {},
         "root_value": None,
