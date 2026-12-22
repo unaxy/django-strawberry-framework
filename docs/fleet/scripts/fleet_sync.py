@@ -235,7 +235,9 @@ two other machines hold is reported, for their own runs)
     Deletions: a replica is removed only by a tombstone its home (or a later home
     of it, above) left for the replica's own identity, so a later copy reusing the
     name is never removed by an older one's tombstone; a tombstone saying
-    ``--drop-saves`` drops the replica's pins under the name with it. A home that
+    ``--drop-saves`` drops the replica's pins under the name with it. Any peer may
+    carry that tombstone: the home need not be in the pair, so a removal also reaches
+    a machine that meets only others. A home that
     lacks the copy and left no such tombstone (its ``.work/`` wiped, lost or
     restored from an old backup) removed nothing:
     the replica, maybe the last copy, is kept and reported (``handoff <name>`` to

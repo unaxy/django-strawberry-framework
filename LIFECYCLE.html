@@ -556,7 +556,7 @@ const LIFECYCLE_DATA = {
               detail: "get_queryset (+ apply_cascade_permissions) answers \"may this actor SEE this row\" — for queries and for the update/delete locate. Hidden row ≡ not-found (no existence leak).",
               module: "types/base.py::get_queryset" },
             { title: "Writes — model permissions", kind: "gate",
-              detail: "DjangoModelPermission maps create/update/delete → add/change/delete perms via user.has_perm. Anonymous holds no perms → denied by default. Can-view is never can-write.",
+              detail: "DjangoModelPermission maps create/update/delete → add/change/delete perms via user.has_perm. Anonymous is denied before has_perm is asked. Can-view is never can-write.",
               module: "mutations/permissions.py::DjangoModelPermission",
               errors: ["GraphQLError — write denied"] },
             { title: "Net effect", kind: "result",

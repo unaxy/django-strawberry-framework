@@ -713,6 +713,24 @@ def test_a_handoff_chain_reaches_a_replica_whose_machine_missed_a_handoff(fleet:
     assert _note(copy)["home"] == "c"
 
 
+def test_a_homes_tombstone_removes_a_replica_through_a_peer_that_is_not_the_home(
+    fleet: Fleet,
+) -> None:
+    """The home ``a`` met ``c`` alone after its ``rm``: ``c`` carries the removal to ``b``."""
+    repo_c = fleet.machine("c")
+    _age(_new())
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    assert work.main(["rm", NAME]) == 0
+    assert fleet.run("sync", "--copy", NAME, "--machine", "c")[0] == 0
+    (record,) = work.tombstones(repo_c)
+    assert (record.home, record.removed_by) == ("a", "a")
+    assert set(work.discover(fleet.repo_b)) == {NAME}
+    with fleet.running_on("b"):
+        code, document = fleet.run("sync", "--copy", NAME, "--machine", "c")
+    assert code == 0, document
+    assert set(work.discover(fleet.repo_b)) == set()
+
+
 def test_the_new_homes_tombstone_removes_a_replica_whose_machine_missed_the_handoff(
     fleet: Fleet,
 ) -> None:
