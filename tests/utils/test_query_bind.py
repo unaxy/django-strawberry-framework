@@ -32,7 +32,6 @@ from apps.scalars.models import OverrideSpecimen, ScalarSpecimen
 from django.core.exceptions import ValidationError
 from django.db import connections, models
 from django.db.backends.base.operations import BaseDatabaseOperations
-from django.db.models.expressions import Combinable
 from django.db.models.lookups import BuiltinLookup
 from django.test.utils import register_lookup
 from typing_extensions import override
@@ -432,11 +431,11 @@ def test_psycopg2_list_parameter_selects_no_array_type(monkeypatch: pytest.Monke
 class _DatedSequence(models.Model):
     """``seq`` is unique per ``pub`` date; never saved or queried."""
 
-    seq: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField(
+    seq: models.IntegerField[float | int | str, int] = models.IntegerField(
         unique_for_date="pub",
     )
     pub: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = models.DateTimeField()
 

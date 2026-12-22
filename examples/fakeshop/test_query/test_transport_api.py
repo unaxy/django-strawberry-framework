@@ -107,7 +107,12 @@ from typing_extensions import TypedDict, Unpack, override
 from django_strawberry_framework import DjangoSchema, strawberry_config
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.middleware.request_body import _package_view_instance
-from django_strawberry_framework.utils._narrowing import call_method, require_instance
+from django_strawberry_framework.utils._narrowing import (
+    call_method,
+    is_awaitable,
+    require_instance,
+)
+from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.views import (
     _BODY_LIMIT_REASON,
     AsyncDjangoGraphQLView,
@@ -770,7 +775,9 @@ def _asgi_post(
         sent.append(message)
 
     async def drive() -> None:
-        await handler(scope, receive, send)
+        pending_reply = object_result(handler, scope, receive, send)
+        assert is_awaitable(pending_reply)
+        await pending_reply
 
     asyncio.run(drive())
 

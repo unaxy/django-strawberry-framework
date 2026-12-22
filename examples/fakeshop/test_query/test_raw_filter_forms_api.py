@@ -3139,7 +3139,7 @@ def test_raw_tuple_membership_text_is_refused_before_element_clean(
 class _RawElapsedProbe(Model):
     """A duration column on a consumer model; the temporary real table exists only for its rows."""
 
-    elapsed: DurationField[object, datetime.timedelta] = DurationField()
+    elapsed: DurationField[str | datetime.timedelta, datetime.timedelta] = DurationField()
 
     class Meta:
         managed = False

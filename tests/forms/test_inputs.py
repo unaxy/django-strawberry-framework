@@ -58,7 +58,6 @@ from apps.scalars import models as scalar_models
 from django import forms
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
-from django.db.models.expressions import Combinable
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from strawberry.types.base import StrawberryList, get_object_definition
@@ -490,11 +489,11 @@ def test_partial_input_leaves_out_every_composite_key_member_the_create_input_ca
 class _FrozenKeyRow(models.Model):
     """An unmanaged owner of an ``editable=False`` text primary key ``code``."""
 
-    code: models.TextField[str | Combinable, str] = models.TextField(
+    code: models.TextField[str, str] = models.TextField(
         primary_key=True,
         editable=False,
     )
-    name: models.TextField[str | Combinable, str] = models.TextField()
+    name: models.TextField[str, str] = models.TextField()
 
     class Meta:
         managed = False
@@ -1928,7 +1927,7 @@ class _TaggedBook(models.Model):
 class _GroupedBook(models.Model):
     """An unmanaged owner of a ``status`` column declaring Django's grouped-choices form."""
 
-    status: models.CharField[str | int | Combinable, str] = models.CharField(
+    status: models.CharField[str | int, str] = models.CharField(
         max_length=4,
         choices=[("Shelf", [("a", "A"), ("b", "B")]), ("Desk", [("c", "C")])],
     )
@@ -1943,12 +1942,10 @@ class _PickedShelfNote(models.Model):
 
     # DO_NOTHING, not CASCADE: this unmanaged model has no table, so a cascade would make
     # every Shelf delete in the session query a missing table.
-    shelf: models.ForeignKey[library_models.Shelf | Combinable, library_models.Shelf] = (
-        models.ForeignKey(
-            library_models.Shelf,
-            on_delete=models.DO_NOTHING,
-            choices=[(1, "First"), (2, "Second")],
-        )
+    shelf: models.ForeignKey[library_models.Shelf, library_models.Shelf] = models.ForeignKey(
+        library_models.Shelf,
+        on_delete=models.DO_NOTHING,
+        choices=[(1, "First"), (2, "Second")],
     )
 
     class Meta:
@@ -2960,12 +2957,12 @@ class _KeyedRow(models.Model):
     and ``partial_code`` only where ``live`` is set, so neither names one row.
     """
 
-    together_code: models.TextField[str | Combinable, str] = models.TextField()
-    constraint_code: models.TextField[str | Combinable, str] = models.TextField()
-    pair_left: models.TextField[str | Combinable, str] = models.TextField()
-    pair_right: models.TextField[str | Combinable, str] = models.TextField()
-    partial_code: models.TextField[str | Combinable, str] = models.TextField()
-    live: models.BooleanField[bool | Combinable, bool] = models.BooleanField()
+    together_code: models.TextField[str, str] = models.TextField()
+    constraint_code: models.TextField[str, str] = models.TextField()
+    pair_left: models.TextField[str, str] = models.TextField()
+    pair_right: models.TextField[str, str] = models.TextField()
+    partial_code: models.TextField[str, str] = models.TextField()
+    live: models.BooleanField[bool, bool] = models.BooleanField()
 
     class Meta:
         managed = False

@@ -89,8 +89,6 @@ from tests._relation_fixtures import _RpUnmanagedProductsModel as _OtUnmanagedMo
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from django.db.models.expressions import Combinable
-
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
 _M = TypeVar("_M", bound=models.Model)
@@ -98,8 +96,8 @@ _M = TypeVar("_M", bound=models.Model)
 if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")

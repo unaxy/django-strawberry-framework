@@ -22,11 +22,9 @@ from django.db import models
 from django.db.backends.base.base import BaseDatabaseWrapper
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 class SpParent(models.Model):
@@ -54,7 +52,7 @@ class SpGenre(models.Model):
 class SpCard(models.Model):
     """A one-to-one child reached as ``parent.card`` and queried as ``cards``."""
 
-    parent: models.OneToOneField[SpParent | Combinable, SpParent] = models.OneToOneField(
+    parent: models.OneToOneField[SpParent, SpParent] = models.OneToOneField(
         SpParent,
         on_delete=models.CASCADE,
         related_name="card",
@@ -75,7 +73,7 @@ class SpCard(models.Model):
 class SpBadge(models.Model):
     """A one-to-one child whose accessor and query name are both ``badge``."""
 
-    parent: models.OneToOneField[SpParent | Combinable, SpParent] = models.OneToOneField(
+    parent: models.OneToOneField[SpParent, SpParent] = models.OneToOneField(
         SpParent,
         on_delete=models.CASCADE,
         related_name="badge",

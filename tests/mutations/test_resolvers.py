@@ -141,14 +141,12 @@ from tests._relation_fixtures import _RpUnmanagedProductsModel as _UnmanagedProd
 from tests.optimizer import _link_models
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
-    _DecimalSet: TypeAlias = str | float | Decimal | Combinable
+    _Bool: TypeAlias = models.BooleanField[bool, bool]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _Text: TypeAlias = models.TextField[str, str]
+    _DecimalSet: TypeAlias = str | float | Decimal
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -491,8 +489,8 @@ class LinkedDesk(LinkedVenue):
     ``double_seats`` a generated column. No fakeshop model has either shape.
     """
 
-    desk_id: models.AutoField[int | str | Combinable, int] = models.AutoField(primary_key=True)
-    venue: models.OneToOneField[LinkedVenue | Combinable, LinkedVenue] = models.OneToOneField(
+    desk_id: models.AutoField[int | str, int] = models.AutoField(primary_key=True)
+    venue: models.OneToOneField[LinkedVenue, LinkedVenue] = models.OneToOneField(
         LinkedVenue,
         on_delete=models.CASCADE,
         parent_link=True,
@@ -1052,8 +1050,11 @@ class UqRootPerA(_UqColumns):
     ``pk`` resolves to ``id``, the name the ``validate_constraints`` exclude carries.
     """
 
-    parent: models.ForeignKey[UqRootPerA | Combinable | None, UqRootPerA | None] = (
-        models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE)
+    parent: models.ForeignKey[UqRootPerA | None, UqRootPerA | None] = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
     )
 
     class Meta(_UqColumns.Meta):
@@ -1211,7 +1212,7 @@ class UqDated(_UnmanagedProductsModel):
 
     a: _Text = models.TextField(blank=True, default="")
     slug: _Text = models.TextField(unique_for_date="pub")
-    pub: models.DateField[str | datetime.date | Combinable, datetime.date] = models.DateField()
+    pub: models.DateField[str | datetime.date, datetime.date] = models.DateField()
 
 
 def _write_row(
@@ -3857,7 +3858,7 @@ def test_to_field_through_m2m_input_sets_the_key_its_through_rows_store() -> Non
 class SpelledDecimalTarget(models.Model):
     """A relation target keyed by a ``DecimalField`` without ``max_digits``."""
 
-    code: models.DecimalField[str | float | Decimal | Combinable, Decimal] = models.DecimalField(
+    code: models.DecimalField[str | float | Decimal, Decimal] = models.DecimalField(
         primary_key=True,
         max_digits=None,
         decimal_places=None,
@@ -3873,7 +3874,7 @@ class SpelledStampTarget(models.Model):
     """A relation target keyed by an aware ``DateTimeField``."""
 
     stamp: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = models.DateTimeField(primary_key=True)
 
@@ -3888,7 +3889,7 @@ class SpelledDecimalOwner(models.Model):
 
     name: _Text = models.TextField()
     decimal_target: models.ForeignKey[
-        SpelledDecimalTarget | Combinable | None,
+        SpelledDecimalTarget | None,
         SpelledDecimalTarget | None,
     ] = models.ForeignKey(
         SpelledDecimalTarget,
@@ -3916,7 +3917,7 @@ class SpelledStampOwner(models.Model):
 
     name: _Text = models.TextField()
     stamp_target: models.ForeignKey[
-        SpelledStampTarget | Combinable | None,
+        SpelledStampTarget | None,
         SpelledStampTarget | None,
     ] = models.ForeignKey(
         SpelledStampTarget,
@@ -4099,14 +4100,17 @@ class UnboundedAmount(models.Model):
     a field subclass whose ``to_python`` rounds to cents.
     """
 
-    amount: models.DecimalField[str | float | Decimal | Combinable, Decimal] = models.DecimalField(
+    amount: models.DecimalField[str | float | Decimal, Decimal] = models.DecimalField(
         max_digits=None,
         decimal_places=None,
     )
-    spare: models.DecimalField[str | float | Decimal | Combinable | None, Decimal | None] = (
-        models.DecimalField(max_digits=None, decimal_places=None, null=True, blank=True)
+    spare: models.DecimalField[str | float | Decimal | None, Decimal | None] = models.DecimalField(
+        max_digits=None,
+        decimal_places=None,
+        null=True,
+        blank=True,
     )
-    priced: models.DecimalField[str | float | Decimal | Combinable | None, Decimal | None] = (
+    priced: models.DecimalField[str | float | Decimal | None, Decimal | None] = (
         models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     )
     capped: models.DecimalField[_DecimalSet | None, Decimal | None] = models.DecimalField(
@@ -4405,14 +4409,20 @@ class CleanedStamp(models.Model):
     scalar Django's own ``clean_fields()`` parses.
     """
 
-    label: models.TextField[str | Combinable, str] = models.TextField()
-    day: models.DateField[str | datetime.date | Combinable | None, datetime.date | None] = (
-        models.DateField(null=True, blank=True, unique=True)
+    label: models.TextField[str, str] = models.TextField()
+    day: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
+        null=True,
+        blank=True,
+        unique=True,
     )
-    noted: models.DateField[str | datetime.date | Combinable | None, datetime.date | None] = (
-        models.DateField(null=True, blank=True)
+    noted: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
+        null=True,
+        blank=True,
     )
-    span: models.DurationField[object, datetime.timedelta | None] = models.DurationField(
+    span: models.DurationField[
+        str | datetime.timedelta | None,
+        datetime.timedelta | None,
+    ] = models.DurationField(
         null=True,
         blank=True,
     )
@@ -4625,7 +4635,7 @@ class DayStampedSlug(_UnmanagedProductsModel):
     """``slug`` is unique per ``day``, a ``DateField``: Django's year lookup binds dates."""
 
     slug: _Text = models.TextField(unique_for_date="day")
-    day: models.DateField[str | datetime.date | Combinable, datetime.date] = models.DateField()
+    day: models.DateField[str | datetime.date, datetime.date] = models.DateField()
 
 
 class CheckedStampedSlug(_UnmanagedProductsModel):
@@ -4633,7 +4643,7 @@ class CheckedStampedSlug(_UnmanagedProductsModel):
 
     slug: _Text = models.TextField(unique_for_date="pub")
     pub: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = models.DateTimeField()
 

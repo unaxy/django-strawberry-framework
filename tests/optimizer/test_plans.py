@@ -20,7 +20,6 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models import F, FilteredRelation, Model, OrderBy, Prefetch, Q, QuerySet
-from django.db.models.expressions import Combinable
 from django.db.models.functions import Lower
 from django.test.utils import isolate_apps
 from typing_extensions import override
@@ -1615,7 +1614,7 @@ def test_apply_projection_leaves_a_filtered_relation_join_alone() -> None:
     assert "public_item" in str(applied.query)
 
 
-class _RenamedKeyFK(models.ForeignKey[ContentType | Combinable, ContentType]):
+class _RenamedKeyFK(models.ForeignKey[ContentType, ContentType]):
     """A content-type key whose column attribute is ``<name>_ref``, not ``<name>_id``."""
 
     @override
@@ -1635,7 +1634,7 @@ def test_apply_projection_keeps_a_generic_foreign_key_carrier_by_its_key_attname
 
     class _RenamedTag(models.Model):
         ct: _RenamedKeyFK = _RenamedKeyFK(ContentType, on_delete=models.CASCADE, related_name="+")
-        obj_id: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField()
+        obj_id: models.IntegerField[float | int | str, int] = models.IntegerField()
         target: GenericForeignKey = GenericForeignKey("ct", "obj_id")
 
         class Meta:

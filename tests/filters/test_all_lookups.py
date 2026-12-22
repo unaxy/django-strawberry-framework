@@ -32,6 +32,7 @@ from django.db.models import lookups as model_lookups
 from django.test.utils import register_lookup
 from django_filters import CharFilter
 from django_filters.filterset import UnknownFieldBehavior
+from typing_extensions import Never
 
 from django_strawberry_framework.filters import ArrayFilter, FilterSet, ListFilter
 from django_strawberry_framework.filters.base import EnumChoiceFilter, TextPatternFilter
@@ -60,7 +61,7 @@ _TEXT_PATTERN_LOOKUPS = frozenset(
     },
 )
 
-_CORE_RANGE_OPERAND_FIELDS: tuple[type[models.Field[object, object]], ...] = (
+_CORE_RANGE_OPERAND_FIELDS: tuple[type[models.Field[Never, object]], ...] = (
     models.IntegerField,
     models.BigIntegerField,
     models.BigAutoField,
@@ -73,7 +74,7 @@ _CORE_RANGE_OPERAND_FIELDS: tuple[type[models.Field[object, object]], ...] = (
 
 @pytest.mark.parametrize("field_class", _CORE_RANGE_OPERAND_FIELDS)
 def test_core_field_omits_registered_range_contained_by(
-    field_class: type[models.Field[object, object]],
+    field_class: type[models.Field[Never, object]],
 ) -> None:
     """``contained_by`` is registered on the core field yet absent from its ``"__all__"`` set."""
     pytest.importorskip("django.contrib.postgres.fields")
@@ -269,7 +270,7 @@ class _ConsumerCharField(models.CharField[str, str]):
     """A consumer subclass of a text column: still text by its MRO."""
 
 
-_NON_TEXT_FIELDS: tuple[type[models.Field[object, object]], ...] = (
+_NON_TEXT_FIELDS: tuple[type[models.Field[Never, object]], ...] = (
     models.DateField,
     models.DateTimeField,
     models.TimeField,
@@ -284,7 +285,7 @@ _NON_TEXT_FIELDS: tuple[type[models.Field[object, object]], ...] = (
     models.UUIDField,
 )
 
-_TEXT_FIELDS: tuple[type[models.Field[object, object]], ...] = (
+_TEXT_FIELDS: tuple[type[models.Field[Never, object]], ...] = (
     models.CharField,
     models.TextField,
     models.SlugField,
@@ -301,7 +302,7 @@ _TEXT_FIELDS: tuple[type[models.Field[object, object]], ...] = (
     ids=[field_class.__name__ for field_class in _NON_TEXT_FIELDS],
 )
 def test_non_text_column_withholds_every_text_pattern_lookup(
-    field_class: type[models.Field[object, object]],
+    field_class: type[models.Field[Never, object]],
 ) -> None:
     """Registered on the column, the nine text-pattern lookups stay out of its ``"__all__"`` set."""
     field = field_class()
@@ -326,7 +327,7 @@ def test_non_text_column_withholds_every_text_pattern_lookup(
     ids=[field_class.__name__ for field_class in _TEXT_FIELDS],
 )
 def test_text_column_keeps_every_text_pattern_lookup(
-    field_class: type[models.Field[object, object]],
+    field_class: type[models.Field[Never, object]],
 ) -> None:
     """A column whose default filter is ``CharFilter`` publishes all nine text-pattern lookups."""
     assert set(_lookups_for_field(field_class())) >= _TEXT_PATTERN_LOOKUPS

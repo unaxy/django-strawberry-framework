@@ -31,19 +31,17 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from tests._idioms import saved_pk
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
     _M = TypeVar("_M", bound=models.Model)
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _Auto: TypeAlias = models.AutoField[Combinable | int | str, int]
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _NullInt: TypeAlias = models.IntegerField[float | int | str | Combinable | None, int | None]
-    _NullText: TypeAlias = models.TextField[str | Combinable | None, str | None]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Auto: TypeAlias = models.AutoField[int | str, int]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _NullInt: TypeAlias = models.IntegerField[float | int | str | None, int | None]
+    _NullText: TypeAlias = models.TextField[str | None, str | None]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 class LnkParent(models.Model):

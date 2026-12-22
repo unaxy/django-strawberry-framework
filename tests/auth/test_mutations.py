@@ -140,16 +140,14 @@ from tests.auth._helpers import _drain_until, _session_request
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from django.db.models.expressions import Combinable
-
     from django_strawberry_framework.auth.mutations import _RegisterDecoded
     from django_strawberry_framework.utils.errors import FieldError
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Char: TypeAlias = djmodels.CharField[str | int | Combinable, str]
-    _Bool: TypeAlias = djmodels.BooleanField[bool | Combinable, bool]
-    _Email: TypeAlias = djmodels.EmailField[str | Combinable, str]
+    _Char: TypeAlias = djmodels.CharField[str | int, str]
+    _Bool: TypeAlias = djmodels.BooleanField[bool, bool]
+    _Email: TypeAlias = djmodels.EmailField[str, str]
 
 
 @runtime_checkable

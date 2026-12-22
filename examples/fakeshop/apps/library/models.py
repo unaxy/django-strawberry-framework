@@ -14,7 +14,6 @@ from typing_extensions import Self, override
 if TYPE_CHECKING:
     from datetime import date
 
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import (
         ManyRelatedManager,
         RelatedManager,
@@ -26,26 +25,26 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _BigInt: TypeAlias = models.BigIntegerField[float | int | str | Combinable, int]
-    _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
-    _Char: TypeAlias = models.CharField[str | int | Combinable, str]
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _NullDate: TypeAlias = models.DateField[str | date | Combinable | None, date | None]
-    _NullFK: TypeAlias = models.ForeignKey[_M | Combinable | None, _M | None]
+    _BigInt: TypeAlias = models.BigIntegerField[float | int | str, int]
+    _Bool: TypeAlias = models.BooleanField[bool, bool]
+    _Char: TypeAlias = models.CharField[str | int, str]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _NullDate: TypeAlias = models.DateField[str | date | None, date | None]
+    _NullFK: TypeAlias = models.ForeignKey[_M | None, _M | None]
     _NullPositiveInt: TypeAlias = models.PositiveIntegerField[
-        float | int | str | Combinable | None,
+        float | int | str | None,
         int | None,
     ]
-    _NullText: TypeAlias = models.TextField[str | Combinable | None, str | None]
-    _OneToOne: TypeAlias = models.OneToOneField[_M | Combinable, _M]
-    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str | Combinable, int]
+    _NullText: TypeAlias = models.TextField[str | None, str | None]
+    _OneToOne: TypeAlias = models.OneToOneField[_M, _M]
+    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str, int]
     _PositiveSmallInt: TypeAlias = models.PositiveSmallIntegerField[
-        float | int | str | Combinable,
+        float | int | str,
         int,
     ]
-    _Slug: TypeAlias = models.SlugField[str | int | Combinable, str]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Slug: TypeAlias = models.SlugField[str | int, str]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 class TaggedItem(models.Model):

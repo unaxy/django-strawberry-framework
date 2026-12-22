@@ -20,7 +20,6 @@ import strawberry
 from apps.scalars.models import ScalarSpecimen
 from django.db import connection
 from django.db.models import CharField, IntegerField, Model, QuerySet, TextField
-from django.db.models.expressions import Combinable
 from django.test.utils import isolate_apps
 from django_filters import Filter, NumberFilter
 from graphql_client import SchemaMount
@@ -170,12 +169,12 @@ def test_a_lookup_over_enum_member_choices_compares_each_members_stored_value(
     """
 
     class EnumChoiceSpecimen(Model):
-        label: TextField[str | Combinable, str] = TextField()
-        size: CharField[str | int | Combinable, str] = CharField(
+        label: TextField[str, str] = TextField()
+        size: CharField[str | int, str] = CharField(
             max_length=4,
             choices=[(m, m.name) for m in _EnumSize],
         )
-        rank: IntegerField[float | int | str | Combinable, int] = IntegerField(
+        rank: IntegerField[float | int | str, int] = IntegerField(
             choices=[(m, m.name) for m in _EnumRank],
         )
 

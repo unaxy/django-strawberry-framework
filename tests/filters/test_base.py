@@ -36,7 +36,6 @@ from django.db import DEFAULT_DB_ALIAS
 from django.db import connection as db_connection
 from django.db import models as db_models
 from django.db.models import Model, QuerySet
-from django.db.models.expressions import Combinable
 from django.forms import (
     CharField,
     DecimalField,
@@ -1635,11 +1634,11 @@ class _CodedOwner(db_models.Model):
     ``source_coded_targets`` through ``_SourceCodedLink`` (keyed to this owner by its ``code``).
     """
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    code: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField(
+    name: db_models.TextField[str, str] = db_models.TextField()
+    code: db_models.IntegerField[float | int | str, int] = db_models.IntegerField(
         unique=True,
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
     targets: db_models.ManyToManyField[_CodedTarget, _TargetCodedLink] = db_models.ManyToManyField(
         "_CodedTarget",
         through="_TargetCodedLink",
@@ -1662,11 +1661,11 @@ class _CodedOwner(db_models.Model):
 class _CodedTarget(db_models.Model):
     """A row carrying a unique ``code`` beside its primary key, reached by ``_CodedOwner`` rows."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    code: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField(
+    name: db_models.TextField[str, str] = db_models.TextField()
+    code: db_models.IntegerField[float | int | str, int] = db_models.IntegerField(
         unique=True,
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
 
     class Meta:
         managed = False
@@ -1677,12 +1676,12 @@ class _CodedTarget(db_models.Model):
 class _TargetCodedLink(db_models.Model):
     """The ``_CodedOwner.targets`` join row, keyed to the target by its ``code``."""
 
-    owner: db_models.ForeignKey[_CodedOwner | Combinable, _CodedOwner] = db_models.ForeignKey(
+    owner: db_models.ForeignKey[_CodedOwner, _CodedOwner] = db_models.ForeignKey(
         _CodedOwner,
         on_delete=db_models.CASCADE,
         related_name="+",
     )
-    target: db_models.ForeignKey[_CodedTarget | Combinable, _CodedTarget] = db_models.ForeignKey(
+    target: db_models.ForeignKey[_CodedTarget, _CodedTarget] = db_models.ForeignKey(
         _CodedTarget,
         on_delete=db_models.CASCADE,
         to_field="code",
@@ -1698,13 +1697,13 @@ class _TargetCodedLink(db_models.Model):
 class _SourceCodedLink(db_models.Model):
     """The ``_CodedOwner.source_coded_targets`` join row, keyed to the owner by its ``code``."""
 
-    owner: db_models.ForeignKey[_CodedOwner | Combinable, _CodedOwner] = db_models.ForeignKey(
+    owner: db_models.ForeignKey[_CodedOwner, _CodedOwner] = db_models.ForeignKey(
         _CodedOwner,
         on_delete=db_models.CASCADE,
         to_field="code",
         related_name="+",
     )
-    target: db_models.ForeignKey[_CodedTarget | Combinable, _CodedTarget] = db_models.ForeignKey(
+    target: db_models.ForeignKey[_CodedTarget, _CodedTarget] = db_models.ForeignKey(
         _CodedTarget,
         on_delete=db_models.CASCADE,
         related_name="+",
@@ -1776,8 +1775,8 @@ class _CompositeKeyed(db_models.Model):
     """A row keyed by a composite primary key, which Django names ``pk``."""
 
     pk = db_models.CompositePrimaryKey("left", "right")
-    left: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField()
-    right: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField()
+    left: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
+    right: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
 
     class Meta:
         managed = False
@@ -1959,14 +1958,14 @@ def test_filterset_model_field_keeps_django_filters_answer_on_a_path_the_walk_re
     """
 
     class _Tag(db_models.Model):
-        content_type: db_models.ForeignKey[ContentType | Combinable, ContentType] = (
-            db_models.ForeignKey(ContentType, on_delete=db_models.CASCADE, related_name="+")
+        content_type: db_models.ForeignKey[ContentType, ContentType] = db_models.ForeignKey(
+            ContentType,
+            on_delete=db_models.CASCADE,
+            related_name="+",
         )
-        object_id: db_models.IntegerField[float | int | str | Combinable, int] = (
-            db_models.IntegerField()
-        )
+        object_id: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
         content_object: GenericForeignKey = GenericForeignKey("content_type", "object_id")
-        unresolved: db_models.ForeignKey[Model | Combinable, Model] = db_models.ForeignKey(
+        unresolved: db_models.ForeignKey[Model, Model] = db_models.ForeignKey(
             "unregistered.NoSuchModel",
             on_delete=db_models.CASCADE,
             related_name="+",
@@ -2238,11 +2237,9 @@ def test_a_driver_free_array_member_keeps_upstreams_error_dict(
     patch_array_field(monkeypatch)
 
     class PricedShelf(db_models.Model):
-        price: db_models.DecimalField[str | float | Decimal | Combinable, Decimal] = (
-            db_models.DecimalField(
-                max_digits=8,
-                decimal_places=2,
-            )
+        price: db_models.DecimalField[str | float | Decimal, Decimal] = db_models.DecimalField(
+            max_digits=8,
+            decimal_places=2,
         )
         prices = FakeArrayField(db_models.DecimalField(max_digits=8, decimal_places=2))
 
@@ -4475,7 +4472,9 @@ _PAST_MICROSECONDS = "999999999 00:00:00"
 class _RawElapsedSpecimen(db_models.Model):
     """A duration column a raw driver filters; refused before any row SQL, so no table exists."""
 
-    elapsed: db_models.DurationField[object, datetime.timedelta] = db_models.DurationField()
+    elapsed: db_models.DurationField[str | datetime.timedelta, datetime.timedelta] = (
+        db_models.DurationField()
+    )
 
     class Meta:
         managed = False

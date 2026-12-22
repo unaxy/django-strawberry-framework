@@ -110,7 +110,6 @@ from django.db.models import (
     Transform,
 )
 from django.db.models import Field as ModelFieldClass
-from django.db.models.expressions import Combinable
 from django.db.models.functions import Abs
 from django.http import HttpRequest, QueryDict
 from django.test import override_settings
@@ -4847,7 +4846,7 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[Mod
     under ``isolate_apps("apps.scalars")``.
     """
 
-    class ComparisonField(BigIntegerField[float | int | str | Combinable, int]):
+    class ComparisonField(BigIntegerField[float | int | str, int]):
         @override
         def get_lookup(self, lookup_name: str) -> type[Lookup] | None:
             return None if lookup_name in refused else super().get_lookup(lookup_name)
@@ -4860,7 +4859,7 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[Mod
             super().__init__(expression, output_field=ComparisonField())
 
     column = (
-        BigIntegerField[float | int | str | Combinable, int](db_column="signed_big")
+        BigIntegerField[float | int | str, int](db_column="signed_big")
         if transformed
         else ComparisonField(db_column="signed_big")
     )
@@ -4868,8 +4867,8 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[Mod
         column.register_lookup(Magnitude)
 
     class ComparisonRow(Model):
-        label: TextField[str | Combinable, str] = TextField()
-        value: BigIntegerField[float | int | str | Combinable, int] = column
+        label: TextField[str, str] = TextField()
+        value: BigIntegerField[float | int | str, int] = column
 
         class Meta:
             app_label = "scalars"

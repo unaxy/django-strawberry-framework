@@ -43,7 +43,7 @@ import asyncio
 import re
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeVar
+from typing import TypeVar
 
 import pytest
 import strawberry
@@ -98,8 +98,6 @@ from django_strawberry_framework.utils.relations import is_model_class
 from tests._idioms import model_tables, respelled_filter, rows_node
 
 _M = TypeVar("_M", bound=Model)
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _CALLS: list[tuple[str, str, str]] = []
@@ -2152,20 +2150,14 @@ def _round_trip_source_models() -> dict[str, type[Model]]:
     class RoundTripCompositeBook(db_models.Model):
         """Both source key columns identify the row reached by the reverse shelf join."""
 
-        tenant: db_models.IntegerField["float | int | str | Combinable", int] = (
-            db_models.IntegerField()
-        )
-        sequence: db_models.IntegerField["float | int | str | Combinable", int] = (
-            db_models.IntegerField()
-        )
+        tenant: db_models.IntegerField["float | int | str", int] = db_models.IntegerField()
+        sequence: db_models.IntegerField["float | int | str", int] = db_models.IntegerField()
         pk = db_models.CompositePrimaryKey("tenant", "sequence")
-        title: db_models.TextField["str | Combinable", str] = db_models.TextField()
-        shelf: db_models.ForeignKey["models.Shelf | Combinable", models.Shelf] = (
-            db_models.ForeignKey(
-                models.Shelf,
-                related_name="round_trip_composite_books",
-                on_delete=db_models.CASCADE,
-            )
+        title: db_models.TextField["str", str] = db_models.TextField()
+        shelf: db_models.ForeignKey["models.Shelf", models.Shelf] = db_models.ForeignKey(
+            models.Shelf,
+            related_name="round_trip_composite_books",
+            on_delete=db_models.CASCADE,
         )
 
         class Meta:

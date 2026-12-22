@@ -76,17 +76,14 @@ from tests._idioms import (
 from tests._relation_fixtures import RpGenericTag, generic_fixture_rows, relation_fixture_tables
 from tests._relation_fixtures import _RpUnmanagedProductsModel as _OsUnmanagedModel
 
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
 _M = TypeVar("_M", bound=Model)
 
 if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _NullFK: TypeAlias = models.ForeignKey[_M | Combinable | None, _M | None]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _NullFK: TypeAlias = models.ForeignKey[_M | None, _M | None]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 # ---------------------------------------------------------------------------
@@ -2488,7 +2485,7 @@ class _OsChainDesk(_OsUnmanagedModel):
         db_constraint=False,
         related_name="+",
     )
-    slot: models.OneToOneField[_OsSlot | Combinable, _OsSlot] = models.OneToOneField(
+    slot: models.OneToOneField[_OsSlot, _OsSlot] = models.OneToOneField(
         _OsSlot,
         on_delete=models.DO_NOTHING,
         db_constraint=False,

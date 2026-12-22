@@ -85,7 +85,6 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
 from django.db.models import F, Model, QuerySet, TextChoices
-from django.db.models.expressions import Combinable
 from django.db.models.functions import Lower, Random
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -1593,7 +1592,7 @@ _RANDOM_ORDER_N_PLUS_ONE = {
 
 def _hook_order_schema(
     shape: str,
-    hook_order: tuple[str | Combinable, ...] | None,
+    hook_order: tuple[str, ...] | None,
     *,
     optimizer: bool = True,
     strictness: str = "off",
@@ -1973,7 +1972,7 @@ def test_hook_ordered_single_parent_fast_path_pages_on() -> None:
 )
 def test_unanchorable_hook_order_raises_the_root_keyset_error_nested(
     shape: str,
-    hook_order: tuple[str | Combinable, ...],
+    hook_order: tuple[str, ...],
     *,
     optimizer: bool,
     strictness: str,
@@ -2103,7 +2102,7 @@ def test_relation_name_hook_order_stays_unanchorable_under_a_related_ordering(
 )
 def test_random_hook_order_on_an_offset_relation_is_an_unplanned_access_under_strictness(
     shape: str,
-    hook_order: tuple[str | Combinable, ...],
+    hook_order: tuple[str, ...],
 ) -> None:
     """A random hook order leaves an offset relation unplanned and strictness-visible.
 

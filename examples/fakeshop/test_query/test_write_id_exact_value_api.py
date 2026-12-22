@@ -20,7 +20,6 @@ from __future__ import annotations
 import datetime
 import json
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
@@ -60,9 +59,6 @@ from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import list_of
 from tests._idioms import model_tables
 
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
 pytestmark = [
     pytest.mark.usefixtures("private_registry"),
     pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite NOCASE collation"),
@@ -79,7 +75,7 @@ STORED, COLLATED, ABSENT = "abc", "ABC", "zzz"
 class _NamedRow(db_models.Model):
     """A row shown by its ``name``."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
+    name: db_models.TextField[str, str] = db_models.TextField()
 
     class Meta:
         abstract = True
@@ -92,7 +88,7 @@ class _NamedRow(db_models.Model):
 class CaseTag(_NamedRow):
     """A tag keyed by a case-insensitive text primary key."""
 
-    code: db_models.TextField[str | Combinable, str] = db_models.TextField(
+    code: db_models.TextField[str, str] = db_models.TextField(
         primary_key=True,
         db_collation="NOCASE",
     )
@@ -106,7 +102,7 @@ class CaseTag(_NamedRow):
 class CaseSlug(_NamedRow):
     """A row whose Relay id is its case-insensitive ``code``, not its integer pk."""
 
-    code: db_models.TextField[str | Combinable, str] = db_models.TextField(
+    code: db_models.TextField[str, str] = db_models.TextField(
         unique=True,
         db_collation="NOCASE",
     )
@@ -120,7 +116,7 @@ class CaseSlug(_NamedRow):
 class CaseHolder(_NamedRow):
     """A row relating to both keyed models by pk, by ``to_field`` and by many-to-many."""
 
-    tag: db_models.ForeignKey[CaseTag | Combinable | None, CaseTag | None] = db_models.ForeignKey(
+    tag: db_models.ForeignKey[CaseTag | None, CaseTag | None] = db_models.ForeignKey(
         CaseTag,
         null=True,
         blank=True,
@@ -131,25 +127,21 @@ class CaseHolder(_NamedRow):
         blank=True,
         related_name="holders",
     )
-    slug: db_models.ForeignKey[CaseSlug | Combinable | None, CaseSlug | None] = (
-        db_models.ForeignKey(
-            CaseSlug,
-            null=True,
-            blank=True,
-            to_field="code",
-            on_delete=db_models.CASCADE,
-            related_name="+",
-            db_constraint=False,
-        )
+    slug: db_models.ForeignKey[CaseSlug | None, CaseSlug | None] = db_models.ForeignKey(
+        CaseSlug,
+        null=True,
+        blank=True,
+        to_field="code",
+        on_delete=db_models.CASCADE,
+        related_name="+",
+        db_constraint=False,
     )
-    slugpk: db_models.ForeignKey[CaseSlug | Combinable | None, CaseSlug | None] = (
-        db_models.ForeignKey(
-            CaseSlug,
-            null=True,
-            blank=True,
-            on_delete=db_models.CASCADE,
-            related_name="+",
-        )
+    slugpk: db_models.ForeignKey[CaseSlug | None, CaseSlug | None] = db_models.ForeignKey(
+        CaseSlug,
+        null=True,
+        blank=True,
+        on_delete=db_models.CASCADE,
+        related_name="+",
     )
     slugs: db_models.ManyToManyField[CaseSlug, db_models.Model] = db_models.ManyToManyField(
         CaseSlug,
@@ -166,7 +158,7 @@ class CaseHolder(_NamedRow):
 class RawCaseTag(_NamedRow):
     """A case-insensitive text-keyed tag no Relay type publishes."""
 
-    code: db_models.TextField[str | Combinable, str] = db_models.TextField(
+    code: db_models.TextField[str, str] = db_models.TextField(
         primary_key=True,
         db_collation="NOCASE",
     )
@@ -180,8 +172,11 @@ class RawCaseTag(_NamedRow):
 class RawCaseHolder(_NamedRow):
     """A row relating to ``RawCaseTag`` by its raw key."""
 
-    tag: db_models.ForeignKey[RawCaseTag | Combinable | None, RawCaseTag | None] = (
-        db_models.ForeignKey(RawCaseTag, null=True, blank=True, on_delete=db_models.CASCADE)
+    tag: db_models.ForeignKey[RawCaseTag | None, RawCaseTag | None] = db_models.ForeignKey(
+        RawCaseTag,
+        null=True,
+        blank=True,
+        on_delete=db_models.CASCADE,
     )
     tags: db_models.ManyToManyField[RawCaseTag, db_models.Model] = db_models.ManyToManyField(
         RawCaseTag,
@@ -199,7 +194,7 @@ class StampedRow(_NamedRow):
     """A row keyed by an aware instant, stored in UTC."""
 
     stamp: db_models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = db_models.DateTimeField(primary_key=True)
 
@@ -212,8 +207,11 @@ class StampedRow(_NamedRow):
 class StampedHolder(_NamedRow):
     """A row relating to ``StampedRow`` by its instant key."""
 
-    stamped: db_models.ForeignKey[StampedRow | Combinable | None, StampedRow | None] = (
-        db_models.ForeignKey(StampedRow, null=True, blank=True, on_delete=db_models.CASCADE)
+    stamped: db_models.ForeignKey[StampedRow | None, StampedRow | None] = db_models.ForeignKey(
+        StampedRow,
+        null=True,
+        blank=True,
+        on_delete=db_models.CASCADE,
     )
 
     class Meta(_NamedRow.Meta):

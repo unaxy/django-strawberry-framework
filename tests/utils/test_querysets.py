@@ -194,12 +194,10 @@ from tests._postgresql_stand_in import (
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from django.db.models.expressions import Combinable
-
     # The field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
     _AwareStamp: TypeAlias = models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ]
 
@@ -517,7 +515,7 @@ def test_coerce_field_value_or_none_skips_validators_and_range_checks_the_stored
     write that skips ``full_clean``, so the id still identifies it. ``Patron.id``'s range,
     which the key reaches only through the column it stores, refuses ``2**63``.
     """
-    key: models.OneToOneField[Patron | Combinable, Patron] = models.OneToOneField(
+    key: models.OneToOneField[Patron, Patron] = models.OneToOneField(
         Patron,
         on_delete=models.CASCADE,
         primary_key=True,
@@ -601,7 +599,7 @@ def test_coerce_field_value_or_none_keeps_a_fractional_number_off_an_integer_col
     assert coerce_field_value_or_none(models.TextField(), 1.5, alias=DEFAULT_DB_ALIAS) == "1.5"
 
 
-def _integer_column() -> "models.BigIntegerField[int | float | str | Combinable, int]":
+def _integer_column() -> "models.BigIntegerField[int | float | str, int]":
     return models.BigIntegerField()
 
 
@@ -720,27 +718,23 @@ def test_coerce_field_value_or_none_drops_overflowing_duration() -> None:
     )
 
 
-def _decimal_column() -> "models.DecimalField[Decimal | Combinable, Decimal]":
+def _decimal_column() -> "models.DecimalField[Decimal, Decimal]":
     return models.DecimalField(max_digits=6, decimal_places=2)
 
 
-def _unbounded_decimal_column() -> "models.DecimalField[Decimal | Combinable, Decimal]":
+def _unbounded_decimal_column() -> "models.DecimalField[Decimal, Decimal]":
     return models.DecimalField(max_digits=None, decimal_places=None)
 
 
-def _address_column() -> "models.GenericIPAddressField[str | Combinable, str]":
+def _address_column() -> "models.GenericIPAddressField[str, str]":
     return models.GenericIPAddressField()
 
 
-def _duration_column() -> (
-    "models.DurationField[datetime.timedelta | Combinable, datetime.timedelta]"
-):
+def _duration_column() -> "models.DurationField[datetime.timedelta, datetime.timedelta]":
     return models.DurationField()
 
 
-def _datetime_column() -> (
-    "models.DateTimeField[datetime.datetime | Combinable, datetime.datetime]"
-):
+def _datetime_column() -> "models.DateTimeField[datetime.datetime, datetime.datetime]":
     return models.DateTimeField()
 
 
@@ -1112,7 +1106,7 @@ _decimal_keyed_apps = Apps([])
 class _DecimalKeyed(models.Model):
     """A table keyed by a ``DecimalField(6, 2)``."""
 
-    code: "models.DecimalField[str | float | Decimal | Combinable, Decimal]" = models.DecimalField(
+    code: "models.DecimalField[str | float | Decimal, Decimal]" = models.DecimalField(
         primary_key=True,
         max_digits=6,
         decimal_places=2,
@@ -1138,7 +1132,7 @@ class _DatetimeKeyed(models.Model):
 class _UnconstrainedDecimalKeyed(models.Model):
     """A table keyed by a ``DecimalField`` without ``max_digits``."""
 
-    code: "models.DecimalField[str | float | Decimal | Combinable, Decimal]" = models.DecimalField(
+    code: "models.DecimalField[str | float | Decimal, Decimal]" = models.DecimalField(
         primary_key=True,
         max_digits=None,
         decimal_places=None,
@@ -2925,8 +2919,8 @@ def test_prefetch_relation_target_unresolvable_paths_fail_open() -> None:
         ``django_strawberry_framework/utils/querysets.py::_prefetch_relation_target_or_none``.
         """
 
-        name: "models.TextField[str | Combinable, str]" = models.TextField(default="")
-        rel: "models.ForeignKey[models.Model | Combinable, models.Model]" = models.ForeignKey(
+        name: "models.TextField[str, str]" = models.TextField(default="")
+        rel: "models.ForeignKey[models.Model, models.Model]" = models.ForeignKey(
             "missing_app.Missing",
             on_delete=models.CASCADE,
         )
@@ -3023,7 +3017,7 @@ def test_prefetch_relation_target_reads_a_colliding_part_as_the_accessor() -> No
             app_label = "library"
 
     class _AlphaRow(models.Model):
-        hub: "models.ForeignKey[_Hub | Combinable, _Hub]" = models.ForeignKey(
+        hub: "models.ForeignKey[_Hub, _Hub]" = models.ForeignKey(
             _Hub,
             on_delete=models.CASCADE,
             related_name="alpha",
@@ -3034,7 +3028,7 @@ def test_prefetch_relation_target_reads_a_colliding_part_as_the_accessor() -> No
             app_label = "library"
 
     class _BetaRow(models.Model):
-        hub: "models.ForeignKey[_Hub | Combinable, _Hub]" = models.ForeignKey(
+        hub: "models.ForeignKey[_Hub, _Hub]" = models.ForeignKey(
             _Hub,
             on_delete=models.CASCADE,
             related_name="beta",
@@ -4439,7 +4433,7 @@ class _CountingManager(models.Manager[_M]):
 class _CountedRow(models.Model):
     """A row served through ``counting``; the plain default manager seeds the package."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
     objects: "ClassVar[models.Manager[_CountedRow]]" = models.Manager()
     counting: "ClassVar[_CountingManager[_CountedRow]]" = _CountingManager()
 
@@ -4452,7 +4446,7 @@ class _CountedRow(models.Model):
 class _ReadingDefaultRow(models.Model):
     """A row whose default manager, the package's own root seed, counts before it answers."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
     objects: "ClassVar[_CountingManager[_ReadingDefaultRow]]" = _CountingManager()
 
     class Meta:
@@ -4657,7 +4651,7 @@ def test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_t
     """
 
     class NodeReadingRow(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
         objects: "ClassVar[_CountingManager[NodeReadingRow]]" = _CountingManager()
 
         class Meta:
@@ -4665,7 +4659,7 @@ def test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_t
             managed = False
 
     class NodeReadingHolder(models.Model):
-        row: "models.ForeignKey[NodeReadingRow | Combinable, NodeReadingRow]" = models.ForeignKey(
+        row: "models.ForeignKey[NodeReadingRow, NodeReadingRow]" = models.ForeignKey(
             NodeReadingRow,
             on_delete=models.CASCADE,
             related_name="+",

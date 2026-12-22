@@ -10,7 +10,6 @@ async. An id-only selection over an enforced key still elides to one statement w
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
@@ -34,9 +33,6 @@ from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from tests._idioms import model_tables
 
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
 pytestmark = [pytest.mark.usefixtures("private_registry"), pytest.mark.django_db(transaction=True)]
 
 _MOUNT = SchemaMount(__name__, "graphql-unenforced/", async_route="graphql-unenforced-async/")
@@ -52,7 +48,7 @@ class LooseKeyTarget(db_models.Model):
     # Typed here: django-stubs types ``Model.pk`` as ``Any``. ``None`` until the row is saved.
     pk: int | None
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
+    name: db_models.TextField[str, str] = db_models.TextField()
 
     class Meta:
         app_label = "library"
@@ -67,8 +63,8 @@ class LooseKeyTarget(db_models.Model):
 class LooseKeyHolder(db_models.Model):
     """A row keyed onto ``LooseKeyTarget`` by unenforced and enforced keys."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    loose: db_models.ForeignKey[LooseKeyTarget | Combinable | None, LooseKeyTarget | None] = (
+    name: db_models.TextField[str, str] = db_models.TextField()
+    loose: db_models.ForeignKey[LooseKeyTarget | None, LooseKeyTarget | None] = (
         db_models.ForeignKey(
             LooseKeyTarget,
             null=True,
@@ -78,7 +74,7 @@ class LooseKeyHolder(db_models.Model):
         )
     )
     loose_one: db_models.OneToOneField[
-        LooseKeyTarget | Combinable | None,
+        LooseKeyTarget | None,
         LooseKeyTarget | None,
     ] = db_models.OneToOneField(
         LooseKeyTarget,
@@ -87,7 +83,7 @@ class LooseKeyHolder(db_models.Model):
         db_constraint=False,
         related_name="+",
     )
-    enforced: db_models.ForeignKey[LooseKeyTarget | Combinable | None, LooseKeyTarget | None] = (
+    enforced: db_models.ForeignKey[LooseKeyTarget | None, LooseKeyTarget | None] = (
         db_models.ForeignKey(
             LooseKeyTarget,
             null=True,

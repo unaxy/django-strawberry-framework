@@ -90,7 +90,7 @@ from strawberry import relay
 from strawberry.types import ExecutionResult
 from strawberry.types.base import get_object_definition
 from strawberry.types.enum import StrawberryEnumDefinition
-from typing_extensions import override
+from typing_extensions import Never, override
 
 from django_strawberry_framework import (
     DjangoFormMutation,
@@ -142,6 +142,7 @@ from tests._idioms import (
     json_at,
     model_tables,
     saved_pk,
+    with_null,
 )
 from tests._info import make_info, unread_info
 from tests._postgres_fields import FakeSplitArrayWidget
@@ -153,30 +154,29 @@ if TYPE_CHECKING:
 
     from django.contrib.postgres.fields import ArrayField
     from django.db.backends.base.base import BaseDatabaseWrapper
-    from django.db.models.expressions import Combinable
     from django.forms.utils import _FilesT
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _NullInt: TypeAlias = models.IntegerField[float | int | str | Combinable | None, int | None]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Bool: TypeAlias = models.BooleanField[bool, bool]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _NullInt: TypeAlias = models.IntegerField[float | int | str | None, int | None]
+    _Text: TypeAlias = models.TextField[str, str]
     _JSON: TypeAlias = models.JSONField[object, object]
     _NullStamp: TypeAlias = models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable | None,
+        str | datetime.datetime | datetime.date | None,
         datetime.datetime | None,
     ]
     _NullDate: TypeAlias = models.DateField[
-        str | datetime.date | Combinable | None,
+        str | datetime.date | None,
         datetime.date | None,
     ]
     _Amount: TypeAlias = models.DecimalField[
-        str | float | decimal.Decimal | Combinable,
+        str | float | decimal.Decimal,
         decimal.Decimal,
     ]
     _Time: TypeAlias = models.TimeField[
-        str | datetime.time | datetime.datetime | Combinable,
+        str | datetime.time | datetime.datetime,
         datetime.time,
     ]
     _M = TypeVar("_M", bound=models.Model)
@@ -2210,7 +2210,7 @@ def _blank_choice_schema(
     return _schema(Mutation), create._input_class.__name__, update._input_class.__name__
 
 
-def _blank_choice_model(name: str, column: models.Field[object, object]) -> type[models.Model]:
+def _blank_choice_model(name: str, column: models.Field[Never, object]) -> type[models.Model]:
     """A synthetic model: a ``blank=True, null=False`` choice column ``pick`` + a blank text ``note``.
 
     ``note`` holds ``""`` whenever it is omitted; a text column stores an empty string,
@@ -2231,21 +2231,21 @@ def _blank_choice_model(name: str, column: models.Field[object, object]) -> type
 _NULL_PICK_ERROR = {"field": "pick", "messages": ["This field cannot be null."], "codes": ["null"]}
 
 # One unattached column per case below: ``_blank_choice_model`` binds each to its own model class.
-_INTEGER_PICK_ON_CREATE: models.Field[object, object] = models.IntegerField(
+_INTEGER_PICK_ON_CREATE: models.Field[Never, object] = models.IntegerField(
     choices=[(1, "One"), (2, "Two")],
     blank=True,
 )
-_DECIMAL_PICK: models.Field[object, object] = models.DecimalField(
+_DECIMAL_PICK: models.Field[Never, object] = models.DecimalField(
     max_digits=4,
     decimal_places=2,
     choices=[(decimal.Decimal("1.50"), "Low"), (decimal.Decimal("2.50"), "High")],
     blank=True,
 )
-_DATE_PICK: models.Field[object, object] = models.DateField(
+_DATE_PICK: models.Field[Never, object] = models.DateField(
     choices=[(datetime.date(2026, 1, 1), "New year")],
     blank=True,
 )
-_INTEGER_PICK_ON_UPDATE: models.Field[object, object] = models.IntegerField(
+_INTEGER_PICK_ON_UPDATE: models.Field[Never, object] = models.IntegerField(
     choices=[(1, "One"), (2, "Two")],
     blank=True,
 )
@@ -2291,7 +2291,7 @@ _INTEGER_PICK_ON_UPDATE: models.Field[object, object] = models.IntegerField(
 )
 @pytest.mark.django_db(transaction=True)
 def test_modelform_blank_choice_save_failure_is_field_keyed_null_error(
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     operation: str,
     pick_input: dict[str, object],
     stored: object,
@@ -2696,7 +2696,7 @@ def test_modelform_optional_char_field_over_json_column_omitted_on_create_stores
         assert list(model_class.objects.values_list("pick", flat=True)) == [""]
 
 
-_UNSTORABLE_BLANK_COLUMNS: list[tuple[models.Field[object, object], bool]] = [
+_UNSTORABLE_BLANK_COLUMNS: list[tuple[models.Field[Never, object], bool]] = [
     (models.IntegerField(), True),
     (models.DecimalField(max_digits=4, decimal_places=2), True),
     (models.DateField(), True),
@@ -2732,7 +2732,7 @@ _UNSTORABLE_BLANK_COLUMNS: list[tuple[models.Field[object, object], bool]] = [
 )
 def test_is_unstorable_blank_names_only_a_column_that_stores_no_empty_string(
     *,
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     refused: bool,
 ) -> None:
     """Only the ``""`` a ``null=False`` column cannot store is an unstorable blank.
@@ -2754,8 +2754,8 @@ def test_is_unstorable_blank_on_postgres_columns() -> None:
     """
     from django.contrib.postgres import fields as postgres_fields  # noqa: PLC0415 - needs the Postgres driver
 
-    array: models.Field[object, object] = postgres_fields.ArrayField(models.TextField())
-    hstore: models.Field[object, object] = postgres_fields.HStoreField()
+    array: models.Field[Never, object] = postgres_fields.ArrayField(models.TextField())
+    hstore: models.Field[Never, object] = postgres_fields.HStoreField()
     assert form_resolvers._is_unstorable_blank(array, "") is True
     assert form_resolvers._is_unstorable_blank(hstore, "") is False
 
@@ -2765,30 +2765,30 @@ def test_is_unstorable_blank_on_postgres_columns() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _blank_integer_column(*, null: bool) -> models.Field[object, object]:
+def _blank_integer_column(*, null: bool) -> models.Field[Never, object]:
     """A fresh ``blank=True`` integer column."""
-    return models.IntegerField(null=null, blank=True)
+    return with_null(models.IntegerField(blank=True), null)
 
 
-def _blank_decimal_column(*, null: bool) -> models.Field[object, object]:
+def _blank_decimal_column(*, null: bool) -> models.Field[Never, object]:
     """A fresh ``blank=True`` decimal column."""
-    return models.DecimalField(max_digits=4, decimal_places=2, null=null, blank=True)
+    return with_null(models.DecimalField(max_digits=4, decimal_places=2, blank=True), null)
 
 
-def _blank_date_column(*, null: bool) -> models.Field[object, object]:
+def _blank_date_column(*, null: bool) -> models.Field[Never, object]:
     """A fresh ``blank=True`` date column."""
-    return models.DateField(null=null, blank=True)
+    return with_null(models.DateField(blank=True), null)
 
 
-def _blank_uuid_column(*, null: bool) -> models.Field[object, object]:
+def _blank_uuid_column(*, null: bool) -> models.Field[Never, object]:
     """A fresh ``blank=True`` UUID column."""
-    return models.UUIDField(null=null, blank=True)
+    return with_null(models.UUIDField(blank=True), null)
 
 
 class _NullableColumnFactory(Protocol):
     """Build a fresh ``blank=True`` column, ``null`` as asked."""
 
-    def __call__(self, *, null: bool) -> models.Field[object, object]: ...
+    def __call__(self, *, null: bool) -> models.Field[Never, object]: ...
 
 
 #: ``kind -> (column factory, value sent, value stored)``: a column a consumer ``CharField``
@@ -2862,7 +2862,7 @@ def _blank_setting_write(
 
 
 def _assert_blank_set_refused(
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     shape: str,
     *,
     sent: object,
@@ -3059,7 +3059,7 @@ def _blank_tags_model(*, client_key: bool, blank: bool = True) -> type[models.Mo
         models.TextField(),
         blank=blank,
     )
-    key: dict[str, models.Field[object, object]] = (
+    key: dict[str, models.Field[Never, object]] = (
         {"code": models.TextField(primary_key=True)} if client_key else {}
     )
     return type(
@@ -4008,11 +4008,11 @@ def test_update_under_a_prefix_never_mutates_the_bound_files_mapping() -> None:
 
 
 # One unattached column per case below: ``_blank_choice_model`` binds each to its own model class.
-_TEXT_PICK_ON_CREATE: models.Field[object, object] = models.TextField(
+_TEXT_PICK_ON_CREATE: models.Field[Never, object] = models.TextField(
     choices=[("a", "A"), ("b", "B")],
     blank=True,
 )
-_TEXT_PICK_ON_UPDATE: models.Field[object, object] = models.TextField(
+_TEXT_PICK_ON_UPDATE: models.Field[Never, object] = models.TextField(
     choices=[("a", "A"), ("b", "B")],
     blank=True,
 )
@@ -4027,7 +4027,7 @@ _TEXT_PICK_ON_UPDATE: models.Field[object, object] = models.TextField(
 )
 @pytest.mark.django_db(transaction=True)
 def test_modelform_null_on_blank_text_choice_is_field_keyed_null_error(
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     operation: str,
     stored: object,
 ) -> None:
@@ -4108,7 +4108,7 @@ def _nullable_value_form(
 
 
 def _assert_nullable_write(
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     form_field: forms.Field | None,
     *,
     operation: str,
@@ -4289,22 +4289,22 @@ def test_modelform_null_coerced_on_a_not_null_column_is_refused_before_a_filling
 #: column: one with a ``default`` keeps Django's default handling (``construct_instance``
 #: skips the column, a checkbox excepted, which writes its ``False``), one with only a
 #: ``db_default`` stores the ``NULL`` Django's own form field cleans to.
-_DEFAULT_SEVEN: models.Field[object, object] = models.IntegerField(
+_DEFAULT_SEVEN: models.Field[Never, object] = models.IntegerField(
     null=True,
     blank=True,
     default=7,
 )
-_DEFAULT_TRUE: models.Field[object, object] = models.BooleanField(
+_DEFAULT_TRUE: models.Field[Never, object] = models.BooleanField(
     null=True,
     blank=True,
     default=True,
 )
-_DEFAULT_FALSE: models.Field[object, object] = models.BooleanField(
+_DEFAULT_FALSE: models.Field[Never, object] = models.BooleanField(
     null=True,
     blank=True,
     default=False,
 )
-_DB_DEFAULT_SEVEN: models.Field[object, object] = models.IntegerField(
+_DB_DEFAULT_SEVEN: models.Field[Never, object] = models.IntegerField(
     null=True,
     blank=True,
     db_default=7,
@@ -4341,7 +4341,7 @@ _CREATE_OMISSION_WRITES = [
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize(("column", "form_field", "expected"), _CREATE_OMISSION_WRITES)
 def test_modelform_create_omitting_a_nullable_column_with_a_default_keeps_djangos_answer(
-    column: models.Field[object, object],
+    column: models.Field[Never, object],
     form_field: forms.Field,
     expected: object,
     mode: str,
@@ -4369,7 +4369,7 @@ def test_modelform_create_omitting_a_nullable_column_with_a_default_keeps_django
 #: widget's field over a ``null=True`` column with no default, its parts bound by a hook.
 _HOOK_BOUND_PARTS: dict[
     str,
-    Callable[[], tuple[models.Field[object, object], forms.Field, str, object]],
+    Callable[[], tuple[models.Field[Never, object], forms.Field, str, object]],
 ] = {
     "split-datetime": lambda: (
         models.DateTimeField(null=True, blank=True),
@@ -4477,7 +4477,7 @@ def test_modelform_null_under_a_select_date_widget_clears_a_column_with_a_defaul
 )
 @pytest.mark.parametrize("column_class", [models.IntegerField, models.DateField])
 def test_modelform_empty_text_over_a_unique_column_never_reaches_its_uniqueness_query(
-    column_class: type[models.Field[object, object]],
+    column_class: type[models.Field[Never, object]],
     operation: str,
     data: dict[str, object],
     mode: str,
@@ -4564,7 +4564,7 @@ def test_modelform_create_sending_a_disabled_select_date_field_keeps_the_default
     default = datetime.date(2001, 1, 1)
     model_class = _keyed_row_model(
         "DisabledDateRow",
-        value=models.DateField(null=null, blank=True, default=default),
+        value=with_null(models.DateField(blank=True, default=default), null),
     )
     form_field = forms.DateField(required=False, disabled=True, widget=forms.SelectDateWidget)
 
@@ -4643,12 +4643,12 @@ def test_modelform_empty_initial_over_a_default_is_written_only_where_the_column
     """
     first, second = (library_models.Branch.objects.create(name=_uniq("Branch")) for _ in "ab")
     day, default_day = datetime.date(2020, 5, 5), datetime.date(2001, 1, 1)
-    nullable_date: models.Field[object, object] = models.DateField(
+    nullable_date: models.Field[Never, object] = models.DateField(
         null=True,
         blank=True,
         default=default_day,
     )
-    shapes: dict[str, tuple[models.Field[object, object], forms.Field, object, object]] = {
+    shapes: dict[str, tuple[models.Field[Never, object], forms.Field, object, object]] = {
         "not-null-number": (
             models.IntegerField(blank=True, default=7),
             forms.IntegerField(required=False),
@@ -4946,7 +4946,7 @@ def test_modelform_null_a_model_clean_fills_on_a_nullable_column_writes_the_mode
 
 def _nullable_array_column(
     shape: str,
-) -> tuple[models.Field[object, object], forms.Field | None]:
+) -> tuple[models.Field[Never, object], forms.Field | None]:
     """The ``null=True`` ``ArrayField`` of ``shape`` and the form field declared over it.
 
     A ``SplitArrayField``, or a consumer ``CharField`` (``"char"``); ``None`` keeps the
@@ -4955,7 +4955,7 @@ def _nullable_array_column(
     from django.contrib.postgres import fields as postgres_fields  # noqa: PLC0415 - needs the Postgres driver
     from django.contrib.postgres import forms as postgres_forms  # noqa: PLC0415 - needs the Postgres driver
 
-    shapes: dict[str, Callable[[], tuple[models.Field[object, object], forms.Field | None]]] = {
+    shapes: dict[str, Callable[[], tuple[models.Field[Never, object], forms.Field | None]]] = {
         "simple": lambda: (
             postgres_fields.ArrayField(models.IntegerField(), null=True, blank=True),
             None,
@@ -6560,7 +6560,7 @@ def test_optional_class_choice_sent_by_a_create_is_refused_at_request() -> None:
 def _keyed_row_model(
     name: str,
     constraints: Sequence[models.BaseConstraint] = (),
-    **columns: models.Field[object, object],
+    **columns: models.Field[Never, object],
 ) -> type[models.Model]:
     """A synthetic unmanaged model: a ``title`` beside ``columns``, under ``constraints``."""
     meta = {"app_label": "products", "managed": False, "constraints": list(constraints)}
@@ -6717,12 +6717,12 @@ def _write_keyed_row(
     return json_at(res.data, root)
 
 
-def _array_column_and_field(shape: str) -> tuple[models.Field[object, object], forms.Field]:
+def _array_column_and_field(shape: str) -> tuple[models.Field[Never, object], forms.Field]:
     """The ``ArrayField`` column and the ``SplitArrayField`` (``size`` 3) of ``shape``."""
     from django.contrib.postgres import fields as postgres_fields  # noqa: PLC0415 - needs the Postgres driver
     from django.contrib.postgres import forms as postgres_forms  # noqa: PLC0415 - needs the Postgres driver
 
-    shapes: dict[str, Callable[[], tuple[models.Field[object, object], forms.Field]]] = {
+    shapes: dict[str, Callable[[], tuple[models.Field[Never, object], forms.Field]]] = {
         "text-required-keep-nulls": lambda: (
             postgres_fields.ArrayField(models.TextField()),
             postgres_forms.SplitArrayField(forms.CharField(), size=3),
@@ -7266,7 +7266,7 @@ class _PairField(forms.MultiValueField):
         return ":".join(str(part) for part in data_list)
 
 
-def _text_column() -> models.Field[object, object]:
+def _text_column() -> models.Field[Never, object]:
     """A fresh ``TextField`` column."""
     return models.TextField()
 
@@ -7274,7 +7274,7 @@ def _text_column() -> models.Field[object, object]:
 _MULTI_WIDGET_KINDS: dict[
     str,
     tuple[
-        Callable[[], models.Field[object, object]],
+        Callable[[], models.Field[Never, object]],
         Callable[[], forms.Field],
         str,
         object,
@@ -9110,15 +9110,15 @@ class FormUnboundedAmount(models.Model):
     no digit for a zero's positive exponent.
     """
 
-    amount: models.DecimalField[str | float | decimal.Decimal | Combinable, decimal.Decimal] = (
+    amount: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
         models.DecimalField(max_digits=None, decimal_places=None)
     )
     spare: models.DecimalField[
-        str | float | decimal.Decimal | Combinable | None,
+        str | float | decimal.Decimal | None,
         decimal.Decimal | None,
     ] = models.DecimalField(max_digits=None, decimal_places=None, null=True, blank=True)
     priced: models.DecimalField[
-        str | float | decimal.Decimal | Combinable | None,
+        str | float | decimal.Decimal | None,
         decimal.Decimal | None,
     ] = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
@@ -10715,7 +10715,10 @@ def test_update_omitting_a_field_whose_part_key_a_sent_field_fills_keeps_it(*, n
     its stored date, never refused as ``required`` nor cleared to ``NULL``.
     """
     stored = datetime.date(2020, 1, 2)
-    model_class = _keyed_row_model("PartKeyRow", value=models.DateField(null=null, blank=null))
+    model_class = _keyed_row_model(
+        "PartKeyRow",
+        value=with_null(models.DateField(blank=null), null),
+    )
     form_class = type(
         "PartKeyForm",
         (forms.ModelForm,),

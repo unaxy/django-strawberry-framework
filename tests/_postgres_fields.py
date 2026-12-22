@@ -189,7 +189,7 @@ FakeArrayField.register_lookup(FakeArrayOverlap)
 
 def patch_array_field(
     monkeypatch: pytest.MonkeyPatch,
-    field_cls: type[models.Field[object, object]] | None = FakeArrayField,
+    field_cls: type[models.Field[Never, object]] | None = FakeArrayField,
 ) -> None:
     """Point the one ``ArrayField`` owner at ``field_cls`` (``FakeArrayField`` by default).
 
@@ -243,7 +243,7 @@ class FakeSplitArrayWidget(forms.Widget):
         )
 
 
-def real_array_of(base_field: models.Field[object, object]) -> models.Field[object, object]:
+def real_array_of(base_field: models.Field[Never, object]) -> models.Field[Never, object]:
     """A ``django.contrib.postgres`` ``ArrayField`` of ``base_field``; skips without a driver."""
     pytest.importorskip("django.contrib.postgres.fields")
     from django.contrib.postgres.fields import ArrayField  # noqa: PLC0415 - after the skip guard

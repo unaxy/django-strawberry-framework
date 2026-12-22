@@ -200,17 +200,16 @@ _M = typing.TypeVar("_M", bound=models.Model)
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
-    from django.db.models.expressions import Combinable
 
     from django_strawberry_framework.utils.typing import ModelField
 
     # Each field's descriptor types as django-stubs declares them (set type, get type),
     # spelled out because the checker runs without the django-stubs mypy plugin.
-    _Char: TypeAlias = models.CharField[str | int | Combinable, str]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
+    _Char: TypeAlias = models.CharField[str | int, str]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
     _JSON: TypeAlias = models.JSONField[object, object]
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _O2O: TypeAlias = models.OneToOneField[_M | Combinable, _M]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _O2O: TypeAlias = models.OneToOneField[_M, _M]
     _FObj: TypeAlias = models.ForeignObject[_M, _M]
     _M2M: TypeAlias = models.ManyToManyField[_M, models.Model]
 
@@ -6267,7 +6266,7 @@ def _token_keyed_models() -> tuple[type[models.Model], type[models.Model]]:
             managed = False
 
     class _TokenRef(models.Model):
-        keyed: models.ForeignKey[_TokenKeyed | Combinable, _TokenKeyed] = models.ForeignKey(
+        keyed: models.ForeignKey[_TokenKeyed, _TokenKeyed] = models.ForeignKey(
             _TokenKeyed,
             on_delete=models.CASCADE,
         )
@@ -6359,24 +6358,24 @@ def _to_field_token_models(
     """
 
     class _TokenKeyed(models.Model):
-        token: models.AutoField[int | Combinable, int] | scalar_models.Base36Field = (
+        token: models.AutoField[int, int] | scalar_models.Base36Field = (
             models.AutoField(primary_key=True)
             if joined_key_is_unmapped
             else scalar_models.Base36Field(primary_key=True)
         )
-        code: models.TextField[str | Combinable, str] | scalar_models.Base36Field = (
+        code: models.TextField[str, str] | scalar_models.Base36Field = (
             scalar_models.Base36Field(unique=True)
             if joined_key_is_unmapped
             else models.TextField(unique=True)
         )
-        label: models.TextField[str | Combinable, str] = models.TextField()
+        label: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = "scalars"
             managed = False
 
     class _TokenRef(models.Model):
-        keyed: models.ForeignKey[_TokenKeyed | Combinable, _TokenKeyed] = models.ForeignKey(
+        keyed: models.ForeignKey[_TokenKeyed, _TokenKeyed] = models.ForeignKey(
             _TokenKeyed,
             to_field="code",
             on_delete=models.CASCADE,
@@ -6487,14 +6486,14 @@ def test_unmapped_relation_key_remedies_build_with_the_stated_prerequisite(
 
     class _TokenKeyed(models.Model):
         token = scalar_models.Base36Field(primary_key=True)
-        label: models.TextField[str | Combinable, str] = models.TextField()
+        label: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = "scalars"
             managed = False
 
     class _TokenRef(models.Model):
-        keyed: models.ForeignKey[_TokenKeyed | Combinable, _TokenKeyed] = models.ForeignKey(
+        keyed: models.ForeignKey[_TokenKeyed, _TokenKeyed] = models.ForeignKey(
             _TokenKeyed,
             on_delete=models.CASCADE,
         )
@@ -6537,14 +6536,14 @@ def test_unmapped_relation_key_public_meta_build_names_required_scalar() -> None
 
     class _TokenKeyed(models.Model):
         token = scalar_models.Base36Field(primary_key=True)
-        label: models.TextField[str | Combinable, str] = models.TextField()
+        label: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = "scalars"
             managed = False
 
     class _TokenRef(models.Model):
-        keyed: models.ForeignKey[_TokenKeyed | Combinable, _TokenKeyed] = models.ForeignKey(
+        keyed: models.ForeignKey[_TokenKeyed, _TokenKeyed] = models.ForeignKey(
             _TokenKeyed,
             on_delete=models.CASCADE,
         )
@@ -6584,14 +6583,14 @@ def test_unmapped_relation_key_remedies_finalize_with_their_prerequisite(
 
     class _TokenKeyed(models.Model):
         token = scalar_models.Base36Field(primary_key=True)
-        label: models.TextField[str | Combinable, str] = models.TextField()
+        label: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = "scalars"
             managed = False
 
     class _TokenRef(models.Model):
-        keyed: models.ForeignKey[_TokenKeyed | Combinable, _TokenKeyed] = models.ForeignKey(
+        keyed: models.ForeignKey[_TokenKeyed, _TokenKeyed] = models.ForeignKey(
             _TokenKeyed,
             on_delete=models.CASCADE,
         )
@@ -6676,11 +6675,11 @@ def test_generated_unmapped_filter_refuses_in_filterset_words_before_output_poli
 
     class _Span(models.Model):
         starts_at: models.DateTimeField[
-            str | datetime.datetime | datetime.date | Combinable,
+            str | datetime.datetime | datetime.date,
             datetime.datetime,
         ] = models.DateTimeField()
         ends_at: models.DateTimeField[
-            str | datetime.datetime | datetime.date | Combinable,
+            str | datetime.datetime | datetime.date,
             datetime.datetime,
         ] = models.DateTimeField()
         elapsed = models.GeneratedField(
@@ -6713,11 +6712,11 @@ def test_projected_generated_filter_keeps_child_route_in_early_refusal() -> None
 
     class _Span(models.Model):
         starts_at: models.DateTimeField[
-            str | datetime.datetime | datetime.date | Combinable,
+            str | datetime.datetime | datetime.date,
             datetime.datetime,
         ] = models.DateTimeField()
         ends_at: models.DateTimeField[
-            str | datetime.datetime | datetime.date | Combinable,
+            str | datetime.datetime | datetime.date,
             datetime.datetime,
         ] = models.DateTimeField()
         elapsed = models.GeneratedField(
@@ -6731,7 +6730,7 @@ def test_projected_generated_filter_keeps_child_route_in_early_refusal() -> None
             managed = False
 
     class _SpanHost(models.Model):
-        span: models.ForeignKey[_Span | Combinable, _Span] = models.ForeignKey(
+        span: models.ForeignKey[_Span, _Span] = models.ForeignKey(
             _Span,
             on_delete=models.CASCADE,
         )
@@ -6778,7 +6777,7 @@ def test_generated_file_policy_precedes_every_filter_input_arm(
     """A Boolean or form-typed leaf cannot publish a generated file output."""
 
     class _GeneratedFile(models.Model):
-        source: models.TextField[str | Combinable, str] = models.TextField()
+        source: models.TextField[str, str] = models.TextField()
         computed = models.GeneratedField(
             expression=models.Value("file"),
             output_field=models.FileField(),
@@ -6841,7 +6840,7 @@ def test_generated_array_base_choices_refuse_before_transform_operand_typing(
     patch_array_field(monkeypatch)
 
     class _GeneratedArray(models.Model):
-        source: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField()
+        source: models.IntegerField[float | int | str, int] = models.IntegerField()
         computed = models.GeneratedField(
             expression=models.Value(1),
             output_field=FakeArrayField(models.IntegerField(choices=[(1, "One")])),
@@ -6866,10 +6865,10 @@ def test_composite_target_key_is_not_offered_as_one_scalar_relation_remedy() -> 
     """A single to_field join can coexist with a composite target identity."""
 
     class _CompositeTarget(models.Model):
-        tenant: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField()
-        code: models.TextField[str | Combinable, str] = models.TextField()
+        tenant: models.IntegerField[float | int | str, int] = models.IntegerField()
+        code: models.TextField[str, str] = models.TextField()
         pk = models.CompositePrimaryKey("tenant", "code")
-        join_code: models.TextField[str | Combinable, str] = models.TextField(unique=True)
+        join_code: models.TextField[str, str] = models.TextField(unique=True)
 
         class Meta:
             app_label = "scalars"
@@ -6877,7 +6876,7 @@ def test_composite_target_key_is_not_offered_as_one_scalar_relation_remedy() -> 
 
     class _CompositeRef(models.Model):
         target: models.ForeignKey[
-            _CompositeTarget | Combinable,
+            _CompositeTarget,
             _CompositeTarget,
         ] = models.ForeignKey(
             _CompositeTarget,
@@ -7220,8 +7219,12 @@ def test_a_filter_over_a_django_column_with_no_scalar_is_refused_naming_its_reme
     """A Django column class ``SCALAR_MAP`` leaves out takes the column remedy for its class."""
 
     class _Unmapped(models.Model):
-        span: models.DurationField[object, datetime.timedelta] = models.DurationField()
-        blob: models.BinaryField[object, bytes | memoryview] = models.BinaryField()
+        span: models.DurationField[str | datetime.timedelta, datetime.timedelta] = (
+            models.DurationField()
+        )
+        blob: models.BinaryField[bytes | bytearray | memoryview, bytes | memoryview] = (
+            models.BinaryField()
+        )
 
         class Meta:
             app_label = "scalars"

@@ -54,7 +54,7 @@ from apps.products import services
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AbstractUser, Permission, User
 from django.db import models
-from django.db.models.expressions import Combinable, OrderBy
+from django.db.models.expressions import OrderBy
 from django.db.models.functions import JSONObject as DjangoJSONObject
 from django.db.models.functions import Random
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
@@ -130,7 +130,7 @@ _ContextViewClass: TypeAlias = "type[_CapturingAsyncContextView | _FrozenAsyncCo
 
 
 #: A ``Meta.ordering`` value: what ``Options.ordering`` holds, one tuple of terms.
-_ModelOrdering: TypeAlias = tuple[str | Combinable, ...]
+_ModelOrdering: TypeAlias = tuple[str, ...]
 
 
 class _CurrentView(TypedDict):

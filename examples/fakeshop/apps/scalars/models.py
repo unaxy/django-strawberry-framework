@@ -92,7 +92,6 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from django.db.backends.base.base import BaseDatabaseWrapper
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import RelatedManager
 
     _M = TypeVar("_M", bound=models.Model)
@@ -100,42 +99,42 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _BigInt: TypeAlias = models.BigIntegerField[float | int | str | Combinable, int]
-    _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
-    _Date: TypeAlias = models.DateField[str | date | Combinable, date]
-    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date | Combinable, datetime]
-    _Decimal: TypeAlias = models.DecimalField[str | float | Decimal | Combinable, Decimal]
-    _Float: TypeAlias = models.FloatField[float | int | str | Combinable, float]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
+    _BigInt: TypeAlias = models.BigIntegerField[float | int | str, int]
+    _Bool: TypeAlias = models.BooleanField[bool, bool]
+    _Date: TypeAlias = models.DateField[str | date, date]
+    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date, datetime]
+    _Decimal: TypeAlias = models.DecimalField[str | float | Decimal, Decimal]
+    _Float: TypeAlias = models.FloatField[float | int | str, float]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
     _NullBigInt: TypeAlias = models.BigIntegerField[
-        float | int | str | Combinable | None,
+        float | int | str | None,
         int | None,
     ]
-    _NullBool: TypeAlias = models.BooleanField[bool | Combinable | None, bool | None]
-    _NullDate: TypeAlias = models.DateField[str | date | Combinable | None, date | None]
+    _NullBool: TypeAlias = models.BooleanField[bool | None, bool | None]
+    _NullDate: TypeAlias = models.DateField[str | date | None, date | None]
     _NullDateTime: TypeAlias = models.DateTimeField[
-        str | datetime | date | Combinable | None,
+        str | datetime | date | None,
         datetime | None,
     ]
     _NullDecimal: TypeAlias = models.DecimalField[
-        str | float | Decimal | Combinable | None,
+        str | float | Decimal | None,
         Decimal | None,
     ]
-    _NullFK: TypeAlias = models.ForeignKey[_M | Combinable | None, _M | None]
-    _NullFloat: TypeAlias = models.FloatField[float | int | str | Combinable | None, float | None]
+    _NullFK: TypeAlias = models.ForeignKey[_M | None, _M | None]
+    _NullFloat: TypeAlias = models.FloatField[float | int | str | None, float | None]
     _NullPositiveBigInt: TypeAlias = models.PositiveBigIntegerField[
-        float | int | str | Combinable | None,
+        float | int | str | None,
         int | None,
     ]
-    _NullText: TypeAlias = models.TextField[str | Combinable | None, str | None]
-    _NullTime: TypeAlias = models.TimeField[str | time | datetime | Combinable | None, time | None]
+    _NullText: TypeAlias = models.TextField[str | None, str | None]
+    _NullTime: TypeAlias = models.TimeField[str | time | datetime | None, time | None]
     _NullUUID: TypeAlias = models.UUIDField[str | UUID | None, UUID | None]
     _PositiveBigInt: TypeAlias = models.PositiveBigIntegerField[
-        float | int | str | Combinable,
+        float | int | str,
         int,
     ]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
-    _Time: TypeAlias = models.TimeField[str | time | datetime | Combinable, time]
+    _Text: TypeAlias = models.TextField[str, str]
+    _Time: TypeAlias = models.TimeField[str | time | datetime, time]
     _UUID: TypeAlias = models.UUIDField[str | UUID, UUID]
     # A JSON column decodes to whatever its decoder returns, and takes any value its encoder
     # accepts: django-stubs leaves both open, so neither side narrows past ``object``.

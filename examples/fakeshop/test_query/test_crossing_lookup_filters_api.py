@@ -33,7 +33,7 @@ junk member answers the masked error, while ``field_name="shelf__held"`` cleans 
 
 import asyncio
 from collections.abc import Generator, Iterator, Mapping
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 import pytest
 import strawberry
@@ -96,9 +96,6 @@ from django_strawberry_framework.filters import (
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import call_method
-
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -557,18 +554,14 @@ def test_a_delegating_override_crossing_a_relation_walks_it_on_raw_forms(
 class _LookupNamedShelf(Model):
     """A shelf whose columns are named like the lookups ``exact``, ``year`` and ``isnull``."""
 
-    exact: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
-    year: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
-    isnull: "db_models.BooleanField[bool | Combinable | None, bool | None]" = (
-        db_models.BooleanField(null=True)
-    )
-    parent: "ForeignKey[_LookupNamedShelf | Combinable | None, _LookupNamedShelf | None]" = (
-        ForeignKey(
-            "self",
-            null=True,
-            related_name="children",
-            on_delete=db_models.CASCADE,
-        )
+    exact: "db_models.CharField[str | int, str]" = db_models.CharField(max_length=20)
+    year: "db_models.CharField[str | int, str]" = db_models.CharField(max_length=20)
+    isnull: "db_models.BooleanField[bool | None, bool | None]" = db_models.BooleanField(null=True)
+    parent: "ForeignKey[_LookupNamedShelf | None, _LookupNamedShelf | None]" = ForeignKey(
+        "self",
+        null=True,
+        related_name="children",
+        on_delete=db_models.CASCADE,
     )
 
     class Meta:
@@ -596,14 +589,10 @@ class _KioskMeta(_DeskMeta):
 class _LookupNamedDesk(Model):
     """A desk whose columns are named like the lookups ``exact`` (an integer) and ``isnull``."""
 
-    exact: "db_models.IntegerField[float | int | str | Combinable | None, int | None]" = (
-        db_models.IntegerField(
-            null=True,
-        )
+    exact: "db_models.IntegerField[float | int | str | None, int | None]" = db_models.IntegerField(
+        null=True,
     )
-    isnull: "db_models.BooleanField[bool | Combinable | None, bool | None]" = (
-        db_models.BooleanField(null=True)
-    )
+    isnull: "db_models.BooleanField[bool | None, bool | None]" = db_models.BooleanField(null=True)
 
     Meta: ClassVar[type[_DeskMeta]] = _DeskMeta
 
@@ -621,15 +610,13 @@ class _LookupNamedKiosk(_LookupNamedDesk):
 class _LookupNamedProfile(Model):
     """A profile keyed by a one-to-one onto a ``_LookupNamedDesk``, its own column ``isnull``."""
 
-    desk: "OneToOneField[_LookupNamedDesk | Combinable, _LookupNamedDesk]" = OneToOneField(
+    desk: "OneToOneField[_LookupNamedDesk, _LookupNamedDesk]" = OneToOneField(
         _LookupNamedDesk,
         primary_key=True,
         related_name="profile",
         on_delete=db_models.CASCADE,
     )
-    isnull: "db_models.BooleanField[bool | Combinable | None, bool | None]" = (
-        db_models.BooleanField(null=True)
-    )
+    isnull: "db_models.BooleanField[bool | None, bool | None]" = db_models.BooleanField(null=True)
 
     class Meta:
         managed = False
@@ -644,7 +631,7 @@ class _LookupNamedProfile(Model):
 class _LabelShelf(Model):
     """A shelf whose one column, ``label``, is named like no lookup: the control target."""
 
-    label: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
+    label: "db_models.CharField[str | int, str]" = db_models.CharField(max_length=20)
 
     class Meta:
         managed = False
@@ -662,31 +649,25 @@ class _LookupNamedBook(Model):
     It also tags shelves, details one, and sits on a ``_LabelShelf``, a kiosk and a profile.
     """
 
-    exact: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
-    year: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
-    isnull: "db_models.BooleanField[bool | Combinable | None, bool | None]" = (
-        db_models.BooleanField(null=True)
-    )
-    shelf: "ForeignKey[_LookupNamedShelf | Combinable | None, _LookupNamedShelf | None]" = (
-        ForeignKey(
-            _LookupNamedShelf,
-            null=True,
-            related_name="named_books",
-            on_delete=db_models.CASCADE,
-        )
+    exact: "db_models.CharField[str | int, str]" = db_models.CharField(max_length=20)
+    year: "db_models.CharField[str | int, str]" = db_models.CharField(max_length=20)
+    isnull: "db_models.BooleanField[bool | None, bool | None]" = db_models.BooleanField(null=True)
+    shelf: "ForeignKey[_LookupNamedShelf | None, _LookupNamedShelf | None]" = ForeignKey(
+        _LookupNamedShelf,
+        null=True,
+        related_name="named_books",
+        on_delete=db_models.CASCADE,
     )
     tags: "db_models.ManyToManyField[_LookupNamedShelf, db_models.Model]" = (
         db_models.ManyToManyField(_LookupNamedShelf, related_name="tagged_books")
     )
-    detail: "OneToOneField[_LookupNamedShelf | Combinable | None, _LookupNamedShelf | None]" = (
-        OneToOneField(
-            _LookupNamedShelf,
-            null=True,
-            related_name="detailed_book",
-            on_delete=db_models.CASCADE,
-        )
+    detail: "OneToOneField[_LookupNamedShelf | None, _LookupNamedShelf | None]" = OneToOneField(
+        _LookupNamedShelf,
+        null=True,
+        related_name="detailed_book",
+        on_delete=db_models.CASCADE,
     )
-    label_shelf: "db_models.ForeignKey[_LabelShelf | Combinable | None, _LabelShelf | None]" = (
+    label_shelf: "db_models.ForeignKey[_LabelShelf | None, _LabelShelf | None]" = (
         db_models.ForeignKey(
             _LabelShelf,
             null=True,
@@ -694,21 +675,17 @@ class _LookupNamedBook(Model):
             on_delete=db_models.CASCADE,
         )
     )
-    kiosk: "ForeignKey[_LookupNamedKiosk | Combinable | None, _LookupNamedKiosk | None]" = (
-        ForeignKey(
-            _LookupNamedKiosk,
-            null=True,
-            related_name="named_books",
-            on_delete=db_models.CASCADE,
-        )
+    kiosk: "ForeignKey[_LookupNamedKiosk | None, _LookupNamedKiosk | None]" = ForeignKey(
+        _LookupNamedKiosk,
+        null=True,
+        related_name="named_books",
+        on_delete=db_models.CASCADE,
     )
-    profile: "ForeignKey[_LookupNamedProfile | Combinable | None, _LookupNamedProfile | None]" = (
-        ForeignKey(
-            _LookupNamedProfile,
-            null=True,
-            related_name="named_books",
-            on_delete=db_models.CASCADE,
-        )
+    profile: "ForeignKey[_LookupNamedProfile | None, _LookupNamedProfile | None]" = ForeignKey(
+        _LookupNamedProfile,
+        null=True,
+        related_name="named_books",
+        on_delete=db_models.CASCADE,
     )
 
     class Meta:

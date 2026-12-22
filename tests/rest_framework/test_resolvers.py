@@ -216,7 +216,6 @@ if TYPE_CHECKING:
     from typing import TypeAlias, TypeVar
 
     from django.db.backends.utils import CursorWrapper
-    from django.db.models.expressions import Combinable
     from typing_extensions import TypeIs
 
     from django_strawberry_framework.rest_framework.serializer_converter import (
@@ -230,8 +229,8 @@ if TYPE_CHECKING:
 
     # An integer column's descriptor types as django-stubs declares them (set type, get type),
     # spelled out because the checker runs without the django-stubs mypy plugin.
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _Text: TypeAlias = models.TextField[str, str]
 
     # A declared ``PrimaryKeyRelatedField``: drf-stubs type its constructor as returning the
     # single relation or, under ``many=True``, a ``ManyRelatedField``.
@@ -5348,7 +5347,7 @@ def test_datetime_overflow_a_field_override_handles_itself_is_left_to_it(
 class SerializerSpelledDecimalTarget(Model):
     """An M2M target keyed by a ``DecimalField`` without ``max_digits``."""
 
-    code: models.DecimalField[str | float | decimal.Decimal | Combinable, decimal.Decimal] = (
+    code: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
         models.DecimalField(primary_key=True, max_digits=None, decimal_places=None)
     )
 
@@ -5362,7 +5361,7 @@ class SerializerSpelledStampTarget(Model):
     """An M2M target keyed by an aware ``DateTimeField``."""
 
     stamp: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = models.DateTimeField(primary_key=True)
 
@@ -5375,7 +5374,7 @@ class SerializerSpelledStampTarget(Model):
 class SerializerSpelledDecimalOwner(Model):
     """A row relating to the decimal-keyed target by an M2M."""
 
-    name: models.TextField[str | Combinable, str] = models.TextField()
+    name: models.TextField[str, str] = models.TextField()
     decimal_targets: models.ManyToManyField[SerializerSpelledDecimalTarget, Model] = (
         models.ManyToManyField(SerializerSpelledDecimalTarget, related_name="+", blank=True)
     )
@@ -5394,7 +5393,7 @@ class SerializerSpelledStampOwner(Model):
     Django.
     """
 
-    name: models.TextField[str | Combinable, str] = models.TextField()
+    name: models.TextField[str, str] = models.TextField()
     stamp_targets: models.ManyToManyField[SerializerSpelledStampTarget, Model] = (
         models.ManyToManyField(SerializerSpelledStampTarget, related_name="+", blank=True)
     )
@@ -5541,15 +5540,15 @@ class SerializerUnboundedAmount(Model):
     to cents.
     """
 
-    amount: models.DecimalField[str | float | decimal.Decimal | Combinable, decimal.Decimal] = (
+    amount: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
         models.DecimalField(max_digits=None, decimal_places=None)
     )
     spare: models.DecimalField[
-        str | float | decimal.Decimal | Combinable | None,
+        str | float | decimal.Decimal | None,
         decimal.Decimal | None,
     ] = models.DecimalField(max_digits=None, decimal_places=None, null=True, blank=True)
     priced: models.DecimalField[
-        str | float | decimal.Decimal | Combinable | None,
+        str | float | decimal.Decimal | None,
         decimal.Decimal | None,
     ] = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     rounded: SerializerCentsDecimalField = SerializerCentsDecimalField(

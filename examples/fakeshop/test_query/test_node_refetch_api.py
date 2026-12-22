@@ -117,17 +117,16 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
-    from django.db.models.expressions import Combinable
 
     _AwareStamp: TypeAlias = models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ]
 
 # The stubs make ``TextField`` generic; the runtime class takes no subscript.
 if TYPE_CHECKING:
-    _CommaListBase = models.TextField[str | list[str] | Combinable, list[str]]
-    _RoutedKeyBase = models.CharField[str | Combinable, str]
+    _CommaListBase = models.TextField[str | list[str], list[str]]
+    _RoutedKeyBase = models.CharField[str, str]
 else:
     _CommaListBase = models.TextField
     _RoutedKeyBase = models.CharField
@@ -1155,7 +1154,7 @@ def _spelled_model(kind: str) -> type[Model]:
 
         class RefetchListRow(Model):
             code: "_CommaListField" = _CommaListField(primary_key=True)
-            name: "models.TextField[str | Combinable, str]" = models.TextField()
+            name: "models.TextField[str, str]" = models.TextField()
 
             class Meta:
                 app_label = "products"
@@ -1170,10 +1169,12 @@ def _spelled_model(kind: str) -> type[Model]:
     if kind == "decimal":
 
         class RefetchDecimalRow(Model):
-            code: "models.DecimalField[str | float | Decimal | Combinable, Decimal]" = (
-                models.DecimalField(primary_key=True, max_digits=None, decimal_places=None)
+            code: "models.DecimalField[str | float | Decimal, Decimal]" = models.DecimalField(
+                primary_key=True,
+                max_digits=None,
+                decimal_places=None,
             )
-            name: "models.TextField[str | Combinable, str]" = models.TextField()
+            name: "models.TextField[str, str]" = models.TextField()
 
             class Meta:
                 app_label = "products"
@@ -1188,11 +1189,11 @@ def _spelled_model(kind: str) -> type[Model]:
     if kind == "nocase":
 
         class RefetchNocaseRow(Model):
-            code: "models.TextField[str | Combinable, str]" = models.TextField(
+            code: "models.TextField[str, str]" = models.TextField(
                 primary_key=True,
                 db_collation="NOCASE",
             )
-            name: "models.TextField[str | Combinable, str]" = models.TextField()
+            name: "models.TextField[str, str]" = models.TextField()
 
             class Meta:
                 app_label = "products"
@@ -1209,7 +1210,7 @@ def _spelled_model(kind: str) -> type[Model]:
         stamp: "_AwareStamp" = models.DateTimeField(
             primary_key=True,
         )
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -1557,7 +1558,7 @@ def test_refetch_casts_an_emitted_id_through_a_custom_key_fields_to_python(root:
             on_delete=models.CASCADE,
             primary_key=True,
         )
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -1632,7 +1633,7 @@ def test_refetch_casts_through_a_custom_key_to_a_generated_column_and_then_the_c
     """
 
     class RefetchGeneratedTarget(Model):
-        source: "models.TextField[str | Combinable, str]" = models.TextField()
+        source: "models.TextField[str, str]" = models.TextField()
         # Unannotated: django-stubs declares ``GeneratedField`` without type parameters.
         size = models.GeneratedField(
             expression=Length("source"),
@@ -1657,7 +1658,7 @@ def test_refetch_casts_through_a_custom_key_to_a_generated_column_and_then_the_c
             primary_key=True,
             to_field="size",
         )
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -1783,7 +1784,7 @@ def routed_refetch_model() -> type[Model]:
 
     class RefetchRow(Model):
         code: _RoutedRefetchKey = _RoutedRefetchKey(primary_key=True, max_length=24)
-        name: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=24)
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=24)
 
         class Meta:
             app_label = "library"

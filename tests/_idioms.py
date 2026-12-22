@@ -185,7 +185,7 @@ from strawberry.types.base import (
     StrawberryOptional,
     get_object_definition,
 )
-from typing_extensions import override
+from typing_extensions import Never, override
 
 from django_strawberry_framework import DjangoModelPermission, DjangoSchema, DjangoType
 from django_strawberry_framework.orders import OrderSet, order_input_type
@@ -249,6 +249,7 @@ _ClassT = TypeVar("_ClassT", bound=type)
 _MetaT = TypeVar("_MetaT", bound=type)
 _T = TypeVar("_T")
 _ModelT = TypeVar("_ModelT", bound=Model)
+_FieldT = TypeVar("_FieldT", bound="Field[Never, object]")
 _DRFFieldT = TypeVar("_DRFFieldT", bound="DRFField")
 _UnorderedKind: TypeAlias = "type[set[str] | frozenset[str]]"
 # Padding counts ``scrambled`` grows a layout through before discarding it: each re-tables the names anew.
@@ -464,6 +465,12 @@ def first_column_texts(cursor: object) -> list[str]:
         assert isinstance(first, str), first
         texts.append(first)
     return texts
+
+
+def with_null(column: _FieldT, null: object) -> _FieldT:
+    """Set ``null`` on an unbound ``column``: its constructor is typed for a literal flag only."""
+    column.null = bool(null)
+    return column
 
 
 #: ``json.loads``, its result typed ``object``.

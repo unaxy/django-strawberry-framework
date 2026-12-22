@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, SupportsIndex, TypeAlias
@@ -127,6 +127,8 @@ from tests._idioms import (
 from tests._info import make_info
 
 if TYPE_CHECKING:
+    from asgiref.typing import ASGIReceiveCallable, ASGISendCallable, Scope
+
     from django_strawberry_framework.routers import DjangoGraphQLProtocolRouter
 
 
@@ -624,9 +626,9 @@ class _NoHttpApplication(ASGIHandler):
     @override
     async def __call__(
         self,
-        scope: dict[str, object],
-        receive: Callable[[], Awaitable[Mapping[str, object]]],
-        send: Callable[[Mapping[str, object]], Awaitable[None]],
+        scope: Scope,
+        receive: ASGIReceiveCallable,
+        send: ASGISendCallable,
     ) -> None:
         raise AssertionError("the window rows serve no HTTP")
 

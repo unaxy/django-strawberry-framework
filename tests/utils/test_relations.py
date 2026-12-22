@@ -112,8 +112,6 @@ from tests.optimizer._link_models import (
 from tests.optimizer._spelling_models import SpBadge, SpCard, SpParent
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
     from django_strawberry_framework.utils.relations import RelationSpelling
     from django_strawberry_framework.utils.typing import ModelField
 
@@ -443,7 +441,7 @@ class _RsParent(models.Model):
     creates their tables (only model metadata is read).
     """
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
     friends: "models.ManyToManyField[_RsParent, models.Model]" = models.ManyToManyField("self")
 
     class Meta:
@@ -454,7 +452,7 @@ class _RsParent(models.Model):
 class _RsCard(models.Model):
     """Reached as ``parent.card``, queried as ``cards``."""
 
-    parent: "models.OneToOneField[_RsParent | Combinable, _RsParent]" = models.OneToOneField(
+    parent: "models.OneToOneField[_RsParent, _RsParent]" = models.OneToOneField(
         _RsParent,
         on_delete=models.CASCADE,
         related_name="card",
@@ -469,7 +467,7 @@ class _RsCard(models.Model):
 class _RsSleeve(models.Model):
     """Reached as ``parent.cards``, queried as ``sleeves``."""
 
-    parent: "models.ForeignKey[_RsParent | Combinable, _RsParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_RsParent, _RsParent]" = models.ForeignKey(
         _RsParent,
         on_delete=models.CASCADE,
         related_name="cards",
@@ -656,7 +654,7 @@ class _UrParent(models.Model):
     metadata is read).
     """
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "test_relations_unique_reverse"
@@ -666,8 +664,8 @@ class _UrParent(models.Model):
 class _UrUniqueChild(models.Model):
     """A child whose ``ForeignKey(unique=True)`` gives ``_UrParent`` a single-valued reverse."""
 
-    note: "models.TextField[str | Combinable, str]" = models.TextField()
-    parent: "models.ForeignKey[_UrParent | Combinable, _UrParent]" = models.ForeignKey(
+    note: "models.TextField[str, str]" = models.TextField()
+    parent: "models.ForeignKey[_UrParent, _UrParent]" = models.ForeignKey(
         _UrParent,
         on_delete=models.CASCADE,
         unique=True,
@@ -682,8 +680,8 @@ class _UrUniqueChild(models.Model):
 class _UrPlainChild(models.Model):
     """A child whose ordinary ``ForeignKey`` gives ``_UrParent`` a many-side reverse."""
 
-    note: "models.TextField[str | Combinable, str]" = models.TextField()
-    parent: "models.ForeignKey[_UrParent | Combinable, _UrParent]" = models.ForeignKey(
+    note: "models.TextField[str, str]" = models.TextField()
+    parent: "models.ForeignKey[_UrParent, _UrParent]" = models.ForeignKey(
         _UrParent,
         on_delete=models.CASCADE,
         related_name="plain_children",
@@ -1711,7 +1709,7 @@ class _ScGenerated(models.Model):
     is read).
     """
 
-    seats: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+    seats: "models.IntegerField[float | int | str, int]" = models.IntegerField()
     # Unannotated: django-stubs declares ``GeneratedField`` without type parameters, so it
     # has no field generic to spell.
     double_seats = models.GeneratedField(
@@ -1918,13 +1916,13 @@ class _DrModel(models.Model):
 class _DrBase(_DrModel):
     """A multi-table parent whose child hides its parent link's reverse relation."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
 
 
 class _DrHiddenChild(_DrBase):
     """Extends ``_DrBase`` through a parent link declared ``related_name="+"``."""
 
-    base: "models.OneToOneField[_DrBase | Combinable, _DrBase]" = models.OneToOneField(
+    base: "models.OneToOneField[_DrBase, _DrBase]" = models.OneToOneField(
         _DrBase,
         on_delete=models.CASCADE,
         parent_link=True,
@@ -1936,7 +1934,7 @@ class _DrHiddenChild(_DrBase):
 class _DrHolder(_DrModel):
     """Reaches ``_DrBase`` through ``base``."""
 
-    base: "models.ForeignKey[_DrBase | Combinable, _DrBase]" = models.ForeignKey(
+    base: "models.ForeignKey[_DrBase, _DrBase]" = models.ForeignKey(
         _DrBase,
         on_delete=models.CASCADE,
     )

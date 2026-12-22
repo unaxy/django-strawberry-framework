@@ -116,7 +116,7 @@ from django_filters.widgets import SuffixedMultiWidget
 from graphql import GraphQLError
 from graphql_client import captured_sql, statement_counts
 from strategy_schemas import make_django_type
-from typing_extensions import override
+from typing_extensions import Never, override
 
 from django_strawberry_framework import (
     DjangoType,
@@ -230,8 +230,7 @@ from tests._relation_fixtures import _RpUnmanagedProductsModel as _CrUnmanagedMo
 from tests.optimizer import _link_models
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-    from typing_extensions import Never, TypeIs
+    from typing_extensions import TypeIs
 
     from django_strawberry_framework.utils.typing import ModelField
 
@@ -241,11 +240,11 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _FK: TypeAlias = django_models.ForeignKey[_M | Combinable, _M]
-    _O2O: TypeAlias = django_models.OneToOneField[_M | Combinable, _M]
-    _Text: TypeAlias = django_models.TextField[str | Combinable, str]
+    _FK: TypeAlias = django_models.ForeignKey[_M, _M]
+    _O2O: TypeAlias = django_models.OneToOneField[_M, _M]
+    _Text: TypeAlias = django_models.TextField[str, str]
     _PositiveInt: TypeAlias = django_models.PositiveIntegerField[
-        float | int | str | Combinable,
+        float | int | str,
         int,
     ]
     _JSON: TypeAlias = django_models.JSONField[object, object]
@@ -3823,7 +3822,7 @@ def test_filterset_get_fields_excludes_an_m2m_field_outside_many_to_many_field()
     """
 
     class _Tagged(django_models.Model):
-        name: django_models.TextField[str | Combinable, str] = django_models.TextField()
+        name: django_models.TextField[str, str] = django_models.TextField()
         tags = _TagManager(library_models.Genre)
 
         class Meta:
@@ -7820,7 +7819,7 @@ def test_compiled_predicate_is_held_to_the_utc_offsets_postgresql_refuses(
 
 
 def _stamped_shelf_filter_class(
-    array_of: Callable[[django_models.Field[object, object]], django_models.Field[object, object]],
+    array_of: Callable[[django_models.Field[Never, object]], django_models.Field[Never, object]],
 ) -> tuple[type[django_models.Model], type[FilterSet]]:
     """A model with arrays of datetimes and of times, and a filterset through every shape they bind.
 
@@ -8985,7 +8984,7 @@ class _ElapsedSpecimen(django_models.Model):
     duration does not require exposing it as an output scalar.
     """
 
-    elapsed: django_models.DurationField[object, datetime.timedelta] = (
+    elapsed: django_models.DurationField[str | datetime.timedelta, datetime.timedelta] = (
         django_models.DurationField()
     )
 
@@ -18782,7 +18781,7 @@ def test_a_relation_view_alias_never_takes_a_name_a_model_field_holds() -> None:
     """
 
     class _Holder(django_models.Model):
-        shelves_visible: django_models.TextField[str | Combinable, str] = django_models.TextField()
+        shelves_visible: django_models.TextField[str, str] = django_models.TextField()
 
         class Meta:
             app_label = "library"
@@ -18964,7 +18963,7 @@ def test_which_forward_keys_the_relation_view_joins_round_their_target(
 class RkSelfPeer(django_models.Model):
     """Self-referential many-to-manys whose through rows Django creates (table made per test)."""
 
-    name: django_models.TextField[str | Combinable, str] = django_models.TextField()
+    name: django_models.TextField[str, str] = django_models.TextField()
     follows: django_models.ManyToManyField[RkSelfPeer, django_models.Model] = (
         django_models.ManyToManyField(
             "self",

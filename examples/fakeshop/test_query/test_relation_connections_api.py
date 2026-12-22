@@ -24,7 +24,6 @@ from django.contrib.auth import get_user_model
 from django.db import connection as db_connection
 from django.db import models as djmodels
 from django.db.models import ForeignObjectRel
-from django.db.models.expressions import Combinable
 from django.db.models.functions import Lower
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -772,7 +771,7 @@ def test_fast_path_non_pk_ordering_applies_explicit_deterministic_order_by() -> 
     """
 
     class OConnTag(djmodels.Model):
-        name: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
+        name: "djmodels.TextField[str, str]" = djmodels.TextField()
 
         class Meta:
             app_label = "products"
@@ -784,8 +783,8 @@ def test_fast_path_non_pk_ordering_applies_explicit_deterministic_order_by() -> 
             return self.name
 
     class OConnPost(djmodels.Model):
-        title: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
-        tag: "djmodels.ForeignKey[OConnTag | Combinable, OConnTag]" = djmodels.ForeignKey(
+        title: "djmodels.TextField[str, str]" = djmodels.TextField()
+        tag: "djmodels.ForeignKey[OConnTag, OConnTag]" = djmodels.ForeignKey(
             OConnTag,
             related_name="posts",
             on_delete=djmodels.CASCADE,
@@ -1057,7 +1056,7 @@ def test_fast_path_fires_for_a_relation_named_with_a_leading_underscore() -> Non
     """
 
     class UConnTag(djmodels.Model):
-        name: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
+        name: "djmodels.TextField[str, str]" = djmodels.TextField()
 
         class Meta:
             app_label = "products"
@@ -1068,8 +1067,8 @@ def test_fast_path_fires_for_a_relation_named_with_a_leading_underscore() -> Non
             return self.name
 
     class UConnPost(djmodels.Model):
-        title: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
-        tag: "djmodels.ForeignKey[UConnTag | Combinable, UConnTag]" = djmodels.ForeignKey(
+        title: "djmodels.TextField[str, str]" = djmodels.TextField()
+        tag: "djmodels.ForeignKey[UConnTag, UConnTag]" = djmodels.ForeignKey(
             UConnTag,
             related_name="_posts",
             on_delete=djmodels.CASCADE,

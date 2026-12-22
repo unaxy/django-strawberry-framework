@@ -53,6 +53,7 @@ from graphql_client import assert_graphql_success as _assert_graphql_success
 from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
 from strawberry import relay
+from typing_extensions import Never
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -674,7 +675,7 @@ def _output_lookup_schema(
     assert isinstance(generated, django_models.GeneratedField)
     output = generated.output_field
     assert output is not None
-    instances: dict[str, django_models.Field[object, object]] = {
+    instances: dict[str, django_models.Field[Never, object]] = {
         "generated": generated,
         "output": output,
     }
@@ -995,7 +996,7 @@ def test_override_extra_lookup_expr_replaces_the_generated_leaf_lookup_over_http
         class Meta:
             model = models.Shelf
             fields = {"topic_length": ["exact"]}
-            filter_overrides: ClassVar[dict[type[django_models.Field[object, object]], object]] = {
+            filter_overrides: ClassVar[dict[type[django_models.Field[Never, object]], object]] = {
                 django_models.IntegerField: {"filter_class": NumberFilter, "extra": _gte_extra},
             }
 
@@ -1025,7 +1026,7 @@ def test_consumer_override_on_a_generated_leaf_across_a_to_many_keeps_its_distin
         class Meta:
             model = models.Branch
             fields = {"shelves__code_length": ["endswith"]}
-            filter_overrides: ClassVar[dict[type[django_models.Field[object, object]], object]] = {
+            filter_overrides: ClassVar[dict[type[django_models.Field[Never, object]], object]] = {
                 django_models.CharField: {
                     "filter_class": CharFilter,
                     "extra": _non_distinct_extra,

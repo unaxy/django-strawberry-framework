@@ -91,7 +91,6 @@ from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models import Manager
-from django.db.models.expressions import Combinable
 from django.http import HttpRequest
 from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.translation import gettext_lazy
@@ -293,7 +292,7 @@ def test_longer_cycle_renders_full_path() -> None:
     """
 
     class RingA(models.Model):
-        b: "models.ForeignKey[RingB | Combinable | None, RingB | None]" = models.ForeignKey(
+        b: "models.ForeignKey[RingB | None, RingB | None]" = models.ForeignKey(
             "RingB",
             null=True,
             on_delete=models.CASCADE,
@@ -305,7 +304,7 @@ def test_longer_cycle_renders_full_path() -> None:
             managed = False
 
     class RingB(models.Model):
-        c: "models.ForeignKey[RingC | Combinable | None, RingC | None]" = models.ForeignKey(
+        c: "models.ForeignKey[RingC | None, RingC | None]" = models.ForeignKey(
             "RingC",
             null=True,
             on_delete=models.CASCADE,
@@ -317,7 +316,7 @@ def test_longer_cycle_renders_full_path() -> None:
             managed = False
 
     class RingC(models.Model):
-        a: "models.ForeignKey[RingA | Combinable | None, RingA | None]" = models.ForeignKey(
+        a: "models.ForeignKey[RingA | None, RingA | None]" = models.ForeignKey(
             RingA,
             null=True,
             on_delete=models.CASCADE,
@@ -352,14 +351,17 @@ def test_cyclic_diamond_fails_closed() -> None:
     """
 
     class DmSource(models.Model):
-        left: "models.ForeignKey[DmLeft | Combinable | None, DmLeft | None]" = models.ForeignKey(
+        left: "models.ForeignKey[DmLeft | None, DmLeft | None]" = models.ForeignKey(
             "DmLeft",
             null=True,
             on_delete=models.CASCADE,
             related_name="+",
         )
-        right: "models.ForeignKey[DmRight | Combinable | None, DmRight | None]" = (
-            models.ForeignKey("DmRight", null=True, on_delete=models.CASCADE, related_name="+")
+        right: "models.ForeignKey[DmRight | None, DmRight | None]" = models.ForeignKey(
+            "DmRight",
+            null=True,
+            on_delete=models.CASCADE,
+            related_name="+",
         )
 
         class Meta:
@@ -367,7 +369,7 @@ def test_cyclic_diamond_fails_closed() -> None:
             managed = False
 
     class DmLeft(models.Model):
-        sink: "models.ForeignKey[DmSink | Combinable | None, DmSink | None]" = models.ForeignKey(
+        sink: "models.ForeignKey[DmSink | None, DmSink | None]" = models.ForeignKey(
             "DmSink",
             null=True,
             on_delete=models.CASCADE,
@@ -379,7 +381,7 @@ def test_cyclic_diamond_fails_closed() -> None:
             managed = False
 
     class DmRight(models.Model):
-        sink: "models.ForeignKey[DmSink | Combinable | None, DmSink | None]" = models.ForeignKey(
+        sink: "models.ForeignKey[DmSink | None, DmSink | None]" = models.ForeignKey(
             "DmSink",
             null=True,
             on_delete=models.CASCADE,
@@ -391,8 +393,11 @@ def test_cyclic_diamond_fails_closed() -> None:
             managed = False
 
     class DmSink(models.Model):
-        source: "models.ForeignKey[DmSource | Combinable | None, DmSource | None]" = (
-            models.ForeignKey(DmSource, null=True, on_delete=models.CASCADE, related_name="+")
+        source: "models.ForeignKey[DmSource | None, DmSource | None]" = models.ForeignKey(
+            DmSource,
+            null=True,
+            on_delete=models.CASCADE,
+            related_name="+",
         )
 
         class Meta:
@@ -426,15 +431,18 @@ def test_acyclic_diamond_composes_sink_through_both_branches() -> None:
     """
 
     class AdSource(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
-        left: "models.ForeignKey[AdLeft | Combinable | None, AdLeft | None]" = models.ForeignKey(
+        name: "models.TextField[str, str]" = models.TextField()
+        left: "models.ForeignKey[AdLeft | None, AdLeft | None]" = models.ForeignKey(
             "AdLeft",
             null=True,
             on_delete=models.CASCADE,
             related_name="+",
         )
-        right: "models.ForeignKey[AdRight | Combinable | None, AdRight | None]" = (
-            models.ForeignKey("AdRight", null=True, on_delete=models.CASCADE, related_name="+")
+        right: "models.ForeignKey[AdRight | None, AdRight | None]" = models.ForeignKey(
+            "AdRight",
+            null=True,
+            on_delete=models.CASCADE,
+            related_name="+",
         )
 
         class Meta:
@@ -442,7 +450,7 @@ def test_acyclic_diamond_composes_sink_through_both_branches() -> None:
             managed = False
 
     class AdLeft(models.Model):
-        sink: "models.ForeignKey[AdSink | Combinable | None, AdSink | None]" = models.ForeignKey(
+        sink: "models.ForeignKey[AdSink | None, AdSink | None]" = models.ForeignKey(
             "AdSink",
             null=True,
             on_delete=models.CASCADE,
@@ -454,7 +462,7 @@ def test_acyclic_diamond_composes_sink_through_both_branches() -> None:
             managed = False
 
     class AdRight(models.Model):
-        sink: "models.ForeignKey[AdSink | Combinable | None, AdSink | None]" = models.ForeignKey(
+        sink: "models.ForeignKey[AdSink | None, AdSink | None]" = models.ForeignKey(
             "AdSink",
             null=True,
             on_delete=models.CASCADE,
@@ -466,7 +474,7 @@ def test_acyclic_diamond_composes_sink_through_both_branches() -> None:
             managed = False
 
     class AdSink(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -669,7 +677,7 @@ def test_mti_multiple_parent_links_both_cascade() -> None:
     """
 
     class MtiLeftBase(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -677,8 +685,8 @@ def test_mti_multiple_parent_links_both_cascade() -> None:
 
     class MtiRightBase(models.Model):
         # Explicit pk so the two inherited auto pks cannot clash on the child.
-        rid: "models.AutoField[Combinable | int | str, int]" = models.AutoField(primary_key=True)
-        label: "models.TextField[str | Combinable, str]" = models.TextField()
+        rid: "models.AutoField[int | str, int]" = models.AutoField(primary_key=True)
+        label: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "products"
@@ -1033,7 +1041,7 @@ class _CtTarget(models.Model):
     ``django_strawberry_framework/permissions.py::_edge_error_renderer``.
     """
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "products"
@@ -1043,7 +1051,7 @@ class _CtTarget(models.Model):
 class _CtTargetChild(_CtTarget):
     """MTI child of the fixture target - an INCOMPATIBLE hook-return table."""
 
-    extra: "models.TextField[str | Combinable, str]" = models.TextField()
+    extra: "models.TextField[str, str]" = models.TextField()
 
     # basedpyright: Django's ModelBase pops a concrete model's Meta (only an abstract model keeps
     # one), so _CtTarget has no Meta at run time for this one to subclass
@@ -1055,7 +1063,7 @@ class _CtTargetChild(_CtTarget):
 class _CtOther(models.Model):
     """An unrelated model - an INCOMPATIBLE hook-return table."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    name: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "products"
@@ -1063,8 +1071,8 @@ class _CtOther(models.Model):
 
 
 class _CtParent(models.Model):
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
-    target: "models.ForeignKey[_CtTarget | Combinable, _CtTarget]" = models.ForeignKey(
+    name: "models.TextField[str, str]" = models.TextField()
+    target: "models.ForeignKey[_CtTarget, _CtTarget]" = models.ForeignKey(
         _CtTarget,
         on_delete=models.CASCADE,
         related_name="parents",
@@ -1228,8 +1236,8 @@ class _ReNodeQuerySet(models.QuerySet["_ReNode"]):
 class _ReNode(models.Model):
     """A self-referential fixture whose default manager is a project queryset class."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
-    parent: "models.ForeignKey[_ReNode | Combinable | None, _ReNode | None]" = models.ForeignKey(
+    name: "models.TextField[str, str]" = models.TextField()
+    parent: "models.ForeignKey[_ReNode | None, _ReNode | None]" = models.ForeignKey(
         "self",
         null=True,
         on_delete=models.CASCADE,

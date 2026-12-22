@@ -49,8 +49,6 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.relations import is_model_class
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
     from django_strawberry_framework.utils.typing import ConcreteField
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -74,7 +72,7 @@ class _IdentityRow(db_models.Model):
 class _HttpValidatedKey(_IdentityRow):
     """An integer key whose model validator refuses stored values below ten."""
 
-    code: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField(
+    code: db_models.IntegerField[float | int | str, int] = db_models.IntegerField(
         primary_key=True,
         validators=[MinValueValidator(10)],
     )
@@ -88,13 +86,11 @@ class _HttpValidatedKey(_IdentityRow):
 class _HttpValidatedHolder(_IdentityRow):
     """A named row holding the real key's integer column."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    key: db_models.ForeignKey[_HttpValidatedKey | Combinable, _HttpValidatedKey] = (
-        db_models.ForeignKey(
-            _HttpValidatedKey,
-            on_delete=db_models.CASCADE,
-            related_name="+",
-        )
+    name: db_models.TextField[str, str] = db_models.TextField()
+    key: db_models.ForeignKey[_HttpValidatedKey, _HttpValidatedKey] = db_models.ForeignKey(
+        _HttpValidatedKey,
+        on_delete=db_models.CASCADE,
+        related_name="+",
     )
 
     class Meta(_IdentityRow.Meta):
@@ -106,7 +102,7 @@ class _HttpValidatedHolder(_IdentityRow):
 class _HttpHopKeyOwner(_IdentityRow):
     """A row reaching each ``_HOP_KEY_PREFIXES`` target by forward many-to-many."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
+    name: db_models.TextField[str, str] = db_models.TextField()
     decimal_links: db_models.ManyToManyField[_HttpDecimalHopKey, db_models.Model] = (
         db_models.ManyToManyField("_HttpDecimalHopKey", related_name="+")
     )
@@ -129,16 +125,16 @@ class _HttpHopKeyOwner(_IdentityRow):
 class _HttpDecimalHopKey(_IdentityRow):
     """A decimal-keyed target ``_HttpHopKeyOwner`` reaches by forward M2M, reverse FK and reverse M2M."""
 
-    code: db_models.DecimalField[str | float | Decimal | Combinable, Decimal] = (
-        db_models.DecimalField(primary_key=True, max_digits=6, decimal_places=2)
+    code: db_models.DecimalField[str | float | Decimal, Decimal] = db_models.DecimalField(
+        primary_key=True,
+        max_digits=6,
+        decimal_places=2,
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
-    owner: db_models.ForeignKey[_HttpHopKeyOwner | Combinable, _HttpHopKeyOwner] = (
-        db_models.ForeignKey(
-            _HttpHopKeyOwner,
-            on_delete=db_models.CASCADE,
-            related_name="decimal_rows",
-        )
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
+    owner: db_models.ForeignKey[_HttpHopKeyOwner, _HttpHopKeyOwner] = db_models.ForeignKey(
+        _HttpHopKeyOwner,
+        on_delete=db_models.CASCADE,
+        related_name="decimal_rows",
     )
     backers: db_models.ManyToManyField[_HttpHopKeyOwner, db_models.Model] = (
         db_models.ManyToManyField(
@@ -157,16 +153,14 @@ class _HttpStampHopKey(_IdentityRow):
     """A datetime-keyed target ``_HttpHopKeyOwner`` reaches by forward M2M, reverse FK and reverse M2M."""
 
     code: db_models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = db_models.DateTimeField(primary_key=True)
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
-    owner: db_models.ForeignKey[_HttpHopKeyOwner | Combinable, _HttpHopKeyOwner] = (
-        db_models.ForeignKey(
-            _HttpHopKeyOwner,
-            on_delete=db_models.CASCADE,
-            related_name="stamp_rows",
-        )
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
+    owner: db_models.ForeignKey[_HttpHopKeyOwner, _HttpHopKeyOwner] = db_models.ForeignKey(
+        _HttpHopKeyOwner,
+        on_delete=db_models.CASCADE,
+        related_name="stamp_rows",
     )
     backers: db_models.ManyToManyField[_HttpHopKeyOwner, db_models.Model] = (
         db_models.ManyToManyField(
@@ -184,8 +178,10 @@ class _HttpStampHopKey(_IdentityRow):
 class _HttpDecimalKeyParent(_IdentityRow):
     """A row whose unique decimal ``code`` a ``_HttpParentDecimalHopKey`` primary key references."""
 
-    code: db_models.DecimalField[str | float | Decimal | Combinable, Decimal] = (
-        db_models.DecimalField(unique=True, max_digits=6, decimal_places=2)
+    code: db_models.DecimalField[str | float | Decimal, Decimal] = db_models.DecimalField(
+        unique=True,
+        max_digits=6,
+        decimal_places=2,
     )
 
     class Meta(_IdentityRow.Meta):
@@ -197,7 +193,7 @@ class _HttpDecimalKeyParent(_IdentityRow):
 class _HttpParentDecimalHopKey(_IdentityRow):
     """A target keyed by a one-to-one primary key onto ``_HttpDecimalKeyParent.code``, not its pk."""
 
-    parent: db_models.OneToOneField[_HttpDecimalKeyParent | Combinable, _HttpDecimalKeyParent] = (
+    parent: db_models.OneToOneField[_HttpDecimalKeyParent, _HttpDecimalKeyParent] = (
         db_models.OneToOneField(
             _HttpDecimalKeyParent,
             on_delete=db_models.CASCADE,
@@ -206,13 +202,11 @@ class _HttpParentDecimalHopKey(_IdentityRow):
             related_name="+",
         )
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
-    owner: db_models.ForeignKey[_HttpHopKeyOwner | Combinable, _HttpHopKeyOwner] = (
-        db_models.ForeignKey(
-            _HttpHopKeyOwner,
-            on_delete=db_models.CASCADE,
-            related_name="parent_decimal_rows",
-        )
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
+    owner: db_models.ForeignKey[_HttpHopKeyOwner, _HttpHopKeyOwner] = db_models.ForeignKey(
+        _HttpHopKeyOwner,
+        on_delete=db_models.CASCADE,
+        related_name="parent_decimal_rows",
     )
     backers: db_models.ManyToManyField[_HttpHopKeyOwner, db_models.Model] = (
         db_models.ManyToManyField(
@@ -230,7 +224,7 @@ class _HttpParentDecimalHopKey(_IdentityRow):
 class _HttpTextKeyParent(_IdentityRow):
     """A row whose unique text ``slug`` a ``_HttpParentTextHopKey`` primary key references."""
 
-    slug: db_models.TextField[str | Combinable, str] = db_models.TextField(unique=True)
+    slug: db_models.TextField[str, str] = db_models.TextField(unique=True)
 
     class Meta(_IdentityRow.Meta):
         managed = False
@@ -241,7 +235,7 @@ class _HttpTextKeyParent(_IdentityRow):
 class _HttpParentTextHopKey(_IdentityRow):
     """A target keyed by a one-to-one primary key onto ``_HttpTextKeyParent.slug``, not its pk."""
 
-    parent: db_models.OneToOneField[_HttpTextKeyParent | Combinable, _HttpTextKeyParent] = (
+    parent: db_models.OneToOneField[_HttpTextKeyParent, _HttpTextKeyParent] = (
         db_models.OneToOneField(
             _HttpTextKeyParent,
             on_delete=db_models.CASCADE,
@@ -250,13 +244,11 @@ class _HttpParentTextHopKey(_IdentityRow):
             related_name="+",
         )
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
-    owner: db_models.ForeignKey[_HttpHopKeyOwner | Combinable, _HttpHopKeyOwner] = (
-        db_models.ForeignKey(
-            _HttpHopKeyOwner,
-            on_delete=db_models.CASCADE,
-            related_name="parent_text_rows",
-        )
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
+    owner: db_models.ForeignKey[_HttpHopKeyOwner, _HttpHopKeyOwner] = db_models.ForeignKey(
+        _HttpHopKeyOwner,
+        on_delete=db_models.CASCADE,
+        related_name="parent_text_rows",
     )
     backers: db_models.ManyToManyField[_HttpHopKeyOwner, db_models.Model] = (
         db_models.ManyToManyField(
@@ -355,8 +347,8 @@ def hop_key_owners() -> Generator[None, None, None]:
 class _HttpDecimalKeyChild(_IdentityRow):
     """A row keyed to a ``_HttpDecimalKeyParent`` by its unique ``code``, not its primary key."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    parent: db_models.ForeignKey[_HttpDecimalKeyParent | Combinable, _HttpDecimalKeyParent] = (
+    name: db_models.TextField[str, str] = db_models.TextField()
+    parent: db_models.ForeignKey[_HttpDecimalKeyParent, _HttpDecimalKeyParent] = (
         db_models.ForeignKey(
             _HttpDecimalKeyParent,
             on_delete=db_models.CASCADE,
@@ -378,11 +370,11 @@ class _HttpCodedOwner(_IdentityRow):
     ``source_coded_targets`` through ``_HttpSourceCodedLink`` (keyed to this owner by its ``code``).
     """
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    code: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField(
+    name: db_models.TextField[str, str] = db_models.TextField()
+    code: db_models.IntegerField[float | int | str, int] = db_models.IntegerField(
         unique=True,
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
     targets: db_models.ManyToManyField[_HttpCodedTarget, _HttpTargetCodedLink] = (
         db_models.ManyToManyField(
             "_HttpCodedTarget",
@@ -407,11 +399,11 @@ class _HttpCodedOwner(_IdentityRow):
 class _HttpCodedTarget(_IdentityRow):
     """A row carrying a unique ``code`` beside its primary key, reached by ``_HttpCodedOwner`` rows."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    code: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField(
+    name: db_models.TextField[str, str] = db_models.TextField()
+    code: db_models.IntegerField[float | int | str, int] = db_models.IntegerField(
         unique=True,
     )
-    visible: db_models.BooleanField[bool | Combinable, bool] = db_models.BooleanField()
+    visible: db_models.BooleanField[bool, bool] = db_models.BooleanField()
 
     class Meta(_IdentityRow.Meta):
         managed = False
@@ -422,20 +414,16 @@ class _HttpCodedTarget(_IdentityRow):
 class _HttpTargetCodedLink(_IdentityRow):
     """The ``_HttpCodedOwner.targets`` join row, keyed to the target by its ``code``."""
 
-    owner: db_models.ForeignKey[_HttpCodedOwner | Combinable, _HttpCodedOwner] = (
-        db_models.ForeignKey(
-            _HttpCodedOwner,
-            on_delete=db_models.CASCADE,
-            related_name="+",
-        )
+    owner: db_models.ForeignKey[_HttpCodedOwner, _HttpCodedOwner] = db_models.ForeignKey(
+        _HttpCodedOwner,
+        on_delete=db_models.CASCADE,
+        related_name="+",
     )
-    target: db_models.ForeignKey[_HttpCodedTarget | Combinable, _HttpCodedTarget] = (
-        db_models.ForeignKey(
-            _HttpCodedTarget,
-            on_delete=db_models.CASCADE,
-            to_field="code",
-            related_name="+",
-        )
+    target: db_models.ForeignKey[_HttpCodedTarget, _HttpCodedTarget] = db_models.ForeignKey(
+        _HttpCodedTarget,
+        on_delete=db_models.CASCADE,
+        to_field="code",
+        related_name="+",
     )
 
     class Meta(_IdentityRow.Meta):
@@ -447,20 +435,16 @@ class _HttpTargetCodedLink(_IdentityRow):
 class _HttpSourceCodedLink(_IdentityRow):
     """The ``_HttpCodedOwner.source_coded_targets`` join row, keyed to the owner by its ``code``."""
 
-    owner: db_models.ForeignKey[_HttpCodedOwner | Combinable, _HttpCodedOwner] = (
-        db_models.ForeignKey(
-            _HttpCodedOwner,
-            on_delete=db_models.CASCADE,
-            to_field="code",
-            related_name="+",
-        )
+    owner: db_models.ForeignKey[_HttpCodedOwner, _HttpCodedOwner] = db_models.ForeignKey(
+        _HttpCodedOwner,
+        on_delete=db_models.CASCADE,
+        to_field="code",
+        related_name="+",
     )
-    target: db_models.ForeignKey[_HttpCodedTarget | Combinable, _HttpCodedTarget] = (
-        db_models.ForeignKey(
-            _HttpCodedTarget,
-            on_delete=db_models.CASCADE,
-            related_name="+",
-        )
+    target: db_models.ForeignKey[_HttpCodedTarget, _HttpCodedTarget] = db_models.ForeignKey(
+        _HttpCodedTarget,
+        on_delete=db_models.CASCADE,
+        related_name="+",
     )
 
     class Meta(_IdentityRow.Meta):
@@ -1108,8 +1092,8 @@ def test_relation_identity_reads_a_stored_key_that_its_model_validator_refuses(
 class _HttpNumberedRow(_IdentityRow):
     """A named row whose integer ``number`` a ``_GenreKey`` transform reads as a genre key."""
 
-    name: db_models.TextField[str | Combinable, str] = db_models.TextField()
-    number: db_models.IntegerField[float | int | str | Combinable, int] = db_models.IntegerField()
+    name: db_models.TextField[str, str] = db_models.TextField()
+    number: db_models.IntegerField[float | int | str, int] = db_models.IntegerField()
 
     class Meta(_IdentityRow.Meta):
         managed = False

@@ -17,7 +17,6 @@ from typing_extensions import override
 if TYPE_CHECKING:
     from datetime import date, datetime
 
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import RelatedManager
 
     _M = TypeVar("_M", bound=models.Model)
@@ -25,11 +24,11 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date | Combinable, datetime]
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
-    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str | Combinable, int]
-    _Slug: TypeAlias = models.SlugField[str | int | Combinable, str]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date, datetime]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
+    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str, int]
+    _Slug: TypeAlias = models.SlugField[str | int, str]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 class TimeStampedModel(models.Model):

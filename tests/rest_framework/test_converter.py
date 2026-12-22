@@ -111,14 +111,13 @@ from tests._idioms import (
     make_relay_target,
     register_products_types,
     type_args,
+    with_null,
 )
 from tests._postgres_fields import FakeArrayField, patch_array_field
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import TypeAlias, TypeVar
-
-    from django.db.models.expressions import Combinable
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
 
@@ -133,8 +132,8 @@ if TYPE_CHECKING:
 
     # A column's descriptor types as django-stubs declares them (set type, get type), spelled out
     # because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Char: TypeAlias = models.CharField[str | int | Combinable, str]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
+    _Char: TypeAlias = models.CharField[str | int, str]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
 
 
 def _enum_members(enum_cls: object) -> dict[str, object]:
@@ -2194,7 +2193,10 @@ def test_declared_choice_value_missing_from_column_enum_refused(
 
 def _integer_choice_column(*, blank: bool = False, null: bool = False) -> _Int:
     """An integer choice column bound to a real model (only ``__name__`` is read)."""
-    column: _Int = models.IntegerField(choices=[(1, "One"), (2, "Two")], blank=blank, null=null)
+    column: _Int = with_null(
+        models.IntegerField(choices=[(1, "One"), (2, "Two")], blank=blank),
+        null,
+    )
     column.set_attributes_from_name("rank")
     column.model = product_models.Category
     return column

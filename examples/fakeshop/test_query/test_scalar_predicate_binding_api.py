@@ -34,7 +34,6 @@ from django.db import connection
 from django.db import models as django_models
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Count, F, FilteredRelation, QuerySet, Transform
-from django.db.models.expressions import Combinable
 from django.http import HttpRequest
 from django.test import override_settings
 from django.test.utils import register_lookup
@@ -405,7 +404,7 @@ class _ScalarElapsedProbe(django_models.Model):
     The temporary real table is created only for its HTTP acceptance rows.
     """
 
-    elapsed: django_models.DurationField[object, datetime.timedelta] = (
+    elapsed: django_models.DurationField[str | datetime.timedelta, datetime.timedelta] = (
         django_models.DurationField()
     )
 
@@ -443,7 +442,7 @@ class _ScalarStampKeyProbe(django_models.Model):
     """
 
     stamp: django_models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = django_models.DateTimeField(primary_key=True)
 

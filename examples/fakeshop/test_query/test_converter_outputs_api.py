@@ -17,7 +17,7 @@ types and their serialized values.
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from types import ModuleType
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -61,9 +61,6 @@ from django_strawberry_framework.utils.typing import (
 )
 from tests._idioms import PingQuery, model_tables
 
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
@@ -87,7 +84,7 @@ def _choice_model(
     blank: bool = False,
 ) -> type[models.Model]:
     class ChoiceCarrier(models.Model):
-        status: "models.TextField[str | Combinable | None, str | None]" = models.TextField(  # noqa: DJ001 - NULL is the fixture input
+        status: "models.TextField[str | None, str | None]" = models.TextField(  # noqa: DJ001 - NULL is the fixture input
             choices=choices,
             blank=blank,
             null=True,
@@ -756,9 +753,7 @@ def _container_field(kind: str, *, nullable: bool) -> models.Field[object, objec
     constructor = read_attr(module, "ArrayField" if kind == "array" else "HStoreField")
     assert callable(constructor)
     if kind == "array":
-        integer_field: models.IntegerField[float | int | str | Combinable, int] = (
-            models.IntegerField()
-        )
+        integer_field: models.IntegerField[float | int | str, int] = models.IntegerField()
         field = object_result(constructor, integer_field, null=nullable)
     else:
         field = object_result(constructor, null=nullable)
@@ -1189,12 +1184,10 @@ def test_a_raw_empty_integer_choice_argument_keeps_the_unfiltered_rows() -> None
     """An empty raw String skips an integer-choice predicate instead of binding an empty integer."""
 
     class IntegerChoiceCarrier(models.Model):
-        status: "models.IntegerField[float | int | str | Combinable | None, int | None]" = (
-            models.IntegerField(
-                choices=[(1, "Low"), (2, "High")],
-                blank=True,
-                null=True,
-            )
+        status: "models.IntegerField[float | int | str | None, int | None]" = models.IntegerField(
+            choices=[(1, "Low"), (2, "High")],
+            blank=True,
+            null=True,
         )
 
         class Meta:

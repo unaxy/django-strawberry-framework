@@ -37,7 +37,6 @@ if TYPE_CHECKING:
     from datetime import date, datetime
 
     from django.db.models.base import ModelBase
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import RelatedManager
     from typing_extensions import TypedDict, Unpack
 
@@ -58,19 +57,19 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
-    _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
-    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date | Combinable, datetime]
-    _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
+    _Bool: TypeAlias = models.BooleanField[bool, bool]
+    _DateTime: TypeAlias = models.DateTimeField[str | datetime | date, datetime]
+    _FK: TypeAlias = models.ForeignKey[_M, _M]
     _NullDateTime: TypeAlias = models.DateTimeField[
-        str | datetime | date | Combinable | None,
+        str | datetime | date | None,
         datetime | None,
     ]
-    _NullFK: TypeAlias = models.ForeignKey[_M | Combinable | None, _M | None]
-    _NullOneToOne: TypeAlias = models.OneToOneField[_M | Combinable | None, _M | None]
-    _OneToOne: TypeAlias = models.OneToOneField[_M | Combinable, _M]
-    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str | Combinable, int]
-    _Slug: TypeAlias = models.SlugField[str | int | Combinable, str]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _NullFK: TypeAlias = models.ForeignKey[_M | None, _M | None]
+    _NullOneToOne: TypeAlias = models.OneToOneField[_M | None, _M | None]
+    _OneToOne: TypeAlias = models.OneToOneField[_M, _M]
+    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str, int]
+    _Slug: TypeAlias = models.SlugField[str | int, str]
+    _Text: TypeAlias = models.TextField[str, str]
     # A primary key with a ``default`` also takes ``None`` on write: the default fills it.
     _UUIDPrimaryKey: TypeAlias = models.UUIDField[str | uuid.UUID | None, uuid.UUID]
 

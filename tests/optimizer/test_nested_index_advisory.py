@@ -79,7 +79,7 @@ from django.contrib.postgres.indexes import (
     SpGistIndex,
 )
 from django.db import models
-from django.db.models.expressions import Col, Combinable
+from django.db.models.expressions import Col
 from django.db.models.functions import Lower
 from django.db.models.options import Options
 from django.db.models.sql.query import Query
@@ -136,12 +136,12 @@ class _IdxParent(models.Model):
 class _IdxChildBare(models.Model):
     """Child with primary-key and foreign-key indexes, without a composite index."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="bare",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -152,12 +152,12 @@ class _IdxChildBare(models.Model):
 class _IdxChildComposite(models.Model):
     """Child carrying a composite index covering the window's leading columns."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="composite",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -169,12 +169,12 @@ class _IdxChildComposite(models.Model):
 class _IdxChildExpr(models.Model):
     """Child whose only index is an expression index (no ``.fields``)."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="expr",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -186,12 +186,12 @@ class _IdxChildExpr(models.Model):
 class _IdxChildMixed(models.Model):
     """Child whose index mirrors a mixed-direction order ``title ASC, id DESC``."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="mixed",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -203,12 +203,12 @@ class _IdxChildMixed(models.Model):
 class _IdxChildReversed(models.Model):
     """Child whose index is the FULL reverse of an ascending order ``title, id``."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="reversed",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -225,12 +225,12 @@ class _IdxChildPartial(models.Model):
     NOT be read as covering - it leaves absence UNPROVEN instead.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="partial",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -253,12 +253,12 @@ class _IdxChildUniqueConstraint(models.Model):
     NOT be told to create the same physical index again.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="uniqc",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -272,12 +272,12 @@ class _IdxChildUniqueConstraint(models.Model):
 class _IdxChildPartialUniqueConstraint(models.Model):
     """Child whose only unique constraint is PARTIAL (a ``condition``) -> uninspectable."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="uniqcpartial",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -302,12 +302,12 @@ class _IdxChildOpclassUniqueConstraint(models.Model):
     exactly the ``Index.opclasses`` case one level up.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="uniqcopclass",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -325,12 +325,12 @@ class _IdxChildOpclassUniqueConstraint(models.Model):
 class _IdxChildUniqueTogether(models.Model):
     """Child covering the window via legacy ``unique_together``."""
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="uniqt",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -348,12 +348,12 @@ class _IdxChildCheckConstraint(models.Model):
     absent, unaffected by the constraint's presence.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="ckc",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -372,12 +372,12 @@ class _IdxChildUniqueConstraintMigrationLag(models.Model):
     absence stays unproven instead of trusting a stale unique shape.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="uclag",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -395,12 +395,12 @@ class _IdxChildUniqueTogetherMigrationLag(models.Model):
     leaves the shape uninspectable, so absence stays unproven.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="utlag",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -419,12 +419,12 @@ class _IdxChildGin(models.Model):
     connector-only window, but a window that also orders must fall to UNKNOWN.
     """
 
-    parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    parent: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="gin",
     )
-    title: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=50)
+    title: "models.CharField[str | int, str]" = models.CharField(max_length=50)
 
     class Meta:
         app_label = "tests"
@@ -439,16 +439,16 @@ class _IdxChildGin(models.Model):
 class _IdxMtiTagBase(models.Model):
     """Unmanaged multi-table-inheritance parent declaring a generic foreign key."""
 
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
-    label: "models.TextField[str | Combinable, str]" = models.TextField()
+    label: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "tests"
@@ -458,15 +458,13 @@ class _IdxMtiTagBase(models.Model):
 class _IdxMtiTag(_IdxMtiTagBase):
     """Multi-table child inheriting the generic link columns, which stay on the parent table."""
 
-    tag_base: "models.OneToOneField[_IdxMtiTagBase | Combinable, _IdxMtiTagBase]" = (
-        models.OneToOneField(
-            _IdxMtiTagBase,
-            on_delete=models.CASCADE,
-            parent_link=True,
-            primary_key=True,
-        )
+    tag_base: "models.OneToOneField[_IdxMtiTagBase, _IdxMtiTagBase]" = models.OneToOneField(
+        _IdxMtiTagBase,
+        on_delete=models.CASCADE,
+        parent_link=True,
+        primary_key=True,
     )
-    rank: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
+    rank: "models.IntegerField[float | int | str, int]" = models.IntegerField(
         default=0,
     )
 
@@ -491,8 +489,8 @@ class _IdxMtiTagHolder(models.Model):
 class _IdxMtiBase(models.Model):
     """Unmanaged multi-table-inheritance parent holding columns its children inherit."""
 
-    name: "models.TextField[str | Combinable, str]" = models.TextField()
-    code: "models.CharField[str | int | Combinable, str]" = models.CharField(
+    name: "models.TextField[str, str]" = models.TextField()
+    code: "models.CharField[str | int, str]" = models.CharField(
         max_length=20,
         unique=True,
     )
@@ -505,18 +503,18 @@ class _IdxMtiBase(models.Model):
 class _IdxMtiChild(_IdxMtiBase):
     """Multi-table child declaring its own partition column (``holder``) and order column."""
 
-    base: "models.OneToOneField[_IdxMtiBase | Combinable, _IdxMtiBase]" = models.OneToOneField(
+    base: "models.OneToOneField[_IdxMtiBase, _IdxMtiBase]" = models.OneToOneField(
         _IdxMtiBase,
         on_delete=models.CASCADE,
         parent_link=True,
         primary_key=True,
     )
-    holder: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    holder: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="mti_children",
     )
-    lname: "models.TextField[str | Combinable, str]" = models.TextField()
+    lname: "models.TextField[str, str]" = models.TextField()
 
     # basedpyright: Django's ModelBase pops a concrete model's Meta (only an abstract model keeps
     # one), so _IdxMtiBase has no Meta at run time for this one to subclass
@@ -528,18 +526,18 @@ class _IdxMtiChild(_IdxMtiBase):
 class _IdxMtiGrandchild(_IdxMtiChild):
     """Second inheritance level: ``lname`` now lives on the middle table, ``name`` on the root."""
 
-    child: "models.OneToOneField[_IdxMtiChild | Combinable, _IdxMtiChild]" = models.OneToOneField(
+    child: "models.OneToOneField[_IdxMtiChild, _IdxMtiChild]" = models.OneToOneField(
         _IdxMtiChild,
         on_delete=models.CASCADE,
         parent_link=True,
         primary_key=True,
     )
-    keeper: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
+    keeper: "models.ForeignKey[_IdxParent, _IdxParent]" = models.ForeignKey(
         _IdxParent,
         on_delete=models.CASCADE,
         related_name="mti_grandchildren",
     )
-    gname: "models.TextField[str | Combinable, str]" = models.TextField()
+    gname: "models.TextField[str, str]" = models.TextField()
 
     # basedpyright: Django's ModelBase pops a concrete model's Meta (only an abstract model keeps
     # one), so _IdxMtiChild has no Meta at run time for this one to subclass
@@ -551,13 +549,11 @@ class _IdxMtiGrandchild(_IdxMtiChild):
 class _IdxMtiNoteBase(models.Model):
     """Multi-table parent holding an inherited order column and a content-type column."""
 
-    label: "models.TextField[str | Combinable, str]" = models.TextField()
-    base_content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = (
-        models.ForeignKey(
-            ContentType,
-            on_delete=models.DO_NOTHING,
-            related_name="+",
-        )
+    label: "models.TextField[str, str]" = models.TextField()
+    base_content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
+        ContentType,
+        on_delete=models.DO_NOTHING,
+        related_name="+",
     )
 
     class Meta:
@@ -573,25 +569,23 @@ class _IdxMtiNote(_IdxMtiNoteBase):
     parent table holds.
     """
 
-    note_base: "models.OneToOneField[_IdxMtiNoteBase | Combinable, _IdxMtiNoteBase]" = (
-        models.OneToOneField(
-            _IdxMtiNoteBase,
-            on_delete=models.CASCADE,
-            parent_link=True,
-            primary_key=True,
-        )
+    note_base: "models.OneToOneField[_IdxMtiNoteBase, _IdxMtiNoteBase]" = models.OneToOneField(
+        _IdxMtiNoteBase,
+        on_delete=models.CASCADE,
+        parent_link=True,
+        primary_key=True,
     )
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
     base_object = GenericForeignKey("base_content_type", "object_id")
-    rank: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
+    rank: "models.IntegerField[float | int | str, int]" = models.IntegerField(
         default=0,
     )
 
@@ -626,16 +620,16 @@ class _IdxChildBareProxy(_IdxChildBare):
 class _IdxGenTagBare(models.Model):
     """Generic-link target whose metadata covers no ``(content_type_id, object_id, tag, id)`` window."""
 
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
-    tag: "models.TextField[str | Combinable, str]" = models.TextField()
+    tag: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "tests"
@@ -645,16 +639,16 @@ class _IdxGenTagBare(models.Model):
 class _IdxGenTagIndexed(models.Model):
     """Generic-link target whose ``Meta.indexes`` covers the ``(tag, id)`` window."""
 
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
-    tag: "models.TextField[str | Combinable, str]" = models.TextField()
+    tag: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "tests"
@@ -674,16 +668,16 @@ class _IdxGenTagIndexed(models.Model):
 class _IdxGenTagUnique(models.Model):
     """Generic-link target whose ``UniqueConstraint`` covers the ``(tag, id)`` window."""
 
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
-    tag: "models.TextField[str | Combinable, str]" = models.TextField()
+    tag: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "tests"
@@ -704,16 +698,16 @@ class _IdxGenTagUnique(models.Model):
 class _IdxGenTagTogether(models.Model):
     """Generic-link target whose ``unique_together`` covers the ``(tag, id)`` window."""
 
-    content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = models.ForeignKey(
+    content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",
     )
-    object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+    object_id: "models.PositiveIntegerField[float | int | str, int]" = (
         models.PositiveIntegerField()
     )
     content_object = GenericForeignKey("content_type", "object_id")
-    tag: "models.TextField[str | Combinable, str]" = models.TextField()
+    tag: "models.TextField[str, str]" = models.TextField()
 
     class Meta:
         app_label = "tests"

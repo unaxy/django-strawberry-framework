@@ -37,15 +37,14 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import RelatedManager
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Char: TypeAlias = models.CharField[str | int | Combinable, str]
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str | Combinable, int]
-    _Text: TypeAlias = models.TextField[str | Combinable, str]
+    _Char: TypeAlias = models.CharField[str | int, str]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
+    _PositiveInt: TypeAlias = models.PositiveIntegerField[float | int | str, int]
+    _Text: TypeAlias = models.TextField[str, str]
 
 
 class RpCompositeParent(models.Model):
@@ -117,7 +116,7 @@ class RpGenericTag(models.Model):
     name: _Text = models.TextField()
     # DO_NOTHING, not CASCADE: the table exists only inside ``relation_fixture_tables``,
     # so a cascade would make every ContentType delete in the session query a missing table.
-    content_type: models.ForeignKey[ContentType | Combinable, ContentType] = models.ForeignKey(
+    content_type: models.ForeignKey[ContentType, ContentType] = models.ForeignKey(
         ContentType,
         on_delete=models.DO_NOTHING,
         related_name="+",

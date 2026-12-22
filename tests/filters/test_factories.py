@@ -10,7 +10,6 @@ internals a request cannot name.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
@@ -20,9 +19,6 @@ from django.db.models import Model, TextField
 from django_filters import CharFilter
 from strawberry import relay
 from strawberry.types.base import get_object_definition
-
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -466,8 +462,8 @@ def test_two_members_of_one_bag_name_and_one_lookup_set_in_any_order_finalize() 
     """Case-variant members whose lookups match in another order mint one shape, not a clash."""
 
     class _CaseVariantRow(Model):
-        Price: TextField[str | Combinable, str] = TextField(db_column="price_upper")
-        price: TextField[str | Combinable, str] = TextField()
+        Price: TextField[str, str] = TextField(db_column="price_upper")
+        price: TextField[str, str] = TextField()
 
         class Meta:
             app_label = "library"

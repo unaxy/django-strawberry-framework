@@ -140,13 +140,12 @@ from tests.optimizer import _link_models
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from django.db.models.expressions import Combinable
     from strawberry.schema.config import StrawberryConfig
     from strawberry.types.base import WithStrawberryObjectDefinition
 
     # The field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
+    _Int: TypeAlias = models.IntegerField[float | int | str, int]
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -359,11 +358,11 @@ class _CompositeLine(models.Model):
     pk = models.CompositePrimaryKey("category_id", "tag")
     # DO_NOTHING, not CASCADE: this unmanaged model has no table, so a cascade would make
     # every Category delete in the session query a missing table.
-    category: models.ForeignKey[product_models.Category | Combinable, product_models.Category] = (
+    category: models.ForeignKey[product_models.Category, product_models.Category] = (
         models.ForeignKey(product_models.Category, on_delete=models.DO_NOTHING)
     )
-    tag: models.TextField[str | Combinable, str] = models.TextField()
-    note: models.TextField[str | Combinable, str] = models.TextField()
+    tag: models.TextField[str, str] = models.TextField()
+    note: models.TextField[str, str] = models.TextField()
 
     class Meta:
         managed = False
@@ -446,7 +445,7 @@ def test_editable_fields_never_carry_a_consumer_auto_field_key() -> None:
 
     class ConsumerAutoRow(models.Model):
         id = ConsumerAutoField(primary_key=True)
-        name: models.TextField[str | Combinable, str] = models.TextField()
+        name: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = _unique_app_label()
@@ -480,14 +479,14 @@ def test_a_db_default_column_is_an_optional_create_input(name: str) -> None:
     """
 
     class DbDefaultRow(models.Model):
-        key: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField(
+        key: models.IntegerField[float | int | str, int] = models.IntegerField(
             primary_key=True,
             db_default=Value(7),
         )
-        stamp: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField(
+        stamp: models.IntegerField[float | int | str, int] = models.IntegerField(
             db_default=Value(0),
         )
-        name: models.TextField[str | Combinable, str] = models.TextField()
+        name: models.TextField[str, str] = models.TextField()
 
         class Meta:
             app_label = _unique_app_label()
@@ -932,7 +931,7 @@ def test_fk_id_attr_collision_with_m2m_is_fail_loud() -> None:
     make_relay_target()
 
     class Owner(models.Model):
-        category: models.ForeignKey[library_models.Genre | Combinable, library_models.Genre] = (
+        category: models.ForeignKey[library_models.Genre, library_models.Genre] = (
             models.ForeignKey(library_models.Genre, on_delete=models.CASCADE, related_name="+")
         )
         category_id: models.ManyToManyField[library_models.Genre, models.Model] = (

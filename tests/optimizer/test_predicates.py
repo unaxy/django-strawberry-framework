@@ -9,8 +9,6 @@ and
 ``examples/fakeshop/test_query/test_library_api.py::test_library_loans_deep_leaf_sql_shape_is_row_preserving``.
 """
 
-from typing import TYPE_CHECKING
-
 import pytest
 from apps.library.models import Book, Branch, Genre, Shelf, TaggedItem
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
@@ -36,9 +34,6 @@ from tests._relation_fixtures import (
     RpCompositeParent,
     relation_fixture_tables,
 )
-
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 pytestmark = pytest.mark.django_db
 
@@ -205,13 +200,13 @@ def test_related_rows_exist_skips_the_parent_link_join_inside_a_split_level_thro
         )
 
     class PrSplitLinkBase(_PrLibraryModel):
-        target: "models.ForeignKey[PrSplitTarget | Combinable, PrSplitTarget]" = models.ForeignKey(
+        target: "models.ForeignKey[PrSplitTarget, PrSplitTarget]" = models.ForeignKey(
             PrSplitTarget,
             on_delete=models.CASCADE,
         )
 
     class PrSplitLink(PrSplitLinkBase):
-        source: "models.ForeignKey[PrSplitSource | Combinable, PrSplitSource]" = models.ForeignKey(
+        source: "models.ForeignKey[PrSplitSource, PrSplitSource]" = models.ForeignKey(
             PrSplitSource,
             on_delete=models.CASCADE,
         )
@@ -230,10 +225,12 @@ def test_a_generic_relation_over_an_inherited_object_id_reads_the_related_model_
     """
 
     class PrTagBase(_PrLibraryModel):
-        content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = (
-            models.ForeignKey(ContentType, on_delete=models.DO_NOTHING, related_name="+")
+        content_type: "models.ForeignKey[ContentType, ContentType]" = models.ForeignKey(
+            ContentType,
+            on_delete=models.DO_NOTHING,
+            related_name="+",
         )
-        object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+        object_id: "models.PositiveIntegerField[float | int | str, int]" = (
             models.PositiveIntegerField()
         )
         content_object = GenericForeignKey("content_type", "object_id")

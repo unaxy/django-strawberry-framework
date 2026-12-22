@@ -12,7 +12,7 @@ from apps.scalars import models as scalar_models
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Field, Lookup, Transform
 from django.db.models.sql.compiler import SQLCompiler
-from typing_extensions import override
+from typing_extensions import Never, override
 
 from django_strawberry_framework.filters import FilterSet, ListFilter, RangeFilter
 
@@ -105,7 +105,7 @@ def priced_filter_class() -> type[FilterSet]:
 
 @contextlib.contextmanager
 def instance_lookup(
-    field: Field[object, object],
+    field: Field[Never, object],
     lookup: type[Lookup] | type[Transform],
     lookup_name: str | None,
 ) -> Generator[None]:

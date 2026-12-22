@@ -53,7 +53,6 @@ from apps.products.models import Category, Entry, Item, Property
 from apps.scalars.models import MediaSpecimen
 from django.db import models
 from django.db.models import Prefetch
-from django.db.models.expressions import Combinable
 from django.utils.functional import Promise, SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from strawberry import relay
@@ -1933,15 +1932,15 @@ def _make_override_model() -> type[models.Model]:
     """
 
     class _OverrideOwner(models.Model):
-        text_value: "models.TextField[str | Combinable, str]" = models.TextField()
-        note: "models.TextField[str | Combinable | None, str | None]" = models.TextField(null=True)  # noqa: DJ001 - NULL is the fixture input
-        status: "models.TextField[str | Combinable, str]" = models.TextField(
+        text_value: "models.TextField[str, str]" = models.TextField()
+        note: "models.TextField[str | None, str | None]" = models.TextField(null=True)  # noqa: DJ001 - NULL is the fixture input
+        status: "models.TextField[str, str]" = models.TextField(
             choices=_OVERRIDE_STATUS_CHOICES,
         )
-        nullable_status: "models.TextField[str | Combinable | None, str | None]" = (
+        nullable_status: "models.TextField[str | None, str | None]" = (
             models.TextField(choices=_OVERRIDE_STATUS_CHOICES, null=True)  # noqa: DJ001 - NULL is the fixture input
         )
-        partner: "models.ForeignKey[_OverrideOwner | Combinable | None, _OverrideOwner | None]" = (
+        partner: "models.ForeignKey[_OverrideOwner | None, _OverrideOwner | None]" = (
             models.ForeignKey(
                 "self",
                 null=True,

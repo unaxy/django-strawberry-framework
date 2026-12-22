@@ -13,7 +13,6 @@ from django.contrib.auth import get_user_model
 from django.db import connection as db_connection
 from django.db import models
 from django.db.models import F, Model, QuerySet
-from django.db.models.expressions import Combinable
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount, captured_sql, statement_table
@@ -1054,7 +1053,7 @@ _HOOK_SHAPES = {
 
 def _hook_ordered_schemas(
     shape: _HookShape,
-    hook_order: tuple[str | Combinable, ...] | None,
+    hook_order: tuple[str, ...] | None,
     *,
     reverse: bool,
     keyset: bool,
@@ -1204,7 +1203,7 @@ def test_hook_ordered_window_pages_in_branch_with_parity(
     *,
     shape: str,
     keyset: bool,
-    hook_order: tuple[str | Combinable, ...] | None,
+    hook_order: tuple[str, ...] | None,
     reverse: bool,
     window_order: str,
     pages: tuple[list[str], list[str]],
@@ -1377,8 +1376,8 @@ def test_lateral_custom_through_joins_the_foreign_key_target_column() -> None:
     """A public custom-through connection joins the child target column and pages its rows."""
 
     class NaturalChild(models.Model):
-        code: "models.TextField[str | Combinable, str]" = models.TextField(unique=True)
-        rank: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+        code: "models.TextField[str, str]" = models.TextField(unique=True)
+        rank: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
         class Meta:
             app_label = "library"
@@ -1390,7 +1389,7 @@ def test_lateral_custom_through_joins_the_foreign_key_target_column() -> None:
             return self.code
 
     class NaturalParent(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
         children: "models.ManyToManyField[NaturalChild, NaturalMembership]" = (
             models.ManyToManyField(
                 NaturalChild,
@@ -1409,11 +1408,11 @@ def test_lateral_custom_through_joins_the_foreign_key_target_column() -> None:
             return self.name
 
     class NaturalMembership(models.Model):
-        parent: "models.ForeignKey[NaturalParent | Combinable, NaturalParent]" = models.ForeignKey(
+        parent: "models.ForeignKey[NaturalParent, NaturalParent]" = models.ForeignKey(
             NaturalParent,
             on_delete=models.CASCADE,
         )
-        child: "models.ForeignKey[NaturalChild | Combinable, NaturalChild]" = models.ForeignKey(
+        child: "models.ForeignKey[NaturalChild, NaturalChild]" = models.ForeignKey(
             NaturalChild,
             db_column="child_code",
             on_delete=models.CASCADE,

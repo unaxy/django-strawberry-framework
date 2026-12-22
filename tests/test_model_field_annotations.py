@@ -1,7 +1,7 @@
 """Model field annotations agree with the fields they annotate.
 
 basedpyright runs without the django-stubs mypy plugin, so every model field spells its solved
-generic by hand (``name: models.TextField[str | Combinable, str] = models.TextField()``, directly
+generic by hand (``name: models.TextField[str, str] = models.TextField()``, directly
 or through a ``TypeAlias``), mirroring the set and get types the plugin would infer. Nothing else
 reads those annotations against the field, so this module does, for every annotated field of every
 concrete fakeshop model (facts from the field the app registry holds) and every annotated field
@@ -13,9 +13,8 @@ inside a test function and never reach a registry this module can walk):
   when it is ``null=True`` or a primary key with a default (an unsaved row holds ``None`` there
   until save); an argument holding ``object`` already admits ``None``; never on a
   ``ManyToManyField``, where ``null`` has no effect;
-* a ``ForeignKey`` / ``OneToOneField`` is ``[Target | Combinable, Target]`` and a ``ForeignObject``
-  (written through its carrier columns) ``[Target, Target]``; a string target naming an app label
-  no installed app has (no class to spell) is ``models.Model``;
+* a ``ForeignKey``, ``OneToOneField`` or ``ForeignObject`` is ``[Target, Target]``; a string target
+  naming an app label no installed app has (no class to spell) is ``models.Model``;
 * a ``ManyToManyField`` is ``[Target, Through]``: the declared through model, or ``models.Model``
   for the through table Django creates (no name to spell);
 * a field class whose descriptor types django-stubs spells concretely carries exactly those types.
@@ -48,7 +47,6 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
-from django.db.models.expressions import Combinable
 from django.db.models.fields.reverse_related import ManyToManyRel
 
 from django_strawberry_framework.utils._narrowing import read_attr
@@ -72,63 +70,37 @@ DJANGO_FIELD_MODULES = frozenset(
 )
 RELATION_CLASS_NAMES = frozenset({"ForeignKey", "ForeignObject", "OneToOneField"})
 
-# The descriptor types django-stubs spells on each field class (``_pyi_private_set_type``,
-# ``_pyi_private_get_type``), looked up along the field class's MRO; ``None`` where the stubs
-# leave the set type ``Any``, which an annotation may spell as any type that accepts every value.
-StubTypes: TypeAlias = tuple[tuple[type[object], ...] | None, tuple[type[object], ...]]
+# The set and get types django-stubs gives each field class (its type variables' defaults),
+# looked up along the field class's MRO. ``Field.__set__`` adds ``Combinable`` to every set type.
+StubTypes: TypeAlias = tuple[tuple[type[object], ...], tuple[type[object], ...]]
 STUB_TYPES: dict[str, StubTypes] = {
-    "AutoField": ((Combinable, int, str), (int,)),
-    "BinaryField": (None, (bytes, memoryview)),
-    "BooleanField": ((bool, Combinable), (bool,)),
-    "CharField": ((str, int, Combinable), (str,)),
-    "DateField": ((str, datetime.date, Combinable), (datetime.date,)),
+    "AutoField": ((int, str), (int,)),
+    "BinaryField": ((bytes, bytearray, memoryview), (bytes, memoryview)),
+    "BooleanField": ((bool,), (bool,)),
+    "CharField": ((str, int), (str,)),
+    "DateField": ((str, datetime.date), (datetime.date,)),
     "DateTimeField": (
-        (
-            str,
-            datetime.datetime,
-            datetime.date,
-            Combinable,
-        ),
+        (str, datetime.datetime, datetime.date),
         (datetime.datetime,),
     ),
     "DecimalField": (
-        (
-            str,
-            float,
-            decimal.Decimal,
-            Combinable,
-        ),
+        (str, float, decimal.Decimal),
         (decimal.Decimal,),
     ),
-    "DurationField": (None, (datetime.timedelta,)),
-    "EmailField": ((str, Combinable), (str,)),
+    "DurationField": ((str, datetime.timedelta), (datetime.timedelta,)),
+    "EmailField": ((str,), (str,)),
     "FloatField": (
-        (
-            float,
-            int,
-            str,
-            Combinable,
-        ),
+        (float, int, str),
         (float,),
     ),
-    "IPAddressField": ((str, Combinable), (str,)),
+    "IPAddressField": ((str,), (str,)),
     "IntegerField": (
-        (
-            float,
-            int,
-            str,
-            Combinable,
-        ),
+        (float, int, str),
         (int,),
     ),
-    "TextField": ((str, Combinable), (str,)),
+    "TextField": ((str,), (str,)),
     "TimeField": (
-        (
-            str,
-            datetime.time,
-            datetime.datetime,
-            Combinable,
-        ),
+        (str, datetime.time, datetime.datetime),
         (datetime.time,),
     ),
     "UUIDField": ((str, uuid.UUID), (uuid.UUID,)),
@@ -141,7 +113,7 @@ class UndecidableError(Exception):
 
 @dataclass(frozen=True)
 class Name:
-    """A name as one module spelled it in an annotation (``models.TextField``, ``Combinable``)."""
+    """A name as one module spelled it in an annotation (``models.TextField``, ``Category``)."""
 
     module: str
     dotted: str
@@ -498,24 +470,13 @@ def problems(annotation: Generic, facts: Facts, match: Matcher) -> list[str]:
     if not _null_agrees(get_arg, null=facts.null, match=match):
         found.append(f"get type needs None exactly when null={facts.null}")
     if facts.kind == "relation" and facts.target is not None:
-        # A ForeignObject is written through its carrier columns, never an expression.
-        settable = (
-            (facts.target,)
-            if facts.field_class.name == "ForeignObject"
-            else (facts.target, Expect("Combinable", Combinable))
-        )
-        if not _members_match(set_arg, settable, null=facts.set_null, match=match):
-            found.append(f"set type must be {' | '.join(e.name for e in settable)}")
+        if not _members_match(set_arg, (facts.target,), null=facts.set_null, match=match):
+            found.append(f"set type must be {facts.target.name}")
         if not _members_match(get_arg, (facts.target,), null=facts.null, match=match):
             found.append(f"get type must be {facts.target.name}")
     elif facts.stub_types is not None:
         set_types, get_types = facts.stub_types
-        if set_types is not None and not _members_match(
-            set_arg,
-            _expects(set_types),
-            null=facts.set_null,
-            match=match,
-        ):
+        if not _members_match(set_arg, _expects(set_types), null=facts.set_null, match=match):
             found.append(f"set type must be {' | '.join(t.__name__ for t in set_types)}")
         if not _members_match(get_arg, _expects(get_types), null=facts.null, match=match):
             found.append(f"get type must be {' | '.join(t.__name__ for t in get_types)}")

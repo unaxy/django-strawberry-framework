@@ -14,7 +14,7 @@ real columns.
 import datetime
 import decimal
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Annotated, NamedTuple
+from typing import Annotated, NamedTuple
 
 import django_filters
 import pytest
@@ -46,9 +46,6 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import ArrayFilter, FilterInput, FilterSet, ListFilter
 from django_strawberry_framework.utils._narrowing import read_attr
 
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
-
 pytestmark = [pytest.mark.pg, pytest.mark.usefixtures("private_registry")]
 _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": "invalid"}]
 #: Django's own error for an ``in`` member over an array column that is no list.
@@ -77,7 +74,7 @@ def array_consumer() -> Iterator[_ArrayConsumer]:
     with isolate_apps():
 
         class ArraySpecimen(models.Model):
-            label: "models.CharField[str | int | Combinable, str]" = models.CharField(
+            label: "models.CharField[str | int, str]" = models.CharField(
                 max_length=40,
             )
             counts: ArrayField[list[int], list[int]] = ArrayField(models.IntegerField())

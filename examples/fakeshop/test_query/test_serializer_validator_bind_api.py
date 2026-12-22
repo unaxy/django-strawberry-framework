@@ -14,7 +14,6 @@ import pytest
 import strawberry
 from django.db import connection, models
 from django.db.models import F, Q, Value
-from django.db.models.expressions import Combinable
 from django.db.models.lookups import BuiltinLookup
 from django.db.models.sql.query import Query
 from django.test import override_settings
@@ -54,15 +53,15 @@ _FIT = "1 00:00:00"
 
 
 class _Parent(models.Model):
-    label: models.TextField[str | Combinable, str] = models.TextField()
-    amount: models.IntegerField[float | int | str | Combinable | None, int | None] = (
-        models.IntegerField(null=True)
+    label: models.TextField[str, str] = models.TextField()
+    amount: models.IntegerField[float | int | str | None, int | None] = models.IntegerField(
+        null=True,
     )
-    rank: models.IntegerField[float | int | str | Combinable | None, int | None] = (
-        models.IntegerField(null=True)
+    rank: models.IntegerField[float | int | str | None, int | None] = models.IntegerField(
+        null=True,
     )
     occurred_at: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable | None,
+        str | datetime.datetime | datetime.date | None,
         datetime.datetime | None,
     ] = models.DateTimeField(
         null=True,
@@ -78,23 +77,26 @@ class _Parent(models.Model):
 
 
 class _Other(models.Model):
-    label: models.TextField[str | Combinable, str] = models.TextField(default="")
-    span: models.DurationField[object, datetime.timedelta | None] = models.DurationField(null=True)
-    amount: models.IntegerField[float | int | str | Combinable | None, int | None] = (
-        models.IntegerField(null=True)
+    label: models.TextField[str, str] = models.TextField(default="")
+    span: models.DurationField[
+        str | datetime.timedelta | None,
+        datetime.timedelta | None,
+    ] = models.DurationField(null=True)
+    amount: models.IntegerField[float | int | str | None, int | None] = models.IntegerField(
+        null=True,
     )
     positive_amount: models.PositiveIntegerField[
-        float | int | str | Combinable | None,
+        float | int | str | None,
         int | None,
     ] = models.PositiveIntegerField(null=True)
-    rank: models.IntegerField[float | int | str | Combinable | None, int | None] = (
-        models.IntegerField(null=True)
+    rank: models.IntegerField[float | int | str | None, int | None] = models.IntegerField(
+        null=True,
     )
-    day: models.DateField[str | datetime.date | Combinable | None, datetime.date | None] = (
-        models.DateField(null=True)
+    day: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
+        null=True,
     )
     occurred_at: models.DateField[
-        str | datetime.date | Combinable | None,
+        str | datetime.date | None,
         datetime.date | None,
     ] = models.DateField(null=True)
 

@@ -49,7 +49,6 @@ import strawberry
 from apps.products.models import Category, Item
 from apps.scalars.models import MediaSpecimen, NullableScalarSpecimen, ScalarSpecimen
 from django.db import models
-from django.db.models.expressions import Combinable
 from django.db.models.functions import Length
 from django_filters import CharFilter
 from strawberry.types import get_object_definition
@@ -92,7 +91,13 @@ from django_strawberry_framework.types.converters import (
 from django_strawberry_framework.utils._array_field import array_element_field, array_leaf_field
 from django_strawberry_framework.utils._narrowing import enum_value, require
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import definition_raises, is_object_dict, is_object_list, resolver_function
+from tests._idioms import (
+    definition_raises,
+    is_object_dict,
+    is_object_list,
+    resolver_function,
+    with_null,
+)
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 
 if TYPE_CHECKING:
@@ -183,10 +188,10 @@ def choice_fixture_model() -> type[models.Model]:
     )
 
     class ChoiceFixture(models.Model):
-        status: "models.TextField[str | Combinable, str]" = models.TextField(
+        status: "models.TextField[str, str]" = models.TextField(
             choices=STATUS_CHOICES,
         )
-        nullable_status: "models.TextField[str | Combinable | None, str | None]" = (
+        nullable_status: "models.TextField[str | None, str | None]" = (
             models.TextField(choices=STATUS_CHOICES, null=True)  # noqa: DJ001 - NULL is the fixture input
         )
 
@@ -297,7 +302,7 @@ def test_two_same_named_types_split_by_meta_name_build_one_schema() -> None:
     """
 
     class AlphaRow(models.Model):
-        status: "models.TextField[str | Combinable, str]" = models.TextField(
+        status: "models.TextField[str, str]" = models.TextField(
             choices=(("on", "On"), ("off", "Off")),
         )
 
@@ -306,7 +311,7 @@ def test_two_same_named_types_split_by_meta_name_build_one_schema() -> None:
             app_label = _unique_app_label("test_choice_enums")
 
     class BetaRow(models.Model):
-        status: "models.TextField[str | Combinable, str]" = models.TextField(
+        status: "models.TextField[str, str]" = models.TextField(
             choices=(("open", "Open"), ("shut", "Shut")),
         )
 
@@ -467,7 +472,9 @@ def test_scalar_route_names_each_branch(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_scalar_route_rejects_an_unsupported_field() -> None:
     """An unsupported column raises the same ``ConfigurationError`` ``scalar_for_field`` raises."""
-    field: models.DurationField[object, datetime.timedelta] = models.DurationField()
+    field: models.DurationField[str | datetime.timedelta, datetime.timedelta] = (
+        models.DurationField()
+    )
     with pytest.raises(ConfigurationError, match="Unsupported Django field type") as route_error:
         scalar_route(field)
     with pytest.raises(ConfigurationError) as lookup_error:
@@ -615,7 +622,7 @@ def _blank_choice_model(
     if null:
 
         class NullableBlankChoiceFixture(models.Model):
-            status: "models.TextField[str | Combinable | None, str | None]" = models.TextField(  # noqa: DJ001 - NULL is the fixture input
+            status: "models.TextField[str | None, str | None]" = models.TextField(  # noqa: DJ001 - NULL is the fixture input
                 choices=hostile_choices,
                 blank=blank,
                 null=True,
@@ -627,7 +634,7 @@ def _blank_choice_model(
         return NullableBlankChoiceFixture
 
     class BlankChoiceFixture(models.Model):
-        status: "models.TextField[str | Combinable, str]" = models.TextField(
+        status: "models.TextField[str, str]" = models.TextField(
             choices=hostile_choices,
             blank=blank,
         )
@@ -994,7 +1001,7 @@ def test_choices_holding_only_the_empty_option_are_empty(choices: list[tuple[Non
     )
     with pytest.raises(ConfigurationError, match=f"^{message}$"):
         build_enum_from_choices(choices, "OnlyEmptyEnum", source_label="Fixture.status")
-    field: models.TextField[str | Combinable, str] = models.TextField(choices=choices, blank=True)
+    field: models.TextField[str, str] = models.TextField(choices=choices, blank=True)
     field.set_attributes_from_name("status")
     with pytest.raises(ConfigurationError, match="holding only the empty option"):
         choice_column_values(field)
@@ -1065,7 +1072,7 @@ def test_integer_enum_member_choice_values_are_named_by_their_stored_value(
     """
 
     class EnumIntegerChoiceFixture(models.Model):
-        rank: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
+        rank: "models.IntegerField[float | int | str, int]" = models.IntegerField(
             choices=[(m, m.name.title()) for m in enum_cls],
         )
 
@@ -1286,7 +1293,9 @@ def test_convert_scalar_duration_field_raises_unsupported() -> None:
     """
 
     class _Owner(models.Model):
-        elapsed: "models.DurationField[object, datetime.timedelta]" = models.DurationField()
+        elapsed: "models.DurationField[str | datetime.timedelta, datetime.timedelta]" = (
+            models.DurationField()
+        )
 
         class Meta:
             app_label = _unique_app_label("test_choice_enums")
@@ -1309,7 +1318,9 @@ def test_convert_scalar_binary_field_raises_unsupported() -> None:
     """
 
     class _Owner(models.Model):
-        blob: "models.BinaryField[object, bytes | memoryview]" = models.BinaryField()
+        blob: "models.BinaryField[bytes | bytearray | memoryview, bytes | memoryview]" = (
+            models.BinaryField()
+        )
 
         class Meta:
             app_label = _unique_app_label("test_choice_enums")
@@ -2474,7 +2485,7 @@ def _length_of_source(
     )
 
 
-def _empty_choice_text() -> "models.TextField[str | Combinable, str]":
+def _empty_choice_text() -> "models.TextField[str, str]":
     return models.TextField(choices=[])
 
 
@@ -2522,7 +2533,7 @@ def test_generated_column_is_nullable_when_either_field_says_so(
 ) -> None:
     """``GeneratedField.null or output_field.null``: the database enforces neither flag."""
     owner = _generated_owner(
-        computed=_length_of_source(models.IntegerField(null=output_null), null=outer_null),
+        computed=_length_of_source(with_null(models.IntegerField(), output_null), null=outer_null),
     )
     field = _concrete_field(owner, "computed")
 

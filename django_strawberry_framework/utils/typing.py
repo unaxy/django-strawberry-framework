@@ -98,7 +98,7 @@ if TYPE_CHECKING:
     #: Any model's ``Options``.
     _OptionsAny: TypeAlias = Options[models.Model]
     #: Any model field, its set and get types unread.
-    _FieldAny: TypeAlias = Field[object, object]
+    _FieldAny: TypeAlias = Field[Never, object]
 
     #: What a ``GraphQLNonNull`` wraps: graphql-core's ``GraphQLNullableType``, with
     #: the list member it leaves bare parametrized by ``GraphQLList``'s own bound.

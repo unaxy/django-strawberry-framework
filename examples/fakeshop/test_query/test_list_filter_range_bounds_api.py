@@ -41,7 +41,6 @@ from asgiref.sync import sync_to_async
 from django.core.exceptions import FieldError
 from django.db import connection, models
 from django.db.models import F, FilteredRelation, Model, Q, QuerySet, Transform
-from django.db.models.expressions import Combinable
 from django.db.models.lookups import IntegerFieldExact, IsNull, Lookup
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
@@ -546,7 +545,7 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[mod
     transform whose output is the refusing field; otherwise ``value`` is that field.
     """
 
-    class ComparisonField(models.BigIntegerField[float | int | str | Combinable, int]):
+    class ComparisonField(models.BigIntegerField[float | int | str, int]):
         @override
         def get_lookup(self, lookup_name: str) -> type[Lookup] | None:
             return None if lookup_name in refused else super().get_lookup(lookup_name)
@@ -559,7 +558,7 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[mod
             super().__init__(expression, output_field=ComparisonField())
 
     column = (
-        models.BigIntegerField[float | int | str | Combinable, int](db_column="signed_big")
+        models.BigIntegerField[float | int | str, int](db_column="signed_big")
         if transformed
         else ComparisonField(db_column="signed_big")
     )
@@ -567,8 +566,8 @@ def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[mod
         column.register_lookup(Magnitude)
 
     class ComparisonRow(models.Model):
-        label: models.TextField[str | Combinable, str] = models.TextField()
-        value: models.BigIntegerField[float | int | str | Combinable, int] = column
+        label: models.TextField[str, str] = models.TextField()
+        value: models.BigIntegerField[float | int | str, int] = column
 
         class Meta:
             app_label = "scalars"

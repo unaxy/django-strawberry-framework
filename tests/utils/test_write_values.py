@@ -28,7 +28,6 @@ from django.core.validators import MinValueValidator
 from django.db import DataError, IntegrityError, connection, models, transaction
 from django.db import Error as DjangoDatabaseError
 from django.db.models import Model
-from django.db.models.expressions import Combinable
 from django.dispatch import Signal
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -585,7 +584,7 @@ _gated_pk_apps = Apps([])
 class _GatedPk(Model):
     """A model whose integer primary key carries a validator refusing ids below 10."""
 
-    code: models.IntegerField[float | int | str | Combinable, int] = models.IntegerField(
+    code: models.IntegerField[float | int | str, int] = models.IntegerField(
         primary_key=True,
         validators=[MinValueValidator(10)],
     )
@@ -1196,7 +1195,7 @@ class _StampKeyed(Model):
     """A model keyed by a ``DateTimeField``."""
 
     stamp: models.DateTimeField[
-        str | datetime.datetime | datetime.date | Combinable,
+        str | datetime.datetime | datetime.date,
         datetime.datetime,
     ] = models.DateTimeField(primary_key=True)
 

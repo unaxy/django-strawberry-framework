@@ -25,7 +25,6 @@ from django_strawberry_framework import (
 from django_strawberry_framework.registry import registry
 
 if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
     from django.db.models.fields.related_descriptors import ManyRelatedManager
 
 
@@ -41,7 +40,7 @@ def declare_mti_tag_models() -> tuple[type[Model], type[Model], type[Model]]:
     """
 
     class MtiTag(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
 
         class Meta:
             app_label = "library"
@@ -50,7 +49,7 @@ def declare_mti_tag_models() -> tuple[type[Model], type[Model], type[Model]]:
             ordering = ("name",)
 
     class MtiPlace(models.Model):
-        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        name: "models.TextField[str, str]" = models.TextField()
         tags: "models.ManyToManyField[MtiTag, models.Model]" = models.ManyToManyField(
             MtiTag,
             db_table="resolvers_mti_place_tags",

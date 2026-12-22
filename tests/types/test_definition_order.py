@@ -40,7 +40,6 @@ from apps.library.models import (
 )
 from apps.products.models import Category, Entry, Item, Property
 from django.db import models
-from django.db.models.expressions import Combinable
 from strawberry import relay
 from strawberry.schema.config import StrawberryConfig
 from strawberry.schema.name_converter import NameConverter
@@ -107,8 +106,8 @@ class KeyRoot(_KeyUnmanaged):
 class OwnKeyChild(KeyRoot):
     """A child keyed by a column of its own; its parent link to ``KeyRoot`` is not its key."""
 
-    own: "models.AutoField[Combinable | int | str, int]" = models.AutoField(primary_key=True)
-    link: "models.OneToOneField[KeyRoot | Combinable, KeyRoot]" = models.OneToOneField(
+    own: "models.AutoField[int | str, int]" = models.AutoField(primary_key=True)
+    link: "models.OneToOneField[KeyRoot, KeyRoot]" = models.OneToOneField(
         KeyRoot,
         parent_link=True,
         on_delete=models.CASCADE,
@@ -123,7 +122,7 @@ class UnderOwnKeyChild(OwnKeyChild):
 class RenamedKeyRoot(_KeyUnmanaged):
     """A root keyed by ``left_key``, the first parent of ``SecondIdChild``."""
 
-    left_key: "models.AutoField[Combinable | int | str, int]" = models.AutoField(primary_key=True)
+    left_key: "models.AutoField[int | str, int]" = models.AutoField(primary_key=True)
 
 
 class SecondIdChild(RenamedKeyRoot, KeyRoot):
@@ -133,24 +132,24 @@ class SecondIdChild(RenamedKeyRoot, KeyRoot):
 class NonKeyId(_KeyUnmanaged):
     """A scalar column named ``id`` beside a different primary key."""
 
-    code: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
+    code: "models.IntegerField[float | int | str, int]" = models.IntegerField(
         primary_key=True,
     )
-    id: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+    id: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
 
 class CompositeId(_KeyUnmanaged):
     """A column named ``id`` participating in a composite primary key."""
 
     pk = models.CompositePrimaryKey("id", "code")
-    id: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
-    code: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+    id: "models.IntegerField[float | int | str, int]" = models.IntegerField()
+    code: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
 
 class RelationIdKeyed(_KeyUnmanaged):
     """Keyed by a one-to-one relation to ``KeyRoot`` named ``id``."""
 
-    id: "models.OneToOneField[KeyRoot | Combinable, KeyRoot]" = models.OneToOneField(
+    id: "models.OneToOneField[KeyRoot, KeyRoot]" = models.OneToOneField(
         KeyRoot,
         primary_key=True,
         on_delete=models.CASCADE,
@@ -681,8 +680,8 @@ def _camel_collide_type() -> type[DjangoType]:
     """A DjangoType over two columns, ``foo_bar`` and ``fooBar``."""
 
     class CamelCollide(models.Model):
-        foo_bar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
-        fooBar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()  # noqa: N815 - intentional collision fixture
+        foo_bar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
+        fooBar: "models.IntegerField[float | int | str, int]" = models.IntegerField()  # noqa: N815 - intentional collision fixture
 
         class Meta:
             managed = False
@@ -777,8 +776,8 @@ def test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alik
     """
 
     class CamelCollideSetModel(models.Model):
-        foo_bar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
-        fooBar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()  # noqa: N815 - intentional collision fixture
+        foo_bar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
+        fooBar: "models.IntegerField[float | int | str, int]" = models.IntegerField()  # noqa: N815 - intentional collision fixture
 
         class Meta:
             managed = False
@@ -818,8 +817,8 @@ def test_custom_name_converter_collision_raises_at_schema_build() -> None:
     """
 
     class ConverterCollide(models.Model):
-        foo_bar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
-        foobar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+        foo_bar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
+        foobar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
         class Meta:
             managed = False
@@ -848,7 +847,7 @@ def test_explicit_graphql_field_name_collision_raises_at_schema_build() -> None:
     """An explicit Strawberry ``name=`` collides with the column the converter names alike."""
 
     class ExplicitNameCollision(models.Model):
-        foo_bar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+        foo_bar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
         class Meta:
             app_label = "test_field_surface"
@@ -884,7 +883,7 @@ def test_str_enum_graphql_field_name_collision_raises_naming_the_wire_text() -> 
         FOO_BAR = "fooBar"
 
     class EnumNameCollision(models.Model):
-        foo_bar: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField()
+        foo_bar: "models.IntegerField[float | int | str, int]" = models.IntegerField()
 
         class Meta:
             app_label = "test_field_surface"
@@ -909,7 +908,7 @@ def test_relay_suppressed_pk_does_not_collide_with_real_consumer_field() -> None
     """A selected pk removed by Relay is not part of the settled GraphQL surface."""
 
     class RenamedPrimaryKey(models.Model):
-        legacy_id: "models.AutoField[Combinable | int | str, int]" = models.AutoField(
+        legacy_id: "models.AutoField[int | str, int]" = models.AutoField(
             primary_key=True,
         )
 
@@ -940,14 +939,14 @@ def test_relation_connection_does_not_collide_with_relay_suppressed_pk() -> None
     """A generated connection may reuse the Python name of a suppressed pk column."""
 
     class Target(models.Model):
-        name: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=20)
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=20)
 
         class Meta:
             app_label = "test_field_surface"
             managed = False
 
     class Source(models.Model):
-        items_connection: "models.AutoField[Combinable | int | str, int]" = models.AutoField(
+        items_connection: "models.AutoField[int | str, int]" = models.AutoField(
             primary_key=True,
         )
         items: "models.ManyToManyField[Target, models.Model]" = models.ManyToManyField(Target)
@@ -1010,7 +1009,7 @@ def test_empty_field_surface_raises() -> None:
     """
 
     class EmptySurface(models.Model):
-        name: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=10)
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
 
         class Meta:
             managed = False
@@ -1241,7 +1240,7 @@ def test_annotation_override_of_grouped_choices_field_is_allowed() -> None:
     """A consumer ``status: str`` annotation bypasses grouped-choices rejection."""
 
     class GroupedChoiceOwner(models.Model):
-        status: "models.CharField[str | int | Combinable, str]" = models.CharField(
+        status: "models.CharField[str | int, str]" = models.CharField(
             max_length=32,
             choices=[("group1", [("a", "A"), ("b", "B")])],
         )
@@ -1266,7 +1265,7 @@ def test_annotation_override_does_not_populate_shared_enum_cache_for_co_resident
     """One overriding + one non-overriding type share enum from the non-overriding side alone."""
 
     class CoResidentChoiceOwner(models.Model):
-        status: "models.CharField[str | int | Combinable, str]" = models.CharField(
+        status: "models.CharField[str | int, str]" = models.CharField(
             max_length=32,
             choices=[("a", "A"), ("b", "B")],
         )

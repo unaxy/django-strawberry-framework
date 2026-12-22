@@ -130,8 +130,6 @@ from tests._info import unread_info
 if TYPE_CHECKING:
     from typing import TypeAlias, TypeVar
 
-    from django.db.models.expressions import Combinable
-
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
 
     _M = TypeVar("_M", bound=models.Model)
@@ -142,7 +140,7 @@ if TYPE_CHECKING:
 
     # A column's descriptor types as django-stubs declares them (set type, get type), spelled out
     # because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Char: TypeAlias = models.CharField[str | int | Combinable, str]
+    _Char: TypeAlias = models.CharField[str | int, str]
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")

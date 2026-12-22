@@ -17,7 +17,6 @@ import pytest
 import strawberry
 from django import forms
 from django.db import connection, models
-from django.db.models.expressions import Combinable
 from drf_serializers import ModelSerializerBase
 from graphql_client import JSONObject, SchemaMount, graphql_payload
 from typing_extensions import override
@@ -46,8 +45,8 @@ _MESSAGE = "Enter a value the database can represent."
 
 
 class _NamedDecimal(models.Model):
-    label: models.TextField[str | Combinable, str] = models.TextField()
-    amount: models.DecimalField[str | float | Decimal | Combinable, Decimal] = models.DecimalField(
+    label: models.TextField[str, str] = models.TextField()
+    amount: models.DecimalField[str | float | Decimal, Decimal] = models.DecimalField(
         max_digits=16,
         decimal_places=2,
         db_column="amount [decimal_text]",
