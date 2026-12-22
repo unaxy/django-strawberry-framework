@@ -31,7 +31,8 @@ wired in ``apps.products.schema`` end to end:
   a required ``attachment`` as the unprefixed form does;
 * an ``Item`` update (every flavor) or delete whose located row is deleted after
   authorization answered with the in-band ``conflict`` envelope and rolled back, a
-  ``createItem`` on a request with no ``user`` at all denied with nothing written,
+  ``createItem`` on a request with no ``user`` at all denied with nothing written, as is
+  a signed-out caller's write on every flavor whatever the auth backend grants,
   and a single-table update saving with ``update_fields=None``;
 * a ``DoesNotExist`` escaping the write propagated while the located row is present, a
   saved row vanishing before the re-fetch answered ``conflict``, a soft-delete
@@ -69,6 +70,7 @@ from apps.products.services import create_users, seed_cascade_split, seed_data
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.apps import apps
+from django.contrib.auth.backends import BaseBackend
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, transaction
@@ -107,6 +109,7 @@ from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
 from graphql_client import post_graphql_raw as _post_graphql_raw
 from strawberry import relay
+from typing_extensions import override
 
 from django_strawberry_framework import DjangoMutation
 from django_strawberry_framework.registry import registry
@@ -6082,6 +6085,110 @@ async def test_create_item_via_form_over_graphql_async() -> None:
     }
     created = await models.Item.objects.aget(name="AsyncFormWidget")
     assert created.category_id == category.pk
+
+
+class EveryCallerBackend(BaseBackend):
+    """An authentication backend that grants every permission to every caller, signed in or not.
+
+    Named by path in ``AUTHENTICATION_BACKENDS``.
+    """
+
+    @override
+    def has_perm(
+        self,
+        user_obj: object,
+        perm: str,
+        obj: object = None,
+    ) -> bool:
+        del user_obj, perm, obj
+        return True
+
+
+_EVERY_CALLER_BACKEND = {"AUTHENTICATION_BACKENDS": [f"{__name__}.EveryCallerBackend"]}
+
+_ITEM_CREATE_FLAVORS = [
+    pytest.param(_CREATE_ITEM, "createItem", id="model"),
+    pytest.param(_CREATE_ITEM_VIA_FORM, "createItemViaForm", id="modelform"),
+    pytest.param(_CREATE_ITEM_VIA_SERIALIZER, "createItemViaSerializer", id="serializer"),
+]
+
+
+def _signed_out_create_variables() -> JSONObject:
+    """Seed the catalog and name a new item in its first category."""
+    create_users(1)
+    seed_data(1)
+    category = models.Category.objects.earliest("pk")
+    return {
+        "d": {
+            "name": "SignedOutWidget",
+            "categoryId": _global_id("products.category", category.pk),
+        },
+    }
+
+
+def _assert_not_authorized(payload: JSONObject, root: str, action: str) -> None:
+    """The whole answer is the one top-level write-authorization denial of ``root``."""
+    assert payload["data"] is None, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [(f"Not authorized to {action} ItemType.", [root])], payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("document", "root"), _ITEM_CREATE_FLAVORS)
+def test_signed_out_create_is_denied_whatever_the_backend_grants(document: str, root: str) -> None:
+    """The default write permission asks for a signed-in user before it asks the backends."""
+    variables = _signed_out_create_variables()
+    with override_settings(**_EVERY_CALLER_BACKEND):
+        payload = _graphql_payload(document, variables=variables)
+    _assert_not_authorized(payload, root, "create")
+    assert not models.Item.objects.filter(name="SignedOutWidget").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("document", "root"), _ITEM_CREATE_FLAVORS)
+async def test_signed_out_create_over_graphql_async_is_denied_whatever_the_backend_grants(
+    document: str,
+    root: str,
+) -> None:
+    """The async view runs the same check on the lazy request user, inside its sync boundary."""
+    variables = await sync_to_async(_signed_out_create_variables)()
+    with override_settings(**_EVERY_CALLER_BACKEND):
+        payload = await _post_async_shipped(document, variables=variables)
+    _assert_not_authorized(payload, root, "create")
+    assert not await models.Item.objects.filter(name="SignedOutWidget").aexists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "document",
+        "root",
+        "action",
+        "data",
+    ),
+    [
+        pytest.param(_UPDATE_ITEM, "updateItem", "update", {"d": {"name": "New"}}, id="update"),
+        pytest.param(_DELETE_ITEM, "deleteItem", "delete", {}, id="delete"),
+    ],
+)
+def test_signed_out_write_to_a_visible_row_is_denied_whatever_the_backend_grants(
+    document: str,
+    root: str,
+    action: str,
+    data: JSONObject,
+) -> None:
+    """``update`` and ``delete`` ask for a signed-in user too; the located row is unchanged."""
+    create_users(1)
+    seed_data(1)
+    item = models.Item.objects.earliest("pk")
+    models.Item.objects.filter(pk=item.pk).update(name="Kept", is_private=False)
+    variables = {"id": _global_id("products.item", item.pk), **data}
+    with override_settings(**_EVERY_CALLER_BACKEND):
+        payload = _graphql_payload(document, variables=variables)
+    _assert_not_authorized(payload, root, action)
+    assert models.Item.objects.get(pk=item.pk).name == "Kept"
 
 
 @pytest.mark.django_db(transaction=True)

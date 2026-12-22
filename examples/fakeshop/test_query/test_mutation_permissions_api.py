@@ -10,6 +10,7 @@ import pytest
 import strawberry
 from apps.products import models as product_models
 from apps.products.services import create_users, seed_data
+from django.contrib.auth.backends import BaseBackend
 from django.contrib.auth.models import AnonymousUser, Permission, User
 from django.http import HttpRequest, HttpResponseBase
 from django.test import Client, override_settings
@@ -17,9 +18,11 @@ from django.urls import path
 from django.utils.functional import SimpleLazyObject
 from graphql_client import JSONObject, json_at, json_list, post_graphql, response_json
 from strawberry import relay
+from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoModelPermission,
     DjangoMutation,
     DjangoMutationField,
     DjangoSchema,
@@ -175,6 +178,141 @@ def test_empty_permission_classes_never_resolves_request_auth() -> None:
         {"d": {"name": "Open", "categoryId": global_id_for(category_type, saved_pk(cat))}},
     )
     assert res == {"data": {"createItem": {"node": {"name": "Open"}, "errors": []}}}
+
+
+class AddItemBackend(BaseBackend):
+    """Grants ``products.add_item`` to every caller and loads inactive users from a session.
+
+    Named by path in ``AUTHENTICATION_BACKENDS``.
+    """
+
+    @override
+    def has_perm(
+        self,
+        user_obj: object,
+        perm: str,
+        obj: object = None,
+    ) -> bool:
+        del user_obj, obj
+        return perm == "products.add_item"
+
+    @override
+    def get_user(self, user_id: int) -> User | None:
+        return User.objects.filter(pk=user_id).first()
+
+
+_ADD_ITEM_BACKEND = {"AUTHENTICATION_BACKENDS": [f"{__name__}.AddItemBackend"]}
+
+
+class _PermittedActor:
+    """A request user that is not a Django model and holds every permission."""
+
+    def has_perm(self, _codename: str) -> bool:
+        return True
+
+
+class _FlaggedActor(_PermittedActor):
+    """The same actor with a plain ``is_authenticated`` attribute."""
+
+    def __init__(self, flag: object) -> None:
+        self.is_authenticated: object = flag
+
+
+def _create_as(
+    user: object,
+    *,
+    create_permission_classes: list[type[object]] | None = None,
+) -> JSONObject:
+    """Post ``createItem`` for an item named ``Asked`` as ``user``."""
+    schema, (category_type, _item_type) = _build_auth_schema(
+        create_permission_classes=create_permission_classes,
+    )
+    cat = product_models.Category.objects.earliest("pk")
+    category_id = global_id_for(category_type, saved_pk(cat))
+    return _post(schema, _CREATE_Q, user, {"d": {"name": "Asked", "categoryId": category_id}})
+
+
+_ASKED_CREATED: JSONObject = {"data": {"createItem": {"node": {"name": "Asked"}, "errors": []}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "actor",
+    [
+        pytest.param(_PermittedActor(), id="no-flag"),
+        pytest.param(_FlaggedActor(flag=False), id="false-flag"),
+        pytest.param(SimpleLazyObject(lambda: None), id="lazy-none"),
+    ],
+)
+def test_default_permission_denies_an_actor_that_is_not_authenticated(actor: object) -> None:
+    """An actor with no truthy ``is_authenticated`` is denied, whatever its ``has_perm`` says."""
+    seed_data(1)
+    _assert_refusal(_create_as(actor), "Not authorized to create ItemT.")
+    assert not product_models.Item.objects.filter(name="Asked").exists()
+
+
+@pytest.mark.django_db
+def test_default_permission_reads_a_plain_authenticated_flag() -> None:
+    """A custom actor whose ``is_authenticated`` is a plain ``True`` writes with its permission."""
+    seed_data(1)
+    assert _create_as(_FlaggedActor(flag=True)) == _ASKED_CREATED
+
+
+@pytest.mark.django_db
+def test_default_permission_leaves_an_inactive_user_to_the_backends() -> None:
+    """A signed-in inactive user is authenticated: a backend that grants it the write is heard."""
+    seed_data(1)
+    create_users(1)
+    User.objects.filter(username="regular_1").update(is_active=False)
+    with override_settings(**_ADD_ITEM_BACKEND):
+        payload = _create_as(User.objects.get(username="regular_1"))
+    assert payload == _ASKED_CREATED
+
+
+@pytest.mark.django_db
+def test_subclass_that_calls_super_denies_a_signed_out_caller() -> None:
+    """A ``DjangoModelPermission`` subclass keeps the signed-in requirement through ``super()``."""
+    seed_data(1)
+
+    class NarrowedPermission(DjangoModelPermission):
+        @override
+        def has_permission(
+            self,
+            info: strawberry.Info,
+            mutation: type[DjangoMutation],
+            operation: str,
+            data: object,
+            instance: object = None,
+        ) -> bool:
+            return super().has_permission(info, mutation, operation, data, instance)
+
+    with override_settings(**_ADD_ITEM_BACKEND):
+        payload = _create_as(AnonymousUser(), create_permission_classes=[NarrowedPermission])
+    _assert_refusal(payload, "Not authorized to create ItemT.")
+    assert not product_models.Item.objects.filter(name="Asked").exists()
+
+
+@pytest.mark.django_db
+def test_consumer_permission_class_may_admit_a_signed_out_caller() -> None:
+    """A project's own class that asks only ``has_perm`` admits a caller its backend grants."""
+    seed_data(1)
+
+    class BackendDecides:
+        def has_permission(
+            self,
+            info: strawberry.Info[StrawberryDjangoContext, object],
+            _mutation: type[object],
+            _operation: str,
+            _data: object,
+            _instance: object = None,
+        ) -> bool:
+            user = info.context.request.user
+            assert isinstance(user, AnonymousUser)
+            return user.has_perm("products.add_item")
+
+    with override_settings(**_ADD_ITEM_BACKEND):
+        payload = _create_as(AnonymousUser(), create_permission_classes=[BackendDecides])
+    assert payload == _ASKED_CREATED
 
 
 @pytest.mark.django_db

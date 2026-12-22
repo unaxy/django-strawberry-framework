@@ -7,9 +7,10 @@ this caller *see* this row", this class answers "may this caller *write* it" -
 "can view" is never "can write". It maps the mutation ``operation`` to a Django
 model permission codename (``create -> add``, ``update -> change``,
 ``delete -> delete``) and checks it against ``info.context.request.user`` via
-``user.has_perm``; an anonymous / unauthenticated user holds no perms and is
-denied by default (the safe default that makes "anonymous cannot mutate"
-derivable from the foundation rather than from per-schema resolver workarounds).
+``user.has_perm``, asked only of an authenticated user: an anonymous one is
+denied whatever the auth backends grant it (the safe default that makes "anonymous
+cannot mutate" derivable from the foundation rather than from per-schema resolver
+workarounds).
 
 Enforcement is wired into the mutation resolver pipeline: the resolver invokes
 ``Meta.permission_classes`` / ``check_permission`` at the authorization step
@@ -39,6 +40,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.permissions import request_from_info
 from django_strawberry_framework.utils.querysets import reject_async_in_sync_context
+from django_strawberry_framework.utils.sessions import is_authenticated_actor
 
 from .operations import _OPERATION_PERMISSION_ACTION
 
@@ -173,11 +175,12 @@ class DjangoModelPermission:
     (``has_permission(info, mutation, operation, data, instance)``); the
     resolver invokes it once per operation.
 
-    A caller is authorized only when ``info.context.request.user`` holds
+    A caller is authorized only when ``info.context.request.user`` is authenticated
+    (``utils/sessions.py::is_authenticated_actor``) and holds
     ``<app_label>.<action>_<model_name>`` for the operation's action verb. An
-    anonymous user (``AnonymousUser`` / ``is_authenticated == False``) holds no
-    perms, so ``has_perm`` returns ``False`` and the write is denied - the safe
-    default.
+    anonymous user is denied before ``has_perm`` is asked, so a backend that grants
+    permissions to ``AnonymousUser`` does not open the write; a project that wants
+    anonymous writes declares its own permission class or ``permission_classes = []``.
     """
 
     def has_permission(
@@ -190,7 +193,7 @@ class DjangoModelPermission:
         # basedpyright: consumer hook: an override typing ``Item | None`` fails a narrower base
         instance: Any = None,  # pyright: ignore[reportExplicitAny, reportAny]  # noqa: ANN401 - consumer hook; an override narrows it
     ) -> bool:
-        """Return whether the request user holds the model perm for ``operation``.
+        """Return whether the request user is signed in and holds the perm for ``operation``.
 
         ``mutation`` is the ``DjangoMutation`` subclass. The checked model is the
         one the class validated at declaration (``write_mixins.py::backing_model_of``
@@ -204,7 +207,7 @@ class DjangoModelPermission:
         del data, instance  # accepted for the spec signature; unused by the model check.
         request = request_from_info(info, family_label="DjangoMutation")
         user = read_attr(request, "user", None)
-        if user is None:
+        if not is_authenticated_actor(user):
             return False
         # Deferred: ``write_mixins`` imports this module at module scope for the default class.
         from django_strawberry_framework.write_mixins import backing_model_of  # noqa: PLC0415 - import cycle
