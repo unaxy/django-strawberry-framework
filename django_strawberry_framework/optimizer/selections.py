@@ -30,7 +30,6 @@ from strawberry.types.nodes import (
 )
 
 from django_strawberry_framework.utils._narrowing import (
-    is_dict,
     is_str,
     read_attr,
     require_instance,
@@ -39,7 +38,11 @@ from django_strawberry_framework.utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
 )
-from django_strawberry_framework.utils.typing import graphql_type_of, published_python_name
+from django_strawberry_framework.utils.typing import (
+    graphql_type_of,
+    published_python_name,
+    variable_names,
+)
 
 from ._context import converted_selections_memo
 
@@ -69,7 +72,7 @@ if TYPE_CHECKING:
 #: their declared Python names and coerced by graphql-core, including defaults.
 #: Strawberry's own ``arguments`` map carries converted explicit arguments under
 #: wire names, including resolved variables. ``with_runtime_prefix`` and the
-#: walker's merge copy the stamp, and ``python_arguments`` reads it.
+#: walker's merge carry the same mapping on, and ``python_arguments`` reads it.
 PYTHON_ARGUMENTS_ATTR = "_optimizer_python_arguments"
 
 #: The marker a converted field selection carries the Python name of the field
@@ -81,11 +84,10 @@ PYTHON_ARGUMENTS_ATTR = "_optimizer_python_arguments"
 PYTHON_NAME_ATTR = "_optimizer_python_name"
 
 #: A converted field selection carries the combined printed text of the supplied,
-#: declared ``filter`` and ``order_by`` arguments when that text contains a dollar
-#: sign, including one inside a string literal. Differing stamped text on repeated
-#: response keys can make a plan ineligible for the shared cache. The AST
-#: cache-key walk separately tracks direct sidecar variable suppliedness
-#: (spec-033 Decision 7).
+#: declared ``filter`` and ``order_by`` arguments when one of them reads a variable.
+#: Differing stamped text on repeated response keys can make a plan ineligible for
+#: the shared cache. The AST cache-key walk separately tracks direct sidecar
+#: variable suppliedness (spec-033 Decision 7).
 SIDECAR_TEXT_ATTR = "_optimizer_sidecar_variable_text"
 
 
@@ -116,13 +118,12 @@ def python_arguments(selection: object) -> Mapping[str, object]:
     The map ``ast_to_converted_selections`` stamped on the selection: the value
     graphql-core coerced for each supplied or defaulted field argument, keyed
     by the declared Python name. Strawberry's own arguments carry explicit
-    values under wire names. The stamp is empty for a selection without a
-    Strawberry field declaration.
+    values under wire names. The mapping is empty for a selection without a
+    Strawberry field declaration. It is the stamp itself, shared with every
+    other reader and clone, so a caller never mutates it.
     """
-    arguments = read_attr(selection, PYTHON_ARGUMENTS_ATTR, None)
-    if not is_dict(arguments):
-        return {}
-    return {name: value for name, value in arguments.items() if is_str(name)}
+    arguments: Mapping[str, object] = getattr(selection, PYTHON_ARGUMENTS_ATTR, {})
+    return arguments
 
 
 def _coerced_python_arguments(
@@ -185,7 +186,7 @@ def ast_to_converted_selections(
     schema publishes the Python name of its field (``PYTHON_NAME_ATTR``, read through
     ``selection_python_name``) and its arguments by Python name, coerced by graphql-core
     (``PYTHON_ARGUMENTS_ATTR``, read through ``python_arguments``), plus its sidecar
-    arguments' text when that text contains ``$`` (``SIDECAR_TEXT_ATTR``, read through
+    arguments' text when one reads a variable (``SIDECAR_TEXT_ATTR``, read through
     ``sidecar_variable_text``). The markers sit beside the dataclass fields, so what
     Strawberry's own readers see is unchanged.
 
@@ -258,17 +259,17 @@ def _stamp(
                             get_variable_values(info),
                         ),
                     )
-                    # An undeclared argument (validation disabled) is no sidecar; a ``$``
-                    # inside a string literal only leaves a plan uncached.
-                    sidecar_text = " ".join(
-                        print_ast(argument)
+                    # An undeclared argument (validation disabled) is no sidecar. The
+                    # stamp runs on every execution, so a literal is never printed.
+                    sidecars = [
+                        argument
                         for argument in field_node.arguments or ()
                         if (declared := field_def.args.get(argument.name.value)) is not None
                         and published_python_name(declared)
                         in (CONNECTION_FILTER_KWARG, CONNECTION_ORDER_KWARG)
-                    )
-                    if "$" in sidecar_text:
-                        setattr(selection, SIDECAR_TEXT_ATTR, sidecar_text)
+                    ]
+                    if any(True for sidecar in sidecars for _ in variable_names(sidecar.value)):
+                        setattr(selection, SIDECAR_TEXT_ATTR, " ".join(map(print_ast, sidecars)))
                 below = get_named_type(graphql_type_of(field_def))
             _stamp(info, selection.selections, ast_child_selections(field_node), below)
 
@@ -353,6 +354,13 @@ def response_key(selection: FieldSelection) -> str:
 #: Ordered response keys carried on a merged field selection.
 RESPONSE_KEYS_ATTR = "_optimizer_response_keys"
 
+#: What the walker's merge records per response key for the connection planner: each
+#: key's arguments and sidecar text, and whether occurrences of one key differ in either.
+RESPONSE_KEY_ARGUMENTS_ATTR = "_optimizer_response_key_arguments"
+RESPONSE_KEY_SIDECAR_TEXTS_ATTR = "_optimizer_response_key_sidecar_texts"
+RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR = "_optimizer_response_key_argument_conflict"
+RESPONSE_KEY_COMPARES_VARIABLES_ATTR = "_optimizer_response_key_compares_variables"
+
 
 def response_keys(selection: FieldSelection) -> tuple[str, ...]:
     """Return all response keys represented by a possibly merged selection."""
@@ -365,7 +373,7 @@ def response_keys(selection: FieldSelection) -> tuple[str, ...]:
 # tri-state fragment classifier to this converted selection inliner, but keep the default path
 # byte-for-byte unconditional. Design contract: spec-035 Decision 6 (the tri-state classifier and
 # its accept set) and Decision 7 (narrow, do not multi-plan). Reachability: an abstract
-# (interface/union) root field never reaches the walker today - registry.model_for_type returns
+# (interface/union) root field never reaches the walker today - registry.get_definition returns
 # None for the abstract origin, so _optimize passes the queryset through before this inliner runs;
 # the classifier therefore ships nothing until that card first builds the abstract-return
 # production-entry contract (spec-035 Decision 6). Pseudocode: no classifier means INLINE-all

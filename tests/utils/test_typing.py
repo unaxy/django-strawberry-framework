@@ -61,6 +61,7 @@ def test_typing_exports_all() -> None:
         "schema_config_from_info",
         "strawberry_schema_from_info",
         "unwrap_non_null",
+        "variable_names",
         "wrapped_resolver",
     )
 

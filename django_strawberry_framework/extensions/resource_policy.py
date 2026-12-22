@@ -153,6 +153,7 @@ from django_strawberry_framework.utils.typing import (
     is_graphql_list,
     published_python_name,
     unwrap_non_null,
+    variable_names,
     wrapped_resolver,
 )
 
@@ -833,7 +834,7 @@ class _NodeIdArguments(Visitor):
     def enter_argument(self, node: ArgumentNode, *_args: object) -> None:
         """Record the variables an argument declared ``ids`` references."""
         if _declares_node_ids(self.type_info.get_argument()):
-            self.variables.update(_variable_names(node.value))
+            self.variables.update(variable_names(node.value))
 
     def enter_fragment_spread(self, node: FragmentSpreadNode, *_args: object) -> None:
         """Record a spread fragment's name for the caller to follow."""
@@ -919,19 +920,6 @@ def _is_connection_type(candidate: object) -> bool:
     )
 
 
-def _variable_names(value_node: ValueNode) -> Iterator[str]:
-    """Yield the name of every variable a value AST references, iteratively."""
-    stack = [value_node]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, VariableNode):
-            yield node.name.value
-        elif isinstance(node, ListValueNode):
-            stack.extend(node.values)
-        elif isinstance(node, ObjectValueNode):
-            stack.extend(field.value for field in node.fields)
-
-
 def _type_system_directives(definition: Node) -> Iterator[DirectiveNode]:
     """Yield every directive node inside a type-system definition, iteratively.
 
@@ -1010,7 +998,7 @@ class _DocumentWalk:
             argument_def = argument_defs.get(argument.name.value) if argument_defs else None
             node_ids = _declares_node_ids(argument_def)
             if self.read is not None:
-                self.read.update(_variable_names(argument.value))
+                self.read.update(variable_names(argument.value))
             self.values.charge(
                 None if argument_def is None else graphql_type_of(argument_def),
                 argument.value,

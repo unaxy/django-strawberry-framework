@@ -3,8 +3,8 @@
 The classifier owns the join metadata for window partitions, child projections
 and correlated fetches. The topology follows graph-node's join-condition
 taxonomy (RFC-0001 "types A-D", derived or stored, scalar or list). Reverse FK,
-reverse O2O, M2M and generic relations are window candidates. A single-valued
-forward relation contributes projection metadata.
+reverse O2O, M2M and generic relations are window candidates. A forward relation
+or the reverse of a generic one contributes projection metadata.
 
 ======================  =====================  ==========================
 Django relation          graph-node analog      join shape
@@ -15,7 +15,10 @@ reverse ``OneToOne``     B, scalar cardinality  ``DIRECT_FK``
 forward ``M2M`` /        A (child derives a     ``THROUGH_TABLE`` - the
 reverse ``M2M``          parent-id list)        join table owns the attach
 forward FK / O2O         D (parent stores the   ``UNSUPPORTED`` - single-
-(``forward_single``)     child id)              valued; nothing to window
+(``forward_single``),    child id)              valued; nothing to window
+reverse
+``GenericRelation``
+(``reverse_generic``)
 ``GenericRelation``      B (child stores a      ``DIRECT_FK`` - the child
 (``generic``)            parent id + a morph    ``object_id`` column carries
                          content type)          the parent id; the content
@@ -85,8 +88,8 @@ class RelationJoinDescriptor:
     ``partition_expr`` is the ORM name or path supplied to the window's
     ``PARTITION BY``. ``parent_join_columns`` contains the related-row projection
     entries: carrier attnames for a reverse link, the related pk for M2M,
-    target attnames for a forward link, or the object-ID attname for a
-    generic relation. It is empty when no entries resolve.
+    target attnames for a forward or ``reverse_generic`` link, or the object-ID
+    attname for a generic relation. It is empty when no entries resolve.
 
     The correlated strategies use the resolved ``parent_link_field`` and,
     for ``THROUGH_TABLE``, ``through_child_field``. For ``DIRECT_FK``, a resolved
@@ -128,16 +131,12 @@ class RelationJoinDescriptor:
 def _partition_expr(field: object) -> str | None:
     """Return the ORM path for the parent's M2M window partition.
 
-    Strawberry-Django's ``_get_hints_from_django_relation`` selects the name
-    used by ``_optimize_prefetch_queryset`` (spec-033 Decision 4). A reverse
-    M2M uses the child's forward M2M field name. A forward M2M uses the
-    target's reverse query name, which can differ from its accessor.
+    A reverse M2M uses the child's forward M2M field name. A forward M2M uses
+    the target's reverse query name, which can differ from its accessor
+    (spec-033 Decision 4).
     """
     remote_field = read_attr(field, "remote_field", None)
-    return optional_instance(
-        read_attr(remote_field, "attname", None) or read_attr(remote_field, "name", None),
-        str,
-    )
+    return optional_instance(read_attr(remote_field, "name", None), str)
 
 
 def _generic_child_attname(field: object, name_attr: str) -> str:

@@ -7,6 +7,7 @@ walker metadata have no wire shape. Relation SQL on shipped types is
 
 import copy
 from collections.abc import Iterable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,7 @@ from apps.library.models import (
 from apps.products.models import Category, Item
 
 from django_strawberry_framework import DjangoType, finalize_django_types
+from django_strawberry_framework.optimizer import field_meta
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.selections import PYTHON_NAME_ATTR
 from django_strawberry_framework.optimizer.walker import _resolve_field_map, plan_optimizations
@@ -416,6 +418,16 @@ def test_is_many_side_pins_every_relation_kind() -> None:
 
     assert generic.relation_kind == "generic"
     assert generic.is_many_side is True
+
+
+def test_relation_kind_is_classified_once_per_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads reuse the kind stored at construction; a replacement classifies its own flags."""
+    forward = FieldMeta.from_django_field(Item._meta.get_field("category"))
+    reverse = replace(forward, one_to_many=True)
+    monkeypatch.setattr(field_meta, "relation_kind", pytest.fail)
+    assert (forward.relation_kind, forward.is_many_side) == ("forward_single", False)
+    assert forward.source_link_attnames == ("category_id",)
+    assert (reverse.relation_kind, reverse.is_many_side) == ("reverse_many_to_one", True)
 
 
 # ---------------------------------------------------------------------------

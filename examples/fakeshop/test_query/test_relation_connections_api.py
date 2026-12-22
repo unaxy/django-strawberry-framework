@@ -2287,6 +2287,15 @@ _CACHED_SIDECAR_CASES: dict[str, tuple[str, tuple[dict[str, object], ...]]] = {
         ({"v": {"title": {"exact": "apple"}}}, {"v": {"title": {"exact": "cherry"}}}),
     ),
     "aliased-literal": (_two("shelf", _obs(_APPLE), _obs(_APPLE), ""), ({}, {})),
+    "aliased-dollar-literal": (
+        _two(
+            "shelf",
+            _obs('filter: { title: { exact: "$5" } }, orderBy: [{ title: ASC }]'),
+            _obs('orderBy: [{ title: ASC }], filter: { title: { exact: "$5" } }'),
+            "",
+        ),
+        ({}, {}),
+    ),
     "aliased-same-variable": (
         _two(
             "shelf",

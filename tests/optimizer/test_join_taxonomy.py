@@ -243,7 +243,7 @@ def test_classifier_m2m_target_model_without_meta_propagates() -> None:
         one_to_many=False,
         one_to_one=False,
         auto_created=False,
-        remote_field=SimpleNamespace(attname=None, name="tags", through=None),
+        remote_field=SimpleNamespace(name="tags", through=None),
         through=None,
         related_model=MissingTargetMeta,
     )

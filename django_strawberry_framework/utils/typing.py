@@ -29,6 +29,8 @@ executing schema published for a field, an argument or an input field from the
 graphql-core maps Strawberry built, keyed by the published name and
 back-referenced to the Strawberry definition, never by running the schema's
 ``NameConverter`` again.
+
+``variable_names`` reads the variables a value AST references.
 """
 
 import functools
@@ -39,7 +41,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 from asgiref.sync import iscoroutinefunction
 from django.db.models import Field
 from django.db.models.options import Options
-from graphql import GraphQLList
+from graphql import GraphQLList, ListValueNode, ObjectValueNode, VariableNode
 from strawberry.schema import Schema
 from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.base import StrawberryContainer, StrawberryList
@@ -50,7 +52,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from ._narrowing import class_namespace, optional_instance, read_attr
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping
+    from collections.abc import Callable, Coroutine, Iterator, Mapping
     from typing import TypeAlias
 
     from django.db import models
@@ -68,6 +70,7 @@ if TYPE_CHECKING:
         GraphQLScalarType,
         GraphQLType,
         GraphQLUnionType,
+        ValueNode,
     )
     from strawberry import Info
     from strawberry.schema.config import StrawberryConfig
@@ -146,6 +149,7 @@ __all__ = (
     "schema_config_from_info",
     "strawberry_schema_from_info",
     "unwrap_non_null",
+    "variable_names",
     "wrapped_resolver",
 )
 
@@ -207,6 +211,19 @@ def schema_config_from_info(info: object) -> "StrawberryConfig | None":
     """
     schema = strawberry_schema_from_info(info)
     return None if schema is None else schema.config
+
+
+def variable_names(value_node: "ValueNode") -> "Iterator[str]":
+    """Yield the name of every variable a value AST references, iteratively."""
+    stack = [value_node]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, VariableNode):
+            yield node.name.value
+        elif isinstance(node, ListValueNode):
+            stack.extend(node.values)
+        elif isinstance(node, ObjectValueNode):
+            stack.extend(field.value for field in node.fields)
 
 
 def published_argument(

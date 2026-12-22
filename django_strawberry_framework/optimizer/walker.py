@@ -70,6 +70,8 @@ from .plans import (
 from .selections import (
     PYTHON_ARGUMENTS_ATTR,
     PYTHON_NAME_ATTR,
+    RESPONSE_KEY_ARGUMENTS_ATTR,
+    RESPONSE_KEY_SIDECAR_TEXTS_ATTR,
     RESPONSE_KEYS_ATTR,
     RUNTIME_PREFIXES_ATTR,
     included_field_selections,
@@ -158,8 +160,7 @@ def _resolve_field_map(
     for the ``DjangoType`` subclass; falls back to a fresh
     ``model._meta.get_fields()`` walk stamped through
     ``FieldMeta.from_django_field`` when the model has no registered
-    definition. Centralizes the brittle Django-private ``_meta`` access
-    used by the walker. Both paths key the map by the raw Django
+    definition. Both paths key the map by the raw Django
     ``f.name``, the Python name a ``DjangoType`` publishes the field from, so
     ``_walk_selections`` matches a selection's published Python name
     against it.
@@ -829,7 +830,7 @@ def _apply_hint(
         _record_relation_carriers(plan, django_field, prefix)
         return True
     if hint.prefetch_obj is not None:
-        hinted_to_attr = getattr(hint.prefetch_obj, "to_attr", None)
+        hinted_to_attr = hint.prefetch_obj.to_attr
         if hinted_to_attr and not consumer_assigned:
             # Django lands ``to_attr`` rows on that attribute instead of its
             # prefetch cache (``_prefetched_objects_cache``) - which is what the
@@ -1118,6 +1119,8 @@ class _MergedSelection(SimpleNamespace):
     selections: list[ConvertedSelection]
     _optimizer_response_key_arguments: dict[str, Mapping[str, object]]
     _optimizer_response_key_sidecar_texts: dict[str, str | None]
+    _optimizer_response_key_argument_conflict: bool
+    _optimizer_response_key_compares_variables: bool
 
 
 def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[FieldSelection]:
@@ -1175,13 +1178,11 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
                     RUNTIME_PREFIXES_ATTR: _selection_runtime_prefixes(sel),
                     PYTHON_NAME_ATTR: selection_python_name(sel),
                     PYTHON_ARGUMENTS_ATTR: python_arguments(sel),
-                },
-                # Per-response-key argument payloads (spec-033 Decision 6), by
-                # Python name; see the merge branch above and
-                # ``_aliased_arguments_diverge``.
-                _optimizer_response_key_arguments={key_name: python_arguments(sel)},
-                _optimizer_response_key_sidecar_texts={
-                    key_name: sidecar_variable_text(sel),
+                    # Per-response-key argument payloads (spec-033 Decision 6), by
+                    # Python name; see the merge branch above and
+                    # ``_aliased_arguments_diverge``.
+                    RESPONSE_KEY_ARGUMENTS_ATTR: {key_name: python_arguments(sel)},
+                    RESPONSE_KEY_SIDECAR_TEXTS_ATTR: {key_name: sidecar_variable_text(sel)},
                 },
             )
             seen[key] = merged
@@ -1202,9 +1203,8 @@ def _record_response_key_arguments(
     occurrence's argument views.
 
     Compare each occurrence's optional combined sidecar stamp with the first
-    stamp for that response key and flag any mismatch. The stamp uses a
-    lexical dollar check, including string literals, because the shared cache
-    omits resolved sidecar values (spec-033 Decision 7). The nested connection
+    stamp for that response key and flag any mismatch, because the shared
+    cache omits resolved sidecar values (spec-033 Decision 7). The nested connection
     planner alone reads these flags. A payload conflict leaves the connection
     unplanned. A stamp mismatch makes the plan request-local.
     """

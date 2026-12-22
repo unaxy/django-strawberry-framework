@@ -51,7 +51,6 @@
 "django_strawberry_framework/optimizer/nested_fetch.py::WindowedPrefetchStrategy.plan" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::_lateral_strategy" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::_every_backend_supports_index_column_ordering" = { BLE001 = 1 }
-"django_strawberry_framework/optimizer/nested_planner.py::plan_connection_relation" = { B009 = 1 }
 "django_strawberry_framework/optimizer/walker.py::_relay_id_field" = { PLC0415 = 1 }
 "django_strawberry_framework/orders/base.py::RelatedOrder._family_class" = { PLC0415 = 1 }
 "django_strawberry_framework/registry.py::TypeRegistry.definition_for_graphql_name" = { PLC0415 = 1 }

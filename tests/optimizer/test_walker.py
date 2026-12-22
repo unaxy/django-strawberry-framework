@@ -92,6 +92,9 @@ from django_strawberry_framework.optimizer.plans import (
 from django_strawberry_framework.optimizer.selections import (
     PYTHON_ARGUMENTS_ATTR,
     PYTHON_NAME_ATTR,
+    RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR,
+    RESPONSE_KEY_ARGUMENTS_ATTR,
+    RESPONSE_KEYS_ATTR,
     is_fragment,
     should_include,
 )
@@ -1016,7 +1019,7 @@ def test_merge_aliased_selections_merges_same_field() -> None:
     assert len(merged) == 1
     assert len(merged[0].selections) == 2
     assert isinstance(merged[0], SimpleNamespace)
-    assert read_attr(merged[0], "_optimizer_response_keys") == ["first", "second"]
+    assert read_attr(merged[0], RESPONSE_KEYS_ATTR) == ["first", "second"]
 
 
 def test_merge_aliased_selections_preserves_different_fields() -> None:
@@ -1068,7 +1071,7 @@ def test_merge_aliased_selections_preserves_per_response_key_arguments() -> None
     Per spec-033 Decision 6: the merge keeps the first occurrence's
     ``arguments`` as the merged selection's primary value (first args win) AND
     records every occurrence's Python-named payload in
-    ``_optimizer_response_key_arguments`` so a synthesized connection sibling's
+    ``RESPONSE_KEY_ARGUMENTS_ATTR`` so a synthesized connection sibling's
     divergent pagination/sidecar arguments stay detectable
     (``_aliased_arguments_diverge``).
     """
@@ -1095,9 +1098,9 @@ def test_merge_aliased_selections_preserves_per_response_key_arguments() -> None
     assert len(merged) == 1
     assert merged[0].arguments == {"active": True}
     assert isinstance(merged[0], SimpleNamespace)
-    assert read_attr(merged[0], "_optimizer_response_keys") == ["first", "second"]
+    assert read_attr(merged[0], RESPONSE_KEYS_ATTR) == ["first", "second"]
     # Per-response-key payloads recorded for both aliases; divergence detected.
-    assert read_attr(merged[0], "_optimizer_response_key_arguments") == {
+    assert read_attr(merged[0], RESPONSE_KEY_ARGUMENTS_ATTR) == {
         "first": {"active": True},
         "second": {"active": False},
     }
@@ -1109,7 +1112,7 @@ def test_aliased_arguments_diverge_false_without_per_key_map() -> None:
 
     Selections built outside ``_merge_aliased_selections`` (direct test/helper
     callers, or a single non-aliased occurrence) carry no
-    ``_optimizer_response_key_arguments``, so divergence detection returns
+    ``RESPONSE_KEY_ARGUMENTS_ATTR``, so divergence detection returns
     ``False`` rather than raising (spec-033 Decision 6).
     """
     assert _aliased_arguments_diverge(SimpleNamespace()) is False
@@ -4152,7 +4155,7 @@ def test_merge_flags_same_key_conflicting_arguments() -> None:
             _sel("loansConnection", arguments={"first": 2}),
         ],
     )[0]
-    assert getattr(conflicted, "_optimizer_response_key_argument_conflict", False) is True
+    assert getattr(conflicted, RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR, False) is True
 
     agreeing = _merge_aliased_selections(
         [
@@ -4160,10 +4163,10 @@ def test_merge_flags_same_key_conflicting_arguments() -> None:
             _sel("loansConnection", arguments={"first": 2}),
         ],
     )[0]
-    assert getattr(agreeing, "_optimizer_response_key_argument_conflict", False) is False
+    assert getattr(agreeing, RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR, False) is False
 
     plain = _sel("loansConnection", arguments={"first": 2})
-    assert getattr(plain, "_optimizer_response_key_argument_conflict", False) is False
+    assert getattr(plain, RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR, False) is False
 
 
 def test_conflicting_same_key_connection_stays_fully_unplanned() -> None:

@@ -11,6 +11,7 @@ from the Django descriptor that owns them.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, cast
 
 from django_strawberry_framework.optimizer.predicates import _enforces_reference
@@ -93,18 +94,18 @@ class FieldMeta:
         accessor_name: The attribute name relation rows are reached
             through on a model INSTANCE
             (``django_strawberry_framework/utils/relations.py::instance_accessor``).
-            Diverges from ``name`` (the query name) for a reverse relation
+            Diverges from ``name`` (the query name) for a reverse FK or M2M
             declared without ``related_name`` (query name ``"book"`` vs
-            accessor ``"book_set"``) or with a ``related_query_name`` that
-            differs from it; the optimizer's prefetch lookups and the
-            strictness cache probes consume this slot because
-            ``FieldMeta`` carries no ``get_accessor_name`` to ask live.
+            accessor ``"book_set"``) or a reverse relation with a
+            ``related_query_name`` that differs from it; the optimizer's
+            prefetch lookups and the strictness cache probes consume this slot
+            because ``FieldMeta`` carries no ``get_accessor_name`` to ask live.
             ``None`` only on hand-built instances; ``from_django_field`` always
             populates it.
-        concrete: Whether the field stores a column on the source model.
-            Distinguishes a concrete auto-created MTI parent link from a
-            non-concrete reverse ``OneToOneRel`` when this snapshot is
-            reclassified by ``relation_kind``.
+        concrete: Django's flag of that name, which Django 5.2 also sets on
+            a forward M2M that stores no column. Distinguishes an auto-created
+            MTI parent link from a reverse ``OneToOneRel`` when this snapshot
+            is classified by ``relation_kind``.
         content_type_field_name: For a ``contenttypes`` ``GenericRelation``,
             the name of the child model's content-type FK
             (``getattr(field, "content_type_field_name", None)``); ``None``
@@ -116,6 +117,10 @@ class FieldMeta:
             model's object-id column (``getattr(field, "object_id_field_name",
             None)``); ``None`` otherwise. The optimizer partitions the
             windowed prefetch by this column's attname.
+        relation_kind: The kind the slots above classify as
+            (``django_strawberry_framework/utils/relations.py::relation_kind``),
+            computed at construction because the walker reads it several times
+            per relation; ``dataclasses.replace`` classifies the replacement.
 
     """
 
@@ -136,11 +141,11 @@ class FieldMeta:
     concrete: bool = False
     content_type_field_name: str | None = None
     object_id_field_name: str | None = None
+    relation_kind: RelationKind = dataclass_field(init=False, repr=False, compare=False)
 
-    @property
-    def relation_kind(self) -> RelationKind:
-        """Classify this relation for optimizer traversal."""
-        return relation_kind(self)
+    def __post_init__(self) -> None:
+        """Store the kind the constructor's flags classify as."""
+        object.__setattr__(self, "relation_kind", relation_kind(self))
 
     @property
     def is_many_side(self) -> bool:

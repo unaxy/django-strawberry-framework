@@ -31,6 +31,7 @@ from django_strawberry_framework.optimizer._context import (
 )
 from django_strawberry_framework.optimizer.selections import (
     PYTHON_NAME_ATTR,
+    RESPONSE_KEYS_ATTR,
     _stamp,
     ast_child_selections,
     ast_to_converted_selections,
@@ -164,7 +165,7 @@ def test_response_keys_reads_merged_marker_or_falls_back() -> None:
     """``response_keys`` reads the optimizer marker, else falls back to the single key."""
     assert response_keys(_field("a", alias="b")) == ("b",)
     merged = _field("a")
-    merged._optimizer_response_keys = ["b", "c"]
+    setattr(merged, RESPONSE_KEYS_ATTR, ["b", "c"])
     assert response_keys(merged) == ("b", "c")
 
 

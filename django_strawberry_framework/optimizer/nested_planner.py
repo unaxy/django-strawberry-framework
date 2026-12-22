@@ -77,6 +77,9 @@ from .plans import (
     resolver_key,
 )
 from .selections import (
+    RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR,
+    RESPONSE_KEY_ARGUMENTS_ATTR,
+    RESPONSE_KEY_COMPARES_VARIABLES_ATTR,
     RUNTIME_PREFIXES_ATTR,
     connection_has_next_page_selected,
     connection_node_children,
@@ -241,7 +244,7 @@ def _aliased_arguments_diverge(selection: FieldSelection) -> bool:
     # ``_merge_aliased_selections`` built this map from response keys to payloads.
     per_key: dict[str, Mapping[str, object]] | None = getattr(
         selection,
-        "_optimizer_response_key_arguments",
+        RESPONSE_KEY_ARGUMENTS_ATTR,
         None,
     )
     if not per_key:
@@ -851,7 +854,7 @@ def _divergent_key_windows(
 
     The arguments-derived window pass for both schemes. The caller supplies
     the payload map: per-response-key arguments
-    (``_optimizer_response_key_arguments``) when aliases diverge, or
+    (``RESPONSE_KEY_ARGUMENTS_ATTR``) when aliases diverge, or
     ``{None: arguments}`` for the shared-window scheme (unmerged selections
     never grow that attribute, so this helper must not read it off ``sel``).
 
@@ -1014,12 +1017,12 @@ def plan_connection_relation(
     hints_map = definition.optimizer_hints if definition is not None else {}
     if hint_is_skip(hints_map.get(relation_field_name)):
         return plan
-    if getattr(sel, "_optimizer_response_key_compares_variables", False):
+    if getattr(sel, RESPONSE_KEY_COMPARES_VARIABLES_ATTR, False):
         # The walker marked a repeated key whose optional combined sidecar
         # stamps differ. Plan for this request because shared cache keys omit
         # resolved sidecar values (spec-033 Decision 7).
         plan.cacheable = False
-    if getattr(sel, "_optimizer_response_key_argument_conflict", False):
+    if getattr(sel, RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR, False):
         fallback(response_keys(sel), "conflicting arguments for one response key")
         # ONE response key carries two different argument payloads - reachable
         # only when different parent-alias subtrees were union-merged (their
@@ -1073,7 +1076,7 @@ def plan_connection_relation(
     # pagination is accounted for without applying a child plan.
     # Both schemes feed ``_divergent_key_windows``: per-key payloads when
     # aliases diverge, ``{None: arguments}`` for the shared window (unmerged
-    # selections never grew ``_optimizer_response_key_arguments``).
+    # selections never grew ``RESPONSE_KEY_ARGUMENTS_ATTR``).
     # ``keyed_windows`` stays the scheme-agnostic hand-off: ``None`` keeps the
     # shared ``to_attr``; a real key namespaces it. ``seek`` is the
     # decoded keyset value seek, ``None`` under the offset vocabulary and for
@@ -1082,9 +1085,7 @@ def plan_connection_relation(
         # Diverging aliases exist only on the walker's merged ``SimpleNamespace``, whose
         # alias merge stored this map; read by name because the other selection shape
         # declares no such attribute.
-        getattr(sel, "_optimizer_response_key_arguments")  # noqa: B009 - the attribute exists only on the merged namespace
-        if divergent
-        else {None: python_arguments(sel)}
+        getattr(sel, RESPONSE_KEY_ARGUMENTS_ATTR) if divergent else {None: python_arguments(sel)}
     )
     argument_pass = _divergent_key_windows(response_key_arguments, info, keyset_context)
 
@@ -1327,18 +1328,16 @@ def plan_connection_relation(
     # (the n+1 overfetch probe): annotate the per-partition ``Count(1) OVER``
     # only when something needs it. The two selection observers come from the
     # shared per-selection walks (``selections.py``), computed ONCE here and
-    # reused for the single fetch-mode decision. Both the count and the probe are
-    # DERIVED from one
-    # ``WindowRangePlan.fetch_mode`` value below - the shared ``FetchMode``
-    # source of truth - so the two decisions cannot drift from each other or
-    # from the resolver's physical-shape reads. The decision is made HERE only:
+    # reused for each window's fetch mode. Both the count and the probe are
+    # DERIVED from one ``WindowRangePlan.fetch_mode`` value per window, so the
+    # two decisions cannot drift from each other. The decision is made HERE only:
     # ``sel`` is the merged (union) selection when aliases share this relation,
     # so the resolver must not re-derive the mode per response key - it reads it
     # back off the window's physical shape (count annotation absent on a
     # probe-eligible page), which stays truthful only while ``FetchMode``'s
     # ``PROBED`` and ``COUNTED`` stay mutually exclusive (``_resolve_from_window``
-    # documents that invariant; the ``NestedConnectionRequest`` seam enforces it
-    # per window). Under the divergent scheme the observers stay
+    # documents that invariant; ``assert_window_fetch_mode`` enforces it where a
+    # window is applied). Under the divergent scheme the observers stay
     # UNION-conservative on purpose: a sibling alias selecting ``totalCount``
     # keeps every per-key window on the count (no probe) - correct for each
     # window, one shared decision input.
@@ -1446,7 +1445,7 @@ def plan_connection_relation(
     # merged UNION children and are shared by every per-key window, so one
     # absorb covers all planned keys.
     plan.merge_metadata_from(sub_plan)
-    # (h) Record resolver identities so strictness sees the field as
+    # Record resolver identities so strictness sees the field as
     # planned - all identities for the shared window; only the planned keys'
     # identities under the divergent scheme (an unplanned sibling alias stays
     # strictness-visible as a real per-parent access).
