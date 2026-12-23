@@ -22983,7 +22983,7 @@ def test_serializer_schema_hook_normalizes_text_keys_over_http(key: str) -> None
 
 
 def test_golden_sdl_library_schema_hook_serializer_input() -> None:
-    """Golden SDL for a library schema-hook serializer input + payload + the FieldError envelope.
+    """Golden SDL for a library serializer input + payload + the FieldError envelope.
 
     Pins the generated input names, field names, nullability, descriptions, the
     serializer-only enum, the JSON / registry-mapped scalars, the

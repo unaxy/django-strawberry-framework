@@ -541,8 +541,8 @@ class SerializerMutation(DjangoMutation):
         The input is generated at finalization - BEFORE any request exists - so the
         DEFAULT discovers the field set by constructing ``serializer_class()`` with no
         args and reading its (lazily-built) ``.fields`` (delegating to the module-level
-        ``rest_framework/inputs.py`` discovery, which wraps the ``.fields``
-        materialization in the loud-rejection guard). A serializer whose ``.fields``
+        ``rest_framework/inputs.py`` discovery, which answers a
+        ``KeyError`` from ``.fields`` with a ``ConfigurationError``). A serializer whose ``.fields``
         cannot be materialized no-arg - a constructor-kwarg-requiring serializer, or a
         ``get_fields()`` that reads ``self.context`` - **overrides this classmethod** to
         return a stable, request-INDEPENDENT field map (spec-039 Decision 7).

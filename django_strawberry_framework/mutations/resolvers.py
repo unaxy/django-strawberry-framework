@@ -742,7 +742,7 @@ def _duration_overflow_error(
     django_field: ModelField,
     value: object,
 ) -> FieldError | None:
-    """Answer text a ``DurationField`` column cannot parse into a ``timedelta`` as its error.
+    """Answer text spelling a span past ``timedelta``'s range as the column's ``overflow`` error.
 
     A project mapping a ``DurationField`` to a text scalar (a ``SCALAR_MAP`` entry) has
     ``Model.clean_fields`` parse the text through the column's ``to_python``, which lets

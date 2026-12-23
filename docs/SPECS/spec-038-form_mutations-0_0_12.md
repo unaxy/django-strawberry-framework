@@ -496,8 +496,8 @@ graphene-django migrant with form-backed mutations must:
   columns — a `confirm_email`, a `captcha`, a computed field — which the
   model-driven [`spec-036`][spec-036] generator cannot express).
 
-This is a Required `graphene-django` parity item, foundational by the
-[`START.md`][start] "both libraries provide it" test: graphene-django ships form
+This is a Required `graphene-django` parity item with a single upstream
+(`strawberry-graphql-django` ships no form-mutation flavor): graphene-django ships form
 mutations as a first-class write surface, and [`GOAL.md`][goal] success-criterion 6
 names `ModelForm` explicitly as a target write flavor. The flavor is **small in new
 machinery** because [`spec-036`][spec-036] defines the reusable contracts (the
@@ -611,8 +611,8 @@ the model-construct + `full_clean()` heart.
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test,
-form mutations are **Required `graphene-django` parity**. The borrowing splits along the package's standing line — *surface-wise* copy
+Form mutations are **Required `graphene-django` parity** with a single upstream:
+`strawberry-graphql-django` ships no form-mutation flavor. The borrowing splits along the package's standing line — *surface-wise* copy
 `graphene-django` / DRF (the `class Meta` + `Form` / `ModelForm` shape every Django
 developer already knows), *behaviorally* keep the Strawberry engine and the
 package's own optimizer-composed, permission-scoped, async-capable pipeline. The
@@ -1525,8 +1525,8 @@ relations. The order is single-sited in
 whose own docstring pins it and which every write flavor rides.
 
 1. **Locate** (`update`, `ModelForm` only): the top-level `id:` argument is
-   `strawberry.ID` (a raw GlobalID **string** the package decodes server-side via the
-   reused `036` `coerce_lookup_id` — the same `node(id: ID!)` contract the shipped
+   `strawberry.ID` (a raw **string** the package decodes server-side via the
+   reused `036` `coerce_lookup_id`, a GlobalID for a Relay primary and a raw pk otherwise — the same `node(id: ID!)` contract the shipped
    [`DjangoNodeField`][glossary-djangonodefield] uses, and the same raw `ID` string a
    Relay relation `data:` field carries into the relation decode); a malformed / wrong-model / uncoercible `id:` (a text
    id holding an embedded NUL names no row: the not-found error), or a
@@ -2268,15 +2268,16 @@ The plain base additionally **rejects a `DjangoModelPermission` that does not ov
 `Meta.permission_classes` at class creation. That hook checks the model the mutation
 validated at declaration and maps the operation to an `add` / `change` / `delete`
 codename; a model-less `DjangoFormMutation` supplies neither (its validated snapshot
-carries no model, and its operation is the `"form"` sentinel), so it would surface only
-as a raw error at request time, never a deny. The reject is the shared
+carries no model, and its operation is the `"form"` sentinel), so it would be a raw
+error at request time for every signed-in caller (an anonymous caller is denied before
+the model is read). The reject is the shared
 `model_less=True` guard of
 [`write_mixins.py`][write-mixins]`::_validate_permission_classes` (the model-less auth
 fields pass it too); its message names the site, the class, and the remedies (override
 `has_permission`, omit `permission_classes` for the deny-by-default, or set `[]` to allow
 any). A subclass that overrides `has_permission` decides without the model and is
-admitted; an override that calls `super().has_permission(...)` is not guarded and still
-raises per request.
+admitted; an override that calls `super().has_permission(...)` is not guarded: the
+base hook raises for a signed-in caller and denies an anonymous one.
 
 Rationale companion: [Decision 11][rationale-d11].
 

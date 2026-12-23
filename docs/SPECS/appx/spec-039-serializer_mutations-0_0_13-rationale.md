@@ -216,16 +216,17 @@ the runtime serializer validates:
   `Upload`, which only a `FileField` validates.
 - **Descriptor identity.** `rest_framework/inputs.py::SerializerInputShape` keys the cache
   on every value that shapes the emitted type (field specs, post-widening annotations,
-  descriptions, effective requiredness, `optional_fields`). The `036` / `038` name-only
-  key is insufficient here: `optional_fields` changes requiredness without changing the
+  descriptions, effective requiredness, `optional_fields`). A name-only key such as
+  `036`'s is insufficient here: `optional_fields` changes requiredness without changing the
   name set, and the schema-time hook can return same-named fields with different classes,
   `source` or kind.
 - **Canonical naming.** The canonical `<Serializer>Input` is granted only to the shape the
   default no-arg discovery produces (`_default_full_shape_identity`); a hook-returned
   "full" shape that differs takes a descriptor-derived name, so two distinct descriptors
   never collide on the canonical name at materialize.
-- **Writable `source` uniqueness** spans the whole write surface (inputs **and**
-  `Meta.injected_fields`) and is keyed by the model field each `source` resolves to (an
+- **Writable `source` uniqueness** spans the whole write surface (inputs,
+  `Meta.injected_fields` **and**, on a create, every other non-`read_only` field with a
+  default) and is keyed by the model field each `source` resolves to (an
   `attname` or `pk` alias is the field it spells), because DRF resolves a source collision
   last-write-wins and an injected value could otherwise silently replace the client's.
 
@@ -261,9 +262,10 @@ ordering is single-sited for all of them.
 
 Hooks never own `data` or `instance`. A hook holding the live located row could mutate
 the row that had just been authorized, and DRF's `update()` saves the whole instance, so
-hooks receive the frozen `SerializerHookContext` and a copy of the data instead. A
-returned `data` must be omitted or the exact copy the hook received, checked by identity
-(a deep `!=` recurses on deep valid payloads); any returned `instance` key is refused.
+hooks receive the frozen `SerializerHookContext` and a copy of the data instead. The
+framework sets `data`, and on update `instance` and `partial=True`, over whatever
+`get_serializer_kwargs` returned; a create hook returning `instance` or `partial` is outside
+the hook's contract.
 
 - **The alias guard performs no read/write classification.** A lexical test is bypassable
   (leading SQL comments, `EXPLAIN ANALYZE`, write-capable functions called through
@@ -409,8 +411,8 @@ keeps it present in the test context.
 
 - **Cover the resolver's reachable branches in `tests/rest_framework/`.** Rejected: it
   violates the live-first rule;
-  [`tests/rest_framework/test_resolvers.py`][test-rest-framework] keeps only the residue a
-  live query cannot drive.
+  [`tests/rest_framework/test_resolvers.py`][test-rest-framework] keeps the residue a
+  live query cannot drive, plus direct calls into the relation decoder.
 - **A dedicated `test_serializer_api.py` against a fresh app.** Rejected: products
   already carries the constraint and the seeded fixtures; extending
   [`test_products_api.py`][test-products-api] matches the `036` / `038` precedent.

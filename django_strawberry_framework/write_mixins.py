@@ -588,12 +588,12 @@ def _validate_permission_classes(
       itself or a subclass that inherits its hook) -> ``ConfigurationError``.
       That hook reads the model the mutation validated at declaration and maps
       the operation to an ``add`` / ``change`` / ``delete`` codename; a
-      model-less surface has neither, so the class would raise per request
-      instead of denying. A subclass overriding ``has_permission`` decides
+      model-less surface has neither, so the class would raise for every
+      signed-in caller. A subclass overriding ``has_permission`` decides
       without the model and is admitted. What stays unguardable is code the
-      class creation cannot read: an override that calls ``super()``, or any
-      gate reading the mutation's model, still raises per request on a
-      model-less surface.
+      class creation cannot read: an override that calls ``super()``
+      (the base hook raises for a signed-in caller), or any gate reading the
+      mutation's model.
 
     Returns the normalized IMMUTABLE tuple the snapshot stores, so the live
     authorization walk (``mutations/permissions.py::run_permission_classes``)

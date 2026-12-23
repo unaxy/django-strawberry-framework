@@ -31,8 +31,8 @@ Meta.fields,metafields,narrows which serializer fields become input fields
 Meta.exclude,metaexclude,narrows which serializer fields become input fields
 DjangoNodeField,djangonodefield,shares its id coercer with decode_model_global_id; the update id: locate and the relation decoder ride that decode (GlobalID or raw pk)
 Relay Node integration,relay-node-integration,the GlobalID encode/decode subsystem the relation decode and update locate run through
-RELAY_GLOBALID_STRATEGY,relay_globalid_strategy,the strategy fixing whether a relation id is a Relay GlobalID or a raw pk
-Meta.globalid_strategy,metaglobalid_strategy,per-type GlobalID strategy; sets the id form a serializer relation field maps to
+RELAY_GLOBALID_STRATEGY,relay_globalid_strategy,the project-wide GlobalID encode strategy; a relation id is a GlobalID only when the target primary DjangoType is a Relay Node
+Meta.globalid_strategy,metaglobalid_strategy,per-type GlobalID encode strategy; the serializer relation decode reads the value recorded on the target type
 Relation handling,relation-handling,read-side FK/O2O/M2M conversion the PrimaryKeyRelatedField/ManyRelatedField mapping mirrors
 Specialized scalar conversions,specialized-scalar-conversions,Decimal/UUID/date/JSON conversions reused where a serializer field overlaps a column
 BigInt scalar,bigint-scalar,a ModelSerializer-generated IntegerField over a BigIntegerField column resolves to BigInt via the read-side column converter

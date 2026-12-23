@@ -396,8 +396,9 @@ bind that materializes the auth payloads.
   `iter_subsystem_clears()`; the [`types/finalizer.py`][types-finalizer] pre-bind
   reset block replays only the `before_bind=True` subset
   ([`types/finalizer.py::finalize_django_types`][types-finalizer] #"phase filter selects emitted namespaces and per-pass caches").
-  So the **pre-bind emit ledgers** are exactly the
-  `before_bind=True` rows, and the declaration registries are **full-clear-only**
+  So the `before_bind=True` rows are the **pre-bind emit ledgers** and the
+  per-pass state reset with them (the form and serializer shape-build caches, the
+  generated type-name scopes), and the declaration registries are **full-clear-only**
   rows ([`mutations/sets.py`][mutations-sets] #"register_subsystem_clear(clear_mutation_registry",
   [`forms/sets.py`][forms-sets] #"register_subsystem_clear(clear_form_mutation_registry").
   The auth **declaration** ledger follows that latter path; only the `current_user`
@@ -636,8 +637,8 @@ input RegisterInput {
 `REQUIRED_FIELDS` entry follows the standard `input_field_required` rule
 ([`mutations/inputs.py`][mutations-inputs] #"return not field.blank"), which is
 semantically right: Django's own model validation accepts a blank email, and
-`REQUIRED_FIELDS` governs `createsuperuser`'s **interactive** prompts, not model-level
-required-ness. Forcing a `REQUIRED_FIELDS` entry to non-null would need a generator
+`REQUIRED_FIELDS` governs which extra fields `createsuperuser` collects, interactively or
+under `--noinput`, not model-level required-ness. Forcing a `REQUIRED_FIELDS` entry to non-null would need a generator
 knob (contradicting "generator unchanged") or a per-entry input-class merge override
 (hairy for FK-typed entries), so the register input does neither
 ([Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)).
@@ -890,9 +891,10 @@ exposing `check_permission` + `_mutation_meta` + `_primary_type`
 So each auth factory synthesizes a tiny **module-internal permission holder class**
 carrying exactly that duck-typed shape: a `_mutation_meta`-shaped snapshot exposing
 the normalized `permission_classes` (produced by the shared
-`_validate_permission_classes(..., unset_default=())` — the AllowAny default) plus
-the operation string, a `_primary_type` (the resolved user primary for `login` /
-`current_user`; `None` for the model-less `logout`), the `_auth_surface` key and
+`_validate_permission_classes(..., unset_default=())` — the AllowAny default) and
+nothing else, a `_primary_type` (the resolved user primary for `login` /
+`current_user`; `None` for the model-less `logout`), the `_auth_surface` key (the pinned
+operation string) and
 `_payload_type_name` slot the bind reads and fills, and
 `check_permission = DjangoMutation.check_permission` bound directly (its body,
 [`mutations/permissions.py::run_permission_classes`][mutations-permissions], reads
@@ -924,7 +926,7 @@ reused **by call**, not re-implemented.
 passes `data = {"username": username}` (the attempted credential — **never** the
 password) and `instance=None` (there is no pre-auth object), so an account-scoped
 rate-limit / lockout gate can key on the attempted username while an IP-only gate
-ignores `data` and reads `request_from_info(info)`; `logout` passes `data=None`,
+ignores `data` and reads `request_from_info(info, family_label=...)`; `logout` passes `data=None`,
 `instance=None`; `current_user` passes `data=None`, `instance=<request user | None>`
 ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)).
 The pinned operation strings are `"login"` / `"logout"` / `"current_user"`; the
@@ -956,7 +958,8 @@ mutation validated at declaration
 `_OPERATION_PERMISSION_ACTION[operation]`
 ([`mutations/permissions.py`][mutations-permissions]), and the holder's snapshot
 carries no model and no `"login"` / `"logout"` action mapping, so on `login` /
-`logout` / `current_user` it would raise per request instead of denying. The fixed
+`logout` / `current_user` it would raise for every signed-in caller instead of
+deciding (an anonymous caller is denied before the model is read). The fixed
 factories therefore validate `permission_classes` with `model_less=True`
 ([`write_mixins.py`][write-mixins]`::_validate_permission_classes`, the guard the
 model-less plain form shares): `login_mutation(permission_classes=[DjangoModelPermission])`,
@@ -986,7 +989,9 @@ the three model-less fields. The rule for those three, stated plainly: **key on 
 `operation` / `data`, never on the mutation object.** The factory guards only the shape
 it can read (a `DjangoModelPermission` that does not override `has_permission`); an
 override that calls `super().has_permission(...)`, or any other gate reading the
-mutation's model, is documented, not guarded, and still raises per request.
+mutation's model, is documented, not guarded: a gate reading the model raises
+per request, and the base hook reached through `super()` raises for a signed-in caller and
+denies an anonymous one.
 `register`, a real `DjangoMutation`, carries the full shape and is unaffected.
 
 **Login skips both visibility AND the optimizer re-fetch — two distinct choices,
@@ -1055,9 +1060,9 @@ to `Register`** with:
   frozenset, so the five names are stated once. Because the **stock** user model's
   narrowed set has **no relation inputs** (`groups` / `user_permissions` are excluded),
   register wires **none** of the relation-visibility helpers (`relation_kind` /
-  `is_forward_many_to_many` / `visible_related_object(s)`); whatever relation handling a
+  `is_forward_many_to_many` / `visible_related_object`); whatever relation handling a
   narrowed set does need — a custom model's `REQUIRED_FIELDS` forward FK taking the
-  standard `<field>_id` input, or a consumer widening `Meta.fields` — comes for free via
+  standard `<field>_id` input — comes for free via
   the inherited decode, so the rider adds nothing and auth-local helpers must not be
   added preemptively (Helper-reuse D-N3).
 - `Meta.permission_classes` defaulted to the explicit AllowAny (Decision 5's
@@ -1083,12 +1088,11 @@ to `Register`** with:
   `permission_classes`**: `description` /
   `deprecation_reason` / `directives` are per-field `strawberry.field`
   presentation kwargs, applied to each returned field and never part of the
-  generated types. Each factory's own keyword-only signature is what partitions its
-  kwargs into three classes — resolver GraphQL args | declaration args
-  (`permission_classes`) | Strawberry
-  field kwargs — and each class reaches exactly one consumer: the GraphQL args go to
-  the shared signature builder, the declaration args to the ONE declaration path, and
-  the field kwargs straight to `strawberry.field`. **Only the declaration args enter
+  generated types. Each factory's own keyword-only signature carries
+  two classes of kwargs — declaration args (`permission_classes`) | Strawberry
+  field kwargs — and each class reaches exactly one consumer: the declaration args go to
+  the ONE declaration path, and the field kwargs to `strawberry.field`. No factory takes a
+  GraphQL argument as a kwarg: the package fixes each field's arguments. **Only the declaration args enter
   the key**, because only the declaration path sees them.
   `login_mutation(description="A")` after `login_mutation(description="B")` is the
   cached-idempotent path with the new field metadata, never a
@@ -1138,8 +1142,8 @@ to `Register`** with:
   refuses as null), and the generic `_model_write_step` reads only the first three: an
   excluded value is one only a flavor write step that knows what the value MEANS can
   write. **The seam must preserve the provided-marker**: `_model_decode_step`
-  computes the create-path `full_clean` exclude from the
-  *provided* attrs (`_model_decode_step`'s provided set → `_unprovided_exclude`), so naively
+  computes the `full_clean` exclude (every column not provided) and the uniqueness /
+  constraint exclude (`_unprovided_exclude`) from the *provided* attrs, so naively
   popping `password` before the walk would mark it
   **unprovided** and silently drop the `password` column from `full_clean`
   validation. The seam therefore extracts the excluded value while the exclude
@@ -1197,8 +1201,8 @@ to `Register`** with:
   the `password` column validates against the hash rather than the raw input; and the
   **plaintext-never-persisted assertion is pinned on both the sync and the async path**
   (`test_register_login_me_logout_round_trip_and_hashed_storage` /
-  `test_async_register_stores_only_the_hashed_password`) — the async twin is a
-  separate override and can regress independently.
+  `test_async_register_stores_only_the_hashed_password`) — the async path is
+  the inherited `resolve_async` running the same `resolve_sync` override in a worker thread.
 - **The public names come from two different mechanisms**. The
   **input** name is pinned to `RegisterInput` via the `input_type_name` /
   `build_input` name seams (the [`spec-038`][spec-038]-established override point),
@@ -1375,9 +1379,9 @@ mutation bind (Helper-reuse D16). It consults
 multiple-types-without-primary ambiguity message. If any of the three user-typed fields
 was declared while that lookup returns `None`,
 finalization fails with a [`ConfigurationError`][glossary-configurationerror] naming
-the missing registration and the fix ("declare a `DjangoType` with
-`Meta.model = get_user_model()`; mark it `Meta.primary = True` if the model has
-several"). `logout_mutation()` is exempt — its `{ ok, errors }` payload references
+the missing registration and the fix ("declare a DjangoType with
+Meta.model = get_user_model() (mark it Meta.primary = True if the model has
+several types)"). `logout_mutation()` is exempt — its `{ ok, errors }` payload references
 no user type, so a logout-only schema (however unlikely) needs no user type and
 resolves no primary.
 
@@ -1473,7 +1477,7 @@ reset loop runs first, then `bind_auth_mutations()`, then `bind_mutations()`, th
    finalizer reaches it through the **already-loaded-only** lookup
    ([`utils/imports.py::loaded_attr`][utils-imports]), never a plain function-local
    import: a plain import would load `auth/mutations.py` — and through it
-   `django.contrib.auth` — in every process that finalizes, silently converting
+   `django.contrib.auth.models` — in every process that finalizes, silently converting
    [Decision 3](#decision-3--consumer-surface-four-field-factories-at-the-auth-submodule-path-opt-in-by-import-no-root-re-export)'s
    structural opt-in into an unconditional import. A declared auth surface implies
    the module is already in `sys.modules`, so the lookup can only skip a genuinely
@@ -1584,7 +1588,8 @@ read-side seams in [`utils/querysets.py`][utils-querysets] call it the same way)
 `DjangoMutation.resolve_async`
 ([`mutations/sets.py`][mutations-sets]) is the mutation-shaped caller
 (`sync_to_async(cls.resolve_sync)(info, data=data, id=id)`). Each fixed
-auth field carries a real sync resolver body and a real *async* resolver body as separate seams — so a native async path can
+auth field hands the dispatch seam a sync body and an async body separately (`login` and
+`logout` a native `async def`, `current_user` its sync body wrapped in `sync_to_async`) — so a native async path can
 be specialized per field without touching the dispatch seam — and the invariant the
 D17 directive pins is the **count, not the call site**: whichever body runs, one
 resolution enters the thread-sensitive boundary exactly once, and the register
@@ -1621,13 +1626,15 @@ before any credential or session work**:
 
 1. **Classify.** [`auth/sessions.py::classify_transport`][auth-sessions] resolves the
    request to exactly one of three explicit modes: `DJANGO_HTTP`, `CHANNELS_HTTP`,
-   `CHANNELS_WEBSOCKET`. It opens with an `isinstance` check against the
+   `CHANNELS_WEBSOCKET`. It opens with a real-class check
+   (`utils/_narrowing.py::is_real_instance`) against the
    [Channels request adapter][glossary-channels-request-adapter] — attribute-presence
    sniffing is unreliable under that adapter's `__getattr__` delegation — and only a
    recognized adapter reads `scope["type"]` to split HTTP from WebSocket; a Django
-   `HttpRequest` takes the native path. Every other object, and every missing or
-   unrecognized scope type, is an actionable
-   [`ConfigurationError`][glossary-configurationerror] naming the two supported mounts.
+   `HttpRequest` takes the native path. A missing or unrecognized scope
+   type is an actionable [`ConfigurationError`][glossary-configurationerror] naming the two
+   supported mounts; any other object is one naming the two request kinds the boundary
+   accepts.
    **The transport is never detected by catching `AttributeError` from Django's auth
    functions.** Importing the module stays `channels`-free: the soft dependency is
    forced through the shared install-hint family ([`utils/imports.py`][utils-imports])
@@ -1644,7 +1651,7 @@ before any credential or session work**:
 3. **Session.** [`auth/sessions.py::require_session`][auth-sessions] collapses the two
    missing-middleware shapes — a Django request carrying no `session` attribute, and an
    adapter whose scope exposes `session` as `None` — into one actionable error naming
-   the transport, rather than a downstream `AttributeError` off a `None` session. Its
+   the transport, rather than a raw downstream failure. Its
    message contract is in [Edge cases](#edge-cases-and-constraints).
 
 `register` and `current_user` run **no prologue at all** and are transport-neutral by
@@ -1703,7 +1710,9 @@ and Channels' `logout` flushes durably on its own, so no save is added to it. Ev
 post-authentication failure is fail-closed on both paths — the actor is made anonymous
 (on Django HTTP `request.user` and `request.auser()` answer the same anonymous object),
 partially established durable state is flushed, and the original error is re-raised with
-any cleanup failure chained through `__context__` — never a success payload, and never a
+an ordinary cleanup failure chained through `__context__` (a cancellation or process-level
+exception raised by the cleanup propagates itself, with the original error as its
+`__context__`) — never a success payload, and never a
 clean-state claim the teardown did not reach. A `logout` teardown failure makes the local
 actor anonymous where possible and propagates — never `{ok: true}`; a failure before the
 flush (a raising `user_logged_out` receiver) leaves the durable session intact.
@@ -1854,9 +1863,10 @@ so each carries a source comment at its site.
   `thread_sensitive=True` default, as the `036` wrapper and the read-side async seams in
   [`utils/querysets.py`][utils-querysets] do, never through an auth-local wrapper. The
   invariant is the **count, not the call site**: one resolution enters that boundary
-  exactly once, with the permission gate inside it. The call sits in each surface's own
-  async body (`current_user`'s a local `async def`
-  in `auth/queries.py::current_user` that only closes over the sync body) — no auth-local
+  exactly once, with the permission gate inside it. `login` and `logout` make the
+  call inside their own async bodies, `current_user`'s async body is itself the
+  `sync_to_async(sync_body)` callable built in `auth/queries.py::current_user`, and
+  `register` inherits `mutations/sets.py::DjangoMutation.resolve_async` — no auth-local
   copy of the boundary discipline exists, and introducing one would be a second
   definition of it, not a reuse
   ([Decision 10](#decision-10--sync--async-session-work-through-one-sync_to_asyncthread_sensitivetrue-boundary)).
@@ -2015,7 +2025,8 @@ so each carries a source comment at its site.
   session **before** any credential or session work and raise an actionable
   [`ConfigurationError`][glossary-configurationerror] naming `SessionMiddleware` (and,
   for a Channels scope, `AuthMiddlewareStack`), rather than letting the absence surface
-  downstream as a raw `AttributeError` off a `None` session. The message keeps the
+  downstream as a raw failure (an `AttributeError` for the `session` attribute a Django
+  request lacks, `channels.auth`'s `ValueError` for a scope with no `session` key). The message keeps the
   substring `"session"`; it is a transport-capability configuration error, deliberately
   outside the byte-compatible failed-login envelope, so its wording is otherwise free.
   The pre-check is single-sited in the shared transport prologue and its per-transport
@@ -2109,9 +2120,10 @@ auth test hand-rolls a `User` outside the seed helper.
   replacing it;
 - logout: `ok: true` then session gone (`me: null` after); anonymous logout
   `ok: false` while still flushing residual session data;
-- register → login → `me` → logout round trip on a fresh username, the stored
-  password hashed (`check_password` true, raw string not in the column), on both the
-  sync mount and the async `/graphql-async/` mount; hash-before-`full_clean` (a
+- register → login → `me` → logout round trip on a fresh username over the sync mount,
+  the stored password hashed (`check_password` true, raw string not in the column); over
+  the async `/graphql-async/` mount, `register` storing only the hash and, separately, a
+  seeded user's login → `me` → logout round trip; hash-before-`full_clean` (a
   >128-char password persists as a hash);
 - duplicate-username envelope keyed to `username`; weak-password envelope keyed to
   `password` (explicitly asserting the key is `password`, **not** the `"__all__"`
@@ -2180,8 +2192,9 @@ schemas (below).
   (`mutations.inputs` + the `current_user` alias) clear via the pre-bind reset —
   declarations **survive** the pre-bind reset (the retry contract) and a re-finalize
   rebuilds the emit artifacts; the **reload-idempotence cycle** —
-  finalize → `registry.clear()` → re-declare → finalize, asserting `register` (and
-  `login` / `logout` / `me`) are present in the second schema **and, for a
+  finalize → `registry.clear()` → re-declare → finalize, asserting `register` and
+  `login` are present in the second schema (the live complete-reload row covers `login` /
+  `logout` / `me`) **and, for a
   no-`UserType` schema, that the second finalize still raises the register-arm
   auth-specific error** — **and that a prior conflicting-`permission_classes`
   raise does not survive the clear**: after `registry.clear()`, a re-declaration
@@ -2204,8 +2217,9 @@ schemas (below).
   login's** — never the generic `_resolve_primary_type` message); the ambiguous
   multiple-types arm; no orphan sibling payloads for a partial schema; the
   post-finalize factory raise;
-- permission-gate coverage, each on an isolated throwaway schema with an explicit
-  `registry.clear()` between the default and gated declarations — a gated auth field
+- permission-gate coverage, the request-time rows each on an isolated throwaway schema,
+  the registry cleared around every test by the shared
+  `tests/conftest.py::isolate_global_registry` fixture — a gated auth field
   denying with the top-level `GraphQLError` and the **exact** pinned denial strings
   (`"Not authorized to login <UserType>."`; `"Not authorized to logout Session."` —
   the pinned holder `__name__`; `"Not authorized to create <UserType>."` for
@@ -2259,10 +2273,10 @@ schemas (below).
   Django HTTP login compensation under injected session-store failures (cycle, save,
   backend selection, cleanup failure and cancellation chaining the original error),
   the `modified` flag left set for the cookie, the Django HTTP logout's signal / flush
-  failures never reporting `ok` and leaving the actor anonymous, the Channels HTTP
-  round trips and
-  session-key branches for both fields on the sync bridge and the native async path,
-  their compensation on a failing signal or store, a server-side-engine WebSocket
+  failures never reporting `ok` and leaving the actor anonymous, one
+  successful `login` and one successful `logout` on the Channels HTTP sync bridge, both
+  fields' Channels HTTP round trips on the native async path, `login`'s session-key
+  branches there, both fields' Channels compensation on a failing signal or store, a server-side-engine WebSocket
   `logout` that invalidates durably and survives a reconnect, the teardown holding the
   scope lock and the actor lease in the documented order with the provenance latch,
   and same-scope concurrency (two logouts serialize and delete once; a logout racing
@@ -2276,10 +2290,7 @@ schemas (below).
   pins the same for `registry.clear()`. The finalize call is what makes the row
   distinguishing: a plain function-local import in the finalizer would fail it, while
   the clear-path row alone passes either way
-  ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows));
-- `login { node { … } }` strictness at the package tier on a locally built
-  strictness-armed schema (the live holder rows above cover `me` and `login` over
-  HTTP).
+  ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 
 **Cross-cutting:** the full suite green at `fail_under = 100`; the shared seams the
 register rider rides are pinned where they live (`tests/mutations/test_inputs.py`

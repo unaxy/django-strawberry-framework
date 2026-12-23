@@ -233,7 +233,7 @@ class DenyAll:
     ``DjangoModelPermission`` default cannot apply to it: that class reads the
     model the mutation validated at declaration and maps the operation to an
     ``add`` / ``change`` / ``delete`` codename, neither of which a model-less
-    ``"form"`` mutation provides (it would raise at request time, not deny). So an
+    ``"form"`` mutation provides (it would raise for every signed-in caller). So an
     *unset* ``Meta.permission_classes`` on a plain form installs this class
     instead (spec-038 Decision 11): it **denies every request**, keeping the model
     flavors' ``DjangoModelPermission`` safe-by-default posture rather than silently

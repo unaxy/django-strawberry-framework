@@ -131,7 +131,7 @@ Spec: [Decision 5][d5].
   test that reads the metadata to check a string is a second place to maintain; interpolating
   `CHANNELS_FLOOR` / `STRAWBERRY_FLOOR` from [`utils/imports.py`][utils-imports] leaves the hint
   nothing to drift from; a governance row gates each constant against its
-  [`pyproject.toml`][pyproject] row, and prose restatements are ungated.
+  [`pyproject.toml`][pyproject] row, and consumer-doc restatements are ungated.
 - **An unsynchronized class cache.** Two threads reaching for the symbol at once could build two
   router classes, and two class identities make `isinstance` lie; the module-global lock with a
   re-check inside it costs nothing after the first build and, being a module global, is dropped

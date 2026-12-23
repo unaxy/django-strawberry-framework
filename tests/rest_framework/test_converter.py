@@ -1599,7 +1599,7 @@ def test_model_backed_slug_related_field_raises() -> None:
 
 
 def test_dotted_source_on_model_column_field_raises() -> None:
-    """A dotted ``source`` on a model-column-converting field raises ``ConfigurationError``."""
+    """``backing_model_field`` refuses a dotted ``source`` with ``ConfigurationError``."""
     register_products_types()
 
     class DottedSer(ModelSerializerBase[product_models.Item]):
@@ -1615,7 +1615,7 @@ def test_dotted_source_on_model_column_field_raises() -> None:
 
 
 def test_star_source_on_model_column_field_raises() -> None:
-    """A ``source="*"`` on a model-column-converting field raises ``ConfigurationError``."""
+    """``backing_model_field`` refuses ``source="*"`` with ``ConfigurationError``."""
     register_products_types()
     field = bind_parentless(serializers.CharField(source="*"), "whole")
     with pytest.raises(ConfigurationError, match="dotted source"):
@@ -1749,8 +1749,8 @@ def test_expanded_scalar_matrix(field: DRFField, expected: object) -> None:
     """Each expanded-matrix scalar maps to its EXPLICIT annotation, kind ``scalar``.
 
     ``DictField`` -> ``JSON``; ``IPAddressField`` / ``FilePathField`` -> ``str``;
-    ``DurationField`` -> ``str`` (a DELIBERATE scalar - DRF renders a duration as an
-    ISO-8601-ish string on the wire, not an accidental fallthrough).
+    ``DurationField`` -> ``str`` (a DELIBERATE scalar - DRF renders a duration as
+    Django's duration text by default, not an accidental fallthrough).
     """
     conversion = convert_serializer_field(bind_parentless(field, "f"))
     assert conversion.annotation == expected

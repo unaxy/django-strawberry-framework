@@ -886,8 +886,8 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
 
         # The plain flavor has no model, so it CANNOT inherit the
         # ``DjangoModelPermission`` default (that class reads the resolved model,
-        # which a model-less mutation never provides - it would crash at request
-        # time, not deny). An unset ``permission_classes`` therefore defaults to
+        # which a model-less mutation never provides - it would crash for every
+        # signed-in caller). An unset ``permission_classes`` therefore defaults to
         # ``[DenyAll]`` (deny-by-default); a public plain-form write is the explicit
         # ``permission_classes = []`` opt-out (spec-038 Decision 11). ``model_less``
         # refuses a declared ``DjangoModelPermission`` that does not override

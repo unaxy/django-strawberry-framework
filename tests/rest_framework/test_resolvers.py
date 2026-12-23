@@ -322,7 +322,7 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def test_flattener_list_index_child_error_becomes_dotted_path() -> None:
-    """A `ListField` / `MultipleChoiceField` indexed child error -> dotted-path `tags.2`."""
+    """A `ListField` indexed child error -> dotted-path `tags.2`."""
     errors = {"tags": {2: ["bad tag"]}}
     flat = serializer_resolvers.serializer_errors_to_field_errors(errors, {})
     assert [(fe.field, fe.messages) for fe in flat] == [("tags.2", ["bad tag"])]

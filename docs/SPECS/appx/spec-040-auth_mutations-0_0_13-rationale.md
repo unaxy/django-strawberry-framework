@@ -53,7 +53,7 @@ shape mirrors upstream's consumer surface (`login = auth.login()` upstream ↔
 
 - **Root exports (`from django_strawberry_framework import login_mutation`).**
   Rejected: the root `__all__` is the always-available surface; auth is opt-in, and a
-  root export would import `auth/` (and `django.contrib.auth` through it) for every
+  root export would import `auth/` (and `django.contrib.auth.models` through it) for every
   consumer, used or not.
 - **PascalCase mutation classes the consumer wires through
   [`DjangoMutationField`][glossary-djangomutationfield]
@@ -234,8 +234,8 @@ Spec: [Decision 9 — Bind lifecycle: a declaration ledger + `bind_auth_mutation
 
 ### Justification
 
-This is the lifecycle split every generated-at-bind surface already uses (mutation
-inputs / payloads, filter / order inputs, relation connections): declaration
+This is the lifecycle split the generated input and payload surfaces already use (model,
+form and serializer inputs, their payloads, filter / order inputs): declaration
 registries clear on `TypeRegistry.clear()`, emit ledgers clear pre-bind. A second
 lifecycle for auth would be gratuitous divergence. Payload materialization reuses the
 one builder and emit ledger, so a name collision (a consumer's own `Login` mutation
@@ -303,7 +303,8 @@ consumer observes, plus the lock order, because
   absent, and cannot refuse a transport that cannot honour the surface. The Channels
   *capability* is used, on a scope already classified as Channels.
 - **Let a sessionless deployment hit Django's own error.** Rejected: the absence
-  surfaces downstream as a raw `AttributeError` off a `None` session, so
+  surfaces downstream as a raw failure (an `AttributeError` for the `session` attribute a
+  Django request lacks, `channels.auth`'s `ValueError` for a scope with no `session` key), so
   `auth/sessions.py::require_session` raises an actionable error naming the
   transport's missing middleware before any credential or session work.
 

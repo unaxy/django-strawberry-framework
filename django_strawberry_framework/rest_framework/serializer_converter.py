@@ -48,8 +48,8 @@ rule (``category`` / ``category_id`` -> ``category_id``, ``category_pk`` ->
 ``category_pk`` - no doubled ``..._id_id`` / ``..._pk_id``), NOT from ``source``;
 the schema's ``NameConverter`` names the field from it. The
 backing ``models.Field`` is resolved through the field's ``source`` (one-segment
-or equal to the declared name). A dotted ``source`` / ``source="*"`` on a
-model-column-converting field raises ``ConfigurationError``, and so does a relation
+or equal to the declared name). A dotted ``source`` / ``source="*"`` on an input or
+injected field of a serializer with a model raises ``ConfigurationError``, and so does a relation
 bound to its forward relation's column: its ``attname`` (``source="category_id"``, or a
 declared ``category_id`` with no ``source``), or the ``pk`` alias of a relation primary
 key (``source="pk"`` over ``PatronProfile.patron``). The relation is bound by its name
@@ -218,7 +218,7 @@ def _model_field_converter(field: DRFField) -> SerializerFieldConversion:
 # no-catch-all contract, ``GOAL.md``): the expanded rows (``DictField`` /
 # ``IPAddressField`` / ``FilePathField`` / ``DurationField`` / ``ModelField``) are each a
 # deliberate mapping, never an accidental fallthrough. ``DurationField`` -> ``str`` is a
-# DELIBERATE scalar (DRF renders a duration as an ISO-8601-ish string on the wire + parses
+# DELIBERATE scalar (DRF renders a duration as Django's duration text by default + parses
 # it back at validation), NOT an accidental string. ``DictField`` -> ``JSON`` also covers
 # ``HStoreField`` (a ``DictField`` subclass) through the MRO walk; ``IPAddressField`` and
 # ``FilePathField`` are ``CharField`` / ``ChoiceField`` subclasses whose explicit entries
@@ -881,8 +881,8 @@ def backing_model_field(model: type[models.Model] | None, field: DRFField) -> Mo
     relation primary key as a column binding (``_reject_relation_column_source``), both
     against ``written_model_field``.
 
-    **Dotted ``source`` / ``source="*"`` is rejected** for a model-column-converting
-    field (spec-039 Decision 7 - the renamed-fields rule) via
+    **Dotted ``source`` / ``source="*"`` is rejected** for every input or injected field of a
+    serializer with a model (spec-039 Decision 7 - the renamed-fields rule) via
     ``require_one_segment_source``: either form traverses a nested attribute path
     that has no single backing column, so it fails loud rather than silently
     resolving the wrong column.
@@ -910,7 +910,7 @@ def _require_relation_primary(
     The serializer flavor is STRICTER than the form / model fallback (spec-039
     Decision 7): where ``relation_input_annotation`` falls back to the raw pk
     scalar when no primary ``DjangoType`` is registered for the related model, the
-    serializer converter raises a class-creation ``ConfigurationError`` naming the
+    serializer converter raises a finalize-time ``ConfigurationError`` naming the
     field + target model. A serializer relation is meaningless without a typed
     target (the resolver must decode the id to a row of a known ``DjangoType``), so
     a missing primary is a build-time configuration error, not a silent raw-pk
@@ -942,7 +942,7 @@ def serializer_only_relation_annotation(
     ``field.queryset.model`` (the single ``PrimaryKeyRelatedField``) or
     ``field.child_relation.queryset.model`` (a ``ManyRelatedField``). The id type
     rides ``annotate_queryset_relation`` after ``_require_relation_primary`` (spec-039:
-    a missing primary is a class-creation error, not a raw-pk fallback).
+    a missing primary is a finalize-time error, not a raw-pk fallback).
 
     A relation with neither a backing column NOR a concrete ``queryset.model``
     (a ``read_only=True`` relation has no queryset, but read-only fields are

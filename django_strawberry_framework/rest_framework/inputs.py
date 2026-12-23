@@ -35,8 +35,8 @@ The shape is the ``038`` form discipline adapted to DRF (spec-039 Decision 7):
   the wire contract is symmetric with the read ``DjangoType``; a serializer-only
   field uses ``convert_serializer_field`` (the model-less table). The two key
   spaces (DRF ``serializers.Field`` / ``models.Field``) stay strictly separate.
-- Shape identity is the ``SerializerInputShape`` DESCRIPTOR (NOT the ``036`` /
-  ``038`` name-only key): the ordered tuple of each emitted field's ``(input_attr,
+- Shape identity is the ``SerializerInputShape`` DESCRIPTOR (NOT a
+  name-only key such as ``036``'s): the ordered tuple of each emitted field's ``(input_attr,
   GraphQL annotation, required/default state, serializer_field_name, source,
   kind, description)`` plus the normalized ``optional_fields`` set, so two
   same-name-set inputs that differ in requiredness (``optional_fields``), generated
@@ -737,7 +737,7 @@ def resolve_injected_field_specs(
 class SerializerInputShape:
     """The single derived identity of a generated serializer-input shape (spec-039 Decision 7).
 
-    The descriptor identity (NOT the ``036`` / ``038`` name-only ``(class, op,
+    The descriptor identity (NOT ``036``'s name-only ``(class, op,
     frozenset(names))`` key, which is insufficient here for two reasons: (1)
     ``optional_fields`` changes requiredness without changing the name set, and (2)
     the schema-time hook can return same-named fields with different

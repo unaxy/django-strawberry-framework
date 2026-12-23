@@ -207,8 +207,9 @@ genuinely-unreachable-live case, not a live-first weakening
         Re-verified at this gate by running the suite, and the naming sites move
         together: the dev-group specifier here, the
         [`utils/imports.py::CHANNELS_FLOOR`][utils-imports] constant every install
-        hint interpolates, and the deliberately re-typed drift-catch literal in
-        [`tests/test_routers.py`][test-routers]
+        hint interpolates, the deliberately re-typed drift-catch literal in
+        [`tests/test_routers.py`][test-routers], the CI floor cell's pin and the floor
+        policy in `docs/builder/BUILD.md`
         ([Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)).
   - [ ] **Strawberry-floor verification rides the same gate**: in an isolated
         throwaway venv (never the shared `.venv`), confirm the
@@ -217,11 +218,12 @@ genuinely-unreachable-live case, not a live-first weakening
         unused upstream export is unnecessary coupling — imports at the package's
         pinned `strawberry-graphql` floor ([`pyproject.toml`][pyproject], with
         channels installed); if it is missing at the floor, bump the project's
-        Strawberry floor instead. The floor itself is single-sited as
+        Strawberry floor instead. The floor the hints interpolate is
         [`utils/imports.py::STRAWBERRY_FLOOR`][utils-imports], gated against its
         [`pyproject.toml`][pyproject] row, with `tests/test_routers.py`'s re-typed
-        `_STRAWBERRY_FLOOR_SUBSTRING` the drift-catch; prose restatements are
-        ungated. The command and
+        `_STRAWBERRY_FLOOR_SUBSTRING` the drift-catch; the CI floor cell and
+        `docs/builder/BUILD.md` carry copies gated against the same row, and consumer-doc
+        restatements are ungated. The command and
         outcome are recorded in the build artifact
         ([Definition of done](#definition-of-done)).
   - [ ] `utils/imports.py` carries
@@ -848,7 +850,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    hint, one module constant) and **interpolates** the floor from
    [`utils/imports.py::CHANNELS_FLOOR`][utils-imports] rather than re-typing it; a
    governance row compares the constant to its [`pyproject.toml`][pyproject]
-   dependency row, and prose restatements are ungated. No memoization: each access
+   dependency row, and consumer-doc restatements are ungated. No memoization: each access
    re-fires the guard so the absence test can evict modules and re-hit it, exactly
    the [`rest_framework/`][rf-init] guard's contract.
 2. **A lazy class, materialized on first access.** The class body subclasses
@@ -875,7 +877,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    `asgi.py`). The builder's imports cover both halves of the boundary:
    `channels.routing` / `channels.auth` / `channels.security.websocket` **and**
    `strawberry.channels` (whose handlers import `channels.db` at module level —
-   verified at the pinned `strawberry-graphql` floor, single-sited as
+   verified at the pinned `strawberry-graphql` floor, single-sited for the package's own hints as
    [`utils/imports.py::STRAWBERRY_FLOOR`][utils-imports] — so it is equally unimportable
    without channels; `require_channels()` runs first so every *channels-absent*
    case routes through the one hint). **Degraded states are specified, not
@@ -911,8 +913,10 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    declared-vs-dev-resolved floor is exactly the misuse path a single floor
    removes. [`pyproject.toml`][pyproject]'s advertised Django range runs
    `5.2` / `6.0` / `6.1`, and no Channels release at this floor classifies 6.1,
-   so the floor's guarantee reaches 6.0 and stops there. Verified at the gate by running the suite. Two written
-   copies remain — [`utils/imports.py::CHANNELS_FLOOR`][utils-imports], which every
+   so the floor's guarantee reaches 6.0 and stops there. Verified at the gate by running the suite. Beside the CI
+   floor cell's pin and the floor policy in `docs/builder/BUILD.md`, each gated against the
+   [`pyproject.toml`][pyproject] row, there are two written
+   copies — [`utils/imports.py::CHANNELS_FLOOR`][utils-imports], which every
    hint interpolates, and the `channels[daphne]` row in
    [`pyproject.toml`][pyproject] — plus the deliberately independent re-typed
    literal in [`tests/test_routers.py`][test-routers], whose whole job is to notice
@@ -967,7 +971,7 @@ carries).
 
 `GraphQLWSConsumer` is imported (inside the guard boundary) from
 `strawberry.channels` — Strawberry core's Channels WebSocket handler, present
-at the package's pinned `strawberry-graphql` floor, single-sited as
+at the package's pinned `strawberry-graphql` floor, single-sited for the package's own hints as
 [`utils/imports.py::STRAWBERRY_FLOOR`][utils-imports]
 (`strawberry/channels/__init__.py` exports it). The engine owns request parsing, multipart
 handling, and the WS protocol state machines, exactly as it owns query execution
@@ -1200,7 +1204,7 @@ carries its reason.
   [`rf-init`][rf-init] `_DRF_INSTALL_HINT` shape. The **floor inside it is
   interpolated, never re-typed**: `CHANNELS_FLOOR` / `STRAWBERRY_FLOOR` live in
   [`utils/imports.py`][utils-imports], each gated against its own
-  [`pyproject.toml`][pyproject] dependency row; prose restatements are ungated.
+  [`pyproject.toml`][pyproject] dependency row; consumer-doc restatements are ungated.
   A hard literal in a hint
   string is compared against nothing, so it drifts silently away from the metadata
   it is telling the consumer to install
@@ -1352,8 +1356,9 @@ carries its reason.
   [`pyproject.toml`][pyproject] advertises `Framework :: Django :: 5.2`, `6.0` and
   `6.1`, and no Channels release at this floor carries a 6.1 classifier, so the
   floor's coverage reaches 6.0 and stops there. The value is
-  [`utils/imports.py::CHANNELS_FLOOR`][utils-imports], written once more in
-  [`pyproject.toml`][pyproject]'s `channels[daphne]` row and re-typed once, on
+  [`utils/imports.py::CHANNELS_FLOOR`][utils-imports], written again in
+  [`pyproject.toml`][pyproject]'s `channels[daphne]` row, the CI floor cell and
+  `docs/builder/BUILD.md`, and re-typed once, on
   purpose, in [`tests/test_routers.py`][test-routers] as the drift-catch. The
   Slice-1 gate verified it by running the suite; a floor change moves all the
   naming sites together.

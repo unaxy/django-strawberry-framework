@@ -192,8 +192,9 @@ request tests.
         test literal all name the same floor; the package test compares hint
         against literal and literal against the [`pyproject.toml`][pyproject]
         row, and a governance row compares the constant against the same row,
-        so none can move alone. Those three are the **gated** sites, not the
-        whole population: documentation that restates the floor is gated by
+        so none can move alone. Those three, the CI floor cell's pin and the floor policy in
+        `docs/builder/BUILD.md` are the **gated** sites, not the
+        whole population: consumer documentation that restates the floor is gated by
         nothing, so a floor bump sweeps the tree instead of trusting any
         enumeration of where it is written — and sweeps for the package
         **name**, reading each hit, rather than for the `django-debug-toolbar>=`
@@ -1017,6 +1018,7 @@ lazy-symbol][glossary-pep-562-lazy-export] variant:
    `tests/test_ci_governance.py::test_each_floor_constant_matches_its_pyproject_dependency_row`
    compares `DEBUG_TOOLBAR_FLOOR` to the same row, so none of the three can
    move alone. It is not a census of everywhere the floor is written — the
+   CI floor cell and `docs/builder/BUILD.md` carry copies their own tests gate, and the
    consumer docs restate it ungated — so a bump sweeps the tree rather than
    trusting an enumeration, and sweeps for the package **name**, reading each
    hit: a needle carrying the `>=` misses a restatement that puts a backtick or
@@ -1915,8 +1917,8 @@ each is in the [rationale][rationale-risks].
   the identical override and `django-graphiql-debug-toolbar`
   before it did too — and the containment is the behavior-level tests
   (Tests 1, 3), which fail loudly on any reshape.
-- **The floor is single-valued across its three gated sites, and restated
-  elsewhere ungated.** The dev-group specifier, `DEBUG_TOOLBAR_FLOOR` (which
+- **The floor is single-valued across its gated sites, and restated
+  in the consumer docs ungated.** The dev-group specifier, `DEBUG_TOOLBAR_FLOOR` (which
   the `_DEBUG_TOOLBAR_INSTALL_HINT` string interpolates), and the re-typed test
   literal must always name the same `django-debug-toolbar` floor; the package
   test and the governance row compare them, so moving one alone fails the
