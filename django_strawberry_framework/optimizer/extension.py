@@ -74,7 +74,10 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils._queryset_private import clone_without_known_related_objects
+from django_strawberry_framework.utils._queryset_private import (
+    clone_without_known_related_objects,
+    mark_scoped,
+)
 from django_strawberry_framework.utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
@@ -1193,7 +1196,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         self._publish_plan_to_context(plan, info)
         if plan.is_empty:
             return queryset
-        return plan.apply(clone_without_known_related_objects(queryset))
+        queryset = clone_without_known_related_objects(queryset)
+        # A relation leading back to a root row (``loans { patron }``) is served by that row.
+        # A plan that runs no hook is cacheable, and no relation in it asks for the mark.
+        if target_type is not None and not plan.cacheable:
+            mark_scoped(queryset, target_type)
+        return plan.apply(queryset)
 
     def _get_or_build_plan(
         self,

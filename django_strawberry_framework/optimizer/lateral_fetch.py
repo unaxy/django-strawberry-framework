@@ -95,7 +95,10 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from django_strawberry_framework.utils._queryset_private import queryset_uses_default_fetch_mode
+from django_strawberry_framework.utils._queryset_private import (
+    queryset_uses_default_fetch_mode,
+    scoped_rows,
+)
 from django_strawberry_framework.utils.connections import (
     window_range_plan,
 )
@@ -408,7 +411,7 @@ def _fetch_lateral_rows(queryset: LateralQuerySet) -> list[models.Model] | None:
             require(raw_rows, is_iterable),
             _query_compiler(queryset.query, db),
         )
-    return [_instantiate_row(spec, row, db) for row in fetched]
+    return list(scoped_rows(queryset, (_instantiate_row(spec, row, db) for row in fetched)))
 
 
 def _apply_lateral_converters(

@@ -70,7 +70,11 @@ from django_strawberry_framework.optimizer.plans import (
 )
 from django_strawberry_framework.optimizer.single_parent_fetch import _select_projection
 from django_strawberry_framework.utils._narrowing import read_attr
-from django_strawberry_framework.utils._queryset_private import super_clone_queryset
+from django_strawberry_framework.utils._queryset_private import (
+    is_scoped_for,
+    mark_scoped,
+    super_clone_queryset,
+)
 from tests._idioms import instances_of, saved_pk
 from tests.optimizer._builders import filter_prefetch_queryset
 from tests.optimizer._builders import nested_connection_request as _request
@@ -1193,6 +1197,27 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
     # The projection matches the windowed ``.only()`` shape: unfetched columns defer.
     assert rows[0].get_deferred_fields() == {"subtitle", "circulation_status"}
     assert rows[0]._state.db == "default"
+
+
+def test_lateral_rows_carry_the_mark_of_the_queryset_that_loaded_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows built outside Django's row iterable are marked for the hooked type as its rows are."""
+    queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
+    mark_scoped(queryset, Book)
+    row = (
+        1,
+        101,
+        "Alpha",
+        1,
+        1,
+        1,
+    )
+    facade = _PostgresFacade(rows=[row])
+    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+
+    assert [is_scoped_for(book, Book) for book in queryset] == [True]
+    assert facade.scripted_cursor.executed is not None
 
 
 def test_lateral_execution_compiles_the_visibility_scope_into_the_branch(

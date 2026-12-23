@@ -109,6 +109,7 @@ from ._narrowing import (
 )
 from ._queryset_private import (
     clone_without_known_related_objects,
+    mark_scoped,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
@@ -2439,6 +2440,10 @@ def _normalized_visibility_result(
     alias the hook's own ``_db`` is preserved. Normalization composes lazy query
     state only and executes zero SQL.
 
+    The clone of a custom hook's result is marked as ``type_cls``'s
+    (``_queryset_private.py::mark_scoped``), with the rows it yields, so a generated
+    resolver can tell rows this hook scoped from rows anything else loaded.
+
     ``model`` is the caller's captured model, the SAME
     value ``_prepared_visibility_source`` took for this call: the source seal
     and the result seal of one resolution validate against one model, never two
@@ -2449,6 +2454,8 @@ def _normalized_visibility_result(
     sealed = _seal_or_defect(result, model, required_alias, policy)
     if sealed[1] is not None:
         raise _visibility_result_error(type_cls, model, required_alias, sealed[1], render_error)
+    if introspection.mro_attr(type_cls, "_is_default_get_queryset", default=False) is not True:
+        mark_scoped(sealed[0], type_cls)
     return sealed[0]
 
 

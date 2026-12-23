@@ -61,6 +61,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
+from django_strawberry_framework.utils._queryset_private import is_scoped_for
 from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.querysets import (
@@ -409,17 +410,19 @@ def _optimizer_scoped_relation(
     info: Info[object, object],
     parent_type: "type[DjangoType] | None",
     field_name: str,
+    loaded: object,
+    hook_type: "type[DjangoType]",
     *,
     precomputed_key: str | None = None,
 ) -> bool:
-    """Return whether the optimizer planned THIS relation, so its rows are already scoped.
+    """Return whether ``loaded``, THIS relation's cached rows, came through ``hook_type``'s hook.
 
     The trust boundary for skipping a target's custom ``get_queryset`` here is
     per-relation, not per-request. The optimizer downgrades a custom-visibility
     target's traversal to a ``Prefetch`` and applies the hook to that child
-    queryset (``optimizer/walker.py::_walk_selections``), so a relation the walker
-    planned arrives already scoped and re-filtering it would only repeat the
-    query. A consumer ``Prefetch`` carrying a queryset on such a planned path is
+    queryset (``optimizer/walker.py::_walk_selections``), so a relation that
+    ``Prefetch`` loaded arrives already scoped and re-filtering it would only
+    repeat the query. A consumer ``Prefetch`` carrying a queryset on such a planned path is
     sealed through the same hook in place of the planned one
     (``optimizer/plans.py::diff_plan_for_queryset``), so the relation stays
     planned. Nothing else in the request carries that guarantee: a relation the
@@ -427,6 +430,15 @@ def _optimizer_scoped_relation(
     populated with its own ``prefetch_related`` that no seal reached (a seed over
     another model than the relation's target, a path the walker did not plan)
     was never offered to the hook at all.
+
+    A planned key does not say what filled the relation: Django skips a planned
+    ``Prefetch`` where the row already holds the relation, and replaces planned
+    rows by the parents it points back at, whose own relations then load lazily.
+    So ``loaded`` must also carry the mark of ``hook_type``
+    (``utils/_queryset_private.py::mark_scoped``), which a queryset built through
+    that type's hook leaves on itself and on each row, as ``apply_to`` leaves the
+    root type's on the root rows it serves. A row marked for another type of the
+    same model has not met this type's hook.
 
     Answered from the optimizer's per-execution scoped-relation set
     (``optimizer/_context.py::relation_is_optimizer_scoped``). None of the
@@ -442,6 +454,8 @@ def _optimizer_scoped_relation(
     forward resolver already built the resolver key, so it is reused instead of
     re-walking ``info.path``.
     """
+    if not is_scoped_for(loaded, hook_type):
+        return False
     key = (
         precomputed_key
         if precomputed_key is not None
@@ -646,16 +660,19 @@ def _make_relation_resolver(
             # Django's per-instance prefetch cache: cache name -> fetched queryset.
             prefetched: Mapping[str, object] = getattr(root, "_prefetched_objects_cache", {})
             cached = prefetched.get(prefetch_cache_name)
-            # With a hook, only a cache the optimizer planned was offered to it: the
-            # optimizer prefetches a planned relation on the queryset that produced
-            # this very instance, so the key read above serves it. Anything else -
+            # With a hook, only a cache the optimizer's planned ``Prefetch`` filled was
+            # offered to it (``_optimizer_scoped_relation``). Anything else -
             # a consumer's own ``prefetch_related``, an unprefetched read, or a cache
             # the instance does not own (from Django 6.0 a many-to-many manager also
             # answers from the prefetch of an MTI ancestor the instance was reached
             # through) - is re-read through the boundary rather than trusted.
             hook_type = visibility_type()
-            if hook_type is not None and (
-                cached is None or not _optimizer_scoped_relation(info, parent_type, field_name)
+            if hook_type is not None and not _optimizer_scoped_relation(
+                info,
+                parent_type,
+                field_name,
+                cached,
+                hook_type,
             ):
                 read_source = partial(manager_source, root, info, rows_served=False)
                 return _visible_many_rows(read_source, hook_type, info)
@@ -681,14 +698,21 @@ def _make_relation_resolver(
 
     def visible(related: object, info: Info[object, object], key: str | None) -> object:
         # ``related`` is served as read when it is an absent row, its target has no
-        # custom hook, or the optimizer planned the relation, whose rows arrive already
-        # scoped; else it is re-checked through the hook. Strictness says nothing about
+        # custom hook, or it arrived already scoped by the optimizer's planned
+        # ``Prefetch``; else it is re-checked through the hook. Strictness says nothing about
         # what the optimizer planned, so the scoped set decides in every mode.
         hook_type = visibility_type()
         if (
             hook_type is None
             or related is None
-            or _optimizer_scoped_relation(info, parent_type, field_name, precomputed_key=key)
+            or _optimizer_scoped_relation(
+                info,
+                parent_type,
+                field_name,
+                related,
+                hook_type,
+                precomputed_key=key,
+            )
         ):
             return related
         return _visible_related_object(related, hook_type, info)

@@ -159,6 +159,7 @@ from tests._idioms import (
     definition_raises,
     is_object_dict,
     is_object_list,
+    json_list,
     saved_pk,
 )
 from tests._info import make_info, raw_info_of, response_path
@@ -5124,6 +5125,71 @@ async def test_strictness_warn_logs_an_unplanned_relation_in_every_subscription_
 
     assert outcomes == [([], True)] * 3
     assert bound_after == [(None, None)] * 3
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_subscription_events_lookup_back_to_its_rows_meets_the_targets_hook() -> None:
+    """``items__category__properties`` loads the properties of the event's own categories first.
+
+    Package tier: fakeshop publishes no subscription. The property type's hook admits no row,
+    so the event answers none of the properties that lookup loaded: an event resolves after
+    its execution frame closes, where no relation counts as already scoped.
+    """
+    await sync_to_async(services.seed_data)(1)
+
+    class PropertyType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[Property],
+            info: strawberry.Info,
+        ) -> QuerySet[Property]:
+            return queryset.none()
+
+        class Meta:
+            model = Property
+            fields = ("name",)
+
+    assert registry.get(Property) is PropertyType
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("name", "properties")
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def ping(self) -> str:
+            return "pong"
+
+    async def _categories() -> AsyncGenerator[QuerySet[Category], None]:
+        yield Category.objects.prefetch_related("items__category__properties")
+
+    @strawberry.type
+    class Subscription:
+        categories: AsyncGenerator[QuerySet[Category], None] = strawberry.subscription(
+            resolver=_categories,
+            graphql_type=list[CategoryType],
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=Query,
+        subscription=Subscription,
+        extensions=[lambda: optimizer],
+    )
+    stream = await schema.subscribe("subscription { categories { properties { name } } }")
+    assert isinstance(stream, AsyncGenerator)
+    async with contextlib.aclosing(stream):
+        event = await anext(stream)
+
+    assert event.errors is None, event.errors
+    rows = json_list(event.data, "categories")
+    assert len(rows) == await Category.objects.acount()
+    assert all(json_list(row, "properties") == [] for row in rows), rows
 
 
 async def _plan_probe_event(

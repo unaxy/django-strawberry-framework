@@ -81,6 +81,7 @@ from django_strawberry_framework.types.resolvers import (
     _visible_related_object,
 )
 from django_strawberry_framework.utils._narrowing import is_awaitable, is_iterable, read_attr
+from django_strawberry_framework.utils._queryset_private import mark_scoped
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._idioms import saved_pk
 from tests._info import make_info, response_path, unread_info
@@ -265,20 +266,19 @@ def test_fk_id_elision_stub_is_scoped_when_the_relation_was_not_planned() -> Non
     # and this target's hook hides every row.
     assert resolver(Root(), fake_info) is None
 
-    # Published as planned: the stub is served as-is, no visibility re-read. The
-    # execution that planned it published its elisions to its own frame, which is
-    # where a managed read looks; the unmanaged read above has only the context.
+    # Published as planned: a stub built from the row's key never came through the
+    # hook, so it is rescoped all the same. The execution that planned it published
+    # its elisions to its own frame, which is where a managed read looks; the
+    # unmanaged read above has only the context.
     frame = _begin_execution_frame(
         {DST_OPTIMIZER_FK_ID_ELISIONS: {key}},
         nested=False,
     )
     try:
         _publish_scoped_relations({key})
-        scoped = resolver(Root(), fake_info)
+        assert resolver(Root(), fake_info) is None
     finally:
         _end_execution_frame(frame)
-    assert isinstance(scoped, Category)
-    assert saved_pk(scoped) == saved_pk(category)
 
 
 def test_forward_fk_id_elision_uses_registered_field_meta_attname() -> None:
@@ -1410,9 +1410,11 @@ async def test_async_resolvers_optimizer_scoped_and_visibility() -> None:
             assert isinstance(res_strict_unscoped, Category)
             assert saved_pk(res_strict_unscoped) == saved_pk(cat)
 
-            # Sync / loaded path under strictness
+            # Sync / loaded path under strictness: the row the planned ``Prefetch`` loaded
+            planned_rows = Category.objects.filter(pk=saved_pk(cat))
+            mark_scoped(planned_rows, CustomCategoryType)
             loaded_item = Item(name="Test Item Loaded", category_id=saved_pk(cat))
-            loaded_item._state.fields_cache["category"] = cat
+            loaded_item._state.fields_cache["category"] = await planned_rows.aget()
             res_sync_scoped = fwd_resolver(loaded_item, fwd_info)
             assert isinstance(res_sync_scoped, Category)
             assert saved_pk(res_sync_scoped) == saved_pk(cat)
@@ -1485,7 +1487,15 @@ async def test_async_resolvers_optimizer_scoped_and_visibility() -> None:
         many_scoped_key = resolver_key(CustomCategoryType, "items", ("category", "items"))
         publish_scoped_relations({many_scoped_key})
         many_scoped_info = make_info(path=response_path("category", "items"), context={})
-        many_res_scoped = many_resolver(cat_with_cache, many_scoped_info)
+        # The queryset the planned ``Prefetch`` filled, which carries the item type's mark.
+        planned_items = Item.objects.filter(pk=saved_pk(item_obj))
+        mark_scoped(planned_items, CustomItemType)
+        assert [row async for row in planned_items] == [item_obj]
+        planned_cat = SimpleNamespace(
+            _prefetched_objects_cache={"items": planned_items},
+            items=cat.items,
+        )
+        many_res_scoped = many_resolver(planned_cat, many_scoped_info)
         assert isinstance(many_res_scoped, Iterable)
         assert len(list(many_res_scoped)) == 1
     finally:

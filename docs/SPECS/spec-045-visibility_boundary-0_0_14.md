@@ -257,7 +257,15 @@ consumer `Prefetch(queryset=...)` in a root or hook `prefetch_related` that wins
 over such a planned `Prefetch` is sealed the same way, its queryset the seed
 (`django_strawberry_framework/optimizer/plans.py::PrefetchSeal`, invoked by
 `django_strawberry_framework/optimizer/plans.py::diff_plan_for_queryset`), and the
-relation's own resolver key stays planned.
+relation's own resolver key stays planned. The key alone does not say what filled the
+relation: Django skips the planned `Prefetch` where the rows already hold it, and replaces
+planned rows by the parents it points back at. A queryset built through a type's hook
+therefore marks itself and each row it yields with that type
+(`django_strawberry_framework/utils/_queryset_private.py::mark_scoped`), and the generated
+resolver serves a planned relation as loaded only when the cached queryset or row carries
+the mark of the type the relation is published as
+(`django_strawberry_framework/types/resolvers.py::_optimizer_scoped_relation`). It reads
+anything else through the hook.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"policy.require_shared_alias or";

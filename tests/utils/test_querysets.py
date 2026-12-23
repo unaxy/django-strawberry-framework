@@ -16,6 +16,7 @@ Visibility-boundary decision references below resolve to
 """
 
 import asyncio
+import copy
 import datetime
 import functools
 import threading
@@ -39,11 +40,13 @@ from apps.library.models import (
     BranchNote,
     CirculationDesk,
     DeskShift,
+    Genre,
     LendingDesk,
     OpenVenue,
     Patron,
     PatronProfile,
     ProxyBranch,
+    RepairTicket,
     SelfServeDesk,
     Shelf,
     TaggedItem,
@@ -60,6 +63,7 @@ from django.apps.registry import Apps
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import SynchronousOnlyOperation, ValidationError
 from django.db import (
     DEFAULT_DB_ALIAS,
@@ -119,6 +123,7 @@ from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_exact_dict,
     is_iterable,
+    is_queryset,
     is_str,
     list_of,
     read_attr,
@@ -126,6 +131,8 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import (
+    is_scoped_for,
+    mark_scoped,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
@@ -165,6 +172,7 @@ from django_strawberry_framework.utils.querysets import (
     reject_async_in_sync_context,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
+    related_manager_rows,
     related_queryset,
     related_visibility_queryset_or_default,
     split_lookup,
@@ -4729,3 +4737,197 @@ def test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_t
         with connection.schema_editor() as editor:
             editor.delete_model(NodeReadingHolder)
             editor.delete_model(NodeReadingRow)
+
+
+# The mark ``utils/_queryset_private.py::mark_scoped`` leaves. What it decides is live in
+# ``examples/fakeshop/test_query/test_library_api.py``.
+
+
+class _GenreType:
+    """Stands for a registered type: the mark compares it by identity."""
+
+
+class _OtherGenreType:
+    """A second type of the same model."""
+
+
+def _marked_genres() -> models.QuerySet[Genre]:
+    queryset = Genre.objects.order_by("pk")
+    mark_scoped(queryset, _GenreType)
+    return queryset
+
+
+@pytest.mark.django_db
+def test_a_marked_queryset_and_its_clones_yield_rows_marked_for_that_type_alone() -> None:
+    """Filters, ``.only()`` and annotations keep the mark, and it names one type."""
+    _ = Genre.objects.create(name="A")
+    queryset = _marked_genres()
+
+    for clone in (
+        queryset,
+        queryset.filter(name="A"),
+        queryset.only("name"),
+        queryset.annotate(shout=Upper("name")),
+    ):
+        assert is_scoped_for(clone, _GenreType)
+        assert not is_scoped_for(clone, _OtherGenreType)
+        assert [is_scoped_for(row, _GenreType) for row in clone] == [True]
+        assert [is_scoped_for(row, _OtherGenreType) for row in clone] == [False]
+
+
+@pytest.mark.django_db
+def test_rows_loaded_without_a_marked_queryset_carry_no_mark() -> None:
+    """A plain queryset, its rows and an absent row are scoped for no type."""
+    _ = Genre.objects.create(name="A")
+
+    assert not is_scoped_for(Genre.objects.all(), _GenreType)
+    assert not is_scoped_for(Genre.objects.get(), _GenreType)
+    assert not is_scoped_for(None, _GenreType)
+
+
+@pytest.mark.django_db
+def test_a_cached_or_deep_copied_row_loses_the_mark() -> None:
+    """A row kept beyond its request is scoped for no type, and pickles without the type."""
+    cache = LocMemCache("scoped-rows", {})
+
+    class LocalType:
+        """A class pickle cannot find by name."""
+
+    _ = Genre.objects.create(name="A")
+    queryset = Genre.objects.all()
+    mark_scoped(queryset, LocalType)
+    row = queryset.get()
+    assert is_scoped_for(row, LocalType)
+
+    cache.set("row", row)
+    for kept in (cache.get("row"), copy.deepcopy(row)):
+        assert kept == row
+        assert not is_scoped_for(kept, LocalType)
+
+
+class _RealVenueIterable(django_query.ModelIterable[Venue]):
+    """django-polymorphic's shape: each row read again as an instance of its child model."""
+
+    @override
+    def __iter__(self) -> Generator[Venue]:
+        for row in super().__iter__():
+            yield SelfServeDesk.objects.filter(pk=row.pk).first() or row
+
+
+@pytest.mark.django_db
+def test_rows_a_querysets_own_iterable_yields_are_marked() -> None:
+    """The instances the iterable hands out carry the mark, not the ones its query built."""
+    _ = Venue.objects.create(name="A")
+    _ = SelfServeDesk.objects.create(name="B", kiosk_code="k")
+    queryset = Venue.objects.order_by("pk")
+    queryset._iterable_class = _RealVenueIterable
+    mark_scoped(queryset, _GenreType)
+    marked_iterable = queryset._iterable_class
+    mark_scoped(queryset, _GenreType)
+
+    assert queryset._iterable_class is marked_iterable
+    assert issubclass(marked_iterable, _RealVenueIterable)
+    rows = list(queryset.filter(name__in=["A", "B"]))
+    assert [type(row) for row in rows] == [Venue, SelfServeDesk]
+    assert [is_scoped_for(row, _GenreType) for row in rows] == [True, True]
+
+
+@pytest.mark.django_db
+def test_an_iterable_put_back_after_the_mark_yields_unmarked_rows() -> None:
+    """django-polymorphic's ``non_polymorphic()`` resets the iterable: its rows load, unmarked."""
+    _ = Venue.objects.create(name="A")
+    queryset = Venue.objects.all()
+    queryset._iterable_class = _RealVenueIterable
+    mark_scoped(queryset, _GenreType)
+
+    plain = queryset.all()
+    plain._iterable_class = django_query.ModelIterable
+
+    assert not is_scoped_for(plain.get(), _GenreType)
+    assert is_scoped_for(queryset.get(), _GenreType)
+
+
+class _TicketIterable(django_query.ModelIterable[RepairTicket]):
+    """A queryset class's own row iterable, importable by name as a consumer's is."""
+
+
+def _tickets_of_their_own_iterable() -> models.QuerySet[RepairTicket]:
+    """Tickets as a hooked type's planned ``Prefetch`` loads them."""
+    queryset = RepairTicket.objects.order_by("pk")
+    queryset._iterable_class = _TicketIterable
+    mark_scoped(queryset, _GenreType)
+    return queryset
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("protocol", range(2, LocMemCache.pickle_protocol + 1))
+def test_a_cached_queryset_of_its_own_iterable_comes_back_with_it_unmarked(
+    protocol: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queryset, and a row holding a loaded relation, cache as they would without the mark."""
+    monkeypatch.setattr(LocMemCache, "pickle_protocol", protocol)
+    cache = LocMemCache("own-iterable", {})
+    ticket = RepairTicket.objects.create(code="T", venue=Venue.objects.create(name="A"))
+    holder = Venue.objects.prefetch_related(
+        models.Prefetch("repairticket_set", queryset=_tickets_of_their_own_iterable()),
+    ).get()
+    assert is_scoped_for(related_manager_rows(holder, "repairticket_set"), _GenreType)
+
+    cache.set("queryset", _tickets_of_their_own_iterable())
+    cache.set("holder", holder)
+    for kept in (
+        require(call_method(cache, "get", "queryset"), is_queryset),
+        related_manager_rows(call_method(cache, "get", "holder"), "repairticket_set"),
+    ):
+        assert kept._iterable_class is _TicketIterable
+        assert not is_scoped_for(kept, _GenreType)
+        # The rows it was cached with, and the ones a clone of it reads.
+        for rows in (list(kept), list(kept.all())):
+            assert rows == [ticket]
+            assert not is_scoped_for(rows[0], _GenreType)
+
+
+@pytest.mark.django_db
+def test_a_copied_queryset_keeps_its_own_iterable_and_the_mark() -> None:
+    """Either copy holds the hook's query, as a clone does, so its rows are marked alike."""
+    ticket = RepairTicket.objects.create(code="T", venue=Venue.objects.create(name="A"))
+    queryset = _tickets_of_their_own_iterable()
+
+    for copied in (copy.copy(queryset), copy.deepcopy(queryset)):
+        assert issubclass(copied._iterable_class, _TicketIterable)
+        assert is_scoped_for(copied, _GenreType)
+        assert list(copied) == [ticket]
+        assert is_scoped_for(copied.get(), _GenreType)
+
+
+class _MetaIterable(type):
+    """A metaclass a queryset class's own iterable may have."""
+
+
+class _MetaVenueIterable(django_query.ModelIterable[Venue], metaclass=_MetaIterable):
+    """An iterable whose class already has a metaclass."""
+
+
+@pytest.mark.django_db
+def test_an_iterable_with_its_own_metaclass_is_marked_too() -> None:
+    """Its rows load and carry the mark."""
+    _ = Venue.objects.create(name="A")
+    queryset = Venue.objects.all()
+    queryset._iterable_class = _MetaVenueIterable
+
+    mark_scoped(queryset, _GenreType)
+
+    assert isinstance(queryset._iterable_class, _MetaIterable)
+    assert is_scoped_for(queryset.get(), _GenreType)
+
+
+@pytest.mark.django_db
+def test_an_iterable_that_yields_no_model_rows_is_kept() -> None:
+    """A ``.values()`` queryset, which the cascade seals, yields its dicts."""
+    _ = Venue.objects.create(name="A")
+    queryset = Venue.objects.values("name")
+
+    mark_scoped(queryset, _GenreType)
+
+    assert list(queryset) == [{"name": "A"}]

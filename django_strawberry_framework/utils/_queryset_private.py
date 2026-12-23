@@ -23,12 +23,19 @@ is a plain assignment at its caller.
 
 from __future__ import annotations
 
+import copyreg
+import operator
+from functools import cache
 from typing import TYPE_CHECKING, TypeGuard, TypeVar
 
-from ._narrowing import instance_state, is_class
+from django.db.models.query import ModelIterable
+from typing_extensions import override
+
+from ._narrowing import instance_state, is_class, is_queryset, read_attr, require
 from .imports import import_attr_if_importable
 
 if TYPE_CHECKING:
+    from collections.abc import Generator, Iterable
     from typing import TypeAlias
 
     from django.db import models
@@ -37,6 +44,10 @@ if TYPE_CHECKING:
 
     #: One ``prefetch_related`` lookup as Django stores it: a lookup path or a ``Prefetch``.
     PrefetchLookup: TypeAlias = str | Prefetch[str]
+
+    _ModelIterable: TypeAlias = ModelIterable[models.Model]
+else:
+    _ModelIterable = ModelIterable  # Django's class takes no subscript
 
 _QuerySetT = TypeVar("_QuerySetT", bound="models.QuerySet[models.Model, object]")
 
@@ -88,6 +99,87 @@ def clone_without_known_related_objects(queryset: _QuerySetT) -> _QuerySetT:
     # django-stubs does not declare the slot, so it is written in the instance namespace.
     instance_state(clone)["_known_related_objects"] = {}
     return clone
+
+
+#: The attribute a scoped queryset's ``query`` and its rows' ``_state`` carry their mark in.
+_SCOPED_FOR = "_dst_scoped_for"
+
+
+class _ScopedFor:
+    """Names the ``DjangoType`` whose ``get_queryset`` scoped a queryset and its rows.
+
+    A pickled row or queryset, or a deep-copied row, carries ``None`` in its place, so a row
+    kept beyond its request is scoped for no type, and pickling one never needs the type.
+    """
+
+    __slots__: tuple[str, ...] = ("type_cls",)
+
+    def __init__(self, type_cls: type) -> None:
+        self.type_cls: type = type_cls
+
+    @override
+    def __reduce__(self) -> tuple[type[None], tuple[()]]:
+        return type(None), ()
+
+
+class _ScopedRows(_ModelIterable):
+    """A model-row iterable marking each row it yields as its queryset is marked."""
+
+    @override
+    def __iter__(self) -> Generator[models.Model]:
+        yield from scoped_rows(self.queryset, super().__iter__())
+
+
+class _ScopedIterableType(type):
+    """The class of a generated row iterable, which pickles as the iterable it marks for."""
+
+
+copyreg.pickle(_ScopedIterableType, lambda cls: (operator.getitem, (cls.__bases__[1:], 0)))
+
+
+@cache
+def _scoped_iterable(iterable: type[_ModelIterable]) -> type:
+    """Return ``iterable`` marking the rows it yields, whatever instances those are.
+
+    A subclass of it, so a queryset class's own iterable (django-polymorphic's, which
+    yields rows of the child models) still builds them and still answers ``issubclass``.
+    One with a metaclass of its own keeps it, and its marked querysets do not pickle.
+    """
+    if iterable is ModelIterable:
+        return _ScopedRows
+    generated = _ScopedIterableType if type(iterable) is type else type
+    return generated(iterable.__name__, (_ScopedRows, iterable), {})
+
+
+def scoped_rows(
+    queryset: models.QuerySet[models.Model],
+    rows: Iterable[models.Model],
+) -> Generator[models.Model]:
+    """Yield ``rows``, each carrying the mark of the ``queryset`` that loaded it, if any."""
+    mark: object = read_attr(queryset.query, _SCOPED_FOR, None)
+    for row in rows:
+        setattr(row._state, _SCOPED_FOR, mark)
+        yield row
+
+
+def mark_scoped(queryset: models.QuerySet[models.Model, object], type_cls: type) -> None:
+    """Mark ``queryset`` (the caller's own clone) and the rows it will yield as ``type_cls``'s.
+
+    The mark on ``query`` follows every clone, so the queryset Django's prefetch caches for
+    a many-side relation carries it. An iterable that yields no model rows is kept.
+    """
+    setattr(queryset.query, _SCOPED_FOR, _ScopedFor(type_cls))
+    state = instance_state(queryset)
+    iterable = require(state["_iterable_class"], is_class)
+    if issubclass(iterable, ModelIterable) and not issubclass(iterable, _ScopedRows):
+        state["_iterable_class"] = _scoped_iterable(iterable)
+
+
+def is_scoped_for(loaded: object, type_cls: type) -> bool:
+    """Whether ``loaded``, a relation's cached queryset or row, is marked as ``type_cls``'s."""
+    holder: object = loaded.query if is_queryset(loaded) else read_attr(loaded, "_state", None)
+    mark = read_attr(holder, _SCOPED_FOR, None)
+    return isinstance(mark, _ScopedFor) and mark.type_cls is type_cls
 
 
 def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> object | None:
