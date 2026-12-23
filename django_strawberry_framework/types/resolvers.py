@@ -67,7 +67,6 @@ from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
-    materialized_rows,
     model_for,
     related_manager_rows,
     related_queryset,
@@ -635,19 +634,15 @@ def _make_relation_resolver(
             source = related_manager_rows(root, accessor_name, hook_type)
             if not deferred and not (
                 isinstance(source, EmptyQuerySet)
-                or (hook_type is None and materialized_rows(source) is not None)
+                or (hook_type is None and source._result_cache is not None)
             ):
                 report()
             return source
 
         def read_many(root: object, info: Info[object, object]) -> object:
-            source = manager_source(root, info)
-            fetched_rows = materialized_rows(source)
-            if fetched_rows is not None:
-                return bounded_rows(fetched_rows, info)
-            # Bound the queryset, not the list, so the LIMIT reaches SQL
-            # (``resource_policy.py::bounded_rows``).
-            return list(bounded_rows(source, info))
+            # Bound the queryset, not the list, so the LIMIT reaches SQL; rows Django
+            # already fetched are bounded from memory (``resource_policy.py::bounded_rows``).
+            return list(bounded_rows(manager_source(root, info), info))
 
         def many_resolver(root: object, info: Info[object, object]) -> object:
             # Prefetched path (the optimized norm): Django stores the rows under
@@ -657,7 +652,11 @@ def _make_relation_resolver(
             # the ``list(...)`` copy this otherwise pays per parent row.
             # Same rows, same order. Any miss falls through to the manager path.
             # Django's per-instance prefetch cache: cache name -> fetched queryset.
-            prefetched: Mapping[str, object] = getattr(root, "_prefetched_objects_cache", {})
+            prefetched: Mapping[str, models.QuerySet[models.Model]] = getattr(
+                root,
+                "_prefetched_objects_cache",
+                {},
+            )
             cached = prefetched.get(prefetch_cache_name)
             # With a hook, only a cache the optimizer's planned ``Prefetch`` filled was
             # offered to it (``_optimizer_scoped_relation``). Anything else -
@@ -680,9 +679,7 @@ def _make_relation_resolver(
                 # The cache entry is a queryset holding the rows Django
                 # fetched, so the prefetched path costs no query whichever
                 # class the relation manager built.
-                result_cache = materialized_rows(cached)
-                cached_rows = result_cache if result_cache is not None else cached
-                return bounded_rows(cached_rows, info)
+                return bounded_rows(cached, info)
             # Building the manager queryset can read a deferred key column, so under
             # async the whole read takes one worker hop.
             if async_execution():

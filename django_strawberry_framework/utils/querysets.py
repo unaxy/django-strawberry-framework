@@ -2140,20 +2140,6 @@ def related_manager_rows(
     return require_instance(filtered, type(source))
 
 
-def materialized_rows(value: object) -> list[object] | None:
-    """Return the rows a row source has already fetched, or ``None`` when it has none.
-
-    Django's prefetch cache holds a queryset whose ``_result_cache`` is the list
-    of rows it fetched, and returning that list directly is what lets a
-    prefetched relation skip a clone and a copy per parent row. Any ``QuerySet``
-    answers from that slot; every other shape answers ``None`` and is bounded as
-    the source it is.
-    """
-    if not is_queryset(value):
-        return None
-    return value._result_cache
-
-
 # one (``{model}`` is the model whose primary keys the rewrite selects, ``{detail}`` the
 # seal's ``"<combinator>: <lost property>"``): each surface prefixes its own subject, and
 # the contract and advice stay one text.

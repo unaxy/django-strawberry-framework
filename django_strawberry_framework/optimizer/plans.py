@@ -298,7 +298,7 @@ class PlannedWindow:
 
     bounds: ConnectionWindowBounds
     cursor_state: CursorState | None
-    page: WindowFetch | None = None
+    page: WindowFetch
     fetches: Sequence[WindowFetch] = field(default=(), compare=False)
 
     @cached_property
@@ -309,8 +309,6 @@ class PlannedWindow:
         fetch did not run, another that covers it serves it.
         """
         page = self.page
-        if page is None:
-            return ()
         return (page.to_attr, *(fetch.to_attr for fetch in self.fetches if fetch.covers(page)))
 
 

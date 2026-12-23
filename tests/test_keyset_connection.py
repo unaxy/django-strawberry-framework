@@ -89,16 +89,15 @@ from django_strawberry_framework.optimizer.nested_planner import (
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     WINDOW_TOTAL_COUNT,
-    PlannedWindow,
     _resolve_order_path_field,
 )
 from django_strawberry_framework.orders import Ordering, OrderSet, RelatedOrder
 from django_strawberry_framework.utils.connections import (
-    ConnectionWindowBounds,
     UnwindowableConnection,
 )
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._info import make_info, raw_info_of
+from tests._windows import make_window
 
 if TYPE_CHECKING:
     from graphql import GraphQLResolveInfo
@@ -257,10 +256,7 @@ def test_backward_args_over_a_window_wrapper_fall_back_to_the_keyset_slicer() ->
     wrapper = _WindowedConnectionRows(
         rows=[],
         fallback=Issue.objects.all,
-        planned=PlannedWindow(
-            ConnectionWindowBounds(offset=0, limit=2, reverse=False),
-            connection_type._dst_keyset_state,
-        ),
+        planned=make_window(limit=2, cursor_state=connection_type._dst_keyset_state),
     )
     # ``edges`` selected so the slicer's edge-resolution gate
     # (``should_resolve_list_connection_edges``) actually slices.

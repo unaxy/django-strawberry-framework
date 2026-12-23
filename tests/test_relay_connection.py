@@ -8,7 +8,6 @@ private fallback callbacks and original exception types that wire JSON cannot sh
 
 import copy
 import inspect
-from dataclasses import replace
 from types import SimpleNamespace, new_class
 from typing import cast, get_args
 
@@ -52,8 +51,6 @@ from django_strawberry_framework.optimizer._context import (
 )
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
-    PlannedWindow,
-    WindowFetch,
     resolver_key,
     runtime_path_from_info,
 )
@@ -66,8 +63,6 @@ from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.types.resolvers import _check_n1
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.connections import (
-    ConnectionWindowBounds,
-    FetchMode,
     PaginationArgumentError,
     UnwindowableConnection,
 )
@@ -81,6 +76,7 @@ from tests._relation_connection_schemas import (
     _schema_with_root,
     _seed_library_books,
 )
+from tests._windows import make_window
 
 
 def _window_rows(*row_numbers: int) -> list[djmodels.Model]:
@@ -641,14 +637,9 @@ def test_a_connection_reads_only_the_attributes_its_window_names() -> None:
     try:
         publish_planned_windows(
             {
-                resolver_key(genre_type, "books", ("objs", "x")): replace(
-                    _FIRST_TWO_WINDOW,
-                    page=WindowFetch(
-                        "_dst_books$x_connection",
-                        FetchMode.COUNTED,
-                        frozenset(),
-                        Book.objects.none(),
-                    ),
+                resolver_key(genre_type, "books", ("objs", "x")): make_window(
+                    limit=2,
+                    to_attr="_dst_books$x_connection",
                 ),
             },
         )
@@ -720,7 +711,7 @@ def _consume_a_window_planned_for_three(
             relation_field_name="books",
             declaring_type=book_type,
         ),
-        planned=PlannedWindow(ConnectionWindowBounds(offset=0, limit=3, reverse=False), None),
+        planned=make_window(limit=3),
     )
 
     return connection_cls, _consume_window(
@@ -987,7 +978,7 @@ def _windowed_book_connection_class(
 _COUNT_LESS_WINDOW_ROWS = _window_rows(1)
 
 #: The planned window of an offset ``first: 2`` page, the bounds the direct-call pins derive.
-_FIRST_TWO_WINDOW = PlannedWindow(ConnectionWindowBounds(offset=0, limit=2, reverse=False), None)
+_FIRST_TWO_WINDOW = make_window(limit=2)
 
 
 @pytest.mark.django_db
@@ -1195,7 +1186,7 @@ def _consume_consumer_prefix_window(cursor_prefix: str) -> object:
         _WindowedConnectionRows(
             rows=_window_rows(1, 2, 3),
             fallback=Book.objects.none,
-            planned=PlannedWindow(ConnectionWindowBounds(offset=1, limit=2, reverse=False), None),
+            planned=make_window(offset=1, limit=2),
         ),
         info=make_info(),
         before=None,

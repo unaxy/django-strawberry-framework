@@ -71,6 +71,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from tests._definition import make_definition
 from tests._info import response_path
+from tests._windows import make_window
 from tests.optimizer._spelling_models import SpBadge, SpCard, SpParent
 
 
@@ -1452,9 +1453,8 @@ def test_metadata_merge_merges_the_window_vocabularies_by_resolver_key() -> None
     """Each window keeps its own bounds and vocabulary under its own resolver key."""
     state = _issue_cursor_state()
     derived, _annotations = effective_cursor_state(state, ("-id",))
-    bounds = ConnectionWindowBounds(offset=0, limit=2, reverse=False)
-    root = PlannedWindow(bounds, state)
-    nested = PlannedWindow(bounds, derived)
+    root = make_window(limit=2, cursor_state=state)
+    nested = make_window(limit=2, cursor_state=derived)
     target = OptimizationPlan(planned_windows={"Root.kids@roots.kids": root})
     target.merge_metadata_from(
         OptimizationPlan(planned_windows={"Kid.kids@roots.kids.edges.node.kids": nested}),

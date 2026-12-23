@@ -126,7 +126,6 @@ from django_strawberry_framework.optimizer.extension import (
 from django_strawberry_framework.optimizer.hints import hint_is_skip
 from django_strawberry_framework.optimizer.plans import (
     OptimizationPlan,
-    PlannedWindow,
     PrefetchSeal,
 )
 from django_strawberry_framework.optimizer.selections import (
@@ -150,7 +149,6 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import (
     queryset_prefetch_lookups,
 )
-from django_strawberry_framework.utils.connections import ConnectionWindowBounds
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._definition import make_definition
 from tests._idioms import (
@@ -163,6 +161,7 @@ from tests._idioms import (
     saved_pk,
 )
 from tests._info import make_info, raw_info_of, response_path
+from tests._windows import make_window
 
 if TYPE_CHECKING:
     from strawberry.types import ExecutionContext
@@ -3420,8 +3419,8 @@ def test_planned_windows_publish_read_and_clear_with_the_frame() -> None:
     """The frame carries each planned window by resolver key, for this execution only."""
     state = declared_cursor_state_for_definition(make_definition(Issue, cursor_field=("id",)))
     assert state is not None
-    declared = PlannedWindow(ConnectionWindowBounds(offset=0, limit=2, reverse=False), state)
-    other = PlannedWindow(ConnectionWindowBounds(offset=2, limit=2, reverse=False), None)
+    declared = make_window(limit=2, cursor_state=state)
+    other = make_window(offset=2, limit=2)
     # Inactive: nothing to record into and nothing to read.
     publish_planned_windows({"Root.kids@roots.kids": declared})
     assert planned_window("Root.kids@roots.kids") is None

@@ -137,7 +137,6 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils.context import stash_on_context
-from django_strawberry_framework.utils.querysets import materialized_rows
 from django_strawberry_framework.utils.typing import object_result
 from tests._django_private import has_apply_rel_filters
 from tests._execution import make_execution_context
@@ -1883,15 +1882,6 @@ def test_a_project_queryset_class_keeps_the_row_bound_in_sql(
     assert len(list(rows)) == 2
 
 
-@pytest.mark.django_db
-def test_rows_a_source_already_fetched_are_read_from_the_frameworks_own_slot() -> None:
-    """A prefetch cache's rows come out of Django's slot on an exact queryset."""
-    seed_data(3)
-    warm = Category.objects.all()
-    list(warm)
-    assert materialized_rows(warm) == list(warm)
-
-
 def _relation_source(manager: Manager[Item], queryset: _QuerySetT) -> _QuerySetT:
     """Django's own ``_apply_rel_filters``: ``queryset`` carrying the relation's pending predicate."""
     assert has_apply_rel_filters(manager)
@@ -1964,7 +1954,6 @@ def test_an_evaluated_project_queryset_class_is_windowed_from_the_rows_it_holds(
     with django_assert_num_queries(0):
         rows = bounded_rows(source, info)
 
-    assert materialized_rows(source) is held
     assert type(rows) is list
     assert list(rows) == held[:2]
     assert [row is held[index] for index, row in enumerate(rows)] == [True, True]

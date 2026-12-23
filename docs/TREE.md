@@ -505,6 +505,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── _relation_fixtures.py         # Shared TEST-ONLY relation fixture models.
 ├── _soft_dependency.py           # Shared soft-dependency absence simulation for the optional-import guards.
 ├── _subprocess.py                # Shared fresh-interpreter isolation for tests whose claim is about a clean process.
+├── _windows.py                   # Planned connection windows built directly, for tests that run no optimizer.
 ├── _workflows.py                 # Readers for the CI workflows under ``.github/workflows/``: YAML walkers, ``run`` commands, uv.
 ├── conftest.py                   # Shared package-test fixtures: registry isolation, script imports, stop signals, budgets.
 ├── test_app_registry_restore.py  # The suite-wide app-registry restore keeps a module-scope model registered.
@@ -911,6 +912,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── _relation_fixtures.py         # Shared TEST-ONLY relation fixture models.
 ├── _soft_dependency.py           # Shared soft-dependency absence simulation for the optional-import guards.
 ├── _subprocess.py                # Shared fresh-interpreter isolation for tests whose claim is about a clean process.
+├── _windows.py                   # Planned connection windows built directly, for tests that run no optimizer.
 ├── _workflows.py                 # Readers for the CI workflows under ``.github/workflows/``: YAML walkers, ``run`` commands, uv.
 ├── conftest.py                   # Shared package-test fixtures: registry isolation, script imports, stop signals, budgets.
 ├── test_app_registry_restore.py  # The suite-wide app-registry restore keeps a module-scope model registered.

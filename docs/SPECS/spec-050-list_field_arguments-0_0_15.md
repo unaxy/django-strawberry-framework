@@ -1166,9 +1166,7 @@ rejected alternatives: see the [rationale][rationale-d8].*
 Evaluation state travels with the source wherever no visibility seal stands in front of the
 seam. A source that reaches the raw-list seam already evaluated - the generated many-side
 resolver's warm prefetch cache, or a materialized value - is windowed from the rows it holds,
-with no further query, for an exact queryset and a project queryset class alike. The
-generated many-side resolver hands the fetched `list` itself to `bounded_rows`
-(`django_strawberry_framework/utils/querysets.py::materialized_rows`), and an evaluated
+with no further query, for an exact queryset and a project queryset class alike: an evaluated
 queryset reaching `_windowed_rows` is sliced by Django's own `QuerySet.__getitem__`, which
 answers from the populated cache. Re-querying a project queryset class for rows it had already
 fetched would make `Manager.from_queryset` cost one query per parent row more than Django's
