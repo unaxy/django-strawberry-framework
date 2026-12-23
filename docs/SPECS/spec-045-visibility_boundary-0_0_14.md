@@ -270,7 +270,11 @@ therefore marks itself and each row it yields with that type
 resolver serves a planned relation as loaded only when the cached queryset or row carries
 the mark of the type the relation is published as
 (`django_strawberry_framework/types/resolvers.py::_optimizer_scoped_relation`). It reads
-anything else through the hook.
+anything else through the hook. Where another type's hook loaded a to-many relation, that
+read starts from the queryset the planned `Prefetch` was built from, sealed again as it was
+for that hook, never from the rows the hook left
+(`django_strawberry_framework/utils/querysets.py::related_manager_rows`), and a type
+without a hook reads it from there too.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"policy.require_shared_alias or";

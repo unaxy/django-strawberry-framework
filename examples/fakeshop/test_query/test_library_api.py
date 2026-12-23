@@ -27848,6 +27848,638 @@ def test_library_root_row_reached_as_another_type_is_read_through_that_types_hoo
     assert (payload.get("errors") is None) is (hidden == "nobody"), payload
 
 
+#: Each to-many relation of a desk: its accessor, its rows' table and the column naming them.
+_DESK_RELATIONS = {
+    "reverse-foreign-key": ("children", "library_deskshift", "name"),
+    "many-to-many": ("genres", "library_genre", "name"),
+    "generic": ("tags", "library_taggeditem", "tag"),
+}
+
+#: The rows each desk holds. The first type's hook leaves out ``second``, the second type's
+#: leaves out ``first``, and the consumer's own ``Prefetch`` leaves out ``unlisted``.
+_DESK_ROWS = (
+    "shared",
+    "first",
+    "second",
+    "unlisted",
+)
+
+
+def _seed_two_type_desks() -> None:
+    """Two desks, each with a profile and every ``_DESK_ROWS`` row in each to-many relation."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    genres = [models.Genre.objects.create(name=name) for name in _DESK_ROWS]
+    for index in range(2):
+        shelf = models.Shelf.objects.create(code=f"S-{index}", topic="t", branch=branch)
+        desk = models.CirculationDesk.objects.create(name=f"d{index}", branch=branch, shelf=shelf)
+        _ = models.DeskProfile.objects.create(code=f"p{index}", desk=desk)
+        desk.genres.set(genres)
+        for name in _DESK_ROWS:
+            _ = models.DeskShift.objects.create(name=name, desk=desk)
+            _ = models.TaggedItem.objects.create(tag=name, content_object=desk)
+
+
+def _two_type_desk_schema(
+    *,
+    second_hooked: bool = True,
+    consumer: str | None = None,
+    book_prefetch: bool = False,
+    strictness: str = "raise",
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Desks listed as one type, and reached through their profile as another.
+
+    The listed desk publishes each to-many relation as its rows' first type, the profile's
+    desk as their second. ``second_hooked=False`` leaves the second types without a hook.
+    ``consumer`` names the relation the listed desk's hook prefetches with a queryset of
+    its own, and ``book_prefetch`` has both genre hooks add a ``Prefetch`` onto ``books``.
+    """
+
+    def _genres(queryset: QuerySet[models.Genre], hidden: str) -> QuerySet[models.Genre]:
+        queryset = queryset.exclude(name=hidden).order_by("pk")
+        if book_prefetch:
+            return queryset.prefetch_related(
+                Prefetch("books", queryset=models.Book.objects.order_by("pk")),
+            )
+        return queryset
+
+    class FirstShiftType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.DeskShift],
+            info: strawberry.Info,
+        ) -> QuerySet[models.DeskShift]:
+            return queryset.exclude(name="second").order_by("pk")
+
+        class Meta:
+            model = models.DeskShift
+            fields = ("name",)
+            name = "FirstShiftType"
+
+    class SecondShiftType(DjangoType):
+        if second_hooked:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.DeskShift],
+                info: strawberry.Info,
+            ) -> QuerySet[models.DeskShift]:
+                return queryset.exclude(name="first").order_by("pk")
+
+        class Meta:
+            model = models.DeskShift
+            fields = ("name",)
+            name = "SecondShiftType"
+            primary = True
+
+    assert registry.get(models.DeskShift) is SecondShiftType
+
+    class FirstTagType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.TaggedItem],
+            info: strawberry.Info,
+        ) -> QuerySet[models.TaggedItem]:
+            return queryset.exclude(tag="second").order_by("pk")
+
+        class Meta:
+            model = models.TaggedItem
+            fields = ("tag",)
+            name = "FirstTagType"
+
+    class SecondTagType(DjangoType):
+        if second_hooked:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.TaggedItem],
+                info: strawberry.Info,
+            ) -> QuerySet[models.TaggedItem]:
+                return queryset.exclude(tag="first").order_by("pk")
+
+        class Meta:
+            model = models.TaggedItem
+            fields = ("tag",)
+            name = "SecondTagType"
+            primary = True
+
+    assert registry.get(models.TaggedItem) is SecondTagType
+
+    class SecondGenreOrder(OrderSet):
+        class Meta:
+            model = models.Genre
+            fields = ["name"]
+
+    class FirstGenreType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Genre],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Genre]:
+            return _genres(queryset, "second")
+
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+            name = "FirstGenreType"
+
+    class SecondGenreType(DjangoType):
+        if second_hooked:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Genre],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Genre]:
+                return _genres(queryset, "first")
+
+        class Meta:
+            model = models.Genre
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+            orderset_class = SecondGenreOrder
+            name = "SecondGenreType"
+            primary = True
+
+    assert registry.get(models.Genre) is SecondGenreType
+
+    class ProfileDeskType(DjangoType):
+        class Meta:
+            model = models.CirculationDesk
+            fields = (
+                "id",
+                "name",
+                "children",
+                "genres",
+                "tags",
+            )
+            interfaces = (relay.Node,)
+            relation_shapes = {"genres": "both"}
+            name = "ProfileDeskType"
+            primary = True
+
+    assert registry.get(models.CirculationDesk) is ProfileDeskType
+
+    class TwoTypeProfileType(DjangoType):
+        class Meta:
+            model = models.DeskProfile
+            fields = ("code", "desk")
+            name = "TwoTypeProfileType"
+
+    assert registry.get(models.DeskProfile) is TwoTypeProfileType
+
+    consumer_lookups: dict[str, Prefetch[str]] = {
+        "children": Prefetch(
+            "children",
+            queryset=models.DeskShift.objects.exclude(name="unlisted"),
+        ),
+        "genres": Prefetch("genres", queryset=models.Genre.objects.exclude(name="unlisted")),
+        "tags": Prefetch("tags", queryset=models.TaggedItem.objects.exclude(tag="unlisted")),
+    }
+
+    class ListedDeskType(DjangoType):
+        children: list[FirstShiftType]
+        genres: list[FirstGenreType]
+        tags: list[FirstTagType]
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.CirculationDesk],
+            info: strawberry.Info,
+        ) -> QuerySet[models.CirculationDesk]:
+            queryset = queryset.order_by("pk")
+            if consumer is None:
+                return queryset
+            return queryset.prefetch_related(consumer_lookups[consumer])
+
+        class Meta:
+            model = models.CirculationDesk
+            fields = (
+                "name",
+                "children",
+                "genres",
+                "tags",
+                "profile",
+            )
+            name = "ListedDeskType"
+
+    @strawberry.type
+    class Query:
+        all_desks: list[ListedDeskType] = DjangoListField(ListedDeskType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness=strictness)
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+def _desk_rows(payload: JSONObject, *path: str | int) -> list[str]:
+    """The names of the rows at ``path`` below the first listed desk."""
+    rows = json_list(payload, "data", "allDesks", 0, *path)
+    return [json_str(row, "name") for row in rows]
+
+
+def _two_reads_document(relation: str) -> str:
+    """The listed desk's ``relation``, then the same desk's through its profile."""
+    accessor, _table, column = _DESK_RELATIONS[relation]
+    rows = f"{accessor} {{ name: {column} }}"
+    return f"{{ allDesks {{ {rows} profile {{ desk {{ {rows} }} }} }} }}"
+
+
+_two_type_rows = pytest.mark.parametrize(
+    ("relation", "consumed"),
+    [
+        pytest.param(relation, consumed, id=f"{relation}-{'consumer' if consumed else 'base'}")
+        for relation in _DESK_RELATIONS
+        for consumed in (False, True)
+    ],
+)
+
+
+def _assert_each_type_serves_its_own_rows(
+    payload: JSONObject,
+    relation: str,
+    *,
+    consumed: bool,
+) -> None:
+    """Each type leaves out the row its own hook hides, and the consumer's the unlisted one."""
+    accessor = _DESK_RELATIONS[relation][0]
+    listed = [] if consumed else ["unlisted"]
+    assert payload.get("errors") is None, payload
+    assert _desk_rows(payload, accessor) == ["shared", "first", *listed]
+    assert _desk_rows(payload, "profile", "desk", accessor) == ["shared", "second", *listed]
+
+
+@pytest.mark.django_db
+@_two_type_rows
+def test_library_relation_loaded_as_one_type_is_read_as_another_from_the_rows_no_hook_narrowed(
+    relation: str,
+    *,
+    consumed: bool,
+) -> None:
+    """The profile's desk is the listed one, whose relation the plan loaded as the first type.
+
+    The second type's hook starts from the consumer's rows, or from the relation's, and never
+    from the rows the first type's hook left. The first type keeps its one batch.
+    """
+    _seed_two_type_desks()
+    accessor, table, _column = _DESK_RELATIONS[relation]
+    consumer = accessor if consumed else None
+    document = _two_reads_document(relation)
+
+    payload, sql = _post_owned(document, lambda: _two_type_desk_schema(consumer=consumer))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _two_type_desk_schema(consumer=consumer, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    _assert_each_type_serves_its_own_rows(payload, relation, consumed=consumed)
+    # The planned batch, and the second type's read of each of the two desks.
+    assert table_reads(sql, table) == {table: 3}, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@_two_type_rows
+async def test_library_relation_loaded_as_one_type_is_read_as_another_on_async(
+    relation: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    consumed: bool,
+) -> None:
+    """The async view serves each type the same rows, in as many reads."""
+    await sync_to_async(_seed_two_type_desks)()
+    accessor, table, _column = _DESK_RELATIONS[relation]
+    consumer = accessor if consumed else None
+
+    payload, sql = await _post_owned_async(
+        _two_reads_document(relation),
+        lambda: _two_type_desk_schema(consumer=consumer),
+        record_compiled_sql,
+    )
+
+    _assert_each_type_serves_its_own_rows(payload, relation, consumed=consumed)
+    assert table_reads(sql, table) == {table: 3}, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("relation", list(_DESK_RELATIONS))
+def test_library_relation_loaded_through_a_hook_is_read_whole_as_a_type_without_one(
+    relation: str,
+) -> None:
+    """The second type has no hook, so it serves every row, the first type's hidden one too."""
+    _seed_two_type_desks()
+    accessor, table, _column = _DESK_RELATIONS[relation]
+
+    payload, sql = _post_owned(
+        _two_reads_document(relation),
+        lambda: _two_type_desk_schema(second_hooked=False),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _desk_rows(payload, accessor) == ["shared", "first", "unlisted"]
+    assert sorted(_desk_rows(payload, "profile", "desk", accessor)) == sorted(_DESK_ROWS)
+    assert table_reads(sql, table) == {table: 3}, sql
+
+
+@pytest.mark.django_db
+def test_library_two_types_hooks_may_each_prefetch_the_same_relation() -> None:
+    """Django refuses a second queryset for one lookup, so the hooks never run over one another."""
+    _seed_two_type_desks()
+
+    payload, _sql = _post_owned(
+        _two_reads_document("many-to-many"),
+        lambda: _two_type_desk_schema(book_prefetch=True),
+    )
+
+    _assert_each_type_serves_its_own_rows(payload, "many-to-many", consumed=False)
+
+
+@pytest.mark.django_db
+def test_library_second_types_read_leaves_the_first_types_rows_to_its_other_fields() -> None:
+    """Aliases after the second type's reads still answer from the first type's one batch."""
+    _seed_two_type_desks()
+
+    payload, sql = _post_owned(
+        "{ allDesks { profile { desk { one: genres { name } two: genres { name } } } "
+        "genres { name } again: genres { name } } }",
+        _two_type_desk_schema,
+    )
+
+    assert payload.get("errors") is None, payload
+    for alias in ("one", "two"):
+        assert _desk_rows(payload, "profile", "desk", alias) == ["shared", "second", "unlisted"]
+    for alias in ("genres", "again"):
+        assert _desk_rows(payload, alias) == ["shared", "first", "unlisted"]
+    # The planned batch, and two aliases on each of the two desks.
+    assert table_reads(sql, "library_genre") == {"library_genre": 5}, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("consumed", [False, True], ids=["base", "consumer"])
+def test_library_connection_read_for_each_parent_starts_from_the_rows_no_hook_narrowed(
+    *,
+    consumed: bool,
+) -> None:
+    """An ordered connection of the second type is read for each desk, past the first's rows."""
+    _seed_two_type_desks()
+    consumer = "genres" if consumed else None
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _two_type_desk_schema(consumer=consumer, strictness="off", optimizer=optimizer)
+
+    document = (
+        "{ allDesks { genres { name } profile { desk { "
+        "genresConnection(orderBy: [{ name: ASC }]) { edges { node { name } } } } } } }"
+    )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    edges = json_list(
+        payload,
+        "data",
+        "allDesks",
+        0,
+        "profile",
+        "desk",
+        "genresConnection",
+        "edges",
+    )
+    names = [json_str(edge, "node", "name") for edge in edges]
+    assert names == ["second", "shared", *([] if consumed else ["unlisted"])]
+
+
+@pytest.mark.django_db
+def test_library_list_and_ordered_connection_of_one_type_run_its_hook_once_each() -> None:
+    """The connection's own read runs a hook that adds a ``Prefetch`` over rows it never met."""
+    _seed_two_type_desks()
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _two_type_desk_schema(book_prefetch=True, strictness="off", optimizer=optimizer)
+
+    document = (
+        "{ allDesks { profile { desk { genres { name } "
+        "genresConnection(orderBy: [{ name: DESC }]) { edges { node { name } } } } } } }"
+    )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _desk_rows(payload, "profile", "desk", "genres") == ["shared", "second", "unlisted"]
+
+
+def _reread_loans_schema(
+    *,
+    hooked: bool = True,
+    combined_hint: bool = False,
+    strictness: str = "raise",
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Patrons whose one loan type is read again on the same patron.
+
+    ``again`` returns the patron itself as a second patron type, a path the plan does not
+    reach. ``combined_hint`` plans the loans from a ``union()``, and ``deletedPatron`` returns
+    a patron deleted after its loans were prefetched.
+    """
+
+    class RereadLoanOrder(OrderSet):
+        class Meta:
+            model = models.Loan
+            fields = ["note"]
+
+    class RereadBookType(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            name = "RereadBookType"
+
+    assert registry.get(models.Book) is RereadBookType
+
+    class RereadLoanType(DjangoType):
+        if hooked:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Loan],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Loan]:
+                return queryset.exclude(note="hidden").order_by("pk")
+
+        class Meta:
+            model = models.Loan
+            fields = ("id", "note", "book")
+            interfaces = (relay.Node,)
+            orderset_class = RereadLoanOrder
+            name = "RereadLoanType"
+
+    assert registry.get(models.Loan) is RereadLoanType
+
+    class AgainPatronType(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("id", "name", "loans")
+            interfaces = (relay.Node,)
+            relation_shapes = {"loans": "list"}
+            name = "AgainPatronType"
+
+    def _again(self: object) -> models.Patron:
+        return require_instance(self, models.Patron)
+
+    class RereadPatronType(DjangoType):
+        again: models.Patron = strawberry.field(resolver=_again, graphql_type=AgainPatronType)
+
+        class Meta:
+            model = models.Patron
+            fields = ("id", "name", "loans")
+            interfaces = (relay.Node,)
+            relation_shapes = {"loans": "both"}
+            name = "RereadPatronType"
+            primary = True
+            if combined_hint:
+                optimizer_hints = {
+                    "loans": OptimizerHint.prefetch(
+                        Prefetch(
+                            "loans",
+                            queryset=models.Loan.objects.filter(note="n0").union(
+                                models.Loan.objects.exclude(note="n0"),
+                            ),
+                        ),
+                    ),
+                }
+
+    def _deleted_patron() -> models.Patron:
+        patron = models.Patron.objects.prefetch_related("loans").get(name="Ada")
+        _ = patron.delete()
+        return patron
+
+    @strawberry.type
+    class Query:
+        all_patrons: list[RereadPatronType] = DjangoListField(RereadPatronType)
+
+        deleted_patron: models.Patron = strawberry.field(
+            resolver=_deleted_patron,
+            graphql_type=RereadPatronType,
+        )
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness=strictness)
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+@pytest.mark.django_db
+def test_library_combined_hint_serves_the_list_and_the_ordered_connection() -> None:
+    """The connection starts from the hint's ``union()``, which Django filters for no patron."""
+    _seed_back_to_parent()
+    ada = models.Patron.objects.get(name="Ada")
+    third_book = models.Book.objects.create(title="b2", shelf=models.Shelf.objects.get())
+    _ = models.Loan.objects.create(book=third_book, patron=ada, note="n2")
+
+    payload, sql = _post_owned(
+        "{ allPatrons { name loans { note } "
+        "loansConnection(orderBy: [{ note: DESC }]) { edges { node { note } } } } }",
+        lambda: _reread_loans_schema(combined_hint=True, strictness="off"),
+    )
+
+    assert payload.get("errors") is None, payload
+    patrons = {
+        json_str(patron, "name"): (
+            [json_str(loan, "note") for loan in json_list(patron, "loans")],
+            [
+                json_str(edge, "node", "note")
+                for edge in json_list(patron, "loansConnection", "edges")
+            ],
+        )
+        for patron in json_list(payload, "data", "allPatrons")
+    }
+    assert patrons == {"Ada": (["n0", "n2"], ["n2", "n0"]), "Bob": (["n1"], ["n1"])}
+    # The hinted batch, and the ordered read of each of the two patrons.
+    assert table_reads(sql, "library_loan") == {"library_loan": 3}, sql
+
+
+@pytest.mark.django_db
+def test_library_deleted_patron_serves_the_loans_its_resolver_prefetched() -> None:
+    """Rows without a hook are served from memory; Django filters nothing by an unsaved patron."""
+    _seed_back_to_parent()
+
+    payload, _sql = _post_owned(
+        "{ deletedPatron { name loans { note } } }",
+        lambda: _reread_loans_schema(hooked=False),
+    )
+
+    assert payload.get("errors") is None, payload
+    loans = json_list(payload, "data", "deletedPatron", "loans")
+    assert sorted(json_str(loan, "note") for loan in loans) == ["hidden", "n0"]
+
+
+_REREAD_LOANS_DOCUMENT = (
+    "{ allPatrons { name loans { note book { title } } again { loans { note book { title } } } } }"
+)
+
+#: The planned batch and one read for each patron, each with the planned JOIN onto the books.
+_REREAD_LOANS_READS = {"library_loan": 3, "library_book": 0}
+
+
+@pytest.mark.django_db
+def test_library_loans_read_again_as_their_own_type_keep_the_books_planned_below_them() -> None:
+    """An unplanned second read of the same loan type runs its hook over the planned loans."""
+    _seed_back_to_parent()
+
+    payload, sql = _post_owned(_REREAD_LOANS_DOCUMENT, _reread_loans_schema)
+    reference, _reference_sql = _post_owned(
+        _REREAD_LOANS_DOCUMENT,
+        lambda: _reread_loans_schema(optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
+    assert table_reads(sql, *_REREAD_LOANS_READS) == _REREAD_LOANS_READS, sql
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_library_loans_read_again_as_their_own_type_keep_their_books_on_async(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view reads them in as many statements, and no book on its own."""
+    await sync_to_async(_seed_back_to_parent)()
+
+    payload, sql = await _post_owned_async(
+        _REREAD_LOANS_DOCUMENT,
+        _reread_loans_schema,
+        record_compiled_sql,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *_REREAD_LOANS_READS) == _REREAD_LOANS_READS, sql
+
+
 def _filled_first_surface_schema(*, optimizer: bool) -> strawberry.Schema:
     """Cards whose hook loads their patrons' loans, nested and by a way back, on every surface."""
 

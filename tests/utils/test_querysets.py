@@ -4901,6 +4901,27 @@ def test_a_copied_queryset_keeps_its_own_iterable_and_the_mark() -> None:
         assert is_scoped_for(copied.get(), _GenreType)
 
 
+@pytest.mark.django_db
+def test_a_related_manager_reads_past_a_hooks_cached_rows_to_the_queryset_it_was_handed() -> None:
+    """The manager filters the hook's source for the row, and the cache entry stays."""
+    venue = Venue.objects.create(name="A")
+    for name in ("seen", "hidden", "unlisted"):
+        VenueSponsor.objects.create(name=name).venues.add(venue)
+    _ = VenueSponsor.objects.create(name="elsewhere")
+    source = VenueSponsor.objects.exclude(name="unlisted").order_by("pk")
+    scoped = source.exclude(name="hidden")
+    mark_scoped(scoped, _GenreType, source)
+    venue = Venue.objects.prefetch_related(
+        models.Prefetch("venuesponsor_set", queryset=scoped),
+    ).get()
+
+    rows = related_manager_rows(venue, "venuesponsor_set")
+
+    assert [str(row) for row in rows] == ["seen", "hidden"]
+    assert not is_scoped_for(rows, _GenreType)
+    assert [row.name for row in venue.venuesponsor_set.all()] == ["seen"]
+
+
 class _MetaIterable(type):
     """A metaclass a queryset class's own iterable may have."""
 

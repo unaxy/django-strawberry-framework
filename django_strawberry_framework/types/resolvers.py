@@ -61,7 +61,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils._queryset_private import is_scoped_for
+from django_strawberry_framework.utils._queryset_private import is_scoped_for, scoped_source
 from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.querysets import (
@@ -603,8 +603,7 @@ def _make_relation_resolver(
         def manager_source(
             root: object,
             info: Info[object, object],
-            *,
-            rows_served: bool,
+            hook_type: "type[DjangoType] | None" = None,
         ) -> models.QuerySet[models.Model]:
             """Return the manager's ``all()``, reporting the read to strictness when it queries.
 
@@ -614,7 +613,7 @@ def _make_relation_resolver(
             cache entry keeps strictness silent. A deferred key column is reported before
             the manager is built, since building it (many-to-many) or its ``all()`` (reverse
             FK) reloads the key. With the key loaded, an ``EmptyQuerySet`` (a NULL key) runs
-            no query, and with ``rows_served`` neither do rows Django already fetched (from
+            no query, and without a ``hook_type`` neither do rows Django already fetched (from
             Django 6.0, an MTI ancestor's many-to-many prefetch); a hook re-read queries those
             rows again.
             """
@@ -633,16 +632,16 @@ def _make_relation_resolver(
             )
             if deferred:
                 report()
-            source = related_manager_rows(root, accessor_name)
+            source = related_manager_rows(root, accessor_name, hook_type)
             if not deferred and not (
                 isinstance(source, EmptyQuerySet)
-                or (rows_served and materialized_rows(source) is not None)
+                or (hook_type is None and materialized_rows(source) is not None)
             ):
                 report()
             return source
 
         def read_many(root: object, info: Info[object, object]) -> object:
-            source = manager_source(root, info, rows_served=True)
+            source = manager_source(root, info)
             fetched_rows = materialized_rows(source)
             if fetched_rows is not None:
                 return bounded_rows(fetched_rows, info)
@@ -674,9 +673,10 @@ def _make_relation_resolver(
                 cached,
                 hook_type,
             ):
-                read_source = partial(manager_source, root, info, rows_served=False)
+                read_source = partial(manager_source, root, info, hook_type)
                 return _visible_many_rows(read_source, hook_type, info)
-            if cached is not None:
+            # Without a hook the cache is served too, unless another type's hook narrowed it.
+            if cached is not None and (hook_type is not None or scoped_source(cached) is None):
                 # The cache entry is a queryset holding the rows Django
                 # fetched, so the prefetched path costs no query whichever
                 # class the relation manager built.

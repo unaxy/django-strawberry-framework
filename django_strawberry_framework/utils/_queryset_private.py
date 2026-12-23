@@ -113,14 +113,17 @@ _SCOPED_FOR = "_dst_scoped_for"
 class _ScopedFor:
     """Names the ``DjangoType`` whose ``get_queryset`` scoped a queryset and its rows.
 
-    A pickled row or queryset, or a deep-copied row, carries ``None`` in its place, so a row
-    kept beyond its request is scoped for no type, and pickling one never needs the type.
+    ``source`` is the queryset a planned ``Prefetch`` was built from, before the visibility
+    boundary sealed it for that hook. A pickled row or queryset, or a deep-copied row, carries
+    ``None`` in the mark's place, so a row kept beyond its request is scoped for no type, and
+    pickling one never needs the type.
     """
 
-    __slots__: tuple[str, ...] = ("type_cls",)
+    __slots__: tuple[str, ...] = ("source", "type_cls")
 
-    def __init__(self, type_cls: type) -> None:
+    def __init__(self, type_cls: type, source: models.QuerySet[models.Model] | None) -> None:
         self.type_cls: type = type_cls
+        self.source: models.QuerySet[models.Model] | None = source
 
     @override
     def __reduce__(self) -> tuple[type[None], tuple[()]]:
@@ -167,24 +170,52 @@ def scoped_rows(
         yield row
 
 
-def mark_scoped(queryset: models.QuerySet[models.Model, object], type_cls: type) -> None:
+def mark_scoped(
+    queryset: models.QuerySet[models.Model, object],
+    type_cls: type,
+    source: models.QuerySet[models.Model] | None = None,
+) -> None:
     """Mark ``queryset`` (the caller's own clone) and the rows it will yield as ``type_cls``'s.
 
     The mark on ``query`` follows every clone, so the queryset Django's prefetch caches for
-    a many-side relation carries it. An iterable that yields no model rows is kept.
+    a many-side relation carries it, and ``source`` with it (``scoped_source``). An
+    iterable that yields no model rows is kept.
     """
-    setattr(queryset.query, _SCOPED_FOR, _ScopedFor(type_cls))
+    setattr(queryset.query, _SCOPED_FOR, _ScopedFor(type_cls, source))
     state = instance_state(queryset)
     iterable = require(state["_iterable_class"], is_class)
     if issubclass(iterable, ModelIterable) and not issubclass(iterable, _ScopedRows):
         state["_iterable_class"] = _scoped_iterable(iterable)
 
 
+def _scoped_mark(loaded: object) -> _ScopedFor | None:
+    """Return the mark on ``loaded``, a relation's cached queryset or row, if any.
+
+    A queryset's query is read as stored. Its ``query`` property would first apply the related
+    manager's pending filter, work each parent row pays, which refuses a deleted parent.
+    """
+    holder: object = (
+        instance_state(loaded)["_query"]
+        if is_queryset(loaded)
+        else read_attr(loaded, "_state", None)
+    )
+    mark = read_attr(holder, _SCOPED_FOR, None)
+    return mark if isinstance(mark, _ScopedFor) else None
+
+
 def is_scoped_for(loaded: object, type_cls: type) -> bool:
     """Whether ``loaded``, a relation's cached queryset or row, is marked as ``type_cls``'s."""
-    holder: object = loaded.query if is_queryset(loaded) else read_attr(loaded, "_state", None)
-    mark = read_attr(holder, _SCOPED_FOR, None)
-    return isinstance(mark, _ScopedFor) and mark.type_cls is type_cls
+    mark = _scoped_mark(loaded)
+    return mark is not None and mark.type_cls is type_cls
+
+
+def scoped_source(rows: object) -> models.QuerySet[models.Model] | None:
+    """Return the queryset a hook narrowed to ``rows``, a many-side relation's cached queryset.
+
+    ``None`` when no planned ``Prefetch`` ran a hook to load them.
+    """
+    mark = _scoped_mark(rows)
+    return None if mark is None else mark.source
 
 
 def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> object | None:

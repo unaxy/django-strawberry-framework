@@ -96,6 +96,7 @@ from django_strawberry_framework.registry import registry
 
 from . import introspection
 from ._narrowing import (
+    call_method,
     instance_state,
     is_awaitable,
     is_class,
@@ -106,14 +107,17 @@ from ._narrowing import (
     pk_of,
     read_attr,
     require,
+    require_instance,
 )
 from ._queryset_private import (
     WINDOW_ATTR_PREFIX,
     clone_without_known_related_objects,
+    is_scoped_for,
     mark_scoped,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
+    scoped_source,
     set_queryset_hints,
 )
 from .errors import (
@@ -2103,7 +2107,11 @@ def _seal_or_defect(
     return queryset, None
 
 
-def related_manager_rows(instance: object, accessor_name: str) -> models.QuerySet[models.Model]:
+def related_manager_rows(
+    instance: object,
+    accessor_name: str,
+    read_as: type | None = None,
+) -> models.QuerySet[models.Model]:
     """Return the related manager ``instance`` holds under ``accessor_name``, and its ``all()``.
 
     The one many-side read the generated list field and its ``<field>Connection``
@@ -2111,8 +2119,25 @@ def related_manager_rows(instance: object, accessor_name: str) -> models.QuerySe
     many-to-many manager reads it on construction, a reverse foreign key in
     ``all()``) and a ``GenericRelation`` manager looks up its content type, so an
     asynchronous caller runs it in a ``sync_to_async`` hop.
+
+    The rows are the ones no type's ``get_queryset`` has narrowed: over a prefetch cache
+    the optimizer loaded through a type's hook, the manager reads that hook's own source
+    (the consumer's or a hint's ``Prefetch`` queryset, or the relation's rows) for
+    ``instance``, as Django's ``prefetch_one_level`` builds the cache entry. The source is
+    sealed as it was for the hook, which serves a combined one as its primary-key set. The
+    entry itself stays, for the fields published as that type.
+
+    Rows loaded as ``read_as``, the type the list field publishes, are returned as cached:
+    its hook admits them again, and their queryset carries what the plan nested below them.
     """
-    return require(read_attr(instance, accessor_name), is_manager).all()
+    manager = require(read_attr(instance, accessor_name), is_manager)
+    rows = manager.all()
+    source = scoped_source(rows)
+    if source is None or (read_as is not None and is_scoped_for(rows, read_as)):
+        return rows
+    served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
+    filtered = call_method(manager, "_apply_rel_filters", served)
+    return require_instance(filtered, type(source))
 
 
 def materialized_rows(value: object) -> list[object] | None:

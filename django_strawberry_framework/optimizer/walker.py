@@ -30,6 +30,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
+from django_strawberry_framework.utils._queryset_private import mark_scoped
 from django_strawberry_framework.utils.querysets import (
     _COMBINED_WHAT,
     _LIST_RELATION_CHILD_POLICY,
@@ -329,14 +330,17 @@ def _build_child_queryset(
         # scheduling the parent and its related rows on two connections; an unrouted
         # child inherits the parent's connection at fetch time, so a routed parent
         # still carries its children.
+        source = queryset
         queryset = apply_type_visibility_sync(
             target_definition.origin,
-            queryset,
+            source,
             _hook_info(info, target_definition.origin),
             async_recourse=_WALKER_ASYNC_RECOURSE,
             model=target_definition.model,
             policy=policy,
         )
+        # A field publishing the relation as another type starts from the same source.
+        mark_scoped(queryset, target_definition.origin, source)
     return queryset
 
 
