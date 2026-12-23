@@ -26,9 +26,9 @@ Alternatives considered (and rejected):
 
 Spec: [Decision 2][s44-d2].
 
-Justification: each excluded piece has its own owner — the toolbar is its own
-card, the schema-field exposure is a rejected alternative, and the fakeshop
-activation line item lives on the beta board. Alternative considered (and
+Justification: none of the excluded pieces belongs to this card — the toolbar is
+its own card, the schema-field exposure is a rejected alternative, and enabling
+the extension in fakeshop is a separate decision that no card schedules. Alternative considered (and
 rejected): **bundling a fakeshop demo field or dev-settings toggle** — scope
 creep that turns a one-module card into an example-project design discussion;
 the probe-URLconf tests demonstrate the wiring shape a consumer copies.
@@ -41,9 +41,10 @@ Alternatives considered (and rejected):
 
 - **The graphene schema-level `_debug` field.** Rejected: everything in
   ground 2, plus a mechanism problem — a field resolver cannot know when the
-  operation's *other* fields have finished executing, which is why graphene
-  needs its promise-chained `get_debug_result()` dance
-  ([`middleware.py`][upstream-debug-middleware] `::DjangoDebugContext`); the
+  operation's *other* fields have finished executing. Graphene
+  stops recording SQL when its debug field resolves
+  ([`middleware.py`][upstream-debug-middleware] `::DjangoDebugContext.get_debug_result`),
+  so statements from fields resolved later are missing; the
   operation hook gets completion for free. The selectivity loss (the map is
   all-or-nothing per enabled schema, where graphene consumers pull only
   `{ _debug { sql } }` per query) is real and recorded in
@@ -218,7 +219,8 @@ the claim that thread-sensitive work always shares one process-wide thread: that
 asgiref's *fallback*. Django's ASGI handler wraps each HTTP request in a
 `ThreadSensitiveContext`, which selects a per-request single-thread executor, so worker-thread
 bracketing **may be viable** for normal ASGI HTTP inside the inherited request context. It is
-still not universal — direct `schema.execute()`, batching, a generated mutation's transaction
+still not universal — batched operations share one such executor and its query logs, and direct
+`schema.execute()`, a generated mutation's transaction
 window (which runs on a private thread of its own,
 `django_strawberry_framework/schema.py::DjangoMutationExecutionContext`, except under a sync
 caller blocked in `async_to_sync`, where it runs on that caller's thread and nests in whatever

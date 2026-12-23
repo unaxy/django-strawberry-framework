@@ -23,9 +23,10 @@ verdicts flow from the same evidence standard, applied to opposite facts.
 The optimizer is bidirectionally fused to the type system; the debug
 extension imports stdlib + Django + graphql-core + `typing_extensions`
 **plus a small set of package symbols (the root `logger`,
-`exceptions.ConfigurationError`, the `utils/introspection.py` reads, and the
-per-operation binding base in `extensions/operation_state.py`)**, nothing in the package imports
-it back, and it works against ANY
+`conf.django_setting`, `exceptions.ConfigurationError`, the
+`utils/introspection.py` and `utils/_narrowing.py` reads, and the
+per-operation binding base in `extensions/operation_state.py`)**, no package module but the
+`extensions/__init__.py` re-export imports it back, and it works against ANY
 `strawberry-graphql` + Django schema — no
 `DjangoType`, no registry, no optimizer required. It is the one part of the
 codebase with a genuine standalone audience, and the maintainer's sequencing
@@ -36,7 +37,7 @@ soft-dependency member before the import-linter contracts are written;
 
 Status: **PLANNED — no slice built yet.**
 Three slices: Slice 1 (**the new package**: repo scaffold, verbatim code
-move with the logger swap and the exceptions decoupling, self-contained
+move except the package-import seams, self-contained
 test harness, CI, publish
 `0.1.0`), Slice 2 (**the framework seam**: delete `extensions/debug.py` and
 its package-tier suite, add the guarded lazy re-export beside
@@ -102,8 +103,7 @@ new repository; Slices 2–3 land here).
         `DjangoDebugExtension`), README ported from spec-044's user-facing
         API: opt-in shape, wire contract tables, security caveats, the
         graphene wire-name narrowing table, the async boundary.
-  - [ ] `debug.py` moved **verbatim** except the logger swap, the
-        exceptions decoupling and the operation-state base
+  - [ ] `debug.py` moved **verbatim** except its package-import seams
         ([Decision 3](#decision-3--the-package-import-seams-are-the-only-code-changes)).
   - [ ] `tests/test_debug.py` moved with a self-contained harness (minimal
         `settings` + models; no fakeshop) — same assertions, new fixtures
@@ -161,10 +161,11 @@ Card `044` built the package's in-response debug surface as
 [developer-only debug posture][glossary-developer-only-debug-posture], plus
 a package-tier suite and a live tier riding a dedicated
 [probe URLconf][glossary-probe-urlconf]. Three facts hold about it: **no
-runtime module imports it back** (it is deliberately absent from the root
-`__all__`); **fakeshop deliberately does not enable it**; and — unlike every
+package module but the `extensions/__init__.py` re-export imports it back**
+(it is deliberately absent from the root `__all__`); **fakeshop deliberately does not enable it**; and — unlike every
 other subsystem — **it imports little from the package**: the root
-`logger`, `exceptions.ConfigurationError`, the `utils/introspection.py` reads, and
+`logger`, `conf.django_setting`, `exceptions.ConfigurationError`, the
+`utils/introspection.py` and `utils/_narrowing.py` reads, and
 the per-operation binding base (`OperationState`, `_OperationBoundExtension`) from
 `extensions/operation_state.py`. It is a low-coupling
 leaf with a genuine standalone audience: any `strawberry-graphql` + Django
@@ -185,12 +186,14 @@ evidence — is exactly right for this module, on the same evidence standard.
   pins the "not part of the default recipe" posture for `debug` and the
   root-exported posture for the other two).
 - `debug.py`'s imports: `math`, `threading`, `traceback`, `contextlib`,
-  `dataclasses`, `typing`, `django.conf.settings` (the fail-closed `DEBUG`
-  gate), `django.core.exceptions.ImproperlyConfigured`,
+  `dataclasses`, `itertools`, `typing`,
   `django.db.connections`, `graphql`, `typing_extensions.override`,
   `from django_strawberry_framework import logger`,
+  `from django_strawberry_framework.conf import django_setting` (the
+  fail-closed `DEBUG` gate),
   `from django_strawberry_framework.exceptions import ConfigurationError`,
-  `from django_strawberry_framework.utils import truth`,
+  `from django_strawberry_framework.utils import introspection`,
+  `from django_strawberry_framework.utils._narrowing import list_of, read_attr`,
   and `from .operation_state import OperationState, _OperationBoundExtension`
   (`collections.abc`, the backend wrapper and Strawberry's `ExecutionContext`
   only under `TYPE_CHECKING`).
@@ -240,9 +243,8 @@ evidence — is exactly right for this module, on the same evidence standard.
 ## Non-goals
 
 - **No behavior changes to the extension.** The wire contract, capture
-  mechanics, posture, and error shapes move verbatim; the logger swap, the
-  exceptions decoupling and the operation-state base are the only code
-  changes
+  mechanics, posture, and error shapes move verbatim; the package-import
+  seams are the only code changes
   ([Decision 3](#decision-3--the-package-import-seams-are-the-only-code-changes)).
 - **No new capability.** No async SQL-capture work, no knobs, no redaction
   hooks — the spec-044 follow-on list transfers to the new repo's issue
@@ -309,11 +311,12 @@ standalone package.
 **Evidence** (the same standard that rejected the optimizer split): (a) the
 import surface is stdlib + Django + graphql-core + `typing_extensions` +
 a small set of package symbols (the root `logger`,
-`exceptions.ConfigurationError`, the `utils/introspection.py` reads, and the
+`conf.django_setting`, `exceptions.ConfigurationError`, the
+`utils/introspection.py` and `utils/_narrowing.py` reads, and the
 `extensions/operation_state.py` binding base) —
 no type-system contract, no registry, no optimizer; (b)
-reverse coupling is zero for the module — no package module imports
-`extensions/debug.py` at runtime (the directory as a whole is NOT a leaf:
+reverse coupling is zero for the module — no package module but the
+`extensions/__init__.py` re-export imports `extensions/debug.py` (the directory as a whole is NOT a leaf:
 the root and `schema.py` import the two security extensions); (c) the
 standalone audience is real: the feature answers "what SQL did this
 operation run" for ANY Strawberry+Django schema, and neither
@@ -344,12 +347,13 @@ mirrors this package's family prefix (it is the maintainer's package, not a
 `logger = logging.getLogger("django_strawberry_debug")`, and
 `from django_strawberry_framework.exceptions import ConfigurationError` plus
 `utils/introspection.py::describe` (the non-bool `allow_unsafe_production` refusal
-path) are replaced by a package-local equivalent — the new package cannot depend on the framework,
+path), `conf.py::django_setting` and the `utils/_narrowing.py` reads (`list_of`,
+`read_attr`) are replaced by package-local equivalents — the new package cannot depend on the framework,
 so it vendors a minimal configuration-error class and value describer of
 its own. The moved suite's `pytest.raises(ConfigurationError, ...)`
 assertion retargets to the vendored class, and its six logger-identity
 assertions (`record.name == "django_strawberry_framework"` — four
-package-tier, two live-tier) retarget to the new namespace. The third
+package-tier, two live-tier) retarget to the new namespace. The remaining
 coupling, `OperationState` / `_OperationBoundExtension` (which in turn
 import `utils/execution_mode.py`), is the
 per-operation isolation every framework extension shares; how the new
@@ -486,7 +490,7 @@ card `055`'s joint cut (Decision 7).
 
 | Slice | Where | Work | Est. delta (this repo) | Risk profile |
 |---|---|---|---|---|
-| 1 | new repo | scaffold + verbatim move + logger swap + harness + CI + publish `0.1.0` | 0 (additive elsewhere) | LOW — verbatim move, proven suite |
+| 1 | new repo | scaffold + verbatim move + package-import seams + harness + CI + publish `0.1.0` | 0 (additive elsewhere) | LOW — verbatim move, proven suite |
 | 2 | this repo | delete `debug.py` + package suite; guarded re-export; `[debug]` extra; absence + seam tests; probe slim | ~−2,000 lines | LOW-MED — coverage re-verify, orphan-import sweep |
 | 3 | this repo | docs fold-in + card wrap (no version state) | docs only | mechanical breadth |
 
@@ -600,8 +604,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
 ## Definition of done
 
 - [ ] `django-strawberry-debug 0.1.0` on PyPI: verbatim-moved `debug.py`
-      (logger swap, exceptions decoupling and operation-state base only),
-      moved suite green on its
+      (package-import seams changed only), moved suite green on its
       own harness, CI matrix
       green, README carrying the posture + wire contract + async boundary.
 - [ ] This repo: `extensions/debug.py` and `tests/extensions/test_debug.py`

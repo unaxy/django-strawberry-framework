@@ -39,7 +39,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
 - [ ] Slice 2: Tests
   - [ ] Test module `tests/test_apps.py` covering the four positive contracts in [Test plan](#test-plan): importable from `django_strawberry_framework.apps`, subclass of `django.apps.AppConfig`, `name` / `verbose_name` values, and Django registry pickup (`django.apps.apps.get_app_config("django_strawberry_framework")` returns a `DjangoStrawberryFrameworkConfig`).
   - [ ] One negative-shape test function: `DjangoStrawberryFrameworkConfig.__dict__` contains none of the three **behavioral** keys this spec forbids — `"label"` ([Decision 2](#decision-2--name--label--verbose_name-pinning)), `"default_auto_field"` ([Decision 5](#decision-5--no-default_auto_field-and-no-models)) and `"default"` ([Decision 8](#decision-8--no-default-attribute)). It is parametrized over `(key, reason)` pairs, one collected item per key, and the fail message names the offending key and the Decision that forbids it. It checks the class body, not inherited base attributes. **`"ready"` is NOT in the forbidden set** — `ready` is required and pinned positively below. **`__doc__` is NOT in the set either** — documentation is not behavior, and `D101` mandates it. A card that relaxes a forbidden key updates this test in the same change.
-  - [ ] Two `ready()` tests (per [Decision 4](#decision-4--ready-applies-the-upstream-patches)): `ready` is present and callable in the class body; driving `ready()` through the registered `AppConfig` installs the patches and a second `ready()` is safe. Each restores every process-global slot it perturbs.
+  - [ ] One `ready()` test (per [Decision 4](#decision-4--ready-applies-the-upstream-patches)): driving `ready()` through the registered `AppConfig` installs the patches and a second `ready()` is safe. It restores the process-global slot it perturbs.
 - [ ] Slice 3: Docs
   - [ ] [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][readme], [`docs/TREE.md`][tree], [`KANBAN.md`][kanban] and [`CHANGELOG.md`][changelog] carry the shipped state per [Doc updates](#doc-updates).
   - [ ] No edits to [`README.md`][readme-root], [`GOAL.md`][goal], or [`TODAY.md`][today]: the AppConfig is plumbing, not a consumer-visible API surface.
@@ -69,7 +69,7 @@ The AppConfig is two behavioral attributes (`name`, `verbose_name`), a module do
 ## Goals
 
 1. `django_strawberry_framework/apps.py` contains `DjangoStrawberryFrameworkConfig(AppConfig)` with `name = "django_strawberry_framework"` and `verbose_name = "Django Strawberry Framework"`: two class-level behavioral attributes plus a one-line module docstring (`D100`) and a one-line class docstring (`D101`), the docstrings exempt from the negative-shape set.
-2. `tests/test_apps.py` contains the four positive contracts in [Test plan](#test-plan) — importability, subclass, attribute pinning, Django registry pickup — the negative-shape test asserting none of `{"label", "default_auto_field", "default"}` is defined on the class, and the two tests pinning `ready()` and its dispatch.
+2. `tests/test_apps.py` contains the four positive contracts in [Test plan](#test-plan) — importability, subclass, attribute pinning, Django registry pickup — the negative-shape test asserting none of `{"label", "default_auto_field", "default"}` is defined on the class, and the test pinning `ready()`'s dispatch and safe re-fire.
 3. The package has the one app-load hook it needs and no more. `ready()` dispatches the upstream patches of [Decision 4](#decision-4--ready-applies-the-upstream-patches); it registers no checks, connects no signals, adds no settings key, and imports no `DjangoType` module. [`AGENTS.md`][agents] #"Add a settings key only when the feature that needs it lands" generalizes to AppConfig hooks: a hook lands with the shipped feature that needs it, never ahead of one.
 4. The consumer's import order is preserved — the AppConfig does not eagerly import `DjangoType` modules or call [`finalize_django_types`][glossary-finalize-django-types].
 5. `__all__` does not include the AppConfig. Consumers reach it via Django's app loader, not via `from django_strawberry_framework import ...`.
@@ -118,7 +118,7 @@ Local source path: `~/projects/django-graphene-filters/.venv/lib/python3.14/site
 
 ### Explicitly do not borrow
 
-- strawberry-django's surrounding `extensions/` / `middleware/` structure. Each of this package's comparable modules lands under its own spec (for example `DONE-042-0.0.14`, debug-toolbar middleware).
+- strawberry-django's surrounding `extensions/` / `middlewares/` structure. Each of this package's comparable modules lands under its own spec (for example `DONE-042-0.0.14`, debug-toolbar middleware).
 - `verbose_name` translation (`gettext_lazy`). strawberry-django does not localize its string; neither does this package.
 - Django's `default` class attribute at any value. See [Decision 8](#decision-8--no-default-attribute).
 
@@ -218,7 +218,7 @@ What `ready()` does NOT do:
 - **It does not import consumer `DjangoType` modules**, directly or transitively. The dispatch touches only the private patch module.
 - **It does not register Django system checks, connect signal handlers, or register management commands.** Management commands are discovered by directory convention, and a check validating `DjangoType` declaration invariants needs its own spec.
 
-The negative-shape test of [Test plan](#test-plan) therefore forbids three keys: `label`, `default_auto_field` and `default`. `ready` is required and pinned positively — present and callable in the class body, dispatching the applier, and safe on a re-fire.
+The negative-shape test of [Test plan](#test-plan) therefore forbids three keys: `label`, `default_auto_field` and `default`. `ready` is required and pinned positively by the `ready()` test: it dispatches the applier and is safe on a re-fire.
 
 ### Decision 5 — No `default_auto_field` and no models
 
@@ -252,7 +252,7 @@ Three slices aligned with the [Slice checklist](#slice-checklist); each maps to 
 | Slice | Files | Tests |
 | --- | --- | --- |
 | 1 — Module + `AppConfig` subclass | `django_strawberry_framework/apps.py` | 0 (tests land in Slice 2) |
-| 2 — Tests | `tests/test_apps.py` | the positive-shape tests, the negative-shape test over the three forbidden keys, and the `ready()` tests; see [Test plan](#test-plan) |
+| 2 — Tests | `tests/test_apps.py` | the positive-shape tests, the negative-shape test over the three forbidden keys, and the `ready()` test; see [Test plan](#test-plan) |
 | 3 — Docs | `docs/GLOSSARY.md`, `docs/README.md`, `docs/TREE.md`, `KANBAN.md`, `CHANGELOG.md` | 0 |
 
 Slice 2 depends on Slice 1 (the class must exist before tests import it); Slice 3 depends on Slice 2 (the docs describe a shipped, tested module).
@@ -260,13 +260,13 @@ Slice 2 depends on Slice 1 (the class must exist before tests import it); Slice 
 ## Edge cases and constraints
 
 - **Single-AppConfig discovery.** `pyproject.toml #"Django>=5.2"` pins `Django>=5.2.20`; Django's "a single `AppConfig` subclass in `apps.py` becomes the default" behavior dates from 3.2, well below the floor. No fallback for older Django exists.
-- **`INSTALLED_APPS` ordering.** Django calls `ready()` in `INSTALLED_APPS` order. This package's `ready()` installs process-global replacements on upstream classes, reads no other app's state, and every `apply()` is idempotent, so its position in the consumer's `INSTALLED_APPS` is irrelevant.
+- **`INSTALLED_APPS` ordering.** Django calls `ready()` in `INSTALLED_APPS` order. This package's `ready()` rebinds a process-global name in an upstream module, reads no other app's state, and every `apply()` is idempotent, so its position in the consumer's `INSTALLED_APPS` is irrelevant.
 - **Multiple AppConfigs in `apps.py`.** Only one class is declared. If a second is ever added, an explicit `default = True` on one of them becomes load-bearing, and the same change removes `"default"` from the negative-shape test's forbidden set `{"label", "default_auto_field", "default"}`. Any card declaring a currently-forbidden attribute removes its key from the set in the same change.
 - **`django.apps.apps.get_app_config("dsf")` (or any other label shortcut).** Raises `LookupError` — the label is `"django_strawberry_framework"`, with no alias. A drive-by `label = "dsf"` fails the negative-shape test's `label` row.
 - **AppConfig instantiation under `pytest-django`.** `pytest-django` runs `django.setup()` once per session, instantiating the AppConfig; `tests/test_apps.py` uses `apps.get_app_config(...)` directly.
-- **`AppConfig.ready` runs during `django.setup()`.** The patches are installed before any test row runs, so a test that observes the dispatch must first revert the patched slots to the modules' captured upstream originals and then drive `ready()` itself — asserting "the patches are installed" without that revert asserts nothing about `ready()`, since any earlier direct `apply()` in the session satisfies it. Every perturbed slot is restored in a `finally`: the slots are process-global and leak across the worker's remaining rows otherwise.
+- **`AppConfig.ready` runs during `django.setup()`.** The patches are installed before any test row runs, so a test that observes the dispatch must first set the patched `strawberry.relay.types` global back to upstream's own check, which `strawberry.relay.utils` still binds, and then drive `ready()` itself — asserting "the patches are installed" without that revert asserts nothing about `ready()`, since any earlier direct `apply()` in the session satisfies it. The global is set through `monkeypatch`, which puts it back at teardown: it is process-global and leaks across the worker's remaining rows otherwise.
 - **Importing `django_strawberry_framework.apps` outside Django.** Legal: at runtime the module imports `typing.TYPE_CHECKING`, `django.apps.AppConfig` and `typing_extensions.override` (`django_stubs_ext.StrOrPromise` only under `TYPE_CHECKING`) and defines a class. The patch-module import lives inside `ready()`.
-- **Coverage under `fail_under = 100`.** The class body is two attribute assignments, docstrings and the `ready()` override. The positive tests cover importability, attribute values and registry pickup; the `ready()` tests cover the dispatch body, including a re-fire. The negative-shape test is a class-level assertion, not a body-line one.
+- **Coverage under `fail_under = 100`.** The class body is two attribute assignments, docstrings and the `ready()` override. The positive tests cover importability, attribute values and registry pickup; the `ready()` test covers the dispatch body, including a re-fire. The negative-shape test is a class-level assertion, not a body-line one.
 
 ## Test plan
 
@@ -286,9 +286,9 @@ The module imports `DjangoStrawberryFrameworkConfig` directly; every behavioral 
 
 Negative-shape test (Slice 2):
 
-- `test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes` — parametrized over the three forbidden **behavioral** keys (`label`, `default-auto-field`, `default` ids), each asserting `key not in DjangoStrawberryFrameworkConfig.__dict__` with a fail message naming the key and the Decision that forbids it: `label` ([Decision 2](#decision-2--name--label--verbose_name-pinning)), `default_auto_field` ([Decision 5](#decision-5--no-default_auto_field-and-no-models)), `default` ([Decision 8](#decision-8--no-default-attribute)). `"ready"` is deliberately absent — the method is required, and the test's docstring says so, since "no extra AppConfig attributes" is exactly the sentence a later reader would use to justify deleting it. `__doc__` is absent too: documentation is not behavior.
+- `test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes` — parametrized over the three forbidden **behavioral** keys (`label`, `default-auto-field`, `default` ids), each asserting `key not in DjangoStrawberryFrameworkConfig.__dict__` with a fail message naming the key and the Decision that forbids it: `label` ([Decision 2](#decision-2--name--label--verbose_name-pinning)), `default_auto_field` ([Decision 5](#decision-5--no-default_auto_field-and-no-models)), `default` ([Decision 8](#decision-8--no-default-attribute)). `"ready"` is deliberately absent — the method is required, and the `ready()` test below pins it. `__doc__` is absent too: documentation is not behavior.
 
-`ready()` tests (Slice 2), per [Decision 4](#decision-4--ready-applies-the-upstream-patches):
+`ready()` test (Slice 2), per [Decision 4](#decision-4--ready-applies-the-upstream-patches):
 
 - `test_ready_dispatches_the_patch_applier_and_refires_safely` — restores upstream's `strawberry.relay.types.should_resolve_list_connection_edges` global, drives `ready()` through the registered `AppConfig`, and asserts the global is the package's rebound check again; a second `ready()` pins dispatch-layer idempotence. The restore makes it distinguishing: the patch module's own suite (`tests/test_strawberry_patches.py`) expects the rebind in place via `ready()`, but direct `apply()` calls earlier on the same worker mask that assertion, so a `ready()` that lost its dispatch line would still pass it. It also spells `UPSTREAM_PATCH_DEPENDENCIES` as `{"strawberry"}`, so a dependency name added there fails here until its dispatch is pinned too.
 
@@ -303,13 +303,13 @@ What each doc carries for this card:
 - [`docs/TREE.md`][tree] (rendered from module docstrings) — `apps.py` in `## django_strawberry_framework (current source layout)` and `## django_strawberry_framework (target package layout)`; `test_apps.py` in `## Test layout`.
 - [`KANBAN.md`][kanban] — `DONE-021-0.0.7` sits in Done (`KANBAN.md #"DONE-021-0.0.7 - `apps.py` and Django app config"`), its package file `django_strawberry_framework/apps.py`.
 - [`CHANGELOG.md`][changelog] — the `[0.0.7]` `### Added` entry for `Django AppConfig` (written under [`AGENTS.md`][agents] #"No CHANGELOG.md updates unless told", with this slice as the instruction). It describes the `0.0.7` release, whose `ready()` dispatched the Django applier alone, and stays that way.
-- No edits to [`README.md`][readme-root] (its status prose names consumer-facing primitives; the AppConfig is plumbing), [`GOAL.md`][goal] (its showcase does not exercise `INSTALLED_APPS`), or [`TODAY.md`][today] (a query-capability snapshot the AppConfig does not change).
+- No edits to [`README.md`][readme-root] (its "What you get" section names consumer-facing primitives; the AppConfig is plumbing), [`GOAL.md`][goal] (its showcase does not exercise `INSTALLED_APPS`), or [`TODAY.md`][today] (a query-capability snapshot the AppConfig does not change).
 
 ## Out of scope (explicitly tracked elsewhere)
 
 - The upstream patch modules `ready()` dispatches and what each hardens — each module's docstring is the single source of truth; the mechanism is [Upstream patches][glossary-upstream-patches]. This card owns the dispatch site and the `AppConfig` shape around it.
 - [Schema export management command][glossary-schema-export-management-command] (`manage.py export_schema`, `DONE-022-0.0.7`): discovered through Django's `management/commands/` directory convention, independent of this AppConfig.
-- [Multi-database cooperation][glossary-multi-database-cooperation] (`DONE-023-0.0.7`): lives in `django_strawberry_framework/types/resolvers.py`, not `apps.py`.
+- [Multi-database cooperation][glossary-multi-database-cooperation] (`DONE-023-0.0.7`): lives in `django_strawberry_framework/types/resolvers.py` and the optimizer, not `apps.py`.
 - Warning-free scalar registration via `StrawberryConfig.scalar_map` (`DONE-025-0.0.7`): schema-construction shape, not AppConfig surface.
 - Django checks for `DjangoType` declaration invariants. Not on the roadmap; a card adding one would extend `ready()` alongside the check.
 - Channels ASGI router ([`DjangoGraphQLProtocolRouter`][glossary-djangographqlprotocolrouter]), `DONE-041-0.0.14`.
@@ -325,9 +325,9 @@ The card is complete when all of the following are true:
 1. `django_strawberry_framework/apps.py` defines `DjangoStrawberryFrameworkConfig(AppConfig)` per [Decision 1](#decision-1--module-location--public-export) and [Decision 2](#decision-2--name--label--verbose_name-pinning) — `name = "django_strawberry_framework"`, `verbose_name = "Django Strawberry Framework"`, a one-line **module docstring** (`D100`), a one-line **class docstring** (`D101`), no `label`, no `default_auto_field`, no `default` at any value.
 2. `django_strawberry_framework/__init__.py` does not re-export the class; `__all__` does not include it (per [Decision 3](#decision-3--no-public-export)).
 3. `tests/base/test_init.py::test_public_api_surface_is_pinned` pins an `__all__` without the AppConfig (per [Decision 3](#decision-3--no-public-export)).
-4. `tests/test_apps.py` contains the [Test plan](#test-plan) tests — the positive-shape tests, the negative-shape test (`test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes`) asserting `label`, `default_auto_field` and `default` are absent from `DjangoStrawberryFrameworkConfig.__dict__`, and the `ready()` tests pinning its presence and callability, and its applier dispatch plus safe re-fire.
+4. `tests/test_apps.py` contains the [Test plan](#test-plan) tests — the positive-shape tests, the negative-shape test (`test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes`) asserting `label`, `default_auto_field` and `default` are absent from `DjangoStrawberryFrameworkConfig.__dict__`, and the `ready()` test pinning its applier dispatch plus safe re-fire.
 5. `examples/fakeshop/config/settings.py::INSTALLED_APPS` keeps the package-name entry (per [Decision 7](#decision-7--no-fakeshop-installed_apps-entry-change)), resolving to the explicit class.
-6. The class overrides `ready()` with the applier dispatch and nothing else (per [Decision 4](#decision-4--ready-applies-the-upstream-patches)), and does not declare `label`, `default_auto_field`, or `default` (per [Decision 2](#decision-2--name--label--verbose_name-pinning), [Decision 5](#decision-5--no-default_auto_field-and-no-models), [Decision 8](#decision-8--no-default-attribute)). The absences are pinned by the negative-shape test; the `ready()` presence and behavior by the `ready()` tests, all in `tests/test_apps.py`.
+6. The class overrides `ready()` with the applier dispatch and nothing else (per [Decision 4](#decision-4--ready-applies-the-upstream-patches)), and does not declare `label`, `default_auto_field`, or `default` (per [Decision 2](#decision-2--name--label--verbose_name-pinning), [Decision 5](#decision-5--no-default_auto_field-and-no-models), [Decision 8](#decision-8--no-default-attribute)). The absences are pinned by the negative-shape test; the `ready()` dispatch and safe re-fire by the `ready()` test, all in `tests/test_apps.py`.
 7. The fakeshop live `/graphql/` tests (e.g. `examples/fakeshop/test_query/test_library_api.py`) pass through the existing `INSTALLED_APPS` entry with no AppConfig-specific code.
 8. Package coverage stays at 100% (`pyproject.toml [tool.coverage.report] fail_under = 100`).
 9. `docs/GLOSSARY.md`, `docs/README.md`, `docs/TREE.md`, `KANBAN.md`, and `CHANGELOG.md` carry the state in [Doc updates](#doc-updates). `README.md`, `GOAL.md`, and `TODAY.md` are not edited.

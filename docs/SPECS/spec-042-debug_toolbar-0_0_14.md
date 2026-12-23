@@ -11,8 +11,8 @@ template asset at
 It is a Required 🍓 `strawberry-graphql-django` parity item (the card's own tag):
 [`strawberry_django/middlewares/debug_toolbar.py`][upstream-middleware] ships a
 `DebugToolbarMiddleware` of the same shape, and without an equivalent,
-`django-debug-toolbar`'s SQL panel never captures the queries a `/graphql/`
-request triggers — developers cannot see the SQL their GraphQL selections
+`django-debug-toolbar`'s panels on the open GraphiQL page by default keep showing the
+page load — developers do not see there the SQL their GraphQL selections
 actually hit, which for a package whose headline is a cooperative N+1 optimizer
 ([`DjangoOptimizerExtension`][glossary-djangooptimizerextension]) is the single
 most useful dev-time window into whether the plan did what the consumer expects.
@@ -80,7 +80,7 @@ used throughout the spec:
   — the sibling card ([`DONE-044-0.0.14`][kanban]) this card is
   **deliberately distinct from**: this card is the server-side toolbar panel
   UI; that card surfaces SQL / exceptions **inside** the GraphQL response's
-  `extensions` map. Both useful, not mutually exclusive — the card body says so
+  `extensions` map. Both useful, not mutually exclusive — the sibling card's body says so
   and this spec preserves the boundary
   ([Decision 2](#decision-2--card-scope-boundary-the-server-side-toolbar-integration-ships-the-in-response-surface-and-async-verification-stay-out)).
 - [Soft dependency][glossary-soft-dependency] — the pattern this card
@@ -315,13 +315,15 @@ request tests.
 `django-debug-toolbar` is the standard dev-time window into a Django request:
 which SQL ran, how long it took, what templates rendered, what signals fired. It
 works by tracking a request through its middleware and rendering a per-request
-panel UI into HTML responses. A GraphQL endpoint breaks both halves of that
+panel UI into HTML responses. A GraphQL endpoint breaks the second half of that
 contract: the interesting responses are JSON (an operation result has no HTML
 body to inject a toolbar into), and the one HTML response the endpoint serves —
 the GraphiQL IDE page — is loaded **once**, after which every query is a
-`fetch()` the toolbar never sees. The result is the exact gap the card names:
-`django-debug-toolbar`'s SQL panel captures nothing for `/graphql/` traffic, so
-developers cannot see the queries their GraphQL selections trigger.
+`fetch()` whose JSON response carries no toolbar markup. The stock middleware still
+records each of those requests in its history, but with the toolbar's
+`UPDATE_ON_FETCH` at its default `False` the panels on the open page keep showing the
+page load. The result is the gap the card names: developers do not see, in place, the
+queries their GraphQL selections trigger.
 
 That gap matters more for this package than for a generic GraphQL library.
 The package's headline claim — [`GOAL.md`][goal] success criterion 5, "rely
@@ -386,14 +388,15 @@ uninstalling anything.
   ([eviction-simulated absence][glossary-eviction-simulated-absence] with the
   two-sided parent-attribute restore and the `None` sentinel).
 - **The whole test suite runs against fakeshop settings, which wire the toolbar.**
-  [`pytest.ini`][pytest-ini] sets `DJANGO_SETTINGS_MODULE = config.settings` with
+  [`pytest.ini`][pytest-ini] sets `DJANGO_SETTINGS_MODULE = config.test_settings`,
+  which layers a fast password hasher over `config.settings`, with
   `pythonpath = examples/fakeshop`; fakeshop's settings and URLconf carry all three
   toolbar pieces, which is what puts the toolbar-present tests in the live tier
   ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)).
 
 ## Goals
 
-1. **Make the SQL panel see `/graphql/` traffic.** With the middleware wired, a
+1. **Show `/graphql/` traffic in the open page's SQL panel.** With the middleware wired, a
    developer running the toolbar sees, for every GraphQL operation issued from
    GraphiQL, the toolbar panels update in place — the SQL panel carrying the
    queries that operation triggered, which for this package means the
@@ -632,8 +635,9 @@ port diverges from the borrow in seven spots, every one of them serving that rul
   degrades to the stock toolbar's own panel-miss fallback.
 
 The DOM-update body is otherwise upstream's: the asset is a single `<script>`
-IIFE with **no Django template tags at all** — no `{% load %}`, no `{% static %}`,
-no `{% url %}`, and no pre-existing header comment to adapt. The only renamed
+IIFE under a `{% comment %}` block that names the adapted projects and their licenses.
+That block is its only Django template tag: no `{% load %}`, no `{% static %}`,
+no `{% url %}`. The only renamed
 path in this card is the `render_to_string(...)` argument in the middleware,
 which is not in the asset. Test 16 pins both the preserved invariants and the
 diverged forms — the scrub-before-bail ordering, the shadow-DOM resolution, the
@@ -648,8 +652,8 @@ predicate, so a dropped form fails its own rows and none can silently regress.
   "importable with zero optional dependencies"; the import stays
   at module top level (the class body needs it) but runs **behind the guard**
   ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
-- **The `middlewares/` (plural) package name.** The package's own subpackage
-  names are singular-noun subsystems (`optimizer/`, `auth/`, `testing/`). Documented divergence, zero
+- **The `middlewares/` (plural) package name.** The package ships the
+  singular `middleware/`, a subsystem name like `optimizer/`, `auth/` and `testing/`. Documented divergence, zero
   consumer impact — consumers type the dotted path once
   ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)).
 - **Upstream's dependency floor.** `django-debug-toolbar>=6.0.0` is upstream's
@@ -788,15 +792,17 @@ Consumer-visible behavior:
   chained (`__cause__`) — both a true absence **and** any `ImportError` raised
   while importing `debug_toolbar/__init__.py` itself, including a missing
   transitive dependency of the toolbar. That is acceptable here because the
-  toolbar's `__init__` is lightweight (a version string and a couple of
-  re-exports); if a future toolbar release grew a heavy `__init__` with its own
+  toolbar's `__init__` is lightweight (the app name, a version string
+  and a URLconf tuple); if a future toolbar release grew a heavy `__init__` with its own
   optional imports, a genuine transitive failure would be mis-hinted as "not
   installed", and the guard would need widening — noted so the trade-off is
   explicit, not silent.
 - **Present-but-broken installs** — the import guard passes (the
-  top-level package imports) but a **class-body submodule import** then fails
-  (`debug_toolbar.middleware` / `debug_toolbar.toolbar` / `strawberry.django.views`
-  reshaped or half-installed). The guard does **not** cover these — it imported
+  top-level package imports) but the **`debug_toolbar.middleware` submodule import**
+  then fails (that module, or `debug_toolbar.toolbar` beneath it, reshaped or
+  half-installed). A reshaped `strawberry.django.views` raises its own raw error
+  earlier, before the guard runs, because it is imported with the module's normal
+  dependencies. The guard does **not** cover these — it imported
   only the top-level package — so the raw `ImportError` propagates unwrapped,
   naming the real missing module, which is already actionable
   (`debug_toolbar.middleware` can only mean the toolbar install). Unlike the
@@ -875,8 +881,9 @@ of work are explicitly out:
   [`DONE-044-0.0.14`][kanban]
   ([Response-extensions debug middleware][glossary-response-extensions-debug-middleware]),
   graphene-django parity with a completely different mechanism (a Strawberry
-  `SchemaExtension`, no toolbar, no template). The card bodies of both cards
-  name each other as "distinct from"; blending them here would entangle two
+  `SchemaExtension`, no toolbar, no template). That card's body
+  contrasts its mechanism with this one, and the two glossary entries name each
+  other as "distinct from"; blending them here would entangle two
   parity stories with different upstreams. The one deliberate touch point:
   Slice 2's GLOSSARY body-edit keeps the two entries' "distinct from"
   cross-links accurate.
@@ -939,10 +946,10 @@ the leaf-module shape is what makes the import-time guard clean (the subpackage
 `rest_framework/` precedent,
 [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape));
 and upstream uses the same package-with-leaf shape (`middlewares/debug_toolbar.py`).
-The package name is **singular** `middleware/` where upstream is plural — the
-package's subpackage names are singular-noun subsystems (`optimizer/`, `auth/`,
-`testing/`); a one-character copy of upstream's plural would diverge from the
-package's own convention to match a name consumers never see benefit from.
+The package name is **singular** `middleware/` where upstream is plural. It is a
+subsystem name like `optimizer/`, `auth/` and `testing/`; other subpackages, such as
+`filters/` and `mutations/`, are plural, so this is a choice for this subpackage and
+not a package-wide convention. Copying upstream's plural would give consumers no benefit.
 
 The template ships **inside the package** at
 `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`
@@ -988,9 +995,9 @@ lazy-symbol][glossary-pep-562-lazy-export] variant:
    global.** The module body is: the always-installed Django and Strawberry
    imports (`strawberry.django.views` among them), then the import guard,
    then the `apps.is_installed("debug_toolbar")` wiring gate
-   ([Error shapes](#error-shapes)), then the `debug_toolbar.middleware` /
-   `debug_toolbar.toolbar` imports, then `_HTML_TYPES`, `_get_payload`, and
-   the `DebugToolbarMiddleware` class. This is the card's own DoD wording ("the
+   ([Error shapes](#error-shapes)), then the `debug_toolbar.middleware`
+   import (`DebugToolbar` and `Panel` are `TYPE_CHECKING`-only imports), then
+   `_HTML_TYPES`, `_get_payload`, and the `DebugToolbarMiddleware` class. This is the card's own DoD wording ("the
    middleware module raises `ImportError` with an install hint when actually
    imported") and the `rest_framework/` precedent. The rule the two shapes
    divide on: a top-level module innocent whole-package walkers must traverse
@@ -1198,8 +1205,8 @@ that line, so the tests split across two trees:
   toolbar lifecycle does not naturally expose, driven directly against
   `RequestFactory` requests and fake toolbar objects.
 
-**The one setting the live tier still overrides is `DEBUG`, and that is
-load-bearing.** The checked-in fakeshop [`config/settings.py`][config-settings]
+**The live-tier fixture overrides two settings, `DEBUG` and `DEBUG_TOOLBAR_CONFIG`,
+and the `DEBUG` override is load-bearing.** The checked-in fakeshop [`config/settings.py`][config-settings]
 sets `DEBUG = True`, but [`pytest.ini`][pytest-ini] does not set
 `django_debug_mode`, so pytest-django defaults it to `False` and forces
 `settings.DEBUG = False` for the whole suite at
@@ -1229,7 +1236,7 @@ routes do not exist. The toolbar-present fixture therefore:
   recipe. The narrowed `DISABLE_PANELS` enables `RedirectsPanel` (disabled by
   default), the live panel whose `has_content` is false.
 
-Nothing else is overridden: `INSTALLED_APPS`, `MIDDLEWARE` and `ROOT_URLCONF` are
+The fixture overrides nothing else: `INSTALLED_APPS`, `MIDDLEWARE` and `ROOT_URLCONF` are
 fakeshop's shipped values. The stock
 `debug_toolbar.middleware.DebugToolbarMiddleware` must never appear in that list
 beside the package class — the package class subclasses it, and listing both runs
@@ -1413,17 +1420,14 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   with the toolbar enabled; the GLOSSARY body names the fix. A consumer with
   `APP_DIRS=False` and a bespoke loader configuration owns adding the
   equivalent (standard Django app-template mechanics, not package-specific).
-- **The toolbar requires `django.contrib.staticfiles` + `STATIC_URL` — and
-  with this middleware the failure surfaces on `/graphql/`.** The toolbar's
-  own documented install prerequisite: `render_toolbar` converts a
-  `TemplateSyntaxError` into `ImproperlyConfigured` explicitly naming
-  `django.contrib.staticfiles` and `STATIC_URL`. Because the stock postprocess
-  renders the toolbar for every processed response
-  ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)),
-  a consumer without staticfiles hits that error on their **GraphQL**
-  endpoint and will plausibly file it against this package — the GLOSSARY
-  body names the fix alongside the `TemplateDoesNotExist` note. Fakeshop
-  ships staticfiles + `STATIC_URL`, so the test plan is unaffected.
+- **The toolbar requires `django.contrib.staticfiles` + `STATIC_URL`.** This is
+  the toolbar's own documented install prerequisite. With the toolbar's default
+  panels and Django's static files storage, a missing `STATIC_URL` raises
+  `ImproperlyConfigured` at startup, because `StaticFilesPanel` builds that
+  storage when the toolbar's app loads. Without the staticfiles app,
+  `{% static %}` joins paths onto `STATIC_URL`, so the toolbar still renders,
+  but `runserver` does not serve its CSS and JavaScript. Fakeshop ships
+  staticfiles + `STATIC_URL`, so the test plan is unaffected.
 - **The package middleware REPLACES the stock toolbar entry.** It subclasses
   the stock middleware, so listing both would run the toolbar pipeline twice
   (double handles, double history rows). Same contract as upstream; documented
@@ -1513,8 +1517,9 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   that capability flag; but this card's test vehicle is sync WSGI, so the
   async path ships **unverified** and unclaimed
   ([Risks](#risks-and-open-questions)). Nothing in the two overrides is
-  coroutine-hostile (they run in the sync `_postprocess` hook the stock
-  middleware calls from either mode), which is exactly as far as this card's
+  coroutine-hostile (`_postprocess` is a sync hook the stock
+  middleware calls from either mode, and Django's handler adapts the sync
+  `process_view` to the running mode), which is exactly as far as this card's
   claim goes.
 - **Toolbar state leaking across tests on a `loadscope` worker.** The
   toolbar-present fixture's `DEBUG=True` / `DEBUG_TOOLBAR_CONFIG` overrides are
@@ -1531,9 +1536,9 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   way, under ambient `DEBUG=False`, so the `djdt` routes cannot leak either.
 - **Template `Content-Length` refresh.** Both mutation paths (`response.write`
   on HTML, `response.content = ...` on JSON) refresh `Content-Length` only
-  when the header is already present — Django's `HttpResponse` normally
-  computes it at serialization time, but a middleware or server layer that
-  pre-set it would otherwise serve a truncated body. Upstream's guard, kept.
+  when the header is already present — Django's `CommonMiddleware`, listed
+  after the toolbar, sets it from the original body before the toolbar's
+  response pass, and that length would otherwise truncate the longer body. Upstream's guard, kept.
 
 ## Test plan
 
@@ -1545,7 +1550,9 @@ driving fakeshop's real `/graphql/` URL through the example's shipped toolbar wi
 GraphQL envelopes posted via the package's own [`TestClient`][glossary-testclient], the
 raw `HttpResponse` inspected for the content-type, header and injected-payload
 assertions. **Tests 9–16 are the package tier**,
-`tests/middleware/test_debug_toolbar.py`, holding only what no live request can
+except Test 14b and the batched-array half of Test 14, which are live tests in the
+same `TestToolbarPresent` class. The package tier,
+`tests/middleware/test_debug_toolbar.py`, holds only what no live request can
 reach.
 
 The toolbar-present group shares the one fixture (`toolbar_client`) Decision 9
@@ -1748,7 +1755,8 @@ model-registration `RuntimeError`.
 
 **Coverage-only targeted units** (branches the real toolbar lifecycle does not
 naturally expose through the live tier; unmarked, no database, direct calls with
-stub objects — mock only where the real path is impossible, per the
+stub objects, apart from the live tests that Tests 14 and 14b name — mock only
+where the real path is impossible, per the
 [coverage-priority rule][glossary-live-first-coverage-mandate]). One shared
 constraint shapes the ones that enter `_postprocess`: the package override calls
 `super()._postprocess(...)` **before** its own branches, so the stock toolbar
@@ -1858,7 +1866,10 @@ Reached by the **live tier (1–8a)**: the guard's success path, both `_postproc
 main branches (HTML — Test 1; JSON — Tests 3/5), the header-present
 `Content-Length` refresh after each writer (Tests 1, 3, 5, 6), the `Content-Encoding` early-out
 (Test 8a), the non-GraphiQL HTML and untagged-JSON early-outs (Tests 7, 8), the
-introspection skip (Test 4), the `operationName` except-branch (Test 5), the
+pass-through of a tagged response that is neither a 200 HTML page nor
+`application/json`
+(`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_plain_text_graphql_error_is_left_unchanged`),
+the introspection skip (Test 4), the `operationName` except-branch (Test 5), the
 `TemplatesPanel` skip and both `has_content` outcomes (Test 3), and the panel-route
 round trip (Test 6); Test 2 pins the inert-under-`DEBUG=False` direction. Reached by
 the **absence / guard tests (9–12a)**: the guard's raise path, the import-surface
@@ -1889,8 +1900,7 @@ real-request tests reach everything.
   injection contract, the introspection skip, the soft-dependency behavior
   matrix (package import clean / leaf import raises / hint text with the
   `7.0.0` floor), the `INSTALLED_APPS` template-resolution requirement and the
-  toolbar's own `django.contrib.staticfiles` + `STATIC_URL` prerequisite
-  (whose failure surfaces on `/graphql/` traffic under this middleware), the
+  toolbar's own `django.contrib.staticfiles` + `STATIC_URL` prerequisite, the
   not-a-Channels-integration boundary, and the inherited show-toolbar
   gating. The "distinct from" edge
   to [Response-extensions debug middleware][glossary-response-extensions-debug-middleware]
@@ -1949,7 +1959,8 @@ each is in the [rationale][rationale-risks].
   order-independence by reconstruction through the single-sited
   `schema_reload` helper, never a narrower private reload.
 - **The async path ships unverified.** The stock middleware is async-capable
-  and the overrides run in hooks it calls from either mode, but no test drives
+  and both overrides are sync hooks that run in either mode (it calls
+  `_postprocess`, Django's handler calls `process_view`), but no test drives
   an async Strawberry view or an ASGI stack, and the glossary body claims only
   what is verified. [`spec-043`][spec-043] ships the async request vehicle
   (`AsyncTestClient`) and leaves the toolbar's async smoke to the toolbar's own
@@ -2007,7 +2018,8 @@ each is in the [rationale][rationale-risks].
       after any response-encoding middleware), **and** `debug_toolbar_urls()`
       in the URLconf — and the example project wires all three in its own
       shipped settings and URLconf, so the toolbar-present tests need no
-      wiring override of their own: only `DEBUG=True`, with `config.urls`
+      wiring override of their own: the fixture overrides only `DEBUG` and
+      `DEBUG_TOOLBAR_CONFIG`, with `config.urls`
       reloaded inside that override so its `DEBUG`-gated `djdt` routes populate
       and restored outside it so they cannot leak
       ([User-facing API](#user-facing-api) / [Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)).

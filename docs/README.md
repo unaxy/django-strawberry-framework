@@ -863,7 +863,7 @@ Never enable it on an internet-facing schema: it returns interpolated SQL values
 
 ### django-debug-toolbar
 
-`DebugToolbarMiddleware` teaches the toolbar's SQL panel to see Strawberry `/graphql/` traffic. Install `django-debug-toolbar>=7.0.0`, then wire the toolbar's normal prerequisites with one replacement:
+`DebugToolbarMiddleware` updates the toolbar's panels, the SQL panel included, on the open GraphiQL page after each operation. Install `django-debug-toolbar>=7.0.0`, then wire the toolbar's normal prerequisites with one replacement:
 
 ```python
 from debug_toolbar.toolbar import debug_toolbar_urls
@@ -890,7 +890,7 @@ The package middleware **replaces** `"debug_toolbar.middleware.DebugToolbarMiddl
 from django_strawberry_framework.testing import TestClient
 
 
-def test_items():
+def test_items(db):
     response = TestClient().query("{ allItems(first: 1) { edges { node { name } } } }")
 
     assert response.errors is None

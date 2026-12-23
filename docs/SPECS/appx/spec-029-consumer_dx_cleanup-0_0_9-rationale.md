@@ -15,7 +15,7 @@ Spec: [Decision 1 — Spec filename and canonical naming][spec-029-d1].
 
 ### Alternatives considered (and rejected)
 
-- **The card body's `docs/spec-021-nullable_overrides-0_0_8.md`.** Rejected: `021` is a different card's NNN ([`DONE-021-0.0.7`][kanban], the apps card) and `0_0_8` is not the card's patch, so the name breaks the structured-filename convention.
+- **The filename `docs/spec-021-nullable_overrides-0_0_8.md`.** Rejected: `021` is a different card's NNN ([`DONE-021-0.0.7`][kanban], the apps card) and `0_0_8` is not the card's patch, so the name breaks the structured-filename convention.
 - **Topic slug `nullable_overrides`** (matching Slice 3, the spec's design core). Rejected: the spec covers all three slices per [Decision 2](#decision-2--one-spec-covers-all-three-slices); naming the file after one slice would imply the other two are out of scope.
 
 ## Decision 2 — One spec covers all three slices
@@ -47,7 +47,7 @@ Spec: [Decision 3 — Slice 1 adopts the singleton-factory `extensions=` form][s
 ### Alternatives considered (and rejected)
 
 - **Keep the bare instance and document why.** Rejected: correct on caching, but it leaves a `DeprecationWarning` ("will be removed") on every schema built the documented way — and a singleton-factory form exists that keeps the caching AND silences the warning.
-- **The bare class or a constructing `lambda: DjangoOptimizerExtension()`** (the forms the [`KANBAN.md`][kanban] card body names). Rejected: a cold `self._plan_cache` every operation, in both modes — regresses the optimization.
+- **The bare class or a constructing `lambda: DjangoOptimizerExtension()`** (the two forms Strawberry's instance-form deprecation message recommends). Rejected: a cold `self._plan_cache` every operation, in both modes — regresses the optimization.
 - **Relocate the plan cache off the instance to enable the bare class.** Rejected as unnecessary: the singleton-factory preserves the instance-bound cache with no optimizer change. Cache relocation is a separate, larger optimizer concern ([Out of scope][spec-029-out-of-scope]) and not a prerequisite for this form.
 - **Suppress the warning with `warnings.filterwarnings("ignore", …)` and keep the instance.** Rejected: hides a real upstream signal the project otherwise guards against (`tests/test_scalars.py` runs a subprocess under `-W error::DeprecationWarning`); the singleton-factory removes the warning at the source instead.
 
@@ -58,8 +58,8 @@ Spec: [Decision 4 — `inspect_django_type` command shape and argument resolutio
 ### Justification
 
 - Reusing the [`export_schema.py`][export-schema-cmd] `Command` shape means a maintainer sees one shape across both commands; the `CommandError` discipline (wrap import / type / value failures) is shared, and both commands' loaders go through [`django_strawberry_framework/management/commands/_imports.py`][commands-imports], so the pre-import path validation and the import-failure translation are one implementation.
-- Reading `__django_strawberry_definition__` / [`FieldMeta`][field-meta] makes the command a strict consumer of the existing introspection surface — no new public API, no foundation change.
-- Dispatching on the dot resolves the card body's two signals (a positional `type_dotted_path`, and a worked test passing a bare `"BookType"`) without a catch-all fallback; a name or a path both work, and a dotted import failure is never masked by a registry retry, because catching every import error would hide a real import-time bug inside a consumer module.
+- Reading the registered `DjangoTypeDefinition` and its [`FieldMeta`][field-meta] entries makes the command a strict consumer of the existing introspection surface — no new public API, no foundation change.
+- Dispatching on the dot lets the one positional `type` argument take both spellings (a dotted object path and a bare `"BookType"`) without a catch-all fallback; a name or a path both work, and a dotted import failure is never masked by a registry retry, because catching every import error would hide a real import-time bug inside a consumer module.
 - Matching the bare name against both the SDL name and the Python `__name__` lets an operator paste whichever surface they are looking at; requiring a unique match across both surfaces keeps the result independent of import order.
 - **The authoritative record differs by field origin, so the read differs too.** `origin.__annotations__` carries the resolved annotation of an auto-synthesized field, Slice 3 overrides included — the property [Decision 7](#decision-7--tri-state-force_nullable-threaded-through-convert_scalar) depends on — and the row reads the finalized Strawberry field built from it. It is not authoritative for a consumer-authored field (its entry is a `StrawberryAnnotation` for a `strawberry.field` assignment and an unresolved forward-ref string for an annotated relation) nor for a connection-only relation (whose list annotation is deleted), so those rows read the finalized `origin.__strawberry_definition__`. The principle is one rule: read the authoritative post-finalize record for that field's origin, never re-derive by re-running the converter.
 - **A relation pk is not the Relay row.** `_build_annotations` routes every relation field through its relation branch before the pk-suppression check, so a relation pk on a Relay type (`OneToOneField(primary_key=True)`, an MTI parent link) keeps its annotation and the schema exposes the relation; reporting the interface's `ID!` there would describe a field Strawberry never emits.
@@ -128,7 +128,7 @@ Spec: [Decision 8 — Override validation and collision behavior][spec-029-d8].
 - Rejecting consumer-authored fields resolves the interaction with [Scalar field override semantics][glossary-scalar-field-override-semantics]: the two mechanisms both control nullability, and the consumer must pick one. The annotation override is strictly more powerful (it controls the whole annotation, not just nullability), so the validator points the consumer there.
 - The helper takes `relay_shaped: bool` rather than a pre-computed pk name and asks `django_strawberry_framework/utils/relations.py::holds_row_primary_key` itself, only when the type is Relay-shaped, so no caller can hand it a pk name computed under a different Relay predicate than the one synthesis used.
 - The Relay-pk rule runs before the relation rule so a name that is both — a relation pk such as `OneToOneField(primary_key=True)` on a Relay type — is reported with the Relay reason.
-- The unknown/excluded half is shared through `_selected_meta_targets` because every `Meta` key targeting a set of field names needs exactly that derivation; one implementation keeps the consumer-visible unknown-field shape identical to the `Meta.fields` / `Meta.exclude` / `Meta.optimizer_hints` typo guards, and each caller keeps only its per-name remainder.
+- The unknown/excluded half is shared through `_selected_meta_targets` because the two override keys, `Meta.filesystem_path_fields` and `Meta.relation_shapes` all need exactly that derivation; one implementation keeps the consumer-visible unknown-field shape identical to the `Meta.fields` / `Meta.exclude` / `Meta.optimizer_hints` typo guards, and each caller keeps only its per-name remainder.
 
 ### Alternatives considered (and rejected)
 

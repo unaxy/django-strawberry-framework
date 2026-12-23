@@ -18,11 +18,11 @@ Django discovers command names by scanning each installed app's `management/comm
 
 ### [Decision 2 — `Command` class shape][spec-022-d2]
 
-Two attributes and one method is the entire surface strawberry-django ships behaviorally, and the card's job is parity. Every attribute the command adds is one the test plan has to pin.
+One attribute (`help`) and two methods (`add_arguments`, `handle`) are the entire surface strawberry-django ships behaviorally, and the card's job is parity. Every attribute the command adds is one the test plan has to pin.
 
 The annotations on `*args` and `**options` are gate-forced: the whole `ANN` family is selected at `pyproject.toml #"# flake8-annotations"`, so `ANN002` / `ANN003` reject a bare star argument. Both are typed `object`, not django-stubs' `Any`.
 
-**Deliberately NOT declared.** No `requires_system_checks` override — the default `("__all__",)` runs Django's system checks before `handle()`, which is fine. No `requires_migrations_checks` override — the command does not touch the database, so the default `False` is correct. No `stealth_options` — every option the command takes is documented.
+**Deliberately NOT declared.** No `requires_system_checks` override — the default `"__all__"` runs Django's system checks before `handle()`, which is fine. No `requires_migrations_checks` override — the command does not touch the database, so the default `False` is correct. No `stealth_options` — every option the command takes is documented.
 
 **Alternatives rejected:**
 

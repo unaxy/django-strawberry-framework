@@ -339,8 +339,8 @@ Each top-level item maps to one commit / PR.
         The payload serializes the SQL rows
         ([Decision 8](#decision-8--the-sql-row-shape-graphenes-wire-names-narrowed-to-what-djangos-log-supports))
         and the terminal exceptions from each result error's nested
-        `original_error` chain, cycle-safe and `None`-guarded for the
-        pre-execution teardown paths
+        `original_error` chain, cycle-safe and `None`-guarded (an
+        operation with no errors carries `errors=None`)
         ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping)).
         Module shape per [DRY D4–D6](#helper-reuse-obligations-dry).
         Module + symbol docstrings state the off-by-default posture, the
@@ -364,7 +364,7 @@ Each top-level item maps to one commit / PR.
         [`TestClient`][glossary-testclient].
   - [ ] `tests/extensions/test_debug.py` — serializers and nested error-chain
         handling, saved-value restore and bounded-log behavior,
-        no-stash/idempotent results, masking order,
+        no-stash/idempotent results,
         merge precedence, async overlap, concurrent sync isolation,
         direct `Schema.stream` frames, and the diagnostic degrade paths
         ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
@@ -661,9 +661,9 @@ upstream source directly.
   an exception message still stringifies correctly through `str`).
 - **The accumulate-then-attach lifecycle idea.**
   [`middleware.py`][upstream-debug-middleware]'s `DjangoDebugContext`
-  instruments at operation start and disables at completion. Borrowed as the
-  `on_operation` bracket — the Strawberry-native home for exactly that
-  lifecycle.
+  instruments when the first field resolves and stops when the debug field
+  resolves. Borrowed as the `on_operation` bracket, which covers the whole
+  operation.
 
 ### From Django itself — the capture mechanism
 
@@ -850,8 +850,10 @@ Consumer-visible behavior:
   publishes the `on_execute` stash, which holds the originals in either order)
   ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping),
   [Edge cases](#edge-cases-and-constraints)); the docstring states the
-  required ordering. The error policy `DjangoSchema` installs is prepended
-  and masks a copy, so it never hides originals from the debug extension
+  required ordering. The error policy `DjangoSchema` installs is prepended,
+  so on `execute` / `execute_sync` it tears down last, and it masks a streamed
+  frame only after that frame's payload is built; it never strips the originals
+  from the published `exceptions` rows
   (spec-048 Decisions 10 and 11).
 - **Nothing else about the response changes.** The extension never mutates
   the queryset, the context, or the result's `data` / `errors`; it is a
@@ -890,11 +892,13 @@ Consumer-visible behavior:
   it carries no key; an earlier sibling hook's setup failure can abort before
   the debug hook ever enters, in which case no stash exists either. Generic
   recovery alone does not imply two `get_results()` calls.
-  Two calls occur only when an early parse/validation return has already
-  evaluated `_handle_execution_result` (and therefore `get_results()`), then
-  an `on_operation` teardown raises while that return unwinds: the outer
-  recovery handler abandons the first return and builds a replacement,
-  invoking `get_results()` again. The method is therefore pinned idempotent:
+  On `execute` / `execute_sync`, two calls occur when an early
+  parse/validation return has already read the extension results (and
+  therefore `get_results()`), then an extension teardown raises while that
+  return unwinds: the outer recovery handler abandons the first return and
+  builds a replacement, invoking `get_results()` again. `Schema.stream` reads
+  them twice for every parse or validation failure, and once per event for a
+  subscription. The method is therefore pinned idempotent:
   return the stash, never mutate or pop it
   ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash),
   Test plan scenario 11).
@@ -918,13 +922,13 @@ Consumer-visible behavior:
     wire contract is unchanged (a completed payload still owns both `sql` and
     `exceptions` lists; no third error shape), and the original `data` /
     `errors` survive (Test plan scenarios 17 and 23).
-  The known pre-execution corner remains designed-in: on the sync
+  The payload builder never runs on the pre-execution paths: on the sync
   parse/validation paths teardown runs during the early return's unwind,
-  where a parse crash other than a `GraphQLError` leaves `execution_context.result` unset, so
-  the exception collector is `None`-guarded by contract
-  ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping));
-  an unguarded read would raise out of the `with`-unwind and the engine
-  would coerce *that* into the response, discarding the real parse error.
+  where `execution_context.result` is Strawberry's own `ExecutionResult`, or
+  unset after a parse crash other than a `GraphQLError`, and the stash writer
+  builds a payload only for a graphql-core `ExecutionResult`
+  ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)),
+  so no collector runs there that could replace the real parse error.
   Independently, the restore of every connection's `force_debug_cursor`
   rides the hook's `finally`, which also runs when a suspended hook
   generator is closed, and, under a `DjangoSchema`, the runner's
@@ -1372,9 +1376,9 @@ compare and sum without parsing.
 
 At teardown the payload builder reads the operation's errors from the
 execution result (`result.errors` carries the operation's `GraphQLError`s —
-and the read is **`None`-guarded**, because on the sync parse/validation
-paths teardown runs during the unwind, where a parse crash other than a
-`GraphQLError` has assigned no result, [Error shapes](#error-shapes)) and serializes
+and the read is **`None`-guarded**, because an operation with no errors
+carries `errors=None`; the pre-execution paths never reach it, since the
+stash writer refuses their results, [Error shapes](#error-shapes)) and serializes
 **only** those members whose `original_error` is non-`None` —
 Strawberry/graphql-core's marker distinguishing an execution exception from a
 pure GraphQL validation error. Starting from that first original, a private
@@ -1480,8 +1484,8 @@ fakeshop request that emits SQL", so the tests split by behavior:
 - **The request-driving group** lives in
   `examples/fakeshop/test_query/test_debug_extension_api.py` and posts
   **real HTTP** to a debug-enabled `DjangoSchema` mounted on a probe URLconf
-  (one module-level `pytest.mark.urls(__name__)` over Strawberry's Django
-  view — the [`test_multi_db.py`][test-multi-db] holder precedent), built
+  (one module-level `pytest.mark.urls(__name__)` over the package's
+  `DjangoGraphQLView` and `AsyncDjangoGraphQLView` — the [`test_multi_db.py`][test-multi-db] holder precedent), built
   over the freshly-reloaded fakeshop apps per the
   [schema-reload discipline][glossary-schema-reload-discipline], seeded via
   [`seed_data`][glossary-seed-data], posted through
@@ -1490,7 +1494,7 @@ fakeshop request that emits SQL", so the tests split by behavior:
 - **The mechanics group** lives in `tests/extensions/test_debug.py` and pins
   what a request cannot isolate: serializer and nested-chain edges, the
   restore contract, bounded-log behavior, no-stash/idempotent results,
-  masking order, merge precedence, async overlap, concurrent sync isolation,
+  merge precedence, async overlap, concurrent sync isolation,
   and the degrade paths. The streaming tests inspect frames from a plain
   `strawberry.Schema` directly, including a comparison with `execute` on
   the same schema.
@@ -1533,7 +1537,7 @@ The file map (each row's contract is specified in the decisions cited):
 | `django_strawberry_framework/extensions/debug.py` | `DjangoDebugExtension`: sync `on_operation` generator (fail-closed gate, per-alias reference-counted `force_debug_cursor` bracket + snapshot pre-yield; `finally`-guarded rebuild / stash / release at teardown), the `on_execute` streaming stash, `get_results()` returning the stash under `"debug"`, SQL/exception serializers, the payload builder, and the lock-protected active-bracket coordinator ([Decisions 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port)–[10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each); module shape per [DRY D4–D6](#helper-reuse-obligations-dry)) | 1 |
 | `examples/fakeshop/test_query/test_debug_extension_api.py` | The [Test plan](#test-plan) request-driving scenarios: real probe-URLconf HTTP via [`TestClient`][glossary-testclient], under schema-reload + `seed_data` disciplines ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
 | `tests/extensions/__init__.py` | Test-package marker; no shared helper exports | 1 |
-| `tests/extensions/test_debug.py` | Serializer, lifecycle, masking, merge, async-overlap, direct `Schema.stream`, bounded-log, degrade, and concurrent-isolation mechanics ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
+| `tests/extensions/test_debug.py` | Serializer, lifecycle, merge, async-overlap, direct `Schema.stream`, bounded-log, degrade, and concurrent-isolation mechanics ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
 | [`test_multi_db.py`][test-multi-db] | Real sharded-tier capture proof: a `shard_b` query through a debug-enabled probe schema asserts `alias == "shard_b"` + vendor + both-alias restoration ([Decision 10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each), Test plan scenario 16) | 1 |
 | [`docs/GLOSSARY.md`][glossary] | The debug entries (glossary DB + re-render) | 2 |
 | [`docs/TREE.md`][tree] | Rendered `extensions/` + `tests/extensions/` rows | 2 |
@@ -1573,17 +1577,18 @@ down (D-N2–D-N8).
   ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
   Specifically: the live module's schema fixture depends on
   the acceptance suite's `_reload_project_schema_for_acceptance_tests` and
-  imports the freshly-reloaded app types *inside* the fixture body — no
-  local `registry.clear()`, no second module-reload list, no import-time
-  app-type imports; domain rows come from `seed_data(N)` /
+  reads the freshly-reloaded app types off their schema module *inside* the
+  fixture body — no local `registry.clear()`, no second module-reload list, no
+  import-time binding of an app type; domain rows come from `seed_data(N)` /
   `create_users(N)` with only the permission a scenario needs (mutation
   auth through `with client.login(user):`, expected-error posts through
   `assert_no_errors=False`; the "first domain-setup line is `seed_data`"
   rule governs product/catalog setup — auth setup may precede the seed
   when a scenario needs a user first, and a write scenario grants its one
   write permission on top of a non-staff fixture user rather than
-  reaching for the superuser); the module keeps **one** schema holder, one
-  view, one `urlpatterns` — a fixture swaps the held schema per scenario
+  reaching for the superuser); the module keeps **one** schema holder
+  behind a sync and an async view, plus a fixed plain-`strawberry.Schema` view
+  for the refused acknowledgement, in one `urlpatterns` — a fixture swaps the held schema per scenario
   rather than duplicating the holder — and the schema-construction seam never
   sorts, normalizes, or deduplicates the `extensions=` list, because order is
   part of the contract
@@ -1593,12 +1598,11 @@ down (D-N2–D-N8).
   scenario — never a per-test `override_settings(ROOT_URLCONF=__name__)` /
   `clear_url_caches()` enter/exit block, and never routing setup hidden
   inside [`TestClient`][glossary-testclient].
-  The [`test_multi_db.py`][test-multi-db] holder is the behavioral
-  precedent but is deliberately **copied, not promoted** into a shared
-  helper: that module is import-gated by `FAKESHOP_SHARDED` while this one
-  is always collected, and URLconf modules must expose real module-level
-  `urlpatterns` — promote a narrowly named test helper only when a third
-  always-collected module needs the exact same mutable-schema URLconf.
+  The module keeps its own holder and its own sync and async views. The
+  shared form of the same mutable-schema URLconf is
+  `examples/fakeshop/graphql_client.py::SchemaMount`, which
+  [`test_multi_db.py`][test-multi-db] and most `test_query/` modules mount
+  through.
 - [ ] **D4** — the two wire serializers are **module-level functions**, not
   closures or methods: one exception serializer
   (`django_strawberry_framework/extensions/debug.py::_serialize_exception`)
@@ -1687,7 +1691,7 @@ down (D-N2–D-N8).
   ([`require_optional_module`][glossary-require-optional-module] /
   `require_*`): every import is a hard dependency; a guard would be
   ceremony with no absent-dependency case to serve — and falsely advertise a
-  soft dependency. No `import_attr` deferred-import seam either: only
+  soft dependency. No `import_attr_if_importable` deferred-import seam either: only
   `extensions/__init__.py` imports `debug.py`. Plain top-of-module imports.
 - [ ] **D-N3** (non-reuse) — graphene's [`sql/tracking.py`][upstream-sql-tracking]
   is **not** ported ([Decision 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port)
@@ -1715,10 +1719,12 @@ down (D-N2–D-N8).
   semantics, not merely another `try`/`finally`.
 - [ ] **D-N6** (non-reuse) — `debug.py`'s imports are stdlib (`math`,
   `threading`, `traceback`, `collections.abc`, `contextlib`, `dataclasses`,
-  `typing`), `django.conf` / `django.db`, `graphql` (the `ExecutionResult`
+  `itertools`, `typing`), `django.db`, `graphql` (the `ExecutionResult`
   the stash writer tests for and the `GraphQLError` the chain walk types
-  against), `typing_extensions`, and from the package only the root `logger`,
-  `exceptions.ConfigurationError`, the `utils/introspection.py` reads,
+  against), `typing_extensions`, Strawberry's `ExecutionContext` for type
+  checking only, and from the package only the root `logger`,
+  `conf.django_setting`, `exceptions.ConfigurationError`, the
+  `utils/introspection.py` and `utils/_narrowing.py` reads,
   and `extensions/operation_state.py`
   — nothing from the query/write/input pipeline modules of `utils/`, which
   serve concerns the extension never touches (queryset visibility, generated
@@ -1740,12 +1746,11 @@ down (D-N2–D-N8).
   `ConfigurationError` for a non-`bool` acknowledgement; the SQL serializer's
   `ValueError` for a non-finite duration is internal and is caught by the
   per-row degrade; capture is otherwise best-effort, and the coordinator's
-  acquire/release seams are private and bracketed. A later raise goes
-  through `exceptions.py` (the bottom-of-import-graph single home), never a
-  module-local class; the `UnwindowableConnection` precedent in
-  `utils/connections.py` is the one sanctioned exception to that rule (a
-  control-flow sentinel that must not be catchable as a package error), and
-  debug has no such sentinel need.
+  acquire/release seams are private and bracketed. A later raise uses a
+  class from `exceptions.py`, never a debug-local class. A control-flow
+  sentinel such as `UnwindowableConnection` in `utils/connections.py` stays
+  local to its module because it must not be catchable as a package error,
+  and debug has no such sentinel need.
 - [ ] **D-N8** (non-reuse / premature abstraction) — the module introduces
   **no abstraction the one feature does not need**: no package base that owns
   a results key or payload (the shared `_OperationBoundExtension` binds
@@ -1842,11 +1847,13 @@ down (D-N2–D-N8).
   log is the fidelity contract.
 - **Transaction statements appear as rows only when their logging completes
   while the hook is active.** Savepoint statements (`SAVEPOINT`, `RELEASE
-  SAVEPOINT`) route through the debug cursor, and connection-level
-  `BEGIN` / `COMMIT` / `ROLLBACK` are appended to `queries_log` by Django's
-  own `debug_transaction` bracket
-  ([`django/db/backends/base/base.py`][venv-django-base] wraps `_commit` /
-  `_rollback` / `set_autocommit` in it whenever `queries_logged` is true).
+  SAVEPOINT`) and the explicit `BEGIN` that `atomic()` issues on SQLite route
+  through the debug cursor. Connection-level `COMMIT` / `ROLLBACK`, and
+  `BEGIN` on other backends, are appended to `queries_log` by Django's own
+  `debug_transaction` bracket
+  ([`django/db/backends/base/base.py`][venv-django-base] uses it in
+  `_commit` / `_rollback` / `set_autocommit`, and it logs whenever
+  `queries_logged` is true).
   So an `atomic()` block **entered and exited inside the operation** — the
   generated mutation's own transaction included — emits `BEGIN` / `COMMIT`
   rows beside its `INSERT` (each with `isSelect: false`). Explicitly
@@ -1942,10 +1949,10 @@ down (D-N2–D-N8).
 
 ## Test plan
 
-Scenarios 1–7 and 19 live in
-`examples/fakeshop/test_query/test_debug_extension_api.py`; scenarios 8–15,
-17, 18, and 20–23 live in `tests/extensions/test_debug.py`; the
-operation-owned-payload rows span both modules; the sharded-tier
+Scenarios 1–7, 12, 19, and 20 live in
+`examples/fakeshop/test_query/test_debug_extension_api.py`; scenarios 8–10,
+13–15, 17, 18, and 21–23 live in `tests/extensions/test_debug.py`; scenario 11
+and the operation-owned-payload rows span both modules; the sharded-tier
 scenario 16 lives in [`test_multi_db.py`][test-multi-db] behind
 `FAKESHOP_SHARDED=1`
 ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
@@ -1967,7 +1974,7 @@ payload — both keys present, every row's key set, a `float` `duration` — for
 the executed-operation scenarios, but never for the absence scenarios, which
 assert the missing key explicitly. The **mechanics group** needs no request; it
 drives **real objects** wherever practical — real `GraphQLError` wrappers for
-the chain cases, real `MaskErrors`, real Strawberry execution for lifecycle and
+the chain cases, real Strawberry execution for lifecycle and
 idempotence, real connection wrappers and a real bounded `deque` for the
 restore/rollover cases — and parametrizes genuinely identical bodies.
 Two of its rules are deliberate ([DRY D4–D5](#helper-reuse-obligations-dry)):
@@ -1987,8 +1994,9 @@ a single-file run passes its tests and then fails the global coverage gate):
 - `uv run pytest -o addopts="-v -n0" tests/extensions/test_debug.py`
 - the isolated Strawberry-floor node-ID run uses the same override.
 
-The **full-suite** command (plain `uv run pytest`) — and CI's
-coverage-owning node — remain the sole owners of the 100% gate.
+The **full-suite** command (plain `uv run pytest`) and CI's
+`coverage` job, which combines the latest node's two traced shards, are the
+sole owners of the 100% gate.
 
 **Request-driving (probe URLconf, real HTTP):**
 
@@ -2057,7 +2065,7 @@ coverage-owning node — remain the sole owners of the 100% gate.
     `SAVEPOINT` and no `BEGIN` / `COMMIT`
     ([Edge cases](#edge-cases-and-constraints)).
 
-**Mechanics (no request):**
+**Mechanics (no request, except where a row says live):**
 
 - **8. Restore contract** — `test_coordinator_saved_value_restore_and_depth`
    (both prior flag values, depth, exact saved-value restore, identity-keyed
@@ -2236,8 +2244,8 @@ through these gets its own targeted unit — named owner, never a blanket claim.
   request-access entry point — the extension itself never touches the
   context).
 - **The cookbook debug migration is not import-only.** [`GOAL.md`][goal]
-  criterion 7 promises the `Meta` mental model carries over with "only the
-  import line" changing, but the real cookbook's debug integration is not a
+  criterion 7's import-only promise covers `Meta`-driven domain declarations,
+  and the real cookbook's debug integration is not a
   `Meta` surface: it is an aggregate `_debug` field plus a settings
   middleware entry, and clients select that field. A Strawberry-native
   `_debug` facade could preserve that wire contract without any Graphene
@@ -2303,9 +2311,9 @@ through these gets its own targeted unit — named owner, never a blanket claim.
   a fidelity upgrade is a swap of the capture source behind the same row
   shape.
 - **Fakeshop opting into the extension** (and replacing the probe URLconf
-  with the shipped URLconf in the existing live tests) — the
-  fakeshop-activation beta card ([`TODO-BETA-068-0.1.5`][kanban]) is the
-  natural host
+  with the shipped URLconf in the existing live tests) — no card schedules it;
+  the fakeshop-activation beta card ([`TODO-BETA-068-0.1.5`][kanban]) would be
+  the natural host
   ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
 - **Further knobs** (enable predicates, slow-query thresholds, redaction) —
   follow-on once a consumer asks ([Risks](#risks-and-open-questions)).

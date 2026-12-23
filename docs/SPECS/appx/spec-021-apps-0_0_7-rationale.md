@@ -12,7 +12,7 @@ Companion to [`spec-021-apps-0_0_7.md`][spec-021]. The spec is the contract; thi
 ### [Decision 2 — `name` / `label` / `verbose_name` pinning][spec-021-d2]
 
 - **`verbose_name = "django-strawberry-framework"`** (kebab-case, matching the PyPI distribution name). Rejected: the Django admin's app listing renders `verbose_name` directly, and kebab-case is unergonomic as a UI string.
-- **`verbose_name = _("Django Strawberry Framework")` with `gettext_lazy`.** Rejected: the package declares no translation surface, and `gettext_lazy` here would pull `django.utils.translation` into the import graph for no benefit. If the package ever exposes localized strings, one card does it across every site.
+- **`verbose_name = _("Django Strawberry Framework")` with `gettext_lazy`.** Rejected: the package declares no translation surface and ships no message catalog, so a lazy string here would have no package translation behind it. If the package ever exposes localized strings, one card does it across every site.
 - **A `label = "dsf"` shortcut.** Rejected: aliasing is gratuitous when the default is already unique, and a label matching the package name 1:1 spares consumers a "label vs name" distinction.
 
 ### [Decision 3 — No public export][spec-021-d3]
@@ -28,7 +28,7 @@ Companion to [`spec-021-apps-0_0_7.md`][spec-021]. The spec is the contract; thi
 - **Define `ready()` as an explicit `pass` body for "future flexibility".** Rejected: a `pass`-body method is the canonical preemptive-surface anti-pattern.
 - **Have `ready()` call `finalize_django_types()`.** Rejected: it contradicts the consumer-owned synchronization point and would break consumers whose `config/schema.py` imports relation modules in an order different from Django's app loader.
 - **Have `ready()` register a `django.core.checks` check validating `DjangoType` declarations.** Rejected: even a useful check has its own design surface — what it warns about, the message, whether it gates `manage.py runserver` — and needs its own spec.
-- **Describe the `ready()` tests by their assertions alone.** Rejected: the dispatch test's assertion (the patches installed) is satisfied by any earlier `apply()` on the worker; without the revert-first construction stated, the next author to "simplify" the test would delete the revert and keep an assertion that pins nothing.
+- **Describe the `ready()` test by its assertions alone.** Rejected: the dispatch test's assertion (the patches installed) is satisfied by any earlier `apply()` on the worker; without the revert-first construction stated, the next author to "simplify" the test would delete the revert and keep an assertion that pins nothing.
 
 ### [Decision 5 — No `default_auto_field` and no models][spec-021-d5]
 

@@ -533,7 +533,7 @@ The Slice 7 doc homes, as the [Slice checklist](#slice-checklist) states them:
 - [`docs/README.md`][docs-readme]: the optimizer's nested-connection windowed `Prefetch`, its fetch strategies, and the single-parent fast path.
 - [`docs/TREE.md`][tree]: the one-line descriptions for every module [Decision 11](#decision-11--module-and-test-file-locations) enumerates.
 - [`TODAY.md`][today]: the products-centric sections for the connections-only Query (the `products/schema.py` sample, the optimized-queries root shape, the filtering/ordering examples' argument site).
-- [`README.md`][readme]: the status paragraph's shipped-surface line.
+- [`README.md`][readme]: the "Why it's fast" section's nested-pagination line.
 - [`CHANGELOG.md`][changelog] `## [0.0.9]`: `### Added` bullets for connection-aware optimizer planning, strictness coverage of connection paths, and pagination-aware plan-cache keys; a `### Changed` bullet for the products example's connections-only conversion.
 - [`KANBAN.md`][kanban]: [`DONE-033-0.0.9`][kanban], with its spec reference at this file (a `SpecDoc` DB edit re-rendered via `scripts/build_kanban_md.py`, never a hand edit).
 

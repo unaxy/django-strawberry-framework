@@ -296,10 +296,13 @@ The repo facts the design rests on:
 2. **Both upstream migration paths keep their shape.** A
    `strawberry-graphql-django` migrant's `TestClient("/graphql/")` /
    `client.query(...)` / `client.login(user)` calls work with the import line
-   changed; a `graphene-django` migrant's `GraphQLTestCase` subclass keeps
+   changed, except that a list or folder upload re-keys `files=` by variable path
+   (Decision 9); a `graphene-django` migrant's `GraphQLTestCase` subclass keeps
    `self.query(...)`, `self.assertResponseNoErrors(...)`,
    `self.assertResponseHasErrors(...)`, and the `GRAPHQL_URL` /
-   `TESTING_ENDPOINT` knobs — with three documented deltas
+   `TESTING_ENDPOINT` knobs (the settings key under `DJANGO_STRAWBERRY_FRAMEWORK`,
+   default `/graphql/` where graphene's is `/graphql`, Decision 7) — with three
+   documented `query()` deltas
    ([Out of scope](#out-of-scope-explicitly-tracked-elsewhere)): `query()`
    returns the typed `Response` rather than a raw `HttpResponse`, graphene's
    `input_data=` convenience is not carried, and everything after `query` is
@@ -496,7 +499,7 @@ The async twin (Django's in-process ASGI handler — no `asgi.py` required):
 ```python
 from django_strawberry_framework.testing import AsyncTestClient
 
-async def test_items_async(db):
+async def test_items_async(transactional_db):
     client = AsyncTestClient()
     res = await client.query("{ allItems(first: 1) { edges { node { name } } } }")
     assert res.data["allItems"]["edges"]
@@ -579,9 +582,8 @@ Consumer-visible behavior:
 ### Error shapes
 
 - **GraphQL errors under the default `assert_no_errors=True`** —
-  `AssertionError` carrying the errors list. The engine base uses a bare
-  `assert response.errors is None` and strawberry-django's async override
-  `assert response.errors is None, response.errors`; the package owns both
+  `AssertionError` carrying the errors list. The engine base and strawberry-django's async override both use an
+  `assert` statement, `assert response.errors is None, response.errors`; the package owns both
   `query()` overrides (Decision 5) and raises explicitly in
   `django_strawberry_framework/testing/client.py::_GraphQLTestClientBase._finish_response`
   — `raise AssertionError(response.errors)` — so the failure survives
@@ -591,7 +593,7 @@ Consumer-visible behavior:
   misconfigured middleware returning HTML) — on the JSON path `_decode` calls
   Django's `response.json()`, which checks the `Content-Type` header **first**
   and raises **`ValueError`**
-  (`'Content-Type header is "text/html", not "application/json"'`) — not
+  (`'Content-Type header is "text/html; charset=utf-8", not "application/json"'`) — not
   `json.JSONDecodeError` ([`django/test/client.py`][django-client]
   `::ClientMixin._parse_json`). `json.JSONDecodeError` (a `ValueError`
   subclass) surfaces only when the header *is* JSON but the body is malformed,
@@ -647,8 +649,8 @@ Alternatives rejected: [rationale][rationale-d1].
   card's modules never import; an async smoke belongs in the toolbar's own
   test module, where its soft-dependency fixture lives.
 - **Fakeshop runtime surface.** No settings, URL, or app changes.
-- **Migration-guide prose.** The two import-diff rows and the three graphene
-  deltas are handed to [`TODO-BETA-073-0.1.8`][kanban]
+- **Migration-guide prose.** The two import-diff rows, the three graphene
+  `query()` deltas and the endpoint-key delta are handed to [`TODO-BETA-073-0.1.8`][kanban]
   ([Out of scope](#out-of-scope-explicitly-tracked-elsewhere)).
 
 Alternatives rejected: [rationale][rationale-d2].
@@ -659,11 +661,15 @@ All five public class names are taken verbatim from the upstream that ships
 them: `TestClient` / `AsyncTestClient` from `strawberry_django.test.client`,
 `GraphQLTestMixin` / `GraphQLTestCase` / `GraphQLTransactionTestCase` from
 `graphene_django.utils.testing`. The distinguishing identity is the import
-path — `django_strawberry_framework.testing` — so a migrant swaps only the
-import line. For a `strawberry-graphql-django` client migrant that is the
-entire change, [`GOAL.md`][goal] success criterion 7 in its most literal form;
-a `graphene-django` mixin migrant swaps the same one import line and inherits
-only the three documented behavioral deltas ([Goal 2](#goals)). `Response` is
+path — `django_strawberry_framework.testing` — so a migrant keeps the class
+names and changes the import line. For a `strawberry-graphql-django` client migrant that is the
+entire change ([`GOAL.md`][goal] success criterion 7), except that a list or
+folder upload re-keys `files=` by variable path (`"files.0"`, Decision 9);
+a `graphene-django` mixin migrant swaps the same one import line, inherits the
+three documented `query()` deltas ([Goal 2](#goals)), and, unless the endpoint is
+`/graphql/` or the class sets `GRAPHQL_URL`, sets it in
+`DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]` (graphene's default is
+`/graphql`, Decision 7). `Response` is
 likewise kept as the typed-result name (Strawberry core's own), re-exported so
 consumers can annotate helpers.
 
@@ -685,21 +691,19 @@ Alternatives rejected: [rationale][rationale-d3].
 ### Decision 4 — Module, export, and test locations: `testing/client.py`, re-exported from the `testing` root, `tests/testing/test_client.py`
 
 The module is `django_strawberry_framework/testing/client.py` — the mirror of
-upstream's `test/client.py` under the package's `testing/` subpackage (named
-`testing/`, not `test/`, because a top-level `test/` would shadow the Python
-stdlib `test` package). The public import path is the `testing` **root**:
+upstream's `test/client.py` under the package's `testing/` subpackage (the
+package's one test-utility subpackage, which also holds
+`safe_wrap_connection_method` and the `relay` helpers). The public import path is the `testing` **root**:
 [`testing/__init__.py`][testing-init] re-exports `TestClient`,
 `AsyncTestClient`, `Response`, `GraphQLTestMixin`, `GraphQLTestCase`, and
 `GraphQLTransactionTestCase` in `__all__`.
 
 The subpackage holds three locality postures:
 `safe_wrap_connection_method` is root-re-exported, the `relay` helpers are
-deliberately submodule-only (keeping their `types`-package imports out of
-`import django_strawberry_framework.testing`), and this family is
-root-re-exported. The import-weight argument that keeps `relay` out does not
-bite here: the client module imports `django.test` and `strawberry.test`, both
-already imported by any process running Django tests — the only process that
-imports `testing` at all.
+deliberately submodule-only (`django_strawberry_framework.testing.relay`), and
+this family is root-re-exported. Import weight does not separate the postures:
+importing `testing` runs the package root first, which loads the `types` package,
+and beyond that the client module adds only `django.test` and `strawberry.test`.
 
 Tests are `tests/testing/test_client.py`, beside the subpackage's
 `test_relay.py` / `test_wrap.py`.
@@ -1000,12 +1004,13 @@ and [`test_uploads_api.py`][test-uploads-api] carry the targeted rows — the
 JSON happy path, both errors directions, `operation_name` dispatch, `login()`
 in both colors, multipart in both colors, the non-JSON transport error in both
 colors, and the unittest family end to end. The async request tests seed
-through sync `transactional_db` fixtures (the executor-thread SQLite
+through sync fixtures under `django_db(transaction=True)` (the executor-thread SQLite
 visibility constraint) so no ORM work runs in the event loop.
 
 `tests/testing/test_client.py` owns only what a live request cannot (or need
 not) pin, and is **entirely DB-free** — no schema reload, no `seed_data`, no
-real request:
+request to the fakeshop schema (its recording transports are real Django test
+clients routed to a local canned view):
 
 - **Endpoint-resolution precedence** (per-call > constructor > class attr >
   settings key > default), proven against recording transports so a
@@ -1113,8 +1118,9 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   `PytestCollectionWarning` — a hard failure under the repo's `-W error`
   posture. The guard sits on `_GraphQLTestClientBase`, so both `TestClient` and
   `AsyncTestClient` inherit it; the [Test plan](#test-plan) pins it (scenario
-  13). The mixin family needs no guard (`GraphQL*` names do not match pytest's
-  collection patterns).
+  13). The mixin family needs no guard: `GraphQLTestMixin` does not match pytest's
+  collection patterns, and the two concrete classes, which pytest collects as
+  `unittest.TestCase` subclasses whatever their name, define no test methods.
 - **CSRF.** `django.test.Client(enforce_csrf_checks=False)` is Django's
   default, so the helper posts without a token. A consumer testing CSRF
   enforcement passes `TestClient(client=Client(enforce_csrf_checks=True))` —
@@ -1236,7 +1242,8 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
 9. **Async happy path + raise direction.**
    `examples/fakeshop/test_query/test_client_api.py::test_async_query_happy_path`
    — the scenario-1 typed assertions through the awaited
-   transport, plus the async `assert_no_errors=True` raise.
+   transport. The async `assert_no_errors=True` raise is
+   `examples/fakeshop/test_query/test_client_api.py::test_async_query_default_gate_raises_for_invalid_selection`.
 10. **Async `login()`.**
     `examples/fakeshop/test_query/test_client_api.py::test_async_login_brackets_the_write_authorized_mutation`
     (the scenario-4 bracket through `async with client.login(user):`) and
@@ -1245,7 +1252,8 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
 10b. **Async multipart upload.**
     `examples/fakeshop/test_query/test_client_api.py::test_async_multipart_upload_creates_media_specimen`
     — the scenario-5 nested two-file upload through `AsyncTestClient`
-    (superuser seeded in a sync `transactional_db` fixture,
+    (a non-superuser staff user granted `add_mediaspecimen`, seeded in a sync
+    fixture under `django_db(transaction=True)`,
     `MEDIA_ROOT=tmp_path`), the ASGI-scope multipart parse the sync path
     cannot exercise.
 
@@ -1356,8 +1364,8 @@ fallback weighing is in the [rationale][rationale-risks].
   is fixed at source in that plugin, never by weakening `-W error`.
 - **The mixin's flipped `assert_no_errors=False` default.** Two defaults in one
   family is a documented asymmetry (Decision 10) and a foreseeable confusion
-  source; each flavor matches its own upstream, which is what makes both
-  migrations work unchanged, and both docstrings state the other's default.
+  source; each flavor matches its own upstream, which keeps both
+  migrations' error handling unchanged, and both docstrings state the other's default.
 
 ## Out of scope (explicitly tracked elsewhere)
 
@@ -1367,14 +1375,17 @@ fallback weighing is in the [rationale][rationale-risks].
   (Decision 2); this card ships the vehicle only.
 - **The migration guide itself** — [`TODO-BETA-073-0.1.8`][kanban]; this card
   hands it two import-diff rows (`strawberry_django.test.client.TestClient` →
-  `django_strawberry_framework.testing.TestClient`;
+  `django_strawberry_framework.testing.TestClient`, where a list or folder upload
+  re-keys `files=` by variable path (Decision 9);
   `graphene_django.utils.testing.GraphQLTestCase` →
   `django_strawberry_framework.testing.GraphQLTestCase`) plus the three
   graphene deltas: (1) the mixin's `query()` returns the typed `Response`, not
   a raw `HttpResponse`; (2) graphene's `input_data=` kwarg is not carried —
   write `variables={"input": ...}`; (3) the mixin's `query()` is keyword-only
   after the query string, so graphene's positional `operation_name` becomes
-  `operation_name=`.
+  `operation_name=`; and the endpoint key, which is read from
+  `DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]` with the default `/graphql/`,
+  where graphene's default is `/graphql` (Decision 7).
 - **The `0.0.14` version bump and release-status flips** — the joint `0.0.14`
   cut (Decision 12).
 

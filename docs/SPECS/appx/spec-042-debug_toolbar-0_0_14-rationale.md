@@ -34,8 +34,8 @@ Spec: [Decision 2][d2].
 
 - **Fold both debug cards into one spec.** Different upstreams (🍓-only vs ⚛️-only), different
   mechanisms (a Django HTTP middleware vs a Strawberry `SchemaExtension`), different module homes
-  (`middleware/` vs `extensions/`), and the board deliberately tracks them as two cards with
-  "distinct from" edges. A joint spec would re-litigate the board.
+  (`middleware/` vs `extensions/`), and the board deliberately tracks them as two cards joined
+  by a "Related" reference. A joint spec would re-litigate the board.
 
 **Justification.** The card body pins the boundary itself ("Both mechanisms are useful and not
 mutually exclusive" on the sibling; "developer experience" / "Single module + tests" on scope),
@@ -157,7 +157,8 @@ Spec: [Decision 6][d6].
 - **Chaining `super().process_view(...)`.** The stock
   `debug_toolbar.middleware.DebugToolbarMiddleware` defines **no** `process_view` — it is a
   `__call__` / `__acall__`-style middleware — so there is no stock behaviour to preserve and
-  nothing for `super().process_view(...)` to reach but the base-class no-op. Upstream's override
+  nothing for `super().process_view(...)` to reach: the stock class has no base that
+  defines it, so the call would raise `AttributeError`. Upstream's override
   does not chain, and neither does this one; keeping that choice keeps the module diffable
   against its reference.
 - **Injecting into every JSON response (dropping the `_is_graphiql` gate).** The gate scopes

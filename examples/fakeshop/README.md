@@ -905,11 +905,11 @@ that drives the in-process test client and returns a typed response:
 from django_strawberry_framework.testing import TestClient
 
 
-def test_books():
+def test_books(db):
     response = TestClient().query("{ allLibraryBooks { title } }")
 
     assert response.errors is None
-    assert response.data["allLibraryBooks"]
+    assert response.data == {"allLibraryBooks": []}
 ```
 
 A `GraphQLTestCase` unittest flavor exists as well

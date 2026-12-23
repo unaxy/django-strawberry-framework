@@ -46,8 +46,7 @@ Deliberate test rules:
   private acquisition boundary (partial-setup unwind), never at Strawberry's
   runner.
 * Real objects everywhere practical: real ``GraphQLError`` wrappers, real
-  ``MaskErrors``, real Strawberry execution, real connection wrappers, and a
-  real bounded ``deque``.
+  Strawberry execution, real connection wrappers, and a real bounded ``deque``.
 
 Live GraphQL HTTP behavior over fakeshop models belongs in
 ``examples/fakeshop/test_query/test_debug_extension_api.py``.

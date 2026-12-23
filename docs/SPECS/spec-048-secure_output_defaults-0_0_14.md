@@ -641,8 +641,12 @@ the [Response-extensions debug middleware][glossary-response-extensions-debug-mi
 and the [Graphene debug migration][glossary-graphene-debug-migration] mapping all keep
 working against a capped payload.
 
-**The ordering rule is contractual: caps apply AFTER serialization and BEFORE the payload is
-stashed**, in one shared helper that both the SQL and the exception paths call. Truncating
+**The ordering rule is contractual: the text cuts and the shared budget apply AFTER
+serialization and BEFORE the payload is stashed**, in one shared helper that both the SQL and
+the exception paths call. The row counts also bind earlier, at collection
+(`django_strawberry_framework/extensions/debug.py::_collect_exceptions` and
+`django_strawberry_framework/extensions/debug.py::_query_log_entries_since`), so a row past a
+count is never serialized. Truncating
 before serialization would mean truncating a structure rather than a string and would give
 the two paths different definitions of "too long"; truncating after the stash would mean the
 uncapped payload existed in memory, which is the thing being bounded. One helper means the

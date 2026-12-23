@@ -78,13 +78,13 @@ Spec: [Decision 4][d4].
 **Alternatives rejected.**
 
 - **Submodule-only (`from django_strawberry_framework.testing.client import TestClient`), the
-  `relay` posture.** The light-import rationale that justifies the `relay` exception does not
-  apply: the client module imports `django.test` and `strawberry.test`, both already imported by
-  any process running Django tests, which is the only process that imports `testing` at all.
+  `relay` posture.** The longer path buys no lighter import: beyond what the package
+  root loads, the client module adds only `django.test` and `strawberry.test`.
 - **Package-root export.** Pollutes the schema-building `__all__` with test-only names; neither
   upstream does it.
-- **A new top-level `test/` subpackage mirroring upstream's path exactly.** It would shadow the
-  Python stdlib `test` package, and two test-utility subpackages is a migration aid for nobody.
+- **A new top-level `test/` subpackage mirroring upstream's path exactly.** The package
+  keeps its test utilities in `testing/`, and two test-utility subpackages is a migration aid for
+  nobody.
 
 **Derivation.** The three postures the subpackage holds at once (root-re-exported
 `safe_wrap_connection_method`, deliberately submodule-only `relay`, and this card's
@@ -143,10 +143,8 @@ Spec: [Decision 6][d6].
 - **A `mutate()` alias for `query()`.** No upstream has it, and an alias that changes nothing
   invites the false belief it does something (e.g. auto-prefixing `mutation`).
 
-**The card's `.mutate()` claim vs. the source.** The card attributed a `.mutate()` surface to the
-upstream base and to `strawberry_django.test.client.TestClient`, but neither has one, nor does
-graphene's mixin. On a factual claim about upstream source the source wins, so the package ships
-no `mutate()`.
+**No upstream has a `mutate()`.** Neither the Strawberry base,
+`strawberry_django.test.client.TestClient` nor graphene's mixin has one, so the package ships none.
 
 **Derivation — the `response` default.** The `response` field takes no default. `Response` is
 generic in the raw response it carries (`Response[_MonkeyPatchedWSGIResponse]` from `TestClient`,
@@ -316,11 +314,11 @@ Spec: [Risks and open questions][risks].
   *Fallback:* pin the reshaped pieces locally — `_decode` is small enough to own too if it ever
   moves.
 - **Async DB tests joining a suite with known async-connection hazards.** *Preferred:* the
-  `AsyncTestClient` rows mark `django_db(transaction=True)` (or seed through a sync
-  `transactional_db` fixture) and follow `tests/_db_connections.py`'s existing hygiene. *Fallback:* a
+  `AsyncTestClient` rows mark `django_db(transaction=True)`, seed through sync
+  fixtures, and follow `tests/_db_connections.py`'s existing hygiene. *Fallback:* a
   surfaced flake is fixed at source in that plugin, never by weakening `-W error`.
 - **The mixin's flipped `assert_no_errors=False` default.** *Preferred:* each flavor matches its
-  own upstream's behavior (the property that makes both migrations work unchanged); both
+  own upstream's behavior (the property that keeps both migrations' error handling unchanged); both
   docstrings state the other's default. *Fallback:* if real-world confusion outweighs migration
   fidelity, a future minor can align the mixin to `True` — a deliberate breaking change for
   graphene-ported error tests, acceptable only pre-`1.0.0`.
