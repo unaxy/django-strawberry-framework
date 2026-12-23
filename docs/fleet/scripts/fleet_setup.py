@@ -62,7 +62,8 @@ Reference sources
     ``strawberry-django``
         ``~/projects/strawberry-django-main``: GitHub's source tarball of the pinned tag of
         strawberry-graphql-django (:data:`STRAWBERRY_DJANGO_ARCHIVE`), unpacked as a plain
-        tree (no git). Its version is the one its ``pyproject.toml`` names
+        tree (no git). Its version is its ``pyproject.toml``'s raised by its ``RELEASE.md``,
+        since upstream tags a release before it bumps the version
         (:func:`strawberry_django_version`). A tree at another version is replaced only when
         it equals its own version's tarball (``diff -r``, ``__pycache__`` and ``.DS_Store``
         aside), else left as it is and the step fails naming it
@@ -677,6 +678,11 @@ def vendor_lines(url: str) -> list[str]:
 
 #: A ``pyproject.toml`` line naming the version.
 PROJECT_VERSION = re.compile(r'version\s*=\s*"([^"]*)"')
+#: The line of strawberry-django's ``RELEASE.md`` saying which number the next release raises.
+RELEASE_TYPE = re.compile(
+    r"^release type:[ \t]*(major|minor|patch)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 #: The statuses that leave a reference checkout as it is: at its pin, or past it.
 PRESENT = ("ok", "ahead")
 #: The ``case`` pattern an ``origin`` naming django-graphene-filters matches in a shell line.
@@ -723,17 +729,23 @@ def box_git(box: Box) -> Git:
 
 
 def strawberry_django_version(home: Path) -> str:
-    """Return the release ``~/projects/strawberry-django-main``'s ``pyproject.toml`` names.
+    """Return the release ``~/projects/strawberry-django-main`` holds.
 
-    The ``version`` of its ``[project]`` table, when it is an exact release (:data:`PIN`);
-    ``""`` when the tree, the file or such a version is absent.
+    The ``version`` of its ``pyproject.toml``'s ``[project]`` table, when it is an exact
+    release (:data:`PIN`); ``""`` when the tree, the file or such a version is absent.
+    Upstream tags a release before the commit that bumps that version and deletes
+    ``RELEASE.md``, so tag 0.82.1's tree names 0.82.0 beside a ``RELEASE.md`` of type
+    ``patch``: a tree with one is the release it announces (:data:`RELEASE_TYPE`).
     """
+    tree = home / PROJECTS / STRAWBERRY_DJANGO_DIR
     try:
-        text = (home / PROJECTS / STRAWBERRY_DJANGO_DIR / "pyproject.toml").read_text(
-            encoding="utf-8",
-        )
+        text = (tree / "pyproject.toml").read_text(encoding="utf-8")
     except (OSError, ValueError):
         return ""
+    try:
+        announced = RELEASE_TYPE.search((tree / "RELEASE.md").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        announced = None
     section = ""
     for line in text.splitlines():
         stripped = line.strip()
@@ -742,8 +754,26 @@ def strawberry_django_version(home: Path) -> str:
             continue
         found = PROJECT_VERSION.fullmatch(stripped) if section == "[project]" else None
         if found:
-            return found.group(1) if PIN.fullmatch(found.group(1)) else ""
+            version = found.group(1)
+            if not PIN.fullmatch(version):
+                return ""
+            return _raised(version, announced.group(1).lower()) if announced else version
     return ""
+
+
+def _raised(version: str, release_type: str) -> str:
+    """Return the ``release_type`` (``major``, ``minor``, ``patch``) release after ``version``."""
+    at = ("major", "minor", "patch").index(release_type)
+    parts = [*numbers(version), 0, 0][:3]
+    return ".".join(
+        str(part)
+        for part in [
+            *parts[:at],
+            parts[at] + 1,
+            0,
+            0,
+        ][:3]
+    )
 
 
 def graphene_django_version(home: Path) -> str:

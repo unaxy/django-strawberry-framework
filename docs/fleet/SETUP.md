@@ -233,7 +233,7 @@ deleted: remove a stray by hand once its work is saved (a file worth keeping goe
 checkout's `.work/evidence/<stem>/`).
 `apply` never downgrades Claude Code past its pin (it updates itself: `ahead`), installs npm and
 Codex after switching to nvm's default node (`nvm use default`, whatever node its own `PATH`
-holds), runs a `latest` tool's installer every time, runs `brew update` and `brew upgrade
+holds), runs a `latest` tool's installer every time (`agy update` for an installed Antigravity CLI), runs `brew update` and `brew upgrade
 --greedy` on macOS but never a macOS system update, holds `.work/update.lock` (a second `apply`
 is `locked`) and stops at the fleet stop flag.
 

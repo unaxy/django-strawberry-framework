@@ -62,6 +62,7 @@ INSTALLS = (
     ("osv-scanner_", "osv-scanner"),
     (fleet_setup.OPENCODE_INSTALLER, "opencode"),
     *((url, key) for key, url in fleet_setup.VENDOR_INSTALLERS.items()),
+    ("/agy update", "agy"),
     ("strawberry-graphql/strawberry-django/archive/", "strawberry-django"),
     ("git clone --quiet --branch", "django-graphene-filters"),
     ("uv sync --frozen", "graphene-django"),
@@ -735,7 +736,7 @@ def test_apply_installs_only_what_is_off_its_pin_and_reads_each_back(
     rows = _rows(fleet_update.apply(box.host, PINS))
     assert (rows["npm"].status, rows["npm"].installed, rows["npm"].detail) == (
         "updated",
-        "12.2.2",
+        PINS["npm"],
         "from 11.19.1",
     )
     assert rows["osv-scanner"].status == "updated"
@@ -743,7 +744,9 @@ def test_apply_installs_only_what_is_off_its_pin_and_reads_each_back(
     pinned = [
         script
         for script in box.scripts
-        if not any(url in script for url in fleet_setup.VENDOR_INSTALLERS.values())
+        if not any(
+            mark in script for mark in (*fleet_setup.VENDOR_INSTALLERS.values(), "/agy update")
+        )
     ]
     assert len(pinned) == 2
     assert fleet_setup.npm_global_lines("npm", PINS["npm"])[0] in pinned[0]
@@ -760,7 +763,21 @@ def test_apply_runs_each_latest_tools_installer_every_time(
         key: (rows[key].status, any(fleet_setup.vendor_lines(url)[0] in s for s in box.scripts))
         for key, url in fleet_setup.VENDOR_INSTALLERS.items()
     }
-    assert ran == dict.fromkeys(("muse", "grok", "agy"), ("updated", True))
+    # agy's installer leaves an installed one as it is; its own updater moves it.
+    assert ran == {"muse": ("updated", True), "grok": ("updated", True), "agy": ("updated", False)}
+    update = f"{box.home}/.local/bin/agy update"
+    assert [update in script for script in box.scripts].count(True) == 1
+
+
+def test_apply_installs_a_missing_agy_with_its_installer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = _box(tmp_path, monkeypatch, {**AT_PINS, "agy": ""})
+    assert _rows(fleet_update.apply(box.host, PINS))["agy"].status == "updated"
+    installer = fleet_setup.vendor_lines(fleet_setup.VENDOR_INSTALLERS["agy"])[0]
+    assert any(installer in script for script in box.scripts)
+    assert not any("agy update" in script for script in box.scripts)
 
 
 def test_apply_never_downgrades_claude_code_past_its_pin(

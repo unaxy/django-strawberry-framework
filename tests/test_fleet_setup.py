@@ -632,6 +632,37 @@ def test_strawberry_djangos_version_is_its_project_tables_release(tmp_path: Path
     assert fleet_setup.strawberry_django_version(tmp_path) == ""
 
 
+@pytest.mark.parametrize(
+    ("named", "notes", "expected"),
+    [
+        ("0.82.0", "---\nrelease type: patch\n---\n\nFix.\n", "0.82.1"),
+        ("0.81.3", "---\nrelease type: minor\n---\n", "0.82.0"),
+        ("0.82.1", "Release type: major\n\nBreak.\n", "1.0.0"),
+        ("0.82.0", "The release type: patch is in prose.\n", "0.82.0"),
+        ("no", "---\nrelease type: patch\n---\n", ""),
+    ],
+    ids=[
+        "patch",
+        "minor",
+        "major",
+        "no-type",
+        "no-version",
+    ],
+)
+def test_a_tags_tree_is_the_release_its_notes_announce(
+    tmp_path: Path,
+    named: str,
+    notes: str,
+    expected: str,
+) -> None:
+    """Upstream tags a release before it bumps the version and deletes ``RELEASE.md``."""
+    tree = tmp_path / "projects" / fleet_setup.STRAWBERRY_DJANGO_DIR
+    tree.mkdir(parents=True)
+    _ = (tree / "pyproject.toml").write_text(f'[project]\nversion = "{named}"\n')
+    _ = (tree / "RELEASE.md").write_text(notes)
+    assert fleet_setup.strawberry_django_version(tmp_path) == expected
+
+
 def test_graphene_djangos_version_is_the_clones_dist_info(tmp_path: Path) -> None:
     assert fleet_setup.graphene_django_version(tmp_path) == ""
     site = tmp_path / "projects" / fleet_setup.FILTERS_DIR / ".venv/lib/python3.14/site-packages"

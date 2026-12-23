@@ -98,7 +98,8 @@ Busy
     (naming the outdated formulae and casks instead when a listed app's cask is among them,
     which is left alone), then the app rows; a macOS system update is never run, only
     listed (``softwareupdate -l``). A tool already at its pin, or ``ahead``, is left
-    alone; a ``latest`` tool's installer runs every time; a tool of a busy family is
+    alone; a ``latest`` tool's installer runs every time (Antigravity's leaves an installed
+    ``agy`` as it is, so that one runs ``agy update``); a tool of a busy family is
     ``busy`` ("Busy"). Each install is read back: a tool not at its pin afterwards is
     ``failed``. It holds ``.work/update.lock`` (a kernel lock: a second ``apply`` on the
     machine is ``locked``), refuses while the fleet stop flag is set
@@ -528,6 +529,13 @@ def _vendor(key: str) -> Callable[[Host, str, str], list[str]]:
     return lines
 
 
+def _agy_lines(host: Host, pin: str, installed: str) -> list[str]:
+    """Return ``agy update`` once it is installed: its installer then exits doing nothing."""
+    if installed:
+        return [shlex.join([str(host.box.home / ".local" / "bin" / "agy"), "update"])]
+    return _vendor("agy")(host, pin, installed)
+
+
 @dataclasses.dataclass(frozen=True)
 class Tool:
     """One pinned tool: how its installed version is read and the lines that install a pin."""
@@ -604,7 +612,7 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool("muse", _binary(".local", "bin", "muse"), _vendor("muse"), family="muse"),
     Tool("grok", _binary(".grok", "bin", "grok"), _vendor("grok"), family="grok"),
-    Tool("agy", _binary(".local", "bin", "agy"), _vendor("agy"), family="antigravity"),
+    Tool("agy", _binary(".local", "bin", "agy"), _agy_lines, family="antigravity"),
     Tool(
         "strawberry-django",
         lambda host: fleet_setup.strawberry_django_version(host.box.home),
