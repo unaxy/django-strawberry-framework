@@ -850,6 +850,52 @@ class TestConsumerPrefetchSeal:
             seals_consumer_prefetch(plan, Category.objects.prefetch_related(*lookups)) is expected
         )
 
+    @staticmethod
+    def _items_beneath_category(*lookups: Prefetch[str] | str) -> QuerySet[Item]:
+        """Items whose category a consumer ``Prefetch`` loads, its queryset running ``lookups``."""
+        categories = Category.objects.prefetch_related(*lookups)
+        return Item.objects.prefetch_related(Prefetch("category", queryset=categories))
+
+    def test_seals_consumer_prefetch_reads_the_lookups_nested_in_a_consumer_queryset(self) -> None:
+        seal = PrefetchSeal(own_keys=("items-key",), model=Item, seal=_seal_as_is)
+        plan = OptimizationPlan(prefetch_path_seals={"category__items": seal}).finalize()
+
+        assert seals_consumer_prefetch(plan, self._items_beneath_category("items"))
+        assert not seals_consumer_prefetch(plan, self._items_beneath_category("properties"))
+
+    @pytest.mark.parametrize(
+        ("nested", "keys"),
+        [
+            pytest.param("items", ("items-key",), id="covered-string"),
+            pytest.param(
+                Prefetch("items", queryset=Item.objects.order_by("pk")[:2]),
+                (),
+                id="sliced-rows",
+            ),
+        ],
+    )
+    def test_path_sealed_for_a_lookup_beneath_it_is_decided_again_among_the_nested_lookups(
+        self,
+        nested: Prefetch[str] | str,
+        keys: tuple[str, ...],
+    ) -> None:
+        """A plain nested lookup leaves the path sealed; rows the hook cannot narrow win it."""
+        path = "category__items"
+        plan = OptimizationPlan(
+            prefetch_related=[Prefetch(path, queryset=Item.objects.all())],
+            planned_resolver_keys=["items-key", "nested-key"],
+            prefetch_path_resolver_keys={path: ("items-key", "nested-key")},
+            prefetch_path_seals={
+                path: PrefetchSeal(own_keys=("items-key",), model=Item, seal=_seal_as_is),
+            },
+        ).finalize()
+        queryset = self._items_beneath_category(nested).prefetch_related(f"{path}__entries")
+
+        delta_plan, _delta_qs = diff_plan_for_queryset(plan, queryset)
+
+        assert delta_plan.prefetch_related == (f"{path}__entries",)
+        assert delta_plan.planned_resolver_keys == keys
+
 
 class TestRuntimePathFromInfo:
     """``runtime_path_from_info`` reads graphql-core's ``Path.as_list``."""

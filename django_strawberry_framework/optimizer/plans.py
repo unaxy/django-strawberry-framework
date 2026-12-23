@@ -41,6 +41,7 @@ in a single pass once the walk completes.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, MutableSequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
@@ -78,7 +79,10 @@ from django_strawberry_framework.utils.connections import (
 from django_strawberry_framework.utils.querysets import resolve_order_name, selected_order
 from django_strawberry_framework.utils.relations import (
     instance_accessor,
+    is_forward_single_relation,
     is_model_class,
+    relation_bool,
+    relation_path_fields,
     respell_relation_path,
 )
 
@@ -1741,6 +1745,11 @@ def diff_plan_for_queryset(
       avoid silently stripping consumer prefetches the optimizer would
       not replace.
 
+    An optimizer entry left in place can still be one Django refuses, because the
+    queryset of a consumer ``Prefetch`` above it loads the path first
+    (``_carriers_of_loaded_paths``). That entry moves into the queryset and is
+    decided there by the same rules.
+
     ``info`` is the resolve info of the field whose plan this is; a sealed arm
     hands it to the hook.
     """
@@ -1762,6 +1771,7 @@ def diff_plan_for_queryset(
         plan.prefetch_path_seals,
         info,
         plan.hinted_below,
+        new_select,
     )
     if rerooted:
         # Ahead of the plan's own lookups, so a planned prefetch beneath a
@@ -1813,16 +1823,17 @@ def seals_consumer_prefetch(
 ) -> bool:
     """Whether reconciling ``plan`` against ``queryset`` may run a target type's hook.
 
-    True when a consumer prefetch lookup on ``queryset`` lies on a path the plan
-    seals (``prefetch_path_seals``): ``diff_plan_for_queryset`` may then seal the
-    consumer's queryset through that hook, which is consumer code and may read the
-    database, so an async caller runs the reconciliation off the event loop.
+    True when a consumer prefetch lookup on ``queryset``, or one nested in it, lies
+    on a path the plan seals (``prefetch_path_seals``): ``diff_plan_for_queryset``
+    may then seal the consumer's queryset through that hook, which is consumer code
+    and may read the database, so an async caller runs the reconciliation off the
+    event loop.
     """
     if not plan.prefetch_path_seals:
         return False
     return any(
         path == sealed or path.startswith(f"{sealed}{LOOKUP_SEP}")
-        for path in (_lookup_path(entry) for entry in queryset_prefetch_lookups(queryset))
+        for path in _prefetch_lookup_paths(queryset_prefetch_lookups(queryset))
         for sealed in plan.prefetch_path_seals
     )
 
@@ -1907,9 +1918,11 @@ def _diff_prefetch_related(
     seals: Mapping[str, PrefetchSeal],
     info: GraphQLResolveInfo[object] | None,
     hinted_below: Sequence[str],
+    joins: Sequence[str],
 ) -> tuple[list[PrefetchLookup], QuerySet[_M], frozenset[str], frozenset[str]]:
     """Reconcile optimizer ``prefetch_related`` against the queryset's existing lookups.
 
+    ``joins`` are the ``select_related`` paths the plan adds to ``queryset``.
     Returns ``(new_prefetch_list, queryset_to_apply_against, dropped_lookup_paths,
     sealed_lookup_paths)``. See ``diff_plan_for_queryset`` for the full
     reconciliation rules. Dropped lookup paths are the optimizer Prefetch entries
@@ -1983,6 +1996,40 @@ def _diff_prefetch_related(
         if keep:
             new_queryset = new_queryset.prefetch_related(*keep)
 
+    lookups = list(queryset_prefetch_lookups(new_queryset))
+    carriers = _carriers_of_loaded_paths(new_queryset, joins) if new_prefetch else {}
+    for opt_entry in tuple(new_prefetch):
+        opt_path = _lookup_path(opt_entry)
+        carrier = lookups[carriers[opt_path]] if opt_path in carriers else ""
+        if (
+            isinstance(opt_entry, str)
+            or isinstance(carrier, str)
+            or opt_entry.queryset is None
+            or carrier.queryset is None
+            or opt_path in hinted_below
+        ):
+            continue
+        new_prefetch.remove(opt_entry)
+        beneath = opt_path.removeprefix(f"{carrier.prefetch_to}{LOOKUP_SEP}")
+        entries, rows, dropped, sealed_paths = _diff_prefetch_related(
+            (Prefetch(beneath, queryset=opt_entry.queryset),),
+            carrier.queryset,
+            {beneath: seals[opt_path]} if opt_path in seals else {},
+            info,
+            (),
+            (),
+        )
+        moved = copy.copy(carrier)
+        moved.queryset = rows.prefetch_related(*entries)
+        lookups[carriers[opt_path]] = moved
+        # What ``OptimizationPlan.apply`` does for an entry of the plan's own list.
+        new_queryset = _release_select_related_to_prefetches(new_queryset, [opt_entry])
+        new_queryset = new_queryset.prefetch_related(None).prefetch_related(*lookups)
+        if dropped:
+            dropped_optimizer_paths.add(opt_path)
+        elif sealed_paths:
+            sealed_optimizer_paths.add(opt_path)
+
     if hinted_below:
         # Django refuses a queryset on a path another entry's queryset already loads.
         carried = {
@@ -2004,6 +2051,98 @@ def _diff_prefetch_related(
         frozenset(dropped_optimizer_paths),
         frozenset(sealed_optimizer_paths),
     )
+
+
+def _carriers_of_loaded_paths(
+    queryset: QuerySet[models.Model],
+    joins: Sequence[str],
+) -> dict[str, int]:
+    """Return each path ``queryset``'s lookups load, with the position of the lookup that does.
+
+    ``prefetch_related_objects`` moves the lookups of a ``Prefetch`` queryset into the list it
+    is running, and refuses a later ``Prefetch`` carrying a queryset for a path it has done.
+    It cannot be asked which those are, so its rule is followed here: a relation already on
+    its row is not done, and the lookups of a ``Prefetch`` onto it never run. One is on its
+    row when the queryset that loads the row joins it (``joins`` are those the plan adds to
+    ``queryset``), when an earlier lookup loaded it for the same row, when it leads back to
+    the row's parent, and, on a row fetched over a one-to-one or a reverse foreign key, when
+    that queryset's own lookups load it: Django evaluates the queryset, lookups included, to
+    point its rows at their parents. The lookups are read, not the rows: a relation an
+    earlier lookup loaded for some of the rows only counts as on them all.
+    """
+    carriers: dict[str, int] = {}
+    wildcard: set[tuple[object, ...]] = set()
+
+    def reached(fields: Sequence[object], own: int = 0) -> tuple[object, ...]:
+        # A hop back ends on the parent's row, whose relations are the parent's. A reverse
+        # foreign key among the first ``own`` hops kept the parent its own lookups loaded.
+        row: list[object] = []
+        for index, hop in enumerate(fields):
+            link = row[-1] if row else None
+            back = relation_bool(link, "one_to_one") or (
+                index > own and relation_bool(link, "one_to_many")
+            )
+            if back and read_attr(link, "remote_field", None) == hop:
+                _ = row.pop()
+            else:
+                row.append(hop)
+        return tuple(row)
+
+    def run(position: int, entry: PrefetchLookup, prefix: str) -> None:
+        hops = f"{prefix}{_lookup_path(entry)}".split(LOOKUP_SEP)
+        own = prefix.count(LOOKUP_SEP)
+        for end in range(own + 1, len(hops) + 1):
+            path = LOOKUP_SEP.join(hops[:end])
+            fields = relation_path_fields(queryset.model, path, source="accessor")
+            row = reached(fields, own)
+            if (
+                row[:-1] in wildcard
+                and is_forward_single_relation(row[-1])
+                and _select_related_descend(
+                    row[-1],
+                    restricted=False,
+                    requested={},
+                    select_mask={},
+                )
+            ):
+                wildcard.add(row)
+            # A path past a ``to_attr``, which no planned path crosses, has no ``fields``: ``()``.
+            # Django looks for a many-to-many's rows under its accessor and keeps them under
+            # its query name, so rows with two names there are fetched again.
+            refetched = any(
+                relation_bool(hop, "many_to_many")
+                and instance_accessor(hop) != read_attr(hop, "name", None)
+                for hop in row
+            )
+            if path in carriers or row in wildcard or (row in held and not refetched):
+                continue
+            carriers[path] = position
+            held.add(row)
+            inner = None if isinstance(entry, str) or end < len(hops) else entry.queryset
+            if inner is None:
+                continue
+            nested = queryset_prefetch_lookups(inner)
+            held.update(
+                (*row, *reached(relation_path_fields(inner.model, joined, source="query")))
+                for joined in _flatten_select_related(inner.query.select_related)
+            )
+            wildcard.update({row} if inner.query.select_related is True else ())
+            if any(relation_bool(fields[-1], kind) for kind in ("one_to_one", "one_to_many")):
+                for own_path in _prefetch_lookup_paths(nested):
+                    below = relation_path_fields(inner.model, own_path, source="accessor")
+                    held.update(
+                        (*row, *reached(below[:stop])) for stop in range(1, len(below) + 1)
+                    )
+            for lookup in nested:
+                run(position, lookup, f"{path}{LOOKUP_SEP}")
+
+    held = {
+        reached(relation_path_fields(queryset.model, path, source="query"))
+        for path in (*_flatten_select_related(queryset.query.select_related), *joins)
+    } | {()}
+    for position, entry in enumerate(queryset_prefetch_lookups(queryset)):
+        run(position, entry, "")
+    return carriers
 
 
 def _sealed_consumer_prefetch(

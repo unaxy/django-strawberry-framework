@@ -1064,24 +1064,39 @@ def respell_relation_path(
     ``GenericForeignKey``), or is a hidden reverse relation without an
     accessor; a caller compares such a path as written.
     """
-    current = model
     hops: list[str] = []
-    for part in path.split(LOOKUP_SEP):
-        field = _relation_spelled(current, part, source)
-        if field is None or not getattr(field, "is_relation", False):
-            return None
-        related: object = getattr(field, "related_model", None)
-        if not is_model_class(related):
-            return None
-        if isinstance(field, ForeignObjectRel):
-            spelled: object = field.name if source == "accessor" else field.get_accessor_name()
-        else:
-            spelled = part
+    for field in relation_path_fields(model, path, source=source):
+        spelled: object = (
+            field.get_accessor_name()
+            if source == "query" and isinstance(field, ForeignObjectRel)
+            else relation_name(field, "name")
+        )
         if type(spelled) is not str:
             return None
         hops.append(spelled)
-        current = related
-    return LOOKUP_SEP.join(hops)
+    return LOOKUP_SEP.join(hops) or None
+
+
+def relation_path_fields(
+    model: type[models.Model],
+    path: str,
+    *,
+    source: RelationSpelling,
+) -> tuple[object, ...]:
+    """Return the relation each hop of the lookup ``path`` from ``model`` names.
+
+    Empty when a hop names no relation to a model in ``source`` spelling
+    (``_relation_spelled``).
+    """
+    fields: list[object] = []
+    for part in path.split(LOOKUP_SEP):
+        field = _relation_spelled(model, part, source)
+        related: object = getattr(field, "related_model", None)
+        if not getattr(field, "is_relation", False) or not is_model_class(related):
+            return ()
+        fields.append(field)
+        model = related
+    return tuple(fields)
 
 
 def is_stored_column(field: object) -> TypeGuard[ConcreteField]:

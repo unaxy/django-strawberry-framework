@@ -24372,11 +24372,13 @@ def _owned_prefetch_schema(
     loans: Callable[[QuerySet[models.Loan]], QuerySet[models.Loan]] | None = None,
     books: Callable[[QuerySet[models.Book]], QuerySet[models.Book]] | None = None,
     genres: Callable[[QuerySet[models.Genre]], QuerySet[models.Genre]] | None = None,
+    shelves: Callable[[QuerySet[models.Shelf]], QuerySet[models.Shelf]] | None = None,
     editions: Callable[[QuerySet[models.Edition]], QuerySet[models.Edition]] | None = None,
     patron_hints: Mapping[str, OptimizerHint] | None = None,
     card_hints: Mapping[str, OptimizerHint] | None = None,
     loan_hints: Mapping[str, OptimizerHint] | None = None,
     book_hints: Mapping[str, OptimizerHint] | None = None,
+    roots: Mapping[str, Callable[[], QuerySet[Model]]] | None = None,
     optimizer: bool = True,
     strictness: str = "off",
 ) -> strawberry.Schema:
@@ -24388,7 +24390,8 @@ def _owned_prefetch_schema(
     a root list or a planned prefetch child, the hook shapes the queryset the
     optimizer receives, so a ``Prefetch`` it adds is the consumer's own.
     ``patron_hints``, ``card_hints``, ``loan_hints`` and ``book_hints`` are those types'
-    ``Meta.optimizer_hints`` when passed.
+    ``Meta.optimizer_hints`` when passed. ``roots`` are the querysets the resolvers of
+    the ``patrons``, ``loans`` and ``books`` root lists return, for those that have one.
     ``shout`` reads an annotation a consumer queryset may carry. ``optimizer=False``
     builds the same schema with no optimizer: the reference every answer below is
     held to.
@@ -24472,10 +24475,35 @@ def _owned_prefetch_schema(
             if loan_hints is not None:
                 optimizer_hints = loan_hints
 
+    class OwnedBranchType(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name")
+            name = "OwnedBranchType"
+
+    assert registry.get(models.Branch) is OwnedBranchType
+
     class OwnedShelfType(DjangoType):
+        if shelves is not None:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Shelf],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Shelf]:
+                assert shelves is not None
+                return shelves(queryset)
+
         class Meta:
             model = models.Shelf
-            fields = ("id", "code")
+            fields = (
+                "id",
+                "code",
+                "branch",
+                "books",
+            )
             name = "OwnedShelfType"
 
     assert registry.get(models.Shelf) is OwnedShelfType
@@ -24560,12 +24588,31 @@ def _owned_prefetch_schema(
             fields = ("isbn_13", "imprint", "publisher_2")
             name = "OwnedEditionType"
 
+    def _resolver(name: str) -> Callable[[object, object], QuerySet[Model]] | None:
+        rows = None if roots is None else roots.get(name)
+        if rows is None:
+            return None
+
+        def _resolve(_root: object, _info: object) -> QuerySet[Model]:
+            return rows()
+
+        return _resolve
+
     @strawberry.type
     class Query:
-        all_patrons: list[OwnedPatronType] = DjangoListField(OwnedPatronType)
+        all_patrons: list[OwnedPatronType] = DjangoListField(
+            OwnedPatronType,
+            resolver=_resolver("patrons"),
+        )
         all_cards: list[OwnedCardType] = DjangoListField(OwnedCardType)
-        all_loans: list[OwnedLoanType] = DjangoListField(OwnedLoanType)
-        all_books: list[OwnedBookType] = DjangoListField(OwnedBookType)
+        all_loans: list[OwnedLoanType] = DjangoListField(
+            OwnedLoanType,
+            resolver=_resolver("loans"),
+        )
+        all_books: list[OwnedBookType] = DjangoListField(
+            OwnedBookType,
+            resolver=_resolver("books"),
+        )
         all_editions: list[OwnedEditionType] = DjangoListField(OwnedEditionType)
 
     finalize_django_types()
@@ -26551,6 +26598,7 @@ _HIDDEN_ROW = {
     "loans": '"note": "hidden"',
     "cards": '"barcode": "hidden"',
     "books": '"title": "hidden"',
+    "genres": '"name": "hidden"',
 }
 
 _CARD_LOANS_DOCUMENT = "{ allCards { barcode patron { name loans { note } } } }"
@@ -26988,6 +27036,558 @@ def test_library_lookup_a_models_own_manager_adds_meets_the_targets_hook(
 
     assert payload == reference, (payload, reference)
     assert _HIDDEN_ROW["books"] not in json.dumps(payload), payload
+
+
+class _NestedLoad(NamedTuple):
+    """A root queryset, the type that hides rows, and what each request reads.
+
+    A ``Prefetch`` on the queryset prefetches, in its own queryset, a relation the document
+    selects beneath it.
+    """
+
+    document: str
+    root: str
+    queryset: Callable[[], QuerySet[Model]]
+    reads: dict[str, int]
+    target: str = "loans"
+
+
+def _nested_card(*lookups: str | Prefetch[str]) -> Prefetch[str]:
+    """A consumer's ``Prefetch`` onto ``card`` whose queryset prefetches ``lookups``."""
+    return Prefetch("card", queryset=models.MembershipCard.objects.prefetch_related(*lookups))
+
+
+def _nested_shelf(*lookups: str | Prefetch[str]) -> Prefetch[str]:
+    """A consumer's ``Prefetch`` onto ``shelf`` whose queryset prefetches ``lookups``."""
+    return Prefetch("shelf", queryset=models.Shelf.objects.prefetch_related(*lookups))
+
+
+def _nested_book(*lookups: str | Prefetch[str], joined: bool = False) -> Prefetch[str]:
+    """A consumer's ``Prefetch`` onto ``book`` prefetching ``lookups``, ``joined`` to every key."""
+    queryset = models.Book.objects.prefetch_related(*lookups)
+    return Prefetch("book", queryset=_joined_to_every_key(queryset) if joined else queryset)
+
+
+def _some_loans(lookup: str) -> Prefetch[str]:
+    """A consumer's ``Prefetch`` that leaves the loan ``n1`` out of ``lookup``'s rows."""
+    return Prefetch(lookup, queryset=models.Loan.objects.exclude(note="n1").order_by("pk"))
+
+
+def _some_books() -> Prefetch[str]:
+    """A consumer's ``Prefetch`` that leaves the hidden book out."""
+    return Prefetch("books", queryset=models.Book.objects.exclude(title="hidden"))
+
+
+def _loans_with(*lookups: str | Prefetch[str]) -> Callable[[], QuerySet[Model]]:
+    """A resolver's loans, prefetching ``lookups``."""
+    return lambda: models.Loan.objects.order_by("pk").prefetch_related(*lookups)
+
+
+def _patrons_with(*lookups: str | Prefetch[str]) -> Callable[[], QuerySet[Model]]:
+    """A resolver's patrons, prefetching ``lookups``."""
+    return lambda: models.Patron.objects.order_by("pk").prefetch_related(*lookups)
+
+
+def _books_with(*lookups: str | Prefetch[str]) -> Callable[[], QuerySet[Model]]:
+    """A resolver's books, prefetching ``lookups``."""
+    return lambda: models.Book.objects.order_by("pk").prefetch_related(*lookups)
+
+
+_BOOK_LOANS_DOCUMENT = "{ allLoans { note book { title loans { note patron { name } } } } }"
+_BOOK_GENRES_DOCUMENT = "{ allLoans { note book { title genres { name } } } }"
+_LOAN_SHELF_DOCUMENT = "{ allLoans { note book { shelf { code books { title } } } } }"
+_BOOK_SHELF_DOCUMENT = "{ allBooks { shelf { code books { title loans { note } } } } }"
+_CARD_LOANS_BACK_DOCUMENT = "{ allPatrons { name card { patron { loans { note } } } } }"
+
+_NESTED_LOADS = {
+    "string": _NestedLoad(
+        _BOOK_LOANS_DOCUMENT,
+        "loans",
+        _loans_with(_nested_book("loans")),
+        {"library_loan": 2, "library_book": 1, "library_patron": 0},
+    ),
+    "prefetch": _NestedLoad(
+        "{ allLoans { note book { title loans { note } } } }",
+        "loans",
+        _loans_with(_nested_book(_some_loans("loans"))),
+        {"library_loan": 2, "library_book": 1},
+    ),
+    "prefetch-and-below": _NestedLoad(
+        _BOOK_LOANS_DOCUMENT,
+        "loans",
+        _loans_with(_nested_book(_some_loans("loans"), "loans__patron")),
+        {"library_loan": 2, "library_book": 1, "library_patron": 1},
+    ),
+    "many-to-many": _NestedLoad(
+        _BOOK_GENRES_DOCUMENT,
+        "loans",
+        _loans_with(_nested_book("genres")),
+        {"library_loan": 1, "library_book": 1, "library_genre": 1},
+        target="genres",
+    ),
+    "many-to-many-beside-joined-keys": _NestedLoad(
+        _BOOK_GENRES_DOCUMENT,
+        "loans",
+        _loans_with(_nested_book("genres", joined=True)),
+        {"library_loan": 1, "library_book": 1, "library_genre": 1},
+        target="genres",
+    ),
+    "under-joined-keys-of-the-root": _NestedLoad(
+        _BOOK_LOANS_DOCUMENT,
+        "loans",
+        lambda: _joined_to_every_key(
+            models.Loan.objects.order_by("pk").prefetch_related(_nested_book("loans")),
+        ),
+        {"library_loan": 2, "library_book": 1, "library_patron": 0},
+    ),
+    "two-keys-down": _NestedLoad(
+        "{ allLoans { note book { shelf { code books { title loans { note } } } } } }",
+        "loans",
+        _loans_with(_nested_book(_nested_shelf("books"))),
+        {"library_loan": 2, "library_book": 2, "library_shelf": 1},
+    ),
+    "after-loans-with-books-of-their-own": _NestedLoad(
+        _BOOK_SHELF_DOCUMENT,
+        "books",
+        _books_with(
+            Prefetch("loans", queryset=models.Loan.objects.prefetch_related("book__shelf")),
+            _nested_shelf("books"),
+        ),
+        {"library_shelf": 2},
+    ),
+    "back-to-the-parent": _NestedLoad(
+        _CARD_LOANS_BACK_DOCUMENT,
+        "patrons",
+        _patrons_with(_nested_card("patron__loans")),
+        {"library_patron": 2, "library_membershipcard": 1, "library_loan": 2},
+    ),
+    "back-to-the-parent-prefetch": _NestedLoad(
+        _CARD_LOANS_BACK_DOCUMENT,
+        "patrons",
+        _patrons_with(_nested_card(_some_loans("patron__loans"))),
+        {"library_patron": 2, "library_membershipcard": 1, "library_loan": 2},
+    ),
+}
+
+
+def _nested_load_schema(
+    case: _NestedLoad,
+    *,
+    hooked: bool = False,
+    optimizer: bool = True,
+    strictness: str = "raise",
+) -> strawberry.Schema:
+    """``case``'s schema; ``hooked`` hides rows of its target through the type's hook."""
+    return _owned_prefetch_schema(
+        roots={case.root: case.queryset},
+        loans=_without_hidden("note") if hooked and case.target == "loans" else None,
+        genres=_without_hidden("name") if hooked and case.target == "genres" else None,
+        optimizer=optimizer,
+        strictness=strictness,
+    )
+
+
+def _seed_nested_loads() -> None:
+    """``_seed_filled_first`` with a visible and a hidden genre on the first book."""
+    _seed_filled_first()
+    models.Book.objects.get(title="b0").genres.set(
+        [models.Genre.objects.create(name=name) for name in ("g0", "hidden")],
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+@pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
+def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(
+    route: str,
+    *,
+    hooked: bool,
+) -> None:
+    """The rows loaded inside a consumer's ``Prefetch`` answer, through the target's hook."""
+    _seed_nested_loads()
+    case = _NESTED_LOADS[route]
+
+    payload, sql = _post_owned(case.document, lambda: _nested_load_schema(case, hooked=hooked))
+    reference, _reference_sql = _post_owned(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    hidden = _HIDDEN_ROW[case.target]
+    assert (hidden in json.dumps(payload)) is not hooked, payload
+    assert table_reads(sql, *case.reads) == case.reads, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+@pytest.mark.parametrize("route", ["back-to-the-parent", "prefetch", "string"])
+async def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows_on_async(
+    route: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    hooked: bool,
+) -> None:
+    """The async view serves the same rows."""
+    await sync_to_async(_seed_nested_loads)()
+    case = _NESTED_LOADS[route]
+
+    payload, _sql = await _post_owned_async(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked),
+        record_compiled_sql,
+    )
+    reference, _reference_sql = await sync_to_async(_post_owned)(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+
+
+@pytest.mark.django_db
+def test_library_relation_a_hook_prefetch_queryset_loads_keeps_its_rows() -> None:
+    """The loan hook's book lookup loads the genres the plan prefetches on the loans child."""
+    _seed_nested_loads()
+    document = "{ allPatrons { name loans { note book { title genres { name } } } } }"
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            loans=lambda queryset: queryset.prefetch_related(_nested_book("genres")),
+            genres=_without_hidden("name"),
+            optimizer=optimizer,
+            strictness="raise",
+        )
+
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_genre") == 1, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_unplanned(
+    *,
+    hooked: bool,
+) -> None:
+    """A nested ``Prefetch`` keeps its rows; a relation beneath them it does not load is lazy."""
+    _seed_nested_loads()
+    case = _NESTED_LOADS["prefetch"]._replace(document=_BOOK_LOANS_DOCUMENT)
+
+    payload, _sql = _post_owned(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked, strictness="off"),
+    )
+    strict, _strict_sql = _post_owned(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked),
+    )
+    reference, _reference_sql = _post_owned(
+        case.document,
+        lambda: _nested_load_schema(case, hooked=hooked, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert strict.get("errors") is not None, strict
+
+
+#: Django skips a ``Prefetch`` whose relation is on the row already, with the lookups in it.
+_SKIPPED_LOADS = {
+    "own-join": _NestedLoad(
+        _BOOK_LOANS_DOCUMENT,
+        "loans",
+        lambda: (
+            models.Loan.objects.order_by("pk")
+            .select_related("book")
+            .prefetch_related(_nested_book(_some_loans("loans")))
+        ),
+        {"library_loan": 2, "library_book": 0, "library_patron": 0},
+    ),
+    "inner-join": _NestedLoad(
+        "{ allLoans { patron { card { patron { loans { note book { title } } } } } } }",
+        "loans",
+        _loans_with(
+            Prefetch(
+                "patron",
+                queryset=models.Patron.objects.select_related("card").prefetch_related(
+                    _nested_card(_some_loans("patron__loans")),
+                ),
+            ),
+        ),
+        {"library_loan": 2, "library_membershipcard": 0, "library_book": 0},
+    ),
+    "inner-joined-keys": _NestedLoad(
+        _LOAN_SHELF_DOCUMENT,
+        "loans",
+        _loans_with(_nested_book(_nested_shelf(_some_books()), joined=True)),
+        {"library_loan": 1, "library_book": 2, "library_shelf": 0},
+    ),
+    "loaded-on-the-parents-own-row": _NestedLoad(
+        _BOOK_SHELF_DOCUMENT,
+        "books",
+        _books_with("loans__book__shelf", _nested_shelf(_some_books())),
+        {"library_book": 2, "library_shelf": 1, "library_loan": 2},
+    ),
+    "loaded-on-an-attribute": _NestedLoad(
+        _LOAN_SHELF_DOCUMENT,
+        "loans",
+        _loans_with(
+            Prefetch(
+                "book",
+                queryset=_joined_to_every_key(
+                    models.Book.objects.prefetch_related("shelf__books"),
+                ),
+                to_attr="kept_book",
+            ),
+        ),
+        {"library_loan": 1, "library_book": 3, "library_shelf": 0},
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", sorted(_SKIPPED_LOADS))
+def test_library_nested_lookup_django_skips_leaves_the_planned_batch(route: str) -> None:
+    """The plan's own batch answers where Django never runs the consumer's nested lookup."""
+    _seed_nested_loads()
+    case = _SKIPPED_LOADS[route]
+
+    payload, sql = _post_owned(case.document, lambda: _nested_load_schema(case))
+    reference, _reference_sql = _post_owned(
+        case.document,
+        lambda: _nested_load_schema(case, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *case.reads) == case.reads, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("nested", ["prefetch", "string-beneath"])
+def test_library_nested_lookup_django_skips_on_a_joined_hooked_key_leaves_the_plan(
+    nested: str,
+) -> None:
+    """The books' own JOIN holds the shelf: its rows meet the hook, its branch key is planned."""
+    _seed_nested_loads()
+
+    def _loans() -> QuerySet[Model]:
+        lookup = (
+            Prefetch("shelf", queryset=models.Shelf.objects.all())
+            if nested == "prefetch"
+            else "shelf__branch"
+        )
+        books = models.Book.objects.select_related("shelf").prefetch_related(lookup)
+        return models.Loan.objects.order_by("pk").prefetch_related(
+            Prefetch("book", queryset=books),
+        )
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            roots={"loans": _loans},
+            shelves=_without_hidden("code"),
+            optimizer=optimizer,
+            strictness="raise",
+        )
+
+    document = "{ allLoans { note book { shelf { code branch { id } } } } }"
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    # The hook is met once per loan, three in all; a selected branch id is the shelf's key.
+    branches = {"prefetch": 0, "string-beneath": 1}[nested]
+    reads = {
+        "library_loan": 1,
+        "library_book": 1,
+        "library_shelf": 3,
+        "library_branch": branches,
+    }
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+def test_library_nested_lookup_django_skips_on_a_key_the_plan_joins_leaves_the_batch() -> None:
+    """The profile's planned genre JOIN is on the row the patron's profile leads back to."""
+    _seed_nested_loads()
+    genre = models.Genre.objects.get(name="g0")
+    shelf = models.Shelf.objects.get()
+    _ = models.CirculationDesk.objects.create(name="Front", branch=shelf.branch, shelf=shelf)
+    _ = models.PatronProfile.objects.create(
+        patron=models.Patron.objects.get(name="Ada"),
+        favorite_genre=genre,
+    )
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        class JoinedDeskType(DjangoType):
+            class Meta:
+                model = models.CirculationDesk
+                fields = ("name",)
+                name = "JoinedDeskType"
+
+        class JoinedGenreType(DjangoType):
+            class Meta:
+                model = models.Genre
+                fields = ("name", "circulation_desks")
+                name = "JoinedGenreType"
+
+        class JoinedPatronType(DjangoType):
+            class Meta:
+                model = models.Patron
+                fields = ("name", "profile")
+                name = "JoinedPatronType"
+
+        class JoinedProfileType(DjangoType):
+            class Meta:
+                model = models.PatronProfile
+                fields = ("patron", "favorite_genre")
+                name = "JoinedProfileType"
+
+        def _profiles(_root: object, _info: object) -> QuerySet[models.PatronProfile]:
+            desks = Prefetch("circulation_desks", queryset=models.CirculationDesk.objects.all())
+            return models.PatronProfile.objects.prefetch_related(
+                Prefetch(
+                    "patron__profile__favorite_genre",
+                    queryset=models.Genre.objects.prefetch_related(desks),
+                ),
+            )
+
+        @strawberry.type
+        class Query:
+            all_profiles: list[JoinedProfileType] = DjangoListField(
+                JoinedProfileType,
+                resolver=_profiles,
+            )
+
+        assert registry.get(models.CirculationDesk) is JoinedDeskType
+        assert registry.get(models.Genre) is JoinedGenreType
+        assert registry.get(models.Patron) is JoinedPatronType
+        finalize_django_types()
+        extension = DjangoOptimizerExtension(strictness="raise")
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension] if optimizer else [],
+        )
+
+    document = (
+        "{ allProfiles { patron { profile { favoriteGenre { circulationDesks { name } } } } "
+        "favoriteGenre { name } } }"
+    )
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    reads = {"library_patronprofile": 1, "library_genre": 0, "library_circulationdesk": 1}
+    assert table_reads(sql, *reads) == reads, sql
+    assert len(sql) == 2, sql
+
+
+@pytest.mark.django_db
+def test_library_reverse_many_to_many_without_a_related_name_keeps_a_nested_lookups_rows() -> None:
+    """Django fetches ``venuesponsor_set`` again under the badge's one-to-one; the rows answer."""
+    venue = models.Venue.objects.create(name="Hall")
+    _ = models.VenueBadge.objects.create(code="gold", venue=venue)
+    models.VenueSponsor.objects.create(name="Acme").venues.add(venue)
+    document = "{ allBadges { code venue { venuesponsor { name } } } }"
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        class NestedSponsorType(DjangoType):
+            class Meta:
+                model = models.VenueSponsor
+                fields = ("name",)
+                name = "NestedSponsorType"
+
+        class NestedVenueType(DjangoType):
+            class Meta:
+                model = models.Venue
+                fields = ("name", "venuesponsor")
+                name = "NestedVenueType"
+
+        class NestedBadgeType(DjangoType):
+            class Meta:
+                model = models.VenueBadge
+                fields = ("code", "venue")
+                name = "NestedBadgeType"
+
+        def _badges(_root: object, _info: object) -> QuerySet[models.VenueBadge]:
+            venues = models.Venue.objects.prefetch_related("venuesponsor_set")
+            return models.VenueBadge.objects.prefetch_related(Prefetch("venue", queryset=venues))
+
+        @strawberry.type
+        class Query:
+            all_badges: list[NestedBadgeType] = DjangoListField(NestedBadgeType, resolver=_badges)
+
+        assert registry.get(models.VenueSponsor) is NestedSponsorType
+        assert registry.get(models.Venue) is NestedVenueType
+        finalize_django_types()
+        extension = DjangoOptimizerExtension(strictness="raise")
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension] if optimizer else [],
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("data") == {
+        "allBadges": [{"code": "gold", "venue": {"venuesponsor": [{"name": "Acme"}]}}],
+    }
+
+
+def _visible_card_hint() -> dict[str, OptimizerHint]:
+    """A book's hint for its loans' patrons' cards, without the hidden one."""
+    return _below_hint(
+        "loans__patron__card",
+        models.MembershipCard.objects.exclude(barcode="hidden"),
+    )
+
+
+@pytest.mark.django_db
+def test_library_hint_on_a_path_the_relations_hook_loads_keeps_the_hinted_rows() -> None:
+    """The loan hook's nested ``Prefetch`` loads the cards; the hint's queryset supplies them."""
+    _seed_nested_loads()
+
+    payload, _sql = _post_owned(
+        "{ allBooks { title loans { note patron { name card { barcode } } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.prefetch_related(_nested_patron("card")),
+            book_hints=_visible_card_hint(),
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert '"barcode": "' in json.dumps(payload), payload
+    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+def test_library_hint_on_a_path_a_consumer_prefetch_queryset_loads_keeps_the_consumers_rows() -> (
+    None
+):
+    """Below a relation with no hook, the rows nested in the resolver's ``Prefetch`` answer."""
+    _seed_nested_loads()
+
+    payload, _sql = _post_owned(
+        "{ allLoans { note book { loans { note patron { name card { barcode } } } } } }",
+        lambda: _owned_prefetch_schema(
+            roots={"loans": _loans_with(_nested_book("loans__patron__card"))},
+            book_hints=_visible_card_hint(),
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _HIDDEN_ROW["cards"] in json.dumps(payload), payload
 
 
 class _OwnRowIterable(ModelIterable[models.Book]):
