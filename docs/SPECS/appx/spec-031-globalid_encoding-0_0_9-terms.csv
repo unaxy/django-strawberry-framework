@@ -1,5 +1,5 @@
 term,anchor,notes
-Relay Node integration,relay-node-integration,Shipped 0.0.5 foundation this card extends; its id: GlobalID! payload is model-label-anchored by default
+Relay Node integration,relay-node-integration,Shipped 0.0.5 foundation this card extends; its GlobalID payload is model-label-anchored by default
 DjangoType,djangotype,The type whose rows emit the GlobalID; carries the Meta.globalid_strategy key
 Meta.interfaces,metainterfaces,Declares relay.Node; gates Meta.globalid_strategy to Relay-Node-shaped types
 Meta.model,metamodel,model._meta.label_lower is the model-strategy payload (products.item)
@@ -9,8 +9,8 @@ Meta.connection,metaconnection,spec-030 key-stored-on-definition pattern Meta.gl
 ConfigurationError,configurationerror,Raised for unknown/malformed strategy values and unresolvable decode labels
 finalize_django_types,finalize_django_types,Phase 2.5 injects the strategy-parameterized resolve_typename default
 Definition-order independence,definition-order-independence,Collection-then-finalize split the resolve_typename injection rides on
-get_queryset visibility hook,get_queryset-visibility-hook,Decode dispatch routes through resolve_node which honors get_queryset
-SyncMisuseError,syncmisuseerror,Sync-branch async-get_queryset marker inherited by the decode dispatch unchanged
+get_queryset visibility hook,get_queryset-visibility-hook,The refetch after a decode reads through resolve_nodes (or for a single id a type's own resolve_node override); the resolve_nodes default honors get_queryset
+SyncMisuseError,syncmisuseerror,Sync-branch async-get_queryset marker raised by the refetch that follows a decode; the decode itself runs no hook
 DjangoConnectionField,djangoconnectionfield,DONE-030 connection field; edges{node{id}} pick up the model-label payload via the same seam
 DjangoConnection,djangoconnection,Generic Relay connection base class; nodes emit GlobalIDs through the shared resolve_typename seam
 DjangoNodeField,djangonodefield,Root single-node lookup (DONE-032-0.0.9); first consumer of decode_global_id
@@ -21,12 +21,12 @@ DjangoOptimizerExtension,djangooptimizerextension,Projects the pk as connector c
 FK-id elision,fk-id-elision,Reads the FK id off the parent into the node_id slot; type-name slot untouched
 Relation handling,relation-handling,Relation id round-trip; the two-attempt fail-loud message shape reused by decode
 RelatedFilter,relatedfilter,Cross-relation filter traversal; its expanded child filters share the GlobalID type_name validation that Decision 13 makes strategy-aware
-Scalar field conversion,scalar-field-conversion,Maps an auto-pk to GlobalID when relay.Node is declared; this card changes the payload not the converter row
+Scalar field conversion,scalar-field-conversion,Maps a plain type's auto-pk to int; on a Relay-Node-shaped type that annotation is suppressed and the interface supplies the id whose payload this card changes
 Multi-database cooperation,multi-database-cooperation,FK-id elision router.db_for_read stub-routing is the multi-DB analogue of model-label-to-model routing
 BigInt scalar,bigint-scalar,A BigAutoField pk stringifies into the node_id slot; PositiveBigIntegerField 0.0.6 breaking-wire-format precedent
-apply_cascade_permissions,apply_cascade_permissions,0.0.10 permissions; a decoded id resolves through resolve_node which honors get_queryset
-Schema introspection management command,schema-introspection-management-command,inspect_django_type reports the GlobalID! row; unaffected by the payload change
+apply_cascade_permissions,apply_cascade_permissions,0.0.10 permissions; a decoded id is refetched through resolve_nodes whose default honors get_queryset
+Schema introspection management command,schema-introspection-management-command,inspect_django_type reports the interface-supplied ID! row (GlobalID! for a --schema built with relay_use_legacy_global_id); unaffected by the payload change
 Cross-subsystem invariants,cross-subsystem-invariants,1.0.0 freeze rule; the breaking model default lands before the freeze
-strawberry_config,strawberry_config,Scalar-map factory every example schema passes to strawberry.Schema(...)
+strawberry_config,strawberry_config,StrawberryConfig factory carrying the package's scalar map; the fakeshop project schema passes its result to DjangoSchema(...) and a consumer NameConverter passed through it renames the type names the type strategy emits
 Meta.globalid_strategy,metaglobalid_strategy,Relay-Node-gated Meta key selecting the per-type encode strategy (model/type/type+model/callable)
 RELAY_GLOBALID_STRATEGY,relay_globalid_strategy,Schema-wide default GlobalID strategy setting; Meta.globalid_strategy then setting then model precedence

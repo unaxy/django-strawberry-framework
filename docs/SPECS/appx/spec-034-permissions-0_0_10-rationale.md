@@ -43,7 +43,7 @@ The card says "`django_strawberry_framework/permissions.py` or a `permissions/` 
 
 ### Alternatives considered (and rejected)
 
-**`permissions/` package now, anticipating growth.** Rejected: the same speculative-structure mistake [`START.md`][start] records for `conf.py` pre-population ("add a settings key only when the feature that needs it lands" generalizes); renames later are cheap (`git mv` + import sweep) and may never be needed.
+**`permissions/` package now, anticipating growth.** Rejected: the same speculative structure [`AGENTS.md`][agents] forbids for settings keys ("add a settings key only when the feature that needs it lands" generalizes); renames later are cheap (`git mv` + import sweep) and may never be needed.
 
 ## Decision 4 — Public surface and naming: `apply_cascade_permissions` + `aapply_cascade_permissions`, exported from the package root
 
@@ -203,9 +203,9 @@ Each item names the shipped answer and the fallback if it proves wrong.
 <!-- LINK DEFINITIONS -->
 
 <!-- Root -->
+[agents]: ../../../AGENTS.md
 [goal]: ../../../GOAL.md
 [kanban]: ../../../KANBAN.md
-[start]: ../../../START.md
 
 <!-- docs/ -->
 [glossary-aggregateset]: ../../GLOSSARY.md#aggregateset

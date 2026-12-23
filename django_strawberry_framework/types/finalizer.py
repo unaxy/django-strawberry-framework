@@ -19,7 +19,7 @@ decoration touches a consumer-facing class:
 - Phase 2.5: ``apply_interfaces`` injects ``Meta.interfaces`` entries into
   ``cls.__bases__``; types that resolve to ``relay.Node`` (either via
   ``Meta.interfaces`` or direct inheritance) are gated against composite
-  primary keys and receive the four ``resolve_*`` defaults Strawberry's Relay
+  primary keys and receive the three ``resolve_*`` defaults Strawberry's Relay
   interface expects. ``_synthesize_relation_connections`` then attaches the
   ``<field>_connection`` siblings for eligible many-side relations per
   ``Meta.relation_shapes`` (spec-032 Decision 6). Phase 2.5 binds write declarations
@@ -564,7 +564,8 @@ def _synthesize_relation_connections() -> None:
 
     The Phase-2.5 relation-as-Connection step (spec-032 Decisions 6/7): for
     every not-yet-finalized Relay-Node-shaped type, each selected many-side
-    relation (reverse FK, forward / reverse M2M - ``FieldMeta.is_many_side``,
+    relation (reverse FK, forward / reverse M2M, ``GenericRelation`` -
+    ``FieldMeta.is_many_side``,
     the same classifier the generated list resolvers key on) whose target type
     is also Relay-Node-shaped gets a ``<field>_connection`` sibling (rendered
     ``<field>Connection`` by Strawberry's camel-casing) per the resolved shape

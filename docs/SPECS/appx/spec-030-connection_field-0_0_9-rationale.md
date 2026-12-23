@@ -13,8 +13,8 @@ Spec: [Decision 1 — Spec filename and canonical naming][spec-030-d1].
 
 ### Alternatives considered (and rejected)
 
-- **Honor the card body verbatim with `docs/spec-connection.md`.** Rejected: unnumbered against its card, breaks the structured-filename convention, would not sort alongside its siblings.
-- **Topic slug `connection` or `relay_connection`.** Rejected: `connection` is too terse to disambiguate from the future `relay.py` Root-Node work; `relay_connection` over-claims the Relay-Root surface this card scopes out ([Decision 2](#decision-2--card-scope-boundary-against-the-sibling-relay-cards)).
+- **An unnumbered `docs/spec-connection.md`.** Rejected: unnumbered against its card, breaks the structured-filename convention, would not sort alongside its siblings.
+- **Topic slug `connection` or `relay_connection`.** Rejected: `connection` is too terse to disambiguate from the `relay.py` Root-Node surface; `relay_connection` over-claims the Relay-Root surface this card scopes out ([Decision 2](#decision-2--card-scope-boundary-against-the-sibling-relay-cards)).
 
 ## Decision 2 — Card-scope boundary against the sibling Relay cards
 
@@ -49,7 +49,7 @@ Spec: [Decision 4 — `DjangoConnection[T]` base plus per-target concrete connec
 
 ### Justification
 
-- Concrete-per-shape connection classes are exactly `strawberry-django`'s `ListConnectionWithTotalCount` pattern — the proven place to add `total_count` and override `resolve_connection` without disturbing cursor mechanics.
+- `strawberry-django`'s generic `DjangoListConnection` proves that a `relay.ListConnection` subclass is the place to add `total_count` and override `resolve_connection` without disturbing cursor mechanics; one concrete class per node type is what lets this package make `totalCount` a per-type opt-in.
 - Selection-gating avoids an unconditional count query when a client selects only `edges` / `pageInfo`; instance-attachment avoids the fragility of context keying under aliasing.
 
 ### Alternatives considered (and rejected)
@@ -78,7 +78,7 @@ Spec: [Decision 6 — Sidecar-derived arguments via the field's argument table][
 
 ### Justification
 
-- It uses Strawberry's public `StrawberryField.arguments` table and the exact `filter_input_type` / `order_input_type` shapes the hand-written resolvers use, so a connection field and a hand-written resolver on the same type resolve to the *same* `<Type>FilterInputType` (Apollo-cache friendly) and inherit active-input gating, `check_*_permission` propagation, and [`RelatedFilter`][glossary-relatedfilter] / [`RelatedOrder`][glossary-relatedorder] visibility scoping unchanged.
+- It uses Strawberry's public `StrawberryField.arguments` table and the exact `filter_input_type` / `order_input_type` shapes the hand-written resolvers use, so a connection field and a hand-written resolver on the same type resolve to the *same* `<FilterSet class>InputType` (Apollo-cache friendly) and inherit active-input gating, `check_*_permission` propagation, and [`RelatedFilter`][glossary-relatedfilter] / [`RelatedOrder`][glossary-relatedorder] visibility scoping unchanged.
 - It needs no custom field-extension class for the common path — the field's argument table *is* the SDL contract, and the resolver keeps its own Python signature.
 
 ### Alternatives considered (and rejected)

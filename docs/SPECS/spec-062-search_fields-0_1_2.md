@@ -431,8 +431,8 @@ Generated SDL delta on every connection field serving the type:
 
 ```graphql
 celestialBodies(
-  filter: CelestialBodyFilterInput
-  orderBy: [CelestialBodyOrderInput!]
+  filter: CelestialBodyFilterInputType
+  orderBy: [CelestialBodyOrderInputType!]
   # new — present only when Meta.search_fields is declared
   search: String
   first: Int

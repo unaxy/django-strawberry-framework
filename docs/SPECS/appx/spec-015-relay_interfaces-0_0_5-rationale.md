@@ -39,13 +39,13 @@ interfaces = (Node,)` comes from the cookbook recipes schema, the shape [`GOAL.m
 for the graphene-django users the package wants to migrate.
 
 **Refused, and why each lost.** graphene-django's `__init_subclass_with_meta__` plumbing and `_meta`
-options bag; its redacted-sentinel system and cascade FK resolution (the permissions subsystem
-integrates through `get_queryset` instead); its connection-field auto-upgrade in
-`convert_django_field`; strawberry-django's `_process_type` post-pass that rewrites `type_def.fields`
+options bag; django-graphene-filters' redacted-sentinel system and cascade FK resolution (the permissions
+subsystem integrates through `get_queryset` instead); graphene-django's connection-field auto-upgrade
+in `convert_django_field`; strawberry-django's `_process_type` post-pass that rewrites `type_def.fields`
 (the finalizer already attaches relation resolvers, so a second field-rewriting pass buys nothing);
 strawberry-django's `StrawberryDjangoField` custom field class; decorator-style
 `@strawberry_django.type(Model)`; and wrapping the model primary key in `relay.NodeID[py_type]` inside
-`convert_scalar`, which lost because the `Node` interface already supplies `id: GlobalID!` and
+`convert_scalar`, which lost because the `Node` interface already supplies `id: ID!` and
 resolves the attribute through `resolve_id_attr()`, so suppressing the synthesized scalar is the
 simpler borrow.
 
@@ -67,8 +67,7 @@ strawberry.type(Item)
 ```
 
 [`types/relay.py::apply_interfaces`][types-relay] performs exactly that assignment, wrapping a
-rejected MRO or layout as a `ConfigurationError` that names the interface. It is the mechanism
-graphene-django uses internally. Running the step between Phase 2 and Phase 3 means relation
+rejected MRO or layout as a `ConfigurationError` that names the interface. Running the step between Phase 2 and Phase 3 means relation
 resolvers attach to the still-undecorated class, which Phase 2 already requires.
 
 **Rejected: requiring explicit `class Foo(DjangoType, relay.Node)` inheritance as the only path.** It
@@ -87,8 +86,10 @@ Spec: [Decision 2][spec-015-decision-2].
   [`types/base.py::_is_relay_shaped`][types-base] also fires for a consumer `@strawberry.interface`
   extending `relay.Node`, the canonical way to extend Relay-Node behavior, and for direct
   inheritance.
-- **The suppressed key is the primary key's field name.** For a relation primary key the name
-  (`user`) and attname (`user_id`) differ, and `_build_annotations` compares against `field.name`.
+- **The suppressed column is the non-relation column holding the row's primary key**
+  (`django_strawberry_framework/utils/relations.py::holds_row_primary_key`), whatever its name: a
+  renamed key is suppressed, and so is an ancestor's key when every parent link on the way is the key
+  of the model holding it. A relation primary key keeps its relation annotation.
 - **Rejected: a global id-mapping setting.** Activation stays per type on `relay.Node`.
   `Meta.globalid_strategy` and `RELAY_GLOBALID_STRATEGY` configure the GlobalID payload, not whether
   the mapping activates.
@@ -134,9 +135,9 @@ The interface check is `hasattr(entry, "__strawberry_definition__") and
 entry.__strawberry_definition__.is_interface`, which forces every accepted entry to be a real
 Strawberry interface and is robust against changes to `relay.Node` itself. Duplicates are rejected
 rather than tolerated: base injection no-ops idempotently, so tolerating them would only let typos
-hide. The six `strawberry.relay` non-interface helpers are matched by identity before the generic
-non-class branch because `relay.NodeID` is a `typing.Annotated` alias that would otherwise be rejected
-without being named.
+hide. The six `strawberry.relay` non-interface helpers are refused by the generic checks:
+`relay.NodeID`, a `typing.Annotated` alias, by the non-class check, whose message carries the entry's
+repr, and the other five by the interface check, whose message names the class.
 
 ## Decision 5: lifecycle and idempotency
 
@@ -153,7 +154,7 @@ Spec: [Decision 6][spec-015-decision-6].
 **Rejected: `is_type_of` injection only for Relay-declared types.** Unconditional injection costs one
 method per class and removes the "Cannot determine type for object of model X" failure an interface
 field returning a Django model would otherwise hit once a type gains an interface. The `__func__`
-precedence rule for the four `resolve_*` methods matches strawberry-django, so migrating consumers are
+precedence rule for the three `resolve_*` defaults matches strawberry-django, so migrating consumers are
 not surprised.
 
 ## Decision 7: optimizer and projection invariants
@@ -161,9 +162,11 @@ not surprised.
 Spec: [Decision 7][spec-015-decision-7].
 
 Strawberry's `resolve_id` costs no query because the optimizer keeps the id column in `only()`;
-dropping it from the projection costs a query per row. GlobalID handling lives entirely in the Relay
-resolvers, so the walker sees the Django primary-key column it always saw, and the field map stays the
-optimizer's source of truth because suppression happens later, in `_build_annotations`.
+dropping it from the projection costs a query per row. The walker recognizes the GlobalID selection
+`relay.Node` declares and, when the id is read from a column, projects that column whatever the field
+map holds (`django_strawberry_framework/optimizer/walker.py::_relay_id_field`). The field map is the
+source of truth for every other selection, an id read from no column included, and it keeps a selected
+primary key because suppression happens later, in `_build_annotations`.
 
 ## Decision 8: registry implications and one-type-per-model
 
@@ -178,8 +181,8 @@ GlobalID payload strategies kept this slice to the interface seam; those specs a
 Spec: [Decision 9][spec-015-decision-9].
 
 `resolve_id_attr` and `resolve_id` stay sync because they touch no database, and promoting them would
-force `await` plumbing through every node serialization. The node defaults materialize through
-Django's native async ORM (`aget`, `afirst`, `async for`); **rejected: `sync_to_async` wrapping**, which
+force `await` plumbing through every node serialization. The async branch of `_resolve_nodes_default`
+materializes through Django's native async ORM (`async for`); **rejected: `sync_to_async` wrapping**, which
 the native API makes unnecessary. A coroutine returned from `get_queryset` on the sync path raises
 `SyncMisuseError` at the shared visibility boundary ([`utils/querysets.py`][utils-querysets]) rather
 than surfacing as `AttributeError: 'coroutine' object has no attribute 'filter'`.

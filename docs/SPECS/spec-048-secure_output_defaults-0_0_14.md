@@ -296,7 +296,7 @@ The resulting SDL:
 
 ```graphql
 type DocumentType implements Node {
-  id: GlobalID!
+  id: ID!
   title: String!
   attachment: DjangoFilePathType
 }

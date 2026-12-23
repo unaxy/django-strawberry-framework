@@ -49,7 +49,7 @@ Spec text: [Decision 3][spec-027-d3].
 - **Design a new lazy-resolution mechanism from scratch.** Rejected: zero benefit over the cookbook's proven architecture; doubles the review surface.
 - **Ship Layer 6 (dynamic-factory plumbing).** Rejected: no surface generates a `FilterSet`. [`DjangoConnectionField`][glossary-djangoconnectionfield] reads the target type's `Meta.filterset_class` like every other filtered surface, so a memoized dynamic-`FilterSet` cache would have no production reader.
 - **Use `typing.ForwardRef` instead of `strawberry.lazy(...)`.** Rejected: Strawberry's documented forward-reference idiom IS `strawberry.lazy(...)`; reaching past it to `typing.ForwardRef` would build on private behavior.
-- **Return the `Annotated["<Name>FilterInputType", strawberry.lazy(...)]` alias from the consumer helper.** Rejected: it resolves eagerly but not under `from __future__ import annotations`, where the whole annotation string is evaluated in the consumer's globals and the evaluator then resolves the alias's inner `ForwardRef` there too, before Strawberry reads the `strawberry.lazy` marker. The helper returns the `strawberry.LazyType` that marker resolves to, an object Strawberry's annotation handling accepts directly.
+- **Return the `Annotated["<FilterSet class>InputType", strawberry.lazy(...)]` alias from the consumer helper.** Rejected: it resolves eagerly but not under `from __future__ import annotations`, where the whole annotation string is evaluated in the consumer's globals and the evaluator then resolves the alias's inner `ForwardRef` there too, before Strawberry reads the `strawberry.lazy` marker. The helper returns the `strawberry.LazyType` that marker resolves to, an object Strawberry's annotation handling accepts directly.
 - **Store input classes in a private dict registry and look them up at `LazyType.resolve_type` time via a Strawberry monkey-patch.** Rejected: monkey-patching Strawberry's internals is a maintenance hazard; the documented module-globals path is the cleaner shape.
 - **`Meta.fields = "__all__"` auto-generates a default `<Target>Filter` for every relation it touches.** Rejected: this is the "implicit `FilterSet` generation" path the [Non-goals][spec-027-non-goals] section excludes; relations come through explicit `RelatedFilter` declarations.
 
@@ -175,7 +175,7 @@ Spec text: [Decision 9][spec-027-d9].
 ### Justification
 
 - The `TypeRegistry` is the model-to-`DjangoType` mapping that powers [`Meta.primary`][glossary-metaprimary] / `registry.get(model)` / `registry.types_for(model)`; mixing string-keyed input-class entries into the same dict would weaken its type contract.
-- The input-class names are stable and class-derived (`f"{FilterSet.__name__}InputType"`); two connection fields targeting the same model resolve to the same `FilterInputType` (Apollo cache friendly) without registry collision.
+- The input-class names are stable and class-derived (`f"{FilterSet.__name__}InputType"`); two connection fields whose types declare the same `FilterSet` resolve to the same input type (Apollo cache friendly) without registry collision.
 - Each set family owns its own namespace — [`OrderSet`][glossary-orderset] at `orders.inputs`, the planned [`AggregateSet`][glossary-aggregateset] likewise — so responsibilities stay scoped and each matches Strawberry's `LazyType.resolve_type` semantics; collapsing them into the `TypeRegistry` would put heterogeneous namespaces in one place.
 - `Meta.primary`'s ambiguity rules (`primary_for(model)`, `types_for(model)`) are model-keyed; the input-class namespace is name-keyed; no read-time predicate from one needs to walk the other.
 - The lifecycle clauses make a test that builds a `FilterSet`, finalizes, asserts, calls `registry.clear()`, and rebuilds with a different filterset shape behave correctly: the ledger reset forces re-materialization, and each parked global is replaced in place by the rebuilt class.
@@ -210,7 +210,7 @@ Spec text: [Decision 11][spec-027-d11].
 ### Justification
 
 - Without a helper, consumers would spell out `Annotated["GalaxyFilterInputType", strawberry.lazy("django_strawberry_framework.filters.inputs")]` on every resolver — a long incantation that ties consumer code to the package's internal module path and bypasses the validation gate.
-- A helper-returned `Annotated[...]` is the only consumer-facing shape that satisfies all three requirements: (a) it's a real Python annotation Strawberry collects at `@strawberry.type` time; (b) it defers resolution to schema-build time; (c) it points at a module Strawberry can import to resolve via `module.__dict__[name]`.
+- A helper-returned `strawberry.LazyType` is the only consumer-facing shape that satisfies all three requirements: (a) it's a real Python annotation Strawberry collects at `@strawberry.type` time; (b) it defers resolution to schema-build time; (c) it points at a module Strawberry can import to resolve via `module.__dict__[name]`.
 - Eager validation (`TypeError` at evaluation time for a non-`FilterSet`) catches misuse at the resolver-declaration site instead of letting Strawberry surface a more cryptic schema-build-time error.
 - The `FilterInput[...]` spelling exists because a call is not a valid type expression: a type checker rejects `filter_input_type(MyFilter)` in an annotation but accepts the generic and enforces its `FilterSet` bound.
 - [`DjangoConnectionField`][glossary-djangoconnectionfield] reads `Meta.filterset_class` and builds its `filter:` argument with the same helper, so there is one annotation-building path.
@@ -218,7 +218,7 @@ Spec text: [Decision 11][spec-027-d11].
 ### Alternatives considered (and rejected)
 
 - **No helper; consumers spell out `Annotated[...]` themselves.** Rejected: ties consumer code to the package's internal module path; bypasses validation; not the package's `Meta`-driven shape.
-- **Helper returns `<Name>FilterInputType` directly (a class).** Rejected: the class doesn't exist at module-load time — `finalize_django_types()` materializes it later. Returning a class at module-load time would force the helper to run the finalizer eagerly, contradicting the definition-order-independence contract.
+- **Helper returns `<FilterSet class>InputType` directly (a class).** Rejected: the class doesn't exist at module-load time — `finalize_django_types()` materializes it later. Returning a class at module-load time would force the helper to run the finalizer eagerly, contradicting the definition-order-independence contract.
 - **Helper is a method on `FilterSet`: `GalaxyFilter.input_type()`.** Rejected: viable, but adds class-method surface to every `FilterSet` for one call site per resolver. The module-level form is the smaller import and the more discoverable doc entry.
 - **No helper; only `DjangoConnectionField` exposes `filter:`.** Rejected: plain `@strawberry.field` resolvers need a working `filter:` argument independent of the connection field, and [Goals][spec-027-goals] item 5's REPL introspection presumes a consumer-facing path.
 

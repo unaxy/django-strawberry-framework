@@ -1,9 +1,9 @@
 term,anchor,notes
 DjangoConnectionField,djangoconnectionfield,The Relay connection field this card ships; shipped (0.0.9).
 DjangoConnection,djangoconnection,The generic DjangoConnection[T] ListConnection subclass return alias the consumer annotates; the factory always resolves it to a generated concrete <TypeName>Connection. Shipped (0.0.9).
-DjangoListField,djangolistfield,"The shipped non-Relay list[T] sibling whose factory mechanism / sync-async wrappers / root-gated optimizer cooperation this card mirrors (Decisions 5, 10, 11)."
+DjangoListField,djangolistfield,"The shipped non-Relay list[T] sibling whose factory mechanism / sync-async wrappers this card mirrors (Decisions 5, 10). Its root-gated optimizer cooperation is not mirrored: the connection field owns its own cooperation point (Decision 11)."
 DjangoNodeField,djangonodefield,Root single-node lookup shipped by the Full Relay story (DONE-032-0.0.9) in django_strawberry_framework/relay.py; NOT this card. Cited because it shares the finalizer auto-trigger seam Decision 12 declines to build.
-Relay Node integration,relay-node-integration,"The shipped 0.0.5 foundation (Meta.interfaces relay.Node, injected resolve_* defaults, id GlobalID!) a connection field is only meaningful over."
+Relay Node integration,relay-node-integration,"The shipped 0.0.5 foundation (Meta.interfaces relay.Node, injected resolve_* defaults, id: ID!) a connection field is only meaningful over."
 Meta.interfaces,metainterfaces,"Declares relay.Node; Decision 8 rejects Meta.connection on a type that is not Relay-Node-shaped by either spelling - relay.Node in Meta.interfaces, or direct relay.Node inheritance."
 Meta.connection,metaconnection,"The type-level Relay connection options key this card ships; it accepts {""total_count"": bool}, requires a Relay-Node-shaped type (relay.Node in Meta.interfaces or direct inheritance), and drives the per-target connection class shape. Shipped (0.0.9)."
 FilterSet,filterset,The shipped filter subsystem the connection field's filter: argument is auto-derived from; reuses apply_sync / apply_async.
@@ -17,8 +17,8 @@ RelatedFilter,relatedfilter,Cross-relation filter traversal whose active-branch 
 RelatedOrder,relatedorder,Cross-relation order traversal; same active-branch gate inheritance as RelatedFilter.
 get_queryset visibility hook,get_queryset-visibility-hook,"Runs FIRST in the composition order (Decision 7); the scope filter, order, and cursor slice all narrow."
 DjangoOptimizerExtension,djangooptimizerextension,"The optimizer the connection field cooperates with; because connection slicing hides the pre-slice queryset from the middleware, the field owns its own cooperation point and derives the node type's plan from the edges { node } selections (Decision 11)."
-Plan cache,plan-cache,The optimizer's per-request plan cache the connection field's root queryset planning rides; preserved by the singleton-factory extension form.
-only() projection,only-projection,Part of the root-gated plan a root connection field's pre-slice queryset receives (Decision 11).
+Plan cache,plan-cache,The optimizer's instance-bound cross-request plan cache the connection field's root queryset planning rides; preserved by the singleton-factory extension form.
+only() projection,only-projection,Part of the plan a root connection field's pre-slice queryset receives through the field's own cooperation point (Decision 11).
 FK-id elision,fk-id-elision,Optimizer surface the connection field's root queryset planning rides unchanged.
 Queryset diffing,queryset-diffing,Optimizer cooperation rule that reconciles the connection field's resolved queryset with consumer-applied work.
 Strictness mode,strictness-mode,"The ""raise"" mode the Slice 3 test uses to pin that a genuinely unplanned relation reached through a connection's edges { node } response path still surfaces as an N+1 - the connection response shape does not blind the detector."
@@ -28,7 +28,7 @@ ConfigurationError,configurationerror,"Raised at construction / type-creation ti
 DjangoType,djangotype,The model-backed type the connection field wraps.
 Meta.primary,metaprimary,"Multi-DjangoType-per-model rule; a connection field may wrap a secondary type, and the relation-as-Connection upgrade (DONE-032-0.0.9) must choose the primary."
 SyncMisuseError,syncmisuseerror,The typed marker the shared visibility helpers in django_strawberry_framework/utils/querysets.py raise when a sync resolver context meets an async get_queryset; the connection field inherits the contract (Decision 10).
-strawberry_config,strawberry_config,The scalar-map factory every example schema passes to strawberry.Schema alongside the singleton-factory optimizer extension.
+strawberry_config,strawberry_config,The StrawberryConfig factory carrying the package's scalar map; the fakeshop project schema passes its result to DjangoSchema alongside the singleton-factory optimizer extension.
 Definition-order independence,definition-order-independence,The finalize-time type-collection model behind the no-auto-finalize posture and the existing finalize_django_types synchronization contract.
 Meta.model,metamodel,The baseline DjangoType model binding shown in every connection-field example.
 Meta.fields,metafields,The baseline DjangoType field-selection key shown in the connection-field example and beside which Meta.connection sits.

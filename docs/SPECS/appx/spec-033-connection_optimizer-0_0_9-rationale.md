@@ -186,7 +186,7 @@ Spec: [Decision 12 — Version bumps are owned by the joint `0.0.9` cut][spec-03
 
 ### Justification
 
-`0.0.9` released this card together with the rest of its Relay cohort ([`spec-029`][spec-029], [`spec-030`][spec-030], [`spec-031`][spec-031], [`spec-032`][spec-032]), and [`docs/SPECS/NEXT.md`][next] requires this Decision when several cards share a target patch. Cutting is the maintainer's release act; the version is single-sourced in `django_strawberry_framework/__init__.py` `__version__`.
+`0.0.9` released this card together with [`spec-029`][spec-029] and the rest of its Relay cohort ([`spec-030`][spec-030], [`spec-031`][spec-031], [`spec-032`][spec-032]), and [`docs/SPECS/NEXT.md`][next] requires this Decision when several cards share a target patch. Cutting is the maintainer's release act; the version is single-sourced in `django_strawberry_framework/__init__.py` `__version__`.
 
 ### Alternatives considered (and rejected)
 

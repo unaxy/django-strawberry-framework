@@ -3029,7 +3029,7 @@ Strawberry port of graphene-django's `apply_cascade_permissions(cls, queryset, i
 
 #### Planning note
 
-blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoconnectionfield)). When the connection field lands, this card unblocks and ships in the same release. The post-`1.0.0` "Relay magic" differentiators (type-rename GlobalID migrations, polymorphic connections, refetchable containers) live separately in [`BACKLOG.md`][backlog] item 39 — they extend this story rather than block it.
+blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoconnectionfield)). When the connection field lands, this card unblocks and ships in the same release. The post-`1.0.0` "Relay magic" differentiators (model-move / model-rename GlobalID aliases, polymorphic connections, refetchable containers) live separately in [`BACKLOG.md`][backlog] item 39 — they extend this story rather than block it.
 
 #### Dependencies
 
@@ -3068,14 +3068,14 @@ blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoco
 
 #### Decision
 
-- ~~`GlobalID` mapping decision~~ — Strawberry-supplied `id: GlobalID!` from the Relay interface replaces the synthesized `id: int!`; Django primary key remains projected as a connector column for the optimizer (Decision 2 of [`docs/SPECS/spec-015-relay_interfaces-0_0_5.md`][spec-015]).
+- ~~`GlobalID` mapping decision~~ — Strawberry-supplied `id: ID!` from the Relay interface replaces the synthesized `id: int!`; Django primary key remains projected as a connector column for the optimizer (Decision 2 of [`docs/SPECS/spec-015-relay_interfaces-0_0_5.md`][spec-015]).
 - Non-Strawberry-interface classes in [`Meta.interfaces`](docs/GLOSSARY.md#metainterfaces) → rejected at validation with the offending class name.
 
 #### Card references
 
-- Dependency: blocked on `DONE-030-0.0.9` (`DjangoConnectionField`). When the connection field lands, this card unblocks and ships in the same release. The post-`1.0.0` "Relay magic" differentiators (type-rename GlobalID migrations, polymorphic connections, refetchable containers) live separately in [`BACKLOG.md`][backlog] item 39 — they extend this story rather than block it. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
-- Related: `filter: <Type>FilterInput` — generated from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (composes with `DONE-027-0.0.8`) -> `DONE-027-0.0.8` - Filtering subsystem
-- Related: `orderBy: [<Type>OrderInput!]` — generated from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (composes with `DONE-028-0.0.8`) -> `DONE-028-0.0.8` - Ordering subsystem
+- Dependency: blocked on `DONE-030-0.0.9` (`DjangoConnectionField`). When the connection field lands, this card unblocks and ships in the same release. The post-`1.0.0` "Relay magic" differentiators (model-move / model-rename GlobalID aliases, polymorphic connections, refetchable containers) live separately in [`BACKLOG.md`][backlog] item 39 — they extend this story rather than block it. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
+- Related: `filter: <FilterSet class>InputType` — generated from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (composes with `DONE-027-0.0.8`) -> `DONE-027-0.0.8` - Filtering subsystem
+- Related: `orderBy: [<OrderSet class>InputType!]` — generated from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (composes with `DONE-028-0.0.8`) -> `DONE-028-0.0.8` - Ordering subsystem
 - Related: `search: String` — generated from [`Meta.search_fields`](docs/GLOSSARY.md#metasearch_fields) (composes with `TODO-BETA-062-0.1.2` — note: search is `1.0.0` scope, ships after `0.1.0`; until then, search arg is absent) -> `TODO-BETA-062-0.1.2` - `Meta.search_fields` support
 - Related: `DONE-030-0.0.9` (`DjangoConnectionField`) — **hard dependency**; this card unblocks when DONE-030-0.0.9 lands. -> `DONE-030-0.0.9` - `DjangoConnectionField` (Relay connection field)
 - Related: `DONE-033-0.0.9` (Connection-aware optimizer planning) — ships in parallel; the Node entry points and the relation-as-Connection upgrade both rely on the walker recognizing `edges { node { ... } }`. -> `DONE-033-0.0.9` - Connection-aware optimizer planning
@@ -3175,7 +3175,7 @@ Promoted from BACKLOG.md item 40 and slotted after [`DjangoConnectionField`](doc
 
 #### Planning note
 
-Strawberry analogue of graphene-django's `AdvancedDjangoFilterConnectionField`. Wires the shipped Layer-3 sidecars into a Relay-shaped connection: accepts `filter:` from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (`DONE-027-0.0.8`), `orderBy:` from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (`DONE-028-0.0.8`), plus `first`/`after`/`last`/`before` cursor pagination and opt-in `totalCount`. The `search:` arg activates when `TODO-BETA-062-0.1.2` lands; [`FieldSet`](docs/GLOSSARY.md#fieldset) selection composition is layered in by `TODO-BETA-061-0.1.1`. Central read-side primitive — every Layer-3 argument composes through this field.
+Strawberry analogue of `django-graphene-filters`' `AdvancedDjangoFilterConnectionField`. Wires the shipped Layer-3 sidecars into a Relay-shaped connection: accepts `filter:` from [`Meta.filterset_class`](docs/GLOSSARY.md#metafilterset_class) (`DONE-027-0.0.8`), `orderBy:` from [`Meta.orderset_class`](docs/GLOSSARY.md#metaorderset_class) (`DONE-028-0.0.8`), plus `first`/`after`/`last`/`before` cursor pagination and opt-in `totalCount`. The `search:` arg activates when `TODO-BETA-062-0.1.2` lands; [`FieldSet`](docs/GLOSSARY.md#fieldset) selection composition is layered in by `TODO-BETA-061-0.1.1`. Central read-side primitive — every Layer-3 argument composes through this field.
 
 #### Dependencies
 
@@ -3186,10 +3186,10 @@ Strawberry analogue of graphene-django's `AdvancedDjangoFilterConnectionField`. 
 #### Scope
 
 - Relay-style connection field
-- composition of filtering, ordering, aggregation, field selection, and optimizer behavior
-- Cookbook anchor: Strawberry analogue of graphene-django's `AdvancedDjangoFilterConnectionField`. Each `DjangoConnectionField(SomeType)` exposes the type's declared sidecars as connection arguments plus the standard Relay pagination args. The graphene cookbook line `all_object_types = AdvancedDjangoFilterConnectionField(ObjectTypeNode)` becomes `all_object_types: DjangoConnection[ObjectTypeNode] = DjangoConnectionField(ObjectTypeNode)` on the Strawberry side; the per-type `Meta.filterset_class` / `Meta.orderset_class` declarations drive argument generation identically.
-- `filter: <Type>FilterInput` — auto-derived from `Meta.filterset_class` (`DONE-027-0.0.8`); absent when the type declares no filterset. Active-input gating and `check_*_permission` propagation carry over from the filter subsystem unchanged.
-- `orderBy: [<Type>OrderInput!]` — auto-derived from `Meta.orderset_class` (`DONE-028-0.0.8`); absent when the type declares no orderset. List-shaped per the order spec's Decision 5.
+- composition of filtering, ordering, and optimizer behavior
+- Cookbook anchor: Strawberry analogue of `django-graphene-filters`' `AdvancedDjangoFilterConnectionField`. Each `DjangoConnectionField(SomeType)` exposes the type's declared sidecars as connection arguments plus the standard Relay pagination args. The graphene cookbook line `all_object_types = AdvancedDjangoFilterConnectionField(ObjectTypeNode)` becomes `all_object_types: DjangoConnection[ObjectTypeNode] = DjangoConnectionField(ObjectTypeNode)` on the Strawberry side; the per-type `Meta.filterset_class` / `Meta.orderset_class` declarations drive argument generation identically.
+- `filter: <FilterSet class>InputType` — auto-derived from `Meta.filterset_class` (`DONE-027-0.0.8`); absent when the type declares no filterset. Active-input gating and `check_*_permission` propagation carry over from the filter subsystem unchanged.
+- `orderBy: [<OrderSet class>InputType!]` — auto-derived from `Meta.orderset_class` (`DONE-028-0.0.8`); absent when the type declares no orderset. List-shaped per the order spec's Decision 5.
 - `first` / `after` / `last` / `before` — Relay cursor args; forward AND backward pagination per the Relay spec. Mutually-exclusive guard (`first` + `last` in one query) rejected as a typed error.
 - `totalCount` — opt-in via `Meta.connection = {"total_count": True}`; runs `qs.count()` on the unpaginated post-filter queryset so paginated UIs can show "N of M" without a second round-trip.
 - Composition order on the resolved queryset: `get_queryset(qs, info)` first (visibility), then `filter` (active-input gates), then `orderBy` (per-field gates), then cursor slice. The pre-pagination shape is what the optimizer plans against; the cursor slice runs last so totals stay correct.
@@ -3201,15 +3201,15 @@ Strawberry analogue of graphene-django's `AdvancedDjangoFilterConnectionField`. 
 - [x] Add `tests/test_connection.py`.
 - [x] Decide whether full Relay support belongs here or a separate `relay/` subpackage.
 - [x] Promote [`DjangoConnectionField`](docs/GLOSSARY.md#djangoconnectionfield) only when end-to-end schema usage is tested.
-- [x] When the wrapped type declares `Meta.filterset_class`, the connection field exposes `filter: <Type>FilterInput` and routes input values through the filterset's `apply_sync` / `apply_async` pair.
-- [x] When the wrapped type declares `Meta.orderset_class`, the connection field exposes `orderBy: [<Type>OrderInput!]` and routes through the orderset's `apply_sync` / `apply_async` pair.
+- [x] When the wrapped type declares `Meta.filterset_class`, the connection field exposes `filter: <FilterSet class>InputType` and routes input values through the filterset's `apply_sync` / `apply_async` pair.
+- [x] When the wrapped type declares `Meta.orderset_class`, the connection field exposes `orderBy: [<OrderSet class>InputType!]` and routes through the orderset's `apply_sync` / `apply_async` pair.
 - [x] Connection field composes with `cls.get_queryset(queryset, info)` — visibility scoping runs before any filter / order / cursor work.
 - [x] Optimizer cooperation: the connection-aware planner (`DONE-033-0.0.9`) layers on without retrofit; this card ships against the existing flat-selection walker and the connection-aware walker takes over when DONE-033-0.0.9 lands.
 - [x] Live HTTP coverage in `examples/fakeshop/test_query/` exercises a real round-trip with filter + orderBy + cursor + totalCount on a Relay-Node-shaped type.
 
 #### Foundation-slice seam
 
-- `finalize_django_types()` is the single architectural entry point that `DjangoConnectionField(DjangoType)` (and [`DjangoNodeField`](docs/GLOSSARY.md#djangonodefield)) will auto-trigger as their wrapper.
+- `finalize_django_types()` is the single architectural entry point, called explicitly by the consumer; neither `DjangoConnectionField(DjangoType)` nor [`DjangoNodeField`](docs/GLOSSARY.md#djangonodefield) auto-triggers it (spec-030 Decision 12).
 - An auto-trigger wrapper must respect the single-threaded-setup window: either be constrained to schema-construction time, or acquire a real lock around the finalizer.
 - [Connection-aware optimizer planning](docs/GLOSSARY.md#connection-aware-optimizer-planning) is its own follow-up slice (`DONE-033-0.0.9`); the foundation slice did not exercise nested connection prefetch shapes.
 
@@ -3599,11 +3599,11 @@ planned; three independent slices that ship in any order. Card body counts as co
 #### Scope
 
 - [`Meta.interfaces`](docs/GLOSSARY.md#metainterfaces) accepted end-to-end for any Strawberry interface.
-- Four Relay node resolver defaults injected when `relay.Node` is declared (canonical order: `resolve_id_attr`, `resolve_id`, `resolve_node`, `resolve_nodes`); consumer-declared overrides are preserved via Strawberry's `__func__` identity test.
-- Automatic synthesized `id: int!` suppression when `relay.Node` is in `Meta.interfaces`; the Relay-supplied `id: GlobalID!` is used instead.
+- Three Relay node resolvers installed when `relay.Node` is declared (Strawberry's own `resolve_id`, the package's `resolve_id_attr` and `resolve_nodes`), with `resolve_node` left as Strawberry's, which delegates to `resolve_nodes`; consumer-declared overrides are preserved via Strawberry's `__func__` identity test.
+- Automatic synthesized `id: int!` suppression when `relay.Node` is in `Meta.interfaces`; the Relay-supplied `id: ID!` is used instead.
 - `is_type_of` injection is unconditional for every [`DjangoType`](docs/GLOSSARY.md#djangotype) (Relay-declared or not); consumer-declared `is_type_of` is preserved.
 - Models whose primary key is a Django 5.2+ `CompositePrimaryKey` raise [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) at finalization; declare an explicit `id: relay.NodeID[...]` annotation or remove `relay.Node` from `Meta.interfaces` to remediate.
-- Both sync and async paths for `_resolve_node_default` / `_resolve_nodes_default`; async `get_queryset` hooks are awaited on the async branch and rejected with `ConfigurationError` on the sync branch.
+- Both sync and async paths for `_resolve_nodes_default`, which Strawberry's own `resolve_node` reaches for a single id; async `get_queryset` hooks are awaited on the async branch and rejected with [`SyncMisuseError`](docs/GLOSSARY.md#syncmisuseerror) (a `ConfigurationError`) on the sync branch.
 - `Meta.interfaces` promoted from `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS`.
 - Package version bumped to `0.0.5` across `pyproject.toml`, `django_strawberry_framework/__init__.py`, `tests/base/test_init.py`, and `uv.lock`.
 
@@ -3632,7 +3632,7 @@ planned; three independent slices that ship in any order. Card body counts as co
 
 #### Architectural posture
 
-- Borrowed patterns from `strawberry-django` (spec "Borrowing posture", Decision 3). The override discriminator triad stays distinct across the three injection sites: `__dict__` membership for `is_type_of`, tuple membership for id suppression, `__func__` identity for the four `resolve_*` defaults.
+- Borrowed patterns from `strawberry-django` (spec "Borrowing posture", Decision 3). The override discriminator triad stays distinct across the three injection sites: `__dict__` membership for `is_type_of`, the resolved Relay shape (a declared interface or the class itself subclassing `relay.Node`) for id suppression, `__func__` identity for the three installed `resolve_*` resolvers.
 
 <a id="move_test_fixture_out_of_example_settings"></a>
 ### [DONE-014-0.0.4 - Move test fixture out of example settings](KANBAN.html#move_test_fixture_out_of_example_settings)

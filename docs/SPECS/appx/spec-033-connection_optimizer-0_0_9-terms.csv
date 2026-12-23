@@ -36,4 +36,4 @@ ConfigurationError,configurationerror,no new Meta key; the plan-time refusal of 
 strawberry_config,strawberry_config,relay_max_results passthrough is the plan-time window cap
 Cross-subsystem invariants,cross-subsystem-invariants,the 1.0.0 compose-with-optimizer invariant this card completes for connections
 apply_cascade_permissions,apply_cascade_permissions,0.0.10 permissions; composes via get_queryset which both paths honor
-Per-field permission hooks,per-field-permission-hooks,0.0.10 permissions; out-of-scope pointer
+Per-field permission hooks,per-field-permission-hooks,planned for 0.1.1 on the FieldSet host; out-of-scope pointer

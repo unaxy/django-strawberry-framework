@@ -36,8 +36,8 @@ RelatedFilter,relatedfilter,Appears in the reference-package parity checkpoint t
 RelatedOrder,relatedorder,Appears in the reference-package parity checkpoint table.
 RelatedAggregate,relatedaggregate,Planned 0.1.3 aggregate-relation symbol; appears in the reference-package parity checkpoint table.
 Meta.interfaces,metainterfaces,Relay-Node-shaped types declare relay.Node here; the inspect command's suppressed-pk handling depends on it (BookType and GenreType declare it; ShelfType does not).
-Relay Node integration,relay-node-integration,The Relay-Node behavior (id GlobalID! with the non-relation pk suppressed from origin.__annotations__) the inspect command special-cases per Decision 4.
-strawberry_config,strawberry_config,The scalar-map factory consumers pass to the schema alongside the optimizer extension; shown in the Slice 1 construction snippets and the GOAL.md north-star recipe.
+Relay Node integration,relay-node-integration,The Relay-Node behavior (id: ID! with the non-relation pk suppressed from origin.__annotations__) the inspect command special-cases per Decision 4.
+strawberry_config,strawberry_config,The StrawberryConfig factory whose result (carrying the package scalar map) consumers pass to the schema alongside the optimizer extension; shown in the Slice 1 construction snippets and the GOAL.md north-star recipe.
 apply_cascade_permissions,apply_cascade_permissions,Shipped 0.0.10 permissions hook; cited in Out of scope.
 Connection-aware optimizer planning,connection-aware-optimizer-planning,Sibling 0.0.9 card; part of the joint cut that owns the version bump.
 get_queryset visibility hook,get_queryset-visibility-hook,The DjangoListField get_queryset-applying wrapper Slice 2's introspection complements.

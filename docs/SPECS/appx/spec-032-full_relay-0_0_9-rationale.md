@@ -35,7 +35,7 @@ Spec: [Decision 3 — Root fields dispatch through the package decode, not Straw
 ### Justification
 
 - **Native dispatch cannot decode the default payload.** Strawberry's `NodeExtension` resolves `node_type = id.resolve_type(info)` = `info.schema.get_type_by_name(type_name)` (the `uv.lock`-resolved release). The default strategy emits model-label payloads (`library.genre:42`); no schema type carries that name, so the native field fails for every default-strategy id. [`spec-031`][spec-031] Decision 8 makes `decode_global_id` the package's single decode entry point.
-- **The card mandates server-side distrust.** "Decode the GlobalID server-side (never trust the client's claim of which type the ID belongs to)" — `decode_global_id`'s resolve-then-enforce dispatch rejects payload shapes the resolved candidate's recorded strategy does not emit, which the native schema lookup cannot do.
+- **The card mandates server-side distrust.** "Decode the GlobalID server-side (never trust the client's claim of which type the ID belongs to)" — `decode_global_id`'s resolve-then-enforce dispatch rejects payload shapes the resolved candidate's recorded strategy does not decode, which the native schema lookup cannot do.
 - **The permission contract is already downstream.** `decode_global_id` returns the *type*; the shipped `resolve_nodes` default runs [`get_queryset`][glossary-get_queryset-visibility-hook] on both sync and async branches, so dispatching to it gives the card's "respects `get_queryset`" requirement with zero new permission code.
 - **Engine reuse everywhere else.** `GlobalID` parsing, the `Node` interface, the field machinery, and the connection mechanics all stay Strawberry's ([`START.md`][start] "Strawberry = engine"); only the type-resolution hop is package-owned, because it is the one hop the engine resolves by GraphQL type name.
 
@@ -43,7 +43,7 @@ Spec: [Decision 3 — Root fields dispatch through the package decode, not Straw
 
 - **Use Strawberry's `relay.node()` and require the `type` strategy for refetchable types.** Rejected: it would make the model-anchored default — the headline of [`DONE-031-0.0.9`][kanban] — incompatible with the Relay story; the two cards were sequenced precisely so the root fields decode the new payload.
 - **Patch `GlobalID.resolve_type` to recognize model labels.** Rejected: process-global monkeypatching of engine internals, breaks non-package Strawberry usage in the same process; the per-field resolver is surgical (the same reasoning that rejected the global `resolve_typename` patch in [`spec-031`][spec-031] [Decision 3][spec-031-rationale-d3]).
-- **A registry-backed `Schema` subclass overriding type resolution.** Rejected: forces a package-owned `Schema` class onto consumers — a much larger surface commitment than two field factories, and contrary to the `strawberry.Schema(...)` + [`strawberry_config`][glossary-strawberry_config] composition every shipped example uses.
+- **A registry-backed `Schema` subclass overriding type resolution.** Rejected: forces a package-owned `Schema` class onto consumers — a much larger surface commitment than two field factories, and the two factories also answer under a plain `strawberry.Schema(...)` + [`strawberry_config`][glossary-strawberry_config] composition.
 
 ## Decision 4 — `DjangoNodeField` / `DjangoNodesField`: a bare interface form and a typed form
 

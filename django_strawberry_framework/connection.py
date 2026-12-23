@@ -1982,7 +1982,7 @@ def _pipeline_for_executor(
     ``_pipeline_async``'s coroutine, which coerces a ``Manager`` in a worker and
     which ``DjangoConnection.resolve_connection`` awaits before slicing, so the
     sidecar sets run ``apply_async`` (their permission checks, form validation and
-    lazy ``.qs`` read in one sync boundary off the event loop) and an async
+    lazy ``.qs`` read in ``sync_to_async`` workers off the event loop) and an async
     ``get_queryset`` is awaited. Under the
     synchronous executor the same source runs ``_pipeline_sync``.
 

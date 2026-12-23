@@ -452,7 +452,7 @@ uninstalling anything.
   `SHOW_TOOLBAR_CALLBACK`, panel selection, and `INTERNAL_IPS` are
   `django-debug-toolbar`'s own settings surface and remain the consumer's
   business; the middleware inherits whatever the stock middleware reads. No new
-  package settings key — [`conf.py`][conf] is untouched (the [`START.md`][start]
+  package settings key — [`conf.py`][conf] is untouched (the [`AGENTS.md`][agents]
   rule: add a settings key only when the feature that needs it lands; none does).
 - **A hard `django-debug-toolbar` dependency, or an extras group.**
   `[project].dependencies` is untouched; no
@@ -899,7 +899,7 @@ of work are explicitly out:
   Django middleware is configured — the `MIDDLEWARE` list — and the toolbar is
   configured where the toolbar documents (`DEBUG_TOOLBAR_CONFIG`). Nothing
   reads [`conf.py`][conf]; `DEFERRED_META_KEYS` is untouched. The
-  [`START.md`][start] rule ("add a settings key only when the feature that
+  [`AGENTS.md`][agents] rule ("add a settings key only when the feature that
   needs it lands") — no feature here needs one.
 
 Alternatives rejected: [rationale][rationale-d2].
@@ -2090,6 +2090,7 @@ each is in the [rationale][rationale-risks].
 <!-- LINK DEFINITIONS -->
 
 <!-- Root -->
+[agents]: ../../AGENTS.md
 [goal]: ../../GOAL.md
 [kanban]: ../../KANBAN.md
 [pyproject]: ../../pyproject.toml

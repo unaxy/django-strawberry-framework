@@ -683,7 +683,7 @@ def test_registry_clear_allows_fresh_relay_declared_type_to_finalize() -> None:
 
     Pins the lifecycle contract that the same model can be re-bound to a fresh Relay-declared type
     after the previous one was dropped via ``clear()``. The fresh class must end up with
-    ``relay.Node`` in its MRO plus the four ``resolve_*`` classmethods injected.
+    ``relay.Node`` in its MRO plus the three ``resolve_*`` classmethods injected.
 
     Registry lifecycle: ``clear()`` then a fresh Relay ``DjangoType`` must finalize and inject
     ``resolve_*``. ``strawberry.Schema(...)`` here is construction, not a GraphQL execute. Live

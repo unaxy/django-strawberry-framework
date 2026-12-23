@@ -14,6 +14,6 @@ Meta.fields,metafields,Carried by Decision 2: the suppressed pk column listed in
 Meta.interfaces,metainterfaces,Carried by the slice checklist: the key this slice applies end to end.
 Meta.optimizer_hints,metaoptimizer_hints,Carried by Decision 4: independent of Meta.interfaces; pk suppression leaves the optimizer field map untouched.
 Meta.primary,metaprimary,Carried by Non-goals and Decision 8: which type per model a GlobalID decodes to is spec-018's and spec-031's.
-only(),only-projection,Carried by Decision 7: the projection keeps the concrete pk attname when Relay id is selected.
+only(),only-projection,Carried by Decision 7: the projection keeps the column the GlobalID is read from when Relay id is selected.
 OptimizerHint,optimizerhint,Carried by Definition of done: part of the root import surface the slice leaves unchanged.
 Relay Node integration,relay-node-integration,Carried by the slice checklist: the glossary entry that documents the shipped Relay surface.

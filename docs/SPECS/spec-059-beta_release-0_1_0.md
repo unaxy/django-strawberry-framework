@@ -231,7 +231,7 @@ the current state and the beta release, and without it the transition
 becomes an unstructured handful of doc tweaks and version bumps spread
 across the last few patches: the parity audit never happens on a named
 slice, the full matrix pass never blocks anything, the `alpha constraint`
-glossary tags and the "alpha-quality" README prose go stale the moment
+glossary tags and the README's alpha notice go stale the moment
 `0.1.0` ships, and the `0.1.0` release notes never get a single coherent
 entry of their own. Tracking the release as its own card forces all of that
 to happen once, in order, with evidence.

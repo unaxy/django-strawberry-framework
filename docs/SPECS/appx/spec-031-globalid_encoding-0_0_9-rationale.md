@@ -95,7 +95,7 @@ Spec: [Decision 7 — The `RELAY_GLOBALID_STRATEGY` setting and the settings-key
 
 ### Justification
 
-- The settings-key-only-when-needed rule is a hard project convention ([`START.md`][start]); this card is exactly the landing card for the key.
+- The settings-key-only-when-needed rule is a hard project convention ([`AGENTS.md`][agents]); this card is exactly the landing card for the key.
 - [`conf.py`][conf]'s documented contract is "thin reader, no domain coercion" ([Current state][spec-031-current-state]); putting the strategy validation in the consumer keeps that contract and matches where `Meta.globalid_strategy`'s validation lives.
 
 ### Alternatives considered (and rejected)
@@ -188,17 +188,18 @@ Spec: [Decision 13 — `GlobalID` filter validation is strategy-aware][spec-031-
 
 - For the three framework strategies the `type_name` check is a defense-in-depth sanity guard, so making it strategy-aware keeps the guard where the label can be computed and never blocks a legitimate emitted ID. For `callable` / `custom` the framework cannot compute the expected label AND has no decode path, so the correct posture is to fail closed rather than degrade to node-id-only matching: an encode-only target's IDs are not framework-consumable, and accepting them on `node_id` alone would silently admit arbitrary payloads.
 - Reading the recorded `effective_globalid_strategy` keeps the filter layer on the single durable contract decode already uses — no second source of truth, no per-request settings read. The accepted type name is the one the executing schema published, read through the same per-schema table the decoder's forward half uses, so a filter and a `node(id:)` refetch accept the same `type` ids.
-- Rejecting at schema build (the [`_audit_globalid_filter_strategies`][finalizer] Phase-2.5 audit) surfaces the misconfiguration at the earliest fail-loud point. It asks where a request decodes each leaf (the request's own routing, every set a wired filter set reaches, a consumer decoder skipped), so the build and the request read one definition; the runtime `GLOBALID_UNVALIDATABLE` `GraphQLError` in [`_decode_and_validate_global_id`][filters-base] answers for a filter set no wired type serves.
+- Rejecting at schema build (the [`_audit_globalid_filter_strategies`][filters-finalizer] Phase-2.5 audit) surfaces the misconfiguration at the earliest fail-loud point. It asks where a request decodes each leaf (the request's own routing, every set a wired filter set reaches, a consumer decoder skipped), so the build and the request read one definition; the runtime `GLOBALID_UNVALIDATABLE` `GraphQLError` in [`_decode_and_validate_global_id`][filters-base] answers for a filter set no wired type serves.
 
 ### Alternatives considered (and rejected)
 
 - **Leave the filter check on `graphql_type_name` and tell consumers to filter with type-anchored IDs.** Rejected: the emitted ID is model-anchored under the default, so the consumer would have to hand-translate every ID before filtering — exactly the boilerplate the package removes.
 - **Drop the `type_name` guard entirely (node-id-only for all strategies).** Rejected: it discards a useful wrong-model rejection the three framework strategies can still enforce.
-- **Fall back to node-id-only for `callable` / `custom`.** Rejected: an encode-only strategy has no framework decode path, so a decode-requiring `GlobalID` input can never be validly consumed against such a target; node-id-only matching would silently accept arbitrary payloads. Fail-closed (build-time [`ConfigurationError`][glossary-configurationerror] from [`_audit_globalid_filter_strategies`][finalizer] plus the runtime `GLOBALID_UNVALIDATABLE` arm) is the correct posture; a consumer who genuinely needs to filter a `callable` / `custom` type owns a decode path (a `method=` or a class-level `filter` override, which the audit admits). The one retained node-id-only path is the unbound-owner / unresolvable-target `None`-expected case, where no strategy is available at all.
+- **Fall back to node-id-only for `callable` / `custom`.** Rejected: an encode-only strategy has no framework decode path, so a decode-requiring `GlobalID` input can never be validly consumed against such a target; node-id-only matching would silently accept arbitrary payloads. Fail-closed (build-time [`ConfigurationError`][glossary-configurationerror] from [`_audit_globalid_filter_strategies`][filters-finalizer] plus the runtime `GLOBALID_UNVALIDATABLE` arm) is the correct posture; a consumer who genuinely needs to filter a `callable` / `custom` type owns a decode path (a `method=` or a class-level `filter` override, which the audit admits). The one retained node-id-only path is the unbound-owner / unresolvable-target `None`-expected case, where no strategy is available at all.
 
 <!-- LINK DEFINITIONS -->
 
 <!-- Root -->
+[agents]: ../../../AGENTS.md
 [kanban]: ../../../KANBAN.md
 [start]: ../../../START.md
 
@@ -233,7 +234,7 @@ Spec: [Decision 13 — `GlobalID` filter validation is strategy-aware][spec-031-
 [conf]: ../../../django_strawberry_framework/conf.py
 [definition]: ../../../django_strawberry_framework/types/definition.py
 [filters-base]: ../../../django_strawberry_framework/filters/base.py
-[finalizer]: ../../../django_strawberry_framework/types/finalizer.py
+[filters-finalizer]: ../../../django_strawberry_framework/filters/finalizer.py
 
 <!-- tests/ -->
 

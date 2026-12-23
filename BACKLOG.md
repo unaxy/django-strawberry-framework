@@ -1647,7 +1647,7 @@ class OrderMatrix(DjangoMatrix):
 **Spec**:
 - Behind an explicit flag (per schema or per type), generated resolvers go async, using `aget` / `aiter` / `acount` / `aexists` / `aupdate` / `adelete` and `aprefetch_related_objects` for the optimizer's prefetch step.
 - Sync fallback (via `sync_to_async`) only for the ORM operations without native async equivalents, each documented.
-- The Relay-specific async slice (sync/async `_resolve_node_default` / `_resolve_nodes_default`) already shipped with the Node foundation; this card is the broader push across every generated resolver.
+- The Relay-specific async slice (sync/async `_resolve_nodes_default`, which a single id reaches too) already shipped with the Node foundation; this card is the broader push across every generated resolver.
 - The test matrix runs both modes for every resolver template — the cost is real and budgeted into the card, not discovered later.
 
 **Composes with**: shipped Relay async paths, `async_by_default_flip`, `signal_wired_subscriptions` (async transport).
@@ -1863,7 +1863,7 @@ Per this file's policy, rejected differentiators are struck with a one-line reas
 
 - ~~`rest_escape_hatch` (item 16: REST endpoints from the same `DjangoType` declarations)~~ — struck: the target audience identified by the serializer-mutations work (shipped as `DONE-039-0.0.13`) already runs DRF and therefore already has REST; building a parallel HTTP stack duplicates DRF for an audience that owns it. Demoted to a documentation pattern ("mounting DRF viewsets alongside your DjangoTypes").
 - ~~`grpc_sibling_protocol` (item 31: gRPC from the same declarations)~~ — struck: the cost lives outside Python (HTTP/2 lifecycle, Envoy/gRPC-Web bridging, multi-language codegen), and proto3's absent-collapses-to-zero semantics conflict with GraphQL's nullable-by-default fields in every generated message. The salvageable piece is extracted as `proto_migrations_system` (parked).
-- ~~`connection_auto_upgrade_threshold` (item 39, sub-feature 4: per-request list→connection upgrade above a row-count threshold)~~ — struck: the server cannot change the response shape of a field the client already selected, so a per-request threshold can't do what the sketch described; the useful half (declare both shapes, recommend the connection) already shipped in 0.0.9 as `Meta.relation_shapes` / the `"both"` default.
+- ~~`connection_auto_upgrade_threshold` (item 39, sub-feature 4: per-request list→connection upgrade above a row-count threshold)~~ — struck: the server cannot change the response shape of a field the client already selected, so a per-request threshold can't do what the sketch described; the useful half (declare both shapes, recommend the connection) already shipped in 0.0.9 as `Meta.relation_shapes`, whose default is `"connection"` and whose `"both"` is the opt-in.
 - ~~`plan_cache_key_memoization` (spec-035 close-out Part 1d-1: memoize the printed-AST cache key on Strawberry's operation node via `WeakKeyDictionary`)~~ — struck 2026-07-10: obsolete — the targeted win (killing the per-request `print_ast` + var-name AST walk on the plan-cache-**hit** path) already shipped as `optimizer/extension.py::_doc_key_cache`, a bounded cross-request LRU keyed on the document's source text + operation name, which sidesteps the card's Strawberry-node-identity precondition entirely.
 
 ---

@@ -10,7 +10,7 @@ Deliberation and rejected alternatives live in its companion
 
 Predecessors: [`spec-020`][spec-020] (the non-Relay list field),
 [`spec-028`][spec-028] (the ordering subsystem the list field's `orderBy` reuses),
-[`spec-030`][spec-030] (the connection field's Meta-derived sidecar signature),
+[`spec-030`][spec-030] (the connection field's Meta-derived sidecar arguments),
 and [`spec-047`][spec-047] (the execution resource policy and raw-list bound).
 
 Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.15"`, the open
@@ -110,7 +110,7 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   - [ ] Order input construction uses the `OrderSet` factory and orphan ledger rather than a
         list-field-specific input class.
   - [ ] The shared target validator accepts only the definition the type registry holds for
-        the target, compared by identity; list, connection, and Relay node fields enter
+        the target, looked up by the class; list, connection, and Relay node fields enter
         through it.
   - [ ] The optimizer carries the child definition the relation was resolved through into the
         nested planner, and no optimizer decision about a relation target reads
@@ -2758,7 +2758,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       of the package's own extensions - the singleton-in-a-factory optimizer recipe included -
       is stated as the guarantee this package adds (Decisions 19 and 20).
 - [ ] The type registry is the one canonical metadata source: every field factory accepts only
-      the definition it holds for the target (by identity), the generated-connection cache
+      the definition it holds for the target (looked up by the class), the generated-connection cache
       generates each entry from its caller's definition, and the optimizer plans a relation from the child
       definition it resolved the relation through - leaving no request-time
       `__django_strawberry_definition__` read keyed by a target class on the planned path.

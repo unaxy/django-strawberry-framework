@@ -36,7 +36,7 @@ Production error policy,production-error-policy,Context for the error-policy pas
 Relation handling,relation-handling,Nested raw lists remain connection-backed for pagination
 ResourcePolicy,resourcepolicy,Owns max_list_rows and request-specific ceilings
 Schema reload discipline,schema-reload-discipline,Holder and URL-cache resets keep test-local mounts order-independent
-Sealed execution queryset,sealed-execution-queryset,Rebuild boundary whose seal policy carries the combined-rewrite and require-unevaluated options
+Sealed execution queryset,sealed-execution-queryset,Clone and shape-check boundary that serves a combined queryset as its primary-key set; the sidecar-result policy also refuses an evaluated result
 seed_data,seed_data,Products-half seeding rule for genuinely mixed acceptance rows
 Structural error classification,structural-error-classification,Why coercion failures and package rejections both reach the client untouched
 strawberry_config,strawberry_config,Supported schema naming config determines active wire argument spelling

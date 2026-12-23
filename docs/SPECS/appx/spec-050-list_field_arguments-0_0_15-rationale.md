@@ -35,7 +35,7 @@ derivations that do not change how a decision is implemented.
   resource policy, a Meta-class public API, and connections for nested windows.
 - **From this package's connection field:** Refuses importing the connection's filter input,
   total-order tiebreaker, cursor codec, the Strawberry [`ConnectionExtension`][strawberry-relay-fields]
-  that slices its page, or page-size rules. Reuses only the lazy sidecar signature synthesis
+  that slices its page, or page-size rules. Reuses only the sidecar argument-table
   mechanism and the `order_input_type` helper.
 
 ### Risks and open questions — the fallback positions
@@ -436,9 +436,9 @@ because it misses failure modes the suite pins.
 the package validates mechanically what it can establish about a hook's RESULT, and a hook's
 result contract does not depend on which field called it; two fields invoking one public method
 and validating it differently would break that rule. The row at stake is
-[`spec-030`][spec-030] Decision 7's "later steps can only narrow" upper bound on the connection
-pipeline, which an override that widens, re-routes, pre-evaluates, slices or combines its return
-would otherwise defeat.
+[`spec-030`][spec-030] Decision 7's composition order: each later step of the connection pipeline
+composes onto the queryset it is handed, so an override that re-routes, re-tables, pre-evaluates
+or slices its return would otherwise pass that shape to the steps after it.
 
 So both fields' sidecar returns run one seal.
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_sync`][list-field] /

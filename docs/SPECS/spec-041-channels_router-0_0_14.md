@@ -756,7 +756,7 @@ adjacent-looking pieces of work are explicitly out:
   [Decision 8](#decision-8--test-strategy-package-tests-only-communicator-driven-execution-eviction-simulated-absence);
   the fakeshop example has no `asgi.py`.
 - **No new `Meta` / settings key.** The router takes constructor arguments; nothing
-  reads [`conf.py`][conf]. The `START.md` rule ("add a settings key only when the
+  reads [`conf.py`][conf]. The [`AGENTS.md`][agents] rule ("add a settings key only when the
   feature that needs it lands") — no feature here needs one.
 
 Justification: the card body is explicit that this is a "pure migration-aid card"

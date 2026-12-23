@@ -541,7 +541,7 @@ Every question this card opened is answered by a Decision above.
 ## Out of scope (explicitly tracked elsewhere)
 
 - **Optimizer robustness hardening (G1–G3)** — evaluated-queryset guard, operation-type `only()` gating, fragment `type_condition` narrowing: [`DONE-035-0.0.10`][kanban], on the same walker seams.
-- **Permissions subsystem** ([`apply_cascade_permissions`][glossary-apply_cascade_permissions] / [Per-field permission hooks][glossary-per-field-permission-hooks]) — [`DONE-034-0.0.10`][kanban].
+- **Permissions subsystem** ([`apply_cascade_permissions`][glossary-apply_cascade_permissions]) — [`DONE-034-0.0.10`][kanban]; [Per-field permission hooks][glossary-per-field-permission-hooks] are planned for `0.1.1` on the `FieldSet` host.
 - **The rest of the fakeshop products / Relay activation** (root `node(id:)` / `nodes(ids:)` on products, `Meta.connection` opt-ins) — [`TODO-BETA-068-0.1.5`][kanban]. `Meta.fields_class`, `Meta.search_fields` and `Meta.aggregate_class` are activated by their own subsystem cards ([`TODO-BETA-061-0.1.1`][kanban], [`TODO-BETA-062-0.1.2`][kanban] and [`TODO-BETA-064-0.1.3`][kanban]).
 - **Windowed planning for sidecar-filtered nested connections** — the design surface named in [Decision 6](#decision-6--refusal-arms-divergent-aliases-hints-and-scalar-only-connections); no card carries it.
 - **The "Relay magic" differentiators** ([`BACKLOG.md`][backlog]) — this card ships none of them. `Meta.cursor_field` keyset cursors are out of scope for *this card* and intersect its mechanism as [Non-goals](#non-goals) describes.

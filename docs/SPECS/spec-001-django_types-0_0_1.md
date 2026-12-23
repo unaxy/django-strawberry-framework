@@ -142,7 +142,7 @@ class CategoryType(DjangoType):
 
 Field-selection defaults: when neither `fields` nor `exclude` is declared on `Meta`, the type behaves as if `fields = "__all__"` were set. This matches DRF's permissive default and avoids forcing every consumer to spell out `fields = "__all__"` for the common case. The deprecation warning graphene-django emits in this scenario is intentionally not reproduced here.
 
-`Meta.interfaces` is validated at subclass creation and applied at finalization: `django_strawberry_framework/types/relay.py::apply_interfaces` injects the declared interfaces into `cls.__bases__` before `strawberry.type` runs. Direct subclassing (`class CategoryType(DjangoType, relay.Node):`) stays an equivalent spelling — both forms are recognized by the same Relay-shape predicate — so a consumer may use either. Declaring `relay.Node` by either route makes the type Relay-Node-shaped, which suppresses the synthesized primary-key annotation in favour of the interface's `id: GlobalID!`; that contract is [Relay Node integration][glossary-relay-node-integration], owned by `spec-015-relay_interfaces-0_0_5.md`.
+`Meta.interfaces` is validated at subclass creation and applied at finalization: `django_strawberry_framework/types/relay.py::apply_interfaces` injects the declared interfaces into `cls.__bases__` before `strawberry.type` runs. Direct subclassing (`class CategoryType(DjangoType, relay.Node):`) stays an equivalent spelling — both forms are recognized by the same Relay-shape predicate — so a consumer may use either. Declaring `relay.Node` by either route makes the type Relay-Node-shaped, which suppresses the synthesized primary-key annotation in favour of the interface's `id: ID!`; that contract is [Relay Node integration][glossary-relay-node-integration], owned by `spec-015-relay_interfaces-0_0_5.md`.
 
 ## [Scalar field conversion][glossary-scalar-field-conversion]
 
@@ -154,7 +154,7 @@ The converter layer mirrors graphene-django's coverage but emits Strawberry/Pyth
 
 `IntegerField`, `SmallIntegerField`, `PositiveIntegerField`, `PositiveSmallIntegerField` -> `int`
 
-`AutoField`, `BigAutoField`, `SmallAutoField` -> `int` (Django primary-key column types). On a Relay-Node-shaped type the synthesized primary-key annotation is suppressed and the `relay.Node` interface supplies `id: GlobalID!` instead; the pk column stays selected as an optimizer connector column. The `GlobalID` payload is governed by `Meta.globalid_strategy` / the `RELAY_GLOBALID_STRATEGY` setting, owned by `spec-031-globalid_encoding-0_0_9.md`.
+`AutoField`, `BigAutoField`, `SmallAutoField` -> `int` (Django primary-key column types). On a Relay-Node-shaped type the synthesized primary-key annotation is suppressed and the `relay.Node` interface supplies `id: ID!` instead; the pk column stays selected as an optimizer connector column. The `GlobalID` payload is governed by `Meta.globalid_strategy` / the `RELAY_GLOBALID_STRATEGY` setting, owned by `spec-031-globalid_encoding-0_0_9.md`.
 
 `BigIntegerField`, `PositiveBigIntegerField` -> custom [`BigInt`][glossary-bigint-scalar] scalar
 
