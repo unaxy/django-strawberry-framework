@@ -4118,7 +4118,7 @@ Before a release:
 
 FilterSet / FilterArgumentsFactory subclassing is unsupported (decided 2026-05-30).
 
-FilterArgumentsFactory raises TypeError on subclassing: its class-level input_object_types / _type_filterset_registry caches are shared mutable dicts a subclass would inherit rather than isolate, silently cross-contaminating builds.
+FilterArgumentsFactory is extended by composition, and nothing refuses a subclass: its class-level input_object_types / _type_filterset_registry caches are shared mutable dicts a subclass inherits rather than isolates, so its builds and the package's would share them silently.
 
 Rationale: supporting subclassing would turn a currently-discouraged pattern into a real API commitment and pull in cache / lifecycle fixes that do not buy much without a concrete consumer need. Revisit if a real consumer need arises.
 

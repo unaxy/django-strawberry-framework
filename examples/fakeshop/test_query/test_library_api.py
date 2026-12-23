@@ -5458,7 +5458,7 @@ def test_library_books_filter_combines_and_or_not() -> None:
 
 @pytest.mark.django_db
 def test_library_books_filter_preserves_optimizer_cooperation() -> None:
-    """Spec-027: ``select_related`` / ``prefetch_related`` survive ``.filter(...)``."""
+    """Spec-027: the planned relation prefetches survive ``.filter(...)``."""
     branch = models.Branch.objects.create(name="Branch", city="Boston")
     shelf = models.Shelf.objects.create(code="A-1", topic="general", branch=branch)
     sci_fi = models.Genre.objects.create(name="SciFi")
@@ -5493,8 +5493,8 @@ def test_library_books_filter_preserves_optimizer_cooperation() -> None:
     assert json_at(rows, 0, "shelf") == {"code": "A-1"}
     assert json_at(rows, 0, "genres") == [{"name": "SciFi"}]
     # Optimizer plans the relations under filter cooperation: a root book
-    # SELECT, a ``select_related("shelf")`` JOINed pull, and the
-    # ``prefetch_related("genres")`` SELECT. The filter clause itself
+    # SELECT, a prefetch SELECT for ``shelf`` (its type declares
+    # ``get_queryset``) and one for ``genres``. The filter clause itself
     # adds no additional queries - the count survives ``.filter(...)``
     # per spec-027.
     sql = captured_sql(captured)
@@ -9546,10 +9546,9 @@ def test_library_books_filter_and_order_compose() -> None:
 def test_library_books_order_preserves_optimizer_cooperation() -> None:
     """Spec-028 test plan - ``order_by(...)`` survives the optimizer plan.
 
-    ``select_related("shelf")`` + ``prefetch_related("genres")`` survive
-    ``.order_by(...)``; the query count is identical to the shipped
-    filter-only test (3 queries: root SELECT + ``select_related("shelf")``
-    JOIN + ``prefetch_related("genres")`` SELECT).
+    The planned ``shelf`` and ``genres`` prefetches survive ``.order_by(...)``:
+    one SELECT each reads the books, the shelves and the genres, as in the
+    filter-only test.
     """
     branch = models.Branch.objects.create(name="Branch", city="Boston")
     shelf = models.Shelf.objects.create(code="A-1", topic="general", branch=branch)
@@ -9588,7 +9587,7 @@ def test_library_books_order_preserves_optimizer_cooperation() -> None:
     assert json_at(rows, 0, "shelf") == {"code": "A-1"}
     assert json_at(rows, 0, "genres") == [{"name": "SciFi"}]
     # Optimizer cooperation: ``.order_by(...)`` does NOT add to the
-    # query count; the plan stays at root SELECT + shelf JOIN +
+    # query count; the plan stays at root SELECT + shelf prefetch +
     # genres prefetch.
     sql = captured_sql(captured)
     assert table_reads(sql, "library_book", "library_shelf", "library_genre") == {

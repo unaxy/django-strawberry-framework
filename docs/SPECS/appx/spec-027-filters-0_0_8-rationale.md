@@ -9,12 +9,11 @@ Spec text: [Decision 1][spec-027-d1].
 ### Justification
 
 - The structured `spec-<NNN>-<topic>-<0_0_X>.md` convention pinned in [`docs/SPECS/NEXT.md`][next] and observed by the spec cohort around this one ([`docs/SPECS/spec-018-meta_primary-0_0_6.md`][spec-018], [`docs/SPECS/spec-019-consumer_overrides_scalar-0_0_6.md`][spec-019], [`docs/SPECS/spec-020-list_field-0_0_7.md`][spec-020], [`docs/SPECS/spec-021-apps-0_0_7.md`][spec-021], [`docs/SPECS/spec-022-export_schema-0_0_7.md`][spec-022], [`docs/SPECS/spec-023-multi_db-0_0_7.md`][spec-023], [`docs/SPECS/spec-025-scalar_map_helper-0_0_7.md`][spec-025]) bakes the card's NNN and target patch into the filename.
-- The card body's `docs/spec-filters.md` predates that convention.
 - References use whichever path the file actually has: the in-flight `docs/` path while the card was active, the archived `docs/SPECS/` path after [Step 8 of NEXT.md][next-step-8] moved it.
 
 ### Alternatives considered (and rejected)
 
-- **Honor the card body verbatim with `docs/spec-filters.md`.** Rejected: breaks the structured-filename convention and would land an unnumbered spec next to a numbered cohort.
+- **An unnumbered `docs/spec-filters.md`.** Rejected: breaks the structured-filename convention and would land an unnumbered spec next to a numbered cohort.
 - **Longer topic slug `filtering_subsystem`.** Rejected: `filters` already names the architectural intent and matches the [`django_strawberry_framework/filters/`][filters] subpackage name.
 
 ## Decision 2 — Subpackage layout and public export surface
@@ -23,8 +22,8 @@ Spec text: [Decision 2][spec-027-d2].
 
 ### Justification
 
-- The surface (seventeen `__all__` names plus the input adapters, the namespace and the factory) is too large for a flat module; the upstream cookbook spreads it across a dozen files under `django_graphene_filters/`, and the package collapses that to five by combining the filter-class primitives into `base.py`.
-- The mirror partner is `tests/filters/`: the `__init__.py` shell, four source mirrors (`test_base.py`, `test_sets.py`, `test_factories.py`, `test_inputs.py`), `test_finalizer.py`, and a `fixtures/` sub-package.
+- The surface (seventeen `__all__` names plus the input adapters, the namespace and the factory) is too large for a flat module; the upstream cookbook spreads it across a dozen files under `django_graphene_filters/`, and the package collapses that to seven by combining the filter-class primitives into `base.py`.
+- The mirror partner is `tests/filters/`: the `__init__.py` shell, six source mirrors (`test_base.py`, `test_sets.py`, `test_factories.py`, `test_inputs.py`, `test_finalizer.py`, `test_form_binding.py`), `test_all_lookups.py`, `test_operator_bag_reads.py`, and a `fixtures/` sub-package.
 - Subpackage-scoped re-export is the shape every set family uses — `OrderSet` at `django_strawberry_framework/orders/__init__.py`, and the planned `AggregateSet` the same way — so the Layer-3 subpackages line up without each one widening the top-level `__all__`.
 
 ### Alternatives considered (and rejected)
@@ -102,7 +101,7 @@ Spec text: [Decision 6][spec-027-d6].
 - Materializing classes as module globals (not dict entries in a separate registry) matches Strawberry's `LazyType.resolve_type`, which cannot reach a dict-keyed registry through `strawberry.lazy(...)`.
 - Lazy `RelatedFilter` targets follow the record-now-resolve-at-finalization pattern the package uses for model relations, and an unresolved one fails loud with the same `Cannot finalize Django types: ...` [`ConfigurationError`][glossary-configurationerror] prefix the model-relation finalizer produces.
 - Re-running is safe: `finalize_django_types()` is a no-op once `registry.is_finalized()`, and materialization is idempotent for the same `(name, input_class)` pair while a different class claiming a name raises per [Decision 9](#decision-9--input-class-namespace-vs-typeregistry-and-lifecycle).
-- Partial-finalize lifecycle: if phase 2.5 raises mid-pass (e.g., an unresolved `RelatedFilter`), the registry is never marked finalized, the ledger keeps its partial state, and the next `finalize_django_types()` resumes. `registry.clear()` resets the ledger and leaves the materialized globals parked for replacement on the next finalize, so the fakeshop reload fixture (used by [`examples/fakeshop/test_query/test_library_api.py`][fakeshop-test-library]) resets the filter subsystem in the same step.
+- Partial-finalize lifecycle: if phase 2.5 raises mid-pass (e.g., an unresolved `RelatedFilter`), the registry is never marked finalized, and the next `finalize_django_types()` clears the ledger, the factory caches and the filtersets' binding state before it binds, then rebuilds over the parked globals. `registry.clear()` resets the ledger and leaves the materialized globals parked for replacement on the next finalize, so the fakeshop reload fixture (used by [`examples/fakeshop/test_query/test_library_api.py`][fakeshop-test-library]) resets the filter subsystem in the same step.
 - Binding is separated from expansion because expansion of one filterset can reach another's `filter_for_field`; binding every owner first makes the result independent of registry iteration order.
 
 ### Alternatives considered (and rejected)
@@ -110,7 +109,7 @@ Spec text: [Decision 6][spec-027-d6].
 - **Run filter binding in phase 2 alongside `_attach_generated_resolvers`.** Rejected: Relay-aware filters depend on the Relay-Node setup, which phase 2 runs before.
 - **Run filter binding in a new phase 2.75.** Rejected: invents an extra phase number for one capability; the existing 2.5 is the right grain.
 - **Run filter binding at `DjangoType.__init_subclass__` instead of at finalization.** Rejected: `RelatedFilter("CelestialBodyFilter")` cannot be resolved at class-creation time because the target filterset's module may not be imported yet — the same definition-order-independence constraint the package solves for model relations.
-- **Inject a `filter:` argument into existing root resolvers' Strawberry field metadata after finalize.** Rejected: Strawberry collects field arguments at `@strawberry.type` decoration time; injection-after-collection would require monkey-patching Strawberry internals or invalidating already-decorated `Query` types. The shipped shape annotates the resolver with the [Decision 11](#decision-11--filter_input_typefilterset-consumer-helper) helper at module-load time, so Strawberry collects the lazy reference naturally.
+- **Inject a `filter:` argument into existing root resolvers' Strawberry field metadata after finalize.** Rejected: Strawberry collects a resolver's arguments when `@strawberry.field` wraps the resolver; injection-after-collection would require monkey-patching Strawberry internals or invalidating already-decorated `Query` types. The shipped shape annotates the resolver with the [Decision 11](#decision-11--filter_input_typefilterset-consumer-helper) helper at module-load time, so Strawberry collects the lazy reference naturally.
 
 ## Decision 7 — `Meta.filterset_class` promotion gate
 
@@ -210,7 +209,7 @@ Spec text: [Decision 11][spec-027-d11].
 ### Justification
 
 - Without a helper, consumers would spell out `Annotated["GalaxyFilterInputType", strawberry.lazy("django_strawberry_framework.filters.inputs")]` on every resolver — a long incantation that ties consumer code to the package's internal module path and bypasses the validation gate.
-- A helper-returned `strawberry.LazyType` is the only consumer-facing shape that satisfies all three requirements: (a) it's a real Python annotation Strawberry collects at `@strawberry.type` time; (b) it defers resolution to schema-build time; (c) it points at a module Strawberry can import to resolve via `module.__dict__[name]`.
+- A helper-returned `strawberry.LazyType` is the only consumer-facing shape that satisfies all three requirements: (a) it's a real Python annotation Strawberry collects when `@strawberry.field` wraps the resolver; (b) it defers resolution to schema-build time; (c) it points at a module Strawberry can import to resolve via `module.__dict__[name]`.
 - Eager validation (`TypeError` at evaluation time for a non-`FilterSet`) catches misuse at the resolver-declaration site instead of letting Strawberry surface a more cryptic schema-build-time error.
 - The `FilterInput[...]` spelling exists because a call is not a valid type expression: a type checker rejects `filter_input_type(MyFilter)` in an annotation but accepts the generic and enforces its `FilterSet` bound.
 - [`DjangoConnectionField`][glossary-djangoconnectionfield] reads `Meta.filterset_class` and builds its `filter:` argument with the same helper, so there is one annotation-building path.

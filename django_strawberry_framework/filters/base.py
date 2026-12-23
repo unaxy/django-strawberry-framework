@@ -4032,7 +4032,7 @@ def refuse_listless_lookup(
 
     Not judged: a lookup no walk resolves (a ``method=`` filter, whose method receives the
     list; a path only the queryset holds), a lookup a project registers (its class is not
-    Django's: a served set refuses it when it seals its leaves), a column whose field class
+    Django's, so it owns what its value means), a column whose field class
     is project or third-party code (it owns how it prepares a value, a list stored as text
     included), a value of an ``ArrayField`` column, whose lookups the input build admits by
     name (``filters/inputs.py::_array_element_column``), and a stock django-filter

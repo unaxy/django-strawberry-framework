@@ -223,9 +223,8 @@ def test_a_lookup_class_that_is_not_djangos_own_is_left_out(
 ) -> None:
     """A registered lookup class that is not Django's own never joins the ``"__all__"`` set.
 
-    A connection runs its ``filter:`` argument inside the visibility boundary, which
-    refuses such a class on every request; the set leaves it out whatever wires it, a
-    class registration and an instance registration alike.
+    The set leaves it out whatever wires it, a class registration and an instance
+    registration alike.
     """
     field: models.IntegerField[int, int] = models.IntegerField()
     with register_lookup(models.IntegerField, lookup):

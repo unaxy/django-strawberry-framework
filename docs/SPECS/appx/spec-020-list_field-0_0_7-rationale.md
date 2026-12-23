@@ -47,7 +47,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 
 **Why no optimizer code.** The optimizer's contract is "give me a `QuerySet` at the root; I'll walk the selection tree once", so a primitive that returns a `QuerySet` inherits every optimizer feature.
 
-**Why an exact query count.** `assertNumQueries(N)` with `N` derived in the test docstring catches a default resolver that returns an evaluated `list`: rows still come back, but the optimizer never engaged. A permissive bound or SQL-string sniffing would let that slide.
+**Why an exact query count.** An exact statement count per table, derived in the test docstring, catches a default resolver that returns an evaluated `list`: rows still come back, but the optimizer never engaged. A permissive bound or SQL-string sniffing would let that slide.
 
 **Rejected alternatives.**
 

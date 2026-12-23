@@ -8447,9 +8447,10 @@ class FilterSet(
         ``method=``, or a callable stored on the instance) is positive whatever
         its ``exclude``: django-filter hands a ``method=`` its value and applies
         no lookup of its own, and any other instance ``filter`` applies its own
-        ``exclude`` (negating it again would double the negation). Its
-        ``isnull`` reading still null-extends, which adds the parents reaching
-        no visible row without applying the filter twice. A ``NOT EXISTS``
+        ``exclude`` (negating it again would double the negation). A
+        stored callable's ``isnull`` reading still null-extends, which adds the
+        parents reaching no visible row without applying the filter twice; a
+        ``method=`` filter's never does. A ``NOT EXISTS``
         cannot be emptied by a ``NULL`` key the way ``NOT IN`` is.
 
         A relation-key leaf running consumer code (a class-level ``filter`` or
