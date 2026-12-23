@@ -40,7 +40,7 @@ during orphan validation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Generic, TypeVar
 
@@ -74,7 +74,7 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import object_result
 
-from .base import DEFAULT_RELATION_SHAPE
+from .base import DEFAULT_RELATION_SHAPE, has_guards, inherited_field
 from .converters import resolved_relation_annotation
 from .definition import DjangoTypeDefinition, _off_pk_id_attr
 from .relations import PendingRelationAnnotation
@@ -252,6 +252,50 @@ def _audit_interface_guards(type_cls: type[DjangoType], definition: DjangoTypeDe
                     "the interface's field, or assign it on the type with strawberry.field(...) "
                     "and the permission_classes / extensions it should have.",
                 )
+
+
+def _audit_base_class_fields(type_cls: type[DjangoType], definition: DjangoTypeDefinition) -> None:
+    """Reject a generated field that drops the field a Python base class assigns to its name.
+
+    Only the type's own class body overrides, so the generated field is the one published over
+    a field assigned on a plain mixin, a ``Meta``-less ``DjangoType`` or a concrete parent type
+    this call has still to decorate (``_audit_interface_guards`` reads the decorated ones). A
+    relation or file column replaces it with a generated resolver, and any column replaces what
+    a concrete parent publishes, whose decoration comes first: each raises when the base's
+    field has permission classes or extensions, whatever the Strawberry version copies. Where
+    no concrete parent publishes the column, ``dataclasses`` reads the base's field for the
+    generated annotation: one with a default is published, guards included, and one without
+    fails there with an ``AttributeError``, so it raises here.
+    """
+    for field in definition.selected_fields:
+        name = field.name
+        inherited = inherited_field(type_cls, name)
+        if inherited is None or name in (
+            definition.consumer_assigned_relation_fields
+            if field.is_relation
+            else definition.consumer_authored_fields
+        ):
+            continue
+        base, declared = inherited
+        replaced = field.is_relation or name in class_namespace(type_cls)
+        if not replaced:
+            if name not in type_cls.__annotations__:
+                # A Relay type's suppressed primary-key column: nothing is generated.
+                continue
+            parents = type_cls.__mro__[1:]
+            replaced = any(
+                registry.get_definition(parent) is not None
+                and (parent is base or name in parent.__annotations__)
+                for parent in parents[: parents.index(base) + 1]
+            )
+        if has_guards(declared) if replaced else read_attr(declared, "default") is MISSING:
+            raise ConfigurationError(
+                f"{type_cls.__name__}: Meta.fields selects {name!r}, which {base.__name__} "
+                "declares with strawberry.field(...). The generated field would not run that "
+                "field's resolver, permission classes or extensions. Leave the name out of "
+                "Meta.fields, or assign the field on the type itself with strawberry.field(...) "
+                "and the permission_classes / extensions it should have.",
+            )
 
 
 def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]) -> None:
@@ -550,7 +594,9 @@ def _synthesize_relation_connections() -> None:
     already raised at type creation (Decision 7).
 
     Collision guard: the generated name is checked against every existing
-    Python field name, since attaching it would overwrite that attribute. The
+    Python field name, since attaching it would overwrite that attribute, and
+    against a field with permission classes or extensions a Python base class
+    assigns, whose guards the connection would not run. The
     GraphQL name it publishes is the executing schema's ``NameConverter``'s
     answer, which does not exist at finalization time, so a wire-name collision
     with another field is refused per schema at ``DjangoSchema`` build
@@ -635,11 +681,17 @@ def _synthesize_relation_connections() -> None:
                 # through its registered identity-safe teardown instead.
                 _record_relation_connection(definition, generated, name)
                 continue
-            if generated in _field_surface_names(type_cls):
+            inherited = inherited_field(type_cls, generated)
+            owner = (
+                f" on {inherited[0].__name__}"
+                if inherited is not None and has_guards(inherited[1])
+                else ""
+            )
+            if owner or generated in _field_surface_names(type_cls):
                 raise ConfigurationError(
                     f"{type_cls.__name__}: the synthesized relation connection "
                     f"{generated!r} collides with the existing field of that "
-                    "name. Rename the colliding attribute, "
+                    f"name{owner}. Rename the colliding attribute, "
                     f'or opt out with relation_shapes = {{"{name}": "list"}}.',
                 )
             annotations = type_cls.__annotations__
@@ -924,6 +976,7 @@ def finalize_django_types() -> None:
     for type_cls, definition in _unfinalized_definitions():
         _audit_field_surface(type_cls, definition)
         _audit_interface_guards(type_cls, definition)
+        _audit_base_class_fields(type_cls, definition)
 
     for type_cls, definition in _unfinalized_definitions():
         # A lazy ``Meta.description`` renders here, once, in the active language;

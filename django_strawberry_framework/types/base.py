@@ -57,6 +57,7 @@ from typing import (
 from django.db import models
 from django.utils.functional import Promise
 from strawberry import relay
+from strawberry.relay.fields import ConnectionExtension, NodeExtension
 from strawberry.relay.types import NodeIDPrivate
 from strawberry.types.auto import StrawberryAuto
 from strawberry.types.base import get_object_definition
@@ -727,6 +728,14 @@ class DjangoType:
                     "field via relay.NodeID[<pk_type>] if you need a different id "
                     "shape, or remove relay.Node from Meta.interfaces.",
                 )
+            inherited_id = inherited_field(cls, "id")
+            if inherited_id is not None and has_guards(inherited_id[1]):
+                raise ConfigurationError(
+                    f"{type_name}: {inherited_id[0].__name__} declares id with permission classes "
+                    "or extensions, which the id the relay.Node interface supplies (id: GlobalID!) "
+                    f"would not run. Rename the field on {inherited_id[0].__name__}, or remove "
+                    "relay.Node from Meta.interfaces.",
+                )
             # A synthesized ``id`` the Relay suppression keeps (a relation, or a column holding
             # another value than the row's key) would publish beside the interface's ``id``.
             selected_id = next((field for field in fields if field.name == "id"), None)
@@ -976,7 +985,8 @@ def _consumer_assigned_fields(
     skips synthesizing an annotation for that name. Any non-
     ``StrawberryField`` shadow of a Django field name raises the same
     ``ConfigurationError`` shape so the failure mode is consistent
-    across scalar and relation columns.
+    across scalar and relation columns. A field a base class assigns is no
+    override: ``types/finalizer.py::_audit_base_class_fields`` owns it.
     """
     namespace = class_namespace(cls)
     for field in fields:
@@ -988,6 +998,33 @@ def _consumer_assigned_fields(
                 "strawberry.field(resolver=...) / @strawberry.field for resolver overrides.",
             )
     return _partition_by_relation(fields, namespace.keys())
+
+
+def inherited_field(cls: type[object], name: str) -> tuple[type[object], StrawberryField] | None:
+    """Return the base class Python reads ``name`` from and the Strawberry field it assigns.
+
+    ``None`` when no base stores ``name`` or the nearest one that does stores another value:
+    a nearer base's own field, or its ``name = None``, replaces a farther one's. A base's
+    annotation alone stores nothing.
+    """
+    for base in cls.__mro__[1:]:
+        namespace = class_namespace(base)
+        if name in namespace:
+            value = namespace[name]
+            return (base, value) if isinstance(value, StrawberryField) else None
+    return None
+
+
+def has_guards(field: StrawberryField) -> bool:
+    """Whether ``field`` declares permission classes or extensions.
+
+    Strawberry adds an extension for ``permission_classes``. The ones ``relay.connection()``
+    and ``relay.node()`` add resolve the field and guard nothing.
+    """
+    return any(
+        type(extension) not in (ConnectionExtension, NodeExtension)
+        for extension in field.extensions
+    )
 
 
 def _partition_by_relation(

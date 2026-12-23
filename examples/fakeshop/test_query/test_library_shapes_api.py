@@ -89,6 +89,12 @@ One shape per planner rule, each read off the wire and off the SQL the request e
   nested window, while ``ReadingList`` keeps the title order it inherits; a
   resolver returning ``ReadingList.objects.order_by()`` switches that inherited
   order off, and its connection pages in primary-key order instead.
+- A name ``Meta.fields`` selects over a field a shared base class guards with
+  ``permission_classes``: a relation is refused before a schema can serve it,
+  the type's own guarded field and a base's guarded column with a default each
+  run the permission class, and a type selecting neither serves its own relation.
+  A column a concrete parent type declares without a guard is served on a child
+  selecting it again, on a grandchild and on a proxy model's type.
 """
 
 import enum
@@ -142,6 +148,7 @@ from graphql_client import (
     table_reads,
 )
 from strategy_schemas import make_django_type
+from strawberry.permission import BasePermission
 from strawberry.relay.utils import to_base64
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types.field import StrawberryField
@@ -156,8 +163,11 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
+from django_strawberry_framework.utils._narrowing import require_class
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import RenameRelayId
 
 
@@ -2487,3 +2497,186 @@ def test_enum_member_router_alias_serves_an_ordered_read_like_its_text(
     payload = _routed_order_payload(query, _BOOK_TERMS[kind]("DEFAULT"))
 
     assert payload == _routed_order_payload(query, "default")
+
+
+class _Refused(BasePermission):
+    message = "refused by its permission class"
+
+    @override
+    def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
+        return False
+
+
+def _no_names() -> list[str]:
+    return []
+
+
+class _GuardedBook(DjangoType):
+    """A shared base whose fields a permission class refuses to every caller."""
+
+    title = object_result(strawberry.field, default="", permission_classes=[_Refused])
+    genres = strawberry.field(resolver=_no_names, permission_classes=[_Refused])
+
+
+def _books() -> QuerySet[models.Book]:
+    return models.Book.objects.all()
+
+
+def _proxy_branches() -> QuerySet[models.ProxyBranch]:
+    return models.ProxyBranch.objects.all()
+
+
+def _books_payload(book_type: type[DjangoType], selection: str) -> JSONObject:
+    """Post ``selection`` over a ``books`` list of ``book_type`` holding one shelved, genred book."""
+    branch = models.Branch.objects.create(name="North")
+    shelf = models.Shelf.objects.create(code="A1", branch=branch)
+    book = models.Book.objects.create(title="Dune", shelf=shelf)
+    book.genres.add(models.Genre.objects.create(name="Fiction"))
+    make_django_type("GenreType", models.Genre, ("id", "name"), node=False)
+    make_django_type("ShelfType", models.Shelf, ("id", "code"), node=False)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        books: object = strawberry.field(resolver=_books, graphql_type=list[book_type])
+
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    return _post(f"{{ books {{ {selection} }} }}", schema=schema)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_relation_a_shared_base_guards_is_not_served_without_its_permission_class() -> None:
+    """Selecting the relation is refused before the schema that would serve its rows is built."""
+
+    class BookType(_GuardedBook):
+        class Meta:
+            model = models.Book
+            fields = ("id", "genres")
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"BookType: Meta\.fields selects 'genres', which _GuardedBook declares",
+    ):
+        _ = _books_payload(BookType, "genres { name }")
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_relation_assigned_on_the_type_runs_its_own_permission_class() -> None:
+    """The way out the refusal names: the type's guarded field answers, over the base's."""
+
+    class BookType(_GuardedBook):
+        genres = strawberry.field(resolver=_no_names, permission_classes=[_Refused])
+
+        class Meta:
+            model = models.Book
+            fields = ("id", "genres")
+
+    payload = _books_payload(BookType, "genres")
+
+    assert payload["data"] is None, payload
+    assert json_at(json_list(payload, "errors")[0], "message") == _Refused.message
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_column_a_shared_base_guards_with_a_default_runs_its_permission_class() -> None:
+    """The published column is the base's own field, permission class included."""
+
+    class BookType(_GuardedBook):
+        class Meta:
+            model = models.Book
+            fields = ("id", "title")
+
+    payload = _books_payload(BookType, "title")
+
+    assert payload["data"] is None, payload
+    assert json_at(json_list(payload, "errors")[0], "message") == _Refused.message
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_type_selecting_none_of_a_shared_bases_guarded_names_serves_its_own_relation() -> None:
+    """The base's guarded names stay unpublished and refuse nothing on the type."""
+
+    class BookType(_GuardedBook):
+        class Meta:
+            model = models.Book
+            fields = ("id", "shelf")
+
+    assert _books_payload(BookType, "shelf { code }") == {
+        "data": {"books": [{"shelf": {"code": "A1"}}]},
+    }
+
+
+def _fixed_title() -> str:
+    return "The parent's resolver"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "declared",
+    [
+        lambda: {
+            "title": object_result(strawberry.field, description="As printed"),
+            "__annotations__": {"title": str},
+        },
+        lambda: {"title": strawberry.field(resolver=_fixed_title)},
+    ],
+    ids=["description", "resolver"],
+)
+@pytest.mark.parametrize("levels", [1, 2], ids=["child", "grandchild"])
+def test_a_column_a_concrete_parent_declares_unguarded_is_served_on_its_child(
+    levels: int,
+    declared: Callable[[], dict[str, object]],
+) -> None:
+    """The child's generated column answers its own stored title."""
+    fields = ("id", "title")
+    book_type = make_django_type(
+        "BookType",
+        models.Book,
+        fields,
+        node=False,
+        meta_extra={"primary": True},
+        namespace_extra=declared(),
+    )
+    for level in range(levels):
+        meta = type("Meta", (), {"model": models.Book, "fields": fields})
+        book_type = require_class(
+            type(f"Book{level}Type", (book_type,), {"Meta": meta}),
+            DjangoType,
+        )
+
+    assert _books_payload(book_type, "title") == {"data": {"books": [{"title": "Dune"}]}}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_column_a_concrete_parent_declares_unguarded_is_served_on_a_proxy_child() -> None:
+    """The proxy's type selects the parent's described column again."""
+    _ = models.Branch.objects.create(name="North")
+
+    class BranchType(DjangoType):
+        name: object = object_result(strawberry.field, description="As signed")
+
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name")
+
+    meta = type("Meta", (), {"model": models.ProxyBranch, "fields": ("id", "name")})
+    proxy_type = type("ProxyBranchType", (BranchType,), {"Meta": meta})
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        branches: object = strawberry.field(
+            resolver=_proxy_branches,
+            graphql_type=list[proxy_type],
+        )
+
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    assert _post("{ branches { name } }", schema=schema) == {
+        "data": {"branches": [{"name": "North"}]},
+    }
