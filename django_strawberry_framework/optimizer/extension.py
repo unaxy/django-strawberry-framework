@@ -1000,7 +1000,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         3. An already-evaluated queryset (``_result_cache`` populated) is
            returned unchanged (``spec-035`` Decision 3). The consumer's
            root resolver already ran the SQL (a ``len(qs)`` guard, a
-           ``bool(qs)`` branch, a slice for a log line); past this point
+           ``bool(qs)`` branch, a loop logging rows); past this point
            :meth:`apply_to` clones the queryset to attach ``.only()`` /
            ``select_related``, and a clone of an evaluated queryset silently
            re-executes that SQL - a doubled query invisible to the consumer.

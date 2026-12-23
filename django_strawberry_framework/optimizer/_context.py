@@ -133,9 +133,8 @@ _NO_KEYS: frozenset[object] = frozenset()
 #: - ``strictness`` is armed for the whole operation before any planning runs,
 #:   so a relation the walker never planned - including one on an operation it
 #:   could not plan at all - is still visible to ``types/resolvers.py``'s N+1
-#:   check. Neither a context stash nor the published plan can answer that: the
-#:   stash is unavailable to an execution running without a ``context_value``,
-#:   and it is written at plan-publish time, which an operation whose root
+#:   check. Neither the strictness stash nor the published plan can answer that:
+#:   both are written at plan-publish time, which an operation whose root
 #:   resolver returns a materialized list never reaches.
 #: - ``scoped_relations`` records which relations the walker PLANNED, for the
 #:   generated relation resolvers to tell an optimizer-built child cache - one

@@ -56,8 +56,8 @@ Critical contract pins (do not violate without an explicit spec revision):
 - Schema built inside a per-test fixture that depends on the shared module
   reload - the holder pattern below defers schema construction until after
   the registry clear so the test sees freshly-reloaded ``BookType``.
-- ``override_settings(ROOT_URLCONF=__name__)`` with
-  ``clear_url_caches()`` on enter AND in teardown.
+- ``override_settings(ROOT_URLCONF=__name__)`` mounts this module's URLs; Django
+  clears the URL caches when the setting changes, on enter and on exit.
 """
 
 

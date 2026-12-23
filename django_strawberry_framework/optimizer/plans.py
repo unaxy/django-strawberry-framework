@@ -10,7 +10,7 @@ The plan is a simple data class carrying optimization directives and metadata:
   ``QuerySet.prefetch_related(*lookups)``.
 - ``only_fields``: scalar column names for ``QuerySet.only(*names)``,
   including the FK columns required to materialize ``select_related``
-  joins so Django doesn't mark them as deferred and re-query.
+  joins, which Django refuses to build over a relation the projection omits.
 - ``fk_id_elisions``: branch-sensitive resolver keys for forward FK /
   OneToOne fields where only the target primary key is selected, so the
   resolver can use the source row's ``<field>_id`` value instead of
@@ -204,7 +204,7 @@ class PrefetchSeal:
     applies the hook to the generated child; a consumer ``Prefetch`` the
     reconciliation lets win on that path (``diff_plan_for_queryset``) has never met
     the hook, so it is sealed through ``seal`` - the walker's own child builder,
-    seeded with the consumer queryset (``None`` seeds the model's default manager)
+    seeded with the consumer queryset (``None`` seeds the relation's own base rows)
     - and the relation stays planned: its resolver trusts the rows instead of
     re-reading each parent's relation through the hook.
 
@@ -1723,7 +1723,7 @@ def diff_plan_for_queryset(
       with a different queryset``.
     - **Consumer wins, sealed** - the target type declares ``get_queryset``
       (``prefetch_path_seals``): the consumer's own queryset for the path (or
-      the default manager when it prefetches only beneath the path) is sealed
+      the relation's base rows when it prefetches only beneath the path) is sealed
       through the hook (``PrefetchSeal``) and replaces the optimizer entry,
       followed by the consumer's lookups beneath the path. The relation's own
       resolver keys stay planned, so its resolver trusts the sealed rows; the
@@ -2015,9 +2015,9 @@ def _sealed_consumer_prefetch(
     """Return the consumer's rows for ``path`` sealed through the target type's hook.
 
     The seed is the queryset of the consumer's first ``Prefetch`` on exactly
-    ``path`` (Django serves the first one), else the default manager: a consumer
-    that prefetches only beneath ``path`` still reads the relation's rows through
-    it. ``None`` when the seed is a sliced queryset, which the hook cannot narrow,
+    ``path`` (Django serves the first one), else the child builder's base rows for
+    the relation: a consumer that prefetches only beneath ``path`` still reads the
+    relation's rows. ``None`` when the seed is a sliced queryset, which the hook cannot narrow,
     or a queryset over another model than the relation's target
     (``PrefetchSeal.model``); the consumer entry then wins unsealed. (Django's
     ``Prefetch`` refuses a queryset that is not a model-row ``QuerySet``.)

@@ -377,7 +377,7 @@ def response_keys(selection: FieldSelection) -> tuple[str, ...]:
 # None for the abstract origin, so _optimize passes the queryset through before this inliner runs;
 # the classifier therefore ships nothing until that card first builds the abstract-return
 # production-entry contract (spec-035 Decision 6). Pseudocode: no classifier means INLINE-all
-# for extension cache-key and connection extraction callers; a walker-supplied classifier returns
+# for connection and mutation-payload extraction callers; a walker-supplied classifier returns
 # INLINE, SKIP, or RECURSE_FRAGMENTS_ONLY. The recursion mode drops direct fields for an unknown
 # composite/union condition while still re-checking nested fragments.
 def included_field_selections(

@@ -223,8 +223,8 @@ def _check_n1(
     Connection contract (spec-033 Decision 8): the synthesized
     relation-connection resolver calls this with ``kind="connection_to_attr"``
     on its per-parent branch, after it refused to serve whatever sits under
-    the windowed-prefetch ``to_attr`` (absent, not a list, or a sidecar
-    ``filter`` / ``order_by`` kwarg), and the
+    the windowed-prefetch ``to_attr`` (absent, not a list, a sidecar
+    ``filter`` / ``order_by`` kwarg, or a ``required`` own filter), and the
     handed-off window's fallback calls it with ``force_unplanned`` when
     ``resolve_connection`` refuses the window
     (``connection.py::_build_windowed_fallback``), both through
@@ -251,10 +251,9 @@ def _check_n1(
 
     A relation counts as planned when EITHER publish channel names its key -
     the ``DST_OPTIMIZER_PLANNED`` stash or the per-execution scoped-relation set,
-    which carry the same resolver-key vocabulary. Reading only the stash left
-    strictness silently disarmed for an execution that carries no
-    ``context_value`` and for one whose root the walker could not plan, because
-    neither publishes the stash.
+    which carry the same resolver-key vocabulary. The stash alone
+    answers for a subscription's resolver scope, which has no execution frame,
+    and for a direct caller's context.
 
     ``force_unplanned`` (keyword-only, spec-035 Decision 5): when ``True`` the
     ``key in planned`` short-circuit is bypassed so the lazy-load probe runs even
