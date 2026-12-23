@@ -167,7 +167,8 @@ cases. Rejected:
   cannot produce.
 - **A Pillow-conditional `skip` for the dimension rows.** Under `fail_under = 100` a
   conditional skip would let the gate pass over uncovered dimension branches; Pillow is a
-  `dev`-group dependency instead (the package itself never imports it).
+  `dev`-group dependency instead (the package itself never imports it). The rows skip by
+  Python version on 3.10, where that group has no Pillow and coverage is not measured.
 
 ## Decision 10 — This card owns the final `0.0.11` version bump
 

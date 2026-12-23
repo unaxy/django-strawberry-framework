@@ -32,7 +32,6 @@ raises ``SynchronousOnlyOperation``. The missing-endpoint probe stops at
 Django's 404 handler and needs no database.
 """
 
-import io
 from collections import UserDict
 from collections.abc import Callable, Mapping
 from functools import wraps
@@ -54,7 +53,6 @@ from django.test import Client, override_settings
 from django.urls import include, path, resolve
 from django.utils.translation import gettext_lazy
 from graphql_client import json_at, json_list, json_object, read_attr, schema_view
-from PIL import Image
 from strawberry.extensions import SchemaExtension
 from typing_extensions import override
 
@@ -67,6 +65,7 @@ from django_strawberry_framework.testing import (
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.views import DjangoGraphQLView
+from tests._idioms import png_bytes
 
 # ---------------------------------------------------------------------------
 # Probe URLconf: ``/alt/`` delegates to whatever the freshly reloaded
@@ -167,9 +166,7 @@ _IMAGE_HEIGHT = 9
 
 
 def _png_bytes() -> bytes:
-    buffer = io.BytesIO()
-    Image.new("RGB", (_IMAGE_WIDTH, _IMAGE_HEIGHT)).save(buffer, format="PNG")
-    return buffer.getvalue()
+    return png_bytes(_IMAGE_WIDTH, _IMAGE_HEIGHT)
 
 
 # ---------------------------------------------------------------------------

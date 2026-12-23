@@ -126,9 +126,10 @@ dev = [
     # the package advertises (spec-042 Decision 5).
     "django-debug-toolbar>=7.0.0",
     "djangorestframework>=3.17.0",
-    # Fakeshop: faker seeds the example data, pillow backs its ImageFields.
+    # Fakeshop: faker seeds the example data, pillow backs its ImageFields. Pillow's
+    # security fixes need 3.11+, so the 3.10 cells go without and skip the image tests.
     "faker>=33.0.0",
-    "pillow>=10.0.0",
+    "pillow>=10.0.0; python_version >= '3.11'",
     # Test runner.
     "pytest>=9.0.2",
     "pytest-asyncio>=1.0.0",

@@ -10,16 +10,3 @@ reason = """autobahn reaches the lock only through the dev group's `daphne` extr
 through the package's own dependencies. The Python >= 3.11 resolution carries the fix \
 (26.7.1); the Python 3.10 resolution stays on 24.4.2 because 26.7.1 requires Python \
 >= 3.11, so no fixed release exists for that marker while 3.10 is the supported floor."""
-
-[[PackageOverrides]]
-name = "pillow"
-version = "12.3.0"
-ecosystem = "PyPI"
-effectiveUntil = 2026-12-31
-vulnerability.ignore = true
-reason = """pillow reaches the lock only through the dev group, where it backs the fakeshop \
-example's ImageFields, never through the package's own dependencies. The Python >= 3.11 \
-resolution carries the fix (13.0.0); the Python 3.10 resolution stays on 12.3.0 because \
-13.0.0 requires Python >= 3.11, so no fixed release exists for that marker while 3.10 is \
-the supported floor. The override names the exact version, so any other pillow release in \
-the lock is audited in full."""

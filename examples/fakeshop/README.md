@@ -57,6 +57,9 @@ uv run python examples/fakeshop/manage.py create_users
 uv run python examples/fakeshop/manage.py runserver
 ```
 
+Use Python 3.11 or newer here. On 3.10 `uv sync` installs no Pillow, whose security fixes
+need 3.11, and Django refuses to start a project with image fields without it.
+
 `seed_data` discovers Faker providers and creates one `Category` per provider with
 `Item`, `Property`, and `Entry` rows beneath it. `create_users` creates a set of six
 test users, all with the password `admin`: `staff_1` (`is_staff`), `regular_1` (no

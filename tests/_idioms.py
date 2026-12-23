@@ -144,7 +144,9 @@ import inspect
 import itertools
 import json
 import pickle
+import struct
 import sys
+import zlib
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence, Sized
 from contextlib import contextmanager, suppress
 from decimal import Decimal
@@ -465,6 +467,24 @@ def first_column_texts(cursor: object) -> list[str]:
         assert isinstance(first, str), first
         texts.append(first)
     return texts
+
+
+#: The dev group has no Pillow on Python 3.10, since its security fixes need 3.11.
+_NO_PILLOW = sys.version_info < (3, 11)
+#: Marks a test in which Django opens an image.
+needs_pillow = pytest.mark.skipif(_NO_PILLOW, reason="no Pillow on Python 3.10")
+
+
+def png_bytes(width: int, height: int) -> bytes:
+    """Return a blank PNG for Django to open, skipping the calling test where Pillow is absent."""
+    if _NO_PILLOW:
+        pytest.skip("no Pillow on Python 3.10")
+    header = struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)
+    rows = zlib.compress(bytes(1 + 3 * width) * height)
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        for kind, data in ((b"IHDR", header), (b"IDAT", rows), (b"IEND", b""))
+    )
 
 
 def with_null(column: _FieldT, null: object) -> _FieldT:

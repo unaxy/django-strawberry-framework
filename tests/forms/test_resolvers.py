@@ -52,7 +52,6 @@ import contextlib
 import datetime
 import decimal
 import functools
-import io
 import itertools
 import json
 import uuid
@@ -85,7 +84,6 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.datastructures import MultiValueDict
 from django.utils.functional import SimpleLazyObject
-from PIL import Image
 from strawberry import relay
 from strawberry.types import ExecutionResult
 from strawberry.types.base import get_object_definition
@@ -141,6 +139,7 @@ from tests._idioms import (
     is_object_dict,
     json_at,
     model_tables,
+    png_bytes,
     saved_pk,
     with_null,
 )
@@ -693,9 +692,7 @@ class _CountingStorage(FileSystemStorage):
 
 def _one_pixel_png() -> bytes:
     """Return a valid one-pixel PNG, so Pillow's open and ``verify()`` accept it."""
-    buffer = io.BytesIO()
-    Image.new("RGB", (1, 1)).save(buffer, format="PNG")
-    return buffer.getvalue()
+    return png_bytes(1, 1)
 
 
 @pytest.mark.parametrize(

@@ -46,7 +46,6 @@ input-object shape (``data.attachment`` / ``data.image``) combined with a named
 operation is exactly the envelope the engine base's map builder cannot produce.
 """
 
-import io
 from functools import wraps
 from pathlib import Path
 from typing import NoReturn
@@ -77,7 +76,6 @@ from graphql_client import (
     read_attr,
     saved_pk,
 )
-from PIL import Image
 from strawberry import relay
 from typing_extensions import override
 
@@ -91,7 +89,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.views import DjangoGraphQLView
-from tests._idioms import PingQuery
+from tests._idioms import PingQuery, needs_pillow, png_bytes
 
 
 def _read_all(handle: "File[bytes]") -> object:
@@ -116,9 +114,7 @@ _ERROR_POLICY_PASS_THROUGH = {"DEBUG": True, "MIDDLEWARE": middleware_without_de
 
 
 def _png_bytes() -> bytes:
-    buffer = io.BytesIO()
-    Image.new("RGB", (_IMAGE_WIDTH, _IMAGE_HEIGHT)).save(buffer, format="PNG")
-    return buffer.getvalue()
+    return png_bytes(_IMAGE_WIDTH, _IMAGE_HEIGHT)
 
 
 def _introspect_type(name: str, selection: str) -> JSONObject:
@@ -473,6 +469,7 @@ def test_vanished_file_resolves_size_to_null_over_http(tmp_path: Path) -> None:
 
 
 @pytest.mark.django_db
+@needs_pillow
 def test_corrupt_image_resolves_width_and_height_to_null_over_http(tmp_path: Path) -> None:
     """Unparsable image bytes resolve ``width`` / ``height`` to ``null``; ``name`` survives.
 

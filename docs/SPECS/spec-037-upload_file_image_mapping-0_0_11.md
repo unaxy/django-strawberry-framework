@@ -908,8 +908,8 @@ Rationale companion: [Decision 10][rationale-d10].
   to validate the image during schema resolution: unparsable bytes read as `None` from
   Django, and a storage failure on the read is guarded. A consumer using `ImageField`
   already has Pillow (Django requires it for the field); [`pyproject.toml`][pyproject]
-  declares `pillow>=10.0.0` in the `dev` dependency group so the dimension rows run
-  unconditionally.
+  declares `pillow>=10.0.0` in the `dev` dependency group for Python 3.11 and up, so the
+  dimension rows run on every cell but the 3.10 ones (Pillow's fixed releases need 3.11).
 - **Consumer scalar override.** A consumer annotation *or* `strawberry.field` on a
   file/image column lands in `consumer_authored_fields`, which the file-resolver
   attachment skips — so `attachment: str` bypasses both the `FIELD_OUTPUT_TYPE_MAP`
