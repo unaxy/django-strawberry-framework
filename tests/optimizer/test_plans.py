@@ -192,6 +192,7 @@ class TestOptimizationPlanMerge:
             select_path_resolver_keys={"category": ("existing-key",)},
             prefetch_path_resolver_keys={"items": ("existing-key",)},
             prefetch_path_seals={"items": existing_seal},
+            hinted_below=["items__entries"],
         )
         source = OptimizationPlan(
             select_related=["category", "owner", "owner"],
@@ -202,6 +203,7 @@ class TestOptimizationPlanMerge:
             select_path_resolver_keys={"category": ("existing-key", "new-key", "new-key")},
             prefetch_path_resolver_keys={"items": ("existing-key", "new-key", "new-key")},
             prefetch_path_seals={"items": new_seal, "properties": new_seal},
+            hinted_below=["items__entries", "owner__items"],
             cacheable=False,
         )
 
@@ -218,6 +220,7 @@ class TestOptimizationPlanMerge:
         }
         # The first seal recorded for a path is the one the plan keeps.
         assert target.prefetch_path_seals == {"items": existing_seal, "properties": new_seal}
+        assert target.hinted_below == ["items__entries", "owner__items"]
         assert target.cacheable is False
 
     def test_metadata_merge_excludes_child_queryset_directives(self) -> None:
@@ -256,6 +259,7 @@ class TestOptimizationPlanMerge:
             "select_path_resolver_keys",
             "prefetch_path_resolver_keys",
             "prefetch_path_seals",
+            "hinted_below",
         }
         metadata = {
             "fk_id_elisions",

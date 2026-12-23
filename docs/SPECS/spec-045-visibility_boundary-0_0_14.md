@@ -245,7 +245,9 @@ whose target overrides `get_queryset` takes the plain-list path with the hinted
 queryset as the seed the hook narrows
 (`django_strawberry_framework/optimizer/walker.py::_scoped_hint_prefetch`); it
 serves a combined seed as its primary-key set and refuses a sliced or windowed one
-(the windowed one with the source seal's text); on a target with no hook the hinted
+(the windowed one with the source seal's text). A hinted lookup below the relation carries
+another relation's queryset, so the hook narrows the relation's generated rows instead
+and the hinted lookup runs from them, after every planned relation. On a target with no hook the hinted
 queryset is installed unscoped (a combined one is still served as its primary-key set,
 or refused at plan time when that set would change its rows). A hinted seed on a
 `Prefetch` without `to_attr` whose model is neither the lookup's target nor a proxy of it is refused at type build

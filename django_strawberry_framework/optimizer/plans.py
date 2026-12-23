@@ -134,6 +134,11 @@ def _lookup_path(entry: PrefetchLookup) -> str:
     return entry if isinstance(entry, str) else entry.prefetch_to
 
 
+def _hops(entry: PrefetchLookup) -> int:
+    """Return how many relations a prefetch entry traverses beneath its first."""
+    return (entry if isinstance(entry, str) else entry.prefetch_through).count(LOOKUP_SEP)
+
+
 def record_path_resolver_keys(
     path_map: dict[str, tuple[str, ...]],
     lookup_path: str,
@@ -312,6 +317,16 @@ class OptimizationPlan:
     ``diff_plan_for_queryset`` when a consumer ``Prefetch`` on that path would
     otherwise win unscoped. Excluded from ``is_empty``.
     """
+    hinted_below: list[str] = field(default_factory=list)
+    """The ``prefetch_related`` paths of hinted lookups that continue below their relation.
+
+    One that leads back to a row the plan already holds fills that row's other relations
+    with rows no hook narrowed, and Django fetches no relation twice. So planned entries
+    run first: ``apply`` runs shorter paths first, since a path that comes back to a row
+    is longer than the row's own, and a one-to-one child level, whose rows point back at
+    the parent's, hands these lookups to its parent
+    (``walker.py::_build_prefetch_child_queryset_from_base``).
+    """
     planned_windows: dict[str, PlannedWindow] = field(default_factory=dict)
     """Per planned connection window, the bounds and vocabulary it was fetched under.
 
@@ -417,7 +432,7 @@ class OptimizationPlan:
         if self.select_related:
             queryset = queryset.select_related(*self.select_related)
         if self.prefetch_related:
-            queryset = queryset.prefetch_related(*self.prefetch_related)
+            queryset = queryset.prefetch_related(*sorted(self.prefetch_related, key=_hops))
         return queryset
 
     def merge_from(self, other: OptimizationPlan) -> None:
@@ -433,6 +448,7 @@ class OptimizationPlan:
         append_unique_many(self.select_related, other.select_related)
         for prefetch in other.prefetch_related:
             append_prefetch_unique(self.prefetch_related, prefetch)
+        append_unique_many(self.hinted_below, other.hinted_below)
         append_unique_many(self.only_fields, other.only_fields)
         self.merge_metadata_from(other)
         for ledger, other_ledger in (
@@ -1713,7 +1729,10 @@ def diff_plan_for_queryset(
       resolver keys stay planned, so its resolver trusts the sealed rows; the
       keys of the optimizer entry's nested work, which the consumer queryset
       does not carry, leave the plan. A sliced consumer queryset cannot be
-      narrowed by the hook and takes the next arm.
+      narrowed by the hook and takes the next arm. A hinted lookup that
+      continues below the relation is an entry of its own (``hinted_below``),
+      so it still runs, over the consumer's rows, unless their queryset
+      prefetches that path itself.
     - **Consumer wins** - for any other shape (consumer's own custom
       ``Prefetch`` somewhere on the subtree, plain-string-vs-
       plain-string match where the optimizer has no queryset, or a
@@ -1742,6 +1761,7 @@ def diff_plan_for_queryset(
         queryset,
         plan.prefetch_path_seals,
         info,
+        plan.hinted_below,
     )
     if rerooted:
         # Ahead of the plan's own lookups, so a planned prefetch beneath a
@@ -1886,6 +1906,7 @@ def _diff_prefetch_related(
     queryset: QuerySet[_M],
     seals: Mapping[str, PrefetchSeal],
     info: GraphQLResolveInfo[object] | None,
+    hinted_below: Sequence[str],
 ) -> tuple[list[PrefetchLookup], QuerySet[_M], frozenset[str], frozenset[str]]:
     """Reconcile optimizer ``prefetch_related`` against the queryset's existing lookups.
 
@@ -1897,7 +1918,11 @@ def _diff_prefetch_related(
     the target type's hook in place of the optimizer entry - callers keep the
     relation's own keys and strip the rest.
     """
-    consumer_pf = queryset_prefetch_lookups(queryset)
+    carried_pf = queryset_prefetch_lookups(queryset)
+    # A plain string on a hinted lookup's own path asks for nothing the hint does not load.
+    consumer_pf = tuple(
+        entry for entry in carried_pf if not (isinstance(entry, str) and entry in hinted_below)
+    )
     # Preserve EVERY entry on a path. Django accepts a custom ``Prefetch``
     # followed by a redundant string lookup for the same path, and the custom
     # queryset remains authoritative. A one-value dict silently kept only the
@@ -1948,7 +1973,7 @@ def _diff_prefetch_related(
         )
 
     new_queryset = queryset
-    if paths_to_strip:
+    if paths_to_strip or len(consumer_pf) != len(carried_pf):
         keep = tuple(entry for entry in consumer_pf if _lookup_path(entry) not in paths_to_strip)
         # ``prefetch_related(None)`` clears the prefetch list on the
         # queryset; subsequent ``prefetch_related(*keep)`` rebuilds it
@@ -1957,6 +1982,21 @@ def _diff_prefetch_related(
         new_queryset = queryset.prefetch_related(None)
         if keep:
             new_queryset = new_queryset.prefetch_related(*keep)
+
+    if hinted_below:
+        # Django refuses a queryset on a path another entry's queryset already loads.
+        carried = {
+            path
+            for entry in (*queryset_prefetch_lookups(new_queryset), *new_prefetch)
+            if _lookup_path(entry) not in hinted_below
+            for path in _prefetch_lookup_paths([entry]) - {_lookup_path(entry)}
+        }
+        new_prefetch = [
+            entry
+            for entry in new_prefetch
+            if (path := _lookup_path(entry)) not in hinted_below
+            or not any(c == path or c.startswith(f"{path}{LOOKUP_SEP}") for c in carried)
+        ]
 
     return (
         new_prefetch,

@@ -19,7 +19,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from enum import Enum
-from typing import TYPE_CHECKING, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias, TypeVar
 
 import django
 import pytest
@@ -144,6 +144,8 @@ if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
+
+_ModelT = TypeVar("_ModelT", bound=Model)
 
 
 def _error_code(error: object) -> object:
@@ -24358,7 +24360,10 @@ def _owned_prefetch_schema(
     books: Callable[[QuerySet[models.Book]], QuerySet[models.Book]] | None = None,
     genres: Callable[[QuerySet[models.Genre]], QuerySet[models.Genre]] | None = None,
     editions: Callable[[QuerySet[models.Edition]], QuerySet[models.Edition]] | None = None,
+    patron_hints: Mapping[str, OptimizerHint] | None = None,
+    card_hints: Mapping[str, OptimizerHint] | None = None,
     loan_hints: Mapping[str, OptimizerHint] | None = None,
+    book_hints: Mapping[str, OptimizerHint] | None = None,
     optimizer: bool = True,
     strictness: str = "off",
 ) -> strawberry.Schema:
@@ -24369,7 +24374,8 @@ def _owned_prefetch_schema(
     hooked target (a relation onto it is a ``Prefetch`` through the hook) and, at
     a root list or a planned prefetch child, the hook shapes the queryset the
     optimizer receives, so a ``Prefetch`` it adds is the consumer's own.
-    ``loan_hints`` is the loan type's ``Meta.optimizer_hints`` when passed.
+    ``patron_hints``, ``card_hints``, ``loan_hints`` and ``book_hints`` are those types'
+    ``Meta.optimizer_hints`` when passed.
     ``shout`` reads an annotation a consumer queryset may carry. ``optimizer=False``
     builds the same schema with no optimizer: the reference every answer below is
     held to.
@@ -24405,6 +24411,8 @@ def _owned_prefetch_schema(
                 "loans",
             )
             name = "OwnedPatronType"
+            if patron_hints is not None:
+                optimizer_hints = patron_hints
 
     class OwnedCardType(DjangoType):
         if cards is not None:
@@ -24423,6 +24431,8 @@ def _owned_prefetch_schema(
             model = models.MembershipCard
             fields = ("id", "barcode", "patron")
             name = "OwnedCardType"
+            if card_hints is not None:
+                optimizer_hints = card_hints
 
     class OwnedLoanType(DjangoType):
         if loans is not None:
@@ -24484,6 +24494,8 @@ def _owned_prefetch_schema(
                 "genres",
             )
             name = "OwnedBookType"
+            if book_hints is not None:
+                optimizer_hints = book_hints
 
     class OwnedGenreType(DjangoType):
         if genres is not None:
@@ -24500,7 +24512,7 @@ def _owned_prefetch_schema(
 
         class Meta:
             model = models.Genre
-            fields = ("id", "name")
+            fields = ("id", "name", "books")
             name = "OwnedGenreType"
 
     assert registry.get(models.Genre) is OwnedGenreType
@@ -25811,6 +25823,944 @@ def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_gen
     assert ("hidden" in json.dumps(payload)) is (resolver != "generated"), payload
     reads = {"library_book": 1, "library_loan": 1}
     assert table_reads(sql, *reads) == reads, sql
+
+
+def _without_hidden(column: str) -> Callable[[QuerySet[_ModelT]], QuerySet[_ModelT]]:
+    """A ``get_queryset`` hook leaving out the row whose ``column`` is ``hidden``."""
+    return lambda queryset: queryset.exclude(**{column: "hidden"})
+
+
+def _below_hint(lookup: str, queryset: QuerySet[_ModelT]) -> dict[str, OptimizerHint]:
+    """``Meta.optimizer_hints`` prefetching ``queryset`` at ``lookup``, below its first relation."""
+    relation = lookup.partition("__")[0]
+    return {relation: OptimizerHint.prefetch(Prefetch(lookup, queryset=queryset))}
+
+
+def _below_hint_schema(shape: str, *, optimizer: bool = True) -> strawberry.Schema:
+    """A type hinting a lookup below ``shape``'s relation, whose own type hides ``hidden``.
+
+    ``twice`` crosses the hinted relation a second time at the lookup's end;
+    ``beneath-join`` reads the hinted relation under a card's joined patron.
+    """
+    strictness = "raise"
+    if shape == "fk":
+        return _owned_prefetch_schema(
+            books=_without_hidden("title"),
+            loan_hints=_below_hint("book__genres", models.Genre.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness=strictness,
+        )
+    if shape == "o2o_rev":
+        return _owned_prefetch_schema(
+            cards=_without_hidden("barcode"),
+            patron_hints=_below_hint("card__patron", models.Patron.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness=strictness,
+        )
+    if shape == "m2m":
+        return _owned_prefetch_schema(
+            genres=_without_hidden("name"),
+            book_hints=_below_hint("genres__books", models.Book.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness=strictness,
+        )
+    if shape == "beneath-join":
+        return _owned_prefetch_schema(
+            loans=_without_hidden("note"),
+            patron_hints=_below_hint("loans__book", models.Book.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness=strictness,
+        )
+    lookup = "loans__book__loans" if shape == "twice" else "loans__patron"
+    rows = models.Loan.objects if shape == "twice" else models.Patron.objects
+    return _owned_prefetch_schema(
+        loans=_without_hidden("note"),
+        book_hints=_below_hint(lookup, rows.order_by("pk")),
+        optimizer=optimizer,
+        strictness=strictness,
+    )
+
+
+#: Each hinted shape as (seeded relation, document, reads per table for any number of
+#: parents, table re-read once per parent). Only a hooked relation below the hinted
+#: one is re-read: ``twice`` ends on the loans, whose hook runs for each book there.
+#: The way back from a card to its patron, or from a loan to its book, reads no row.
+_BELOW_HINT_SHAPES = {
+    "fk": (
+        "fk",
+        "{ allLoans { note book { title genres { name } } } }",
+        {"library_loan": 1, "library_book": 1, "library_genre": 1},
+        None,
+    ),
+    "o2o_rev": (
+        "o2o_rev",
+        "{ allPatrons { name card { barcode patron { name } } } }",
+        {"library_patron": 1, "library_membershipcard": 1},
+        None,
+    ),
+    "m2m": (
+        "m2m",
+        "{ allBooks { title genres { name books { title } } } }",
+        {"library_book": 2, "library_genre": 1},
+        None,
+    ),
+    "rfk": (
+        "rfk",
+        "{ allBooks { title loans { note patron { name } } } }",
+        {"library_book": 1, "library_loan": 1, "library_patron": 1},
+        None,
+    ),
+    "twice": (
+        "rfk",
+        "{ allBooks { title loans { note book { title loans { note } } } } }",
+        {"library_book": 1, "library_loan": 1},
+        "library_loan",
+    ),
+    "beneath-join": (
+        "rfk",
+        "{ allCards { barcode patron { name loans { note book { title } } } } }",
+        {"library_membershipcard": 1, "library_loan": 1, "library_book": 1},
+        None,
+    ),
+}
+
+
+def _seed_below_hint(shape: str, parents: int) -> dict[str, int]:
+    """Seed ``shape``'s rows with ``hidden`` on the hinted relation; return its expected reads."""
+    seed, _document, reads, per_parent = _BELOW_HINT_SHAPES[shape]
+    _seed_sealed_relation(seed, parents)
+    if shape == "beneath-join":
+        for patron in models.Patron.objects.order_by("pk"):
+            models.MembershipCard.objects.create(patron=patron, barcode=f"c-{patron.name}")
+    return {
+        table: count + (parents if table == per_parent else 0) for table, count in reads.items()
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parents", [2, 5])
+@pytest.mark.parametrize("shape", sorted(_BELOW_HINT_SHAPES))
+def test_library_hint_below_a_hooked_relation_reads_that_relation_through_its_hook(
+    shape: str,
+    parents: int,
+) -> None:
+    """A hinted lookup below a relation leaves the relation's own rows to its type's hook.
+
+    The hinted queryset supplies the lookup's last hop only. The hinted relation is
+    one batch through its own type's hook, a relation below it answers its own type,
+    and the answer is the one the schema gives without the optimizer.
+    """
+    reads = _seed_below_hint(shape, parents)
+    document = _BELOW_HINT_SHAPES[shape][1]
+
+    payload, sql = _post_owned(document, lambda: _below_hint_schema(shape))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _below_hint_schema(shape, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert "hidden" not in json.dumps(payload), payload
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", sorted(_BELOW_HINT_SHAPES))
+async def test_library_hint_below_a_hooked_relation_reads_it_through_its_hook_on_async(
+    shape: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view serves a hinted lookup below a hooked relation in the sync view's reads."""
+    reads = await sync_to_async(_seed_below_hint)(shape, 3)
+    document = _BELOW_HINT_SHAPES[shape][1]
+
+    payload, sql = await _post_owned_async(
+        document,
+        lambda: _below_hint_schema(shape),
+        record_compiled_sql,
+    )
+    reference, _reference_sql = await sync_to_async(_post_owned)(
+        document,
+        lambda: _below_hint_schema(shape, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert "hidden" not in json.dumps(payload), payload
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "hooked",
+    [
+        pytest.param(("loans",), id="first"),
+        pytest.param(("patrons",), id="middle"),
+        pytest.param(("cards",), id="last"),
+        pytest.param(("loans", "cards"), id="first-and-last"),
+        pytest.param(("loans", "patrons", "cards"), id="every"),
+    ],
+)
+def test_library_every_hop_of_a_hinted_lookup_answers_its_own_hook(
+    hooked: tuple[str, ...],
+) -> None:
+    """Each relation along ``loans__patron__card`` leaves out the rows its own type hides."""
+    shelf = models.Shelf.objects.create(
+        code="A-1",
+        topic="t",
+        branch=models.Branch.objects.create(name="Central", city="Boston"),
+    )
+    for title, note, name, barcode in (
+        (
+            "b0",
+            "n0",
+            "p0",
+            "c0",
+        ),
+        (
+            "b1",
+            "hidden",
+            "p1",
+            "c1",
+        ),
+        (
+            "b2",
+            "n2",
+            "hidden",
+            "c2",
+        ),
+        (
+            "b3",
+            "n3",
+            "p3",
+            "hidden",
+        ),
+    ):
+        patron = models.Patron.objects.create(name=name)
+        models.MembershipCard.objects.create(patron=patron, barcode=barcode)
+        book = models.Book.objects.create(title=title, shelf=shelf)
+        models.Loan.objects.create(book=book, patron=patron, note=note)
+    document = "{ allBooks { title loans { note patron { name card { barcode } } } } }"
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            loans=_without_hidden("note") if "loans" in hooked else None,
+            patrons=_without_hidden("name") if "patrons" in hooked else None,
+            cards=_without_hidden("barcode") if "cards" in hooked else None,
+            book_hints=_below_hint(
+                "loans__patron__card",
+                models.MembershipCard.objects.order_by("pk"),
+            ),
+            optimizer=optimizer,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+
+
+#: Lookups a queryset may already carry on or beneath the hinted ``loans__patron``. Beside
+#: each, the patrons load in one batch: the hinted one, or the one the lookup carries.
+_CARRIED_BESIDE_BELOW_HINT: dict[str, Callable[[], str | Prefetch[str]]] = {
+    "relation-string": lambda: "loans",
+    "relation-queryset": lambda: Prefetch("loans", queryset=models.Loan.objects.all()),
+    "relation-queryset-carrying-the-hop": lambda: Prefetch(
+        "loans",
+        queryset=models.Loan.objects.prefetch_related(
+            Prefetch("patron", queryset=models.Patron.objects.order_by("name")),
+        ),
+    ),
+    "relation-to-attr": lambda: Prefetch(
+        "loans",
+        queryset=models.Loan.objects.all(),
+        to_attr="kept",
+    ),
+    "below-string": lambda: "loans__patron",
+    "below-queryset": lambda: Prefetch(
+        "loans__patron",
+        queryset=models.Patron.objects.order_by("name"),
+    ),
+    "beside-string": lambda: "loans__book",
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("carried", sorted(_CARRIED_BESIDE_BELOW_HINT))
+def test_library_carried_prefetch_beside_a_hint_below_a_hooked_relation_is_scoped(
+    carried: str,
+) -> None:
+    """A root queryset's own lookup beside the hint scopes the loans and keeps the hinted patrons."""
+    _seed_sealed_relation("rfk", 3)
+    build_lookup = _CARRIED_BESIDE_BELOW_HINT[carried]
+    document = "{ allBooks { title loans { note patron { name } } } }"
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            books=lambda queryset: queryset.order_by("pk").prefetch_related(build_lookup()),
+            loans=_without_hidden("note"),
+            book_hints=_below_hint("loans__patron", models.Patron.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness="raise",
+        )
+
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert "hidden" not in json.dumps(payload), payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+#: The hints that lead back to the patron they started from (``_back_to_parent_schema``).
+_BACK_TO_PARENT_HINTS = (
+    "card-to-loans",
+    "loans-to-card",
+    "each-to-the-other",
+    "nested-type",
+)
+
+
+def _back_to_parent_schema(
+    hint: str,
+    *,
+    hooked: bool,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Patrons whose hint reaches a second relation of the same patron, whose type hides ``hidden``.
+
+    ``card__patron`` and ``loans__patron`` are the patron the lookup started from.
+    ``hooked`` gives the relation the lookup crosses a hook of its own; ``nested-type``
+    declares the hint on the card type's ``patron`` instead.
+    """
+    loans_below = models.Loan.objects.order_by("pk")
+    cards_below = models.MembershipCard.objects.order_by("pk")
+    from_card = _below_hint("card__patron__loans", loans_below)
+    from_loans = _below_hint("loans__patron__card", cards_below)
+    to_card = hint in {"loans-to-card", "each-to-the-other"}
+    to_loans = hint != "loans-to-card"
+    return _owned_prefetch_schema(
+        cards=_without_hidden("barcode") if to_card or hooked else None,
+        loans=_without_hidden("note") if to_loans or hooked else None,
+        patron_hints={
+            "card-to-loans": from_card,
+            "loans-to-card": from_loans,
+            "each-to-the-other": {**from_card, **from_loans},
+            "nested-type": None,
+        }[hint],
+        card_hints=_below_hint("patron__loans", loans_below) if hint == "nested-type" else None,
+        optimizer=optimizer,
+    )
+
+
+def _seed_back_to_parent() -> None:
+    """Two patrons, each with a visible loan; Ada also has a hidden loan, Bob a hidden card."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    shelf = models.Shelf.objects.create(code="A-1", topic="t", branch=branch)
+    books = [models.Book.objects.create(title=f"b{index}", shelf=shelf) for index in range(2)]
+    ada = models.Patron.objects.create(name="Ada")
+    bob = models.Patron.objects.create(name="Bob")
+    models.MembershipCard.objects.create(patron=ada, barcode="c0")
+    models.MembershipCard.objects.create(patron=bob, barcode="hidden")
+    models.Loan.objects.create(book=books[0], patron=ada, note="n0")
+    models.Loan.objects.create(book=books[1], patron=ada, note="hidden")
+    models.Loan.objects.create(book=books[0], patron=bob, note="n1")
+
+
+_BACK_TO_PARENT_DOCUMENTS = {
+    "card-first": "{ allPatrons { name card { barcode patron { name } } loans { note } } }",
+    "loans-first": "{ allPatrons { name loans { note } card { barcode patron { name } } } }",
+}
+
+_back_to_parent_rows = pytest.mark.parametrize(
+    ("hint", "hooked", "order"),
+    [
+        pytest.param(hint, hooked, order, id=f"{hint}-{'hooked' if hooked else 'plain'}-{order}")
+        for hint in _BACK_TO_PARENT_HINTS
+        for hooked in (False, True)
+        for order in _BACK_TO_PARENT_DOCUMENTS
+    ],
+)
+
+
+@pytest.mark.django_db
+@_back_to_parent_rows
+def test_library_hinted_lookup_back_to_its_parent_leaves_the_parents_relations_to_their_hooks(
+    hint: str,
+    order: str,
+    *,
+    hooked: bool,
+) -> None:
+    """A hint reaching the patron it started from does not supply that patron's other relations.
+
+    The answer is the one the schema gives without the optimizer whichever relation the
+    selection reads first, and the loans are one batch.
+    """
+    _seed_back_to_parent()
+    document = _BACK_TO_PARENT_DOCUMENTS[order]
+
+    payload, sql = _post_owned(document, lambda: _back_to_parent_schema(hint, hooked=hooked))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _back_to_parent_schema(hint, hooked=hooked, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert _table_reads(sql, "library_loan") == 1, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@_back_to_parent_rows
+async def test_library_hinted_lookup_back_to_its_parent_keeps_the_hooks_on_async(
+    hint: str,
+    order: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    hooked: bool,
+) -> None:
+    """The async view answers a hint reaching its own patron as the schema without the optimizer."""
+    await sync_to_async(_seed_back_to_parent)()
+    document = _BACK_TO_PARENT_DOCUMENTS[order]
+
+    payload, _sql = await _post_owned_async(
+        document,
+        lambda: _back_to_parent_schema(hint, hooked=hooked),
+        record_compiled_sql,
+    )
+    reference, _reference_sql = await sync_to_async(_post_owned)(
+        document,
+        lambda: _back_to_parent_schema(hint, hooked=hooked, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        pytest.param(lambda: "patron", id="string"),
+        pytest.param(
+            lambda: Prefetch("patron", queryset=models.Patron.objects.order_by("name")),
+            id="queryset",
+        ),
+    ],
+)
+def test_library_hint_below_a_relation_whose_hook_prefetches_the_same_hop_is_one_batch(
+    lookup: Callable[[], str | Prefetch[str]],
+) -> None:
+    """The loan hook's own ``patron`` lookup and the hinted ``loans__patron`` load patrons once."""
+    _seed_sealed_relation("rfk", 3)
+
+    payload, sql = _post_owned(
+        "{ allBooks { title loans { note patron { name } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.exclude(note="hidden").prefetch_related(lookup()),
+            book_hints=_below_hint("loans__patron", models.Patron.objects.order_by("pk")),
+            strictness="raise",
+        ),
+    )
+
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": f"b{index}", "loans": [{"note": f"n{index}", "patron": {"name": "Ada"}}]}
+                for index in range(3)
+            ],
+        },
+    }
+    reads = {"library_book": 1, "library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+def test_library_carried_prefetch_loading_the_hinted_hop_itself_takes_that_hop() -> None:
+    """A carried ``genres`` queryset that prefetches the genres' books leaves out the hinted books.
+
+    Django refuses a second queryset on a path it already loaded, so only one may run.
+    """
+    _seed_sealed_relation("m2m", 2)
+    document = "{ allBooks { title genres { name books { title } } } }"
+    carried = Prefetch(
+        "genres",
+        queryset=models.Genre.objects.prefetch_related(
+            Prefetch("books", queryset=models.Book.objects.order_by("pk")),
+        ),
+    )
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            books=lambda queryset: queryset.order_by("pk").prefetch_related(carried),
+            genres=_without_hidden("name"),
+            book_hints=_below_hint("genres__books", models.Book.objects.order_by("pk")),
+            optimizer=optimizer,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("joined", [False, True], ids=["plain", "hook-joins-the-hop"])
+def test_library_hinted_queryset_below_a_hooked_relation_keeps_its_own_lookups(
+    *,
+    joined: bool,
+) -> None:
+    """The hinted patrons bring the cards their own queryset prefetches, one batch each.
+
+    A loan hook that JOINs the patron does not supply it in place of the hinted queryset.
+    """
+    _seed_sealed_relation("rfk", 3)
+    models.MembershipCard.objects.create(
+        patron=models.Patron.objects.get(name="Ada"),
+        barcode="c0",
+    )
+    patrons = models.Patron.objects.order_by("pk").prefetch_related("card")
+
+    def _loan_hook(queryset: QuerySet[models.Loan]) -> QuerySet[models.Loan]:
+        visible = queryset.exclude(note="hidden")
+        return visible.select_related("patron") if joined else visible
+
+    payload, sql = _post_owned(
+        "{ allBooks { loans { patron { card { barcode } } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=_loan_hook,
+            book_hints=_below_hint("loans__patron", patrons),
+            strictness="raise",
+        ),
+    )
+
+    assert payload == {
+        "data": {"allBooks": [{"loans": [{"patron": {"card": {"barcode": "c0"}}}]}] * 3},
+    }
+    reads = {"library_loan": 1, "library_patron": 1, "library_membershipcard": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+def _nested_back_hint_schema() -> strawberry.Schema:
+    """Books whose loans hint ``book__shelf``, a lookup back through the book each came from."""
+    return _owned_prefetch_schema(
+        loan_hints=_below_hint("book__shelf", models.Shelf.objects.order_by("pk")),
+    )
+
+
+#: The root books load ``id`` alone; each loan's own book needs its title.
+_NESTED_BACK_HINT_DOCUMENT = "{ allBooks { id loans { note book { title } } } }"
+_NESTED_BACK_HINT_READS = {"library_book": 2, "library_loan": 1, "library_shelf": 1}
+
+
+@pytest.mark.django_db
+def test_library_nested_types_hint_back_to_its_parent_reads_whole_parents() -> None:
+    """A loan's hinted book is a row of its own, not the narrowed book the loan hangs from."""
+    _seed_sealed_relation("rfk", 3)
+
+    payload, sql = _post_owned(_NESTED_BACK_HINT_DOCUMENT, _nested_back_hint_schema)
+
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_library_nested_types_hint_back_to_its_parent_answers_on_async(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view reads every hinted book's title without a query of its own."""
+    await sync_to_async(_seed_sealed_relation)("rfk", 3)
+
+    payload, sql = await _post_owned_async(
+        _NESTED_BACK_HINT_DOCUMENT,
+        _nested_back_hint_schema,
+        record_compiled_sql,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
+
+
+@pytest.mark.django_db
+def test_library_nested_types_hint_beside_the_hooks_to_attr_reads_each_hop_once() -> None:
+    """A loan hook's own ``to_attr`` patrons and the hinted patrons are one batch each."""
+    _seed_sealed_relation("rfk", 3)
+    readers = Prefetch("patron", queryset=models.Patron.objects.all(), to_attr="reader")
+
+    payload, sql = _post_owned(
+        "{ allBooks { title loans { note patron { name card { barcode } } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.prefetch_related(readers),
+            loan_hints=_below_hint("patron__card", models.MembershipCard.objects.order_by("pk")),
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 2, sql
+
+
+def _one_to_one_back_hint_schema(*, hooked: bool) -> strawberry.Schema:
+    """Patrons whose card, hooked or prefetched by a hint, hints ``patron__loans``."""
+    return _owned_prefetch_schema(
+        cards=_without_hidden("barcode") if hooked else None,
+        patron_hints=None if hooked else {"card": OptimizerHint.prefetch_related()},
+        card_hints=_below_hint("patron__loans", models.Loan.objects.order_by("pk")),
+    )
+
+
+_ONE_TO_ONE_BACK_HINT_DOCUMENT = "{ allPatrons { name card { barcode patron { name } } } }"
+_ONE_TO_ONE_BACK_HINT_READS = {"library_patron": 1, "library_membershipcard": 1, "library_loan": 1}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows(
+    *,
+    hooked: bool,
+) -> None:
+    """A card's patron is the patron it was read for, so the hinted loans load from that row."""
+    _seed_back_to_parent()
+
+    payload, sql = _post_owned(
+        _ONE_TO_ONE_BACK_HINT_DOCUMENT,
+        lambda: _one_to_one_back_hint_schema(hooked=hooked),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+async def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows_on_async(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    hooked: bool,
+) -> None:
+    """The async view loads the same single batches."""
+    await sync_to_async(_seed_back_to_parent)()
+
+    payload, sql = await _post_owned_async(
+        _ONE_TO_ONE_BACK_HINT_DOCUMENT,
+        lambda: _one_to_one_back_hint_schema(hooked=hooked),
+        record_compiled_sql,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
+
+
+@pytest.mark.django_db
+def test_library_string_on_the_hinted_path_of_a_one_to_one_child_keeps_its_planned_work() -> None:
+    """A root string on the path a patron's hint loads leaves the patron's own loans planned."""
+    _seed_back_to_parent()
+
+    payload, sql = _post_owned(
+        "{ allCards { patron { name loans { note } } } }",
+        lambda: _owned_prefetch_schema(
+            cards=lambda queryset: queryset.prefetch_related("patron__loans__book"),
+            patrons=lambda queryset: queryset,
+            loans=_without_hidden("note"),
+            patron_hints=_below_hint("loans__book", models.Book.objects.order_by("pk")),
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert "hidden" not in json.dumps(payload), payload
+    assert _table_reads(sql, "library_loan") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_string_on_a_nested_types_hinted_path_keeps_the_relations_planned_work() -> None:
+    """A root string on the path a book's hint loads leaves the books' own shelf planned."""
+    _seed_sealed_relation("m2m", 2)
+    patron = models.Patron.objects.create(name="Bea")
+    for book in models.Book.objects.all():
+        models.Loan.objects.create(book=book, patron=patron, note="n")
+
+    payload, sql = _post_owned(
+        "{ allLoans { note book { title shelf { code } genres { name } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.prefetch_related("book__genres__books"),
+            books=lambda queryset: queryset,
+            book_hints=_below_hint("genres__books", models.Book.objects.order_by("pk")),
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_shelf") == 0, sql
+
+
+@pytest.mark.django_db
+def test_library_string_on_the_path_of_a_hint_without_a_queryset_keeps_the_hint() -> None:
+    """A root string beside a plain ``Prefetch("loans__patron")`` hint leaves one patron batch."""
+    _seed_sealed_relation("rfk", 3)
+
+    payload, sql = _post_owned(
+        "{ allBooks { title loans { note patron { name } } } }",
+        lambda: _owned_prefetch_schema(
+            books=lambda queryset: queryset.prefetch_related("loans__patron"),
+            loans=_without_hidden("note"),
+            book_hints={"loans": OptimizerHint.prefetch(Prefetch("loans__patron"))},
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_nested_types_hint_below_its_relation_replaces_the_hooks_join() -> None:
+    """The cards hinted on the loan type load as hinted when the loan hook JOINs them too."""
+    _seed_sealed_relation("rfk", 2)
+    models.MembershipCard.objects.create(
+        patron=models.Patron.objects.get(name="Ada"),
+        barcode="left out",
+    )
+    cards = models.MembershipCard.objects.exclude(barcode="left out")
+
+    payload, sql = _post_owned(
+        "{ allBooks { loans { patron { name card { barcode } } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.exclude(note="hidden").select_related("patron__card"),
+            loan_hints=_below_hint("patron__card", cards),
+        ),
+    )
+
+    assert payload == {
+        "data": {"allBooks": [{"loans": [{"patron": {"name": "Ada", "card": None}}]}] * 2},
+    }, sql
+
+
+@pytest.mark.django_db
+def test_library_hint_below_a_hooked_relation_replaces_a_carried_join() -> None:
+    """A loan queryset's own ``select_related("book")`` does not serve the book its type hides."""
+    _seed_sealed_relation("fk", 3)
+    document = "{ allLoans { note book { title } } }"
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            loans=lambda queryset: queryset.order_by("pk").select_related("book"),
+            books=_without_hidden("title"),
+            loan_hints=_below_hint("book__genres", models.Genre.objects.order_by("pk")),
+            optimizer=optimizer,
+            strictness="raise",
+        )
+
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert [json_at(error, "path") for error in json_list(payload, "errors")] == [
+        ["allLoans", 2, "book"],
+    ]
+    reads = {"library_loan": 1, "library_book": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+def test_library_hint_below_a_hooked_relation_serves_every_alias_from_one_batch() -> None:
+    """Two aliases of the hinted relation, one reading the hinted hop, share its one batch."""
+    _seed_sealed_relation("rfk", 2)
+
+    payload, sql = _post_owned(
+        "{ allBooks { a: loans { note } b: loans { patron { name } } } }",
+        lambda: _below_hint_schema("rfk"),
+    )
+
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"a": [{"note": "n0"}], "b": [{"patron": {"name": "Ada"}}]},
+                {"a": [{"note": "n1"}], "b": [{"patron": {"name": "Ada"}}]},
+            ],
+        },
+    }
+    reads = {"library_book": 1, "library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+@pytest.mark.django_db
+def test_library_hint_below_a_hooked_relation_runs_the_hook_for_each_request() -> None:
+    """One schema's hinted relation follows a hook whose answer changes between requests."""
+    _seed_sealed_relation("rfk", 1)
+    excluded = ["hidden"]
+
+    registry.clear()
+    try:
+        schema = _owned_prefetch_schema(
+            loans=lambda queryset: queryset.exclude(note__in=excluded).order_by("pk"),
+            book_hints=_below_hint("loans__patron", models.Patron.objects.order_by("pk")),
+        )
+        served: list[list[object]] = []
+        for left_out in ("hidden", "n0", "hidden"):
+            excluded[:] = [left_out]
+            payload = response_json(_post_holder(schema, "{ allBooks { loans { note } } }"))
+            served.append(
+                [
+                    json_at(loan, "note")
+                    for loan in json_list(payload, "data", "allBooks", 0, "loans")
+                ],
+            )
+    finally:
+        registry.clear()
+
+    assert served == [["n0"], ["hidden"], ["n0"]]
+
+
+@pytest.mark.django_db
+def test_library_hinted_queryset_below_a_hooked_relation_keeps_its_own_rows() -> None:
+    """The hinted queryset, a union here, decides the last hop and never the hooked relation."""
+    _seed_sealed_relation("rfk", 2)
+    models.Loan.objects.create(
+        book=models.Book.objects.get(title="b0"),
+        patron=models.Patron.objects.get(name="Hal"),
+        note="n2",
+    )
+    patrons = models.Patron.objects.filter(name="Ada").union(
+        models.Patron.objects.filter(name="Hal"),
+    )
+
+    payload, sql = _post_owned(
+        "{ allBooks { title loans { note patron { name } } } }",
+        lambda: _owned_prefetch_schema(
+            loans=lambda queryset: queryset.exclude(note="hidden").order_by("pk"),
+            book_hints=_below_hint("loans__patron", patrons),
+            strictness="raise",
+        ),
+    )
+
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {
+                    "title": "b0",
+                    "loans": [
+                        {"note": "n0", "patron": {"name": "Ada"}},
+                        {"note": "n2", "patron": {"name": "Hal"}},
+                    ],
+                },
+                {"title": "b1", "loans": [{"note": "n1", "patron": {"name": "Ada"}}]},
+            ],
+        },
+    }
+    reads = {"library_book": 1, "library_loan": 1, "library_patron": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+def _assigned_loans_schema(carried: tuple[str | Prefetch[str], ...]) -> strawberry.Schema:
+    """Books whose own ``loans`` resolver reads the relation, each loan's patron on ``reader``.
+
+    The book hook adds the ``carried`` lookups to the books it returns.
+    """
+
+    class AssignedLoanType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Loan],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Loan]:
+            return queryset.exclude(note="hidden")
+
+        @strawberry.field
+        def reader_name(self) -> str:
+            reader = read_attr(self, "reader")
+            assert isinstance(reader, models.Patron)
+            return reader.name
+
+        class Meta:
+            model = models.Loan
+            fields = ("id", "note")
+            name = "AssignedLoanType"
+
+    def _read_loans(root: models.Book) -> list[models.Loan]:
+        return list(root.loans.all())
+
+    class AssignedBookType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Book],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Book]:
+            return queryset.order_by("pk").prefetch_related(*carried)
+
+        loans: list[models.Loan] = strawberry.field(
+            resolver=_read_loans,
+            graphql_type=list[AssignedLoanType],
+        )
+
+        class Meta:
+            model = models.Book
+            fields = ("id", "title", "loans")
+            name = "AssignedBookType"
+            optimizer_hints = {
+                "loans": OptimizerHint.prefetch(
+                    Prefetch(
+                        "loans__patron",
+                        queryset=models.Patron.objects.all(),
+                        to_attr="reader",
+                    ),
+                ),
+            }
+
+    @strawberry.type
+    class Query:
+        all_books: list[AssignedBookType] = DjangoListField(AssignedBookType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("carried", "notes"),
+    [
+        pytest.param(tuple, ["n0", "n1"], id="none"),
+        pytest.param(
+            lambda: ("loans__book",),
+            ["n0", "n1", "hidden"],
+            id="string-beside",
+        ),
+        pytest.param(
+            lambda: (Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),),
+            ["n0", "n1", "hidden"],
+            id="relation-queryset",
+        ),
+    ],
+)
+def test_library_to_attr_hint_below_a_hooked_relation_fills_its_attribute(
+    carried: Callable[[], tuple[str | Prefetch[str], ...]],
+    notes: list[str],
+) -> None:
+    """An assigned resolver's ``to_attr`` hint below ``loans`` fills every loan the resolver reads.
+
+    A lookup the books' own hook carries on or beneath ``loans`` supplies the loans an
+    assigned resolver reads as written; the hinted patrons land on those too, in one batch.
+    """
+    _seed_sealed_relation("rfk", 2)
+
+    payload, sql = _post_owned(
+        "{ allBooks { title loans { note readerName } } }",
+        lambda: _assigned_loans_schema(carried()),
+    )
+
+    assert payload.get("errors") is None, payload
+    loans = [
+        loan
+        for book in json_list(payload, "data", "allBooks")
+        for loan in json_list(book, "loans")
+    ]
+    assert [json_at(loan, "note") for loan in loans] == notes, payload
+    assert [json_at(loan, "readerName") for loan in loans] == ["Ada", "Ada", "Hal"][: len(notes)]
+    assert _table_reads(sql, "library_loan") == 1, sql
+    assert _table_reads(sql, "library_patron") == 1, sql
 
 
 @pytest.mark.django_db

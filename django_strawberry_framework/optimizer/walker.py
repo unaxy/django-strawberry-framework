@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from django.db import models
 from django.db.models import Prefetch
+from django.db.models.constants import LOOKUP_SEP
 from graphql import OperationType
 from strawberry import relay
 from strawberry.schema.config import StrawberryConfig
@@ -60,6 +62,7 @@ from .plans import (
     OptimizationPlan,
     PrefetchSeal,
     _consumer_projection,
+    _release_select_related_to_prefetches,
     append_prefetch_unique,
     append_unique,
     append_unique_many,
@@ -91,6 +94,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.types.relay import _RelayDjangoType
+    from django_strawberry_framework.utils._queryset_private import PrefetchLookup
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
     from .selections import ConvertedSelection, FieldSelection
@@ -659,9 +663,10 @@ def _plan_prefetch_relation(
     # and adds no query whether or not this prefetch survives, so it must
     # never be stripped.
     prior_planned = frozenset(plan.planned_resolver_keys)
+    relation_field = model._meta.get_field(django_field.name)
     child_queryset = _build_prefetch_child_queryset_from_base(
         sel,
-        model._meta.get_field(django_field.name),
+        relation_field,
         plan,
         info,
         runtime_paths,
@@ -671,6 +676,7 @@ def _plan_prefetch_relation(
             target_definition=target_definition,
         ),
         target_definition=target_definition,
+        lookup_path=lookup_path if relation_field.one_to_one else None,
     )
     nested_keys = tuple(k for k in plan.planned_resolver_keys if k not in prior_planned)
     record_path_resolver_keys(
@@ -754,6 +760,7 @@ def _build_prefetch_child_queryset_from_base(
     *,
     base_queryset: QuerySet[models.Model],
     target_definition: DjangoTypeDefinition | None,
+    lookup_path: str | None = None,
 ) -> QuerySet[models.Model]:
     """Apply the child optimization plan to an already-built base queryset.
 
@@ -763,7 +770,10 @@ def _build_prefetch_child_queryset_from_base(
     this helper runs so unsafe manager or hook shapes fall back before
     projection or window planning can touch them. ``target_definition`` is the
     relation target the caller resolved, whose field map and hints plan the
-    child level.
+    child level. ``lookup_path``, the child's lookup on the parent plan, moves the child's
+    ``hinted_below`` lookups to the parent (``plans.py::OptimizationPlan``). Only a
+    one-to-one passes it: Django points those rows back at the parent rows whatever they
+    loaded. Any other child keeps its lookups, which then load whole rows of their own.
     """
     child_plan = OptimizationPlan(introduce_projection=parent_plan.introduce_projection)
     _walk_selections(
@@ -791,6 +801,20 @@ def _build_prefetch_child_queryset_from_base(
     # child must poison the parent's cacheability or the plan cache could serve one
     # request's child queryset to the next.
     parent_plan.merge_metadata_from(child_plan)
+    if lookup_path is not None and child_plan.hinted_below:
+        kept: list[PrefetchLookup] = []
+        for entry in child_plan.prefetch_related:
+            if isinstance(entry, str) or entry.prefetch_to not in child_plan.hinted_below:
+                kept.append(entry)
+                continue
+            base_queryset = _release_select_related_to_prefetches(base_queryset, [entry])
+            moved = _respelled_prefetch(
+                entry,
+                f"{lookup_path}{LOOKUP_SEP}{entry.prefetch_through}",
+            )
+            append_prefetch_unique(parent_plan.prefetch_related, moved)
+            append_unique(parent_plan.hinted_below, moved.prefetch_to)
+        child_plan = replace(child_plan, prefetch_related=kept)
     return child_plan.apply(base_queryset)
 
 
@@ -856,20 +880,22 @@ def _apply_hint(
         # connector columns and resolver keys for a relation that was
         # never actually planned, which any future caller catching
         # ``ConfigurationError`` at this layer would consume. Compute the
-        # rebased Prefetch first, mutate only on success.
-        rebased_prefetch = _prefetch_hint_for_path(
-            _scoped_hint_prefetch(
+        # planned Prefetch first, mutate only on success.
+        relation_path = f"{lookup_prefix}{instance_accessor(django_field)}"
+        planned_prefetch, *below = _scoped_hint_prefetch(
+            _prefetch_hint_for_path(
                 hint.prefetch_obj,
-                django_field=django_field,
                 django_name=django_name,
+                accessor=instance_accessor(django_field),
+                full_path=relation_path,
                 type_name=introspection.name(type_cls),
-                target_definition=target_definition,
-                info=info,
             ),
+            relation_path=relation_path,
+            django_field=django_field,
             django_name=django_name,
-            accessor=instance_accessor(django_field),
-            full_path=f"{lookup_prefix}{instance_accessor(django_field)}",
             type_name=introspection.name(type_cls),
+            target_definition=target_definition,
+            info=info,
         )
         _record_relation_carriers(plan, django_field, prefix)
         append_unique_many(plan.planned_resolver_keys, resolver_identities)
@@ -879,9 +905,9 @@ def _apply_hint(
         # the plan non-cacheable so the plan cache cannot serve one
         # request's queryset to the next.
         plan.cacheable = False
-        # Queryset-diffing coupling: attribute the relation's resolver keys to the rebased
+        # Queryset-diffing coupling: attribute the relation's resolver keys to the planned
         # lookup so a later consumer-wins drop strips them from strictness.
-        hinted_lookup = rebased_prefetch.prefetch_to or rebased_prefetch.prefetch_through
+        hinted_lookup = planned_prefetch.prefetch_to or planned_prefetch.prefetch_through
         record_path_resolver_keys(
             plan.prefetch_path_resolver_keys,
             hinted_lookup,
@@ -894,7 +920,7 @@ def _apply_hint(
         if (
             _target_has_custom_get_queryset(target_definition)
             and not consumer_assigned
-            and hinted_lookup == f"{lookup_prefix}{instance_accessor(django_field)}"
+            and hinted_lookup == relation_path
         ):
             _record_prefetch_seal(
                 plan,
@@ -903,7 +929,10 @@ def _apply_hint(
                 target_definition,
                 resolver_identities,
             )
-        append_prefetch_unique(plan.prefetch_related, rebased_prefetch)
+        for entry in (planned_prefetch, *below):
+            append_prefetch_unique(plan.prefetch_related, entry)
+            if entry.prefetch_through != relation_path:
+                append_unique(plan.hinted_below, entry.prefetch_to)
         return True
     if hint.force_select and django_field.is_many_side:
         raise ConfigurationError(
@@ -917,42 +946,55 @@ def _apply_hint(
 def _scoped_hint_prefetch(
     prefetch: _PrefetchAny,
     *,
+    relation_path: str,
     django_field: FieldMeta,
     django_name: str,
     type_name: str,
     target_definition: DjangoTypeDefinition | None,
     info: GraphQLResolveInfo[object] | None,
-) -> _PrefetchAny:
-    """Return the consumer's hinted ``prefetch`` with its rows held to the target's visibility.
+) -> tuple[_PrefetchAny, ...]:
+    """Return the entries planning a hint, its relation's rows held to the target's visibility.
 
-    A target whose type overrides ``get_queryset`` gets its hook over the hinted
-    queryset through the same sealed child builder a generated ``Prefetch`` uses
-    (``_build_child_queryset``), so the relation's resolver keys, which the hint
-    records as optimizer-planned, are as scoped as a planned relation's. That
-    seal also serves a combined hinted queryset as its primary-key set and fails
-    a sliced or windowed one closed, because the hook narrows what it is handed. Any other
-    target keeps the hinted queryset, rewritten only when it is combined:
-    Django's reverse-FK prefetch adds the parent-batch predicate to the child
+    ``prefetch`` is spelled from the plan's root (``_prefetch_hint_for_path``) and
+    ``relation_path`` is the hinted relation's own lookup. A target whose type
+    overrides ``get_queryset`` gets its hook over the relation's rows through the same
+    sealed child builder a generated ``Prefetch`` uses (``_build_child_queryset``), so
+    the relation's resolver keys, which the hint records as optimizer-planned, are as
+    scoped as a planned relation's. The hook narrows the queryset of the relation it
+    belongs to:
+
+    - a lookup naming the relation itself carries that queryset. The seal also serves a
+      combined one as its primary-key set and fails a sliced or windowed one closed,
+      because the hook narrows what it is handed;
+    - a lookup below the relation carries the rows of its last hop, another relation's.
+      The relation's own rows are the generated ones, planned as an entry ahead of the
+      hinted lookup, which is reconciled with the hook's own lookups like a planned
+      child (``plans.py::diff_plan_for_queryset``) and left out where those win. No
+      resolver key is recorded for a relation below, so its generated resolver reads it
+      through its own type's hook.
+
+    A hinted queryset no hook narrows here is kept as given, rewritten only when it is
+    combined: Django's reverse-FK prefetch adds the parent-batch predicate to the child
     queryset with ``query.add_q()``, which the combinator compiler drops, so a
     hinted ``Prefetch(..., queryset=<union>)`` would scan the whole table and then
-    fail on the unmatched rows. The hinted queryset therefore takes the same
+    fail on the unmatched rows. It therefore takes the same
     rewrite a sealed ``get_queryset`` result takes
     (``utils/querysets.py::_pk_membership_query_or_defect``), keeping its
     database alias, routing hints and nested prefetches, and a combinator the
-    rewrite would serve different rows for fails at plan time. Any other ``Prefetch`` is returned
-    unchanged.
+    rewrite would serve different rows for fails at plan time.
     """
-    if _target_has_custom_get_queryset(target_definition):
+    hooked = _target_has_custom_get_queryset(target_definition)
+    lookup = prefetch.prefetch_through
+    if hooked and lookup == relation_path:
         scoped = _build_child_queryset(
             django_field,
             info,
             target_definition=target_definition,
             seed=prefetch.queryset,
         )
-    else:
-        inner = prefetch.queryset
-        if inner is None or not inner.query.combinator:
-            return prefetch
+        return (Prefetch(lookup, queryset=scoped, to_attr=prefetch.to_attr),)
+    inner = prefetch.queryset
+    if inner is not None and inner.query.combinator:
         rewritten = _pk_membership_query_or_defect(inner.query, inner.model)
         if rewritten[1] is not None:
             detail = rewritten[1][1]
@@ -961,9 +1003,35 @@ def _scoped_hint_prefetch(
                 f"Prefetch queryset is combined ({detail}); "
                 + _COMBINED_WHAT.format(model=introspection.name(inner.model), detail=detail),
             )
-        scoped = inner.all()
-        scoped.query = rewritten[0]
-    return Prefetch(prefetch.prefetch_through, queryset=scoped, to_attr=prefetch.to_attr)
+        served = inner.all()
+        served.query = rewritten[0]
+        prefetch = Prefetch(lookup, queryset=served, to_attr=prefetch.to_attr)
+    if not hooked:
+        return (prefetch,)
+    below = _respelled_prefetch(prefetch, lookup.removeprefix(f"{relation_path}{LOOKUP_SEP}"))
+    child_plan, relation_rows = diff_plan_for_queryset(
+        OptimizationPlan(prefetch_related=(below,)),
+        _build_child_queryset(django_field, info, target_definition=target_definition),
+        info=info,
+    )
+    if not child_plan.prefetch_related:
+        return (Prefetch(relation_path, queryset=relation_rows),)
+    relation_rows = _release_select_related_to_prefetches(relation_rows, [below])
+    return Prefetch(relation_path, queryset=relation_rows), prefetch
+
+
+def _respelled_prefetch(prefetch: _PrefetchAny, lookup: str) -> _PrefetchAny:
+    """Return a copy of ``prefetch`` that traverses ``lookup``.
+
+    A copy, as Django rebases a nested ``Prefetch`` (``prefetch_one_level`` copies it
+    before prefixing its paths), so a ``Prefetch`` subclass keeps its class and state, a
+    ``GenericPrefetch``'s per-model querysets included. ``Prefetch`` itself derives the
+    two paths from the lookup and the attachment attribute.
+    """
+    paths = Prefetch(lookup, to_attr=prefetch.to_attr)
+    respelled = copy.copy(prefetch)
+    respelled.prefetch_through, respelled.prefetch_to = paths.prefetch_through, paths.prefetch_to
+    return respelled
 
 
 def _prefetch_hint_for_path(
@@ -977,11 +1045,7 @@ def _prefetch_hint_for_path(
     """Keep a rooted hint or rebase its relative lookup onto the accessor path.
 
     Accept a relative prefix by accessor or query name. Preserve any descendant
-    segments and the rest of the supplied object: the rebased hint is a copy of it,
-    as Django rebases a nested ``Prefetch`` (``prefetch_one_level`` copies it before
-    prefixing its paths), so a ``Prefetch`` subclass keeps its class and state, a
-    ``GenericPrefetch``'s per-model querysets included. ``Prefetch`` itself derives the
-    two rebased paths from the lookup and the attachment attribute.
+    segments and the rest of the supplied object (``_respelled_prefetch``).
     """
     lookup: str | None = getattr(prefetch, "prefetch_through", None)
     if lookup is None:
@@ -993,17 +1057,11 @@ def _prefetch_hint_for_path(
         return prefetch
     for spelled in dict.fromkeys((accessor, django_name)):
         if lookup == spelled or lookup.startswith(f"{spelled}__"):
-            adjusted_lookup = f"{full_path}{lookup.removeprefix(spelled)}"
-            break
-    else:
-        raise ConfigurationError(
-            f"OptimizerHint.prefetch(obj) lookup on {type_name}.{django_name} "
-            f"must target the hinted relation {django_name!r}; got {lookup!r}.",
-        )
-    paths = Prefetch(adjusted_lookup, to_attr=prefetch.to_attr)
-    rebased = copy.copy(prefetch)
-    rebased.prefetch_through, rebased.prefetch_to = paths.prefetch_through, paths.prefetch_to
-    return rebased
+            return _respelled_prefetch(prefetch, f"{full_path}{lookup.removeprefix(spelled)}")
+    raise ConfigurationError(
+        f"OptimizerHint.prefetch(obj) lookup on {type_name}.{django_name} "
+        f"must target the hinted relation {django_name!r}; got {lookup!r}.",
+    )
 
 
 def _selected_scalar_names(

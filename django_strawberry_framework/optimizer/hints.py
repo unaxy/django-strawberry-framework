@@ -222,6 +222,8 @@ class OptimizerHint:
 
         This is a leaf operation in ordinary relation planning. The
         optimizer uses the supplied object and stops walking below the field.
+        The target type's ``get_queryset`` still narrows the relation's rows,
+        whether the lookup names the relation or a hop below it.
 
         For a ``Prefetch`` with a queryset, no ``to_attr`` and a target
         resolvable from Django model metadata, type construction checks that
