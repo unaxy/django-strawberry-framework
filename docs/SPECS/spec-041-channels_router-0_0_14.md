@@ -47,19 +47,19 @@ of the transport needs none of it: [`views.py`][views] is channels-free, so a
 WSGI-only project adopts the GraphQL view without the soft dependency.
 
 **Version boundary** (see
-[Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)): this
-card **shared the `0.0.14` patch line** with three sibling cards —
-[`DONE-042-0.0.14`][kanban] ([Debug-toolbar
+[Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)): the
+`0.0.14` release covers nine cards, `041` to `049`; this card **shares one version bump**
+with the next three — [`DONE-042-0.0.14`][kanban] ([Debug-toolbar
 middleware][glossary-debug-toolbar-middleware]), [`DONE-043-0.0.14`][kanban]
 ([`TestClient`][glossary-testclient] / [`GraphQLTestCase`][glossary-graphqltestcase]),
 and [`DONE-044-0.0.14`][kanban] ([Response-extensions debug
 middleware][glossary-response-extensions-debug-middleware]) — so the `__version__`
 bump to `0.0.14` belongs to
-the **[joint `0.0.14` cut][glossary-joint-version-cut]** (the last `0.0.14` card to
-land), not to this card. No slice below bumps the version.
+the **[joint `0.0.14` cut][glossary-joint-version-cut]** (carried by `044`, the last of those
+four to land), not to this card. No slice below bumps the version.
 
 Status: **COMPLETE** (card `DONE-041-0.0.14`) — both slices built, the card wrap landed,
-and the `0.0.14` release rode the joint cut. This spec states the current contract; the
+and the bump to `0.0.14` rode the joint cut. This spec states the current contract; the
 alternatives each decision rejected are in the [rationale companion][rationale].
 Two slices (the card is a deliberate S): Slice 1 (**the dependency gate +
 `routers.py` + `tests/test_routers.py`** — the `channels` dev-group add with the
@@ -136,7 +136,7 @@ used throughout the spec:
   attribute to the wrapped request, so consumer hooks keep the full request
   contract under Channels.
 - [Joint version cut][glossary-joint-version-cut] — why no slice here bumps the
-  version: four cards shared `0.0.14`, and the last to land owned the version
+  version: one bump covers cards `041` to `044`, and the joint cut owns it
   and the release-status flips
   ([Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)).
 - [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the
@@ -162,7 +162,7 @@ used throughout the spec:
   not those helpers.
 - [Debug-toolbar middleware][glossary-debug-toolbar-middleware] /
   [Response-extensions debug middleware][glossary-response-extensions-debug-middleware]
-  — the other two `0.0.14` siblings that shared the joint cut
+  — the other two cards the `0.0.14` version bump covers
   ([Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)).
 - [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] — untouched here,
   but worth naming: the router carries a `strawberry.Schema` whose extensions ride
@@ -526,8 +526,8 @@ re_path(pattern, GraphQLWSConsumer.as_asgi(schema=schema))])))`. The origin
 validator is WS-branch-only (browsers enforce same-origin on fetch/XHR; the
 WebSocket handshake needs the explicit server-side check) and the auth stack is what
 puts the session user on the socket's scope. The delta against Strawberry core's
-`GraphQLProtocolTypeRouter` (same consumers, same signature, **no**
-`AuthMiddlewareStack`, **no** origin validator) is exactly that Django-auth
+`GraphQLProtocolTypeRouter` (same consumers, the same three leading parameters, **no**
+`AuthMiddlewareStack`, **no** `AllowedHostsOriginValidator`) is exactly that Django-auth
 composition — which is why the package ships its own helper instead of pointing
 consumers at the engine's: a Django-framework package whose auth mutations
 ([`spec-040`][spec-040]) assume the session user is resolvable should hand out the
@@ -646,7 +646,7 @@ Consumer-visible behavior:
   consumer — so HTTP runs Django's own request lifecycle, `ALLOWED_HOSTS` and CSRF
   included. Omitting it is Python's own `TypeError`; `None` or any non-callable is a
   [`ConfigurationError`][glossary-configurationerror] whose message names the
-  migration. The router never calls `get_asgi_application()` itself: *when* that runs
+  requirement and its two-place setup. The router never calls `get_asgi_application()` itself: *when* that runs
   is load-bearing (it calls `django.setup()`), so it stays the consumer's explicit,
   visible decision.
 - **Non-GraphQL WebSocket paths are never routed** — parity with upstream.
@@ -704,7 +704,7 @@ Consumer-visible behavior:
   ([Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)).
 - **A `django_application` that is not usable** — `None` or any non-callable raises
   [`ConfigurationError`][glossary-configurationerror] at construction, with a message
-  naming the two-place migration; omitting the argument is Python's own `TypeError`.
+  naming the requirement and its two-place setup; omitting the argument is Python's own `TypeError`.
   The contract is [`spec-046`][spec-046] Decision 3's.
 - **A `websocket_url_pattern` that is not a `str`, or does not compile** — a
   [`ConfigurationError`][glossary-configurationerror] at construction
@@ -869,7 +869,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    the degraded-install and absence tests rely on (a re-executed module has no
    cached class, so a blocked builder import actually fires). `import
    django_strawberry_framework.routers` itself imports nothing optional — its
-   module-level imports are `consumers.py`, `exceptions.py` and `utils/imports.py`,
+   module-level package imports are `consumers.py`, `exceptions.py` and modules under `utils/`,
    each channels-free at import — so the
    module stays importable everywhere (introspection, `docs/TREE.md` rendering,
    coverage collection), and the install-hint fires at the earliest moment the
@@ -1054,8 +1054,8 @@ two-place recipe ([`spec-046`][spec-046] Decisions 3, 4, 5 and 6). That row is t
 entry describe the mapping, but the guide owns the migrant-facing table. The guide
 card is Beta-scheduled, so the row lives as an item on that card rather than in a
 guide that does not exist yet; the interim migrant-facing surfaces are
-the [`docs/GLOSSARY.md`][glossary] entry and the migration note in
-[`docs/README.md`][docs-readme].
+the [`docs/GLOSSARY.md`][glossary] entry and the two-place setup (the URLconf view and the
+`asgi.py` router) under "Transport" in [`docs/README.md`][docs-readme].
 
 *Alternatives rejected, with the reason each lost: [rationale companion][rationale-decision-9--migration-ergonomics].*
 
@@ -1065,9 +1065,9 @@ No slice in this card edits the package version: `__version__` in
 [`__init__.py`][init] (the single source; hatchling derives the packaging version
 from it). [`tests/base/test_init.py::test_version`][test-base-init] holds no literal and
 needs no bump. This card
-**shares the `0.0.14` patch line** with [`DONE-042-0.0.14`][kanban],
+**shares one version bump** with [`DONE-042-0.0.14`][kanban],
 [`DONE-043-0.0.14`][kanban], and [`DONE-044-0.0.14`][kanban], so the bump to `0.0.14`
-belongs to the **joint `0.0.14` cut** (the last `0.0.14` card to land). The
+belongs to the **joint `0.0.14` cut** (carried by `044`, the last of the four to land). The
 release-status wording splits the same way: Slice 2 updates **implemented-on-main**
 docs (the GLOSSARY entry body, the regenerated [`docs/TREE.md`][tree]); the public
 `shipped (0.0.14)` status flip, the [`README.md`][readme] /
@@ -1263,8 +1263,8 @@ carries its reason.
 ## Edge cases and constraints
 
 - **`import django_strawberry_framework.routers` on a channels-less machine.**
-  Succeeds (module level imports only the channels-free `consumers.py`,
-  `exceptions.py` and `utils/imports.py`, and defines the hint constants, the
+  Succeeds (module level imports only channels-free code: the standard library, Django,
+  and the package's own `consumers.py`, `exceptions.py` and `utils/` helpers, and defines the hint constants, the
   construction-time validators, the guard, the builder, and `__getattr__`); only
   symbol access raises. The behavior matrix the
   tests pin: root package import → clean; `routers` module import → clean;
@@ -1313,9 +1313,11 @@ carries its reason.
 - **`AllowedHostsOriginValidator` reads `ALLOWED_HOSTS`.** Consumer-facing note:
   a dev setup with `ALLOWED_HOSTS = []` under `DEBUG` gets Channels' hardcoded
   localhost set (`["localhost", "127.0.0.1", "[::1]"]` in
-  `channels/security/websocket.py`, mirroring Django's own `DEBUG` runserver
-  behavior — Channels' code, not Django's). That fallback branch is
-  **unreachable in this package's own suite**: pytest-django defaults
+  `channels/security/websocket.py`, Channels' code, not Django's: Django's own `DEBUG` Host fallback is
+  `[".localhost", "127.0.0.1", "[::1]"]`, so a `*.localhost` name is an allowed `Host` and a
+  refused `Origin`, pinned by
+  `tests/test_routers.py::test_the_debug_host_and_origin_defaults_diverge_on_a_localhost_subdomain`).
+  Outside the rows that override these settings, pytest-django defaults
   `DEBUG=False` and Django's `setup_test_environment` appends `"testserver"` to
   `ALLOWED_HOSTS`, so the WS test's matching `Origin` is `http://testserver` —
   asserted positively (matching origin connects) and negatively (mismatched
@@ -1363,21 +1365,22 @@ carries its reason.
   Slice-1 gate verified it by running the suite; a floor change moves all the
   naming sites together.
 - **`pytest-asyncio` already covers the communicator tests; DB-connection
-  residue is Channels' own job, not pre-solved by the conftest fixture.** The
+  residue is closed by the suite's own connection tracking.** The
   dev group pins `pytest-asyncio>=1.0.0` and communicator tests are `async def`
   under the repo's existing asyncio configuration. On connections: the DB work
   in the router path comes from Channels' own middleware (`AuthMiddleware`'s
-  user resolution rides `database_sync_to_async` — the consumer itself
-  threadpools nothing, per the async-consumer edge case above), and Channels'
+  user resolution) and from the package consumer's actor revalidation
+  (`consumers.py::_refreshed_actor`, through `channels.auth.get_user`), both of which ride
+  `database_sync_to_async`, and Channels'
   `DatabaseSyncToAsync` brackets every call with `close_old_connections()`
-  (`channels/db.py`), so it cleans up after itself — and
-  the [`tests/conftest.py`][tests-conftest] cleanup fixture would **not** catch
-  what it might miss anyway (the fixture deliberately tracks only connections
-  opened *under a running event loop*; `database_sync_to_async` runs ORM code
-  on an executor thread with no loop, the category the fixture's own comment
-  says it leaves untouched). If a communicator test surfaces a sqlite
-  `ResourceWarning` regardless, it is fixed at source per the conftest
-  precedent — never by weakening the suite's `-W error` posture. The communicator
+  (`channels/db.py`), so it drops the
+  connections Django counts as unusable or expired. The
+  [`tests/_db_connections.py`][tests-db-connections] plugin, which the root
+  `conftest.py` installs, closes the SQLite handles left open: those opened under
+  a running event loop after each test, and the reusable executor-thread ones,
+  `database_sync_to_async`'s included, at session teardown. If a communicator test surfaces a sqlite
+  `ResourceWarning` regardless, it is fixed at source
+  — never by weakening the suite's `-W error` posture. The communicator
   tests carry `django_db(transaction=True)`: Channels' consumer dispatch runs
   `aclose_old_connections()` outside the windows `channels.testing` patches, so an
   unmarked test trips pytest-django's database blocker.
@@ -1557,8 +1560,9 @@ assertions read as contract, not as attribute spelunking.
 
 Coverage: the package gate is `fail_under = 100`; the builder body, both branches
 of the guard, **both** incompatible-install wrap messages (channels-half and
-strawberry-half), the `__getattr__` hit/miss paths, the constructor's accept and
-reject branches, and the `request_from_info()`
+strawberry-half), the `__getattr__` hit/miss paths, the constructor's `django_application` accept and
+reject branches (the WebSocket keywords' reject branches have their own rows in the same file, such as
+`tests/test_routers.py::test_malformed_websocket_url_pattern_fails_at_construction`), and the `request_from_info()`
 Channels-shape branch (plus the wrapping adapter's explicit and delegated
 read paths) are all reached by the list above.
 
@@ -1796,7 +1800,7 @@ behavior; a Channels reshape is absorbed by updating one helper.
 [test-routers]: ../../tests/test_routers.py
 [test-soft-dependency]: ../../tests/rest_framework/test_soft_dependency.py
 [test-utils-permissions]: ../../tests/utils/test_permissions.py
-[tests-conftest]: ../../tests/conftest.py
+[tests-db-connections]: ../../tests/_db_connections.py
 [tests-soft-dependency-helper]: ../../tests/_soft_dependency.py
 
 <!-- examples/ -->

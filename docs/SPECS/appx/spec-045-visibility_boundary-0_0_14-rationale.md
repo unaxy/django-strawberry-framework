@@ -133,8 +133,8 @@ Spec decision: [Decision 7][spec-decision-7] (`#decision-7--no-version-bump-the-
 **Alternatives rejected.**
 
 - *Treating this card as the release-cut owner (the lone-card version-bump shape).* The
-  `0.0.14` release this card documents was already cut, so a documentation card at that
-  patch line owns no bump.
+  bump to `0.0.14` covers cards `041` to `044` and landed with `044`, so a documentation
+  card in that release owns no bump.
 
 ## Decision 8 — Threat model: a mistaken hook, not an in-process adversary
 

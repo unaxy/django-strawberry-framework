@@ -143,7 +143,7 @@ vocabulary used throughout the spec:
   documented opt-in is the class form
   ([Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160)).
 - [Joint version cut][glossary-joint-version-cut] — the rule under which this
-  card, the last `0.0.14` card to land, carried the `0.0.14` cut
+  card, the last of cards `041` to `044` to land, carried the `0.0.14` cut
   ([Decision 12](#decision-12--this-card-completes-the-joint-0014-cut-and-owns-the-version-bump)).
 - [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the
   test-placement rule
@@ -543,8 +543,8 @@ The engine and Django facts the decisions build on:
    ([Decision 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port)).
 3. **Off by default, one-line opt-in, zero new dependencies.** Absent from
    the `extensions=` list, **no debug instrumentation runs and no `debug`
-   response key is added**; present and admitted, every executed operation on
-   that schema carries the payload, while parse and validation failures
+   response key is added**; present and admitted, every executed query or
+   mutation on that schema carries the payload, while parse and validation failures
    follow the documented no-key rule. No package is added and no settings key
    exists; per-request isolation rests on the existing Strawberry floor
    ([Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160),
@@ -744,7 +744,7 @@ one warning; a deliberate non-debug deployment spells the factory
 `lambda: DjangoDebugExtension(allow_unsafe_production=True)` instead (spec-048
 Decision 5).
 
-Every executed operation through an admitted schema then carries the payload:
+Every executed query or mutation through an admitted schema then carries the payload:
 
 ```json
 {
@@ -811,8 +811,8 @@ spec-compliant `errors` entry deliberately omits):
 
 Consumer-visible behavior:
 
-- **The payload appears for every executed operation** on an admitted schema
-  — queries and mutations, with data or with errors, including
+- **The payload appears for every executed query and mutation** on an admitted
+  schema, with data or with errors, including
   introspection (whose `sql` list is simply empty), over `execute`,
   `execute_sync`, and the streaming seam. It does **not** appear for parse or
   validation failures (a syntax error, an unknown-field validation error):
@@ -846,7 +846,8 @@ Consumer-visible behavior:
   unmasked `exceptions` rows appear only when `DjangoDebugExtension` is
   listed **after** the masking extension (torn down first, reading the
   originals). Listed before it, the debug teardown sees only stripped
-  errors and reports `exceptions: []`
+  errors and `execute` / `execute_sync` report `exceptions: []` (a streamed query or mutation
+  publishes the `on_execute` stash, which holds the originals in either order)
   ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping),
   [Edge cases](#edge-cases-and-constraints)); the docstring states the
   required ordering. The error policy `DjangoSchema` installs is prepended
@@ -876,9 +877,9 @@ Consumer-visible behavior:
   response with **no** `debug` key. Two facts hold it: the engine calls
   `get_results` before the hook's teardown on those paths, and the stash is
   written only when `execution_context.result` is a graphql-core
-  `ExecutionResult` — sync early returns leave `result` as `None`, and the
-  async path assigns a Strawberry `PreExecutionError`, neither of which is
-  one.
+  `ExecutionResult` — sync early returns assign Strawberry's own
+  `ExecutionResult`, and the async path assigns a Strawberry
+  `PreExecutionError`; neither is one.
 - **A coerced non-GraphQL exception** — the engine's generic recovery
   handlers (both colors) sit *outside* the operation context: an exception
   escaping the hooks or the executor is coerced to a GraphQL error **after**
@@ -918,9 +919,9 @@ Consumer-visible behavior:
     `exceptions` lists; no third error shape), and the original `data` /
     `errors` survive (Test plan scenarios 17 and 23).
   The known pre-execution corner remains designed-in: on the sync
-  parse/validation paths teardown runs during the early return's unwind
-  with `execution_context.result` still unset, so the exception collector
-  is `None`-guarded by contract
+  parse/validation paths teardown runs during the early return's unwind,
+  where a parse crash other than a `GraphQLError` leaves `execution_context.result` unset, so
+  the exception collector is `None`-guarded by contract
   ([Decision 9](#decision-9--exception-capture-the-results-original_error-chain-serialized-like-graphenes-wrap_exception--no-resolver-wrapping));
   an unguarded read would raise out of the `with`-unwind and the engine
   would coerce *that* into the response, discarding the real parse error.
@@ -1031,7 +1032,7 @@ pinned in
 the first active bracket saves and enables the flag, overlapping brackets
 increase its depth, and the final release restores the saved value. Each
 operation's state owns its own log-length snapshots; at teardown the payload
-builder materializes and slices each log from its index. The extension
+builder reads each log by index from there, at most the rows the payload can publish. The extension
 **owns the instrumentation flag** instead of relying on `settings.DEBUG`
 having populated the log, because bare `connection.queries` is empty under
 `DEBUG=False` — which is every `pytest-django` run and every
@@ -1268,9 +1269,10 @@ instance) and sets it as the instance's `allow_unsafe_production` attribute;
 Both teardowns call the one stash writer
 (`django_strawberry_framework/extensions/debug.py::DjangoDebugExtension._stash_payload_if_executed`),
 which builds the payload **only when** `execution_context.result` is a
-graphql-core `ExecutionResult`; every other shape (`None` on the sync early
-returns, a Strawberry `PreExecutionError` on the async path) leaves the stash
-absent.
+graphql-core `ExecutionResult`; every other shape (Strawberry's own
+`ExecutionResult` on the sync early returns, a Strawberry `PreExecutionError`
+on the async path, and `None` when the operation aborts before a result)
+leaves the stash absent.
 
 Grounds:
 
@@ -1371,8 +1373,8 @@ compare and sum without parsing.
 At teardown the payload builder reads the operation's errors from the
 execution result (`result.errors` carries the operation's `GraphQLError`s —
 and the read is **`None`-guarded**, because on the sync parse/validation
-paths teardown runs during the early return's unwind before any result
-exists, [Error shapes](#error-shapes)) and serializes
+paths teardown runs during the unwind, where a parse crash other than a
+`GraphQLError` has assigned no result, [Error shapes](#error-shapes)) and serializes
 **only** those members whose `original_error` is non-`None` —
 Strawberry/graphql-core's marker distinguishing an execution exception from a
 pure GraphQL validation error. Starting from that first original, a private
@@ -1432,7 +1434,8 @@ Grounds:
    with `original_error=None` in its own `on_operation` teardown, so the
    debug class must be listed **after** it in `extensions=` (torn down
    first, reading the originals); listed before it, the filter finds
-   nothing and `exceptions` reads `[]` — documented in the
+   nothing and `exceptions` reads `[]` on `execute` / `execute_sync` (the streaming seam
+   publishes the `on_execute` stash, built before any masking) — documented in the
    [User-facing API](#user-facing-api) and pinned by Test plan
    scenario 12.
 
@@ -1456,7 +1459,7 @@ per-alias `alias` field is what makes the payload useful under
 [multi-database cooperation][glossary-multi-database-cooperation] — the
 debug view shows *which* database served each statement. An untouched alias
 contributes zero rows at the cost of its wrapper materialization, one
-saved-flag record, and one teardown log copy ([Edge
+saved-flag record, and one indexed teardown log read ([Edge
 cases](#edge-cases-and-constraints) carries the exact complexity language);
 per
 [Decision 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port)'s
@@ -1503,7 +1506,7 @@ engine's results before a view encodes them for a client.
 
 ### Decision 12 — This card completes the joint `0.0.14` cut and owns the version bump
 
-`044` was the last `0.0.14` card to land, so under the
+`044` was the last of cards `041` to `044` to land, so under the
 [joint version cut][glossary-joint-version-cut] rule and the
 [`docs/SPECS/NEXT.md`][next] ownership rule its Slice 3 carried the `0.0.14`
 cut: the `__version__` bump (the single source; hatchling derives the packaging
@@ -1512,8 +1515,9 @@ the GLOSSARY `shipped (0.0.14)` status flips for the
 router (and its [Channels request adapter][glossary-channels-request-adapter] /
 [`require_optional_module`][glossary-require-optional-module] companions), the
 toolbar middleware, the test-client family, and this card's own entries, the
-release-status doc moves, and the `CHANGELOG.md` `0.0.14` section under an
-explicit Slice-3 grant. The bump moved only after the extension and its docs
+release-status doc moves, and those four cards' `CHANGELOG.md` `0.0.14` bullets under an
+explicit Slice-3 grant. The `0.0.14` release `CHANGELOG.md` records covers cards `041` to
+`049`. The bump moved only after the extension and its docs
 were complete. `0.0.14` is a routine patch cut, not a milestone cut — the
 alpha → beta milestone chores belong to [`TODO-ALPHA-059-0.1.0`][kanban].
 
@@ -1638,8 +1642,7 @@ down (D-N2–D-N8).
   never a second `connections.all()` call matched by position, since
   configured aliases or thread-local wrappers could differ by then. One
   log-slice helper (`_query_log_entries_since`) owns the
-  `list(connection.queries_log)` materialization and the
-  `min(snapshot, len(entries))` clamp, so the best-effort rollover caveat is
+  indexed, row-budgeted read and the `min(snapshot, len(log))` clamp, so the best-effort rollover caveat is
   documented on that one function ([Edge cases](#edge-cases-and-constraints));
   one per-row SQL guard (`_serialized_sql_row_or_dropped`) owns the drop-one-row
   degrade; one stash writer (`_stash_payload_if_executed`) owns the
@@ -1786,8 +1789,8 @@ down (D-N2–D-N8).
   normally.
 - **`queries_log` is a bounded deque.** Django caps the per-connection log
   (`queries_limit`, default 9000), and a deque is not sliceable. Teardown
-  first materializes `entries = list(connection.queries_log)`, then reads
-  `entries[min(snapshot, len(entries)):]`. This mirrors Django's
+  reads it by index from `min(snapshot, len(log))`, at most the rows the payload
+  can still publish. This mirrors Django's
   length-snapshot approach and cannot raise if `reset_queries()` shortened
   the log, but it is explicitly **best effort after rollover**: once a full
   deque evicts old rows while remaining the same length, a length snapshot
@@ -1876,8 +1879,8 @@ down (D-N2–D-N8).
 - **Explicitly cross-thread-shared wrappers are unsupported / best
   effort.** Django permits sharing a connection wrapper across threads via
   `inc_thread_sharing()`. The coordinator's lock protects flag/depth
-  transitions, but concurrent `queries_log` appends versus teardown's deque
-  materialization are not synchronized, and operation-local attribution is
+  transitions, but concurrent `queries_log` appends versus teardown's
+  indexed reads of the deque are not synchronized, and operation-local attribution is
   impossible on a shared log. The two-phase failure policy ([Error
   shapes](#error-shapes)) still applies: whatever a concurrent mutation
   does to the deque, the GraphQL response must not be corrupted — the
@@ -1925,9 +1928,8 @@ down (D-N2–D-N8).
   alias/backend configuration); setup writes one saved-flag record per
   alias; execution pays Django's own debug-cursor overhead (the same cost
   `DEBUG=True` dev servers already pay); and teardown performs
-  `list(connection.queries_log)` per alias — copying up to `queries_limit`
-  (default 9000) entry references even when an old, already-full log holds
-  no rows from this operation — plus one serialization pass per teardown (two per
+  an indexed read per alias of at most 100 entries (spec-048 Decision 6's SQL
+  row cap), never a copy of the whole log, plus one serialization pass per teardown (two per
   executed operation). Under async schema execution that
   synchronous teardown runs **on the event-loop thread** and can stall it.
   The published payload is bounded by spec-048 Decision 6's row-count caps,

@@ -105,9 +105,9 @@ inverts the goal).
   what the name states. A "first row already exceeds the budget" fallback does not exist: the
   per-row caps bound one row to about 20K characters against a 262144 budget, and admission
   `break`s at the first row that would exceed the running total.
-- **The two collection degrades are asymmetric.** SQL collection keeps the rows serialized
-  before a failure (the list grows as it iterates, including partway through the failing
-  snapshot); exception collection degrades to `[]`, because it builds its own list and leaves
+- **The two collection degrades are asymmetric.** SQL collection drops only a row that
+  fails to serialize and keeps every other row in log order; if draining a connection's query log
+  fails, it keeps the rows serialized so far; exception collection degrades to `[]`, because it builds its own list and leaves
   nothing to salvage. A degraded exception list hands the whole character budget to SQL.
 
 ## Decision 7 — `DjangoSchema` gets a first-class production error policy
@@ -199,16 +199,15 @@ in the view (per-transport, and there are four transports).
   own message to the client where the stream sent nothing, so the conversion runs only while
   masking is active.
 - **An upper `strawberry-graphql` bound instead of wrapping both dispatch names.** The
-  stop-aware wrapper is a delegating object, so an upstream dispatch name it does not define is
-  forwarded to the real schema and the protocol keeps working minus the revocation stop — absent, and silently. `graphql-transport-ws` dispatches every operation
+  stop-aware wrapper forwards no name it does not define, so an upstream dispatch name outside its
+  two raises `AttributeError` and that protocol fails loudly instead of running unstoppable. `graphql-transport-ws` dispatches every operation
   type through `schema.stream` (from strawberry-graphql `0.319.0`), the legacy `graphql-ws`
   handler through `subscribe`. Unlike django-filter's audited range, which gates an optional
   predicate and degrades gracefully, refusing an unaudited Strawberry would refuse the whole
   WebSocket transport, and Strawberry is the package's engine rather than one of its features.
-  So the wrapper defines `subscribe` and `stream` through one shared wrapping step, `execute`
-  stays delegated because it returns one already-torn-down result and never loops, and
-  `tests/test_routers.py` re-derives the read set from the INSTALLED handler modules as a
-  partition, so an unaudited new name fails loudly. That tripwire only protects consumers if
+  So the wrapper defines `subscribe` and `stream` through one shared wrapping step and nothing
+  else, and `tests/test_routers.py` re-derives the read set from the INSTALLED handler modules
+  and asserts the wrapper covers it, so an unaudited new name fails loudly. That tripwire only protects consumers if
   some CI node runs the top of the range, which is why `uv.lock` tracks it
   ([`spec-049`][spec-049] Decision 1).
 

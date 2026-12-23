@@ -2,7 +2,7 @@
 
 Card [`DONE-047-0.0.14`][kanban], shipped in `0.0.14`. It bounds the query and response
 work a request may drive and the input cardinality its values may carry. It builds on
-[`spec-046`][spec-046], whose transports render every rejection here; cards
+[`spec-046`][spec-046], whose transports render its rejections; cards
 [`DONE-048-0.0.14`][kanban] (secure output and error defaults) and
 [`DONE-049-0.0.14`][kanban] (dependency / CI hygiene) share its release.
 
@@ -57,7 +57,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the test tiers and
   disciplines that decide where each regression lives.
 - [Joint version cut][glossary-joint-version-cut] — the release rule this card shipped
-  under, sharing the `0.0.14` line with cards 041-046, 048 and 049.
+  under, sharing the `0.0.14` release with cards 041-046, 048 and 049.
 - [`get_queryset` visibility hook][glossary-get_queryset-visibility-hook] — the hook whose
   refuse-a-sliced-source contract dictates where the row bound may be applied.
 
@@ -65,7 +65,8 @@ Terms this spec ADDS to the glossary in Slice 5:
 [Execution resource policy][glossary-execution-resource-policy] (the capability),
 [`ResourcePolicy`][glossary-resourcepolicy] (the budget object),
 [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension] (the enforcement
-extension), and [Value-budget walker][glossary-value-budget-walker] (the input pass).
+extension), [Value-budget walker][glossary-value-budget-walker] (the input pass), and
+[`max_value_depth`][glossary-max_value_depth] (the value-nesting bound).
 
 ## Slice checklist
 
@@ -142,9 +143,12 @@ and aggregate upload size are outside that cap and are budgeted here.
    disables one; a context with no published policy reads back the package defaults rather
    than "unbounded".
 4. **One typed rejection**, identical on sync HTTP, async HTTP, and both WebSocket
-   protocols.
-5. **Narrowing-only per field**, with the schema-construction policy as the single trusted
-   declaration that may widen.
+   protocols, except that a streamed operation (any WebSocket operation, or an HTTP one
+   answered as a stream) refused by the pre-parse text scan ends with no error entry
+   ([Decision 11](#decision-11--one-typed-rejection-and-no-per-transport-translation)).
+5. **Narrowing-only per field** unless the field opts in with an exact
+   `trusted_max_rows=True`; the schema-construction policy is the trusted declaration that
+   may widen a package default.
 6. **No unbounded collection remains reachable**: connections keep their cap, raw lists
    gain one, and the list-beside-connection bypass is closed at the schema level.
 
@@ -176,8 +180,10 @@ none installed by default" is the same as absent.
 What is borrowed:
 
 - **The mechanism.** Enforcement is a `SchemaExtension` and the rejection is a
-  `GraphQLError`, exactly as upstream's limiters do it. That is what buys transport parity
-  for free: every transport already renders a `GraphQLError`.
+  `GraphQLError`, exactly as upstream's limiters do it. Every transport already
+  renders a `GraphQLError` in a result, so no transport needs a translation layer; the one
+  exception is a streamed operation the text scan refuses, which closes with no error entry
+  ([Decision 13](#decision-13--what-this-policy-does-not-bound-and-why-each-boundary-is-deliberate)).
 - **`MaxAliasesLimiter`'s fragment-expansion shape.** Counting per spread site, with a
   fragment map built once, is upstream's approach and the correct one.
 
@@ -320,14 +326,16 @@ these properties is load-bearing:
   deadline, an exact `int` or `float`), so nothing the policy later does with a bound can dispatch
   consumer code. The same domain holds for every other number that crosses into the budget
   machinery from outside it — a consumer-written deadline mirror, an uploaded file's reported
-  `size`, a `first` / `last` page bound supplied through a variable — stated once as
-  `resource_policy.py::_is_builtin_number`, and applied where the value is READ rather than
+  `size`, a `first` / `last` page bound supplied through a variable — tested by exact type
+  (`resource_policy.py::_is_builtin_number` for a deadline, `type(...) is int` for an upload
+  size and a page bound), and applied where the value is READ rather than
   where it is compared, because the site that reads it is the only one that can say what an
   unusable answer there means. It is also
   bounded ABOVE, at `resource_policy.py::MAX_RESOURCE_BOUND`: a bound is handed to the
   backend's adapter as a `LIMIT` and rendered into the message and `extensions` of the
-  rejection it drives, so a value past the signed 64-bit maximum is a configuration whose
-  rejection cannot be constructed, not a looser one.
+  rejection it drives, so an integer bound past the signed 64-bit maximum is refused at construction: as a row
+  bound it would fail in the driver, and past CPython's integer-to-string limit its rejection
+  could not be rendered.
 
 - **Text is measured as its encoding.** A string leaf is sized with `str.encode`, and a
   row window is applied by slicing a queryset or a built-in sequence (`list`, `tuple`,
@@ -380,7 +388,9 @@ seams run. It is the same `ContextVar`-over-stash shape `optimizer/_context.py::
 reads, for the same reason: a per-execution answer a context stash cannot be trusted to give.
 A streamed operation's later frames run in other tasks, so the runner binds the same budget
 again around each of them (`extensions/operation_state.py::OperationState.rebind_on_resume`),
-and a budget whose operation has ended answers nothing. A runner can adopt a binding only
+and takes each binding back when the frame is handed over. A task a resolver starts while the
+budget is bound copies that binding, and its copy keeps answering with that budget after the
+operation ends. A runner can adopt a binding only
 from one of its own operation states. When a resolver runs a nested operation on either
 `strawberry.Schema` or `DjangoSchema`, that operation ends its own budget. The rest of
 the frame runs under the original request's budget.
@@ -411,7 +421,7 @@ both subsystems: it handles the four context shapes (`None`, object, `dict`, fro
 the single place a new shape lands. *Why it is shared rather than copied is in the
 [rationale][rationale].*
 
-**The miss path is fail-closed.** With nothing armed and no exact `ResourcePolicy` published,
+**The miss path is fail-closed.** With nothing armed and no `ResourcePolicy` published,
 `policy_from_info` returns the package's own baseline, `DEFAULT_RESOURCE_POLICY` - never `None`. A plain
 `strawberry.Schema` that never installed the extension and a resolver invoked outside an
 operation both read back a *bounded* policy; a frozen context that refused the stash changes
@@ -586,8 +596,8 @@ cannot disagree about what a list is. Both maps are keyed by the input attr the 
 by, and a wire field reaches its spec through the attr the executable schema back-referenced
 on it (`django_strawberry_framework/utils/typing.py::published_python_name`), never through a
 name: a consumer input field declared without `name=` is named by the schema's converter
-after the specs are recorded. A field the package did not generate has no spec, which is exactly when rule 3
-takes over.
+after the specs are recorded. Rule 3 takes over wherever no spec marks the list `RELATION_MULTI`, as under a
+mutation field the package did not generate, which has no specs at all.
 
 The single name-based rule — `ids` — exists because node refetch is a Relay convention with
 no distinguishing type.
@@ -600,7 +610,7 @@ cache is rejected is in the [rationale][rationale].*
 
 **Value depth is its own bound.** `max_depth` counts brackets in the document TEXT, and a
 value arriving through a variable has none: the document `query($p: JSON!) { blob(payload:
-$p) }` is three brackets deep however deep `$p` is.
+$p) }` is two brackets deep however deep `$p` is.
 [`max_value_depth`][glossary-max_value_depth] (default `20`) is
 charged from the nesting depth each stack entry carries, every list or input object counting
 as a level whether or not it holds anything, so a 10,000-deep
@@ -928,9 +938,11 @@ any release in the range, in either position a consumer can give a validation ex
 
 The pre-parse text scan (pass 1) cannot: its whole job is to refuse before the parser runs,
 and a published error does not stop the parse. It raises, and upstream's streaming path has no
-conversion for an exception out of that hook, so a WebSocket **subscription** over the token, name or
-structural-depth bound is refused just as hard — nothing parses, nothing executes — but its
-client observes the operation completing without data rather than an error entry. That is
+conversion for an exception out of that hook, so an operation on that path — every WebSocket
+operation of any type, and every streamed HTTP one — over the token, name or structural-depth
+bound is refused just as hard — nothing parses, nothing executes — but its client gets no error
+entry: `graphql-transport-ws` sends `complete` without data, legacy `graphql-ws` sends no frame
+for the operation, and a streamed HTTP response ends without a result. That is
 upstream's shape, not this package's choice, and building a package-owned subscription error
 envelope to paper over it is outside this policy
 ([Decision 13](#decision-13--what-this-policy-does-not-bound-and-why-each-boundary-is-deliberate));
@@ -970,8 +982,8 @@ extension, as the bare class or a factory returning a fresh instance.
 
 ### Decision 12 — The version bump belongs to the `0.0.14` joint cut
 
-This card moves no version. It shipped in `0.0.14`, sharing that patch with cards 041-046,
-048 and 049, and under the [joint version cut][glossary-joint-version-cut] rule the release
+This card moves no version. It shipped in the `0.0.14` release, which it shares with cards
+041-046, 048 and 049; the bump to `0.0.14` covers cards 041-044, and 044 carries it. Under the [joint version cut][glossary-joint-version-cut] rule the release
 wording belongs to the **last** card of a shared line to land, never to an individual card's
 slices. Slice 5 therefore owns the documentation fold-in only. The release is single-sourced
 in `__version__` in `django_strawberry_framework/__init__.py`.
@@ -993,8 +1005,9 @@ the streaming path renders like any other, so that half carries
 `extensions.code == "RESOURCE_LIMIT_EXCEEDED"` on every transport and executes on none. The
 text scan cannot publish — a published error does not stop the parse it exists to prevent — so
 it raises, and upstream's non-streaming path converts a pre-execution exception into an
-`errors` entry while its streaming path does not: a subscription refused on tokens, a name
-or structural depth closes with `complete` instead. *The `except`-clause asymmetry that produces this is traced in the
+`errors` entry while its streaming path does not: a streamed operation of any type refused
+on tokens, a name or structural depth closes with `complete` on `graphql-transport-ws`, gets no
+frame on legacy `graphql-ws`, and ends a streamed HTTP response without a result. *The `except`-clause asymmetry that produces this is traced in the
 [rationale][rationale].*
 
 **State the behaviour, never the private method name.** A fix here must be written against that
@@ -1087,7 +1100,7 @@ check runs rather than about how long anything takes.
 | 1 | `resource_policy.py` (new) | `ResourcePolicy`, `DEFAULT_RESOURCE_POLICY`, `ResourceLimitExceeded`, `RESOURCE_LIMIT_ERROR_CODE`, `DST_RESOURCE_POLICY` / `DST_RESOURCE_DEADLINE`, `resolve_resource_policy`, `resource_budget` / `policy_from_info`, `effective_bound`, `validate_collection_bound`, `validate_trusted_flag`, `bounded_rows` / `bounded_rows_async`, `check_deadline`, `MAX_RESOURCE_BOUND`. |
 | 1 | `utils/context.py` (new), `optimizer/_context.py` | The shape-agnostic dispatch lifted out and shared; the optimizer module keeps its keys and its reset and re-exports the helpers. |
 | 1 | `conf.py` | `RESOURCE_POLICY_KEY` and `resource_policy_setting()`, a thin reader that validates nothing. |
-| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `get_field_def`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
+| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `GraphQLSchema.get_field`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
 | 2 | `extensions/__init__.py`, `__init__.py` | Exports; the extension is root-exported for a plain `strawberry.Schema`, whose consumer installs it. |
 | 2 | `schema.py` | `DjangoSchema(resource_policy=…)`, `schema.resource_policy` (read-only), and the per-operation chain `get_extensions` builds from the schema's policies. |
 | 3 | `list_field.py` | `max_rows` / `trusted_max_rows`, constructor-site validation, the bound applied after visibility. |
@@ -1170,10 +1183,12 @@ check runs rather than about how long anything takes.
   zero-argument FACTORY resolving to either enforcement extension, is an ordinary entry.
 - **An upload that cannot report its size** is *rejected*, not charged as zero bytes. Six
   spellings of unmeasurable, all answered the same way: the attribute is absent, it is
-  `None`, it is non-integral, it is negative, it is `True`, or **reading it raises**.
+  `None`, it is non-integral, it is negative, it is `True`, or **reading it raises
+  `AttributeError`**.
   Charging the answer rather than one spelling of the missing input is what keeps an
-  unmeasurable stream out of the permit path — and a `size` descriptor that raises is the
-  spelling a permissive read would have let through as "absent".
+  unmeasurable stream out of the permit path — and a `size` descriptor that raises
+  `AttributeError` reads as absent. Any other exception from it is not converted into this
+  rejection.
 - **Duplicate node ids are charged positionally**, because
   [`DjangoNodesField`][glossary-djangonodesfield] preserves duplicates positionally; the
   database may collapse the `IN`, but the framework still does the work.
@@ -1276,7 +1291,7 @@ rejected on the bound it is about.
   relation list over the bound on each of the model, form and serializer flavors; a nested
   serializer row's own relation list charged against the enclosing field; a `GlobalID`
   relation list and a raw-pk one sharing one aggregate; raw-pk lists at the bound executing;
-  and a membership list inside a generated mutation input staying a membership list. These
+  and a single relation inside a generated mutation input staying single. These
   are live rows because only the example schema's generated writes carry real bind specs;
   the `ID`-scalar fallback half is the package tier's.
 - **Introspection**: a nested `__schema { types { fields … } }` document rejected on
@@ -1317,7 +1332,8 @@ request cannot express: per-bound validation including the `bool` trap and the d
 separate finite-positive domain; the precedence ladder and the settings-shape rejections;
 the narrowing rule including the deadline's asymmetry; context threading across object /
 dict / frozen shapes, the fail-closed miss, and the snapshot round trip that hands an outer
-operation its keys back — pinned on the normal path in a sync row and an async twin, with the
+operation its keys back — pinned on the normal path by the live sync and async rows of
+`examples/fakeshop/test_query/test_resource_policy_api.py::test_a_nested_schema_restores_the_outer_policy_and_deadline`, with the
 restore's `finally` pinned separately by a row that rejects in the document scan and asserts
 the key is absent afterwards, which is the restore-to-cleared half of the same round trip; the
 cooperative deadline armed, unarmed, and passed — the passed row asserting the CONFIGURED
@@ -1334,16 +1350,15 @@ zero window that never advances the source, and offset arithmetic; the trusted f
 only as an exact `bool` and widening only on the literal `True`; the pre-parse scan on an
 absent document, on
 a non-`str` query it declines rather than lexes, and across the three structural delimiter
-families with their derivation from the single pair table; the pickle round trip proving
+families, whose opening and closing token sets are pinned member by member and disjoint; the pickle round trip proving
 `bound` / `limit` / `charged` / `detail` all survive; and the walker's degenerate inputs
 (unnamed operation, missing root type, unknown fragment, fragment cycle, inline fragment
-with and without a type condition, unknown argument charged untyped, leaf parent, untyped container,
+with and without a type condition, leaf parent, untyped container,
 unmeasurable upload), and the walk's directive work no verdict shows: a fragment spread fifty
 times reads its own and its field's directives once each and resolves only the directive that
 carries an argument at each expansion. The identity rows are the pointed ones: a container
 referenced twice charged **twice** at a node budget that separates the two contracts, two
-distinct-but-equal containers both charged, an over-and-under value-depth pair, the introspection meta-fields charged
-(selections, and `__type(name:)`'s own argument value), and the connection shape test from
+distinct-but-equal containers both charged, an over-and-under value-depth pair, and the connection shape test from
 both sides — a type whose `edges` is a list of non-edges, asserting the exact charge the
 exemption would have removed, and one whose `edges` is not a list at all, asserting that a
 budget a real connection would exceed goes unrejected. The exemption's whole effect is a
@@ -1404,9 +1419,10 @@ is in the [rationale][rationale].*
 ## Definition of done
 
 - [x] One immutable `ResourcePolicy` is consumed by `DjangoSchema`, the collection fields,
-      the connection cap seam, and (through the shared context) the transports; per-field
-      overrides narrow only, and the schema-construction policy is the sole trusted
-      declaration that may widen.
+      and the connection cap seam, and the transports render its rejections; per-field
+      overrides narrow unless the field opts in with an exact `trusted_max_rows=True`, and
+      the schema-construction policy is the trusted declaration that may widen a package
+      default.
 - [x] Document tokens, name length and structural depth are charged **before** the parse; expanded
       selections, aliases, and multiplicative collection cost are charged after the parse
       and before validation, with fragments, aliases, and directives unable to evade
@@ -1422,13 +1438,14 @@ is in the [rationale][rationale].*
       `Meta.relation_shapes` opt-in and is row-bounded when opted into.
 - [x] `DjangoListField` carries a required effective bound with a narrowing `max_rows` and
       an explicit trusted widening; a non-positive value fails at construction.
-- [x] Every rejection is one `ResourceLimitExceeded` carrying
-      `extensions.code == "RESOURCE_LIMIT_EXCEEDED"`, identical on the sync and async
-      transports.
+- [x] Every document, value and deadline rejection is one `ResourceLimitExceeded` carrying
+      `extensions.code == "RESOURCE_LIMIT_EXCEEDED"`, identical in sync and async
+      non-streaming HTTP responses; an over-ceiling page size or list coordinate keeps its
+      own typed error (`PaginationArgumentError`, `ListArgumentError`).
 - [x] Full suite green at `fail_under = 100` for `django_strawberry_framework`; `ruff
       format --check`, `ruff check`, `scripts/check_trailing_commas.py --check`,
       `manage.py check` and `makemigrations --check --dry-run` all clean.
-- [x] Docs folded in; the release rides the `0.0.14` joint cut
+- [x] Docs folded in; the version bump is the `0.0.14` joint cut's
       ([Decision 12](#decision-12--the-version-bump-belongs-to-the-0014-joint-cut)).
 - [x] `DjangoSchema` builds the enforcement extension into every operation from its own
       policy; an extension entry can declare the policy once and can never be an

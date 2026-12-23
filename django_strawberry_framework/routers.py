@@ -430,7 +430,7 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
         verbatim - no ``URLRouter``, no ``re_path``, no ``AuthMiddlewareStack``,
         and no GraphQL consumer - so HTTP runs Django's own request lifecycle.
         Omitting it raises ``TypeError``; ``None`` or any non-callable raises
-        ``ConfigurationError`` naming the migration. The router never calls
+        ``ConfigurationError`` naming the setup. The router never calls
         ``get_asgi_application()`` itself: *when* that runs is load-bearing
         (it calls ``django.setup()``), so it stays the consumer's explicit,
         visible decision.

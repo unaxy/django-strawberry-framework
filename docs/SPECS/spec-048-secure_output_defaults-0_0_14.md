@@ -63,9 +63,10 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   policy has to obey it from the other side.
 - [Response-extension merge semantics][glossary-response-extension-merge-semantics],
   [Response-extensions debug middleware][glossary-response-extensions-debug-middleware],
-  [Debug-toolbar middleware][glossary-debug-toolbar-middleware],
-  [Graphene debug migration][glossary-graphene-debug-migration] — the consumers of the
-  debug payload whose contract the caps must not break.
+  [Graphene debug migration][glossary-graphene-debug-migration] — the contracts of the
+  debug payload that the caps must not break.
+- [Debug-toolbar middleware][glossary-debug-toolbar-middleware] — the separate server-side
+  toolbar; it does not read the debug payload.
 - [Strawberry extension lifecycle][glossary-strawberry-extension-lifecycle],
   [Per-operation extension isolation][glossary-per-operation-extension-isolation] — the
   construction and per-request semantics both gates depend on.
@@ -76,24 +77,23 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   the auto-install seam.
 - [`FieldError` envelope][glossary-fielderror-envelope] — the validation surface that is
   `data`, not `errors`, and is therefore untouched by masking.
-- [Per-field permission hooks][glossary-per-field-permission-hooks],
-  [`SerializerMutation`][glossary-serializermutation],
+- [Per-field permission hooks][glossary-per-field-permission-hooks] — the planned read gate,
+  rejected as an alternative for the path opt-in.
+- [`SerializerMutation`][glossary-serializermutation],
   [`DjangoMutation`][glossary-djangomutation],
   [`DjangoModelFormMutation`][glossary-djangomodelformmutation] — the write surfaces whose
   deliberate rejections must survive the mask.
 - [`SyncMisuseError`][glossary-syncmisuseerror] — the multiple-inheritance precedent (a
   package error that is also a built-in exception type) `ResourceLimitExceeded` follows to be
   both a package error and a `GraphQLError`.
-- [`request_from_info`][glossary-request_from_info] — the info-to-request seam the
-  extension reuses rather than re-deriving.
+- [`request_from_info`][glossary-request_from_info] — the info-to-request seam an
+  extension would use if it ever needed the request; neither extension here reads it.
 - [`TestClient`][glossary-testclient], [Probe URLconf][glossary-probe-urlconf],
   [`seed_data`][glossary-seed_data],
   [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the test tiers and
   disciplines that decide where each regression lives.
 - [Joint version cut][glossary-joint-version-cut] — the release rule that owns the version
   bump, never this card's slices.
-- [Schema audit][glossary-schema-audit] — the build-time surface audit whose failure
-  vocabulary the opt-in `Meta` key's rejections match.
 
 Terms this spec adds to the glossary:
 [`Meta.filesystem_path_fields`][glossary-metafilesystem_path_fields] (the opt-in key),
@@ -101,7 +101,9 @@ Terms this spec adds to the glossary:
 [`DjangoImagePathType`][glossary-djangoimagepathtype] (the two opt-in output types),
 [`ErrorPolicy`][glossary-errorpolicy] (the policy object),
 [`DjangoErrorPolicyExtension`][glossary-djangoerrorpolicyextension] (the masking
-extension), and a fail-closed-gate paragraph folded into the existing
+extension), the Production error policy, Structural error classification, Correlation
+identifier, Debug fail-closed gate, and Debug payload caps entries, and a gate paragraph
+folded into the existing
 [`DjangoDebugExtension`][glossary-djangodebugextension] and
 [Developer-only debug posture][glossary-developer-only-debug-posture] entries.
 
@@ -177,7 +179,7 @@ by forgetting one Strawberry extension.
 
 The three share one root cause: **the safe behavior was available but optional, and the
 default was the unsafe one.** In each case the correction is to move the safe behavior into
-the default and make the unsafe behavior an explicit, auditable, per-schema declaration.
+the default and make the unsafe behavior an explicit, auditable declaration.
 
 ## Current state
 
@@ -204,18 +206,19 @@ What this card builds on:
 1. **The default output is safe.** A schema built with no security-specific configuration
    publishes no absolute filesystem path, no diagnostic payload under `DEBUG=False`, and no
    unexpected exception's literal message.
-2. **Every unsafe behavior remains reachable, but only by an explicit, auditable, local
-   declaration** — a `Meta` key on the type, a constructor argument on the extension, a
-   schema argument on `DjangoSchema`. Never a global flag that re-arms every schema in the
-   process.
+2. **Every unsafe behavior remains reachable, but only by an explicit, auditable
+   declaration** — a `Meta` key on the type, a constructor argument on the extension, or an
+   error policy whose `enabled` is false. No package setting arms the path or the debug payload;
+   the `ERROR_POLICY` setting can turn masking off for every `DjangoSchema` that passes no
+   `error_policy=` argument.
 3. **Deliberate client-facing errors keep their contract.** Parse errors, validation
    errors, [`FieldError` envelopes][glossary-fielderror-envelope], and every audited
    framework `GraphQLError` code survive the mask untouched.
 4. **Fail closed, not fail loud.** A diagnostics misconfiguration must not become an
    outage; a masking policy must not become a way to hide a field's identity.
 5. **One implementation per behavior**, shared by sync and async, by both WebSocket
-   protocols, and by every transport — because each is a `SchemaExtension` hook or a
-   type-construction decision, not a per-transport branch.
+   protocols, and by every transport — because each is applied in a `SchemaExtension`
+   hook, at the schema's own return, or at type construction, never in a per-transport branch.
 6. **The correlation identifier is the contract.** What reaches the client must be enough
    to find the exception in the log and nothing more.
 
@@ -255,8 +258,9 @@ production error policy; Strawberry ships `MaskErrors` as an optional extension.
 What is borrowed:
 
 - **The mechanism.** Both behaviors are `SchemaExtension` hooks, and the error policy's
-  replacement error is an ordinary `GraphQLError`. That is what buys transport parity for
-  free — every transport already renders a `GraphQLError`.
+  replacement error is an ordinary `GraphQLError`. Every transport already renders a
+  `GraphQLError`, so no transport needs a translation layer; the masking still has to be applied
+  at every seam that delivers a result (Decision 11).
 - **`MaskErrors`' idea** that masking belongs in an `on_operation` teardown that rewrites
   `result.errors`.
 - **The `ErrorPolicy` object's shape**, borrowed from this package's own
@@ -295,8 +299,8 @@ field at type-construction time.
 The resulting SDL:
 
 ```graphql
-type DocumentType implements Node {
-  id: ID!
+type DocumentType {
+  id: Int!
   title: String!
   attachment: DjangoFilePathType
 }
@@ -479,7 +483,7 @@ Threading mirrors [`Meta.nullable_overrides`][glossary-metanullable_overrides] a
 the resulting frozenset enters annotation building. A parallel path would be the first
 divergent `Meta`-key pipeline in the package.
 
-**A build-time failure, not a runtime one**, matching [Schema audit][glossary-schema-audit]:
+**A build-time failure, not a runtime one**, as it is for the override sets:
 a typo'd opt-in must not silently fail open into "no path" (invisible) or silently fail
 closed into a crash on the first query (late). The type refuses to build and names the
 field.
@@ -605,9 +609,9 @@ a package-owned production flag instead of `DEBUG`).*
 | `_MAX_PAYLOAD_TEXT_CHARS` | `262144` | Summed characters of the admitted rows' variable-length STRING values. |
 
 **No settings key**, per [`AGENTS.md`][agents]: a bound on a development-only diagnostic that
-nobody has asked to tune does not need a public knob, and adding one preemptively is the
-mistake `START.md` records. A deployment that needs a different ceiling has a
-`DjangoDebugExtension` subclass available.
+nobody has asked to tune does not need a public knob, and adding one preemptively is what
+that rule forbids. The caps are not configurable
+([Decision 13](#decision-13--what-the-masking-rule-does-not-reach)).
 
 Truncation is **deterministic and marked**:
 
@@ -692,9 +696,10 @@ reader who has understood one has understood all of them.
 
 **The masking authority is the schema's, never an `extensions=` entry.** `DjangoSchema`
 builds a fresh `DjangoErrorPolicyExtension` for every operation from its error policy
-(`DjangoSchema.get_extensions`), so the opt-out has exactly one spelling,
-`DjangoSchema(error_policy={"enabled": False})`, which keeps the extension in the chain and
-makes its teardown a no-op. A `DjangoErrorPolicyExtension` class or instance supplied in
+(`DjangoSchema.get_extensions`), so the opt-out is always a resolved policy whose `enabled` is false, from the
+`DjangoSchema(error_policy={"enabled": False})` argument or, when that argument is omitted, from
+the `ERROR_POLICY` setting, never from an `extensions=` entry. It keeps the extension in the
+chain and makes every masking seam a no-op. A `DjangoErrorPolicyExtension` class or instance supplied in
 `extensions=` declares the schema-owned masker. The schema drops the direct entry, installs
 its own masker and preserves the relative order of consumer entries. A subclass or a factory
 that resolves to the masker stays behind the schema's own as an ordinary consumer entry.
@@ -712,7 +717,7 @@ In the extension's `on_operation` teardown, each error on the result is classifi
 
 | Condition | Verdict |
 |---|---|
-| `error.original_error is None` | A parse or validation error. **Untouched.** |
+| `error.original_error is None` | Nothing is wrapped: a parse or validation error, a request error graphql-core builds itself, or a `GraphQLError` a hook raised. **Untouched.** |
 | `isinstance(error.original_error, GraphQLError)` | A deliberate client-facing error. **Untouched.** |
 | anything else | Unexpected. **Masked.** |
 
@@ -728,11 +733,12 @@ message a client can always re-derive from the schema it already has. A masked s
 a hole shaped like the completion phase would look identical to a correct one on every
 resolve-phase test, so the two completion shapes carry live rows of their own.
 
-Because of that wrapping, the `original_error is None` row is NOT reached by anything
-graphql-core builds during execution. Its real traffic is the parse/validation path, and on
-the ASYNC transports that path reaches the teardown as a strawberry `PreExecutionError`
-(which IS an `ExecutionResult`, so the shape gate admits it) carrying errors with nothing
-behind them.
+Because of that wrapping, a plain exception escaping a field never reaches the
+`original_error is None` row. That row holds parse and validation errors, the request-level
+errors graphql-core builds itself (an exceeded variable-coercion error limit, for example), and
+a `GraphQLError` an extension hook raises. On the async paths a parse or validation failure
+reaches the teardown as a strawberry `PreExecutionError` (which IS an `ExecutionResult`, so the
+shape gate admits it); on the sync path what the teardown sees depends on the Strawberry version.
 
 The second row is the whole decision. **Every framework rejection in this package is raised
 as a `GraphQLError`** — the GlobalID rejections (`GLOBALID_INVALID`), `ResourceLimitExceeded`
@@ -858,8 +864,9 @@ The single implementation handles both result shapes it can be handed: graphql-c
 `ExecutionResult` and Strawberry's `ExecutionResult` — the shared shape gate is
 `is_maskable_result`, which both seams ask so neither can drift on the question. Both
 admitted shapes expose an `errors` sequence; the masking reads it, replaces the entries it
-must, and the extension assigns the list back. A result that is `None` (a sync
-parse/validation early return), has no error list, or is not an admitted shape is a no-op. An empty list is also a
+must, and the extension assigns the list back. A result that is `None` (what some
+Strawberry releases leave on a sync parse/validation early return), has no error list, or is not
+an admitted shape is a no-op. An empty list is also a
 no-op unless the caller explicitly requests a publication snapshot.
 
 **One seam is not enough, because a response is not always one result.** A query or a
@@ -885,8 +892,9 @@ every frame `Schema.stream` yields, on `DjangoSchema` and on a plain
 `strawberry.Schema` that lists the extension. The hook masks each frame before the transport
 renders it, through the same `mask_execution_result` the teardown uses: one classifier, one
 replacement builder, three application sites. A raw graphql-core incremental-delivery frame
-(`@defer` / `@stream`), whose errors are nested inside incremental payloads rather than on
-an `errors` attribute, is excluded by `is_maskable_result` and passes through untouched; no
+(`@defer` / `@stream`), which is neither `ExecutionResult` class (the initial frame has its own flat
+`errors`, a later frame nests its errors inside its incremental payloads), is excluded by
+`is_maskable_result` and passes through untouched; no
 `DjangoSchema` operation produces one (Decision 13). Two further properties are pinned:
 
 - **A streamed frame is masked IN PLACE.** The hook cannot replace the frame `Schema.stream`
@@ -947,8 +955,8 @@ rule and from where the masking hook is installed. Each is a boundary of the shi
 rather than a gap in it, and a later pass must not read one as an omission.
 
 **An upstream rejection raised as a plain exception is masked; connection pagination is the
-package's own.** The rule is structural rather than an allowlist: an error whose
-`original_error` is a `GraphQLError` is left untouched, and anything else is masked. A library
+package's own.** The rule is structural rather than an allowlist: an error with no
+`original_error`, or whose `original_error` is a `GraphQLError`, is left untouched, and anything else is masked. A library
 below the package that rejects an input by raising a plain `ValueError` / `TypeError` therefore
 reaches the client as `policy.message` plus a correlation id. Connection pagination arguments
 do not take that path. The package validates every offset `after` / `before` / `first` /
@@ -980,8 +988,8 @@ after the one response the masking hook is installed on, so no seam here reaches
 (`django_strawberry_framework/schema.py::DjangoSchema.__init__`), and no `DjangoSchema`
 operation produces an incremental frame. The shape exclusion in `is_maskable_result` stays for
 the frame type upstream's signatures still name; a consumer assembling a plain
-`strawberry.Schema` around the exported extension with the flag on gets unmasked deferred
-payloads, the same boundary as a hook failure there.
+`strawberry.Schema` around the exported extension with the flag on gets the errors of the
+initial frame and of every deferred payload unmasked, the same boundary as a hook failure there.
 
 **The debug payload caps are not configurable, and that is not an omission.**
 [`AGENTS.md`][agents] pins the rule: add a settings key when the feature that needs it lands, not
@@ -998,7 +1006,7 @@ constants look like they want a setting.
 | 1 | `types/converters.py` | `path` moves to `_FileSystemPathFields`; `DjangoFilePathType` / `DjangoImagePathType`; the safe-to-path type mapping; `convert_field_output(..., expose_filesystem_path=…)`. |
 | 1 | `types/base.py` | `filesystem_path_fields` in the `_ValidatedMeta` snapshot and the `Meta`-key allowlist; the four-failure validation pass; the frozenset threaded into `_build_annotations`. |
 | 1 | `__init__.py`, `types/__init__.py` | Exports for the two public opt-in output types. |
-| 2 | `extensions/debug.py` | `__init__(*, allow_unsafe_production=False)`; the operation-start `settings.DEBUG` gate and its single warning; the six caps, `_TRUNCATION_MARKER`, and the one shared truncation/admission helper called by `_serialize_sql_row` and `_serialize_exception` before `_build_payload` stashes. |
+| 2 | `extensions/debug.py` | `__init__(*, allow_unsafe_production=False)`; the operation-start `settings.DEBUG` gate and its single warning; the six caps, `_TRUNCATION_MARKER`, and the one shared truncation/admission helper (`_apply_payload_caps`) that `_build_payload` runs over the serialized SQL and exception rows before the payload is stashed. |
 | 3 | `error_policy.py` | `ErrorPolicy`, `DEFAULT_ERROR_POLICY`, `resolve_error_policy`, `new_correlation_id`. |
 | 3 | `conf.py` | `ERROR_POLICY_KEY` and `error_policy_setting()`, a thin reader that validates nothing. |
 | 3 | `extensions/error_policy.py` | `DjangoErrorPolicyExtension`: the teardown, the streamed-frame hook (`on_stream_result`), the structural classifier, the replacement builder, the log call, and the shared `mask_execution_result` / `masking_is_active` / `is_maskable_result` / `schema_error_policy` helpers. |
@@ -1019,8 +1027,9 @@ constants look like they want a setting.
   running payload total. Neither serializer may open-code a `[:N]`.
 - **`resolve_error_policy` mirrors `resolve_resource_policy`'s ladder**; neither carries a
   second precedence rule, and a future third policy copies the same shape.
-- **`ErrorPolicy.__post_init__` is the only validation gate** for the error policy;
-  `conf.py` validates nothing.
+- **`ErrorPolicy.__post_init__` is the only check on the policy's field values**;
+  `utils/policies.py::resolve_policy` refuses an override of the wrong shape, a non-string key
+  and an unknown key, and `conf.py::error_policy_setting` validates nothing.
 - **`DjangoErrorPolicyExtension`'s classifier is one function**, and the replacement builder
   is one function, so the sync and async result shapes cannot diverge on either.
 - **`mask_execution_result` is the ONLY application of the policy**, called by the operation
@@ -1065,7 +1074,7 @@ constants look like they want a setting.
 - **The debug warning fires once per operation**, on the operation that was gated — not once
   per process. A per-process warning is invisible in a long-lived worker that started before
   the misconfiguration mattered.
-- **An operation that produces no SQL and no exceptions** still publishes both lists, empty,
+- **A query or mutation that produces no SQL and no exceptions** still publishes both lists, empty,
   under `DEBUG=True`. Caps never remove a key.
 - **No single row can be refused by the payload budget on its own.** The per-row limits
   bound one row's text to at most ~20K characters, an order of magnitude below
@@ -1080,7 +1089,9 @@ constants look like they want a setting.
   the gate is read at operation time; a settings override in a test therefore takes effect
   without rebuilding the schema.
 - **A correlation id is generated only for errors that are actually masked**, so an
-  operation whose only failure was a deliberate rejection writes no error log line.
+  operation whose only failure was a deliberate rejection writes no masked-error record to the
+  `django_strawberry_framework` logger (Strawberry's own `strawberry.execution` logger records
+  execution errors, deliberate ones included).
 - **A streamed operation's errors are masked PER YIELDED RESULT**, in
   `extensions/error_policy.py::DjangoErrorPolicyExtension.on_stream_result` — every
   subscription event on every streaming transport, and the single result of a query or
@@ -1105,9 +1116,10 @@ surface has one live home, so the rows live there:
 
 - Introspection over the live schema finds **no** `path` field on `DjangoFileType` or
   `DjangoImageType`, and `DjangoFileType`'s fields are exactly `name` / `size` / `url`.
-- The retained fields still answer: `name`, `size`, `url` on a real file-bearing row, and
-  the same three degrading to `null` (not erroring) when the storage backend cannot report,
-  proving Decision 3's narrow guard is intact.
+- The retained fields still answer: `name`, `size`, `url` on a real file-bearing row; `size`
+  degrades to `null` (not an error) for a file gone from storage while the unguarded, non-null
+  `name` still resolves, and an opted-in `path` degrades alone on a backend without absolute
+  paths, proving Decision 3's narrow guard is intact.
 - The SHIPPED aggregate schema's own `MediaSpecimenWithPathType` (`primary = False`, naming
   `attachment` only) exposes `DjangoFilePathType` with a working absolute `path`, while its
   own `image` stays `DjangoImageType` — the per-column claim, made against a schema where an
@@ -1122,9 +1134,9 @@ surface has one live home, so the rows live there:
   key, and one warning is captured on the `django_strawberry_framework` logger.
 - Under `DEBUG=False` with `lambda: DjangoDebugExtension(allow_unsafe_production=True)`, the
   payload is present and complete.
-- Under `DEBUG=True`, the bare class publishes the payload (the regression guard for the gate).
-- The aggregate fakeshop schema publishes no `debug` key at all under either `DEBUG` value —
-  the "stays debug-free" row.
+- A malformed `DEBUG` value (`"False"`, `1`, an object) keeps the bare class withheld; the bare
+  class publishing under `DEBUG=True` is pinned in `tests/extensions/test_debug.py`.
+- The aggregate fakeshop schema publishes no `debug` key — the "stays debug-free" row.
 - An over-cap exception message is truncated in the published payload and ends with
   `_TRUNCATION_MARKER`.
 - Fresh-instance isolation: the acknowledged factory keeps one instance per operation, and a
@@ -1140,9 +1152,11 @@ surface has one live home, so the rows live there:
   carries the same id in its message, and has `exc_info` set.
 - Untouched classes, one row each: a parse error, a validation error, a
   `GLOBALID_INVALID` rejection, a `RESOURCE_LIMIT_EXCEEDED` rejection, a
-  `PAGINATION_INVALID` rejection (an offset page size, an offset cursor, `first` with `last`,
-  and a keyset cursor), a `"Not authorized to ..."` permission denial, and a
-  [`FieldError` envelope][glossary-fielderror-envelope] returned in `data`.
+  `"Not authorized to ..."` permission denial, and a
+  [`FieldError` envelope][glossary-fielderror-envelope] returned in `data`. The
+  `PAGINATION_INVALID` rows (an offset page size, an offset cursor, `first` with `last`, and a
+  keyset cursor) are
+  `examples/fakeshop/test_query/test_connection_pagination_api.py::test_pagination_rejection_carries_the_pagination_invalid_code`.
 - A consumer resolver raising its own `GraphQLError` is untouched.
 - Two unexpected failures in one response carry **two different** ids and produce two log
   records.
@@ -1182,21 +1196,21 @@ from a single pass over a final result. The control row on the same subscription
 `error_policy={"enabled": False}` returns the resolver's own message, so the seam is the
 policy's and not a blanket rewrite. A transparency row re-derives, from the installed
 upstream handler modules, the set of names they read off the schema they were handed and
-proves it a partition — every read is a wrapper-defined name (`subscribe`, `stream`),
-derived from the class rather than restated, or an explicitly reasoned delegation
-(`execute`) — so an unaudited NEW upstream dispatch name fails loudly instead of silently
-bypassing the stop protocol. These rows sit at the consumer tier rather than the live one because
+proves every one is a wrapper-defined name (`subscribe`, `stream`), derived from the class
+rather than restated. The wrapper forwards no other name: reading any other public schema name
+off it is an `AttributeError`, so an unaudited NEW upstream dispatch name fails loudly instead
+of silently bypassing the stop protocol. These rows sit at the consumer tier rather than the live one because
 `examples/fakeshop` has no subscription app and `django.test.Client` cannot reach a WebSocket;
 under the [live-first coverage mandate][glossary-live-first-coverage-mandate] that is a
 substitution, not a preference.
 
 **Package tier — `tests/test_error_policy.py`.** What no request can express: every
 `ErrorPolicy` field's validation including the unknown-key rejection; the three-level
-precedence ladder; the settings-shape rejections; `resolve_error_policy` idempotence on an
-instance; the classifier over each of the three structural cases directly; the replacement
-builder's field-for-field preservation and its `original_error=None`; the `None`-result and
-empty-errors no-ops; both `ExecutionResult` shapes; the `isinstance`-guarded policy read over
-every wrong attribute shape;
+precedence ladder; the settings-shape rejections; a mixed error list keeping its order,
+with the deliberate entry untouched and the masked one carrying `original_error=None`; the
+`None`-result and empty-errors no-ops; both `ExecutionResult` shapes; the policy read with the
+attribute absent and with a real `ErrorPolicy` (`tests/utils/test_policies.py` pins that an
+instance override is used as it is);
 `mask_execution_result`'s default copy contract — same object when nothing was masked;
 explicit publication snapshots detach all-deliberate and empty lists too; the streamed-frame
 hook masking a frame in place and passing an incremental-delivery frame untouched. Live
@@ -1204,16 +1218,16 @@ hook masking a frame in place and passing an incremental-delivery frame untouche
 timing and supplied query execution contexts. A masked copy leaves the engine result
 holding its original errors. The package tier also pins the chain contract
 (`test_the_error_policy_extension_runs_first_in_every_chain`, a consumer extension kept in
-order behind the policy, a supplied masker declaring rather than duplicating the automatic
-one, and a debug factory beside a declared masker still capturing the original exception —
-the direct proof of Decision 10). The `original_error is None` row runs a real ASYNC
-operation that fails validation, because that is the path which actually reaches the
-branch.
+order behind the policy, and a supplied masker declaring rather than duplicating the automatic
+one). The direct proof of Decision 10, a debug factory beside a declared masker still capturing
+the original exception, is live:
+`examples/fakeshop/test_query/test_error_policy_api.py::test_a_declared_policy_beside_a_debug_factory_preserves_debug_exception_capture`. The `original_error is None` row runs a real ASYNC
+operation that fails validation, whose `PreExecutionError` reaches the branch.
 
 **Package tier — `tests/types/test_base.py` / `tests/types/test_converters.py` additions.** The
 `filesystem_path_fields` `ConfigurationError` rows (unknown, non-selected, consumer-authored,
-non-file), the empty-tuple legality row, the normalization of `list` / `tuple` / `set` /
-`frozenset` for the opt-in key AND for its sibling keys, the guard's rejection message naming
+non-file), the normalization of `list` / `tuple` / `set` /
+`frozenset` for the opt-in key and of `frozenset` for its sibling keys, the guard's rejection message naming
 the key the consumer wrote, and the safe-to-path type mapping over an `ImageField` subclass.
 
 **Package tier — `tests/extensions/test_debug.py` additions.** The `__init__` signature's
@@ -1236,11 +1250,11 @@ acknowledgement raises rather than disclosing is live:
 - `docs/GLOSSARY.md` (DB-backed, rendered by `scripts/build_glossary_md.py` — edit the
   fakeshop glossary app's DB and re-render, never hand-edit): entries for
   **`Meta.filesystem_path_fields`**, **`DjangoFilePathType`**, **`DjangoImagePathType`**,
-  **`ErrorPolicy`**, and **`DjangoErrorPolicyExtension`**; a fail-closed-gate paragraph and
-  the payload caps folded into [`DjangoDebugExtension`][glossary-djangodebugextension],
-  [Developer-only debug posture][glossary-developer-only-debug-posture],
-  [Debug SQL row][glossary-debug-sql-row], and
-  [Debug exception row][glossary-debug-exception-row]; updated bodies for
+  **`ErrorPolicy`**, **`DjangoErrorPolicyExtension`**, **Production error policy**,
+  **Structural error classification**, **Correlation identifier**, **Debug fail-closed gate**,
+  and **Debug payload caps**; the gate and the caps summarised in
+  [`DjangoDebugExtension`][glossary-djangodebugextension] and
+  [Developer-only debug posture][glossary-developer-only-debug-posture]; updated bodies for
   [`DjangoFileType`][glossary-djangofiletype] and
   [`DjangoImageType`][glossary-djangoimagetype] recording the removal, the divergence from
   `strawberry-graphql-django`, and the documented sensitivity of `name`; a note in
@@ -1394,7 +1408,6 @@ Each risk's pre-planned fallback position, should a real consumer need appear, i
 [glossary-response-extension-merge-semantics]: ../GLOSSARY.md#response-extension-merge-semantics
 [glossary-response-extensions-debug-middleware]: ../GLOSSARY.md#response-extensions-debug-middleware
 [glossary-scalar-field-conversion]: ../GLOSSARY.md#scalar-field-conversion
-[glossary-schema-audit]: ../GLOSSARY.md#schema-audit
 [glossary-seed_data]: ../GLOSSARY.md#seed_data
 [glossary-serializermutation]: ../GLOSSARY.md#serializermutation
 [glossary-single-upstream-parity]: ../GLOSSARY.md#single-upstream-parity

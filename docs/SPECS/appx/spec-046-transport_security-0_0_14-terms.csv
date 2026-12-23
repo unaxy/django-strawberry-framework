@@ -14,7 +14,7 @@ Auth mutations,auth-mutations,the session surface whose HTTP transport is the Dj
 `Upload` scalar,upload-scalar,the multipart write path the body cap must not materialize (Decision 7: multipart is bounded by its declaration and Django's parser)
 `DjangoMutation`,djangomutation,the write flavor behind that multipart path
 `FieldError` envelope,fielderror-envelope,the mutation error contract the transport leaves untouched
-`DjangoNodesField`,djangonodesfield,"ships the standing ""request-size limiting belongs to the consumer's transport layer"" note; the body cap is that layer's limit"
+`DjangoNodesField`,djangonodesfield,"its ids batch is bounded by count (`ResourcePolicy.max_node_ids`); the body cap is the separate byte limit on the request body"
 `TestClient`,testclient,drives the live HTTP-boundary and body-cap acceptance rows
 `GraphQLTestCase`,graphqltestcase,the unittest family available to the same tier
 Probe URLconf,probe-urlconf,the harness for a view configured differently from fakeshop's mount (test 7)
@@ -35,10 +35,10 @@ Cookbook parity,cookbook-parity,"project-level engine configuration migrates by 
 `DjangoImageType`,djangoimagetype,same
 `FilterSet`,filterset,its `check_<field>_permission` input gate reads the refreshed actor for free
 `OrderSet`,orderset,same
-Django `AppConfig`,django-appconfig,"where both upstream patches install; that gate covers upstream defects only, never the wire contract (Decision 9)"
+Django `AppConfig`,django-appconfig,"where the rebind of Strawberry's Relay connection-page check installs, gated by `APPLY_UPSTREAM_PATCHES`; that gate covers upstream defects only, never the wire contract (Decision 9)"
 `DjangoGraphQLView`,djangographqlview,the package's Django GraphQL view (sync and async) this card authors; the GraphQL HTTP endpoint declared in the consumer's own URLconf (Slice 1)
 Request-body cap,request-body-cap,the cumulative pre-parse body limit this card authors (Slice 2)
-UTF-8 wire contract,utf-8-wire-contract,the strict decode of HTTP bodies and WebSocket text frames this card authors (Slice 3; BOM rejected per Decision 10)
+UTF-8 wire contract,utf-8-wire-contract,the strict decode of HTTP request bodies and the encoding and loss guards on the multipart control fields this card authors (Slice 3; BOM rejected per Decision 10)
 WebSocket consumer-injection seam,websocket-consumer-injection-seam,the `websocket_consumer_class=` constructor seam this card authors (Decision 11)
 WebSocket revalidation window,websocket-revalidation-window,the bounded actor-staleness window between revalidation checkpoints this card authors (Slice 4)
 Connection-scoped revocation,connection-scoped-revocation,the revocation scope gated at the WebSocket adapter's outbound-frame seam this card authors (Decision 16)

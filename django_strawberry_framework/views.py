@@ -1167,8 +1167,8 @@ class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValu
     ``DjangoGraphQLView[MyContext, None]``; the async twin takes the same two
     parameters.
 
-    It exists as a package-owned symbol so the URLconf entry, the migration
-    note, and the transport bounds the package owns on the HTTP path all name
+    It exists as a package-owned symbol so the URLconf entry, the documented
+    recipe, and the transport bounds the package owns on the HTTP path all name
     one class instead of forking between "upstream's view" and "the package's"
     (spec-046 Decision 6).
 

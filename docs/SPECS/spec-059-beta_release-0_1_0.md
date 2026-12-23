@@ -275,7 +275,7 @@ are Done); `0.0.16` — `056`
 - `CHANGELOG.md` has no minor-version entry; every release entry is a
   `0.0.x` patch entry gated behind the maintainer-permission rule, and the
   open line carries a `## [0.0.15] - Unreleased` heading. The
-  `## [0.0.14]` entry covers the `DONE-041` … `DONE-049` security cards,
+  `## [0.0.14]` entry covers cards `DONE-041` … `DONE-049`,
   marking 046's and 048's intentional alpha wire breaks **BREAKING**.
 - The two upstream parity audits (the ⚛️ `graphene-django` audit and the 🍓
   `strawberry-graphql-django` audit) produced the card set that became the
@@ -525,7 +525,7 @@ cumulative `Added` / `Changed` / `Fixed` / `Removed` sections covering the
 shipped alpha line **from `0.0.6` through the last alpha patch actually
 shipped** (expected to be `0.0.17`, after the `0.0.15` / `0.0.16` /
 `0.0.17` lines land), matching the card text's "covering `0.0.6` through
-the last shipped alpha patch". The `0.0.14` security cards `DONE-045` …
+the last shipped alpha patch". The `0.0.14` cards `DONE-045` …
 `DONE-049` (sealed visibility boundary, transport security, resource
 policy, secure output defaults, dependency + CI hardening) carry their
 intentional wire breaks (046's and 048's) into `Changed`. Breaking

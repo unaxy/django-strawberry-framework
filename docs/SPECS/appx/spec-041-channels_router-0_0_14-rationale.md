@@ -213,7 +213,8 @@ Spec: [Decision 9][d9].
   The alias *is* the impersonation the card forbids, just spelled as an assignment; it would
   also freeze upstream's name into the package's public surface.
 - **Documenting the mapping only in this spec.** Specs are implementation contracts; the durable
-  migrant-facing home is the guide and, until then, the GLOSSARY entry plus the migration note in
+  migrant-facing home is the guide and, until then, the GLOSSARY entry plus the two-place setup
+  under "Transport" in
   [`docs/README.md`][docs-readme]. The card's own DoD names the guide row, so dropping it would
   fail the card.
 
@@ -223,8 +224,8 @@ Spec: [Decision 10][d10].
 
 **Alternatives rejected.**
 
-- **Bump to `0.0.14` in Slice 2.** Three siblings also shipped into `0.0.14`; a per-card bump
-  races the joint cut and would be reconciled three times over.
+- **Bump to `0.0.14` in Slice 2.** One bump covers cards `041` to `044`; a per-card bump
+  races the joint cut and would be reconciled repeatedly.
 - **Defer the lockfile regeneration to the joint cut too.** Slice 1's tests import `channels`; a
   dev-dependency without its lock entry breaks the reproducible-env contract the moment CI runs
   `uv sync`.
@@ -264,8 +265,8 @@ Both are duck-typed shapes, which is why the helper recognizes them without impo
 The card's `Verified in upstream` section names one file, read in full for the spec together
 with the Strawberry-core router it sits beside (`strawberry/channels/router.py`). **The
 comparison between the two is what isolates this card's actual value-add**: core's
-`GraphQLProtocolTypeRouter` composes the same consumers with the same signature and **no**
-`AuthMiddlewareStack`, **no** origin validator. The delta is exactly the Django-auth
+`GraphQLProtocolTypeRouter` composes the same consumers with the same three leading parameters and **no**
+`AuthMiddlewareStack`, **no** `AllowedHostsOriginValidator`. The delta is exactly the Django-auth
 composition — which is why the package ships its own helper instead of pointing consumers at
 the engine's: a Django-framework package whose auth mutations assume the session user is
 resolvable should hand out the transport that makes that true.

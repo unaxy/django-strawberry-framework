@@ -205,11 +205,8 @@ jobs:
   test:
     name: Python ${{ matrix.python }} - Django ${{ matrix.django }} - ${{ matrix.database }}${{ matrix.compatibility_only == '1' && ' [compatibility floor]' || '' }} - ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    # Inherits the workflow-level `contents: read`. This job used to grant
-    # `contents: write`; the only token consumer is the Coveralls upload (now in
-    # the `coverage` job), which authenticates a coverage report and never writes
-    # to the repository, so the write scope was unused authority (spec-049
-    # Decision 3).
+    # Inherits the workflow-level `contents: read`: nothing in this job writes to
+    # the repository (spec-049 Decision 3).
     timeout-minutes: 45
     strategy:
       # If one version fails, don't stop the others
@@ -304,8 +301,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Nothing in this job pushes; the Coveralls upload authenticates with
-          # GITHUB_TOKEN from the step env, not with the checkout credential.
+          # This job never pushes, so the checkout credential has no consumer.
           persist-credentials: false
 
       - name: Install uv

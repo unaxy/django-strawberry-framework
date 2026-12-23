@@ -32,13 +32,13 @@ package's ``strawberry-graphql>=0.328.0`` floor)::
         ],
     )
 
-Every executed operation then carries ``extensions["debug"]`` with two lists,
+Every executed query or mutation then carries ``extensions["debug"]`` with two lists,
 both always present: ``sql`` rows (``vendor`` / ``alias`` / ``sql`` /
 ``duration`` / ``isSlow`` / ``isSelect`` - graphene's wire names) and
 ``exceptions`` rows (``excType`` / ``message`` / ``stack``). Parse and
 validation failures carry **no** ``debug`` key: nothing executed, and the stash writer publishes
-only for a graphql-core ``ExecutionResult`` (sync leaves ``result`` as ``None`` or a strawberry
-pre-execution shape, version-dependent; async assigns a strawberry ``PreExecutionError``).
+only for a graphql-core ``ExecutionResult`` (sync assigns strawberry's own ``ExecutionResult``,
+async a strawberry ``PreExecutionError``).
 
 Security - development schemas ONLY, never internet-facing production:
 
@@ -642,8 +642,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
     query log, serializes the rows and the result's ``original_error``
     chain, and stashes the payload **only when** ``execution_context.result``
     is a graphql-core ``ExecutionResult`` (GraphQL execution ran). Sync
-    parse/validation early-returns leave ``result`` as ``None`` or a strawberry pre-execution
-    shape (version-dependent); the async path may assign a strawberry ``PreExecutionError``
+    parse/validation early-returns assign strawberry's own ``ExecutionResult`` to ``result``;
+    the async path assigns a strawberry ``PreExecutionError``
     before teardown - neither is a graphql-core execution result, so the stash stays absent
     and ``get_results`` keeps returning ``{}`` even if the engine's
     early-result plus teardown-failure recovery path calls it a second
@@ -757,8 +757,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
                 # is what execute/execute_sync publish - including the
                 # masking-order behavior the class docstring pins. It must
                 # still refuse every non-graphql result shape: parse and
-                # validation early-returns leave ``result`` as ``None`` or a strawberry
-                # pre-execution shape (sync, version-dependent) or a strawberry
+                # validation early-returns leave ``result`` as strawberry's own
+                # ``ExecutionResult`` (sync) or a strawberry
                 # ``PreExecutionError`` (async ``_handle_execution_result``), and stashing
                 # for those would
                 # let the engine's early-return + teardown-failure recovery
@@ -798,8 +798,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
 
         The one stash writer, shared by the two teardowns. Publish only when
         ``execution_context.result`` is a graphql-core ``ExecutionResult``:
-        parse/validation early-returns leave ``result`` as ``None`` or a strawberry
-        pre-execution shape (sync, version-dependent) or a strawberry ``PreExecutionError``
+        parse/validation early-returns leave ``result`` as strawberry's own
+        ``ExecutionResult`` (sync) or a strawberry ``PreExecutionError``
         (async ``_handle_execution_result``); stashing an empty payload for those shapes
         would let the engine's
         early-return + teardown-failure recovery path's second ``get_results``

@@ -39,7 +39,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   rule that puts the governance test in root `tests/`: a workflow YAML file is not
   reachable from a fakeshop `/graphql/` request by any route.
 - [Joint version cut][glossary-joint-version-cut] — the release rule whose "`uv.lock`
-  **dependency** entries are not version state" clause lets lock refreshes land on their own.
+  is not version state" clause lets lock refreshes land on their own.
 
 This spec adds no glossary term. It ships no consumer-visible symbol, so there is nothing
 for the capability catalogue to describe.
@@ -120,8 +120,9 @@ distinct exposures:
 - No package source file, generated SDL, or settings key.
 - No SARIF upload to the code-scanning API, and therefore no `security-events: write`
   anywhere ([Decision 5](#decision-5--osv-scanner-against-uvlock-on-a-clock-and-on-every-resolution-diff)).
-- No self-hosted mirror, private registry, or artifact-signing posture. Out of scope and
-  uncarded.
+- No self-hosted mirror or private registry. Out of scope and uncarded.
+- No artifact-signing posture. The PEP 740 attestations on published files belong to
+  `.github/workflows/publish.yml` (spec-059 Decision 8).
 
 ## Borrowing posture
 
@@ -178,7 +179,7 @@ Dependabot's weekly `uv` PR is what moves it
 ([Decision 6](#decision-6--dependabot-over-a-scheduled-uv-lock---upgrade-job)).
 
 The [Joint version cut][glossary-joint-version-cut] entry draws the same line from the
-release side: "`uv.lock` **dependency** entries are not version state."
+release side: "`uv.lock` is not version state".
 
 **Alternatives rejected.** Pinning exact versions in `[project].dependencies` — makes the
 package un-co-installable, the standard library anti-pattern. A blanket audit ignore-list
@@ -188,7 +189,8 @@ for advisories that have a fixed release — suppression, not remediation.
 
 The exact-floor matrix nodes in `django.yml` install `Django==5.2.20` on Python `3.10` and
 force-install `strawberry-graphql` at its declared floor (`0.328.0`). Push and pull-request
-runs carry the single-DB node; manual dispatch adds the multi-DB one. Each carries a
+runs carry the single-DB node; manual dispatch and the weekly scheduled run add the multi-DB
+one. Each carries a
 `compatibility_only: "1"` matrix key, which renders a `[compatibility floor]` suffix into the
 job name, and the matrix comment states what the cell does and does not assert.
 
@@ -227,13 +229,15 @@ A job-level `permissions` block **replaces** the workflow default rather than me
 it, which is the property that makes this shape work: the top-level block sets the floor
 for every job, and any job needing more must restate its entire scope in one place, next to
 the step that consumes it. A reader looking for elevated authority greps for `permissions:`
-at job level and finds a complete list — in this repository, exactly one entry,
+at job level and finds a complete list — in this repository, exactly two entries:
 `kanban-pages.yml`'s `deploy` job with `id-token: write` / `pages: write`, a genuine
-requirement of OIDC-authenticated Pages deployment.
+requirement of OIDC-authenticated Pages deployment, and `publish.yml`'s `publish` job with
+`id-token: write`, the token PyPI's trusted publisher exchanges for an upload credential.
 
-The `test` job inherits the default. Its only token consumer is the Coveralls upload, which
-authenticates a coverage report against Coveralls' API with `GITHUB_TOKEN` from the step env
-and never writes to the repository.
+Every `django.yml` job inherits the default. Two steps are handed the token in their `env`,
+and neither writes to the repository: the `coverage` job's Coveralls upload, which
+authenticates a coverage report against Coveralls' API, and the `lint` job's zizmor step,
+whose online audits read GitHub with it.
 
 **Alternatives rejected.** A write grant documented as harmless — unused authority is the
 thing least privilege is about; "harmless" is a property of today's step list, not of the
@@ -370,17 +374,18 @@ catching.
 
 ### Decision 7 — Timeouts are per job, and sized by tier rather than uniformly
 
-Every job carries `timeout-minutes`: 10 for `django.yml`'s lint job, 45 for its test matrix,
-45 for the Postgres shards, 15 for the audit, and 15 / 25 for `kanban-pages.yml`'s `build` /
-`deploy`.
+Every job carries `timeout-minutes`: 10 for `django.yml`'s lint and coverage jobs, 45 for its
+test matrix, 45 for the Postgres shards, 15 for the audit, 15 / 25 for `kanban-pages.yml`'s
+`build` / `deploy`, and 10 for each of `publish.yml`'s `build` and `publish`.
 
 A timeout's job is to convert a hang into a failure. Its value therefore has to sit far
 enough above the observed run time that a slow-but-healthy run is not killed, and far
 enough below GitHub's six-hour default that a wedged runner is released promptly. Uniform
 values fail on one side or the other: 10 minutes on the test matrix would kill legitimate
 full-matrix runs, and 45 on the lint job would hold a runner long past the point a static
-check could still be working. The lint job runs static checks only; the test and Postgres
-tiers install a Python, sync dependencies, and run the suite under `xdist`. The Pages
+check could still be working. All three tiers install a Python and sync dependencies, but
+the lint job runs only static, packaging, and generated-file checks, never the suite; the
+test and Postgres tiers run tests under `xdist`. The Pages
 `deploy` job's value must exceed the deploy step's own polling timeout, so a slow Pages
 backend is reported by the action instead of the job being killed mid-poll.
 
@@ -402,10 +407,12 @@ every external `uses:` is pinned to a full 40-character SHA and carries a versio
 every `actions/checkout` sets `persist-credentials: false`; at least one container image
 reference exists and every one is digest-pinned; Dependabot covers both ecosystems; and the
 audit workflow keeps both its `pull_request` and `schedule` triggers. The same module hosts
-repo-tooling rows owned by other specs (the forbidden `DjangoOptimizerExtension` form sweep
-and the install-floor constant pins); this card owns the workflow and Dependabot rows.
+repo-tooling rows this card does not own, among them the install-floor constant pins and the
+planted controls for `scripts/check_source_rules.py`, the script that sweeps for the forbidden
+`DjangoOptimizerExtension` forms; this card owns the workflow and Dependabot rows listed above.
 
-The Slice 2 posture is otherwise **structurally invisible to this repository**. Nothing
+The Slice 2 posture is otherwise **structurally invisible to the test suite**; the lint job's
+zizmor audit reads the same files, against zizmor's general rules rather than this card's. Nothing
 imports a workflow file, so a permission scope widening, a pin decaying to a tag, or a new
 job landing with no timeout would each pass a fully green suite. The local remedy for a
 governance rule with no runtime reachability is a repo-tool test — `tests/test_clean_up.py`
@@ -419,8 +426,8 @@ It is placed in root `tests/` under the
 [Live-first coverage mandate][glossary-live-first-coverage-mandate]'s
 genuinely-unreachable-live clause: a workflow YAML file cannot be reached from a fakeshop
 `/graphql/` request by any route. It adds **no coverage exposure** — coverage's source is
-`django_strawberry_framework` only, and the workflow rows import none of it, so
-`fail_under = 100` is unaffected.
+`django_strawberry_framework` only, and the workflow rows assert on YAML and add no package
+line, so `fail_under = 100` is unaffected.
 
 **Alternatives rejected.** A pre-commit hook — runs only for people who installed it, and
 this must hold for a web-UI edit. `actionlint` — a good complement that checks workflow
@@ -430,8 +437,8 @@ than failing a build, and needs its own token scope.
 
 ### Decision 9 — Workflow comments point at decisions
 
-The workflow comments this card owns carry a `spec-049 Decision N` pointer rather than prose
-restating the rationale, matching the `spec-044 Decision 6` reference in `django.yml`'s
+The workflow comments this card owns state their reason briefly and use a
+`spec-049 Decision N` pointer for the full rationale, matching the `spec-044 Decision 6` reference in `django.yml`'s
 matrix comment. A workflow file is the wrong place to relitigate a decision and the right
 place to name it.
 
@@ -448,7 +455,7 @@ state, so they land on their own.
 | Slice | Files | Carries |
 |---|---|---|
 | 1 | `uv.lock` | The audited resolution: Django behind the `python_full_version < '3.12'` / `>= '3.12'` split, every package off known advisories outside `osv-scanner.toml`'s expiring exemptions. |
-| 2 | `.github/workflows/django.yml` | Top-level `permissions: contents: read`; `timeout-minutes` 10 / 45; both checkouts SHA-pinned with `persist-credentials: false`; `compatibility_only` on the exact-floor rows plus the job-name suffix and the contract comment. |
+| 2 | `.github/workflows/django.yml` | Top-level `permissions: contents: read`; `timeout-minutes` 10 / 45; every checkout SHA-pinned with `persist-credentials: false`; `compatibility_only` on the exact-floor rows plus the job-name suffix and the contract comment. |
 | 2 | `.github/workflows/postgres.yml` | Top-level `permissions: contents: read`; `timeout-minutes: 45`; checkout SHA-pinned with `persist-credentials: false`; `postgres@sha256:…` with the refresh-procedure comment. |
 | 2 | `.github/workflows/kanban-pages.yml` | `checkout`, `configure-pages`, `upload-pages-artifact`, `deploy-pages` SHA-pinned with version comments; `persist-credentials: false` on the checkout; the `deploy` job's job-level `id-token` / `pages` grant. |
 | 3 | `.github/workflows/dependency-audit.yml` | `pull_request` (paths-filtered) + daily `schedule` + `workflow_dispatch`; `permissions: contents: read`; `concurrency` group; `timeout-minutes: 15`; SHA-pinned checkout and `osv-scanner-action` with `--lockfile=uv.lock`. |
@@ -467,12 +474,15 @@ state, so they land on their own.
 - **One place per action pin.** Each action appears with its SHA and version comment at its
   `uses:` site and nowhere else; no `env` indirection, no repeated SHA constant. Dependabot
   rewrites `uses:` lines, so a pin held anywhere else silently stops being updated.
-- **One governance module** owns every workflow assertion. A per-workflow test file would
+- **One governance module** owns every assertion of this card's posture; another test module
+  reads a workflow only where a script it tests must agree with it. A per-workflow test file would
   duplicate the loader and drift; the module parametrizes over the glob instead, so a new
   workflow file is covered the moment it lands.
-- **One loader helper** (`_load`) and one job/step accessor pair (`_jobs`, `_steps`) inside
-  that module. No assertion re-opens a file or re-implements the `None`-tolerant traversal
-  that YAML's empty-mapping cases require.
+- **One loader helper** (`tests/_workflows.py::load_workflow`) and one job/step accessor pair
+  (`tests/_workflows.py::workflow_jobs`, `tests/_workflows.py::job_steps`), shared by the test
+  modules that read a workflow, so no assertion re-implements the `None`-tolerant traversal
+  that YAML's empty-mapping cases require. A row that needs the text itself, such as the
+  version-comment row (parsing discards comments), reads the raw file.
 - **One immutability rule, expressed once** as the `FULL_SHA` pattern. Both the SHA
   assertion and the version-comment assertion consult it rather than each spelling out
   "40 hex characters".
@@ -541,7 +551,7 @@ Slice 5, all of it fold-in rather than new surface:
 - `docs/README.md` — the secure-version statement, written against the `Django>=5.2.20`
   floor, in the [Production security profile][docs-readme-production-profile], the section a
   deployment review walks.
-- [`SECURITY.md`][security] — the condensed statement beside its supported-versions table,
+- [`SECURITY.md`][security] — the condensed statement in its deployment-hardening section,
   including the `[compatibility floor]` label's meaning.
 - `docs/GLOSSARY.md` (DB-rendered) — the secure-version statement in the
   [Hard dependency][glossary-hard-dependency] entry, whose subject is exactly the
@@ -559,8 +569,9 @@ never by hand.
   PRs that move `pyproject.toml` without regenerating `uv.lock`, or the reverse. The answer:
   ship the `uv` ecosystem anyway, because the audit in
   [Decision 5](#decision-5--osv-scanner-against-uvlock-on-a-clock-and-on-every-resolution-diff)
-  reads `uv.lock` directly and would fail on a PR that left it stale — the two mechanisms
-  check each other. Fallback if the PRs prove unusable: keep the `github-actions` ecosystem,
+  reads `uv.lock` directly and fails on a PR that leaves a version with a known, unexempted
+  advisory locked, and `django.yml`'s `uv sync --locked` fails on a PR whose `pyproject.toml`
+  and `uv.lock` disagree. Fallback if the PRs prove unusable: keep the `github-actions` ecosystem,
   drop the `uv` one, and add a scheduled `uv lock --upgrade-package` job per
   [Decision 6](#decision-6--dependabot-over-a-scheduled-uv-lock---upgrade-job)'s rejected
   alternative.
@@ -594,8 +605,9 @@ never by hand.
 - Extracting the debug extension into its own distribution —
   [`TODO-ALPHA-053-0.0.15`][kanban], which removes `extensions/debug.py` and changes the
   dependency surface the audit reads.
-- Artifact signing, provenance attestation, and SLSA build levels — not carded. A publish
-  workflow is the natural home and none exists.
+- Release publishing and the PEP 740 attestations on the published files —
+  `.github/workflows/publish.yml`, described in spec-059 Decision 8.
+- SLSA build levels — not carded.
 - A self-hosted package mirror or private registry posture — not carded.
 - OpenSSF Scorecard reporting in CI — rejected in
   [Decision 8](#decision-8--the-governance-posture-is-asserted-by-a-test-not-by-review);
@@ -609,8 +621,9 @@ never by hand.
 - [ ] `osv-scanner --lockfile=uv.lock` exits 0, and the only suppression file is
       `osv-scanner.toml`, whose every entry carries a `reason` and an `ignoreUntil` date.
 - [ ] Every workflow declares `permissions: contents: read` at the top level; no job grants
-      `contents: write`; the only job-level elevation in the repository is
-      `kanban-pages.yml`'s `deploy` (`id-token: write` / `pages: write`).
+      `contents: write`; the only job-level elevations in the repository are
+      `kanban-pages.yml`'s `deploy` (`id-token: write` / `pages: write`) and `publish.yml`'s
+      `publish` (`id-token: write`).
 - [ ] Every `uses:` reference is a full 40-character commit SHA carrying a readable
       `# vX.Y.Z` comment, resolved from upstream rather than constructed; the Postgres image
       is pinned by `@sha256:` digest.

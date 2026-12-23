@@ -4,4 +4,4 @@ Soft dependency,soft-dependency,"Twice load-bearing: cryptography is a soft depe
 require_optional_module,require_optional_module,"Named to make explicit that pyyaml needs no optional-import guard: no package module imports it, only a test. Decision 6."
 Per-operation extension isolation,per-operation-extension-isolation,"One reason for the strawberry-graphql floor that the exact-floor matrix cell force-installs; part of why Decision 2 keeps that cell."
 Live-first coverage mandate,live-first-coverage-mandate,"The placement rule that puts tests/test_ci_governance.py in root tests/ under the genuinely-unreachable-live clause: a workflow YAML file is not reachable from a fakeshop /graphql/ request. Decision 8."
-Joint version cut,joint-version-cut,"The rule that owns the version bump (Decision 10), and whose 'uv.lock dependency entries are not version state' clause lets lock refreshes land on their own."
+Joint version cut,joint-version-cut,"The rule that owns the version bump (Decision 10), and whose 'uv.lock is not version state' clause lets lock refreshes land on their own."

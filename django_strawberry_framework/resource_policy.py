@@ -116,7 +116,7 @@ class ResourceLimitExceeded(_PickledByArguments, GraphQLError, DjangoStrawberryF
     Multiple-inherits ``GraphQLError`` (so the rejection travels the wire as a
     normal error entry carrying ``extensions.code`` wherever Strawberry renders
     a pre-execution failure into the response envelope, which is every transport
-    except a WebSocket subscription - see ``RESOURCE_LIMIT_ERROR_CODE``) and the
+    but, for the pre-parse scan, a streaming one - see ``RESOURCE_LIMIT_ERROR_CODE``) and the
     package base (so a consumer can
     ``except DjangoStrawberryFrameworkError`` alongside every other framework
     error). The ``SyncMisuseError`` precedent.
@@ -319,8 +319,8 @@ class ResourcePolicy:
     ``execution_deadline_seconds``
         Optional wall-clock budget for the operation. Cooperative: every seam
         that is about to hand work to the database calls ``check_deadline``
-        first - ``bounded_rows`` (both raw-list spellings, and the generated
-        many-side relation resolver), the generated forward FK / forward
+        first - ``_raw_list_bound``, the row bound under ``bounded_rows`` (both raw-list
+        spellings, and the generated many-side relation resolver), the generated forward FK / forward
         OneToOne and reverse OneToOne relation resolvers
         (``types/resolvers.py::_make_relation_resolver``) on every call, loaded
         or not, ``connection.py::DjangoConnection.resolve_connection`` (the head

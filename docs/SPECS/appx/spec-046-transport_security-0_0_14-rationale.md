@@ -96,7 +96,7 @@ promise was itself a migration convenience — "a migrant changes exactly the im
 purchased by inheriting an upstream HTTP branch that bypasses Django's security middleware on a
 route that accepts session credentials. Preserving byte compatibility with that contract means
 preserving the defect for every consumer who adopts the router. Correcting a security-boundary
-error during alpha costs a documented migration note; deferring it to `1.0.0` costs every
+error during alpha costs a documented setup recipe; deferring it to `1.0.0` costs every
 deployment in between.
 
 **Alternatives rejected.**
@@ -117,7 +117,7 @@ Spec: [Decision 6][s65-d6].
 
 **Why a package view rather than pointing consumers at Strawberry's.** Three reasons, in
 order of weight. (a) It is the only home for the S2 cap that works identically on WSGI
-and ASGI, sync and async — Django's own view layer. (b) It gives the migration note one
+and ASGI, sync and async — Django's own view layer. (b) It gives the setup recipe one
 canonical line instead of a fork between "use upstream's view" and "except when you want
 the cap". (c) Under the [live-first coverage mandate][glossary-live-first-coverage-mandate]
 every S2 regression row is earnable over fakeshop's real `/graphql/` with
@@ -189,7 +189,8 @@ Spec: [Decision 7][s65-d7].
   the version-divergent knowledge *is* the risk, so it belongs in one module beside the
   contract it pins, with the views reading one boolean and owning policy only.
 - **Rewriting `META["CONTENT_LENGTH"]` so an unparsable declaration parses.** Rejected: it
-  edits the request to make Django's own later read succeed, concealing a malformed header
+  edits the request to make Django's own later read succeed on the releases where an
+  unparsable value raises, concealing a malformed header
   the deployment should see, and bounds nothing that the counted check does not already
   bound.
 - **Rejecting inside `parse_json`.** Rejected: a size policy is a boundary check, not a
@@ -407,9 +408,9 @@ Spec: [Decision 15][s65-d15].
   Rejected: the rule keys on *last to land*, not on card number or priority, and the
   landing order is the maintainer's to decide.
 - **Ship the `CHANGELOG.md` entry here and let the cut add the version.** Rejected: the
-  [joint version cut][glossary-joint-version-cut] contract puts the `CHANGELOG.md`
-  bullets in the cut, and [`AGENTS.md`][agents] requires an explicit grant this card does
-  not hold.
+  [joint version cut][glossary-joint-version-cut] rule keeps release wording out of an
+  individual card's slices, and [`AGENTS.md`][agents] requires an explicit grant this card
+  does not hold.
 
 ### Decision 16 — Revocation is connection-scoped and gated at the WebSocket adapter's outbound frame seam
 
@@ -453,8 +454,8 @@ its result source inside one task and never returns through `handle_subscribe`.
   a resource bound, and a bound that arrives minutes late is not a boundary.
 - **A bespoke package close code** (e.g. `4499`) instead of upstream's `4403`. Rejected: a
   code unique to "your session was revoked" is a disclosure the reason string deliberately
-  avoids, and reusing upstream's own `Forbidden` close keeps every refusal to authorize this
-  connection indistinguishable on the wire — the same argument that makes the nine
+  avoids, and reusing upstream's own `Forbidden` close gives every revocation cause one wire
+  answer, the one `graphql-transport-ws` gives a connection that `on_ws_connect` rejects — the same argument that makes the nine
   encoding-rejection shapes share one `400` ([Decision 9][s65-d9]).
 - **A package-kept logout record for signed-cookie sessions**, written from Django's
   `user_logged_out` signal and read at each checkpoint. Rejected: it is a second session store
@@ -520,7 +521,7 @@ a connection-owned shielded attempt, and an outcome written by the attempt after
 - **Retrying a cancelled attempt.** Rejected: the outcome of a cancelled `send` is
   unobservable, so a retry would risk a second `4403` for a close that probably succeeded. Only
   the connection's final teardown cancels the attempt, at which point no retry could reach a
-  client anyway, so a cancelled attempt records `ABANDONED`.
+  client anyway, so a cancelled attempt ends `ABANDONED`.
 - **Re-raising the attempt's exception out of the task, so an awaiting checkpoint learns why.**
   Rejected: an awaiting checkpoint's job is to know the attempt finished, not to inherit its
   exception, and an attempt whose awaiter was cancelled would then leave an unretrieved
@@ -537,9 +538,11 @@ cancellation but does not keep the waiter awaiting it, so a settlement that mere
 would let `disconnect` return while the attempt stayed pending, holding the adapter, consumer,
 scope, session and a stale actor after the ASGI application had returned.
 
-- **Having the awaiter record a cancelled attempt's state.** Rejected: only the task knows
+- **Having the awaiter record a running attempt's cancellation.** Rejected: only the task knows
   whether the cancellation arrived before or after its own `await` returned, so
-  `_ConnectionRevocation._attempt_close` sets `ABANDONED` itself before re-raising.
+  `_ConnectionRevocation._attempt_close` sets `ABANDONED` itself before re-raising. An attempt
+  cancelled before its body starts has no such `await`, so `settle` or the next `close` records
+  it.
 - **Shielding the cancellation away in `settle`.** Rejected: it lets the caller return while
   the task it was settling stays suspended on a transport that is going away. `settle` instead
   cancels the attempt, awaits it to completion, and re-raises, so the caller's cancellation is
@@ -563,8 +566,9 @@ occurs once in the package, inside `settle`.
 **Why no JSON frame is written once revocation is decided.** A revoked operation's result loop ends
 *normally*, so upstream proceeds to its own end-of-operation `complete` — a frame the revocation
 itself produces. Delegating it would commit a control frame **after** the `4403`, and an ASGI
-send past the protocol's open state raises inside upstream's own operation task, which logs it
-and re-raises, so every revoked subscription would report a worker-task error.
+send past the protocol's open state raises inside upstream's own operation task, which on
+`graphql-transport-ws` logs it and re-raises and on legacy `graphql-ws` lets it escape uncaught,
+so every revoked subscription would end in a failed task.
 
 - **Exempting `complete` specifically, as an end-of-stream courtesy.** Rejected: a per-type
   carve-out on the one path whose whole value is that it has none, and it does not even buy the

@@ -1271,8 +1271,8 @@ _UNMATCHED_PREFIX_PATHS = ("/graphql-admin", "/graphqlanything")
 def test_routing_policy_is_djangos_urlconf_not_the_routers() -> None:
     """Exact match at ``/graphql/``, ``APPEND_SLASH`` at ``/graphql``, ``404`` beyond.
 
-    The ``301`` on a POST to ``/graphql`` is the documented policy the migration
-    note must warn about: most clients will not re-``POST`` a redirect. It is the
+    The ``301`` on a POST to ``/graphql`` is the documented policy
+    ``docs/README.md`` warns about: most clients will not re-``POST`` a redirect. It is the
     ambient expectation here because pytest-django runs the suite at
     ``DEBUG=False``; under ``DEBUG=True`` ``CommonMiddleware`` raises
     ``RuntimeError`` for exactly this case, so this row must NOT override

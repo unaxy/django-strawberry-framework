@@ -23,7 +23,7 @@ Spec: [Decision 2][spec-047-d2].
 consumer's context object and reuses the package's one context seam, but `info.context` is
 writable by every resolver in the request, so a design that reads a bound back out of it lets
 any resolver widen that bound or clear its own deadline. The keys stay published as a mirror,
-and the shape-agnostic dispatch stays the one shared seam; enforcement reads neither. A
+and the shape-agnostic dispatch stays the one shared seam; while a budget is armed, enforcement ignores the policy key and takes the deadline key only to shorten the request; with nothing armed, both keys answer. A
 thread-local (wrong under async): a `ContextVar` is per-task under asyncio and propagates
 across the `sync_to_async` boundary a Django resolver actually crosses.
 
@@ -119,7 +119,8 @@ rendering is. A subscription enters `extensions_runner.operation()` and `executi
 a query does, so both the document text scan and the value walk run and a violating subscription
 is refused. The difference is one `except` clause in upstream's schema: the **non-streaming**
 path wraps its whole operation block in a broad `except Exception` that returns a
-`PreExecutionError`, so an HTTP or WebSocket query or mutation carries an `errors` entry; the
+`PreExecutionError`, so a non-streaming HTTP query or mutation carries an `errors` entry
+(every WebSocket operation takes the streaming path); the
 **streaming** path's only pre-execution `except` names three errors (`MissingQueryError`,
 `CannotGetOperationTypeError`, `InvalidOperationTypeError`), so anything an extension raises
 escapes it. Upstream's `BaseGraphQLTransportWSHandler.run_operation` then catches that exception,

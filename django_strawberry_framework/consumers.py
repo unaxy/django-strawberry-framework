@@ -332,8 +332,9 @@ silently denied every handshake would be indistinguishable from correct
 check whose entire value is that it rejects.
 
 Upstream's consumer runs an Origin check of its own inside the handshake, after
-both wrappers (``AsyncBaseHTTPView._check_websocket_origin``: a missing ``Origin``
-or one matching the raw ``Host`` header is admitted, anything else is put to the
+both wrappers (``AsyncBaseHTTPView._check_websocket_origin``: a missing ``Origin``,
+one matching the raw ``Host`` header, or a handshake carrying
+``Sec-Fetch-Site: same-origin`` is admitted, anything else is put to the
 ``is_websocket_origin_allowed`` hook). The package consumer answers that hook
 ``True``: Channels has admitted the ``Origin`` and Django the ``Host`` by then,
 and a raw-header comparison would refuse a host ``get_host()`` admits (a
@@ -490,10 +491,11 @@ _DEFAULT_REVALIDATION_WINDOW = 0.0
 #: and on both protocols: upstream's own ``4403`` / ``"Forbidden"``, byte-identical
 #: to what ``graphql-transport-ws``'s ``handle_connection_init`` sends when
 #: ``on_ws_connect`` raises ``ConnectionRejectionError``. Reusing it verbatim is the
-#: non-disclosure property, by construction: a revocation close is indistinguishable from
-#: every other refusal to authorize this socket, so the wire cannot tell "your session
-#: was revoked" from "your session was flushed", from "the user was disabled",
-#: from "the revalidation read failed", or from a connect-time rejection. The
+#: non-disclosure property, by construction: every revocation closes identically, so the wire
+#: cannot tell "your session was revoked" from "your session was flushed", from
+#: "the user was disabled", from "the revalidation read failed", or, on
+#: ``graphql-transport-ws``, from a connect-time rejection (legacy ``graphql-ws``
+#: answers that one with ``connection_error`` and a ``1011`` close). The
 #: neighbouring codes upstream spends (4400 invalid message, 4401 unauthorized,
 #: 4408 init timeout, 4409 duplicate id, 4429 too many subscriptions) all describe
 #: something else, and a bespoke code was considered and rejected: it would be a
@@ -1490,9 +1492,10 @@ def build_revalidating_consumer_class(
             terminated, which is the connection contract the revocation close
             exists to provide. It is also not merely untidy on a real server - an
             ASGI send past the protocol's open state raises, and the raise
-            surfaces inside upstream's own operation task, which logs it and
-            re-raises - so every revoked subscription would report a worker-task
-            error.
+            surfaces inside upstream's own operation task, which on
+            graphql-transport-ws logs it and re-raises and on legacy graphql-ws
+            lets it escape uncaught - so every revoked subscription would end in a
+            failed task.
 
             **DECIDED, not "close committed"**, deliberately. Between the decision
             and the commit the socket is still physically open, so a frame written

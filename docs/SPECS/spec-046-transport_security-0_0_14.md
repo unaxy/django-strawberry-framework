@@ -3,7 +3,7 @@
 Card [`DONE-046-0.0.14`][kanban]. The transport boundary that cards
 [`DONE-047-0.0.14`][kanban] (request resource policy),
 [`DONE-048-0.0.14`][kanban] (secure defaults), and
-[`WIP-ALPHA-049-0.0.14`][kanban] (dependency / CI hygiene) build on: every later bound is
+[`DONE-049-0.0.14`][kanban] (dependency / CI hygiene) build on: every later bound is
 consumed by the transports this spec owns.
 
 This spec owns the HTTP half and the WebSocket wrappers / consumer of
@@ -22,7 +22,7 @@ Django ASGI application, the package's Django GraphQL view, WebSocket-only exact
 Slice 2 (the cumulative body cap plus the documented proxy / server cap), Slice 3 (the strict
 UTF-8 wire contract), Slice 4 (the WebSocket consumer-injection seam, actor revalidation at the
 admission and outbound-frame checkpoints, and the WebSocket Host boundary), Slice 5 (the
-migration note, transport deployment guidance, and the doc fold-in).
+setup recipe, transport deployment guidance, and the doc fold-in).
 
 ---
 
@@ -52,9 +52,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 - [`Upload` scalar][glossary-upload-scalar], [`DjangoMutation`][glossary-djangomutation],
   [`FieldError` envelope][glossary-fielderror-envelope] — the multipart write path the
   body cap must not break.
-- [`DjangoNodesField`][glossary-djangonodesfield] — ships the standing note that
-  "request-size limiting belongs to the consumer's transport layer"; the package view's
-  body cap is that layer's limit.
+- [`DjangoNodesField`][glossary-djangonodesfield] — its `ids` batch is bounded by count,
+  through `ResourcePolicy.max_node_ids`; the package view's body cap is the separate byte
+  limit on the request body.
 - [`TestClient`][glossary-testclient], [`GraphQLTestCase`][glossary-graphqltestcase],
   [Probe URLconf][glossary-probe-urlconf],
   [Schema reload discipline][glossary-schema-reload-discipline],
@@ -69,7 +69,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   view and the router pass through untouched.
 - [Developer-only debug posture][glossary-developer-only-debug-posture],
   [Debug-toolbar middleware][glossary-debug-toolbar-middleware] — the development-only
-  surfaces whose production exposure the transport guidance addresses.
+  surfaces this card leaves unchanged.
 - [Multi-database cooperation][glossary-multi-database-cooperation] — the rule the
   revalidation's session and user reads satisfy by delegating to Django's own database
   routers rather than pinning an alias of their own.
@@ -231,7 +231,7 @@ Each top-level item maps to one commit / PR.
   - [ ] `websocket_revalidation_window=` — an explicit, bounded, opt-in revocation delay
         (default `0.0` = revalidate at every admission **and** every information-bearing
         outbound operation frame), with a typed construction-time
-        domain: a finite number `>= 0.0` that converts to a `float`, or
+        domain: a finite built-in `int` or `float`, `>= 0.0`, that converts to a `float`, or
         [`ConfigurationError`][glossary-configurationerror] — whose `got ...` tail renders
         through `django_strawberry_framework/utils/introspection.py::describe`, the one shared value-describer, also used by
         both router injection seams and by the view's cap resolution.
@@ -251,8 +251,8 @@ Each top-level item maps to one commit / PR.
         `CHANNELS_FLOOR` from `django_strawberry_framework/utils/imports.py`, so a recovery hint
         never recommends a version the package metadata rejects; `tests/test_routers.py`'s
         `_STRAWBERRY_FLOOR_SUBSTRING` pins it.
-- [ ] **Slice 5 — migration note, deployment guidance, doc fold-in**
-  - [ ] The migration note: old vs new `asgi.py` **plus** the required Django
+- [ ] **Slice 5 — setup recipe, deployment guidance, doc fold-in**
+  - [ ] The setup recipe: the `asgi.py` router composition **plus** the required Django
         `urlpatterns` entry, in [`docs/README.md`][docs-readme].
   - [ ] Transport deployment guidance in [`docs/README.md`][docs-readme]: CSRF, the boundary
         middleware, cache / `Vary`, security headers, IDE and GET controls, and the body-limit
@@ -397,7 +397,7 @@ The Django, Channels and Strawberry behavior this design rests on:
    ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check))
    — so a deployment needing stronger revocation extends the transport instead of forking
    it.
-7. **A migration a reader can execute.** Old `asgi.py`, new `asgi.py`, the required
+7. **A setup a reader can execute.** The `asgi.py` router composition, the required
    `urlpatterns` entry, and the transport deployment expectations, in one place.
 
 ## Non-goals
@@ -409,9 +409,10 @@ The Django, Channels and Strawberry behavior this design rests on:
   object that later card owns.
 - **Secure defaults for the IDE, GET, introspection, and error masking.** The card's
   regressions *prove* `graphql_ide=None` and `allow_queries_via_get=False` are supported
-  on the package view; *changing the shipped defaults*, plus `DjangoSchema`-level production
-  error policy and the [`DjangoDebugExtension`][glossary-djangodebugextension] disclosure
-  gate, belongs to [`DONE-048-0.0.14`][kanban].
+  on the package view; *changing the shipped IDE, GET and introspection defaults* is
+  not carded. `DjangoSchema`-level production error policy and the
+  [`DjangoDebugExtension`][glossary-djangodebugextension] disclosure gate belong to
+  [`DONE-048-0.0.14`][kanban].
 - **The full deployment contract.** The production-security profile and the
   mechanical `check --deploy`-style checklist belong to the later cards' doc slices; this
   card ships only the transport guidance
@@ -488,13 +489,13 @@ its HTTP branch.
   `AsyncGraphQLView` are subclassed rather than reimplemented
   ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)).
   Both are part of the existing hard `strawberry-graphql` dependency, and their imports are
-  the standard library, `asgiref`, `cross_web`, `django`, `strawberry.http`, and their own
-  `strawberry.django.context` sibling — the same list `views.py`'s own module docstring
-  states. No optional-import guard applies: `asgiref` is Django's own hard dependency, and
+  the standard library, `asgiref`, `cross_web`, `django`, `strawberry.http`,
+  `strawberry.subscriptions`, and their own `strawberry.django.context` sibling — the same list
+  `views.py`'s own module docstring states. No optional-import guard applies: `asgiref` is Django's own hard dependency, and
   every other name is already a hard dependency of this package.
 - **`graphene-django` ships no ASGI/Channels helper**, so the honest-parity claim is
   parity *plus a documented divergence*, which per [Cookbook parity][glossary-cookbook-parity]
-  is the class of change that migrates by recipe (the migration note) rather than by the
+  is the class of change that migrates by recipe (the two-place setup) rather than by the
   import-only promise: the migration-guide symbol-equivalents row carries a **call-site
   change** alongside the import change.
 
@@ -596,10 +597,10 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] keeps both.
 - **HTTP path matching is Django's.** `path("graphql/", ...)` matches `/graphql/` and
   nothing else; `/graphql` is handled by `CommonMiddleware`'s `APPEND_SLASH`, and
-  `/graphql-admin` / `/graphqlanything` reach the rest of the URLconf or `404`. The
-  migration note states the explicit policy and warns that an `APPEND_SLASH` redirect is a
+  `/graphql-admin` / `/graphqlanything` reach the rest of the URLconf or `404`.
+  [`docs/README.md`][docs-readme] "Transport" warns that an `APPEND_SLASH` redirect is a
   `301` most clients will not re-`POST` under `DEBUG=False`, and a `RuntimeError` rather than
-  a redirect at all under `DEBUG=True` — post to the trailing-slash URL, or declare
+  a redirect at all under `DEBUG=True`. Post to the trailing-slash URL, or declare
   both patterns deliberately.
 - **WebSocket path matching is the router's, and is exact.** `r"^graphql/?$"` matches
   `/graphql` and `/graphql/` and rejects every prefix extension.
@@ -657,7 +658,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   and the URLconf change:
 
   ```diff
-  - application = DjangoGraphQLProtocolRouter(schema)
+  - application = AuthGraphQLProtocolTypeRouter(schema)
   + application = DjangoGraphQLProtocolRouter(schema, django_application=django_asgi)
   ```
 
@@ -669,7 +670,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
     ]
   ```
 
-  The removed HTTP mode ran Strawberry's async consumer, so `AsyncDjangoGraphQLView` is its
+  Upstream's HTTP branch runs Strawberry's async consumer, so `AsyncDjangoGraphQLView` is its
   like-for-like replacement for `async def` resolvers; a project whose resolvers are plain
   `def` mounts `DjangoGraphQLView` instead.
 
@@ -717,8 +718,8 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   `error` frame precedes it: the actor is connection-scoped, so the close *is* the
   rejection, and the pending frame that triggered the gate is suppressed rather than sent.
   `4403` / `"Forbidden"` is upstream's own authentication-failure close on
-  `graphql-transport-ws`, reproduced verbatim so a revoked-session close is
-  indistinguishable on the wire from any other refusal to authorize this connection
+  `graphql-transport-ws`, reproduced verbatim so every cause of a revocation
+  closes identically and, on that protocol, identically to a connection `on_ws_connect` rejected
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
   Exactly **one** such close is ever in flight, and the close is attempted a **bounded**
   number of times: if the transport refuses it the next security checkpoint retries once, and
@@ -803,7 +804,7 @@ route; it still *supports* one. `auth/sessions.py::Transport.CHANNELS_HTTP`,
 simply does not come from this package, and the
 [`ConfigurationError`][glossary-configurationerror] of
 [Decision 3](#decision-3--django_application-is-required-omission-fails-at-construction-with-no-compatibility-fallback)
-says so. `tests/auth/test_mutations.py::_channels_router` is that consumer-mounted composition
+names the URLconf entry that serves GraphQL HTTP instead. `tests/auth/test_mutations.py::_channels_router` is that consumer-mounted composition
 ([Decision 13](#decision-13--test-strategy-which-existing-tests-change-and-why)).
 
 *Rejected alternatives: [rationale companion, Decision 2][rationale-d2].*
@@ -833,8 +834,8 @@ Django.
 
 **Why both a required parameter and an explicit-`None` check.** A required positional
 parameter makes `DjangoGraphQLProtocolRouter(schema)` fail immediately, but Python's
-`TypeError` cannot explain that the deployment was insecure. A migrant carrying
-`django_application=None` from `0.0.14` binds the signature successfully and needs the
+`TypeError` cannot explain that the deployment was insecure. A caller passing
+`django_application=None` binds the signature successfully and needs the
 prose. Both paths therefore fail, with the second one explaining why.
 
 *Rejected alternatives: [rationale companion, Decision 3][rationale-d3].*
@@ -881,8 +882,8 @@ difference, and one that does was accepting handshakes addressed to a host it ne
 
 **Decision.** The package ships `django_strawberry_framework/views.py` with
 `DjangoGraphQLView` (subclassing `strawberry.django.views.GraphQLView`) and
-`AsyncDjangoGraphQLView` (subclassing `AsyncGraphQLView`). The migration note and the
-`urlpatterns` entry name the package view, and it is the seam that carries the body cap.
+`AsyncDjangoGraphQLView` (subclassing `AsyncGraphQLView`). The documented
+`urlpatterns` entry names the package view, and it is the seam that carries the body cap.
 It is a leaf-module import — `from django_strawberry_framework.views import
 DjangoGraphQLView` — never a package-root export, matching the established posture for
 every integration surface (`routers.py`, `middleware/debug_toolbar.py`,
@@ -898,9 +899,8 @@ cumulative cap,
 [Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared))
 and how those exact bytes become text (the strict UTF-8 wire contract,
 [Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
-Answering them takes **four** overridden hooks, every decision body of which sits once, on one
-shared private mixin or on the module-level `_boundary_view`; the count, and which one of the
-four is hosted on the mixin itself rather than declared per view, are stated once under
+Answering them takes **six** overridden hooks; where each decision body sits, and which three of
+the six are hosted on the mixin itself rather than declared per view, are stated once under
 *Helper-reuse obligations (DRY)*.
 
 The async view's second subject is the request actor. Django's `AuthenticationMiddleware`
@@ -1064,9 +1064,9 @@ with a controlled `413`. The un-fixable half is [Decision 8](#decision-8--the-de
 **Decision.** An explicit reverse-proxy / ASGI-server body cap is a **required** part of the
 deployment contract, with concrete directions (`client_max_body_size` on nginx, and the
 statement that **the package relies on no ASGI server's body cap** — Daphne, the server
-verified, ships no total-request-body limit: its size knobs bound the request line and
-headers rather than the body, and its request-buffer size controls fragment delivery rather
-than total accepted body). Naming a header-shaped knob as if it capped the body would hand
+verified, ships no total-request-body limit: its size knobs bound WebSocket messages and
+frames rather than an HTTP body, and its request-buffer size controls fragment delivery rather
+than total accepted body). Naming one of those knobs as if it capped the body would hand
 the reader exactly the false comfort this decision exists to remove: the proxy line is
 load-bearing **because** the package assumes the layer below the application supplies
 nothing.
@@ -1198,8 +1198,9 @@ connection-page rebind (`_strawberry_patches.py::apply`, dispatched from
 malformed-body refusals are view-owned code, both halves of the decode included: a policy is
 only as ungated as the least-owned step on the path to it, and the path to the decode runs
 through the body source. A consumer who deliberately mounts
-`strawberry.django.views.GraphQLView` instead keeps upstream's own RFC 8259 `bytes`
-semantics.
+`strawberry.django.views.AsyncGraphQLView` instead keeps upstream's own RFC 8259 `bytes`
+auto-detection; upstream's sync `GraphQLView` decodes the body as UTF-8 in its request adapter,
+before the parse, so it auto-detects nothing.
 
 **Which docs, by surface.** The code documentation sits in two places, one per half, plus
 `_json_decode.py`'s module docstring for the digit-limit refusal. `views.py`'s `parse_json`
@@ -1333,8 +1334,9 @@ guarantee is the whole reason the seam is safe to offer — and it is a guarante
 *wrappers* only: the outbound-frame gate rides on the package's own consumer, so an injected
 consumer opts out of it exactly as it opts out of the admission hooks. Upstream's consumer
 runs an Origin check of its own inside the handshake, after all three wrappers
-(`AsyncBaseHTTPView._check_websocket_origin`: a missing `Origin` or one matching the raw
-`Host` header is admitted, anything else is put to the `is_websocket_origin_allowed` hook).
+(`AsyncBaseHTTPView._check_websocket_origin`: a missing `Origin`, one matching the raw
+`Host` header, or a handshake carrying `Sec-Fetch-Site: same-origin` is admitted, anything else is
+put to the `is_websocket_origin_allowed` hook).
 The package consumer answers that hook `True`: Channels' validator has already admitted the
 `Origin`, and a raw-header comparison would refuse a `Host` that Django's `get_host()`
 admits (a trailing dot, `X-Forwarded-Host`, a server-supplied name). An injected consumer
@@ -1394,9 +1396,11 @@ back is what makes the rest of the package compose for free: the
 [auth-mutation][glossary-auth-mutations] `current_user` path — observes the fresh actor
 with **no change to `utils/permissions.py`**.
 
-Two boundary cases the contract states rather than leaves emergent. A connection whose
-scope actor is anonymous has no session actor to revalidate, so it passes through with no
-session read at all: only an authenticated socket pays the cost. And `scope["user"]` is
+Two boundary cases the contract states rather than leaves emergent. A connection that has
+never carried an authenticated actor has no session actor to revalidate, so it passes through
+with no session read at all: only an authenticated socket pays the cost. A connection that was
+authenticated and whose scope actor has become anonymous (a same-connection `logout`) is
+refused, also with no session read, and closed. And `scope["user"]` is
 **never** downgraded to anonymous on a failed validation — the stale actor stays exactly
 where it was. A revoked session must not quietly become an anonymous one that keeps
 executing, and the invariant still matters after
@@ -1418,9 +1422,10 @@ in the constructor so the delay is a stated deployment decision rather than an e
 cache behavior. The trade is one session read per authorized
 event, or a named number of seconds during which a revoked session may still be served.
 
-The window's domain is typed and checked at construction: a **finite number `>= 0.0` that
-converts to a `float`**. `bool` is refused explicitly (`isinstance(True, int)` is `True`), a
-non-numeric value is refused, and the conversion runs in its own guarded step so an integer
+The window's domain is typed and checked at construction: a **finite built-in `int` or
+`float`, `>= 0.0`, that converts to a `float`**. The type check is exact, so a subclass of either
+(`bool` included, although `isinstance(True, int)` is `True`), any other numeric type such as
+`Decimal`, and every non-numeric value are refused, and the conversion runs in its own guarded step so an integer
 with no `float` image raises the promised
 [`ConfigurationError`][glossary-configurationerror] with the `OverflowError` chained as
 `__cause__` rather than escaping as a raw arithmetic error; the sign and finiteness tests
@@ -1594,9 +1599,11 @@ the cap ever calls it, a stream that records every requested size, the Python 3.
 shape reproduced from any interpreter), the nine-shape wire matrix — status and message are
 identical across all nine by design and `__cause__`, the only discriminator, is exposed by no
 HTTP response — and the two adapter-installation rows, whose subject is a class attribute
-(`request_adapter_class` on each view) rather than a response. A dedicated subscription
-schema in the same module checks error masking on HTTP subscription frames over both
-`multipart-subscription` and `graphql-sse`. Fakeshop has no subscription app.
+(`request_adapter_class` on each view) rather than a response. Error masking on HTTP
+subscription frames over both `multipart-subscription` and `graphql-sse` is live, on a
+subscription mount beside fakeshop
+(`examples/fakeshop/test_query/test_error_policy_api.py::test_a_streamed_subscription_event_carries_the_policy_message`).
+Fakeshop has no subscription app.
 
 The multipart control-field matrix and the CSRF-ordering row are **live** — they are
 request-shaped, and a direct `parse_json(str)` call or a mocked request proves nothing about
@@ -1630,8 +1637,9 @@ and a reader who followed a stale copy would wire the insecure shape.
 
 **Decision.** The version surfaces — `__version__` in
 `django_strawberry_framework/__init__.py` (which `[tool.hatch.version]` derives the packaging
-metadata from) and the [`docs/GLOSSARY.md`][glossary] package-version line — are owned by the [joint version cut][glossary-joint-version-cut] of the `0.0.14`
-patch line this card shares with cards 041-045 and 047-049, so no slice here moves them and no
+metadata from) and the [`docs/GLOSSARY.md`][glossary] package-version line — are owned by the `0.0.14` [joint version cut][glossary-joint-version-cut],
+whose bump covers cards 041-044 and is carried by 044. This card shares the `0.0.14` release
+with cards 041-045 and 047-049; no slice here moves the version surfaces and no
 slice edits `CHANGELOG.md`. The card adds no dependency: `channels` is already in the dev
 group, and the view rides the existing hard `strawberry-graphql` requirement.
 
@@ -1669,8 +1677,8 @@ information-bearing and would otherwise be delegated straight through and commit
 the `4403`: a control frame arriving on a socket this package says it terminated, which is the
 connection contract the revocation close exists to provide. It is also not merely untidy on a
 real server — an ASGI send past the protocol's open state raises, and the raise surfaces inside
-upstream's own operation task, which logs it and re-raises, so every revoked subscription would
-report a worker-task error. The cut-off is keyed on the **decision**, deliberately, and not on
+upstream's own operation task, which on `graphql-transport-ws` logs it and re-raises and on legacy
+`graphql-ws` lets it escape uncaught, so every revoked subscription would end in a failed task. The cut-off is keyed on the **decision**, deliberately, and not on
 the committed close: between the two the socket is still physically open, so a frame written in
 that window is a frame written to a connection the package has already refused — and the close
 is not guaranteed to commit at all, since an attempt may raise and a connection whose attempt
@@ -1797,8 +1805,9 @@ The five states, and everything that follows from them:
 - `CLOSED` — terminal: an attempt's own `await` on the adapter's `close` returned, so a
   `4403` was committed to the transport.
 - `ABANDONED` — terminal, and reached two ways: the attempt bound is spent and no close ever
-  completed, **or** the attempt was cancelled. A cancelled attempt records this state itself,
-  before re-raising, which is what keeps it from resting in `CLOSING` — a state that claims an
+  completed, **or** the attempt was cancelled. An attempt cancelled while its body runs
+  records this state itself, before re-raising, and one cancelled before its body starts is
+  recorded by `settle` or the next `close`, which is what keeps either from resting in `CLOSING` — a state that claims an
   attempt is still in flight.
 
 `decide()` is **synchronous and runs before any await**, which is what lets every checkpoint —
@@ -1813,7 +1822,7 @@ so a task the connection owns cannot outlive the connection even when upstream's
 raises or is cancelled, and settling never *starts* an attempt: teardown is not a security
 checkpoint.
 
-**The outcome is recorded by the task that awaited the close, after its own await returned** —
+**The outcome of an awaited close is recorded by the task that awaited it, after its own await returned** —
 never before it, and never by a bystander. An ASGI `send` is asynchronous and unacknowledged,
 so "a close was decided" and "a close reached the transport" are different facts, and a flag
 set before the await records the first as the second. An attempt that **raised** is not a
@@ -1834,10 +1843,11 @@ door, the ordinary path can never put two `4403` frames on the socket.
 close is suspended says nothing about whether the frame was committed: the outcome is
 *unobservable*, and a retry would risk a second `4403` for a close that probably succeeded. So
 no retry is attempted — but the attempt does not rest in `CLOSING` either, because a state
-claiming an attempt is in flight must not outlive the attempt. The task records `ABANDONED`
-itself, before re-raising, and it is the task that records it rather than its awaiter because
-the task is the only party that knows whether the cancellation arrived before or after its own
-`await` returned.
+claiming an attempt is in flight must not outlive the attempt. A task whose body is running records
+`ABANDONED` itself, before re-raising, and it is the task that records it rather than its awaiter
+because the task is the only party that knows whether the cancellation arrived before or after its
+own `await` returned. A task cancelled before its body starts can record nothing, so `settle`, or
+the next `close`, finds it cancelled and records `ABANDONED` for it.
 
 Only the connection's **final teardown** cancels this task. That premise is what the rest
 rests on: the socket is already going away, so no later attempt could reach a client, which is
@@ -1942,9 +1952,9 @@ the frame from the cached validation, which removes the sync boundary altogether
 it both the process-wide ceiling and the cross-connection stall coupling — for two to three
 orders of magnitude. The `0.0` default is therefore a **correctness** default, not a
 throughput one: a deployment whose authenticated subscription fan-out exceeds a few hundred
-protected frames/s per process must price a positive window deliberately, and the docs say so
-in those terms
-([Doc updates](#doc-updates)). Lifting the ceiling *without* a window — by taking the actor
+protected frames/s per process must price a positive window deliberately, and
+`consumers.py`'s module docstring states the per-process ceiling and names the window as the
+lever. Lifting the ceiling *without* a window — by taking the actor
 read off the thread-sensitive executor — is a change to a security boundary's concurrency
 model and is **not** attempted here
 ([Risks and open questions](#risks-and-open-questions)).
@@ -1989,7 +1999,7 @@ cookie, the cookie the socket was opened with still verifies, and the socket sta
 [Connection-scoped revocation][glossary-connection-scoped-revocation] entry owns the full list
 and what a signed-cookie project can do.
 
-**The production claim, in the exact words the docs and docstrings use.** *A revoked
+**The production claim, in the exact words the consumer docstring uses.** *A revoked
 actor cannot admit another operation or emit another information-bearing operation frame.
 Detection is event-boundary-driven, not an asynchronous promise to interrupt an idle resolver
 at the instant of the revocation.* The `GraphQLWebSocketConsumer` docstring
@@ -2062,8 +2072,10 @@ sync view synchronously in two statements, the async view as a coroutine in thre
 request adapter's form data must be awaited before it can be handed over, which is the same
 forced sync/async asymmetry the two `run` overrides carry. The two encoding requirements are
 header-only, so they run earlier, inside the request boundary `run` enforces
-(`_RequestBodyBoundaryMixin._enforce_multipart_form_encoding`); the delegate carries only the
-replacement-marker check. No new module, and the mixin is the single home of the request-body
+(`_RequestBodyBoundaryMixin._enforce_multipart_form_encoding`); the delegate carries the
+replacement-marker check, and answers a malformed `map`, or an `operations` document nested past
+the recursion limit, that fails inside upstream's `replace_placeholders_with_files` with
+Strawberry's own multipart `400`. No new module, and the mixin is the single home of the request-body
 boundary
 ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)).
 
@@ -2365,8 +2377,8 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 | 1 | `routers.py`, `views.py`, `examples/fakeshop/config/urls.py`, `tests/test_routers.py`, `tests/test_views.py`, live tier | protocol split; required `django_application`; `websocket_url_pattern`; the package view; live middleware / Host / CSRF / header / cache / routing proofs | **HIGH** — the breaking change; every later slice builds on the shape |
 | 2 | `views.py`, `_request_body.py`, `middleware/request_body.py`, `_boundary_ordering.py`, `conf.py`, live tier, `tests/test_views.py` | cumulative cap pre-parse, measured not materialized; the one private-attribute compatibility helper and its **three** probe outcomes ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)); the two CSRF arrangements that check the recognized mount before `MultiPartParser`, including the ordering limit for a wrapper that dispatches a different mount ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)); `MAX_REQUEST_BODY_BYTES` + view kwarg; the regression matrix incl. the py3.10 / Django 5.2.x floor | MED-HIGH — the measurement pins private Django internals whose seekability shape differs by interpreter, the CSRF re-entry reorders a security middleware, and multipart interaction with the [`Upload`][glossary-upload-scalar] path is the sharp edge |
 | 3 | `views.py` (the mixin's `parse_json` and `parse_query_params`, the charset and multipart guards, `_RawBodyRequestAdapter`), `test_products_api.py`, `test_transport_api.py`, `tests/test_views.py` | strict UTF-8 decode on the view's `parse_json`, fed by the view's own `request_adapter_class`, with its `RecursionError` and envelope refusals; the declared-`charset` refusal; the multipart control-document encoding + loss guard ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)) and malformed-`map` refusal | LOW-MED — the JSON-body half is measured behavior with one rejection branch; the multipart half adds a second boundary on a path Django decodes first |
-| 4 | `routers.py`, `consumers.py` (WS consumer + 2 handler pre-hooks + the derived outbound-frame adapter + the private Host validator), `utils/sessions.py`, `exceptions.py`, `auth/sessions.py`, `tests/test_routers.py` | injection seam with a validated factory contract; the shared revalidation decision function; the adapter-level outbound-frame gate, its connection-scoped actor lease and its one close code ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)); `DjangoWebSocketHostValidator` ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check)); window kwarg and its typed domain; the shared value-describer; the multi-yield revoke-mid-subscription matrix on both protocols | **HIGH** — async, per-frame, communicator-driven, and the lease is held across a send |
-| 5 | `docs/`, glossary DB, kanban DB | migration note; transport guidance; GLOSSARY + TREE regen; card wrap | mechanical breadth; **no version literal, no `CHANGELOG.md`** |
+| 4 | `routers.py`, `consumers.py` (WS consumer + 2 handler pre-hooks + the derived outbound-frame adapter + the private Host validator), `utils/sessions.py`, `utils/introspection.py`, `auth/sessions.py`, `tests/test_routers.py` | injection seam with a validated factory contract; the shared revalidation decision function; the adapter-level outbound-frame gate, its connection-scoped actor lease and its one close code ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)); `DjangoWebSocketHostValidator` ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check)); window kwarg and its typed domain; the shared value-describer; the multi-yield revoke-mid-subscription matrix on both protocols | **HIGH** — async, per-frame, communicator-driven, and the lease is held across a send |
+| 5 | `docs/`, glossary DB, kanban DB | setup recipe; transport guidance; GLOSSARY + TREE regen; card wrap | mechanical breadth; **no version literal, no `CHANGELOG.md`** |
 
 ## Helper-reuse obligations (DRY)
 
@@ -2398,7 +2410,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   `consumers.py::_actor_is_current` (window expiry, session reload, actor write-back), and the
   revoke-and-close response is the shared `consumers.py::_revoke_connection`
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
-  The two handler subclasses carry one further hook each, an `__init__` that delegates with
+  The two handler subclasses carry two further hooks each: a `handle` that contains a
+  message-loop escape through one shared guard
+  (`consumers.py::_contain_message_loop_failure`), and an `__init__` that delegates with
   `super()` and then calls **one** shared installer
   (`consumers.py::_install_stop_aware_schema`) — so the stop-aware result source, like the
   revalidation, is single-sited and serves both protocols from one mechanism rather than
@@ -2426,8 +2440,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   `parse_multipart` overrides are thin delegates over it, in the same shape the two `run`
   overrides already take — the sync one two statements, the async one three, because the async
   request adapter's form data must be awaited before it can be handed over — and the `400`
-  they raise reuses the one `_JSON_PARSE_REASON` constant rather than inventing a second
-  reason string
+  the helper raises reuses the one `_JSON_PARSE_REASON` constant, while each override answers a
+  malformed `map` with Strawberry's own multipart reason (`_MULTIPART_PARSE_REASON`), so neither
+  reason string is the package's invention
   ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)).
 - **Neither CSRF arrangement reimplements any part of Django's check.** The fallback uses
   Django's two public decorators — `csrf_exempt` on the callback `as_view()` returns,
@@ -2441,12 +2456,15 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   existing [Channels request adapter][glossary-channels-request-adapter] and
   [`request_from_info`][glossary-request_from_info] single-siting is preserved; this card
   adds **no** new request-context decoder, per that helper's hard single-siting rule.
-- **The view subclasses upstream rather than reimplementing it.** Four overridden hooks, and
-  **every decision body sits once, on the one private `_RequestBodyBoundaryMixin` the two views
-  share or on the module-level `_boundary_view`** — that single-siting, not the placement of
-  the override itself, is what stops the sync and async colours diverging. One of the four is
-  hosted on the mixin directly, because upstream spells it identically on both views:
-  `parse_json` for the wire contract
+- **The view subclasses upstream rather than reimplementing it.** Six overridden hooks, and,
+  the malformed-`map` refusal named below aside, **every decision body sits once: on the one
+  private `_RequestBodyBoundaryMixin` the two views share, on the module-level `_boundary_view`,
+  or, for the digit-limit refusal, in `_json_decode.py::decode_json`** — that single-siting, not
+  the placement of the override itself, is what stops the sync and async colours diverging. Three
+  of the six are hosted on the mixin directly, because upstream spells them identically on both
+  views: `parse_query_params`, which keeps `parse_json`'s envelope check off the GET parses,
+  `decode_json`, which answers an integer literal past the digit limit, and `parse_json` for the
+  wire contract
   ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
   The other three are declared on each concrete view, because upstream itself splits them by
   colour and a mixin cannot be both: `as_view` for the CSRF ordering, whose callback is a
@@ -2456,8 +2474,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)) and
   `parse_multipart` for the control-field guard
   ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)).
-  Each of those four per-view overrides is a thin delegate onto a mixin-hosted method, so
-  neither pair may carry body policy of its own. The async `run` alone also evaluates the
+  Each of those three per-view pairs delegates thinly onto the shared bodies and carries no body
+  policy of its own beyond the malformed-`map` refusal: the `except` clause in which each
+  `parse_multipart` catches the shared `_MULTIPART_TRAVERSAL_ERRORS` and raises the shared
+  `_MULTIPART_PARSE_REASON`. The async `run` alone also evaluates the
   request actor ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)) through asgiref's `sync_to_async`; that step has no sync counterpart and so no mixin home. The view also sets `request_adapter_class` to the
   package's own `_RawBodyRequestAdapter`, which is a class-attribute substitution rather than
   a method override. Every other behavior is inherited from
@@ -2471,8 +2491,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   `_read_started`, it never raises `HTTPException` and never reads settings, and it hands the
   view one boolean; policy — which limit, what the `413` says — stays in `views.py`.
 - **The `got {type} {value!r}` tail is rendered by `django_strawberry_framework/utils/introspection.py::describe`**, the one
-  owner of that fragment. Every typed configuration rejection on this transport uses it — the
-  revalidation window, both router injection seams, and the view's cap resolution.
+  owner of that fragment. On this transport it renders the received value in the refusals of the
+  revalidation window, `websocket_url_pattern`, `websocket_consumer_class` (the class and factory
+  refusals alike), and the view's cap resolution.
 - **The session-store resolution is single-sited in `utils/sessions.py::session_store_class`**,
   imported by both `auth/sessions.py::logout_supported` and
   `consumers.py::_refreshed_actor`. One `SESSION_ENGINE` expression, hosted outside the
@@ -2512,16 +2533,20 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   on every release, and every
   ASGI-driven row leaves Django's knob at its default — which is what makes the floor-parity
   row (Test plan row 18) bit-identical rather than merely green.
-- **A garbage `Content-Length` is Django's rejection, not the package's.** The package never
+- **A garbage `Content-Length` is Django's to answer, not the package's.** The package never
   *trusts* such a declaration — its declared-length reader returns `None` for both the absent
   and the unparsable shape, the fail-safe direction — so the counted check runs and can
   refuse an over-limit body with the package's own `413` on its own evidence. A body within
-  the cap then reaches `HttpRequest.body`, which evaluates
-  `int(self.META.get("CONTENT_LENGTH") or 0)` unguarded and raises `ValueError` from Django
-  where the request adapter reads it — still before any JSON parse or schema execution, so
-  the security property holds either way, and identically to a mount with the cap disabled.
+  the cap then reaches `HttpRequest.body`, whose answer depends on the Django release. One that
+  evaluates `int(self.META.get("CONTENT_LENGTH") or 0)` unguarded, which it does while
+  `DATA_UPLOAD_MAX_MEMORY_SIZE` is set, raises `ValueError` where the request adapter reads the
+  body, before any JSON parse or schema execution. One that guards the conversion reads the
+  declaration as `0` and returns what the request's stream holds: the received bytes on ASGI,
+  and nothing on WSGI, where `WSGIRequest` sizes the stream from the same declaration. No
+  over-limit body is parsed or executed in any of these cases, and Django's answer to a body
+  within the cap is the same on a mount with the cap disabled.
   No test asserts a status code for this shape, deliberately: doing so would pin Django's
-  exception as a package contract, and the two ways to avoid it — counting `request.body` or
+  answer as a package contract, and the two ways to avoid it — counting `request.body` or
   rewriting `META` so the declaration parses — are both rejected by name for
   [Decision 7 in the rationale companion][rationale-d7].
   A conforming server rejects such a header before Django sees it.
@@ -2644,8 +2669,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **Once revocation is decided no further JSON frame reaches the socket.** The
   suppression covers frames the adapter otherwise delegates untouched, because an end-of-operation
   `complete` committed after the `4403` would contradict the close, and because an ASGI send past
-  the protocol's open state raises inside upstream's own operation task — which logs and re-raises
-  it, so every revoked subscription would report a worker-task error. The delegated arm reads
+  the protocol's open state raises inside upstream's own operation task — which on
+  `graphql-transport-ws` logs and re-raises it and on legacy `graphql-ws` lets it escape uncaught,
+  so every revoked subscription would end in a failed task. The delegated arm reads
   the latch and writes under the connection's actor lease, so a control frame cannot commit
   after a concurrently published decision; it performs no session read. Closes are not gated
   by revocation: a close the connection's message handling issues afterwards still passes the
@@ -2710,8 +2736,9 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   alongside an injected class, because it configures nothing either way and is already the
   public default: the rule keys on the window's effect, not on its presence in the call, and
   the alternative would be a private omitted-value sentinel in a public signature.
-- **The async view's actor evaluation is unconditional and eager.** Every admitted request
-  pays one thread hop, and a request carrying a session cookie pays the session and user
+- **The async view's actor evaluation is eager.** Every admitted request that has a `user`
+  pays one thread hop (a request without `AuthenticationMiddleware` has none and skips it), and
+  a request carrying a session cookie pays the session and user
   lookup even when nothing reads the actor — a lazy read on the event loop cannot await, so
   evaluating up front is the only way a plain sync resolver, or an `async def get_queryset`
   before its first `await`, can read `request.user` there at all.
@@ -2767,7 +2794,8 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
 8. `"http"` is the supplied Django application object, by identity.
 9. `GraphQLHTTPConsumer` is not imported or referenced anywhere in `routers.py`.
 10. Omitting `django_application` → `TypeError`; explicit `None` and a non-callable →
-    [`ConfigurationError`][glossary-configurationerror] whose message names the migration.
+    [`ConfigurationError`][glossary-configurationerror] whose message names the
+    requirement and its two-place setup.
 11. `websocket_url_pattern` exact-match matrix: `/graphql`, `/graphql/` connect;
     `/graphql-admin`, `/graphqlanything`, `/graphql/extra` do not.
 12. The WebSocket Origin / auth / schema-passthrough /
@@ -2877,8 +2905,9 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     explicit `0.0` alongside an injected class is accepted, since it configures nothing
     either way.
 30. A revalidation store failure revokes and closes the connection (fail-closed) and never
-    falls back to the cached actor — at both checkpoints, and with the pending frame proven
-    not to have been sent.
+    falls back to the cached actor, at either checkpoint. The rows fail the session store and the
+    auth backend at the admission checkpoint; the outbound checkpoint asks the same
+    `consumers.py::_actor_is_current`.
 31. The window's construction-time domain: `bool`, a non-numeric value, a negative number,
     `nan` / `inf`, and an integer with no `float` image are each a
     [`ConfigurationError`][glossary-configurationerror] — with the conversion's
@@ -2887,10 +2916,10 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
 32. The injected-factory contract, at construction: a factory that cannot accept `schema=`
     (with the binding `TypeError` as `__cause__`), an `as_asgi()` application passed where the
     factory goes (whose `__wrapped__` signature accepts `schema=`), one returning a non-callable (`None`, a
-    scalar, a mapping, a value whose `repr` or `__class__` cannot be read), and an `async def`
+    scalar, a mapping, an integer too long for CPython to print, a lazy proxy that stays unevaluated), and an `async def`
     factory (whose refused coroutine is closed, so no "never awaited" warning escapes into the
     consumer's process) are each a [`ConfigurationError`][glossary-configurationerror]; a
-    sync factory returning an async ASGI callable is mounted **by identity** inside both
+    sync factory returning an async ASGI callable is mounted **by identity** inside all three
     wrappers; a `TypeError` raised from a correct factory's own body is not normalized; and a
     factory whose signature cannot be introspected is judged by the call.
 33. The revalidation resolves its session store **without** the opt-in `auth` package: under
@@ -2974,8 +3003,8 @@ package, communicator-driven, **once per protocol**):
     committing after the `4403`, and which no worker-task error accompanies — and the
     connection's disconnect completes rather than hanging, which is the assertion that catches
     the legacy protocol's `cleanup_operation` awaiting an operation task that never ends. Both
-    protocols, and a valid-session control on the same fixture that runs to its natural end and
-    *does* receive its `complete`.
+    protocols. The `complete` a valid session receives is asserted on both protocols by
+    `tests/test_routers.py::_ws_operation`, over single-result operations rather than this fixture.
 40. The substitution is structural and narrow: the set of `self.schema.<name>` reads in the
     **installed** upstream handler modules is derived from their source and must be contained in
     the names the wrapper defines; every name the wrapper defines really intercepts; every other
@@ -3020,7 +3049,8 @@ live, real multipart requests, **both** package views):
     `request.encoding` assignment that a declared `charset=utf-8` must not mask → `400`.
     Each refusal is paired with the otherwise-identical request that executes normally, so no
     row can pass on a boundary that refuses everything. Both package views, since the guard's
-    sync and async delegates are different code paths.
+    sync and async delegates are different code paths, except the `DEFAULT_CHARSET` pair and the
+    `\uXXXX`-escape success, which run on the sync view.
 44. The upload path still works: an accepted multipart request with a real file reaches the
     [`Upload` scalar][glossary-upload-scalar] mutation unchanged, so the guard is shown to
     have added a boundary without taking Django's streaming upload handling away.
@@ -3097,9 +3127,9 @@ and `makemigrations --check` clean; pre-commit run before any commit.
 
 Every generated doc is regenerated from its source, never hand-edited.
 
-- **[`docs/README.md`][docs-readme]** "Transport" — the router recipe, the migration note
-  (old vs new `asgi.py`, the required `urlpatterns` entry, the renamed
-  `websocket_url_pattern`), and the deployment guidance: CSRF on the Django view; the
+- **[`docs/README.md`][docs-readme]** "Transport" — the setup recipe
+  (the required `urlpatterns` entry with the view chosen by resolver shape, and the `asgi.py`
+  router with its `websocket_url_pattern`) and the deployment guidance: CSRF on the Django view; the
   boundary middleware for a project whose CSRF class is a `CsrfViewMiddleware` subclass
   (where it goes, and that a chain listing it after a CSRF entry is refused at startup); the
   two-layer body cap with the nginx `client_max_body_size` directive and the multipart
@@ -3130,7 +3160,7 @@ Every generated doc is regenerated from its source, never hand-edited.
 - **`examples/fakeshop/test_query/README.md`** — the `test_transport_api.py` index entry and
   the raw-envelope exemption its rows need.
 - **`KANBAN.md` / `KANBAN.html`** via the kanban DB + the two render scripts.
-- **Untouched:** `CHANGELOG.md` (joint cut), `GOAL.md` (no north-star change — the transport
+- **Untouched:** `CHANGELOG.md` (this card holds no grant to edit it), `GOAL.md` (no north-star change — the transport
   correction serves the existing migration axis), and `uv.lock` (no dependency change).
 
 ## Risks and open questions
@@ -3142,9 +3172,9 @@ Every generated doc is regenerated from its source, never hand-edited.
   Python object the consumer passes, matching every other package surface.
 - **Async view adoption.** Both views ship because the choice follows the consumer's
   resolvers, not the transport: each fails the other's resolver shape (the sync view an
-  `async def` resolver, the async view a plain `def` resolver that reads the database). The
-  migration note names both by resolver shape, the async one first as the removed consumer's
-  like-for-like replacement; the package's own samples mount the sync view because its live
+  `async def` resolver, the async view a plain `def` resolver that reads the database). Both
+  [`docs/README.md`][docs-readme] and the router's `ConfigurationError` name the two views by
+  resolver shape; the package's own samples mount the sync view because its live
   tier is WSGI and its mutation pipeline is sync-first.
 - **The revalidation's per-authorized-event cost is per process.** At the default window an
   authenticated subscription pays one session read **per emitted result**, and the ceiling is
@@ -3179,27 +3209,30 @@ Every generated doc is regenerated from its source, never hand-edited.
 
 - **The request resource policy.** Query depth / complexity / cost budgets, variable
   cardinality, collection bounds, per-file and aggregate upload limits, and bounded Relay
-  many-side defaults: [`DONE-047-0.0.14`][kanban], which hangs them on the view seam this
-  card ships.
-- **`DjangoFileType.path` in the safe generated output.** [`DONE-047-0.0.14`][kanban] /
+  many-side defaults: [`DONE-047-0.0.14`][kanban], which resolves its policy on
+  `DjangoSchema`, not on the view.
+- **`DjangoFileType.path` in the safe generated output.**
   [`DONE-048-0.0.14`][kanban]; the [`DjangoFileType`][glossary-djangofiletype] /
   [`DjangoImageType`][glossary-djangoimagetype] output shape is untouched here.
 - **Debug and unexpected-error disclosure failing closed under `DEBUG=False`.**
   [`DONE-048-0.0.14`][kanban]. The
   [developer-only debug posture][glossary-developer-only-debug-posture] and the
-  [debug-toolbar middleware][glossary-debug-toolbar-middleware] gating are named in the
-  transport guidance but not changed by this card.
+  [debug-toolbar middleware][glossary-debug-toolbar-middleware] gating are not
+  changed by this card.
 - **Dependency resolution floors and CI authority / supply-chain pins.**
-  [`WIP-ALPHA-049-0.0.14`][kanban].
+  [`DONE-049-0.0.14`][kanban].
 - **The full deployment contract** — the production-security profile, the mechanical
   `check --deploy`-style checklist, the GlobalID-is-not-a-capability statement, upload-safety
   guidance beyond body size, and the "fakeshop must never be deployed" notice: the later
-  cards' doc slices. This card ships the migration note plus transport deployment guidance.
+  cards' doc slices. This card ships the setup recipe plus transport deployment guidance.
 - **Secure-default changes to `graphql_ide` / `allow_queries_via_get` / introspection.**
-  [`DONE-048-0.0.14`][kanban]. This card proves the knobs work on the package view.
+  Not carded: the package keeps Strawberry's defaults, and
+  [`docs/README.md`][docs-readme]'s production GraphQL mount shows the closed configuration.
+  This card proves the two view knobs work on the package view.
 - **A fakeshop ASGI surface and live Channels acceptance tier.** A fakeshop-activation card,
   if the maintainer wants one.
-- **The version surfaces and the `CHANGELOG.md` entry.** The joint cut
+- **The version surfaces and the `CHANGELOG.md` entry.** The joint cut owns the first, and no
+  slice here edits the second
   ([Decision 15](#decision-15--the-version-bump-is-deferred-to-the-joint-cut)).
 
 ## Definition of done
@@ -3208,7 +3241,7 @@ Every generated doc is regenerated from its source, never hand-edited.
       `GraphQLHTTPConsumer` is neither imported nor referenced anywhere in the module.
 - [ ] `django_application` is required; omission is a `TypeError` and explicit `None` /
       a non-callable is a [`ConfigurationError`][glossary-configurationerror] naming the
-      migration. No compatibility flag exists.
+      requirement and its two-place setup. No compatibility flag exists.
 - [ ] `websocket_url_pattern` is keyword-only, WebSocket-only, validated at construction, and
       exact-matches by default; `/graphql-admin` and `/graphqlanything` match on neither
       protocol, and no `url_pattern` alias exists.
@@ -3297,7 +3330,7 @@ Every generated doc is regenerated from its source, never hand-edited.
       cannot skip settlement; the outcome is recorded by the attempt after its own await
       returns; a raised attempt is retried within
       `consumers.py::_MAX_REVOCATION_CLOSE_ATTEMPTS` and then abandoned; a cancelled attempt is
-      never retried and is terminal, recording `ABANDONED` itself rather than resting in
+      never retried and is terminal, ending `ABANDONED` rather than resting in
       `CLOSING`; a cancelled settlement cancels the attempt, awaits it and re-raises so the
       caller's cancellation is honoured; exactly one `4403` ever reaches the wire; and
       information-bearing frames stay refused in every state, so the refusal never depends on
@@ -3318,16 +3351,16 @@ Every generated doc is regenerated from its source, never hand-edited.
       floor as the hard dependency.
 - [ ] The router composition and HTTP-branch tests named in
       [Decision 13](#decision-13--test-strategy-which-existing-tests-change-and-why) pass.
-- [ ] Migration note (old vs new `asgi.py` **plus** the `urlpatterns` entry) and transport
-      deployment guidance in [`docs/README.md`][docs-readme].
+- [ ] Setup recipe (the `asgi.py` router composition **plus** the `urlpatterns` entry) and
+      transport deployment guidance in [`docs/README.md`][docs-readme].
 - [ ] [`docs/GLOSSARY.md`][glossary] updated via the glossary DB + re-render (never
       hand-edited); [`docs/TREE.md`][tree] regenerated; [`README.md`][readme] /
       [`TODAY.md`][today] transport wording correct.
 - [ ] Full suite green at 100% coverage; `ruff` + trailing-comma clean; `manage.py check`
       and `makemigrations --check` clean.
 - [ ] Card flipped Done and `KANBAN.md` / `KANBAN.html` regenerated from the DB.
-- [ ] No version-literal movement and no `CHANGELOG.md` edit — both belong to the joint
-      `0.0.14` cut.
+- [ ] No version-literal movement, which belongs to the joint `0.0.14` cut, and no
+      `CHANGELOG.md` edit.
 
 <!-- LINK DEFINITIONS -->
 

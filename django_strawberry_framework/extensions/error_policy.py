@@ -206,9 +206,10 @@ def is_maskable_result(
     What the gate excludes is what makes it necessary rather than decorative. The
     operation-teardown seam meets a sync parse or validation early-return, which
     has nothing masked to begin with. The streaming seam meets a raw graphql-core
-    incremental-delivery frame (``@defer`` / ``@stream``), whose errors are nested
-    inside incremental payloads and which carries no flat ``errors`` to read; it
-    passes untouched, which is one reason ``DjangoSchema`` refuses incremental delivery.
+    incremental-delivery frame (``@defer`` / ``@stream``), which is neither class:
+    the initial frame has a flat ``errors`` of its own, a later one nests its errors
+    inside incremental payloads. Both pass untouched, which is one reason
+    ``DjangoSchema`` refuses incremental delivery.
     """
     return isinstance(value, (GraphQLExecutionResult, StrawberryExecutionResult))
 

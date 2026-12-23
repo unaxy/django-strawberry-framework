@@ -14,7 +14,7 @@ FilterSet,filterset,the generated and/or/in surface the walker charges
 RelatedFilter,relatedfilter,nested filter branches count toward width and nodes
 filter_input_type,filter_input_type,the generated membership-lookup inputs
 DjangoOptimizerExtension,djangooptimizerextension,the context seam this policy mirrors
-Plan cache,plan-cache,optimizer state sharing the request context
+Plan cache,plan-cache,the cross-request optimizer cache whose key includes the policy's page cap
 Strictness mode,strictness-mode,the other optimizer context sentinel
 ConfigurationError,configurationerror,the typed construction-time rejection
 SerializerMutation,serializermutation,nested serializer rows are charged

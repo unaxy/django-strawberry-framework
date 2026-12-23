@@ -19,7 +19,6 @@ finalize_django_types,finalize_django_types,build pipeline the opt-in frozenset 
 Scalar field conversion,scalar-field-conversion,the conversion surface picking the file output type
 Specialized scalar conversions,specialized-scalar-conversions,the conversion surface picking the file output type
 Upload scalar,upload-scalar,the write-side counterpart - not part of this surface
-Schema audit,schema-audit,failure vocabulary the opt-in Meta key's rejections match
 DjangoDebugExtension,djangodebugextension,carries the fail-closed gate and the caps
 Developer-only debug posture,developer-only-debug-posture,the posture the gate makes structural
 Debug payload availability,debug-payload-availability,the get_results contract inertness must preserve
@@ -31,8 +30,8 @@ Bounded query-log rollover,bounded-query-log-rollover,the pre-existing log bound
 Async SQL-capture boundary,async-sql-capture-boundary,the async half of the debug capture the gate also covers
 Masking-extension ordering,masking-extension-ordering,the LIFO rule Decision 10 satisfies by listing the error policy first
 Response-extension merge semantics,response-extension-merge-semantics,wire contract the caps must not break
-Response-extensions debug middleware,response-extensions-debug-middleware,downstream consumer of the capped payload
-Debug-toolbar middleware,debug-toolbar-middleware,downstream consumer of the capped payload
+Response-extensions debug middleware,response-extensions-debug-middleware,the capability whose payload the caps bound
+Debug-toolbar middleware,debug-toolbar-middleware,the separate server-side toolbar - does not read the debug payload
 Graphene debug migration,graphene-debug-migration,downstream mapping that must survive the caps
 Strawberry extension lifecycle,strawberry-extension-lifecycle,construction semantics both gates depend on
 Per-operation extension isolation,per-operation-extension-isolation,the fresh-per-operation contract the factory ack preserves

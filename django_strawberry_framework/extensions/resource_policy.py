@@ -77,9 +77,9 @@ Where each pass reaches, stated as the boundary rather than as parity:
 - Pass 1 is the one that still raises, because its whole job is to refuse
   before the parser runs and a published error does not stop a parse. On a
   transport whose streaming path has no conversion for an exception out of that
-  hook, a subscription over the token, name or structural-depth bound is
-  refused just as hard - nothing parses, nothing executes - but its client sees
-  the operation complete without data rather than an error entry.
+  hook, any operation over the token, name or structural-depth bound is
+  refused just as hard - nothing parses, nothing executes - but its client
+  receives no error entry.
 """
 
 from __future__ import annotations

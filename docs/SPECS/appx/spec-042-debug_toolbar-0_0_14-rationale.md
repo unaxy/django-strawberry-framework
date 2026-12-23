@@ -240,8 +240,8 @@ Spec: [Decision 10][d10].
 
 **Alternatives rejected.**
 
-- **Bump to `0.0.14` in Slice 2.** Sibling cards shipped into `0.0.14` too; a per-card bump races
-  the joint cut and would be reconciled twice over.
+- **Bump to `0.0.14` in Slice 2.** One bump covers cards `041` to `044`; a per-card bump races
+  the joint cut and would be reconciled repeatedly.
 - **Defer the lockfile entry to the joint cut too.** Slice 1's tests import `debug_toolbar`; a
   dev-dependency without its lock entry breaks the reproducible-env contract the moment CI runs
   `uv sync`.

@@ -202,7 +202,7 @@ Spec: [Decision 12][s44-d12].
 
 Alternatives considered (and rejected):
 
-- **Defer to yet another card.** Rejected: no later `0.0.14` card existed; a
+- **Defer to yet another card.** Rejected: a
   deferral would have orphaned the cut the three predecessors were waiting on.
 - **Bump in Slice 1.** Rejected: the version moves only after the feature and
   docs are complete, and a Slice-1 bump would have published `0.0.14`

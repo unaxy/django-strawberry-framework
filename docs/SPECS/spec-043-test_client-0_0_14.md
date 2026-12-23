@@ -46,10 +46,10 @@ to `TestClient` (Decision 10). `Upload`-scalar multipart mutations
 same `query(..., files=...)` call.
 
 **Version boundary** (Decision 12): no slice of this card bumps the version;
-the `0.0.14` release belonged to the [joint `0.0.14`
+the bump to `0.0.14` belongs to the [joint `0.0.14`
 cut][glossary-joint-version-cut].
 
-Status: **COMPLETE (card `DONE-043-0.0.14`) — all three slices built; the `0.0.14` version release rode the joint cut.**
+Status: **COMPLETE (card `DONE-043-0.0.14`) — all three slices built; the bump to `0.0.14` rode the joint cut.**
 Three slices: Slice 1 (the `TESTING_ENDPOINT` settings key,
 `testing/client.py`, the `testing` root re-exports, the request-driving live
 coverage, and the DB-free `tests/testing/test_client.py`), Slice 2 (the live
@@ -1040,13 +1040,13 @@ Alternatives rejected: [rationale][rationale-d11].
 
 No slice in this card edits the package-version state (`__version__` in
 [`__init__.py`][init]; [`tests/base/test_init.py::test_version`][test-base-init] holds no literal).
-The card shared the `0.0.14` patch line with `DONE-041-0.0.14`,
+The card shares one version bump with `DONE-041-0.0.14`,
 `DONE-042-0.0.14`, and `DONE-044-0.0.14`; per [`docs/SPECS/NEXT.md`][next]
 Step 3 / Step 6, when several cards target one patch version the bump, the
 public `shipped (0.0.14)` status flips, the [`README.md`][readme] /
 [`docs/README.md`][docs-readme] moves, and the `CHANGELOG.md` bullets belong
-to the **[joint `0.0.14` cut][glossary-joint-version-cut]** (the last `0.0.14`
-card to land), not any individual card. This card touches no lockfile either:
+to the **[joint `0.0.14` cut][glossary-joint-version-cut]** (carried by the last
+of the four to land), not any individual card. This card touches no lockfile either:
 there is no dependency to add (Decision 5).
 
 Alternatives rejected: [rationale][rationale-d12].
@@ -1142,7 +1142,7 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   across JSON and multipart calls.
 - **`AsyncTestClient` + the ORM.** Async tests reaching the view mark
   `django_db(transaction=True)` (or seed through a `transactional_db` sync
-  fixture) and rely on [`tests/conftest.py`][tests-conftest]'s async-connection
+  fixture) and rely on [`tests/_db_connections.py`][tests-db-connections]'s connection
   hygiene, as every async DB test does.
 - **`operationName`** is omitted for `None` and sent verbatim otherwise, `""`
   included (Decision 6).
@@ -1352,8 +1352,8 @@ fallback weighing is in the [rationale][rationale-risks].
   cannot break the package. The request-driving tests fail loudly under a
   refreshed lock.
 - **Async DB tests and async-connection hazards.** The `AsyncTestClient` rows
-  follow [`tests/conftest.py`][tests-conftest]'s hygiene; a flake that surfaces
-  is fixed at source in the shared conftest, never by weakening `-W error`.
+  follow [`tests/_db_connections.py`][tests-db-connections]'s hygiene; a flake that surfaces
+  is fixed at source in that plugin, never by weakening `-W error`.
 - **The mixin's flipped `assert_no_errors=False` default.** Two defaults in one
   family is a documented asymmetry (Decision 10) and a foreseeable confusion
   source; each flavor matches its own upstream, which is what makes both
@@ -1492,7 +1492,7 @@ fallback weighing is in the [rationale][rationale-risks].
 [test-base-init]: ../../tests/base/test_init.py
 [test-routers]: ../../tests/test_routers.py
 [tests-auth-mutations]: ../../tests/auth/test_mutations.py
-[tests-conftest]: ../../tests/conftest.py
+[tests-db-connections]: ../../tests/_db_connections.py
 
 <!-- examples/ -->
 [config-urls]: ../../examples/fakeshop/config/urls.py

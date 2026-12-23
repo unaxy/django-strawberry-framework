@@ -284,8 +284,8 @@ Spec: [Decision 12][d12].
 
 **Alternatives rejected.**
 
-- **Bump to `0.0.14` in Slice 3.** Other cards shipped into `0.0.14` too; a per-card bump races the
-  joint cut and would be reconciled twice over.
+- **Bump to `0.0.14` in Slice 3.** One bump covers cards `041` to `044`; a per-card bump races the
+  joint cut and would be reconciled repeatedly.
 
 ## Non-decision entries
 
@@ -317,8 +317,8 @@ Spec: [Risks and open questions][risks].
   moves.
 - **Async DB tests joining a suite with known async-connection hazards.** *Preferred:* the
   `AsyncTestClient` rows mark `django_db(transaction=True)` (or seed through a sync
-  `transactional_db` fixture) and follow `tests/conftest.py`'s existing hygiene. *Fallback:* a
-  surfaced flake is fixed at source in the shared conftest, never by weakening `-W error`.
+  `transactional_db` fixture) and follow `tests/_db_connections.py`'s existing hygiene. *Fallback:* a
+  surfaced flake is fixed at source in that plugin, never by weakening `-W error`.
 - **The mixin's flipped `assert_no_errors=False` default.** *Preferred:* each flavor matches its
   own upstream's behavior (the property that makes both migrations work unchanged); both
   docstrings state the other's default. *Fallback:* if real-world confusion outweighs migration
