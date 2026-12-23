@@ -169,6 +169,7 @@ from django.core.exceptions import DisallowedHost
 from django.core.handlers.asgi import ASGIRequest
 from django.db.models import TextChoices
 from django.http import HttpRequest, JsonResponse
+from django.http.request import HttpHeaders
 from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import URLPattern, path
 from django.utils import timezone
@@ -413,6 +414,15 @@ class Query:
         """Read the scope-backed actor without requiring HTTP-only attributes."""
         request = _ws_request(info)
         return f"{type(request).__name__}|{_scope_actor(request).is_anonymous}"
+
+    @strawberry.field
+    def handshake(self, info: strawberry.Info) -> str:
+        """The Django request attributes a permission hook may read, off a real handshake."""
+        request = _ws_request(info)
+        assert isinstance(request.headers, HttpHeaders)
+        consumer = type(request.consumer).__name__
+        host = request.headers["Host"]
+        return f"{request.method}|{request.path}|{host}|{request.COOKIES}|{consumer}"
 
     @strawberry.field
     def actor_identity(self, info: strawberry.Info) -> str:
@@ -4123,6 +4133,29 @@ async def test_request_contract_resolves_over_the_websocket_branch() -> None:
     router = _router()
     data = await _ws_graphql_data(router, "{ actor }")
     assert data == {"actor": "ChannelsRequestAdapter|True"}
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_django_request_attributes_resolve_over_the_websocket_branch() -> None:
+    """A resolver reads the handshake's headers, cookies, path and method as on HTTP.
+
+    The WebSocket consumer has none of these attributes itself; the adapter reads them
+    off the connection scope (spec-041 Decision 11).
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    data = await _ws_graphql_data(_router(), "{ handshake }", cookie="tenant=acme")
+    handshake = json_at(data, "handshake")
+    assert isinstance(handshake, str)
+    *request, consumer = handshake.split("|")
+    assert request == [
+        "GET",
+        "/graphql",
+        "testserver",
+        "{'tenant': 'acme'}",
+    ]
+    assert consumer.endswith("Consumer")
 
 
 @pytest.mark.django_db(transaction=True)

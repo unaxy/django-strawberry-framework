@@ -245,6 +245,11 @@ Spec: [Decision 11][d11].
   `request.headers` / `.COOKIES` / `.path` / `.method`, so a two-field adapter would turn working
   consumer hooks into `AttributeError`s under Channels only. Wrapping and delegating is the same
   single-siting with the full contract intact.
+- **Delegation alone for the request attributes.** Strawberry's `ChannelsRequest` has no
+  `COOKIES` or `path` and keys `headers` by lower-case name only, and its WebSocket consumer has
+  none of them, so a delegated read raises, or misses `request.headers.get("Authorization")`
+  silently. Django's `ASGIRequest` already derives all four from a scope; parsing them in the
+  package would restate Django's header and cookie rules.
 - **Full auth-mutations-over-Channels support in this card.** `channels.auth` login/logout
   semantics are async session mutations against the scope — auth subsystem work, invisible in
   this card's S sizing, and owned by [`spec-040`][spec-040].

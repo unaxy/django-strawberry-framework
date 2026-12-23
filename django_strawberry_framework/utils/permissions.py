@@ -25,10 +25,13 @@ flat leaf walks.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
+from io import BytesIO
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias, overload
 
 from django.apps import apps
+from django.core.handlers.asgi import ASGIRequest
 from django.db import router
 from django.db.models.constants import LOOKUP_SEP
 from django.http import HttpRequest
@@ -98,14 +101,29 @@ __all__ = [
 ]
 
 
+#: The request attributes the adapter reads off Django's own request over the scope.
+#: Strawberry's ``ChannelsRequest`` has no ``COOKIES`` or ``path`` and keys ``headers``
+#: by lower-case name only; the WebSocket consumer has none of the four.
+_DJANGO_REQUEST_ATTRS = frozenset(
+    {
+        "COOKIES",
+        "headers",
+        "method",
+        "path",
+    },
+)
+
+
 class ChannelsRequestAdapter:
     """Request-like wrapper for Strawberry's Channels context values.
 
     The HTTP consumer supplies a ``ChannelsRequest`` whose scope lives at
     ``request.consumer.scope``. The WebSocket consumer supplies itself, with the
-    scope directly at ``request.scope``. This adapter exposes ``user``,
-    ``session``, and ``scope`` consistently for both shapes and delegates every
-    other attribute to the original context value.
+    scope directly at ``request.scope``. For both shapes this adapter reads
+    ``user``, ``session`` and ``scope`` from the connection scope, ``headers``,
+    ``COOKIES``, ``path`` and ``method`` from Django's own request over that scope,
+    and ``consumer`` as the Channels consumer. Every other attribute is delegated to
+    the original context value.
 
     The contract is deliberately duck-typed so importing this module does not
     require the optional ``channels`` dependency (spec-041 Decision 11).
@@ -131,8 +149,30 @@ class ChannelsRequestAdapter:
         """The scope's ``session`` (``SessionMiddleware``-populated); ``None`` when absent."""
         return self._scope.get("session")
 
+    @cached_property
+    def _django_request(self) -> ASGIRequest:
+        """Django's own request over the scope's method, path and headers.
+
+        A WebSocket scope carries no ``method``: its handshake is a ``GET``. The query
+        string stays out, since the constructor decodes it and nothing read here needs it.
+        """
+        scope = self._scope
+        return ASGIRequest(
+            {
+                "method": scope.get("method", "GET"),
+                "path": scope["path"],
+                "headers": scope.get("headers", ()),
+            },
+            BytesIO(),
+        )
+
     def __getattr__(self, name: str) -> object:
-        """Delegate every non-scope attribute to the original context value."""
+        """Read a Django request attribute off the scope; delegate the rest to the wrapped value."""
+        if name in _DJANGO_REQUEST_ATTRS:
+            return read_attr(self._django_request, name)
+        if name == "consumer":
+            # The WebSocket shape wraps the consumer itself.
+            return read_attr(self._request, name, self._request)
         return read_attr(self._request, name)
 
 

@@ -17,6 +17,7 @@ from apps.products.models import Category, Entry, Item, Property
 from django.contrib.auth import get_user_model
 from django.db.models import Model
 from django.http import HttpRequest
+from django.http.request import HttpHeaders
 from django.test import modify_settings
 from django.utils.functional import SimpleLazyObject
 from graphql import GraphQLError
@@ -141,17 +142,14 @@ def test_channels_context_resolves_to_a_wrapping_adapter() -> None:
 
 
 def test_channels_adapter_delegates_unknown_attributes_to_the_wrapped_request() -> None:
-    """Non-scope attributes fall through to the original ``ChannelsRequest``."""
+    """An attribute the adapter does not supply falls through to the ``ChannelsRequest``."""
     scope = {"user": object()}
     info = _channels_info(scope)
     adapter = request_from_info(info, family_label="OrderSet")
     assert isinstance(adapter, ChannelsRequestAdapter)
     wrapped = info.context["request"]
     assert isinstance(wrapped, _FakeChannelsRequest)
-    assert adapter.method == "POST"
-    assert adapter.headers is wrapped.headers
-    assert adapter.consumer is wrapped.consumer
-    assert adapter.body == wrapped.body
+    assert adapter.body is wrapped.body
     # A genuinely missing attribute is a normal AttributeError, not a swallow.
     with pytest.raises(AttributeError):
         _ = adapter.definitely_not_a_request_attribute
@@ -168,17 +166,18 @@ def test_channels_adapter_scope_fields_default_to_none_when_middleware_absent() 
 def test_channels_adapter_supports_permission_hooks_reading_both_kinds_of_attribute() -> None:
     """A consumer-style gate reading one scope-backed and one delegated attribute succeeds."""
     user = object()
-    adapter = request_from_info(_channels_info({"user": user}), family_label="FilterSet")
+    info = _channels_info({"user": user})
+    adapter = request_from_info(info, family_label="FilterSet")
 
     seen = {}
 
     class _Gate:
         def check_name_permission(self, request: ChannelsRequestAdapter) -> None:
             seen["user"] = request.user  # scope-backed
-            seen["method"] = request.method  # delegated to the wrapped request
+            seen["body"] = request.body  # delegated to the wrapped request
 
     invoke_permission_method(_Gate(), "name", adapter)
-    assert seen == {"user": user, "method": "POST"}
+    assert seen == {"user": user, "body": b'{"query": "{ ping }"}'}
 
 
 @pytest.mark.parametrize(
@@ -248,6 +247,47 @@ def test_channels_websocket_scope_fields_default_to_none_when_middleware_absent(
     assert isinstance(adapter, ChannelsRequestAdapter)
     assert adapter.user is None
     assert adapter.session is None
+
+
+@pytest.mark.parametrize(
+    ("info_for", "scope", "method"),
+    [
+        (_channels_info, {"type": "http", "method": "POST"}, "POST"),
+        # An ASGI WebSocket scope has no ``method``; its handshake is a GET.
+        (_channels_ws_info, {"type": "websocket"}, "GET"),
+    ],
+    ids=["http", "websocket"],
+)
+def test_channels_adapter_reads_django_request_attributes_off_the_scope(
+    info_for: Callable[[object], _FakeInfo],
+    scope: dict[str, object],
+    method: str,
+) -> None:
+    """``headers`` / ``COOKIES`` / ``path`` / ``method`` / ``consumer`` read as Django's do.
+
+    The query string is not UTF-8: a hostile one must not break a header read.
+    """
+    info = info_for(
+        {
+            **scope,
+            "path": "/graphql/",
+            "query_string": b"\xff",
+            "headers": [
+                (b"authorization", b"Bearer token"),
+                (b"cookie", b"tenant=acme; theme=dark"),
+            ],
+        },
+    )
+    adapter = request_from_info(info, family_label="FilterSet")
+    assert isinstance(adapter, ChannelsRequestAdapter)
+    wrapped = info.context["request"]
+    headers = adapter.headers
+    assert isinstance(headers, HttpHeaders)
+    assert headers["Authorization"] == headers["authorization"] == "Bearer token"
+    assert adapter.COOKIES == {"tenant": "acme", "theme": "dark"}
+    assert adapter.path == "/graphql/"
+    assert adapter.method == method
+    assert adapter.consumer is getattr(wrapped, "consumer", wrapped)
 
 
 def test_non_mapping_websocket_scope_is_not_recognized_as_channels() -> None:
@@ -1322,7 +1362,7 @@ def test_channels_request_in_object_context_is_adapted_to_channels_request_adapt
     class _FakeChannelsRequest:
         def __init__(self, scope: object) -> None:
             self.consumer = _FakeConsumer(scope)
-            self.method = "POST"
+            self.body = b"{}"
 
     scope = {"user": "ada", "session": {"key": "456"}}
     raw_req = _FakeChannelsRequest(scope)
@@ -1334,7 +1374,7 @@ def test_channels_request_in_object_context_is_adapted_to_channels_request_adapt
     assert resolved.user == "ada"
     assert resolved.session == {"key": "456"}
     assert resolved.scope is scope
-    assert resolved.method == "POST"
+    assert resolved.body == b"{}"
 
 
 def test_bare_channels_consumer_in_object_context_is_adapted() -> None:

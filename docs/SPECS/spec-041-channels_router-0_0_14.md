@@ -276,10 +276,12 @@ genuinely-unreachable-live case, not a live-first weakening
         `ChannelsRequestAdapter`, a request-like adapter that **wraps** the
         original context value rather than replacing it: it exposes `.user` /
         `.session` / `.scope` from the resolved scope explicitly
-        (`.user` and `.session` read the scope's key, `None` when absent) and **delegates every other attribute to the wrapped request via
-        `__getattr__`**, so user-code hooks reading `request.headers`,
-        `request.COOKIES`, `request.path`, `request.method`, `request.consumer`,
-        etc. keep working under Channels instead of raising `AttributeError` — the
+        (`.user` and `.session` read the scope's key, `None` when absent), reads
+        `.headers` / `.COOKIES` / `.path` / `.method` off Django's own `ASGIRequest`
+        over that scope, answers `.consumer` with the Channels consumer, and
+        **delegates every other attribute to the wrapped request via
+        `__getattr__`**, so user-code hooks reading those attributes
+        keep working under Channels instead of raising `AttributeError` — the
         adapter must not silently narrow the framework
         request contract; unit tests for the new branch land beside the
         helper's existing suite
@@ -1132,7 +1134,13 @@ So this card fixes the root cause for the **read** half:
    it with a two-field object**: it exposes `.user`, `.session`, and `.scope`
    explicitly from the scope, and **delegates every other attribute to the wrapped
    request via `__getattr__`**, so the user-code hooks above keep working
-   instead of raising `AttributeError` only under Channels. This keeps the fix
+   instead of raising `AttributeError` only under Channels. Five names are answered
+   the same way for both shapes, because the wrapped values do not supply them alike:
+   `.headers`, `.COOKIES`, `.path` and `.method` are read off Django's own
+   `ASGIRequest`, built over the scope's `method`, `path` and `headers` on the first
+   such read (a WebSocket scope has no `method`; its handshake is a `GET`), so
+   `request.headers` is Django's case-insensitive mapping; `.consumer` is the
+   Channels consumer, the wrapped value itself for a WebSocket. This keeps the fix
    DRY without narrowing the framework request contract. The
    adapter is defined beside the helper, not in `routers.py` — it is a context
    shape, not a router feature, and it must work for consumers who wire
@@ -1182,7 +1190,7 @@ specified in the decisions cited; **no slice bumps the version** — the joint
 | [`pyproject.toml`][pyproject] + `uv.lock` | `channels[daphne]>=4.3.2` into `[dependency-groups].dev`; lock regenerated in the same commit | 1 |
 | [`utils/imports.py`][utils-imports] | `require_optional_module(module_name, *, install_hint)` added to the shared optional-import owner (no `feature_label`), + unit tests (Helper-reuse D-P1) | 1 |
 | `django_strawberry_framework/routers.py` | `__all__ = ("DjangoGraphQLProtocolRouter",)`; `_CHANNELS_INSTALL_HINT` + a separate builder-failure message per broken half, both interpolating the [`utils/imports.py`][utils-imports] floors / `require_channels()` (thin `require_optional_module` wrapper) / `_build_router_class_uncached()` caching in `_router_class`, which the PEP 562 `__getattr__` → `DjangoGraphQLProtocolRouter` serializes behind a module-global lock; the composition of [Decision 6](#decision-6--constructor-and-composition) ([Decision 3](#decision-3--the-symbol-is-djangographqlprotocolrouter--distinctly-ours-pinned-now) / [5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard) / [7](#decision-7--the-consumers-come-from-strawberrychannels-engine-owned-not-package-owned)) | 1 |
-| [`utils/permissions.py`][utils-permissions] | `request_from_info()` Channels-context branch + a wrapping adapter over both scope shapes (`.user` / `.session` / `.scope` explicit, `__getattr__` delegation) ([Decision 11](#decision-11--the-package-request-contract-works-under-channels-request_from_info-learns-the-channels-context-shape-reads-auth-mutations-stay-deferred)) | 1 |
+| [`utils/permissions.py`][utils-permissions] | `request_from_info()` Channels-context branch + a wrapping adapter over both scope shapes (`.user` / `.session` / `.scope` explicit, `.headers` / `.COOKIES` / `.path` / `.method` through Django's `ASGIRequest`, `__getattr__` delegation) ([Decision 11](#decision-11--the-package-request-contract-works-under-channels-request_from_info-learns-the-channels-context-shape-reads-auth-mutations-stay-deferred)) | 1 |
 | `tests/test_routers.py` + helper unit tests | Tests 1–18 per the [Test plan](#test-plan) | 1 |
 | [`docs/GLOSSARY.md`][glossary] | Router entry body + [Auth mutations][glossary-auth-mutations] deferral rewrite; status flips deferred | 2 |
 | [`docs/TREE.md`][tree] | Regenerated (script-rendered) after the card flips Done | 2 |
@@ -1686,10 +1694,11 @@ behavior; a Channels reshape is absorbed by updating one helper.
 - [ ] `request_from_info()` resolves Strawberry's Channels context: the
       mapping-shaped context, **both** ASGI scope shapes (`consumer.scope` and a
       bare `scope`), and a **wrapping** adapter that
-      exposes `.user` / `.session` / `.scope` and **delegates other attributes
-      to the wrapped request via `__getattr__`** (so user permission hooks and
-      DRF serializer overrides keep reading `request.headers` / `.COOKIES` /
-      etc. under Channels), with unit tests beside the helper's
+      exposes `.user` / `.session` / `.scope`, supplies `.headers` / `.COOKIES` /
+      `.path` / `.method` / `.consumer` for both shapes and **delegates other
+      attributes to the wrapped request via `__getattr__`** (so user permission hooks
+      and DRF serializer overrides keep reading them
+      under Channels), with unit tests beside the helper's
       suite and no `channels` import added to `utils/`
       ([Decision 11](#decision-11--the-package-request-contract-works-under-channels-request_from_info-learns-the-channels-context-shape-reads-auth-mutations-stay-deferred)).
 - [ ] The migration-guide handoff row content is recorded for
