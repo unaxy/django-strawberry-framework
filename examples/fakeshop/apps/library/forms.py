@@ -291,7 +291,7 @@ class BranchCityPicksForm(forms.ModelForm[models.Branch]):
     ``city`` is a ``MultipleChoiceField`` over ``Branch.city``, a ``TextField`` listing no
     choices: the field reads a list, which ``clean_city`` joins with ``,`` into the stored
     text, so the generated input types ``city`` as a list. The form presents the stored
-    text as it is, so an update omitting ``city`` binds that text and the field refuses it
+    text as it is, so an update omitting ``city`` cleans that text and the field refuses it
     ("Enter a list of values.").
     """
 
@@ -314,7 +314,7 @@ class BranchCityPicksSplitForm(BranchCityPicksForm):
     """``BranchCityPicksForm`` presenting the stored ``city`` text as the list it was joined from.
 
     ``__init__`` splits a located branch's ``city`` into ``initial["city"]``, so an update
-    omitting ``city`` binds the stored picks and keeps them.
+    omitting ``city`` cleans the stored picks and keeps them.
     """
 
     def __init__(

@@ -18,6 +18,7 @@ Queryset diffing,queryset-diffing,the optimizer reconciles its plan against the 
 DjangoConnectionField,djangoconnectionfield,the read-side field-factory sibling of DjangoMutationField
 DjangoListField,djangolistfield,the runtime async_execution() dispatch the mutation field reuses
 DjangoNodeField,djangonodefield,the id: ID! server-side decode and no-existence-leak not-found posture mirrored
+DjangoSchema,djangoschema,the schema class a generated mutation requires; its execution context opens the completion-spanning transaction
 FilterSet,filterset,prior set-family subsystem whose layout/lifecycle this mirrors
 OrderSet,orderset,prior set-family subsystem whose layout/lifecycle this mirrors
 RelatedFilter,relatedfilter,set-family cross-relation primitive (layout precedent)
@@ -32,10 +33,10 @@ auto,auto-typed-annotations,the declare-but-infer marker (converter reuse contex
 Upload scalar,upload-scalar,FileField / ImageField columns map to Upload on the generated input (sibling card 037)
 DjangoFileType,djangofiletype,output side of the uploads card (037)
 DjangoImageType,djangoimagetype,output side of the uploads card (037)
-DjangoFormMutation,djangoformmutation,0.0.12 flavor card reusing the base + envelope
+DjangoFormMutation,djangoformmutation,0.0.12 model-less flavor reusing the envelope (not a DjangoMutation subclass)
 DjangoModelFormMutation,djangomodelformmutation,0.0.12 flavor card reusing the base + envelope
 SerializerMutation,serializermutation,0.0.13 flavor card reusing the base + envelope
-Auth mutations,auth-mutations,0.0.13 cohort reusing the base
+Auth mutations,auth-mutations,0.0.13 cohort reusing the envelope (only register subclasses DjangoMutation)
 Per-field permission hooks,per-field-permission-hooks,planned 0.1.1 field-level read gates; a layer separate from write authorization
 FieldSet,fieldset,planned 0.1.1 host for the field-level read gates
 Cross-subsystem invariants,cross-subsystem-invariants,DEFERRED_META_KEYS promote-only-when-applied rule honored

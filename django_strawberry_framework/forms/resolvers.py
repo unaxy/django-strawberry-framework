@@ -141,7 +141,8 @@ and the form-specific invariants this module owns:
   bound for it, and a ``DateTimeInput`` / ``TimeInput`` presents a stored ``datetime`` /
   ``time`` there with its microseconds zeroed. A value a ``get_form`` hook binds, a
   ``clean_<field>`` or form ``clean()`` sets, or a model ``clean()`` sets for the field
-  is the consumer's and is written; one equal to the form field's own cleaning of the
+  is the consumer's and is written; a ``clean_<field>``, form ``clean()`` or model
+  ``clean()`` value equal to the form field's own cleaning of the
   stored value cannot be told from it and keeps the stored value, so a consumer
   ``save()`` is where such a value is written.
   The ``ModelForm`` save adds the one failure a valid ``ModelForm`` reaches on its own: a
@@ -1248,7 +1249,8 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     object a ``get_form`` hook shares across forms is never left disabled. Django hands a
     disabled field's ``clean()`` its initial as the Python value, never the text
     ``prepare_value`` presents, so the field must clean that value (Django's own fields do:
-    ``forms.JSONField`` and ``MultiValueField`` return it as is), except under a
+    ``forms.JSONField`` returns it as is, ``MultiValueField`` splits one that is no list by
+    its widget's ``decompress`` and cleans the parts), except under a
     ``SplitArrayWidget``: ``SplitArrayField.clean`` indexes ``size`` elements and never
     pads, so its ``BoundField.initial`` is the list the widget reads back for the initial
     (``utils/widgets.py::split_array_reading``), ``form.initial`` keeping the value. A single

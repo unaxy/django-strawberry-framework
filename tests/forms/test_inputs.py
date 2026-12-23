@@ -1848,7 +1848,7 @@ def test_create_and_update_builds_warn_of_a_single_value_field_over_an_array_col
 
     The warning says the form must wrap the one value into the column's list. An update's
     also says the form must present one stored element as the initial an omitted field
-    binds, which a ``ModelForm`` reads off the row as the stored list. A list-reading field
+    cleans, which a ``ModelForm`` reads off the row as the stored list. A list-reading field
     reads the stored list.
     """
     patch_array_field(monkeypatch)

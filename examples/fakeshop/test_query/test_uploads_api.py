@@ -36,7 +36,7 @@ model. They cover:
   optional ``CharField`` with a ``FileInput`` or ``ClearableFileInput``: the empty name is
   stored, never the text ``"False"`` the field would clean the clear sentinel to, over a
   column whose validators would refuse that text too, and beside a multipart upload
-  spooled to a temporary file in the ``QueryDict`` a ``get_form`` binds as ``files``,
+  spooled to a temporary file in the ``QueryDict`` a ``get_form_kwargs`` binds as ``files``,
   and a ``clean_attachment`` value is written.
 
 The suite drives through the package's own ``TestClient`` (spec-043):
@@ -1337,7 +1337,7 @@ def test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http(
     """A clear through a widget-only field beside an upload spooled to a temporary file.
 
     The multipart upload of ``image`` (``FILE_UPLOAD_MAX_MEMORY_SIZE = 0``) arrives as a
-    ``TemporaryUploadedFile``, which cannot be deep-copied; a ``get_form`` binding the
+    ``TemporaryUploadedFile``, which cannot be deep-copied; a ``get_form_kwargs`` binding the
     package's files as a ``QueryDict`` keeps it beside the explicit
     ``optionalAttachment: null``. The image is written and the optional attachment's
     ``CharField`` with a ``FileInput`` stores the empty name.

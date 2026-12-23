@@ -116,7 +116,7 @@ Spec: [Decision 5][d5].
 **Derivation of the `>=7.0.0` floor.** Upstream declares `django-debug-toolbar>=6.0.0`. Per
 [PyPI metadata][debug-toolbar-pypi], `6.0.0` (2025-07-25) classifies Django 4.2-5.2 only, while
 `7.0.0` is the first release carrying the `Framework :: Django :: 6.0` classifier — with
-`django>=5.2` and `python>=3.10`, matching the package's own floors. The [`spec-041`][spec-041]
+`django>=5.2` and `python>=3.10`, neither above the package's own floors. The [`spec-041`][spec-041]
 single-floor rule is what makes the higher floor mandatory rather than tidy: the install hint is
 the error message a deploying consumer follows, so it must not guide a Django 6.0 user into an
 unsupported toolbar. The floor's Django coverage therefore reaches 6.0 and stops short of the 6.1

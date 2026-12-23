@@ -202,9 +202,9 @@ package-internal; Slice 4 is the live consumer surface.
     file}` and a relation's build-time `related_model`, so the resolver can build a
     form-field-keyed payload: `categoryId` / `category_id`
     → `category` / `relation_single`, an `Upload` field flagged `file`
-    ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)). This module owns
-    the four `kind` constants and re-exports them from
-    [`utils/inputs.py`][utils-inputs]; it does not own the record type.
+    ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)). This module
+    re-exports the four `kind` constants from
+    [`utils/inputs.py`][utils-inputs], which defines them and the record type.
   - [ ] [`forms/inputs.py`][forms-inputs] (its own module, per the committed
     four-module `forms/` layout — [Decision 4](#decision-4--module-and-test-locations-forms-subpackage-mirroring-mutations)):
     build **two** `@strawberry.input` classes from the **form's declared fields**
@@ -227,12 +227,14 @@ package-internal; Slice 4 is the live consumer surface.
     empty effective set → `ConfigurationError`, via the shared
     `utils/inputs.py::resolve_effective_fields` spine).
   - [ ] Package coverage: [`tests/forms/test_converter.py`][test-forms] — each
-    supported form-field class → its annotation + required-ness; the
+    supported scalar form-field class → its annotation + required-ness; the relation
+    and file decode kinds; the unknown
+    form-field [`ConfigurationError`][glossary-configurationerror]. And
+    [`tests/forms/test_inputs.py`][test-forms] — the
     `ModelChoiceField` / `ModelMultipleChoiceField` id mapping (Relay-`GlobalID`
     vs raw pk by the target's primary [`DjangoType`][glossary-djangotype]); the
-    `forms.FileField` → [`Upload`][glossary-upload-scalar] mapping; the unknown
-    form-field [`ConfigurationError`][glossary-configurationerror]. And
-    [`tests/forms/test_inputs.py`][test-forms] — the form-derived input shape (fields
+    `forms.FileField` → [`Upload`][glossary-upload-scalar] mapping; the form-derived
+    input shape (fields
     from `form_class.base_fields`, required-ness from `field.required`, `Meta.fields` /
     `Meta.exclude` narrowing, a form-only non-model field included), materialized as a
     module global.
@@ -243,7 +245,7 @@ package-internal; Slice 4 is the live consumer surface.
   [Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling))
   - [ ] [`mutations/sets.py`][mutations-sets]: the class-creation validation is the
     overridable `DjangoMutation._validate_meta(meta)` classmethod the metaclass
-    invokes (the model base's body is `_validate_mutation_meta`), beside the
+    invokes (the model base's own body validates the model matrix), beside the
     overridable `build_input(meta, primary_type)` bind hook +
     `input_type_name(meta)` / `input_module_path` + `resolve_sync` / `resolve_async`
     seams ([Decision 5](#decision-5--public-surface-djangoformmutation--djangomodelformmutation-exported-from-the-root)
@@ -252,7 +254,8 @@ package-internal; Slice 4 is the live consumer surface.
   - [ ] [`forms/sets.py`][forms-sets]: `DjangoModelFormMutation` (subclasses
     [`DjangoMutation`][glossary-djangomutation], overriding [`_resolve_model`][spec-036]
     → `Meta.form_class._meta.model`, plus the `_validate_meta` / `build_input` /
-    `input_type_name` / `input_module_path` / `resolve_*` seams above) and
+    `input_type_name` / `input_module_path` seams above, with `_resolver_module` /
+    `_resolver_entry` pointing the inherited `resolve_sync` at the form pipeline) and
     `DjangoFormMutation` (the model-less sibling — the shared metaclass over its own declaration
     registry + `bind_form_mutations()` wired into [`types/finalizer.py`][types-finalizer],
     [Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)
@@ -300,14 +303,18 @@ package-internal; Slice 4 is the live consumer surface.
   - [ ] Package coverage: [`tests/forms/test_sets.py`][test-forms] — the `Meta`
     validation matrix (missing / wrong-type `form_class`, a `ModelForm` on the plain
     base rejected naming `DjangoModelFormMutation`, `ModelForm`-with-no-model,
-    `DjangoModelFormMutation` `operation = "delete"` rejected, **any `Meta.operation`
+    `DjangoModelFormMutation` `operation = "delete"` rejected
+    (`tests/test_write_mixins.py::test_every_flavor_applies_the_shared_meta_rules`),
+    **any `Meta.operation`
     on the plain base rejected**, `form_class` accepted as a known key,
     `fields` + `exclude` both set, unknown key), **plain-form input dedupe** (the
     `"form"` sentinel — two plain mutations over one form + effective set dedupe),
     registration, finalizer binding (both the `DjangoMutation`-path bind and the
     `bind_form_mutations()` path), the no-registered-primary-type error for
-    `DjangoModelFormMutation`, and the
-    model-flavor seam defaults unchanged (a `DjangoMutation` still validates +
+    `DjangoModelFormMutation`
+    (`tests/test_write_mixins.py::test_every_flavor_without_a_registered_primary_type_fails_finalize`),
+    and, in [`tests/mutations/test_sets.py`][test-mutations], the
+    model-flavor seam defaults (a `DjangoMutation` validates +
     materializes its model-column input).
 - [ ] Slice 3: the form resolver pipeline + `DjangoMutationField` exposure (per
   [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)
@@ -370,7 +377,8 @@ package-internal; Slice 4 is the live consumer surface.
     column, sent or omitted (the microseconds its `DateTimeInput` / `TimeInput` initial
     zeroes included), while a value a `get_form` /
     `get_form_kwargs` hook binds, a `clean_<field>` / form `clean()` sets or a model
-    `clean()` sets is written, except one equal to the form field's own cleaning of the
+    `clean()` sets is written, except a `clean_<field>`, form `clean()` or model
+    `clean()` value equal to the form field's own cleaning of the
     stored value, which keeps the stored value (a consumer `save()` writes such a
     value); **write** via the form's
     save (`ModelForm`; an
@@ -420,11 +428,14 @@ package-internal; Slice 4 is the live consumer surface.
     (omitted scalar / FK / M2M / file preserved, an omitted column a form field's
     cleaning would rewrite kept as stored while a consumer hook's, `clean_<field>`'s,
     form `clean()`'s or model `clean()`'s value other than that cleaning is written;
-    `unique_item_per_category` on a one-field change), the **plain-form `ok` + `errors` payload + `perform_mutate`
-    default/override**, the visibility-scoped `update` locate (hidden row →
-    not-found), write-auth denial vs success, sync + async, and the G2 plan-shape (the
+    `unique_item_per_category` on a one-field change), the **plain-form `ok` + `errors` payload**,
+    sync + async, and the G2 plan-shape (the
     `ModelForm` re-fetch keeps `select_related` / `prefetch_related` and introduces no
-    `.only(...)`).
+    `.only(...)`). The `perform_mutate` default is pinned in
+    [`tests/forms/test_sets.py`][test-forms] and its override live in
+    `examples/fakeshop/test_query/test_form_construction_api.py`; the visibility-scoped
+    `update` locate (hidden row → not-found) and write-auth denial vs success are live in
+    [`test_products_api.py`][test-products-api].
 - [ ] Slice 4: the products live form surface (per
   [Decision 12](#decision-12--live-coverage-products-grows-a-modelform-and-a-plain-form-mutation))
   - [ ] [`examples/fakeshop/apps/products/forms.py`][products-forms]: the
@@ -500,8 +511,8 @@ the model-construct + `full_clean()` heart.
 ## Current state
 
 - **The flavor lives in `django_strawberry_framework/forms/`**:
-  [`converter.py`][forms-converter] (`convert_form_field` + the four decode-kind
-  constants), [`inputs.py`][forms-inputs] (the form-derived `<FormClass>Input` /
+  [`converter.py`][forms-converter] (`convert_form_field` + the decode-kind
+  classifier `form_field_kind`), [`inputs.py`][forms-inputs] (the form-derived `<FormClass>Input` /
   `<FormClass>PartialInput` builder and its input namespace), [`sets.py`][forms-sets]
   (`DjangoModelFormMutation`, `DjangoFormMutation`, their `Meta` validation,
   `bind_form_mutations()`), and [`resolvers.py`][forms-resolvers] (the form pipeline).
@@ -620,8 +631,8 @@ metaclass-options surface the package replaces with a nested `class Meta`.
 | [`fields_for_form` + `convert_form_field`][upstream-forms-converter] (Django form field → GraphQL type) | [`forms/converter.py`][forms-converter] `convert_form_field` registry, reusing the read-side [scalar][glossary-scalar-field-conversion] / [choice-enum][glossary-choice-enum-generation] / [`Upload`][glossary-upload-scalar] converters where overlapping ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | shipped — required parity |
 | [`ErrorType.from_errors(form.errors)`][upstream-forms-types] on the payload | `form.errors` → the shared [`FieldError` envelope][glossary-fielderror-envelope], `NON_FIELD_ERRORS` → the `"__all__"` sentinel ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — reuse the `036` envelope, adding no member |
 | graphene-django `Meta.return_field_name` (per-mutation output field name) | not adopted — the `036` uniform `node` / `result` slot supersedes it ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)) | deliberate non-adoption |
-| graphene-django `DjangoModelFormMutation` **full** update (a bound form over the raw input) | **partial** update: each omitted field disabled on the form bound to the located instance, so it cleans its stored value ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | deliberate divergence — matches the package's own `036` `PartialInput` contract |
-| graphene-django form file fields (multipart `request.FILES` → form `files=`) | `Upload` input typing + the `data=` / `files=` decode split + `form_class(data=, files=, instance=)` ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — runtime correctness owned here (raw multipart live test) |
+| graphene-django `DjangoModelFormMutation` **full** update (a bound form over the raw input) | **partial** update: each omitted non-file field disabled on the form bound to the located instance, so it cleans its stored value ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | deliberate divergence — matches the package's own `036` `PartialInput` contract |
+| graphene-django form file fields (none: `get_form_kwargs` passes `data=` and `instance=`, never `files=`) | `Upload` input typing + the `data=` / `files=` decode split + `form_class(data=, files=, instance=)` ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — runtime correctness owned here (raw multipart live test) |
 | graphene-django [`get_form` / `get_form_kwargs`][upstream-forms-mutation] (constructor-kwarg seam) | `get_form_kwargs(info, *, data, files, instance=None)` / `get_form(...)` hooks (default the package kwargs) + schema-time discovery via `form_class.base_fields` / `get_form_fields()` ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth) / [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — parity seam for migrated forms needing `user` / request / tenant |
 | graphene-django relation visibility (none — form's own queryset only) | every relation id (Relay + raw pk) visibility-checked through the related primary `get_queryset` before the form, then projected to its form key (a model-choice field's `to_field_name`, else the key the relation stores) ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | package security invariant beyond graphene parity (the `036` contract, raw-pk gap closed) |
 | graphene `MutationOptions` / `ClientIDMutation` / `__init_subclass_with_meta__` | rejected for a nested `class Meta` base ([Decision 3](#decision-3--class-meta-surface-not-graphenes-mutationoptions)) | deliberately not borrowed |
@@ -630,7 +641,7 @@ metaclass-options surface the package replaces with a nested `class Meta`.
 
 - **`Form` / `ModelForm` consumption.** The mutation runs the consumer's existing
   form — `form_class(data=…, files=…)` (create) / `form_class(data=…, files=…,
-  instance=<row>)` with each omitted field disabled (update), `form.is_valid()`,
+  instance=<row>)` with each omitted non-file field disabled (update), `form.is_valid()`,
   `form.save()`. The form's `clean_<field>` / `clean()` validation and widget
   coercions are honored for free; the one deliberate divergence is **partial** update
   semantics (graphene-django's form update is full), via the
@@ -749,8 +760,8 @@ required, [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--for
 the resolver locates the row through
 `ItemType.get_queryset(...)` (a row the caller cannot see is a not-found `FieldError`
 on `id`, never an existence leak), then binds the provided fields to a form over the
-located row and disables every field the input omitted, so each cleans the row's
-current value
+located row and disables every field the input omitted and nothing bound (a file field
+excepted), so each disabled one cleans the row's current value
 ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
 So changing only `name` preserves `category` / `description` / `isPrivate` (and any
 file field), while `unique_item_per_category` still validates against the unchanged
@@ -794,8 +805,9 @@ data — a consumer needing data back uses a `DjangoModelFormMutation`).
   finalization, naming the offending key.
 - A `form.is_valid()` failure populates the
   [`FieldError` envelope][glossary-fielderror-envelope] (a null-object payload),
-  **not** a top-level `GraphQLError`. A form field error keys to the form field
-  name; a `clean()` / `NON_FIELD_ERRORS` error keys to the `"__all__"` sentinel.
+  **not** a top-level `GraphQLError`. A form field error keys to the field's
+  published GraphQL input name (`category` → `categoryId`; a field outside the input
+  keeps its form name); a `clean()` / `NON_FIELD_ERRORS` error keys to the `"__all__"` sentinel.
 - A write the caller is not authorized to perform
   ([`DjangoModelPermission`][glossary-djangomodelpermission] / `check_permission`
   denial) raises a top-level `GraphQLError`, **not** a `FieldError` entry — the same
@@ -858,7 +870,7 @@ Rationale companion: [Decision 3][rationale-d3].
   [`mutations/`][mutations-sets] subpackage: [`converter.py`][forms-converter] (the
   form-field → annotation registry), [`inputs.py`][forms-inputs] (the form-derived
   input + the namespace materialization), [`sets.py`][forms-sets]
-  (`DjangoFormMutation` / `DjangoModelFormMutation` + metaclass + `Meta` validation
+  (`DjangoFormMutation` / `DjangoModelFormMutation` + `Meta` validation
   + the bind hook), and [`resolvers.py`][forms-resolvers] (the form pipeline). It
   reuses [`mutations/`][mutations-fields]'s
   [`DjangoMutationField`][glossary-djangomutationfield] and
@@ -931,8 +943,8 @@ seams (the model flavor keeps every default; [`SerializerMutation`][glossary-ser
 overrides the same seams):
 
 - **Class-creation `Meta` validation.** The metaclass invokes the overridable
-  `DjangoMutation._validate_meta(meta)` classmethod; the model base's body is
-  `_validate_mutation_meta` (allowed keys `_ALLOWED_MUTATION_META_KEYS`, no
+  `DjangoMutation._validate_meta(meta)` classmethod; the model base's own body
+  validates the model matrix (allowed keys `_ALLOWED_MUTATION_META_KEYS`, no
   `form_class`, `operation ∈ {"create", "update", "delete"}`). The `ModelForm`
   override uses its own allowed-key set — the two form flavors differ: the
   `ModelForm` set is `MODEL_BACKED_WRITE_META_KEYS | {form_class}` and the plain set
@@ -1032,7 +1044,7 @@ required-ness from `field.required`:
   `bool`); and a field backed by a **non-null model column** keeps `required=True`,
   since model validation rejects `None` after the form field's no-op and the non-null
   annotation refuses it before execution instead.
-- `ModelChoiceField` → the target model's id (a Relay-`GlobalID` when the target's
+- `ModelChoiceField` → the target model's id (`ID`, the raw GlobalID string, when the target's
   primary [`DjangoType`][glossary-djangotype] is Relay-Node-shaped, else the scalar of
   the column storing the target's primary key, a one-to-one key or parent-link chain
   followed to the column it references — reusing the [`mutations/inputs.py`][mutations-inputs]
@@ -1214,9 +1226,8 @@ every write flavor shares: `input_attr` (the generated Strawberry attr) and
 declared field name on this path — plus a `kind ∈ {scalar, relation_single,
 relation_multi, file}` and, for a relation, the `related_model` recorded at build time
 so the decode never re-discovers it per request. The four `kind` constants are defined
-in [`utils/inputs.py`][utils-inputs] and re-exported by
-[`forms/converter.py`][forms-converter], which owns the constants and not the record
-type:
+in [`utils/inputs.py`][utils-inputs] beside the record type and re-exported by
+[`forms/converter.py`][forms-converter]. The mappings:
 
 - `category_id` / `categoryId` → form field `category`, kind `relation_single`
   (the form relation decoder below type-checks the id — `GlobalID` *or* raw pk —
@@ -1255,7 +1266,7 @@ another row's `to_field_name` value),
 id holding an embedded NUL included since it names no row, is the
 uniform field-keyed `FieldError`; a coerced pk holding unencodable text, such as a lone
 surrogate in the id of a text-keyed target, is the text preflight's field-keyed `invalid`
-error, keyed to the element's index in a list, before any query), (iii) for **both**
+error, keyed to the element's index in a list, before any query binds that id), (iii) for **both**
 branches **resolves the object
 from the related primary [`DjangoType`][glossary-djangotype]'s
 [`get_queryset`][glossary-get_queryset-visibility-hook]** (the same
@@ -1377,8 +1388,8 @@ effective field set)` ([`mutations/inputs.py`][mutations-inputs]
 flavor needs. The fourth component is the **basis content** the `get_form_fields` hook
 contributes, not a fifth concept: `forms/inputs.py::_form_basis_content_identity`
 projects each basis field to its converter-dispatch type, its decode kind (which a
-`FileInput` widget makes `file`), its requiredness, a
-column-less relation field's related model and the column values a choice field narrows
+`FileInput` widget makes `file`), its requiredness, its
+queryset's model when it has one and the column values a choice field narrows
 its enum to, so two mutations over one form whose hooks
 produce identical bases dedupe onto one input, and any content difference builds a
 separate one. The **operation kind** component is the
@@ -1411,7 +1422,7 @@ match; the consumer disambiguates by renaming one form (there is no name-overrid
 set, basis content)` dedupe to one materialized class. The raise comes from
 [`utils/inputs.py`][utils-inputs]`::materialize_generated_input_class`, whose ledger
 raises on a second *different* class under one name (the `036` raise), so the form
-flavor has the early-`ConfigurationError`-not-late-Strawberry-error posture. The family ledger is per family; a name another family also derives (a model input, a `ModelForm` or serializer class whose name meets it, a filter or order input) is the cross-family type-name claim at [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into one type, and two shapes fail any schema serving both with Strawberry's `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both mutations.
+flavor has the early-`ConfigurationError`-not-late-Strawberry-error posture. The family ledger is per family; a name another family also derives (a model input, a `ModelForm` or serializer class whose name meets it, a filter or order input) is the cross-family type-name claim at [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into one type, and two shapes fail any schema serving both with Strawberry's `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both declarations.
 
 **`Meta.fields` / `Meta.exclude` are normalized + fail-loud against
 `form_class.base_fields`.** The form base validates the narrowing at **class
@@ -1462,7 +1473,7 @@ not a hand-rolled `setattr` — and materializes it as a module global of the **
 input namespace** under a form-derived name (`<FormClass>Input`, e.g.
 `ItemModelFormInput`) — a name and a shape distinct from the `036` model-column
 `<Model>Input` in `mutations.inputs`. So the [`DjangoMutationField`][glossary-djangomutationfield]
-`data:` lazy ref **cannot** use the shipped `_input_type_name(meta)` (model columns) +
+`data:` lazy ref **cannot** use the model flavor's default `DjangoMutation.input_type_name(meta)` (model columns) +
 `INPUTS_MODULE_PATH` (`mutations.inputs`): the form flavor overrides the
 `input_type_name(meta)` + `input_module_path` seams
 ([Decision 5](#decision-5--public-surface-djangoformmutation--djangomodelformmutation-exported-from-the-root))
@@ -1760,7 +1771,8 @@ whose own docstring pins it and which every write flavor rides.
        and a consumer field with a file widget answers through its own `has_changed()`.
      - **The field cleans its Python initial.** Django hands a disabled field's `clean()`
        its initial as the Python value, never the text `prepare_value` presents: Django's
-       own fields take it (`forms.JSONField` and `MultiValueField` return it as is,
+       own fields take it (`forms.JSONField` returns it as is, `MultiValueField` splits one
+       that is no list by its widget's `decompress` and cleans the parts,
        `ModelMultipleChoiceField.clean` reads a list of related rows through its own
        `prepare_value`, by the `to_field_name` key). A field over a forward M2M that is no
        model-choice field reads keys, so the rows `model_to_dict` reads for it are
@@ -1829,7 +1841,8 @@ whose own docstring pins it and which every write flavor rides.
      field is the consumer's and is written, as is anything a consumer `save()` writes
      after: an empty one over a column with a `default` too, which Django's
      `construct_instance` alone would leave as stored, its field having read nothing posted
-     (`django_strawberry_framework/forms/resolvers.py::_write_empty_values`); a value
+     (`django_strawberry_framework/forms/resolvers.py::_write_empty_values`); a `clean_<field>`,
+     form `clean()` or model `clean()` value
      equal to the form field's own cleaning of the stored value cannot
      be told from that cleaning and keeps the stored value, so a consumer `save()` is
      where such a value is written. The resolver records the argument and result of the
@@ -2066,8 +2079,8 @@ whose own docstring pins it and which every write flavor rides.
    Oracle cursor wrappers, which raise inside the driver error's handler (the walk stops
    at the driver error). So a helper's `IntegrityError("taken")` after its own check reads
    as the instance's refusal, and on MySQL / Oracle a fallback's failure consumer code
-   re-raises inside the instance's handler (`raise err`, `async_to_sync`) does too, as at
-   the parent; a non-database exception raised outside the handler's frame
+   re-raises inside the instance's handler (`raise err`, `async_to_sync`) does too;
+   a non-database exception raised outside the handler's frame
    without `from` is not followed, and each exception is read once, so a chain that
    loops back on itself ends where it repeats. The
    innermost such save wins when saves nest, never a save the exception left through one
@@ -2302,10 +2315,16 @@ plain `ContactForm`, and `products/schema.py` exposes them via
   `DenyAll` default).
 - **`library`** — `CreateShelfViaForm`, `UpdateShelfViaForm`, `UpdateBookViaForm`,
   `UpdateBookAtRepairDeskViaForm`, `UpdatePatronProfileViaForm`,
-  `UpdatePatronProfileByGenreNameViaForm`, `CreateBranchWithShelf` and `CreateBranchPair` over
+  `UpdatePatronProfileByGenreNameViaForm`, `CreatePatronProfileViaForm`,
+  `CreatePrintingViaForm`, `UpdatePrintingViaForm`, `UpdateEditionViaForm`,
+  `UpdateLendingDeskViaForm`, `CreateKioskFaultViaForm`, `CreateInterlibraryLoanViaForm`,
+  `UpdateInterlibraryLoanViaForm`, `CreateBranchWithShelf` and `CreateBranchPair` over
   `ShelfRelationsForm` / `BookGenresModelForm` / `BookRepairDeskForm` /
-  `PatronProfileGenreForm` / `PatronProfileGenreNameForm` / `BranchWithShelfForm` /
-  `BranchPairForm`. Library carries the cases products cannot:
+  `PatronProfileGenreForm` / `PatronProfileGenreNameForm` / `PrintingForm` /
+  `EditionImprintForm` / `LendingDeskForm` / `KioskFaultForm` / `InterlibraryLoanForm` /
+  `BranchWithShelfForm` / `BranchPairForm`, plus the branch-city-picks mutations over
+  `BranchCityPicksForm` / `BranchCityPicksSplitForm`, mounted only under the
+  `FAKESHOP_TEST_BRANCH_CITY_PICKS` setting. Library carries the cases products cannot:
   the **non-Relay raw-pk** relation decode, the `to_field_name` conversion, the
   request-scoped-`queryset` idiom, the plain-form `perform_mutate` rollback, and the
   write-time blank integer choice column (`Shelf.tier`), and the narrowed form choice field
@@ -2314,7 +2333,10 @@ plain `ContactForm`, and `products/schema.py` exposes them via
   over the `to_field` key `PatronProfile.favorite_genre` (`UpdatePatronProfileViaForm`) beside
   the generated name-keyed one (`UpdatePatronProfileByGenreNameViaForm`).
 - **`scalars`** — `CreateMediaSpecimenImageViaForm`, the image-column flavor of the
-  `Upload` routing.
+  `Upload` routing, and the form mutations over `ScalarSpecimen`,
+  `NullableScalarSpecimen`, `UniqueScalarSpecimen` and `DatedEntrySpecimen`: the temporal,
+  split-widget, posted-text, disabled-field, nullable-column, JSON, uniqueness and
+  `unique_for_date` cases.
 
 The `kanban` docs-as-data app also writes through plain `DjangoFormMutation`
 subclasses (its board-service mutations), outside this flavor's acceptance matrix.
@@ -2348,7 +2370,9 @@ stable owner key, and `registry.clear()` drains `iter_subsystem_clears()`. That 
 [`registry.py`][registry] free of any per-subsystem import, and makes a reload replace
 an owner's callback rather than duplicate it. The three rows are
 `clear_form_input_namespace` (owner `forms.input_namespace`, registered
-`before_bind=True` — the generated input/payload-globals ledger),
+`before_bind=True` — the generated form-input globals ledger; every payload, the plain form's included,
+lives in the `mutations.inputs` ledger, which its own row (owner
+`mutations.input_namespace`) clears),
 `clear_form_mutation_registry` (owner `forms.declarations` — the plain-form
 declaration registry above), and `clear_form_shape_build_cache` (owner
 `forms.shape_cache`, registered `before_bind=True` — the form-input build cache, the
@@ -2391,9 +2415,9 @@ Rationale companion: [Decision 14][rationale-d14].
 
 | Slice | Files | Tests |
 | --- | --- | --- |
-| 1 — form-field converter + reverse map + the two form-derived inputs | [`forms/converter.py`][forms-converter] (`convert_form_field` fail-loud dispatch + the four `kind` constants, re-exported from [`utils/inputs.py`][utils-inputs]), [`forms/inputs.py`][forms-inputs] (`<FormClass>Input` + `<FormClass>PartialInput` from `base_fields`, the per-field [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record, a choice field's narrowed column enum, shape identity, narrowing + create / partial required guards, `get_form_fields()` basis), [`forms/__init__.py`][forms-init] | [`tests/forms/test_converter.py`][test-forms] + [`tests/forms/test_inputs.py`][test-forms] — every form-field class, id mapping, `Upload`, the reverse-map + `kind` flag, custom-field raise, `base_fields` discovery, the create + partial input shapes, shape-identity collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set + required guards |
-| 2 — the two base classes + `Meta` validation + bind seams | [`forms/sets.py`][forms-sets] (the form bases, their declaration registry via the shared `make_declaration_registry`), [`mutations/sets.py`][mutations-sets] (the overridable `_validate_meta` / `build_input` / `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async` seams, model-defaulted), [`mutations/inputs.py`][mutations-inputs] (`build_payload_type` emits the model-less `{ ok errors }` plain-form payload from the same builder + materialize ledger, selected by a `resolve_object_type` returning `None`), [`types/finalizer.py`][types-finalizer] (`bind_form_mutations()` in phase 2.5), the three form clear rows announced via `register_subsystem_clear` and drained by [`registry.py`][registry]'s `iter_subsystem_clears()`, [`__init__.py`][init] (two exports) | [`tests/forms/test_sets.py`][test-forms] + [`tests/mutations/test_sets.py`][test-mutations] — `Meta` matrix incl. `delete`-rejected + `form_class`-accepted, both bind paths, no-primary error, model-flavor seam defaults |
-| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial update's disabling of omitted fields, the entry over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `_resolver_module` / `_resolver_entry` naming the form entry and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (the hidden Relay multi member live in `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate, write-auth, sync+async, G2 plan-shape, model-flavor dispatch |
+| 1 — form-field converter + reverse map + the two form-derived inputs | [`forms/converter.py`][forms-converter] (`convert_form_field` fail-loud dispatch + `form_field_kind`, over the four `kind` constants of [`utils/inputs.py`][utils-inputs]), [`forms/inputs.py`][forms-inputs] (`<FormClass>Input` + `<FormClass>PartialInput` from `base_fields`, the per-field [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record, a choice field's narrowed column enum, shape identity, narrowing + create / partial required guards, `get_form_fields()` basis), [`forms/__init__.py`][forms-init] | [`tests/forms/test_converter.py`][test-forms] + [`tests/forms/test_inputs.py`][test-forms] — every form-field class, id mapping, `Upload`, the reverse-map + `kind` flag, custom-field raise, `base_fields` discovery, the create + partial input shapes, shape-identity collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set + required guards |
+| 2 — the two base classes + `Meta` validation + bind seams | [`forms/sets.py`][forms-sets] (the form bases, their declaration registry via the shared `make_declaration_registry`), [`mutations/sets.py`][mutations-sets] (the overridable `_validate_meta` / `build_input` / `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async` seams, model-defaulted), [`mutations/inputs.py`][mutations-inputs] (`build_payload_type` emits the model-less `{ ok errors }` plain-form payload from the same builder + materialize ledger, selected by a `resolve_object_type` returning `None`), [`types/finalizer.py`][types-finalizer] (`bind_form_mutations()` in phase 2.5), the three form clear rows announced via `register_subsystem_clear` and drained by [`registry.py`][registry]'s `iter_subsystem_clears()`, [`__init__.py`][init] (two exports) | [`tests/forms/test_sets.py`][test-forms] + [`tests/mutations/test_sets.py`][test-mutations] + `tests/test_write_mixins.py` — `Meta` matrix incl. `delete`-rejected + `form_class`-accepted, both bind paths, no-primary error, model-flavor seam defaults |
+| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial update's disabling of omitted fields, the entry over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `_resolver_module` / `_resolver_entry` naming the form entry and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (live, in `test_products_api.py`, `test_library_api.py` and `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate and write-auth (live, in [`test_products_api.py`][test-products-api]), sync+async, G2 plan-shape, model-flavor dispatch |
 | 4 — products live form surface | [`products/forms.py`][products-forms], [`products/schema.py`][products-schema], `Item.attachment` | [`test_products_api.py`][test-products-api] — live create/update via `ModelForm`, `categoryId`-through-form, partial-update preservation, `form.errors` envelope, write-auth, a raw multipart `Upload` test, plain-form success + validation + deny-by-default |
 | 5 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
@@ -2423,8 +2447,8 @@ Rationale companion: [Decision 14][rationale-d14].
   does not hold.
 - **`update` partial-update preservation.** The resolver binds the provided fields to
   `form_class(data=, files=, instance=<row located via get_queryset>)` and disables
-  every field of the form's **full declared** field set the input omitted, so Django
-  cleans each one's initial, the stored value
+  every non-file field of the form's **full declared** field set the input omitted, so
+  Django cleans each one's initial, the stored value
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
   So a `name`-only update preserves the unprovided scalar (`description`), the FK
   (`category`), the M2M (`genres`), and any file field (never disabled; omitted → kept:
@@ -2444,7 +2468,8 @@ Rationale companion: [Decision 14][rationale-d14].
   zeroes in the initial it presents included; an initial consumer code sets is written.
   A value a `get_form` / `get_form_kwargs` hook binds, a `clean_<field>` /
   form `clean()` sets or a model `clean()` sets for the omitted field is the
-  consumer's and is written, except one equal to the form field's own cleaning of the
+  consumer's and is written, except a `clean_<field>`, form `clean()` or model
+  `clean()` value equal to the form field's own cleaning of the
   stored value, which cannot be told from it and keeps the stored value (a consumer
   `save()` is where such a value is written). A `get_form` hook's rebound instance's
   own value for the omitted column is the one kept; a provided **non-file**
@@ -2497,12 +2522,13 @@ Rationale companion: [Decision 14][rationale-d14].
   `MultipleChoiceField` (or `TypedMultipleChoiceField`) over `Branch.city`, a `TextField`
   listing no choices, joined in `clean_city`: the input types it `[String!]!` on create and
   `[String!]` on update (the field off-column), and a create's and an update's build each log
-  a warning naming the form, the field and the column. An update omitting it binds the form's
-  initial (named in the update's warning): kept
+  a warning naming the form, the field and the column. An update omitting it disables the
+  field, so Django cleans the form's initial (named in the update's warning): kept
   when the form splits the stored value into `self.initial`, refused "Enter a list of
-  values." with nothing written otherwise. The initial is bound under the form's prefixed
-  name (`form.add_prefix`) and the keys the field's widget reads, and a `QueryDict` a `get_form` override binds is copied and given
-  the initial as its list of values, every other field keeping its own. A widget that splits a
+  values." with nothing written otherwise. The package binds nothing for the omitted field
+  (`django_strawberry_framework/forms/resolvers.py::_disable_omitted`), so the answer is the
+  same under a form prefix and over a `QueryDict` a `get_form` override binds, every other
+  field keeping its own value. A widget that splits a
   comma string on such a field (e.g. `django_filters.widgets.CSVWidget`) takes a list, not a
   `String`: the field types as a list like the same field off-column. A `JSONField` column
   keeps `JSON`; an `ArrayField` column keeps its list; a relation column keeps its id.
@@ -2622,7 +2648,8 @@ Rationale companion: [Decision 14][rationale-d14].
   `DjangoModelFormMutation`. `forms.ModelForm` is **not** a `forms.Form` subclass (a
   sibling under `forms.BaseForm`), so the plain base checks
   `issubclass(form_class, forms.ModelForm)` **first** to emit the targeted message —
-  otherwise a `ModelForm` would silently write with no object slot / no
+  the `forms.Form` gate that follows would refuse it too, but with a generic message, and a
+  `ModelForm` let through both would silently write with no object slot / no
   `DjangoModelPermission` default / no optimizer re-fetch
   ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)).
 - **A required extra (non-model) `ModelForm` field on `update`.** It has no
@@ -2891,7 +2918,7 @@ behavior reachable through `/graphql/`, package tests own internals.
   contract); **an update's explicit `null` file** through an optional `CharField` with a
   `FileInput` or `ClearableFileInput` stores the empty name, never the text `"False"`,
   over a column whose validators would refuse that text too, and beside a temporary
-  upload in the `QueryDict` a `get_form` binds as `files`, and a `clean_<field>`'s
+  upload in the `QueryDict` a `get_form_kwargs` binds as `files`, and a `clean_<field>`'s
   value is written
   (`examples/fakeshop/test_query/test_uploads_api.py::test_form_update_clearing_an_upload_stores_the_empty_name_over_http`
   and `examples/fakeshop/test_query/test_uploads_api.py::test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http`);
@@ -3005,20 +3032,29 @@ behavior reachable through `/graphql/`, package tests own internals.
     and nothing written, on create and update;
     `tests/forms/test_resolvers.py::test_modelform_write_stores_a_decimal_within_postgresql_numeric`
     writes a decimal `numeric` holds through the same alias.
-  - `test_converter.py` — each supported form-field class → annotation +
-    required-ness; `ModelChoiceField` / `ModelMultipleChoiceField` id mapping
-    (Relay-`GlobalID` vs raw pk); `forms.FileField`, and a field rendered with a
-    `forms.FileInput`, → [`Upload`][glossary-upload-scalar];
+  - `test_converter.py` — each supported scalar form-field class → annotation +
+    required-ness; the relation `kind` of a `ModelChoiceField` /
+    `ModelMultipleChoiceField` and the `file` kind of a `forms.FileField` and of a field
+    rendered with a `forms.FileInput`. `tests/forms/test_inputs.py` pins what the input
+    build makes of them: the id mapping (Relay-`GlobalID` vs raw pk), the
+    [`Upload`][glossary-upload-scalar] annotation,
     **the [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record**
     (`category_id` / `categoryId` → `category` / `relation_single`; a `file`-kind flag for an
-    `Upload` field); field discovery from **`form_class.base_fields`** (a form whose
-    `__init__` requires kwargs still yields a shape); and **the fail-loud dispatch:
+    `Upload` field) and field discovery from **`form_class.base_fields`** (a form whose
+    `__init__` requires kwargs still yields its fields). `test_converter.py` also pins
+    **the fail-loud dispatch:
     a bare `forms.Field` → `str`, a known subclass (`EmailField`) maps, but a
     custom `class CustomField(forms.Field)` raises [`ConfigurationError`][glossary-configurationerror]**
     (the catch-all-shadowing regression test); `form_field_kind` classifies by class and
     widget's real type and never raises, a field the converter refuses included, and a
     text widget asking for a multipart form is no file widget.
-  - `test_inputs.py` — the **two generated inputs** (`<FormClass>Input` with
+  - `test_inputs.py` — `ModelChoiceField` / `ModelMultipleChoiceField` id mapping
+    (Relay-`GlobalID` vs raw pk); `forms.FileField`, and a field rendered with a
+    `forms.FileInput`, → [`Upload`][glossary-upload-scalar];
+    **the [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record**
+    (`category_id` / `categoryId` → `category` / `relation_single`; a `file`-kind flag for an
+    `Upload` field); field discovery from **`form_class.base_fields`** (a form whose
+    `__init__` requires kwargs still yields a shape); the **two generated inputs** (`<FormClass>Input` with
     `field.required` requiredness for create; `<FormClass>PartialInput` — model-backed
     fields optional, **a required non-model extra field still required**); fields
     from `form_class.base_fields` (no instantiation; an overridable `get_form_fields()`
@@ -3118,12 +3154,16 @@ behavior reachable through `/graphql/`, package tests own internals.
   - `test_sets.py` — the `Meta` validation matrix (missing `form_class`; a `ModelForm`
     on **`DjangoFormMutation`** rejected naming `DjangoModelFormMutation`; a
     non-`ModelForm` on `DjangoModelFormMutation` rejected; `ModelForm`-with-no-model;
-    `DjangoModelFormMutation` `operation = "delete"` rejected; **any `Meta.operation`
+    `DjangoModelFormMutation` `operation = "delete"` rejected
+    (`tests/test_write_mixins.py::test_every_flavor_applies_the_shared_meta_rules`);
+    **any `Meta.operation`
     on the plain base rejected**; **a `create` narrowing (`Meta.fields` *or*
     `Meta.exclude`) that drops a required form field → `ConfigurationError` naming the
     missing field(s), waived when `get_form_kwargs` is overridden**;
-    **`Meta.fields` bare-string / duplicate-name / unknown-name against
-    `form.base_fields`**; `fields` + `exclude` both set; unknown key); **plain-form
+    **`Meta.fields` unknown-name against `form.base_fields`** (the bare-string and
+    duplicate-name refusals are
+    `tests/forms/test_inputs.py::test_meta_fields_rejects_bare_string` and
+    `tests/forms/test_inputs.py::test_meta_fields_rejects_duplicates`); `fields` + `exclude` both set; unknown key); **plain-form
     input dedupe via the `"form"` sentinel**; a stateful `get_form_fields` hook narrowing a
     choice field differently per class, or giving one class's field a `FileInput` widget → the
     materialize collision (the narrowed values and the decode kind are part of the basis
@@ -3131,17 +3171,29 @@ behavior reachable through `/graphql/`, package tests own internals.
     paths); a `finalize_django_types()` retry after a pass that failed in `bind_mutations()`
     rebuilds the `ModelForm` input against the repaired registry
     (`tests/forms/test_sets.py::test_modelform_retry_after_failed_bind_rebuilds_its_input`);
-    the no-registered-primary-type error for `DjangoModelFormMutation`; an update
+    the no-registered-primary-type error for `DjangoModelFormMutation`
+    (`tests/test_write_mixins.py::test_every_flavor_without_a_registered_primary_type_fails_finalize`);
+    an update
     leaving out a field of another kind than its column fails `finalize_django_types()`,
     and a create leaving it out binds without reading its queryset.
+    `tests/test_write_mixins.py` pins `DjangoModelFormMutation`'s `delete` rejection and
+    its no-registered-primary-type error.
   - `test_resolvers.py` — create / update happy paths; `form.is_valid()` failure →
     envelope (null object), incl. a `NON_FIELD_ERRORS` `clean()` error → `"__all__"`;
     **the decode split** — `categoryId` → `{"category": pk}` in `data=`, an `Upload`
-    → `files=` (never `data=`); **relation visibility on EVERY branch** — a hidden
-    target → field-keyed `FieldError` before the form, for **both** a Relay-`GlobalID`
-    primary AND a **non-Relay raw-pk** primary, and for **both** `ModelChoiceField` and
-    `ModelMultipleChoiceField`; **a raw-pk /
-    wrong-model relation id** → `FieldError`; **`to_field_name`** — a `ModelChoiceField`
+    → `files=` (never `data=`); **an uncoercible raw-pk relation id** → `FieldError`, single and in a list
+    (`tests/forms/test_resolvers.py::test_decode_form_relation_single_uncoercible_raw_pk_is_field_error`,
+    `tests/forms/test_resolvers.py::test_decode_form_relation_multi_never_returns_a_partial_set`);
+    live, **relation visibility on EVERY branch** — a hidden target → field-keyed
+    `FieldError` before the form, for `ModelChoiceField` and `ModelMultipleChoiceField`
+    over a Relay-`GlobalID` primary
+    (`examples/fakeshop/test_query/test_products_api.py::test_create_item_via_form_relation_id_for_hidden_category_is_field_error`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`)
+    and over a **non-Relay raw-pk** primary
+    (`examples/fakeshop/test_query/test_library_api.py::test_create_shelf_via_form_hidden_branch_fk_is_relation_field_error`,
+    `examples/fakeshop/test_query/test_library_api.py::test_create_shelf_via_form_hidden_branch_in_alt_branches_is_field_error`)
+    — and **a wrong-model relation id** → `FieldError`
+    (`examples/fakeshop/test_query/test_products_api.py::test_create_item_via_form_wrong_type_global_id_on_category_id_is_field_error`); **`to_field_name`** — a `ModelChoiceField`
     / `ModelMultipleChoiceField` with `to_field_name` set validates the decoded value
     by the target field, not pk, and a path, annotation, unknown, reverse-relation, M2M
     or non-unique `to_field_name` is refused at build, a narrowed-out field included on an
@@ -3394,8 +3446,10 @@ behavior reachable through `/graphql/`, package tests own internals.
     `get_form`'s own prefixed copy
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_split_datetime_form_field_writes_the_datetime_sent`),
     and a `get_form_kwargs` binding each value's text is the masked `AttributeError` with
-    nothing written through it on create, update and an update omitting it
-    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error`)
+    nothing written through it on a create and an update sending the datetime
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error`),
+    an update omitting it keeps the stored datetime
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_omitting_a_split_datetime_under_posted_text_keeps_the_stored_datetime`),
     while the same hook over the one-key `DateTimeField` stores the datetime
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_posted_text_over_a_one_key_datetime_widget_is_parsed_and_stored`);
     a filter form `__init__` doing the same over nested split widgets is the same masked
@@ -3468,8 +3522,12 @@ behavior reachable through `/graphql/`, package tests own internals.
     propagating
     (`tests/forms/test_resolvers.py::test_an_exception_naming_no_unstorable_column_propagates_from_is_valid`,
     `tests/forms/test_resolvers.py::test_an_overflow_inside_a_plain_form_s_is_valid_propagates`);
-    **the `get_form_kwargs` / `get_form` hook** — an override injecting `user` and one
-    scoping a `ModelChoiceField.queryset` (input shape unchanged); **partial-update
+    **the `get_form_kwargs` / `get_form` hook** — a `get_form_kwargs` override leaves the
+    generated input class unchanged
+    (`tests/forms/test_resolvers.py::test_construction_hook_does_not_change_the_generated_input_class_identity`);
+    one injecting `user` and one scoping a `ModelChoiceField.queryset` are live
+    (`examples/fakeshop/test_query/test_products_api.py::test_create_stamped_item_via_form_get_form_kwargs_injects_user`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_request_scoped_form_queryset_controls_relation_acceptance`); **partial-update
     disabled omitted fields at the unit tier** — omitted scalar / FK / M2M preserved from
     the located instance (an omitted FK keyed by the pk over `Book.shelf` cleans its stored
     pk, one keyed by another column than the stored `to_field` cleans the related row's
@@ -3483,9 +3541,16 @@ behavior reachable through `/graphql/`, package tests own internals.
     **required extra non-model field omitted → required error** while an optional one
     may be omitted), and `unique_item_per_category` validating on a one-field
     change; the **plain-form `ok` + `errors` payload** and the `perform_mutate(self,
-    form, info)` default (calls `form.save()` if present, else no-op) + a consumer
-    override; the visibility-scoped `update` locate (hidden row → not-found); write-auth
-    denial vs success; sync + async (the async path runs the body in one
+    form, info)` default (calls `form.save()` if present, else no-op;
+    `tests/forms/test_sets.py::test_plain_form_default_perform_mutate_calls_form_save`) + a
+    consumer override, live
+    (`examples/fakeshop/test_query/test_form_construction_api.py::test_perform_mutate_override_runs_once_after_successful_validation`);
+    the visibility-scoped `update` locate (hidden row → not-found), live
+    (`examples/fakeshop/test_query/test_products_api.py::test_update_item_via_form_visibility_scoped_hidden_private_row_is_not_found`);
+    write-auth denial vs success, live
+    (`examples/fakeshop/test_query/test_products_api.py::test_create_item_via_form_missing_model_perm_is_denied_no_write`,
+    `examples/fakeshop/test_query/test_products_api.py::test_create_item_via_form_happy_path`);
+    sync + async (the async path runs the body in one
     `sync_to_async(thread_sensitive=True)` call); the
     [`SyncMisuseError`][glossary-syncmisuseerror] async-hook-from-sync path; the G2
     re-fetch plan-shape (`select_related` / `prefetch_related` kept, no `.only(...)`
@@ -3586,8 +3651,8 @@ The completion contract.
    dispatch — no base-`forms.Field` catch-all**: a bare `forms.Field` → `str` (exact
    special case), a known subclass maps via MRO, but a custom `forms.Field` subclass
    hits the **raising** default → [`ConfigurationError`][glossary-configurationerror]
-   — plus the four `kind` constants it re-exports from
-   [`utils/inputs.py`][utils-inputs] and does not itself define.
+   — and imports the four `kind` constants from
+   [`utils/inputs.py`][utils-inputs], which defines them.
    [`forms/inputs.py`][forms-inputs] records, per generated input field, the shared
    [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` the resolver consults at decode
    (`category_id` / `categoryId` → `category` / `relation_single`; an `Upload` field
@@ -3600,7 +3665,7 @@ The completion contract.
    operation component is the `DjangoModelFormMutation` verb or the plain `"form"`
    sentinel, and the fourth component is
    `forms/inputs.py::_form_basis_content_identity` (each basis field's dispatch type,
-   decode kind, requiredness, column-less related model and narrowed choice values) — with canonical /
+   decode kind, requiredness, queryset model when it has one and narrowed choice values) — with canonical /
    shape-derived names, dedupe (fields in basis order), and a finalize-time **collision
    [`ConfigurationError`][glossary-configurationerror]** for two distinct shapes on one
    name (incl. different forms sharing a `__name__`, which always collide);
@@ -3621,7 +3686,9 @@ The completion contract.
    `resolve_async` seams (each model-defaulted);
    [`forms/sets.py`][forms-sets] ships `DjangoModelFormMutation` (subclasses
    [`DjangoMutation`][glossary-djangomutation], overriding
-   [`_resolve_model`][spec-036] → `Meta.form_class._meta.model` plus those seams) and
+   [`_resolve_model`][spec-036] → `Meta.form_class._meta.model`, `_validate_meta`,
+   `build_input`, `input_type_name` and `input_module_path`, and pointing the inherited
+   `resolve_sync` at the form pipeline through `_resolver_module` / `_resolver_entry`) and
    `DjangoFormMutation` (the model-less sibling — the shared metaclass over its own declaration
    registry + `bind_form_mutations()` wired into [`types/finalizer.py`][types-finalizer]'s
    phase-2.5 window, with a `registry.clear()` co-clear). The form-flavor
@@ -3700,7 +3767,8 @@ The completion contract.
    (code `invalid`) where it raises one, and an update omitting a column (a foreign key's
    included) keeps its stored value, `NULL` included, where the form field's own cleaning would rewrite it (as does a `disabled`
    field's column, sent or omitted, microseconds included; a consumer hook's,
-   `clean_<field>`'s, form `clean()`'s or model `clean()`'s value written, except one
+   `clean_<field>`'s, form `clean()`'s or model `clean()`'s value written, except a
+   `clean_<field>`'s, form `clean()`'s or model `clean()`'s value
    equal to that cleaning, which keeps the stored value, and a hook's rebound
    instance's own value written);
    the `ModelForm` payload object is re-fetched through the

@@ -424,7 +424,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
   - [ ] [`rest_framework/sets.py`][rf-sets]: `SerializerMutation` (subclasses
     [`DjangoMutation`][glossary-djangomutation], overriding [`_resolve_model`][spec-036]
     → `Meta.serializer_class.Meta.model`, plus the `_validate_meta` / `build_input` /
-    `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async` seams —
+    `input_type_name` / `input_module_path` seams, with `_resolver_module` /
+    `_resolver_entry` pointing the inherited `resolve_sync` at the serializer pipeline —
     the **exact** override set [`DjangoModelFormMutation`][glossary-djangomodelformmutation]
     uses in [`forms/sets.py`][forms-sets]). The serializer-flavor `_validate_meta`
     override: `Meta.serializer_class` is required and must be a DRF
@@ -508,9 +509,11 @@ live-first mandate, so the resolver's reachable lines are covered by a real
   - [ ] Package coverage: [`tests/rest_framework/test_sets.py`][test-rest-framework] —
     the `Meta` validation matrix (missing / wrong-type `serializer_class`, a plain
     `Serializer` with no model rejected, `ModelSerializer`-with-no-model,
-    `operation = "delete"` rejected, `serializer_class` accepted as a known key,
+    `operation = "delete"` rejected
+    (`tests/test_write_mixins.py::test_every_flavor_applies_the_shared_meta_rules`), `serializer_class` accepted as a known key,
     `fields` + `exclude` both set, unknown key), registration, finalizer binding (the
-    `bind_mutations()` path), the no-registered-primary-type error, and the model-flavor
+    `bind_mutations()` path), the no-registered-primary-type error
+    (`tests/test_write_mixins.py::test_every_flavor_without_a_registered_primary_type_fails_finalize`), and the model-flavor
     seam defaults.
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
     `_validate_meta` reuses `write_mixins.py::_validate_permission_classes`, the shared
@@ -565,7 +568,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     serializer-field-keyed `provided_data`, using a **dedicated serializer relation
     decoder** that mirrors the `038` form decoder (serializer-field-keyed, not the
     model-attr-keyed `036` decoder). **The generated input field exposes
-    exactly ONE strategy-dependent shape** (Decision 7): a `GlobalID` when the target primary
+    exactly ONE strategy-dependent shape** (Decision 7): `ID` (the raw GlobalID string) when the target primary
     [`DjangoType`][glossary-djangotype] is Relay-shaped, else the scalar of the column
     storing the target's primary key (a one-to-one key or parent-link chain followed to the
     column it references) — so
@@ -791,7 +794,8 @@ replaces.
 - **It composes the `036` foundation through the seams** `DjangoModelFormMutation`
   also overrides: [`mutations/sets.py`][mutations-sets] `DjangoMutation`'s
   [`_resolve_model(meta)`][spec-036] / `_validate_meta` / `build_input` /
-  `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async`, and rides
+  `input_type_name` / `input_module_path`, sets the `_resolver_module` /
+  `_resolver_entry` its inherited `resolve_sync` dispatches to, and rides
   `bind_mutations()`. [`mutations/fields.py`][mutations-fields]'s
   [`DjangoMutationField`][glossary-djangomutationfield] serves it unchanged (declaration-ledger
   target check, `resolve_sync` / `resolve_async` dispatch,
@@ -1044,7 +1048,7 @@ takes `ItemSerializerPartialInput` (all-optional); the resolver locates the row 
 on `id`, never an existence leak), then constructs
 `ItemSerializer(instance=<row>, data=provided, partial=True, context={"request": …})`.
 DRF's `partial=True` is the native partial-update mechanism (the `038` form flavor
-disables each omitted field so it cleans its stored value, because a bound Django form
+disables each omitted non-file field so it cleans its stored value, because a bound Django form
 re-validates the whole field set; a DRF serializer with `partial=True` validates only
 the provided fields). So changing only `name` preserves `category` / `description` /
 `isPrivate`, while a `UniqueTogetherValidator` still validates against the unchanged
@@ -1424,8 +1428,9 @@ the relation / file rows below are package extensions graphene lacks, not parity
   `MultipleChoiceField` (a list per element) stays `list[list[str]]`.
 - `PrimaryKeyRelatedField` → the target's id (`relation_single`), `many=True` /
   `ManyRelatedField` → `list[<id>]` (`relation_multi`); the generated field carries
-  **exactly one** id annotation, **strategy-dependent on the target** — the target primary
-  [`DjangoType`][glossary-djangotype]'s `GlobalID` when it is Relay-Node-shaped, else the
+  **exactly one** id annotation, **strategy-dependent on the target** — `ID` (the raw
+  GlobalID string) when the target primary [`DjangoType`][glossary-djangotype] is
+  Relay-Node-shaped, else the
   **scalar of the column storing the target's primary key** (a one-to-one key or
   parent-link chain followed to the column it references) — decided at the build site (a live request can only submit
   the one shape that annotation admits; "accepts both `GlobalID` and raw pk" is the shared
@@ -1532,7 +1537,7 @@ resolve through `source`": a **write-only `PrimaryKeyRelatedField` (or `many=Tru
 `queryset` is not a model column** and is consumed by a custom `create()` / `update()`.
 That field is *both* serializer-only *and* a relation, so the relation **target model is
 resolved from the DRF field's `queryset.model`** (not from a backing FK via `source`), and
-that target drives the id annotation (Relay `GlobalID` vs raw-pk scalar, the same
+that target drives the id annotation (`ID` for a Relay target vs a raw-pk scalar, the same
 strategy-dependent rule) and the decode-time visibility check through the target's primary
 `DjangoType.get_queryset`. The **declared serializer field name is preserved** in
 `provided_data` (DRF hands it to the custom `create()` / `update()`). So a relation field
@@ -1559,13 +1564,13 @@ refused like one over any relation column
 **visibility-scoped**: every related id is resolved through the target's primary
 [`DjangoType`][glossary-djangotype]'s [`get_queryset`][glossary-get_queryset-visibility-hook].
 A target model with **no registered primary `DjangoType`** cannot honor that promise — so a
-serializer relation field whose target lacks one is a **class-creation**
+serializer relation field whose target lacks one is a **finalize-time**
 [`ConfigurationError`][glossary-configurationerror] **naming the serializer field and the
 target model**, not a silent runtime fallback to `Model._default_manager` (which would write
 a hidden / unseeable row, overstating the visibility guarantee). This is **stricter than the
 shared [`utils/querysets.py`][utils-querysets]`::visible_related_object`
 helper**, which keeps a no-primary-type **default-manager fallback** for the form flavor:
-the serializer flavor opts into the stricter contract by **guarding at class creation**
+the serializer flavor opts into the stricter contract by **guarding at finalization**
 (so the no-primary path is unreachable at decode time), leaving the helper's form
 behavior as it is.
 
@@ -1750,7 +1755,7 @@ cross-family type-name claim at
 [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into
 one type, and two shapes fail any schema serving both with Strawberry's
 `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both
-mutations. `Meta.fields` / `Meta.exclude` / `Meta.optional_fields` are normalized +
+declarations. `Meta.fields` / `Meta.exclude` / `Meta.optional_fields` are normalized +
 fail-loud against the serializer's field set — a **bare string (including `"__all__"`)**, a
 duplicate, an unknown name, or an empty effective set raises
 [`ConfigurationError`][glossary-configurationerror]. A `set` / `frozenset` `Meta.fields` raises too, since its order is the generated input's field order and folds into the input type name; `Meta.exclude`, `Meta.optional_fields` and `Meta.injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`) accept one, stored sorted by `utils/canonical.py::canonical_sort_key` so the snapshot is the same under every `PYTHONHASHSEED` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch). There is **no `"__all__"`
@@ -2134,7 +2139,7 @@ The pipeline steps:
    handler (the walk stops at the driver error). So a helper's `IntegrityError("taken")`
    after its own check reads as the row's refusal, and on MySQL / Oracle a fallback's
    failure consumer code re-raises inside the row's handler (`raise err`,
-   `async_to_sync`) does too, as at the parent; a non-database exception raised
+   `async_to_sync`) does too; a non-database exception raised
    outside the handler's frame without `from` is not followed, and each exception is read
    once, so a chain that loops back on itself ends where it repeats. The innermost such save
    wins when saves nest, never a save the exception left through one of its own
@@ -2636,7 +2641,7 @@ held by the identity ratchet where a symbol is shared:
   [`mutations/fields.py`][mutations-fields]'s [`DjangoMutationField`][glossary-djangomutationfield]
   checks declaration-ledger membership, so the serializer base needs nothing
   serializer-specific there (Decision 5).
-- **No bespoke declaration registry / factory call.** `mutations/sets.py::make_declaration_registry`
+- **No bespoke declaration registry / factory call.** `write_mixins.py::make_declaration_registry`
   is a **shared factory** the model path itself instantiates (the model-less plain
   `DjangoFormMutation` instantiates the same factory over a second disjoint store), and a
   `DjangoMutation`-subclass serializer rides `register_mutation` / `bind_mutations()` — so
@@ -2648,7 +2653,7 @@ held by the identity ratchet where a symbol is shared:
 
 | Shared helper | Home | Serializer obligation | Pin |
 | --- | --- | --- | --- |
-| **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `pks_present(queryset, query_pks, key_attname=None) -> dict[object, object]` over `related_visibility_queryset_or_default(related_model, info, async_recourse)`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; `objects_present` answers the same rows as objects, which the form's M2M decode projects; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `utils/write_values.py::decode_visible_relation_ids`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at class creation (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
+| **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `pks_present(queryset, query_pks, key_attname=None) -> dict[object, object]` over `related_visibility_queryset_or_default(related_model, info, async_recourse)`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; `objects_present` answers the same rows as objects, which the form's M2M decode projects; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `utils/write_values.py::decode_visible_relation_ids`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at finalization (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), with its reject message in `write_mixins.py::require_operation`, reached from both flavors | Call `require_operation(..., allowed=NON_DELETE_WRITE_OPERATIONS)`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
 | **Shape-build cache** | a per-flavor module dict whose bound `clear` is registered through `register_subsystem_clear` (the model flavor's `_shape_build_cache`, the form flavor's `_form_shape_build_cache` and the serializer's cache are three instances), read through `utils/inputs.py::get_or_store_shape_build` | The `SerializerInputShape` descriptor identity is serializer-specific; only the dict-plus-clear shape and the lookup are shared | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 finalizer-reset checklist |
 | **Converter dispatch skeleton** | `convert_with_mro` and `make_kind_converter` in `utils/converters.py`, with the shared conversion base `FieldConversionBase` and `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]. [`forms/converter.py`][forms-converter] shares the dispatcher. | `convert_serializer_field` validates the selected registry converter's return. The dispatcher raises on a miss in either flavor. | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
@@ -2791,7 +2796,7 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
 | --- | --- | --- |
 | **0 — dependency gate** | [`pyproject.toml`][pyproject] (`djangorestframework>=3.17.0` in `[dependency-groups].dev`, NOT `[project].dependencies`) + `uv.lock` | precondition: the pinned DRF floor imports + runs warning-free across the [`django.yml`][django-workflow] matrix under `-W error` |
 | 1 — serializer-field converter + reverse map + the two serializer-derived inputs | [`rest_framework/serializer_converter.py`][rf-converter] (`convert_serializer_field` fail-loud MRO dispatch, the ten-axis `utils/inputs.py::InputFieldSpec` reverse map, renamed-field `source` resolution + id-like-suffix rule), [`rest_framework/inputs.py`][rf-inputs] (`<Serializer>Input` + `<Serializer>PartialInput` from the `get_serializer_for_schema()` field set, `SerializerInputShape` descriptor identity, `guard_create_required_serializer_fields`, `read_only` / `optional_fields` handling, narrowing fail-loud), [`rest_framework/__init__.py`][rf-init] (DRF soft-import guard), and the shared homes ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)) `utils/converters.py` + [`utils/inputs.py`][utils-inputs] (`InputFieldSpec` / `make_input_namespace` / `get_or_store_shape_build`) | [`tests/rest_framework/test_converter.py`][test-rest-framework] + [`tests/rest_framework/test_inputs.py`][test-rest-framework] — every serializer-field class, id mapping, `Upload`, the reverse-map + `kind` flag, renamed-`source` + id-like-suffix + dotted-`source` raise, custom-field raise, schema-hook (kwargs-serializer reject + override), `read_only` dropped, `optional_fields` (+ `"__all__"` reject), descriptor identity (optional_fields / hook-vary → distinct names), create-required guard (explicit-injection subtraction, per-declaration), collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set |
-| 2 — the base class + `Meta` validation + the bind + the export guard | [`rest_framework/sets.py`][rf-sets] (`SerializerMutation` subclassing `DjangoMutation`, the `_validate_meta` / `_resolve_model` / `build_input` / `input_type_name` / `input_module_path` / `resolve_*` overrides, the consumer hooks), [`rest_framework/inputs.py`][rf-inputs] (`clear_serializer_input_namespace()` registered through `register_subsystem_clear`), [`__init__.py`][init] (guarded `SerializerMutation` export via root `__getattr__`), and the shared homes in [`write_mixins.py`][write-mixins] / `mutations/operations.py` / [`utils/inputs.py`][utils-inputs] (`NON_DELETE_WRITE_OPERATIONS` / `build_and_stash_input` / `reject_unknown_meta_keys`) | [`tests/rest_framework/test_sets.py`][test-rest-framework] — `Meta` matrix incl. `delete`-rejected + plain-`Serializer`-rejected + no-model + `permission_classes` kept, bind, retry-idempotence, no-primary error, model-flavor seam defaults; [`tests/rest_framework/test_soft_dependency.py`][test-rest-framework] — the DRF-absent guard |
+| 2 — the base class + `Meta` validation + the bind + the export guard | [`rest_framework/sets.py`][rf-sets] (`SerializerMutation` subclassing `DjangoMutation`, the `_validate_meta` / `_resolve_model` / `build_input` / `input_type_name` / `input_module_path` overrides, the `_resolver_module` / `_resolver_entry` pair, the consumer hooks), [`rest_framework/inputs.py`][rf-inputs] (`clear_serializer_input_namespace()` registered through `register_subsystem_clear`), [`__init__.py`][init] (guarded `SerializerMutation` export via root `__getattr__`), and the shared homes in [`write_mixins.py`][write-mixins] / `mutations/operations.py` / [`utils/inputs.py`][utils-inputs] (`NON_DELETE_WRITE_OPERATIONS` / `build_and_stash_input` / `reject_unknown_meta_keys`) | [`tests/rest_framework/test_sets.py`][test-rest-framework] + `tests/test_write_mixins.py` — `Meta` matrix incl. `delete`-rejected + plain-`Serializer`-rejected + no-model + `permission_classes` kept, bind, retry-idempotence, no-primary error, model-flavor seam defaults; [`tests/rest_framework/test_soft_dependency.py`][test-rest-framework] — the DRF-absent guard |
 | 3 — resolver pipeline **+ products live surface** | [`rest_framework/resolvers.py`][rf-resolvers] (visibility-on-every-branch relation decoder, `partial=True` update, value-preserving save, sync/async pipeline over `run_write_pipeline_sync`), [`rest_framework/hook_context.py`][rf-hook-context], [`examples/fakeshop/apps/products/serializers.py`][products-serializers] (`ItemSerializer` + `RenamedRelationItemSerializer`), [`products/schema.py`][products-schema] (serializer mutations), and the shared homes [`mutations/resolvers.py`][mutations-resolvers] (`run_write_pipeline_sync`) + [`utils/querysets.py`][utils-querysets] (`visible_related_object`) | **Primary: [`test_products_api.py`][test-products-api]** (live `/graphql/` — create/update, field + `"__all__"` envelopes, `categoryId` reverse-map write, partial-update + unique-together, hidden update row, write-auth, hidden-relation `FieldError`, authorize-before-decode, multipart `Upload`, request-context, G2 query shape). **Internals-only: [`tests/rest_framework/test_resolvers.py`][test-rest-framework]** (recursive-flattener shapes, raw-pk/non-Relay + many-relation decode, call-once save, write-time `IntegrityError` + save-time `ValidationError`, sync/async + `SyncMisuseError`, hermetic kwargs seams) + [`tests/mutations/test_fields.py`][test-mutations] |
 | 4 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
@@ -2831,17 +2836,17 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   `provided_data`. A single `PrimaryKeyRelatedField` over a `GenericForeignKey`, which names
   no target model, takes its target from `field.queryset.model` the same way. A relation
   field with **neither** a resolvable backing column **nor** a concrete `queryset.model` is
-  a class-creation
+  a finalize-time
   [`ConfigurationError`][glossary-configurationerror]
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)).
 - **Relation target with no registered primary `DjangoType`.** A serializer relation
   field whose target model (from the backing FK or `field.queryset.model`) has **no
-  registered primary [`DjangoType`][glossary-djangotype]** is a **class-creation**
+  registered primary [`DjangoType`][glossary-djangotype]** is a **finalize-time**
   [`ConfigurationError`][glossary-configurationerror] naming the serializer field and the
   target model — **not** a silent runtime fallback to the model's default manager (which
   would write a hidden / unseeable row, breaking the visibility-scoped decode promise). This
   is stricter than the shared `visible_related_object` helper's form fallback; the
-  serializer opts in by guarding at class creation
+  serializer opts in by guarding at finalization
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)).
 - **Renamed serializer fields (`source`).** A field declared as
   `category_pk = PrimaryKeyRelatedField(source="category", …)` or
@@ -3291,7 +3296,7 @@ same transport, different app.
     with no backing column **and** no concrete `queryset.model` raises
     [`ConfigurationError`][glossary-configurationerror]; a
     relation whose **target model has no registered primary `DjangoType`** raises a
-    class-creation [`ConfigurationError`][glossary-configurationerror] naming the field and
+    finalize-time [`ConfigurationError`][glossary-configurationerror] naming the field and
     target model rather than falling back to the default manager.
   - `test_inputs.py` — the two generated inputs (`<Serializer>Input` with
     `field.required` requiredness for create; `<Serializer>PartialInput` all-optional);
@@ -3353,14 +3358,16 @@ same transport, different app.
     **accepted** (read-only is dropped from the input).
   - `test_sets.py` — the `Meta` validation matrix (missing `serializer_class`; a
     non-`Serializer`; a plain `Serializer` (no model) rejected; a `ModelSerializer`
-    with no `Meta.model`; `operation = "delete"` rejected; `serializer_class` a known
+    with no `Meta.model`; `operation = "delete"` rejected
+    (`tests/test_write_mixins.py::test_every_flavor_applies_the_shared_meta_rules`); `serializer_class` a known
     key; `permission_classes` a known key (inherited write-auth seam); `fields` +
     `exclude` both set; unknown key); registration; phase-2.5 binding via
     `bind_mutations()`; **retry-idempotence** — serializer input materialization
     succeeds, a **later type fails finalization**, the missing type is registered, and a
     second `finalize_django_types()` succeeds with no stale serializer-input attributes
     (proving `clear_serializer_input_namespace()` runs in the pre-bind reset block, not
-    a per-pass clear); the no-registered-primary-type error; a lone relation bound to its
+    a per-pass clear); the no-registered-primary-type error
+    (`tests/test_write_mixins.py::test_every_flavor_without_a_registered_primary_type_fails_finalize`); a lone relation bound to its
     `attname` failing the bind for create, update, a `Meta.injected_fields` entry and an
     opted-in nested child alike, and a lone key relation bound to the `pk` alias failing it
     for create, a `Meta.injected_fields` entry and an opted-in nested child; the model-flavor
@@ -3560,7 +3567,8 @@ The completion contract.
 3. [`rest_framework/sets.py`][rf-sets] ships `SerializerMutation` subclassing
    [`DjangoMutation`][glossary-djangomutation] (overriding [`_resolve_model`][spec-036]
    → `Meta.serializer_class.Meta.model` plus the `_validate_meta` / `build_input` /
-   `input_type_name` / `input_module_path` / `resolve_*` seams). The serializer-flavor
+   `input_type_name` / `input_module_path` seams, with `_resolver_module` /
+   `_resolver_entry` pointing the inherited `resolve_sync` at the serializer pipeline). The serializer-flavor
    `_validate_meta` enforces the matrix (missing `serializer_class`; a non-`Serializer`;
    a plain `Serializer` (no model) rejected; `ModelSerializer`-with-no-model;
    `operation = "delete"` rejected; mutually exclusive / normalized / fail-loud
@@ -3599,7 +3607,7 @@ The completion contract.
    `create` authorizes the raw payload with `instance=None`, `update` authorizes the
    located instance). Decode then produces a serializer-field-keyed `provided_data` via
    the **dedicated serializer relation decoder**: the **generated input field exposes one
-   strategy-dependent shape** (the target's `GlobalID` if Relay-shaped, else its raw-pk
+   strategy-dependent shape** (`ID`, the raw GlobalID string, if the target is Relay-shaped, else its raw-pk
    scalar; the shared decoder helper accepts both only for reused / package-only
    branches), each id type-checked against the target model (resolved from the backing FK via the
    serializer field's `source`, **or `field.queryset.model` for a serializer-only

@@ -30637,9 +30637,9 @@ def test_form_update_of_a_row_deleted_after_authorization_is_conflict_over_http(
 # book's shelf, the printing's edition, the profile's patron, the shelf's branch), so the
 # decode or validation that ran after it fails on a row that no longer exists: the form
 # cleaning an omitted many-to-many's initial read from the database (now empty) or an omitted
-# relation's stored key, ``full_clean`` validating the stored shelf as a co-member of a unique
-# constraint, the relation lookup of an id the input names. Every one answers ``conflict``
-# on ``id`` instead of the field error, after probing the located row.
+# relation's stored key, the relation lookup of an id the input names. A model update leaving
+# ``shelf`` out passes validation, and its ``UPDATE`` finds no row. Every one answers
+# ``conflict`` on ``id``, after probing the located row.
 
 
 def _rereads(table: str) -> list[str]:

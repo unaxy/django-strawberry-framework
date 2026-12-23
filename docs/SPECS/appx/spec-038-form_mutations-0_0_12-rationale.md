@@ -105,9 +105,9 @@ matches [`DjangoMutation`][glossary-djangomutation]'s placement.
 - **A separate `DjangoFormMutationField`.** Rejected: a second exposure idiom for the
   same job once the seams exist.
 - **An `issubclass(DjangoMutation)` target check.** Rejected: the plain form is not a
-  `DjangoMutation`, and importing the form bases into
-  [`mutations/fields.py`][mutations-fields] would close a load cycle; a check on the
-  target's own validated `Meta` accepts every flavor.
+  `DjangoMutation`; the check in [`mutations/fields.py`][mutations-fields] reads the
+  target's own validated `Meta` and its declaration-ledger entry, so it accepts every
+  flavor.
 - **Exposing only from `django_strawberry_framework.forms`.** Rejected: the bases are
   used in schema modules alongside root-exported types, exactly as
   [`DjangoMutation`][glossary-djangomutation] is root-exported.
@@ -163,7 +163,9 @@ The form — not the model — is the validation and field contract a form-mutat
 consumer chose; a plain `Form` can declare fields with no model column (a
 `confirm_email`, a `captcha`), which the model-column `036` generator cannot express.
 Deriving from `form_class.base_fields` (the stable class-level field set) is the only
-correct source, and it is what graphene-django's `fields_for_form` does. Reusing the
+correct source; graphene-django instead instantiates `form_class()` and its
+`fields_for_form` walks that instance's `fields`, which fails for a form whose
+`__init__` requires arguments. Reusing the
 read-side converters where types overlap keeps the wire contract symmetric without
 duplicating the scalar table.
 
@@ -199,7 +201,7 @@ composition `036` proves.
   rides.
 - **Graphene-style full update** (dropping `PartialInput` and requiring every
   form-required field on update). Rejected for cross-flavor consistency with the
-  model-driven `DjangoMutation.update`: disabling each omitted field, so it cleans the
+  model-driven `DjangoMutation.update`: disabling each omitted non-file field, so it cleans the
   located instance's value, gives partial semantics while the bound `ModelForm` still
   validates the whole set.
 - **One `form.save()` (commit=True) as the update write.** Rejected: `form.save()`

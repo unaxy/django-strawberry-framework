@@ -21,7 +21,7 @@ Spec: [Decision 2 — Card-scope boundary: the mutation foundation ships; the fl
 
 ### Justification
 
-The card is XL and the form / serializer / upload flavors are separately carded with their own `0.0.12` / `0.0.13` / `0.0.11` targets; pulling any forward would bloat the slice exactly as [`START.md`][start]'s scope-creep advice warns. The base + envelope + model-driven operations are the irreducible foundation the flavors all subclass.
+The card is XL and the form / serializer / upload flavors are separately carded with their own `0.0.12` / `0.0.13` / `0.0.11` targets; pulling any forward would bloat the slice exactly as [`START.md`][start]'s scope-creep advice warns. The base + envelope + model-driven operations are the irreducible foundation the flavors build on.
 
 ### Alternatives considered (and rejected)
 
@@ -76,11 +76,11 @@ Spec: [Decision 6 — Auto-generated `Input` / `PartialInput` types][spec-036-d6
 
 ### Justification
 
-Input generation is the card's headline parity item ([`GOAL.md`][goal] success-criterion 6); reusing the read-side converters gives read and write one wire contract; the stable-naming + materialize-before-`Schema` discipline is the proven set-family lifecycle ([Decision 12](#decision-12--finalization-seam-register-at-class-creation-bind-at-phase-25-no-deferred_meta_keys-change)). Type identity is the complete shape rather than the model because GraphQL type names are schema-global: a narrowed input that claimed the bare `<Model>Input` name could leak a field one mutation meant to exclude, or make another mutation too narrow (AR-H1 / AR-M6). A relation override is type-locked because re-declaring a `GlobalID` relation as a raw `int` would route the value down the raw-pk path, past the relation type-check and visibility confirmation.
+Input generation is the card's headline parity item ([`GOAL.md`][goal] success-criterion 6); reusing the read-side converters gives read and write one wire contract; the stable-naming + materialize-before-`Schema` discipline is the proven set-family lifecycle ([Decision 12](#decision-12--finalization-seam-register-at-class-creation-bind-at-phase-25-no-deferred_meta_keys-change)). Type identity is the complete shape rather than the model because GraphQL type names are schema-global: a narrowed input that claimed the bare `<Model>Input` name could leak a field one mutation meant to exclude, or make another mutation too narrow (AR-H1 / AR-M6). A relation override to a Relay target is type-locked because the decode reads the raw `ID` string in the generated container shape: an `int` core cannot carry that string, a `relay.GlobalID` core turns a malformed id into a top-level argument error instead of the relation `FieldError`, and a different list depth makes the decode refuse every id.
 
 ### Alternatives considered (and rejected)
 
-- **A single `Input` with all-optional fields for both create and update.** Rejected: it loses the create-required contract (a missing required field would only fail at `full_clean()`, not at the GraphQL layer); upstream and graphene-django both keep the required/partial split.
+- **A single `Input` with all-optional fields for both create and update.** Rejected: it loses the create-required contract (a missing required field would only fail at `full_clean()`, not at the GraphQL layer); `strawberry-graphql-django` keeps the required/partial split.
 - **A blanket "every editable field required" create rule.** Rejected: it would force `description` / `isPrivate` required on products and on [`GOAL.md`][goal]'s `Galaxy` / `CelestialBody` models (the same `blank=True, default=""` / `default=False` shape), diverging from DRF and strawberry-django.
 - **FK input as the nested object (strawberry-django's `ParsedObject` connect/create).** Rejected: nested writes are out of scope ([Out of scope][spec-036-out-of-scope]); `<field>_id` is the minimal, unambiguous shape.
 - **Reuse the `DjangoType` output type as the input.** Rejected: GraphQL forbids an output type in input position; the input is a distinct `@strawberry.input` type with id-shaped relations.

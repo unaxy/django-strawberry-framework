@@ -102,7 +102,9 @@ pins no input name and follows the config.
 - Configurable logic keys (`FILTER_KEY` / `AND_KEY` / `OR_KEY` / `NOT_KEY`): card
   [`TODO-BETA-072-0.1.7`][kanban].
 - Renaming generated input TYPES. Type names stay the package's own grammar
-  (`generated_input_type_name`, `name_set_input_type_name`), which no converter rewrites.
+  (`generated_input_type_name`, `name_set_input_type_name`), which neither `auto_camel_case` nor a
+  converter's field-name rule rewrites; a converter overriding `from_input_object`, `from_object`
+  or `from_type` can rename them.
 - An injective naming seam. Strawberry's converter has none, and the package adds none
   ([Decision 6](#decision-6--no-converter-wrapper)).
 
@@ -136,11 +138,10 @@ underscore before a digit is dropped (`isbn_13` -> `isbn13`, `x_1_y` -> `x1Y`); 
 marker the caser put before a segment following a one-letter or upper-case one is gone
 (`a_b_c` -> `aBC`, `URL_name` -> `URLName`, `API_key` -> `APIKey`); a leading underscore is
 dropped (`_legacy_id` -> `LegacyId`). Every other default-config name is unchanged. On
-fakeshop that is 31 input fields, all at digit boundaries (`isbn_13` -> `isbn13`, `address_2`
--> `address2`), and one hashed serializer input type, which renames because its shape token
-hashes the predicted name
-(`PatronProfileSerializerAddress_u2b828be281257a1c0Favorite_ugenre982b97c775a8d68dPartialInput`
--> `PatronProfileSerializerAddress_u235621b729422e33eFavorite_ugenre982b97c775a8d68dPartialInput`).
+fakeshop every such input field sits at a digit boundary (`isbn_13` -> `isbn13`, `address_2`
+-> `address2`), and one hashed serializer input type renames with them, because its shape token
+hashes the predicted name (published as
+`PatronProfileSerializerAddress_u235621b729422e33eFavorite_ugenreb2e07e157533a564PartialInput`).
 
 **Alternative rejected**: keep the pins as a wire contract. That keeps the default SDL
 byte-for-byte, but leaves every snake-case schema mixing two conventions and every
@@ -155,7 +156,7 @@ keyword (`from`) escapes the same way in
 `django_strawberry_framework/filters/inputs.py::lookup_leaf_names`. These spellings hold under the
 default config and under `auto_camel_case=False`. A converter that overrides
 `get_graphql_name` respells an explicit name too (`IN`, `OR` under one that upper-cases every
-name), and a filter under it still decodes: graphql-core coerces each published name to the
+name), and a filter under it still decodes: Strawberry maps each published name to the
 input dataclass's Python attr, the decode reads only those attrs, and
 `django_strawberry_framework/filters/sets.py::FilterSet._normalize_input` writes the literal
 django-filter form keys the lookup table records
@@ -309,9 +310,11 @@ triplet, the release-status flips and the `CHANGELOG.md` entry. This card's chan
   (`published_input_specs` returns the bind tuple).
 - **One class, several schemas.** The same input class served by a default schema and a
   snake-case schema publishes under each schema's names, and each request reads its own.
-- **Type names** never follow the converter: `generated_input_type_name` and
-  `name_set_input_type_name` stay the package grammar, so a hashed serializer type (Decision 1's
-  fakeshop one) is the only kind of type that renames.
+- **Type names** do not follow the field-naming rule: `generated_input_type_name` and
+  `name_set_input_type_name` stay the package grammar, which only a converter overriding
+  `from_input_object`, `from_object` or `from_type` renames, so a hashed serializer type
+  (Decision 1's fakeshop one) is the only kind of type Decision 1's default-config wire change
+  renames.
 
 ## Test plan
 
@@ -375,7 +378,7 @@ Package tier (lines no real query reaches):
 ## Risks and open questions
 
 - **Wire break for default-config consumers at digit boundaries.** Accepted: the rename makes
-  each input field match its output field. The `0.0.15` release notes name the 31 fakeshop
+  each input field match its output field. The `0.0.15` release notes name the fakeshop
   fields' shape and the hashed serializer type.
 - **Answered: per schema or per class?** Names resolve per schema at build, never per class
   (Decision 3); the open question the card carried is closed.
