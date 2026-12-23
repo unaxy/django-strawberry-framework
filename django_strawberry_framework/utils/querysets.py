@@ -108,6 +108,7 @@ from ._narrowing import (
     require,
 )
 from ._queryset_private import (
+    WINDOW_ATTR_PREFIX,
     clone_without_known_related_objects,
     mark_scoped,
     queryset_db,
@@ -1870,6 +1871,10 @@ def _with_prefetch_children_served(
     is the ``table`` defect and a shape the rewrite would change is ``combined``; an
     uncombined child that filters by a window function's value is ``prefetch`` too.
     ``queryset`` is returned as it is when no child below it changed.
+
+    The pages the optimizer planned below a relation are left out: Django's prefetch
+    cache keeps them on the relation's queryset (``patron.loans.all()``), and a read
+    that starts from it selects its own pages.
     """
     rewritten: list[PrefetchLookup] = []
     changed = False
@@ -1878,6 +1883,9 @@ def _with_prefetch_children_served(
         child = None if is_str(lookup) else lookup.queryset
         if is_str(lookup) or child is None:
             rewritten.append(lookup)
+            continue
+        if (lookup.to_attr or "").startswith(WINDOW_ATTR_PREFIX):
+            changed = True
             continue
         path = lookup.prefetch_through
         target = _prefetch_relation_target_or_none(parent, path)

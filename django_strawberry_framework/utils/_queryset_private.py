@@ -52,6 +52,11 @@ else:
 _QuerySetT = TypeVar("_QuerySetT", bound="models.QuerySet[models.Model, object]")
 
 
+#: Opens every attribute a planned relation connection's page lands on
+#: (``utils/connections.py::relation_connection_to_attr``); the package reserves it.
+WINDOW_ATTR_PREFIX = "_dst_"
+
+
 def queryset_db(queryset: models.QuerySet[models.Model, object]) -> str | None:
     """Return the alias ``using()`` pinned, or ``None`` when the router decides."""
     # basedpyright: django-stubs omits QuerySet._db, reported as an unknown attribute

@@ -56,6 +56,7 @@ from strawberry.schema.config import StrawberryConfig
 from django_strawberry_framework.exceptions import DjangoStrawberryFrameworkError, OptimizerError
 from django_strawberry_framework.resource_policy import effective_bound, policy_from_info
 
+from ._queryset_private import WINDOW_ATTR_PREFIX
 from .errors import PAGINATION_INVALID_ERROR_CODE, coded_error_extensions
 from .input_values import is_inactive_value
 from .typing import published_argument_wire_name, schema_config_from_info
@@ -240,10 +241,10 @@ def has_connection_sidecar_kwargs(kwargs: Mapping[str, object]) -> bool:
 def relation_connection_to_attr(relation_field_name: str, response_key: str | None = None) -> str:
     """Return the package-reserved ``to_attr`` a relation connection window lands on.
 
-    The one owner of the ``_dst_<field>..._connection`` attribute grammar, which
-    the planner writes (the ``Prefetch`` ``to_attr``) and the resolver reads back
-    (its window probe), so the two cannot spell it apart. With no
-    ``response_key`` it returns the shared ``_dst_<field>_connection``; with one
+    The one owner of the ``_dst_<field>..._connection`` attribute grammar. The
+    planner names each window with it (``optimizer/plans.py::OptimizationPlan.name_window``,
+    which numbers a name another window holds) and publishes the name, which the
+    resolver reads back. With no ``response_key`` it returns the shared ``_dst_<field>_connection``; with one
     (a divergent-alias window) it returns ``_dst_<field>$<key>_connection``,
     escaping the key's underscores to ``$``. ``$`` is the delimiter because
     Django splits ``prefetch_to`` on ``LOOKUP_SEP``, so a ``__`` in a ``to_attr``
@@ -258,9 +259,9 @@ def relation_connection_to_attr(relation_field_name: str, response_key: str | No
         else relation_field_name
     )
     if response_key is None:
-        return f"_dst_{field}_connection"
+        return f"{WINDOW_ATTR_PREFIX}{field}_connection"
     escaped_key = response_key.replace("_", "$")
-    return f"_dst_{field}${escaped_key}_connection"
+    return f"{WINDOW_ATTR_PREFIX}{field}${escaped_key}_connection"
 
 
 class FetchMode(Enum):
@@ -300,6 +301,14 @@ class FetchMode(Enum):
     PROBED = "probed"
     CONSTANT_FALSE = "constant_false"
     NONE = "none"
+
+    def answers(self, other: FetchMode) -> bool:
+        """Whether a window fetched in this mode answers a page of the same window needing ``other``.
+
+        A count answers every observer, and a page observing nothing is answered by any
+        fetch. One window is never both ``PROBED`` and ``CONSTANT_FALSE``: its shape decides.
+        """
+        return other in (self, FetchMode.NONE) or self is FetchMode.COUNTED
 
 
 def _is_probe_shape(*, limit: int | None, reverse: bool) -> bool:

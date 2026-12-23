@@ -8,6 +8,7 @@ private fallback callbacks and original exception types that wire JSON cannot sh
 
 import copy
 import inspect
+from dataclasses import replace
 from types import SimpleNamespace, new_class
 from typing import cast, get_args
 
@@ -19,7 +20,6 @@ from asgiref.sync import sync_to_async
 from django.db import models as djmodels
 from django.db.models.manager import Manager
 from django.http import HttpRequest
-from graphql.pyutils import Path
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.relay.utils import from_base64, to_base64
@@ -35,7 +35,6 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.connection import (
     DjangoConnection,
-    _build_relation_connection_resolver,
     _build_windowed_fallback,
     _connection_type_for,
     _consume_window,
@@ -54,6 +53,7 @@ from django_strawberry_framework.optimizer._context import (
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     PlannedWindow,
+    WindowFetch,
     resolver_key,
     runtime_path_from_info,
 )
@@ -67,6 +67,7 @@ from django_strawberry_framework.types.resolvers import _check_n1
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.connections import (
     ConnectionWindowBounds,
+    FetchMode,
     PaginationArgumentError,
     UnwindowableConnection,
 )
@@ -210,29 +211,6 @@ def test_generated_name_graphql_collision_publishes_both_without_auto_camel_case
 
     assert "itemsConnection: String!" in sdl
     assert "items_connection(" in sdl
-
-
-def test_the_relation_connection_resolver_refuses_a_list_index_as_its_response_key() -> None:
-    """The synthesized resolver keys its window by the field's response key, never an index.
-
-    graphql-core keys only list items by ``int``; a field's own path segment is
-    always its ``str`` response key, so an ``int`` there is a forged info, refused
-    before any window probe reads it.
-    """
-    item_type = _make_type("ItemType", Item, ("id", "name", "category"))
-    category_type = _make_type("CategoryType", Category, ("id", "name", "items"))
-    item_definition = registry.get_definition(item_type)
-    assert item_definition is not None
-    resolve = _build_relation_connection_resolver(
-        item_type,
-        "items",
-        "items",
-        category_type,
-        item_definition,
-    )
-    info = make_info(field_name="itemsConnection", path=Path(None, 0, None))
-    with pytest.raises(TypeError, match="expected an instance of str, got int"):
-        _ = resolve(Category(name="c"), info=info)
 
 
 # =============================================================================
@@ -617,13 +595,12 @@ def test_windowed_fast_path_constructs_no_fallback_queryset(
 
 
 @pytest.mark.django_db
-def test_divergent_alias_per_key_window_preferred_over_shared() -> None:
-    """Rows under the per-key attr serve the alias even when the shared attr exists.
+def test_a_connection_reads_only_the_attributes_its_window_names() -> None:
+    """Rows under another window's attribute never serve the field, whatever it is called.
 
-    The resolver probes ``_dst_books$<key>_connection`` FIRST and only falls
-    back to the shared ``_dst_books_connection``; planting DIFFERENT
-    annotated rows under each proves the routing order (a desync here would
-    silently serve another alias's window).
+    The resolver reads ``PlannedWindow.to_attrs`` of the window published under its own
+    key; planting DIFFERENT annotated rows under another attribute of the relation
+    proves the routing (a desync here would silently serve another field's window).
     """
     _seed_library_books(["a", "b", "c"])
     _make_type("BookType", Book, ("id", "title"))
@@ -663,7 +640,17 @@ def test_divergent_alias_per_key_window_preferred_over_shared() -> None:
     scope = begin_execution_frame({}, nested=False)
     try:
         publish_planned_windows(
-            {resolver_key(genre_type, "books", ("objs", "x")): _FIRST_TWO_WINDOW},
+            {
+                resolver_key(genre_type, "books", ("objs", "x")): replace(
+                    _FIRST_TWO_WINDOW,
+                    page=WindowFetch(
+                        "_dst_books$x_connection",
+                        FetchMode.COUNTED,
+                        frozenset(),
+                        Book.objects.none(),
+                    ),
+                ),
+            },
         )
         result = schema.execute_sync(
             "{ objs { x: booksConnection(first: 2) { edges { node { title } } } } }",
@@ -673,7 +660,7 @@ def test_divergent_alias_per_key_window_preferred_over_shared() -> None:
     assert result.errors is None, result.errors
     assert result.data is not None
     titles = [json_at(e, "node", "title") for e in json_list(result.data, "objs", 0, "x", "edges")]
-    assert titles == ["b"]  # the per-key window, not the shared ["a", "c"]
+    assert titles == ["b"]  # its own window, not the other ["a", "c"]
 
 
 def _page_info(

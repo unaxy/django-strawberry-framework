@@ -316,7 +316,12 @@ its source rows, which differ by surface, it is refused rather than rewritten. A
 combinator is checked as a combinator (its outer `where` is an unread copy of
 branch 0's), so a windowed branch is served with the union; a sliced windowed query
 is `sliced` where that check runs; a windowed `Prefetch` child is the `prefetch`
-defect; a window annotation the query selects but never compares is served.
+defect; a window annotation the query selects but never compares is served. A page
+the optimizer planned below a relation (a `Prefetch` under the reserved `_dst_`
+`to_attr`) is left out instead: Django's prefetch cache keeps the lookups that loaded
+a relation on its queryset, so a field that starts from the loaded relation (a
+connection resolved per parent, a consumer resolver returning `patron.loans.all()`)
+hands them to the seal, and that read selects its own pages.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"is_sliced" (slice /

@@ -775,7 +775,10 @@ def _build_prefetch_child_queryset_from_base(
     one-to-one passes it: Django points those rows back at the parent rows whatever they
     loaded. Any other child keeps its lookups, which then load whole rows of their own.
     """
-    child_plan = OptimizationPlan(introduce_projection=parent_plan.introduce_projection)
+    child_plan = OptimizationPlan(
+        introduce_projection=parent_plan.introduce_projection,
+        window_fetches=parent_plan.window_fetches,
+    )
     _walk_selections(
         sel.selections,
         require(relation_field.related_model, is_model_class),
@@ -1318,6 +1321,7 @@ def _plan_connection_relation(
         type_cls=type_cls,
         model=model,
         introduce_projection=plan.introduce_projection,
+        window_fetches=plan.window_fetches,
         build_child_queryset=_build_connection_child_queryset,
         build_prefetch_child_queryset_from_base=_build_prefetch_child_queryset_from_base,
     )

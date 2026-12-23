@@ -44,6 +44,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Mapping, MutableSequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 from django.core.exceptions import EmptyResultSet, FieldDoesNotExist, FieldError
@@ -54,6 +55,7 @@ from django.db.models.functions import Random, RowNumber
 from django.db.models.query_utils import select_related_descend
 from django.db.models.sql.where import WhereNode
 from graphql.pyutils import Path
+from typing_extensions import override
 
 from django_strawberry_framework.exceptions import OptimizerError
 from django_strawberry_framework.keyset import (
@@ -73,6 +75,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils._queryset_private import queryset_prefetch_lookups
 from django_strawberry_framework.utils.connections import (
+    FetchMode,
     assert_window_fetch_mode,
     window_range_plan,
 )
@@ -237,8 +240,49 @@ class PrefetchSeal:
 
 
 @dataclass(frozen=True)
+class WindowFetch:
+    """One fetch of a relation connection's window: the attribute it fills, and with what.
+
+    ``mode`` is what its rows answer beside themselves (``hasNextPage``, a count), ``loads``
+    what a page reads off them: ``row_loads`` of ``child_queryset`` less the columns that
+    attach a row to its parent, which every window loads; nothing for a page that selects
+    no node, or holds none.
+    """
+
+    to_attr: str
+    mode: FetchMode
+    loads: frozenset[str]
+    child_queryset: QuerySet[models.Model] = field(repr=False, compare=False)
+
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        """Leave out the child queryset, which pickling would run and only planning reads."""
+        return WindowFetch, (
+            self.to_attr,
+            self.mode,
+            self.loads,
+            None,
+        )
+
+    def covers(self, page: WindowFetch) -> bool:
+        """Whether this fetch serves ``page`` of the same window with nothing left to query.
+
+        Rows that defer nothing (``all but []``) hold every column of their level.
+        """
+        return self.mode.answers(page.mode) and all(
+            " ".join((*load.split()[:-1], "all but []")) in self.loads
+            for load in page.loads - self.loads
+        )
+
+    def batches(self) -> set[str]:
+        """Return the prefetches below its rows, each a query wherever this fetch runs."""
+        loads = row_loads(self.child_queryset)
+        return {load for load in loads if load.split()[-2:-1] == ["prefetch"]}
+
+
+@dataclass(frozen=True)
 class PlannedWindow:
-    """What one planned connection window was fetched under.
+    """What one planned connection window is fetched under, and where its rows land.
 
     ``bounds`` is the window's ``(offset, limit, reverse)`` slice from
     ``utils/connections.py::derive_connection_window_bounds`` (or its keyset
@@ -247,11 +291,27 @@ class PlannedWindow:
     one. The relation-connection resolver derives its own bounds from the
     arguments it receives and serves the window only when they equal
     ``bounds``, so a window fetched under other arguments never reaches the
-    page (``connection.py::_consume_window``).
+    page (``connection.py::_consume_window``). ``page`` is what this selection needs,
+    under the attribute its fetch fills; ``fetches`` is every fetch of the window in the
+    root plan (``OptimizationPlan.name_window``).
     """
 
     bounds: ConnectionWindowBounds
     cursor_state: CursorState | None
+    page: WindowFetch | None = None
+    fetches: Sequence[WindowFetch] = field(default=(), compare=False)
+
+    @cached_property
+    def to_attrs(self) -> tuple[str, ...]:
+        """The attributes a parent row may hold this page's rows under, its own fetch's first.
+
+        A row two paths lead to holds what one of them loaded, so where the page's own
+        fetch did not run, another that covers it serves it.
+        """
+        page = self.page
+        if page is None:
+            return ()
+        return (page.to_attr, *(fetch.to_attr for fetch in self.fetches if fetch.covers(page)))
 
 
 @dataclass
@@ -347,6 +407,11 @@ class OptimizationPlan:
     which serves the window only under the bounds it was fetched with and
     mints the page's cursors under the same vocabulary. Resolver metadata
     (merged like ``planned_resolver_keys``), excluded from ``is_empty``.
+    """
+    window_fetches: dict[object, list[WindowFetch]] = field(default_factory=dict)
+    """The fetches of each relation connection window planned (``name_window``).
+
+    One mapping for the whole root plan: every child plan is built with its parent's.
     """
 
     finalized_fk_id_elisions: frozenset[str] | None = None
@@ -464,6 +529,35 @@ class OptimizationPlan:
         for path, seal in other.prefetch_path_seals.items():
             _ = self.prefetch_path_seals.setdefault(path, seal)
 
+    def name_window(
+        self,
+        window: object,
+        page: WindowFetch,
+    ) -> tuple[WindowFetch, Sequence[WindowFetch]]:
+        """Return the fetch that serves ``page`` of ``window``, and every fetch of that window.
+
+        Django runs no ``Prefetch`` for a row that already has its ``to_attr``, and a
+        one-to-one leads back to the very row it was reached from. So an attribute names
+        one fetch in the whole root plan: a planned fetch of the window that covers
+        ``page`` serves it, and any other page is fetched under the ``to_attr`` it proposes
+        or, when that is taken, a numbered one. The fetch runs again on every other path
+        to the relation, so one with ``batches`` the page does not select is not shared;
+        a row that holds it still serves the page (``PlannedWindow.to_attrs``).
+        ``window`` tells the relation by its Django
+        field, which a multi-table inheritance child shares with the parent it stands for;
+        every generated connection of it serves its model's registered type
+        (``types/finalizer.py::_synthesize_relation_connections``).
+        """
+        fetches = self.window_fetches.setdefault(window, [])
+        for fetch in fetches:
+            if fetch.covers(page) and fetch.batches() <= page.batches():
+                return fetch, fetches
+        taken = {fetch.to_attr for planned in self.window_fetches.values() for fetch in planned}
+        if page.to_attr in taken:
+            page = replace(page, to_attr=f"{page.to_attr}${len(taken)}")
+        fetches.append(page)
+        return page, fetches
+
     def merge_metadata_from(self, other: OptimizationPlan) -> None:
         """Merge accepted child-queryset metadata without its query directives.
 
@@ -505,6 +599,24 @@ def runtime_path_from_info(info: object) -> tuple[str, ...]:
     if path is None:
         return ()
     return tuple(key for key in path.as_list() if isinstance(key, str))
+
+
+def row_loads(queryset: QuerySet[models.Model]) -> frozenset[str]:
+    """Return what a row of ``queryset`` carries beside its key: columns, JOINs, prefetched rows.
+
+    Of two child querysets of one relation, rows of the one whose loads hold the other's
+    serve every read of the other's. A nested window is told apart by its ``to_attr``.
+    """
+    names, deferred = queryset.query.deferred_loading
+    pk = queryset.model._meta.pk.name
+    loads = {f"all but {sorted(names)}"} if deferred else {name for name in names if name != pk}
+    loads.update(f"join {path}" for path in _flatten_select_related(queryset.query.select_related))
+    for entry in queryset_prefetch_lookups(queryset):
+        path = f"prefetch {_lookup_path(entry)}"
+        loads.add(path)
+        if not isinstance(entry, str) and entry.queryset is not None:
+            loads.update(f"{path} {load}" for load in row_loads(entry.queryset))
+    return frozenset(loads)
 
 
 def _release_select_related_to_prefetches(

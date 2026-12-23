@@ -3941,13 +3941,11 @@ def test_divergent_aliases_plan_one_window_per_response_key() -> None:
     assert any(key.endswith("@field.b") for key in plan.planned_resolver_keys)
 
 
-def test_divergent_duplicate_payloads_still_plan_per_key() -> None:
-    """Inside a divergent set, keys with EQUAL payloads each keep their own window.
+def test_divergent_duplicate_payloads_share_one_window() -> None:
+    """Inside a divergent set, keys with EQUAL payloads are one window, planned once.
 
-    One window per KEY, not per distinct payload-group: the resolver derives
-    the window attr as a pure function of ``info.path.key`` (pagination args
-    are consumed by the connection extension before the resolver runs), so a
-    key-to-payload-group map would have nowhere to live at resolve time.
+    The window is named by what it fetches, and each key publishes that name with
+    its own resolver key, so ``a`` and ``b`` read the same rows.
     """
     types = _connection_relay_types()
     genre_model, genre_type = types["Genre"]
@@ -3977,12 +3975,13 @@ def test_divergent_duplicate_payloads_still_plan_per_key() -> None:
         source_type=genre_type,
     )
     by_attr = _prefetch_by_to_attr(plan)
-    assert set(by_attr) == {
-        "_dst_books$a_connection",
-        "_dst_books$b_connection",
-        "_dst_books$c_connection",
-    }
+    assert set(by_attr) == {"_dst_books$a_connection", "_dst_books$c_connection"}
     assert len(plan.planned_resolver_keys) == 3
+    assert [window.to_attrs[0] for window in plan.planned_windows.values()] == [
+        "_dst_books$a_connection",
+        "_dst_books$a_connection",
+        "_dst_books$c_connection",
+    ]
 
 
 def test_divergent_mixed_sidecar_plans_only_the_plain_key(

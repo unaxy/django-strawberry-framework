@@ -10,6 +10,7 @@ cannot leak partial directives into the walker's parent plan.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache, partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeVar, cast
@@ -64,6 +65,7 @@ from .plans import (
     JoinPrefix,
     OptimizationPlan,
     PlannedWindow,
+    WindowFetch,
     append_unique,
     append_unique_many,
     apply_projection,
@@ -75,6 +77,7 @@ from .plans import (
     order_entry_has_explicit_nulls,
     order_entry_name_and_direction,
     resolver_key,
+    row_loads,
 )
 from .selections import (
     RESPONSE_KEY_ARGUMENT_CONFLICT_ATTR,
@@ -967,6 +970,7 @@ def plan_connection_relation(
     type_cls: type[DjangoType] | None,
     model: type[models.Model],
     introduce_projection: bool,
+    window_fetches: dict[object, list[WindowFetch]],
     build_child_queryset: Callable[..., QuerySet[models.Model]],
     build_prefetch_child_queryset_from_base: Callable[..., QuerySet[models.Model]],
 ) -> OptimizationPlan:
@@ -999,7 +1003,10 @@ def plan_connection_relation(
     ``has_custom_get_queryset`` verdict that decides whether the child's
     visibility hook runs before the window is built.
     """
-    plan = OptimizationPlan(introduce_projection=introduce_projection)
+    plan = OptimizationPlan(
+        introduce_projection=introduce_projection,
+        window_fetches=window_fetches,
+    )
     fallback = partial(_log_connection_fallback, relation_field_name)
     django_field = field_map.get(relation_field_name)
     if django_field is None:
@@ -1172,7 +1179,10 @@ def plan_connection_relation(
     # the every-response-key strategy refusal) can fall back without leaking the child
     # plan's resolver keys / fk-id elisions / cacheable flip into the parent. The
     # parent plan absorbs the child metadata only on the success path.
-    sub_plan = OptimizationPlan(introduce_projection=introduce_projection)
+    sub_plan = OptimizationPlan(
+        introduce_projection=introduce_projection,
+        window_fetches=window_fetches,
+    )
     child_queryset = build_prefetch_child_queryset_from_base(
         node_sel,
         raw_relation_field,
@@ -1384,22 +1394,38 @@ def plan_connection_relation(
             has_next_selected=has_next_selected,
             total_selected=total_selected,
         )
-        with_total_count = mode is FetchMode.COUNTED
-        next_page_probe = mode is FetchMode.PROBED
+        # A window is one set of rows: the relation, the bounds, and the cursor a keyset
+        # window seeks past (its text, since a decoded value need not be hashable).
+        page = WindowFetch(
+            relation_connection_to_attr(relation_field_name, resp_key),
+            mode,
+            frozenset()
+            if scalar_only or bounds.limit == 0
+            else row_loads(child_queryset).difference(join.prefetch_attach_columns),
+            child_queryset,
+        )
+        fetch, fetches = plan.name_window(
+            (
+                raw_relation_field,
+                bounds,
+                None if window_seek is None else response_key_arguments[resp_key]["after"],
+            ),
+            page,
+        )
         request = NestedConnectionRequest(
             django_field=raw_relation_field,
             relation_field_name=relation_field_name,
             prefix=prefix.query,
-            child_queryset=child_queryset,
+            child_queryset=fetch.child_queryset,
             join=join,
             order_by=tuple(order_by),
             offset=bounds.offset,
             limit=bounds.limit,
             reverse=bounds.reverse,
-            with_total_count=with_total_count,
-            next_page_probe=next_page_probe,
+            with_total_count=fetch.mode is FetchMode.COUNTED,
+            next_page_probe=fetch.mode is FetchMode.PROBED,
             keyset_seek=window_seek,
-            to_attr=relation_connection_to_attr(relation_field_name, resp_key),
+            to_attr=fetch.to_attr,
             lookup=f"{prefix.accessor}{instance_accessor(django_field)}",
         )
         strategy_plan = OptimizationPlan()
@@ -1421,7 +1447,12 @@ def plan_connection_relation(
                         resolver_identities,
                         [resp_key],
                     ),
-                    PlannedWindow(bounds, keyset_window_state),
+                    PlannedWindow(
+                        bounds,
+                        keyset_window_state,
+                        replace(page, to_attr=fetch.to_attr),
+                        fetches,
+                    ),
                 ),
             )
             if not advised:

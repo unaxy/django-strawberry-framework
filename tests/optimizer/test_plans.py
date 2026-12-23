@@ -6,6 +6,8 @@ not GraphQL fields. Consumer-visible SQL is
 ``examples/fakeshop/test_query/test_single_parent_fastpath_api.py``.
 """
 
+import copy
+import pickle
 import sys
 from collections.abc import Callable
 from dataclasses import fields
@@ -13,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from apps.kanban.models import Card, Status
-from apps.library.models import Book, Issue, ReadingList, ReadingListEntry
+from apps.library.models import Book, Genre, Issue, ReadingList, ReadingListEntry
 from apps.products.models import Category, Entry, Item, Property
 from apps.scalars.models import NullableScalarSpecimen
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -36,6 +38,7 @@ from django_strawberry_framework.optimizer.plans import (
     OptimizationPlan,
     PlannedWindow,
     PrefetchSeal,
+    WindowFetch,
     _flatten_select_related,
     _IndexedList,
     _loads,
@@ -55,13 +58,17 @@ from django_strawberry_framework.optimizer.plans import (
     local_cursor_attnames,
     normalize_order_direction,
     order_entry_has_explicit_nulls,
+    row_loads,
     runtime_path_from_info,
     seals_consumer_prefetch,
 )
 from django_strawberry_framework.utils._queryset_private import (
     queryset_prefetch_lookups,
 )
-from django_strawberry_framework.utils.connections import ConnectionWindowBounds
+from django_strawberry_framework.utils.connections import (
+    ConnectionWindowBounds,
+    FetchMode,
+)
 from tests._definition import make_definition
 from tests._info import response_path
 from tests.optimizer._spelling_models import SpBadge, SpCard, SpParent
@@ -248,8 +255,8 @@ class TestOptimizationPlanMerge:
 
         ``merge_from`` carries the full set, ``merge_metadata_from`` the metadata
         set, ``finalize`` derives the ``finalized_*`` fields, and the operation
-        flag is set when a plan is built: every plan of one walk is built with its
-        parent's flag, so a merge has nothing to reconcile. A new field fails here
+        flag and the window fetches are set when a plan is built: every plan of one
+        walk is built with its parent's, so a merge has nothing to reconcile. A new field fails here
         until it is given an owner.
         """
         full = {
@@ -272,7 +279,7 @@ class TestOptimizationPlanMerge:
             "finalized_planned_resolver_keys",
             "finalized_lookup_paths",
         }
-        construction = {"introduce_projection"}
+        construction = {"introduce_projection", "window_fetches"}
         assert {item.name for item in fields(OptimizationPlan)} == (
             full | metadata | derived | construction
         )
@@ -1712,3 +1719,46 @@ def test_loads_reads_an_entry_through_djangos_select_mask(entry: str, *, loaded:
     ``category`` key column, not the related ``description``.
     """
     assert _loads(_select_mask(Item, ["name", "category__name"]), entry, Item) is loaded
+
+
+def test_row_loads_tells_apart_what_a_row_carries() -> None:
+    """Loads hold another queryset's exactly when its rows leave nothing more to load."""
+    genres = Prefetch("genres", queryset=Genre.objects.only("name"))
+    title = Book.objects.only("id", "title")
+    shelved = Book.objects.only("title", "shelf__code").select_related("shelf")
+
+    assert row_loads(Book.objects.only("id")) == frozenset()
+    assert row_loads(title) < row_loads(shelved)
+    assert row_loads(title) < row_loads(title.prefetch_related("genres"))
+    assert row_loads(title.prefetch_related("genres")) < row_loads(title.prefetch_related(genres))
+    assert not row_loads(Book.objects.all()) <= row_loads(shelved)
+    assert not row_loads(Book.objects.all()) <= row_loads(Book.objects.defer("title"))
+
+
+def _uncounted(queryset: QuerySet[Book]) -> WindowFetch:
+    return WindowFetch("_dst_books_connection", FetchMode.NONE, row_loads(queryset), queryset)
+
+
+def test_whole_rows_cover_every_column_of_their_level() -> None:
+    """A fetch that defers nothing serves any column of its rows, and no JOIN it lacks."""
+    title = Book.objects.only("title")
+    name = Genre.objects.only("name")
+    whole = _uncounted(Book.objects.prefetch_related("genres"))
+    whole_genres = _uncounted(title.prefetch_related(Prefetch("genres", Genre.objects.all())))
+
+    assert whole.covers(_uncounted(title))
+    assert not whole.covers(_uncounted(title.select_related("shelf")))
+    assert whole_genres.covers(_uncounted(title.prefetch_related(Prefetch("genres", name))))
+    assert not whole_genres.covers(_uncounted(Book.objects.only("subtitle")))
+
+
+def test_a_planned_window_never_runs_the_queryset_its_fetch_holds() -> None:
+    """Printing, comparing, hashing, copying and pickling a planned window read no row."""
+    page = _uncounted(Book.objects.all())
+    bounds = ConnectionWindowBounds(offset=0, limit=1, reverse=False)
+    window = PlannedWindow(bounds, None, page, [page])
+
+    assert "child_queryset" not in repr(window)
+    assert copy.deepcopy(window) == window
+    assert hash(copy.copy(window)) == hash(window)
+    assert pickle.dumps(window)

@@ -14178,7 +14178,7 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
     ``b: booksConnection(first: 9)`` take no whole-relation per-parent
     fallback; each response key gets its own windowed prefetch
     (``_dst_books$a_connection`` / ``_dst_books$b_connection``) and the
-    resolver routes by ``info.path.key``. Pinned: the ABSOLUTE 3-query cost at
+    resolver reads the one its own plan entry names. Pinned: the ABSOLUTE 3-query cost at
     the seeded 2 parent genres (root genres + one window per alias, never one
     per parent) - one cardinality, so the absolute count is the distinguishing
     measurement and the two-cardinality form of the parent-count property lives

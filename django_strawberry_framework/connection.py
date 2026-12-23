@@ -145,7 +145,6 @@ from .utils.connections import (
     offset_engine_arguments,
     page_arguments,
     published_page_argument_name,
-    relation_connection_to_attr,
     resolve_relay_max_results,
     split_window_rows,
     window_range_plan,
@@ -2183,16 +2182,15 @@ def _build_relation_connection_resolver(
     prefetch fired it lands the page under the package-reserved ``to_attr``
     ``_dst_<field>_connection`` (keyed on ``relation_field_name``, NOT the
     accessor - the two DIVERGE for a reverse relation without ``related_name``,
-    ``book`` vs ``book_set``, so probing the accessor would silently never fire
-    the fast path). Divergent aliases land one window PER RESPONSE
-    KEY under ``_dst_<field>$<key>_connection`` instead, so the resolver
-    probes the per-key attr FIRST - derived from ``info.path.key``, the same
-    response-key vocabulary the walker planned under (the resolver cannot see
-    the pagination arguments to re-derive the window;
-    ``ConnectionExtension`` consumes them) - then falls back to the shared
-    attr. An active sidecar value or a required own filter leaves the selection
-    on the per-parent path. Otherwise, a list at the chosen attribute becomes
-    a ``_WindowedConnectionRows`` marker. Strawberry passes the marker to
+    ``book`` vs ``book_set``), or under another name where the relation is selected
+    with several windows. The resolver cannot see the pagination arguments
+    (``ConnectionExtension`` consumes them), so it reads the names off the window
+    the plan published under this field's resolver key
+    (``optimizer/plans.py::PlannedWindow.to_attrs``): rows another field's window
+    loaded on the same row are never this field's page. An active sidecar value or a
+    required own filter leaves the selection on the per-parent path. Otherwise, a list
+    at the first of those attributes the row holds becomes a
+    ``_WindowedConnectionRows`` marker. Strawberry passes the marker to
     ``resolve_connection``, which builds the Relay object. The marker
     also carries a fallback factory re-running this pipeline as a defensive
     recovery seam when the wrapper cannot be served (for example planned
@@ -2234,22 +2232,22 @@ def _build_relation_connection_resolver(
     relation the optimizer walker plans meets that hook at plan time instead,
     where the walker refuses it on both executors (it plans synchronously).
     """
-    to_attr = relation_connection_to_attr(relation_field_name)
 
     def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
-        # Per-response-key window first (divergent aliases): the attr
-        # is a pure function of ``info.path.key`` - the resolve-time twin of
-        # the response key the walker planned under; the shared attr is the
-        # fallback. A field's own path segment is its response key, never a
-        # list index (graphql-core keys only list items by ``int``).
-        per_key_attr = relation_connection_to_attr(
-            relation_field_name,
-            require_instance(info.path.key, str),
+        # The window planned for this very field, published under the branch-sensitive
+        # resolver key the plan recorded it under; its attributes hold its rows alone.
+        planned = planned_window(
+            resolver_key(declaring_type, relation_field_name, runtime_path_from_info(info)),
         )
         read_source = functools.partial(related_manager_rows, root, accessor_name)
-        window_rows: object = getattr(root, per_key_attr, None)
-        if window_rows is None:
-            window_rows = getattr(root, to_attr, None)
+        window_rows: object = next(
+            (
+                read_attr(root, to_attr)
+                for to_attr in (() if planned is None else planned.to_attrs)
+                if hasattr(root, to_attr)
+            ),
+            None,
+        )
         filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
         sidecar_input = has_connection_sidecar_input(
             filter_input=filter_input,
@@ -2281,15 +2279,7 @@ def _build_relation_connection_resolver(
                     relation_field_name=relation_field_name,
                     declaring_type=declaring_type,
                 ),
-                # The window's planned bounds and vocabulary, published under the
-                # same branch-sensitive resolver key the plan recorded them under.
-                planned=planned_window(
-                    resolver_key(
-                        declaring_type,
-                        relation_field_name,
-                        runtime_path_from_info(info),
-                    ),
-                ),
+                planned=planned,
             )
         # Strictness checks the union-published sentinels before running the
         # per-parent pipeline (spec-033 Decision 8). Whether the fallback reads
