@@ -419,7 +419,9 @@ of the first foundation card.
   it never probes a `to_attr`, and `optimizer/walker.py::_apply_hint` rejects
   hinted `to_attr` prefetches on generated relations for exactly that
   reason. When the target declares a custom `get_queryset`, the resolver
-  serves the cache only for a relation the optimizer planned
+  serves the cache only when its queryset carries the mark of that hook's
+  type (`utils/_queryset_private.py::is_scoped_for`) and the optimizer
+  planned the relation
   (`types/resolvers.py::_optimizer_scoped_relation`, answered from the
   execution frame's scoped-relation set,
   `optimizer/_context.py::relation_is_optimizer_scoped`); any other cache,
@@ -1023,8 +1025,8 @@ No path may fail open:
   on a sliced queryset), so the branch hands the already-composed queryset
   to `bounded_rows`, keeping the bound a `LIMIT` over scoped rows and the
   bound's internal `resource_policy.py::check_deadline` at the last
-  pre-database seam. The cache-hit branch is untouched by that ordering: an
-  optimizer-planned cache is already scoped, and `bounded_rows` keeps
+  pre-database seam. The cache-hit branch is untouched by that ordering: a
+  cache the resolver serves is already scoped, and `bounded_rows` keeps
   truncating those materialized rows in Python. The list resolver already
   applies target visibility there, color-matched
   (`types/resolvers.py::_visible_many_rows` awaits
@@ -1051,8 +1053,10 @@ No path may fail open:
   reads it for custom-visibility targets: the execution frame's
   scoped-relation set records each relation the walker planned
   (`optimizer/_context.py::publish_scoped_relations`), and
-  `types/resolvers.py::_optimizer_scoped_relation` serves the cache only
-  for such a relation, re-reading any other through the boundary. The
+  `types/resolvers.py::_optimizer_scoped_relation` admits the cache only
+  for such a relation whose cached queryset carries the mark of the target
+  type's hook (`utils/_queryset_private.py::is_scoped_for`); the resolver
+  re-reads any other through the boundary. The
   generated resolver for an edge-scoped relation takes that gate whatever
   its target declares, so an unplanned cache falls through to the scoped
   query path (target visibility + edge scope). Ordinary (unscoped)

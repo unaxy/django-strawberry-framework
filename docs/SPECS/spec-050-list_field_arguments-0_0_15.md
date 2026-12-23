@@ -90,7 +90,8 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   - [ ] The result of a public `OrderSet.apply_*` override is validated as an unevaluated,
         unsliced, unwindowed, non-projection model queryset, a combinator served as its
         primary-key set, before the final window; the seal's `require_unevaluated` option carries the
-        `evaluated` defect, and the post-sidecar message site arms every code it can reach.
+        `evaluated` defect, and the post-sidecar message site arms every code it can reach except `prefetch`, which
+        `django_strawberry_framework/utils/querysets.py::_defect_message` words for every site.
   - [ ] Nonzero offset requires a materially active `orderBy` or still-effective model
         `Meta.ordering` on the post-visibility queryset; no pk tiebreaker and no `DISTINCT`
         are injected.
@@ -136,7 +137,7 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
         pin the rows a mis-answered plan would serve.
 - [ ] **Slice 4 - live acceptance**
   - [ ] `examples/fakeshop/test_query/test_list_field_api.py` drives the sync surface over
-        `/graphql/`: ordered offset pages, `orderBy` lists, visibility-before-order,
+        `/graphql/`: ordered offset pages, `orderBy` lists, visibility,
         limit/cap/error cases, converter naming, and the exceptional holder-mounted source
         shapes. It is the sync counterpart of the async suite.
   - [ ] [`examples/fakeshop/test_query/test_resource_policy_api.py`][fakeshop-test-resource-policy]
@@ -581,8 +582,9 @@ or remove `orderBy` from SDL after validation had proved the target declares one
 
 The connection field holds the same invariant on the same object, because it shares the
 validator. `DjangoConnectionField` threads its captured definition into the generated
-connection class (`django_strawberry_framework/connection.py::_generate_connection_class`, and
-through it `django_strawberry_framework/connection.py::_connection_type_for` and
+connection class (`django_strawberry_framework/connection.py::_generate_connection_class`, reached
+through `django_strawberry_framework/connection.py::_connection_type_for` and, when the target
+opts into `totalCount`,
 `django_strawberry_framework/connection.py::_build_total_count_connection`), into its
 argument table, into both pipelines, and into the resolve-time total order
 (`django_strawberry_framework/connection.py::_finalize_queryset`, whose model and `cursor_field`
@@ -621,11 +623,15 @@ that object on every decision it makes about the target: whether the visibility 
 the child queryset (`django_strawberry_framework/optimizer/nested_planner.py::_target_has_custom_get_queryset`),
 which model that queryset's seals validate against (the same `model=` seam, threaded through
 `django_strawberry_framework/optimizer/walker.py::_build_child_queryset`), and which cursor
-vocabulary the window derives through. A relation the walker PLANS is served to the generated
-resolver as already-scoped rows
-(`django_strawberry_framework/types/resolvers.py::_optimizer_scoped_relation`), so a plan that
+vocabulary the window derives through. The generated connection resolver
+serves a planned window's rows as already scoped
+(`django_strawberry_framework/connection.py::_build_relation_connection_resolver`), so a plan that
 answered the hook question from a second read and got the wrong answer would build the window
-from the unscoped default manager and the resolver would serve it unfiltered.
+from the unscoped default manager and the resolver would serve it unfiltered. For a target with a
+custom `get_queryset`, a generated list or single-valued relation resolver serves a planned
+relation as loaded only when the loaded queryset or row carries the mark of that type's hook
+(`django_strawberry_framework/types/resolvers.py::_optimizer_scoped_relation`), and reads anything
+else through the hook.
 
 `django_strawberry_framework/list_field.py::_order_by_annotation` calls
 [`django_strawberry_framework/orders/__init__.py::order_input_type`][orders-init] with
@@ -822,8 +828,12 @@ For a request carrying any non-null list argument, the color-specific queryset p
 
    The seal's defect codes have one canonical ordering every message site shares and the
    checks run in: `type`, `table`, `routing` (only under a frozen routing record),
-   `evaluated`, `sliced`, `projection`, `combined`, `windowed`, `alias`. Routing is therefore
-   compared before the clone. Each message-building site renders only the subset it can
+   `evaluated`, `sliced`, `projection`, `combined`, `windowed`, `alias`, `prefetch`. Routing is
+   therefore compared before the clone. `prefetch` refuses a `Prefetch` child over a model its
+   relation does not target, routed off the effective alias, or filtering by a window function's
+   value; every site can reach it, and
+   `django_strawberry_framework/utils/querysets.py::_defect_message` words it for all of them, so
+   no site owes it an arm. Each message-building site renders only the subset it can
    reach: the post-sidecar site,
    `django_strawberry_framework/utils/querysets.py::_validate_post_orderset_result`, renders
    `routing`, `combined` and `windowed` in their own wording and `type`, `table`,
@@ -838,7 +848,7 @@ For a request carrying any non-null list argument, the color-specific queryset p
    code added without an arm self-names as a framework defect rather than mislabelling an
    evaluated-result rejection as an alias mismatch or a wrong-table error. The failure is
    legible rather than silent, but an unarmed code still reaches the schema author as an
-   unactionable message, so every code a site can reach owes that site an arm.
+   unactionable message, so every code a site can reach, `prefetch` aside, owes that site an arm.
 
    Same-route needs its own definition, because `_db` equality alone is not it. Django
    resolves an unrouted queryset's alias through the database router using both the model and
@@ -908,7 +918,8 @@ a fresh manager is outside it. The tests prove conforming delegation and every m
 enforceable violation rather than claiming to authenticate arbitrary consumer code.
 
 This third seal runs on every public `apply_*` return; there is no fast path. Its cost is one
-clone. The list field never duplicates the seal's state reads locally in order to skip it.
+clone, and a second when the result is unrouted and the seal pins it to the frozen alias; a
+combined result or a combined `Prefetch` child adds the work of its primary-key rewrite. The list field never duplicates the seal's state reads locally in order to skip it.
 
 The client window is applied by the one raw-list bounding seam rather than sliced locally in
 [`django_strawberry_framework/list_field.py`][list-field], and it is not on the exported
@@ -1056,11 +1067,12 @@ through a string relation name whose related model's `Meta.ordering` holds it ar
 while an `F` reference to that relation resolves to the foreign key column and never reaches
 the related ordering.
 
-Only Django's own random spellings are recognized. Raw SQL (a `RawSQL` term, an `extra`
-select or dotted `extra` ordering), a bare or project `Func`, a custom transform or lookup, a
-`Window`, an aggregate, an instance carrying its own template, operator or output field, and
-the inner query of a `Subquery` are not inspected, and an order built from them backs the
-window like any other. The order is application code - a model declaration, a
+Only Django's own random spellings are recognized. A bare or project `Func`, a custom
+transform or lookup, a `Window`, an aggregate and an instance carrying its own template,
+operator or output field are read only through their source expressions: a `Random` anywhere
+among those is refused, and nothing else about the term is judged. Raw SQL (a `RawSQL` term,
+an `extra` select or dotted `extra` ordering) and the inner query of a `Subquery` are not
+inspected. An order in which the check finds no `Random` backs the window like any other. The order is application code - a model declaration, a
 `get_queryset` hook, an `OrderSet` override - inside the trust boundary (Decision 19), and
 what the database makes of a term that is not Django's `Random` is the schema author's
 responsibility under Decision 7's weaker-than-total-order contract. The `OrderSet` input
@@ -1292,7 +1304,8 @@ When all three arguments are omitted or null,
 all-`None` record before it reads the policy. Both pipelines,
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_sync`][list-field] and
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_async`][list-field],
-then skip the order step, the offset guard returns at once, and `_windowed_rows` with no
+then skip the order step, the offset guard returns at once in the sync pipeline and is not
+called in the async one, and `_windowed_rows` with no
 coordinates takes its coordinate-free branch - the body `bounded_rows` runs. Nothing calculates `offset=0` or rebuilds an equivalent slice. Both
 executors receive that result unchanged; under the asynchronous one graphql-core completes it
 through `__aiter__` (Decision 12), off the event-loop thread.
@@ -1333,8 +1346,9 @@ included - through the same type, because internal callers do not receive GraphQ
 for free and a subclass would otherwise dispatch consumer code inside the boundary.
 
 Under `DjangoSchema`'s production error policy both kinds reach the client untouched by
-[structural error classification][glossary-structural-error-classification]: a coercion
-failure carries no `original_error`, and a `ListArgumentError` raised in the resolver is
+[structural error classification][glossary-structural-error-classification]: a refused
+literal carries no `original_error`, a refused variable carries the scalar's own
+`GraphQLError` as its `original_error`, and a `ListArgumentError` raised in the resolver is
 itself a `GraphQLError`.
 
 *Alternatives rejected: see the [rationale][rationale-d10] (a custom stricter integer scalar,
@@ -1365,8 +1379,7 @@ belongs to card [`TODO-BETA-073-0.1.8`][kanban].
 
 ### Decision 12 — graphql-core workarounds have a dependency-owned lifecycle
 
-graphql-core owns asynchronous list completion on graphql-core 3.3.1, the release `uv.lock`
-resolves, and the package patches none of it.
+graphql-core owns asynchronous list completion, and the package patches none of it.
 [`graphql/execution/executor.py::Executor.complete_list_value`][graphql-executor] asks its
 `is_async_iterable` predicate (a `__aiter__` attribute) before the synchronous `Iterable`
 protocol and hands an asynchronous iterable to `Executor.complete_async_iterator_value`, which
@@ -1484,7 +1497,8 @@ thread.
 
 The whole census is classified, not just the list field. Every site that dispatches on execution
 color - `auth/mutations.py`, `mutations/fields.py`, `relay.py`, `types/relay.py`,
-`types/resolvers.py`, `connection.py`, `list_field.py` and `schema.py` - asks the same question:
+`types/resolvers.py`, `connection.py`, `list_field.py`, `optimizer/extension.py` and
+`schema.py` - asks the same question:
 may this resolver hand the executor an awaitable or an async-only value? None of them is an
 ORM-safety read; the ORM safety lives inside the branches each one picks, and every one is wrong
 in the same way when the loop and the executor disagree. So all of them read the canonical
@@ -1586,8 +1600,8 @@ extension - one state per operation through the runner (Decision 15), so
 That guarantee is this package's own: stated in the docs as its own, tested here, and not a
 claim about upstream or about a third-party extension. A stranger's extension gets exactly
 upstream's lifecycle: the package passes the entries it was constructed with to upstream
-(Decision 13), raises only where an entry resolves to one of its own authorities
-(Decision 14), and does not make another author's mutable attributes
+(Decision 13), refuses at construction an entry that is neither an extension nor a
+callable, and does not make another author's mutable attributes
 thread-safe or claim to. See the [rationale][rationale-d20] for the rejected package-defined
 instance semantics.
 
@@ -1736,7 +1750,7 @@ Where each part of the surface lives, keyed to the slice checklist:
   over a randomly ordered branch while the string `"branch"` does not. The annotation and
   `extra` steps still apply to it, so an `F` naming a random annotation is still refused, and a
   reference lifted out of an expansion is read at the prefixed name the outer query resolves.
-- A transform is not judged: `F("name__shuffle")` under a project transform and
+- A transform is judged only by what it is applied to: `F("name__shuffle")` under a project transform and
   `"stamp__year"` over an annotation are served like any other non-random order, and a whole
   name that is an alias (`"a__b"`) is that alias even beside an `a` annotation. A piece Django
   itself cannot resolve (`"rnd__abs"` over a `Random()` alias, where `FloatField` registers no
@@ -1752,15 +1766,16 @@ Where each part of the surface lives, keyed to the slice checklist:
 - A conditional order's predicate is compiled with the rest of the term, on both sides of every
   comparison: `coin__gt` over `alias(coin=Random())` is refused while the same predicate over
   `alias(coin=F("code"))` is served, and a `Random()` one predicate deeper is found the same
-  way. Project transforms and lookups, raw fragments inside an `__in` sequence and unlisted
-  lookups such as `iexact` are not inspected.
+  way. A transform or lookup, a project's own and `iexact` included, is read through its source
+  expressions alone: a `Random` among them refuses the window, and nothing else about it is
+  judged. A raw SQL fragment, inside an `__in` sequence or elsewhere, is not inspected.
 - An expression term is compiled as the statement compiles it, on an unmodified clone of the
   query, so the `isnull` a comparison with `None` becomes, the null
   compensation a negation adds and date arithmetic are compiled as Django builds them; only a
   `Random` among them refuses the window.
 - An ordering held by an annotation is compiled through the annotation, so a random value
   inside it refuses the window written directly or annotated, and a project class an
-  annotation resolves is not inspected in either spelling.
+  annotation resolves to is read only through its source expressions in either spelling.
 - A `DjangoListField` resolver returning an evaluated queryset has its cache dropped by the
   visibility seal, so a positive-width window reads it again, once per resolution and so once
   per parent row when nested; a list return and a zero-width window do not.
@@ -1793,7 +1808,9 @@ Where each part of the surface lives, keyed to the slice checklist:
   reached, iteration errors, or the source is otherwise stopped/rejected early. A naturally
   exhausted iterator is deliberately left alone. Whatever `aclose` raises - an ordinary
   `Exception` or a control signal such as `asyncio.CancelledError` - propagates from either
-  cleanup seam, with the failure that led to the close as its `__context__`.
+  cleanup seam. From the bounding seam, a deadline rejection or iteration error that led to the
+  close is its `__context__`; the list pipeline closes a rejected source before it raises its
+  `ListArgumentError`, so a failure of that close does not carry the `ListArgumentError`.
 - `limit: 0` guarantees framework-owned work only: after the resolver returns, no source
   advancement and no row-fetch query occurs. It consumes no lazy sync or async iterable item
   and still invokes `aclose` when available. It is not a guarantee of zero database work - the
@@ -1818,10 +1835,12 @@ Where each part of the surface lives, keyed to the slice checklist:
   build. The registry lookup is a `dict` read keyed by the target class.
 - The generated-connection cache holds one class per target; `registry.unregister` and
   `registry.clear` evict the entry, so a fresh registration regenerates rather than collides.
-- A relation target the registry holds WITHOUT a definition keeps the planner's
-  class-predicate fallback. `DjangoType.__init_subclass__` registers type and definition in
-  one atomic call, so no real `DjangoType` presents that shape; a bare class registered
-  directly has no definition to read.
+- The registry holds no type without a definition:
+  `django_strawberry_framework/registry.py::TypeRegistry.register` takes the definition and
+  stores it under its `origin`. A relation target that resolves to no definition is `None` to
+  the planner, which
+  `django_strawberry_framework/optimizer/nested_planner.py::_target_has_custom_get_queryset`
+  reads as no custom `get_queryset`.
 
 ## Test plan
 
@@ -1836,10 +1855,9 @@ own module so the feature stays discoverable, and the sync module pairs with the
 `examples/fakeshop/test_query/test_list_field_async_api.py`. Both drive the apps'
 already-registered library types and inline library models.
 
-Both modules create `Branch`, `Shelf`, and library users inline with
-`Model.objects.create(...)` / `create_user(...)`, following the library tier's explicit
-repository exception; they do not import `apps.products.services` merely to satisfy the
-products catalog/auth seed rule. A row that also creates products catalog models begins with
+Both modules create `Branch`, `Shelf` and the other library rows inline, as in
+`Model.objects.create(...)`, following the library tier's explicit repository exception, and
+create users with `create_users(1)` from `apps.products.services`. A row that also creates products catalog models begins with
 [`seed_data(N)`][glossary-seed-data] for that products half, as
 [`test_resource_policy_api.py`][fakeshop-test-resource-policy] does.
 
@@ -1867,9 +1885,12 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
    visible rows in that exact order, with one `library_branch` statement carrying
    `LIMIT 2 OFFSET 1`; `limit: 2` alone carries `LIMIT 2` and no `OFFSET`.
 3. `test_shipped_branches_anonymous_visibility_before_offset`: an anonymous request orders by
-   the unguarded `city`, then `id`, and proves a restricted Branch is removed by `get_queryset`
-   before offset is counted; `city` avoids the example's staff-only `name` order gate while
-   keeping visibility active.
+   the unguarded `city`, then `id`, and gets the second and third visible rows at `offset: 1`,
+   `limit: 2`; `city` avoids the example's staff-only `name` order gate while keeping visibility
+   active. The restricted Branch sorts last, so this row does not show that visibility runs
+   before the window.
+   `examples/fakeshop/test_query/test_combined_visibility_api.py::test_root_list_limits_the_ordered_combined_rows`
+   shows it for `limit`, over hidden rows that sort ahead of visible ones.
 4. `test_shipped_branches_order_by_alone`: `orderBy` alone arranges the whole policy-bounded
    list and exercises the order permission path under staff context.
 5. `test_shipped_branches_nonzero_offset_without_order_rejected`: nonzero offset with no order
@@ -1912,11 +1933,11 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     node per defect: `test_holder_branches_a_malformed_apply_sync_result_names_its_own_defect`
     covers an evaluated, an evaluated annotated (its fetch ran a selected `Count`; still the
     `evaluated` defect), materialized-list, `None`, projection, wrong-model, sliced,
-    `union(all=True)`, awaitable, routing-rewritten-in-place, and malformed-deferred-filter
-    `apply_sync` result, and
+    `union(all=True)`, awaitable, and routing-rewritten-in-place `apply_sync` result, and
     `test_async_holder_branches_a_malformed_apply_async_result_names_its_own_defect` covers the
-    same shapes on `apply_async` with a non-awaitable and a residual-awaitable result in place
-    of the sync-only awaitable row; each asserts the exact typed `ConfigurationError`. The wrong-route overrides also run in the `FAKESHOP_SHARDED=1`
+    evaluated, materialized-list, projection, wrong-model, sliced, `union(all=True)`, and
+    routing-rewritten-in-place shapes on `apply_async`, plus a non-awaitable and a
+    residual-awaitable result; each asserts the exact typed `ConfigurationError`. The wrong-route overrides also run in the `FAKESHOP_SHARDED=1`
     [`test_multi_db.py`][fakeshop-test-multi-db] mount, where they reach a real `shard_b`
     alias.
 12. On Branch's no-default-order model,
@@ -2135,13 +2156,16 @@ Every test-local sync/async schema mount uses the module-level current-schema ho
 `override_settings(ROOT_URLCONF=...)`, resets that holder in `finally`, and uses the
 repository's registry/finalization cleanup fixtures under the
 [schema reload discipline][glossary-schema-reload-discipline]. Test-local fields are declared
-over already-registered app `DjangoType`s; a throwaway `DjangoType` would mutate the registry
-and trip the acceptance conftest's registration identity guard. The exceptional fields and
+over already-registered app `DjangoType`s, except in the few rows that need a type no app
+registers: those start from a cleared registry and build their own, and the acceptance conftest's
+registration identity guard then marks the project schema stale, so it is rebuilt before the
+next test that reads it. The exceptional fields and
 custom converters never leak into the shipped app schema or a later test.
 
 Live-first placement is fixed per branch. The package tier may assert internal identity and
 exact call counts, but the FINAL verdict of each of the following is reachable live and is
-pinned live: every public `ListArgumentError.reason`; custom name-converter spelling; both
+pinned live: every `ListArgumentError.reason` a wire request can reach (all but `non_integer`,
+the direct-call reason); custom name-converter spelling; both
 verdicts of the model-default order predicate; order permission denial preceding offset
 rejection; combined-source and combined-result service as primary-key sets; post-order
 evaluated / projection / combined / wrong-model result classification; and optimizer-on and
@@ -2174,7 +2198,9 @@ and that a negative `limit` and `limit: 0` never read the source table
 fakeshop async-test pattern in
 [`examples/fakeshop/test_query/test_relations_async_api.py`][fakeshop-test-relations-async]:
 the shipped fakeshop URLconf mounts the sync view, so the module supplies its own async mount
-over the apps' already-registered types and declares only test-local fields. Every case
+over the apps' already-registered types and declares test-local fields, plus two `Genre` types
+of its own for the rows that need an `async def get_queryset` or sidecar gates that read the
+permission tables. Every case
 carries `@pytest.mark.django_db(transaction=True)`, which the tier's async suites require for
 ORM access inside the event loop. The shared
 [`examples/fakeshop/graphql_client.py`][fakeshop-graphql-client] helpers are synchronous by
@@ -2188,8 +2214,10 @@ evaluating sync resolver safe (Decision 5) - and an `async def` consumer returni
 (`test_async_queryset_completion_sync_manager_resolver`,
 `test_async_queryset_completion_sync_queryset_resolver`,
 `test_async_queryset_completion_async_def_queryset_resolver`), an awaited `get_queryset`
-(`test_async_get_queryset_is_awaited`), visibility -> order -> window
-(`test_async_pipeline_parity`), optimizer-on and optimizer-off completion of the same rows
+(`test_async_get_queryset_is_awaited`), visibility before ordering
+(`test_async_a_sliced_hook_result_is_refused_before_the_ordering_runs`), an anonymous ordered
+offset window and the staff-only `name` order denial (`test_async_pipeline_parity`),
+optimizer-on and optimizer-off completion of the same rows
 (`test_async_queryset_completion_windows_the_same_rows`), nullable behavior
 (`test_async_nullable_none_resolver_returns_null`), limit-only windowing
 (`test_async_limit_alone_windows_without_order_by`), async-generator and async-only iterable
@@ -2317,9 +2345,9 @@ routes through:
   async twin (rows 11 and 14) prove this list surface routes through that shared boundary;
 - the post-`OrderSet` validator arms, one test each: valid, non-queryset, `None`, wrong model,
   evaluated, sliced, a served combined result and a refused lost property, a combined result
-  ordered through a hiding type, projection, `_db` and `_hints` routing mismatch, a hint with a
-  hostile `__eq__`, `None` versus empty hints, and zero consumer dispatch on
-  `__getattribute__` (`test_validate_post_orderset_result_*`); the evaluated and combined arms
+  ordered through a hiding type, projection, `_db` and `_hints` routing mismatch, `None` versus
+  empty hints, and an exact `dict` equal to a source's `dict`-subclass hints
+  (`test_validate_post_orderset_result_*`); the evaluated and combined arms
   assert the message text, not only the exception class; the `windowed` arm is pinned live
   through a `GenreFilter.apply_sync` override in
   `examples/fakeshop/test_query/test_window_visibility_api.py`;
@@ -2442,9 +2470,10 @@ twin), and an exact queryset's fetched rows read out of Django's slot
 (`test_rows_a_source_already_fetched_are_read_from_the_frameworks_own_slot`).
 
 Evaluation state is pinned beside them: an evaluated exact queryset and an evaluated project
-queryset class with no overrides are each windowed through `bounded_rows` and
-`bounded_rows_async` with the query count asserted zero and the rows asserted equal to the
-leading window of what the source held
+queryset class with no overrides are each windowed through `bounded_rows` with
+the query count asserted zero, and through `bounded_rows_async` with each row asserted to be the
+object the source already held, the rows equal in both colors to the leading window of what the
+source held
 (`test_an_evaluated_exact_queryset_is_windowed_from_the_rows_it_holds`,
 `test_an_evaluated_project_queryset_class_is_windowed_from_the_rows_it_holds`, and their
 `_from_its_own_rows_when_awaited` twins).
@@ -2472,7 +2501,7 @@ vacuous, and the second cardinality is what distinguishes a prefetch from an N+1
 transport row asserts the same rows rather than a count
 (`test_a_project_queryset_class_relation_answers_the_same_rows_when_awaited`), because a query
 capture opened on the event-loop thread cannot see work a `sync_to_async` worker thread does.
-No test mounts a manager by rewriting `_meta` or calls `_expire_cache()`, and the declared
+None of these live rows mounts a manager by rewriting `_meta`, and the declared
 manager sets no `use_in_migrations`, so no library migration carries it.
 
 A source whose selected annotation's node already ran a row fetch (an evaluated `Prefetch`
@@ -2723,9 +2752,10 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       and bound by the runner for the operation, result collection, every streamed frame and
       every stream resume, restoring the enclosing operation's answer on the way out. Every
       executor-dispatch
-      reader in the package reads the one canonical helper; `execute_sync` under a running
-      event loop raises `SyncMisuseError` at the call that caused it rather than handing the
-      synchronous executor a coroutine, and a plain `strawberry.Schema` is documented as
+      reader in the package reads the one canonical helper; a field that dispatches
+      through `async_execution` raises `SyncMisuseError` when a `DjangoSchema`'s `execute_sync`
+      drives it under a running event loop, reported in the operation's `errors`, rather than
+      handing the synchronous executor a coroutine, and a plain `strawberry.Schema` is documented as
       retaining ambient dispatch outside an enclosing binding (Decision 18,
       [`django_strawberry_framework/utils/execution_mode.py`][execution-mode],
       [`tests/utils/test_execution_mode.py`][test-execution-mode],
@@ -2746,7 +2776,8 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 - [ ] Card 050's Scope and Definition of done in the KANBAN database state the conditional
       `orderBy` surface and the `LIMIT` / `OFFSET` window contract this spec describes.
 - [ ] CI gates the suite in `.github/workflows/django.yml`: every push and PR runs it on the
-      exact-floor cell and the latest cell, the latest cell owning `fail_under = 100`, beside
+      exact-floor cell and the latest cell, the latest cell tracing the coverage that the
+      `coverage` job combines and gates at `fail_under = 100`, beside
       the lint job's formatting, type and structural checks; manual dispatch runs the full
       supported Python/Django matrix in both the single-database and `FAKESHOP_SHARDED=1`
       layouts.

@@ -91,10 +91,9 @@ One symbol: `strawberry_config(*, extra_scalar_map=None, **config_kwargs) -> Str
 ### Default usage — package scalars only
 
 ```python path=null start=null
-import strawberry
-
 from django_strawberry_framework import (
     DjangoOptimizerExtension,
+    DjangoSchema,
     finalize_django_types,
     strawberry_config,
 )
@@ -104,14 +103,14 @@ from django_strawberry_framework import (
 finalize_django_types()
 
 _optimizer = DjangoOptimizerExtension()
-schema = strawberry.Schema(
+schema = DjangoSchema(
     query=Query,
     config=strawberry_config(),
     extensions=[lambda: _optimizer],
 )
 ```
 
-`DjangoSchema(...)` takes the same `config=` argument. The optimizer entry is a module-level singleton wrapped in a factory (the documented shape) and is orthogonal to this spec, which owns `config=` alone.
+A plain `strawberry.Schema(...)` takes the same `config=` argument, but the per-operation isolation that makes the shared optimizer instance safe holds only on `DjangoSchema`. The optimizer entry is a module-level singleton wrapped in a factory (the documented shape) and is orthogonal to this spec, which owns `config=` alone.
 
 The returned `StrawberryConfig.scalar_map` carries one entry, `{BigInt: <BigInt ScalarDefinition>}`. Strawberry consults it at schema-construction time to resolve `BigInt` annotations anywhere in the schema; the consumer writes `id: BigInt` or `@strawberry.field def big_id(self) -> BigInt: ...` as plain annotations.
 
@@ -138,7 +137,7 @@ The factory merges `extra_scalar_map` over the package's defaults. A key already
 Every other field the installed Strawberry's [`StrawberryConfig`][config] declares (for example `auto_camel_case`, `name_converter`, `default_resolver`, `relay_max_results`, `relay_use_legacy_global_id`, `disable_field_suggestions`, `info_class`, `enable_experimental_incremental_execution`, `batching_config`) is passed directly to `strawberry_config(...)`. The helper forwards `enable_experimental_incremental_execution` like any other field, but a `DjangoSchema` built with it set raises `ConfigurationError` at construction (`django_strawberry_framework/schema.py::DjangoSchema.__init__`):
 
 ```python path=null start=null
-schema = strawberry.Schema(
+schema = DjangoSchema(
     query=Query,
     config=strawberry_config(auto_camel_case=False, relay_max_results=200),
     extensions=[lambda: _optimizer],

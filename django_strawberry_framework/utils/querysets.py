@@ -226,8 +226,9 @@ class SyncMisuseError(ConfigurationError, RuntimeError):
     this subclass directly. Consumers who want a focused catch should
     also match the subclass. Exported through
     ``django_strawberry_framework`` (and re-exported from
-    ``django_strawberry_framework.types.relay``) so it
-    can be imported without reaching into this private ``utils`` module.
+    ``django_strawberry_framework.types`` and
+    ``django_strawberry_framework.permissions``) so it can be imported
+    without reaching into this private ``utils`` module.
     """
 
 

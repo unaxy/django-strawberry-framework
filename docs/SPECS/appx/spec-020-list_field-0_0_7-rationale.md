@@ -8,7 +8,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 
 **Why `list_field.py`.** `docs/TREE.md` places a single-file subsystem as a flat module at the package root, and the flat module pairs with `tests/test_list_field.py` by the `tests/test_<module>.py` mirror rule. `connection.py` holds the Relay connection field, a richer API (edges, `pageInfo`, cursors); putting both primitives there would mix two return-shape contracts in one module.
 
-**Why the target guards live here.** `list_field.py::_validate_djangotype_target` and `list_field.py::_validate_relay_djangotype_target` are imported by `connection.py` and `relay.py`, so "registered target" means one thing at every field entry point and a guard change lands once.
+**Why the target guards live here.** `list_field.py::_validate_relay_djangotype_target`, which runs `list_field.py::_validate_djangotype_target` first, is imported by `connection.py` and `relay.py`, so "registered target" means one thing at every field entry point and a guard change lands once.
 
 **Rejected alternatives.**
 
@@ -16,7 +16,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 - **A `fields/` subpackage with `fields/list_field.py`.** A single file is a flat module; subpackages are for multi-module subsystems.
 - **Subclass `strawberry.field`.** Not viable: `strawberry.field` is a function, not a class.
 - **A descriptor class whose `__set_name__` returns a `StrawberryField`.** Not viable: `__set_name__` cannot replace the already-assigned class attribute with its return value. Strawberry discovers fields in `@strawberry.type`'s class-body walk, which converts the `StrawberryField` that `strawberry.field(...)` returns; a factory returning that value needs no descriptor protocol.
-- **Relocate the target guards to `utils/`.** Three factories import them from `list_field.py`; the list field is the base case the Relay variant extends.
+- **Relocate the target guards to `utils/`.** Three factories reach them through the Relay variant in `list_field.py`; the list field is the base case that variant extends.
 
 ### [Decision 2 — Default resolver shape][spec-020-d2]
 
@@ -47,7 +47,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 
 **Why no optimizer code.** The optimizer's contract is "give me a `QuerySet` at the root; I'll walk the selection tree once", so a primitive that returns a `QuerySet` inherits every optimizer feature.
 
-**Why an exact query count.** An exact statement count per table, derived in the test docstring, catches a default resolver that returns an evaluated `list`: rows still come back, but the optimizer never engaged. A permissive bound or SQL-string sniffing would let that slide.
+**Why an exact query count.** An exact statement count per table, derived in the test docstring, catches an extra read of `library_branch` or `library_shelf`, a speculative prefetch of the consumer-owned `shelves` relation included; a permissive bound would let that slide. A default resolver that returns an evaluated `list` leaves those counts unchanged; `examples/fakeshop/test_query/test_list_field_api.py::test_holder_membership_card_list_elides_patron_id_to_one_query` catches it, because without a plan the `patron { id }` selection reads the patron table.
 
 **Rejected alternatives.**
 
@@ -59,7 +59,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 
 **Why the constructor.** The rules are local and need no cross-class state, and failing at construction puts the error on the line that wrote `DjangoListField(...)`, which is easier to localize than a later `finalize_django_types()` error.
 
-**Why own-origin plus registry identity, not `hasattr`.** `__django_strawberry_definition__` is read through the MRO, so `hasattr` alone proves only that some class in the chain registered; a `Meta`-less subclass of a concrete type, which would answer with its parent's definition, is refused at class creation, and the own-origin check keeps the field from accepting any class whose attribute is not its own. The registry-identity check closes a definition object that merely claims the origin. A guard documented as looser than it is invites a later reader to simplify it back.
+**Why the registry lookup, not `hasattr`.** `__django_strawberry_definition__` is read through the MRO and outlives the registry entry, so `hasattr` proves neither that the class itself registered nor that the registry still holds it. `django_strawberry_framework/registry.py::TypeRegistry.get_definition` is keyed by the class itself, so an inherited, copied or fabricated attribute never counts as a registration.
 
 **Why the row-bound guards run first.** They inspect only the field's own arguments, so they report before any target introspection.
 

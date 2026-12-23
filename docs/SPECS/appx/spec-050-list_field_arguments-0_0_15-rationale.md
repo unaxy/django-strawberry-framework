@@ -177,6 +177,8 @@ Spec: [Decision 5][spec-050-d5].
 
 - The visibility boundary seals twice (source and hook result), and a supplied `orderBy` adds a
   third seal over the override's return. Each is a shape check and one `QuerySet.all()` clone,
+  plus a `.using(...)` clone where the seal pins an unrouted queryset to a required alias (the
+  third seal always has one),
   paid on every request that supplies an order.
 
 ### Decision 6 — nonzero offset requires a materially active order

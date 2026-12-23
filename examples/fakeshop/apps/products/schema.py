@@ -163,7 +163,7 @@ class ItemType(DjangoType):
         The view_item branch cascades just like the anonymous fallback: a non-staff
         viewer only sees Items whose ``category`` target is itself visible to them, so
         selecting the non-null ``category { ... }`` can never hit a hidden target and
-        raise ``RelatedObjectDoesNotExist``. Only staff bypass the cascade.
+        report a null violation. Only staff bypass the cascade.
         """
         user = getattr(getattr(info.context, "request", None), "user", None)
         if isinstance(user, AbstractUser) and user.is_staff:
@@ -264,7 +264,7 @@ class EntryType(DjangoType):
         The view_entry branch cascades through both non-null FK edges (``item`` and
         ``property``), so a non-staff viewer only sees Entries whose targets are visible
         to them - selecting ``item { ... }`` / ``property { ... }`` can never hit a hidden
-        target and raise ``RelatedObjectDoesNotExist``. Only staff bypass.
+        target and report a null violation. Only staff bypass.
         """
         user = getattr(getattr(info.context, "request", None), "user", None)
         if isinstance(user, AbstractUser) and user.is_staff:

@@ -170,15 +170,15 @@ return-the-candidate shapes are recorded in the [rationale companion][rationale]
 `model`, `query`, `_db`, `_hints`, `_result_cache`, `_iterable_class`) and checks
 it against the surface's [`_SealPolicy`][querysets]; it does not walk the query
 graph, rebuild the query, or refuse a project's own query, expression, lookup or
-iterable class. A hook, a project `QuerySet` class and a sidecar override are
+`ModelIterable` subclass. A hook, a project `QuerySet` class and a sidecar override are
 application Python, trusted under GOAL.md "Trust boundary": the seal catches the
 shapes a hook can return by mistake, and the clone is what the surface composes
 onto. A combined (`union()` / `intersection()` / `difference()`) query is the one
 shape the seal rewrites (Decision 5), and a `Prefetch` child the candidate carries
 that is itself combined is rewritten the same way, since Django's prefetch filters
 the child by its relation and refuses that after a combinator. Every such child, at
-any depth, is also refused (the `prefetch` code) when its model is not its
-relation's target or a subclass of it, since Django hands a child's rows to the
+any depth, is also refused (the `prefetch` code) when its concrete model is neither its
+relation target's concrete model nor a subclass of it, since Django hands a child's rows to the
 relation without checking them, or when it is routed off the candidate's
 effective alias; an unrouted child follows its parent at fetch.
 
@@ -226,8 +226,10 @@ unoverridden-default-hook narrowing are recorded in the
 
 ### Decision 4 — Alias threading with `require_shared_alias` for planned children
 
-**Decision.** A queryset the optimizer walker installs as a parent's `Prefetch`
-child is sealed under a policy that sets `require_shared_alias`: the child's
+**Decision.** A queryset the optimizer walker installs as the `Prefetch` child of a
+relation whose target type overrides `get_queryset` is sealed under a policy that sets
+`require_shared_alias` (a hinted queryset on a target with no hook, or on a lookup below
+the relation, is not sealed and keeps its own alias): the child's
 explicit `_db` must EQUAL the outer effective alias, including when that alias
 is `None`, so an unrouted parent forces an unrouted child and one GraphQL
 resolution never spans two database connections; an unrouted child inherits the
@@ -247,7 +249,7 @@ queryset as the seed the hook narrows
 serves a combined seed as its primary-key set and refuses a sliced or windowed one
 (the windowed one with the source seal's text). A hinted lookup below the relation carries
 another relation's queryset, so the hook narrows the relation's generated rows instead
-and the hinted lookup runs from them, after every planned relation. On a target with no hook the hinted
+and the hinted lookup runs from them, after every planned lookup with a shorter path. On a target with no hook the hinted
 queryset is installed unscoped (a combined one is still served as its primary-key set,
 or refused at plan time when that set would change its rows). A hinted seed on a
 `Prefetch` without `to_attr` whose model is neither the lookup's target nor a proxy of it is refused at type build
@@ -257,7 +259,10 @@ consumer `Prefetch(queryset=...)` in a root or hook `prefetch_related` that wins
 over such a planned `Prefetch` is sealed the same way, its queryset the seed
 (`django_strawberry_framework/optimizer/plans.py::PrefetchSeal`, invoked by
 `django_strawberry_framework/optimizer/plans.py::diff_plan_for_queryset`), and the
-relation's own resolver key stays planned. The key alone does not say what filled the
+relation's own resolver key stays planned. A seed over another model than the relation's
+target is left unsealed: its key leaves the plan, and the generated resolver re-reads each
+parent's relation through the hook. A sliced seed is left unsealed too, and fails as it does
+without the optimizer (Django's `TypeError` when it filters the slice). The key alone does not say what filled the
 relation: Django skips the planned `Prefetch` where the rows already hold it, and replaces
 planned rows by the parents it points back at. A queryset built through a type's hook
 therefore marks itself and each row it yields with that type
@@ -354,8 +359,9 @@ cross-model branch is refused rather than rewritten are recorded in the
 seal's defect codes are `type`, `table`, `routing`, `evaluated`, `sliced`,
 `projection`, `combined`, `windowed` and `alias`, checked in that order (`prefetch`
 last). `routing` and `evaluated` are reached only by the post-sidecar result seal
-(spec-050's surface); the `get_queryset` surfaces render the other seven codes, each
-with bespoke consumer-facing wording. Each message-building site dispatches
+(spec-050's surface); the `get_queryset` surfaces render the other eight codes: seven
+with bespoke consumer-facing wording, and `prefetch` with the one clause
+every site shares. Each message-building site dispatches
 exhaustively through `_defect_message`, so a code with no arm at a site
 self-names as a framework defect rather than borrowing another code's wording. A
 caller-supplied `render_error` seam lets the cascade keep its path-rich per-edge
@@ -427,8 +433,8 @@ post-sidecar result seal.
 | `projection` | non-`ModelIterable` row iterable on a model-row surface | "composes over `<Model>` model rows, not a `.values()` / `.values_list()` (or custom-iterable) projection" |
 | `combined` | a combinator whose primary-key set cannot represent its rows (duplicates, branch annotations / `extra(select=...)` / `.values()` / `select_for_update`, outer `.values()` / ordering by a lookup, transform or other expression / slice) | "serves a combined queryset as the set of `<Model>` primary keys it selects ... cannot be reduced to that set without changing its rows" |
 | `windowed` | an uncombined query whose `where` compares a window function (an annotated, aliased or inline `Window`) | "filters by a window function's value (its window annotations: `'<annotation>'` / an inline Window expression) ... Rank `<Model>`.objects in a subquery instead: return queryset.filter(pk__in=<`<Model>`.objects ranked>.values("pk"))" |
-| `prefetch` | a `Prefetch` child over a model its relation does not target, routed off the effective alias, or comparing a window function | "prefetch `'<path>'` queryset is over `<Model>` rows, but the `'<path>'` relation targets `<Model>` rows" / "is routed to alias" |
 | `alias` | a return routed off an alias that differs from the pinned resolution | "cannot re-route a pinned resolution. Remove the `.using(...)` call." |
+| `prefetch` | a `Prefetch` child whose concrete model is neither its relation target's concrete model nor a subclass of it, or one routed off the effective alias, or one comparing a window function | "prefetch `'<path>'` queryset is over `<Model>` rows, but the `'<path>'` relation targets `<Model>` rows" / "is routed to alias" |
 
 ## Test plan
 

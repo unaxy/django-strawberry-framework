@@ -96,7 +96,7 @@ class CelestialBody(Privatable):
 
 ### `schema.py`
 
-One `DjangoType` per model, each with the full `class Meta` sidecar declaration pointing at the sibling files below. Row visibility is declared; `get_queryset` is the escape hatch. `StaffBypass` on the schema grants staff every row; everyone else is held to the `Public` rule both models inherit from `Privatable`, and because both types bear a rule the forward-FK cascade runs by default, so a visible body never points at a galaxy the viewer cannot see (and a nested `galaxy { ... }` selection never raises `RelatedObjectDoesNotExist`). One declaration covers direct lookups, connection pagination, nested relation traversal, and the mutation locate.
+One `DjangoType` per model, each with the full `class Meta` sidecar declaration pointing at the sibling files below. Row visibility is declared; `get_queryset` is the escape hatch. `StaffBypass` on the schema grants staff every row; everyone else is held to the `Public` rule both models inherit from `Privatable`, and because both types bear a rule the forward-FK cascade runs by default, so a visible body never points at a galaxy the viewer cannot see (and a nested `galaxy { ... }` selection never reports a null violation). One declaration covers direct lookups, connection pagination, nested relation traversal, and the mutation locate.
 
 ```python
 import strawberry

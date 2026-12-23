@@ -255,9 +255,9 @@ cookbook's broader Strawberry port** — [`GOAL.md`][goal]'s "Cookbook parity"
 target example, whose ported aggregate `cookbook/schema.py` takes the
 query-only shape (`finalize_django_types()`,
 `_optimizer = DjangoOptimizerExtension()`,
-`strawberry.Schema(query=Query, config=strawberry_config(),
+`DjangoSchema(query=Query, config=strawberry_config(),
 extensions=[lambda: _optimizer])`). That baseline port — a separate effort
-this card does not own — supplies the `strawberry` / `strawberry_config`
+this card does not own — supplies the `strawberry` / `DjangoSchema` / `strawberry_config`
 imports, the `_optimizer` construction, and the `Query` conversion; this
 card's delta is only the debug lines. On the Graphene side, shown against
 the original [`cookbook/schema.py`][upstream-cookbook-schema], the aggregate
@@ -285,7 +285,7 @@ and on the Strawberry side, one entry is added to the ported aggregate's
 ```diff
 + from django_strawberry_framework.extensions import DjangoDebugExtension
 
-  schema = strawberry.Schema(
+  schema = DjangoSchema(
       query=Query,
       config=strawberry_config(),
 -     extensions=[lambda: _optimizer],
@@ -313,7 +313,7 @@ Each top-level item maps to one commit / PR.
         durably exercised: the minimum-support CI nodes in
         [`.github/workflows/django.yml`][workflow-django] force-install exactly
         `strawberry-graphql==0.328.0` with coverage disabled (the latest node
-        keeps the coverage gate), and the suite there includes the concurrent
+        traces the coverage that the `coverage` job gates), and the suite there includes the concurrent
         sync isolation test
         ([Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160)).
   - [ ] `django_strawberry_framework/extensions/__init__.py` — the
@@ -711,10 +711,9 @@ optimizer's factory (the two lifecycles differ deliberately,
 [Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160)):
 
 ```python
-import strawberry
-
 from django_strawberry_framework import (
     DjangoOptimizerExtension,
+    DjangoSchema,
     finalize_django_types,
     strawberry_config,
 )
@@ -723,7 +722,7 @@ from django_strawberry_framework.extensions import DjangoDebugExtension
 finalize_django_types()
 
 _optimizer = DjangoOptimizerExtension()
-schema = strawberry.Schema(
+schema = DjangoSchema(
     query=Query,
     config=strawberry_config(),
     extensions=[
@@ -738,7 +737,8 @@ schema = strawberry.Schema(
 ([`finalize_django_types`][glossary-finalize-django-types] and
 [`strawberry_config`][glossary-strawberry-config] are the standard
 schema-setup pieces — shown so the example is a complete consumer recipe.) The
-same entry works in a `DjangoSchema(...)` `extensions=` list. Under
+same `DjangoDebugExtension` class entry works in a plain `strawberry.Schema(...)` `extensions=`
+list; the shared optimizer instance is isolated per operation only on `DjangoSchema`. Under
 `settings.DEBUG = False` the bare class entry withholds the payload and logs
 one warning; a deliberate non-debug deployment spells the factory
 `lambda: DjangoDebugExtension(allow_unsafe_production=True)` instead (spec-048

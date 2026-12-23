@@ -202,8 +202,8 @@ What changes in GOAL's seven files to run them on the current implementation, an
 
 | GOAL file | Today | Adaptation |
 | --- | --- | --- |
-| `models.py` | Available | None. The `TextChoices` column becomes an enum ([choice enum generation][glossary-choice-enum-generation]); the enum's name is not yet overridable ([naming override][kanban-choice-enum-naming]) |
-| `schema.py` | Partially available | Drop the `aggregates` and `fields` imports and the three `Meta` keys `aggregate_class` / `fields_class` / `search_fields`. Everything else runs: `fields = "__all__"`, `relay.Node`, both sidecar keys, `get_queryset` with `apply_cascade_permissions`, `DjangoNodeField`, `DjangoConnectionField`, `finalize_django_types`, `DjangoSchema`, `DjangoOptimizerExtension(strictness="raise")`, `strawberry_config` |
+| `models.py` | Partially available | Drop the `django_strawberry_framework.rules` import, the two `Rule` declarations and the `visibility` attribute. The `TextChoices` column becomes an enum ([choice enum generation][glossary-choice-enum-generation]); the enum's name is not yet overridable ([naming override][kanban-choice-enum-naming]) |
+| `schema.py` | Partially available | Drop the `aggregates` and `fields` imports and the three `Meta` keys `aggregate_class` / `fields_class` / `search_fields`, and the schema's `visibility=` argument; give each type a `get_queryset` that returns every row to staff and `apply_cascade_permissions(cls, queryset.filter(is_private=False), info)` to everyone else instead. Everything else runs: `fields = "__all__"`, `relay.Node`, both sidecar keys, `DjangoNodeField`, `DjangoConnectionField`, `finalize_django_types`, `DjangoSchema`, `DjangoOptimizerExtension(strictness="raise")`, `strawberry_config` |
 | `mutations.py` | Available | None |
 | `filters.py` | Available | None. Dict-form `Meta.fields`, per-field `"__all__"`, `RelatedFilter` by class or string, `queryset=` scope boundary, relation-path keys, `check_<field>_permission` |
 | `orders.py` | Available | None. `"__all__"` or explicit list, `RelatedOrder` by class or string, `check_<field>_permission` |

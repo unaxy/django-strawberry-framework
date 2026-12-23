@@ -5,7 +5,7 @@ order_input_type,order_input_type,The consumer helper that returns the order inp
 RelatedOrder,relatedorder,Cross-relation ordering traversal accepting class / absolute path / unqualified name.
 Meta.orderset_class,metaorderset_class,The DjangoType Meta key pointing a type at its OrderSet; in ALLOWED_META_KEYS per Decision 7.
 DjangoType,djangotype,The model-backed Strawberry type this card extends with an ordering sidecar.
-Meta.model,metamodel,The required Meta key on every OrderSet declaration; new devs need it to write their first OrderSet.
+Meta.model,metamodel,The Django model an OrderSet's Meta.fields paths are validated against; required when Meta.fields is __all__ or Meta.exclude stands without Meta.fields and optional otherwise.
 Meta.fields,metafields,The Meta key whose list / "__all__" shorthand defines which model fields are orderable.
 Meta.optimizer_hints,metaoptimizer_hints,The hint surface order clauses compose with; the fakeshop LoanType declares it.
 Meta.interfaces,metainterfaces,Shipped 0.0.5 surface; same promotion gate pattern this card uses per Decision 7.

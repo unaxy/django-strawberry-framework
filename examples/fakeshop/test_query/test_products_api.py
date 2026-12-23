@@ -4113,9 +4113,8 @@ def test_cascade_view_item_user_respects_category_visibility() -> None:
     hide. ``item_under_private`` (public Item under the PRIVATE category) is
     therefore DROPPED for this user, while ``item_under_public`` survives. Because
     every surviving Item's ``category`` is itself visible, selecting the non-null
-    ``category { name }`` resolves cleanly instead of raising
-    ``RelatedObjectDoesNotExist`` ("Item has no category") the no-cascade branch
-    produced. The drop is the cascade, not a resolver error.
+    ``category { name }`` resolves cleanly instead of reporting
+    the null violation a branch without the cascade reports. The drop is the cascade, not a resolver error.
     """
     create_users(1)
     chain = seed_cascade_split()
@@ -4125,7 +4124,7 @@ def test_cascade_view_item_user_respects_category_visibility() -> None:
         "query { allItems { edges { node { name category { name } } } } }",
         client=client,
     )
-    # No RelatedObjectDoesNotExist on the non-null `category` selection.
+    # No null violation on the non-null `category` selection.
     nodes = [json_at(edge, "node") for edge in json_list(data, "allItems", "edges")]
     item_names = {json_at(node, "name") for node in nodes}
     category_names = {json_at(node, "category", "name") for node in nodes}
@@ -4150,8 +4149,8 @@ def test_cascade_view_entry_user_nested_selection_drops_hidden_targets() -> None
     ``entry_under_private`` (item + property both under the PRIVATE category) is
     dropped; mixed-edge entries isolate each hop the same way. The fully-public
     ``entry_under_public`` survives and its nested ``item { category { name } }``
-    resolves cleanly. The contract: hidden-target rows are dropped, not returned
-    as ``RelatedObjectDoesNotExist``.
+    resolves cleanly. The contract: hidden-target rows are dropped, not
+    reported as null violations.
     """
     create_users(1)
     chain = seed_cascade_split()
