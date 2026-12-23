@@ -48,7 +48,8 @@ against the consumer's queryset. The dependencies themselves are contract and li
 
 ## B2 — Forward-FK-id elision
 
-- **Why each guard exists.** A custom `get_queryset` on the target needs the join to filter; a custom
+- **Why each guard exists.** A custom `get_queryset` must run over the target's rows, which a
+  `Prefetch` fetches; a custom
   id resolver may read columns the stub does not carry; a `to_field` FK stores a non-pk value; a
   reverse OneToOne has no source column; one column cannot carry a composite key; a key the
   database does not enforce may name no row, which the join answers as absent.
@@ -86,12 +87,14 @@ against the consumer's queryset. The dependencies themselves are contract and li
 The optimizer's decisions are observable rather than magic: a consumer or test reads the published
 plan instead of reverse-engineering SQL logs. The `dst_` prefix avoids collision with consumer keys.
 The set-valued keys accumulate because a nested-connection fallback stashes a second batch in one
-execution, and the whole family is cleared at the start of each execution so a reused
+execution, and the operation the context describes clears the whole family when it starts (a nested
+execution clears nothing its enclosing operation published), so a reused
 `context_value` cannot carry one operation's elisions into the next.
 
 ## B6 — Schema-build-time optimization audit
 
-An unregistered relation target lazy-loads on every access; the audit surfaces it at startup instead
+An unregistered relation target gives the optimizer no target-type hints or `get_queryset` to plan
+with; the audit surfaces it at startup instead
 of in production traffic. Walking only schema-reachable types avoids false positives from types
 registered but never exposed, the interface arm keeps an interface-only type from being skipped, and
 the `(model, field)` dedupe keeps a relation exposed by two types over one model from warning twice.
@@ -108,7 +111,7 @@ registered definition (with no class-attribute mirror, [`spec-016`][spec-016]) g
   directive on a consumer's masks the consumer's intentional optimization and clutters debug output.
   A consumer projection that defers a column on a planned join path also makes Django refuse the
   join: a projected plan writes the connector into the union with the consumer's projection, and a
-  plan with no projection of its own (a non-`QUERY` operation) drops the path, so neither raises a
+  plan that introduces no projection (a non-`QUERY` operation) widens the consumer's the same way, so neither raises a
   `FieldError`.
 - **A delta plan plus a queryset.** Reconciliation can upgrade a consumer's plain string lookup to the
   optimizer's `Prefetch`, which rewrites the queryset side; a plan-only delta cannot express that.

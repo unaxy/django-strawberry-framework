@@ -27,11 +27,11 @@ The walk carries a Django lookup `prefix` so a nested plan entry can name its pa
 - `planned_resolver_keys`: the resolver keys B3 strictness may treat as covered by this plan.
 - `cacheable`: whether the plan can be stored in the extension [plan cache][glossary-plan-cache].
 
-The plan carries further fields that later slices added — per-path resolver-key ledgers for B8 reconciliation, which belong to `docs/SPECS/spec-033-connection_optimizer-0_0_9.md` and are not restated here, and the frozen membership sets computed when the plan is finalized at handoff (`optimizer/plans.py::OptimizationPlan.finalize`). No sibling spec states that finalize discipline; the enforcement and the fields are named here by symbol only.
+The plan carries further fields that later slices added, among them per-path resolver-key ledgers for B8 reconciliation, which belong to `docs/SPECS/spec-033-connection_optimizer-0_0_9.md` and are not restated here, the paths of hinted lookups that continue below their relation (`optimizer/plans.py::OptimizationPlan.hinted_below`, `docs/SPECS/spec-004-optimizer_beyond-0_0_3.md` B4), and the frozen membership sets computed when the plan is finalized at handoff (`optimizer/plans.py::OptimizationPlan.finalize`). `docs/SPECS/spec-004-optimizer_beyond-0_0_3.md` (B8) owns that finalize discipline; the enforcement and the fields are named here by symbol only.
 
 Planning starts from the root selection set with an empty Django lookup prefix and with the runtime response path of the root field being planned — `("allEntries",)` for a query rooted at `allEntries`, and empty only for a caller that supplies no `info` at all. Every nested walk extends both. A nested walk on the same query extends the Django prefix (`item__category`); a walk across a prefetch boundary resets it (see "Prefetch-boundary recursion" below). The root runtime path is the root field's own response key because the resolver side reconstructs the same path from `info.path`, which includes the field it is resolving: a walker that started from an empty path would key every elision one segment short of what the resolver asks for, and no elision would ever match.
 
-`OptimizationPlan.prefetch_related` accepts `Prefetch` objects. `docs/SPECS/spec-002-optimizer-0_0_2.md` describes O4 as emitting `prefetch_related("items__entries")` style chains; this spec narrows that to nested `Prefetch` objects whenever a child queryset needs its own optimization (custom `get_queryset`, child `only_fields`, child FK-id elisions, or further nested branches). Plain string lookups remain valid only when the child branch carries no per-queryset state.
+`OptimizationPlan.prefetch_related` accepts `Prefetch` objects. O4 emits nested `Prefetch` objects whenever a child queryset needs its own optimization (custom `get_queryset`, child `only_fields`, child FK-id elisions, or further nested branches). Plain string lookups remain valid only when the child branch carries no per-queryset state.
 
 ## Desired behavior
 Each query count and plan shape below assumes no type on the chain overrides `get_queryset`. A single-valued link to a type that does is downgraded by O6 and leaves the `select_related` chain for a `Prefetch` of its own, so both the shape and the count change for it. What the downgrade does not change is O4's dispatch: the relation is planned by the same recursion whichever of the two branches it takes.
@@ -43,7 +43,7 @@ Depth-2 many-side chain:
 - SQL target: 3 queries total with optimizer enabled — categories, prefetched items, prefetched entries.
 - Plan shape: root prefetch covers the full `items__entries` path, expressed as `Prefetch("items", queryset=Item.objects.prefetch_related(Prefetch("entries", queryset=Entry.objects.only("value", "item_id"))))` for the query shown. If scalar fields on `items` are also selected, those fields and the outer connector (`category_id`) belong to the `Item` child queryset, not the root `Category` queryset.
 
-Depth-3 single-valued chain:
+Depth-2 single-valued chain:
 
 - GraphQL: `{ allEntries { item { category { name } } } }`
 - Root queryset: `Entry.objects...`
@@ -81,7 +81,7 @@ Reverse FK, M2M, and O6-downgraded forward relations cross a queryset boundary. 
 - The walk decides the traversal kind (`optimizer/walker.py::_walk_selections`) and constructs nothing. Queryset construction belongs to a single child-queryset seam, so a custom `get_queryset` runs exactly once per prefetched relation and the prefetch branch owns applying the child plan.
 - Build a child `OptimizationPlan` from the relation's child selections using the related model as the child root and an empty prefix.
 - Treat the relation's lookup path as relative to the plan/queryset currently being built. A root plan may legitimately hold a lookup such as `category__properties` after same-query recursion crosses into a later prefetch boundary, but once a child `Prefetch` queryset is created, that child plan resets its prefix to empty and inner `Prefetch` objects use queryset-local paths such as `entries`, not root-global paths such as `items__entries`.
-- Add connector columns to the child plan **after** walking (the walker only knows about selected columns; the connector columns must be present even if the schema does not expose them). Inject nothing at all when the child plan appended no `only_fields`: with no child projection Django fetches full rows and the connectors come for free, so an unconditional inject would turn that full-row fetch into a one-column projection. Otherwise, per cardinality:
+- Add connector columns to the child plan **after** walking (the walker only knows about selected columns; the connector columns must be present even if the schema does not expose them). The connectors are recorded when the child plan appended `only_fields` (which project the child rows under a `QUERY`; any other operation introduces no projection), or when the child's base queryset (the target type's hook or default manager) already carries an `.only()` / `.defer()`; a connector such a projection leaves out is loaded once per row, even under a selection that reads no column. Inject nothing at all when neither holds: Django then fetches full rows and the connectors come for free, so an unconditional inject would turn that full-row fetch into a connector-only projection. Otherwise, per cardinality:
   - reverse FK or reverse OneToOne (`one_to_many` / `reverse_one_to_one`): every child column carrying the parent key — the forward link's carrier fields (`local_related_fields`), read through `utils/relations.py::relation_link` (e.g. `Item.category_id` when prefetching `Category.items`; one column per `from_fields` entry for a `ForeignObject`). The walker starts from the reverse `ManyToOneRel` / `OneToOneRel` / `ForeignObjectRel`, so `.field` is the access path to the forward link. Its `attname` names the carrier column only for a `ForeignKey` / `OneToOneField` (a plain `ForeignObject` has `attname == name` and no `column`), so the connector comes from the carrier fields, never from `attname`.
   - forward FK / OneToOne / `ForeignObject` demoted to Prefetch (by O6 or a `force_prefetch` hint): every target column Django will match against — the link's target fields (`foreign_related_fields`), read through `utils/relations.py::relation_link` off the raw relation field. This is usually the target PK but must preserve `to_field` correctness, and a multi-column `ForeignObject` matches on every `to_fields` column. Django's single-target `target_field` names nothing for a multi-column link, so it is never the source. A forward `ForeignObject` of any width reaches this branch, generated or consumer-authored.
   - M2M (`many_to_many`): the target PK — `parent_field.related_model._meta.pk.attname`. Django handles the through-table query.
@@ -93,7 +93,7 @@ Reverse FK, M2M, and O6-downgraded forward relations cross a queryset boundary. 
 For a default branch with no child plan and no child `only()` projection, a plain string lookup is still acceptable — but the simplest implementation always emits a `Prefetch`, which is semantically equivalent. Prefer `Prefetch` for uniformity with B8 diffing (which inspects `prefetch_to`).
 
 ### Hints are leaf operations
-[`OptimizerHint`][glossary-optimizerhint]`.prefetch(obj)` lets the consumer hand in their own `Prefetch` instance. O4 must not recurse into that relation's child selections — the consumer's queryset is the source of truth, including any `only()` and nested prefetches it carries. A hint-supplied `Prefetch` is a leaf.
+[`OptimizerHint`][glossary-optimizerhint]`.prefetch(obj)` lets the consumer hand in their own `Prefetch` instance. O4 must not recurse into that relation's child selections: the consumer's queryset supplies the starting rows of the lookup it is given for and any `only()` and nested prefetches it carries, and the selection widens none of them. When the target type overrides `get_queryset`, the hook still narrows the relation's own rows: the hinted queryset when the lookup names the relation, the generated base rows when the lookup continues below it (`docs/SPECS/spec-004-optimizer_beyond-0_0_3.md` B4). A hint-supplied `Prefetch` is a leaf.
 
 `OptimizerHint.prefetch_related()` (no `obj`) and `OptimizerHint.select_related()` both route through the two recursive paths above, so nested selections under a hinted relation are optimized exactly as an unhinted relation's are. A hint decides which of the two paths a relation takes; it never changes what that path does.
 
@@ -108,10 +108,10 @@ Keep two identities separate:
 Do not try to derive resolver sentinel keys from `Prefetch` objects after planning. A `Prefetch` only carries Django lookup strings and a queryset; it does not retain the parent [`DjangoType`][glossary-djangotype], GraphQL response aliases, or selection-branch identity. The walker has that information while it traverses the selection tree, so it should record resolver keys as part of planning.
 
 ### Lookup-path flattening
-B8 needs a helper that flattens relation lookup paths, and it lives in `plans.py`. It recurses through the lookups attached to a nested `Prefetch`'s own queryset to arbitrary depth, not just one child level, and it returns the union of the plan's `select_related` strings and every flattened prefetch path, each nested level joined onto its parent under Django's lookup separator.
+B8 needs a helper that flattens relation lookup paths, and it lives in `plans.py`. It recurses through the lookups attached to a nested `Prefetch`'s own queryset to arbitrary depth, not just one child level, and it returns every flattened prefetch path, each nested level joined onto its parent under Django's lookup separator (`optimizer/plans.py::_prefetch_lookup_paths`). `optimizer/plans.py::OptimizationPlan.finalize` stores the union of those paths and the plan's `select_related` strings as `finalized_lookup_paths`, for introspection and debugging; B8 calls the helper itself and compares `select_related` paths separately.
 
 ### Resolver sentinel keys
-A bare field name is not a usable elision key. If two unrelated parent types both expose a `category` field and only one of them elides, both forward resolvers see `"category"` in `info.context.dst_optimizer_fk_id_elisions` and the wrong one serves a stub. Nesting compounds it: `category` selections at different depths, under aliases, on sibling branches, and under different parent types all collide on one name.
+A bare field name is not a usable elision key. If two unrelated parent types both expose a `category` field and only one of them elides, both forward resolvers see `"category"` in the operation's `dst_optimizer_fk_id_elisions` set and the wrong one serves a stub. Nesting compounds it: `category` selections at different depths, under aliases, on sibling branches, and under different parent types all collide on one name.
 
 Parent-type + field-name is necessary but not sufficient: it fixes unrelated parent-type collisions, but it still leaks when two sibling/root branches resolve the same `DjangoType.field` with different selection sets. The resolver key therefore needs both:
 
@@ -120,7 +120,7 @@ Parent-type + field-name is necessary but not sufficient: it fixes unrelated par
 
 Thread the runtime response path through the walk alongside the Django `prefix`, taking each segment from a selection's alias or, where it has none, its name. Duplicate selections of one field are merged by underlying field name before planning, so the merge must preserve every response key the merged node represents: a selection reachable under more than one response key carries one resolver identity per key, never a single identity for the merged node. (`docs/SPECS/spec-033-connection_optimizer-0_0_9.md` multiplies the same fan-out over nested-connection runtime prefixes.) Do not collapse two branches into one elision key unless their selection sets are equivalent for that optimization.
 
-The key format is `<ParentType>.<field>@<a.b.c>`: the parent type's `__name__`, a `.`, the Django field name, an `@`, then the runtime-path segments joined on `.`. Where there is no parent type the key drops that prefix and reads `<field>@<a.b.c>`. It is one stable identity that survives nesting, aliases, sibling branches, and parent-type collisions. The resolver side reconstructs the same key when it runs and tests membership in `info.context.dst_optimizer_fk_id_elisions`.
+The key format is `<ParentType>.<field>@<a.b.c>`: the parent type's `__name__`, a `.`, the Django field name, an `@`, then the runtime-path segments joined on `.`. Where there is no parent type the key drops that prefix and reads `<field>@<a.b.c>`. It is one stable identity that survives nesting, aliases, sibling branches, and parent-type collisions. The resolver side reconstructs the same key when it runs and tests membership in the running operation's `dst_optimizer_fk_id_elisions` set (`django_strawberry_framework/optimizer/_context.py::fk_id_elision_keys`). `info.context.dst_optimizer_fk_id_elisions` mirrors the outermost operation's set for introspection, and the resolver reads it only outside a managed operation, such as in a direct call.
 
 The resolver side derives its half of the key by walking `info.path` back to the root, dropping numeric list indexes and keeping response keys, aliases included. The walker side must use the same response-key convention.
 
@@ -151,9 +151,10 @@ The prefetch-boundary case is interesting: a forward FK *inside* a prefetched ch
 ### B8 queryset diffing
 B8 diffs plan output against optimization already on the consumer's queryset. O4 keeps nested lookup normalization straightforward by giving B8 the flattening helper above to flatten:
 
-- `select_related` strings such as `item__category`;
 - plain prefetch strings such as `items__entries`;
 - nested `Prefetch` objects by combining the outer `prefetch_to` with inner queryset `_prefetch_related_lookups`.
+
+The plan's `select_related` entries are already flat strings such as `item__category`; B8 compares them with the paths `optimizer/plans.py::_flatten_select_related` reads off the consumer's queryset.
 
 ## Test plan
 Walker unit tests in `tests/optimizer/test_walker.py`:
@@ -163,10 +164,10 @@ Walker unit tests in `tests/optimizer/test_walker.py`:
 - `test_plan_combines_prefetch_boundary_with_inner_select_related` for `Category > items > category` — outer `Prefetch("items", ...)`, inner queryset's plan select-relates `category` (or, when `{ id }` only, records an FK-id elision instead).
 - `test_plan_propagates_uncacheable_nested_custom_get_queryset` — nested target type overriding `get_queryset` flips root plan's `cacheable` to `False`.
 - `test_plan_honors_optimizer_hints_at_nested_depth` — `OptimizerHint.SKIP` on a depth-2 relation suppresses its branch entirely.
-- `test_plan_honors_prefetch_obj_hint_does_not_walk_inner_selections` — explicit `prefetch_obj` is appended verbatim regardless of selections under it.
+- `test_plan_honors_prefetch_obj_hint_does_not_walk_inner_selections` — explicit `prefetch_obj` onto a target with no `get_queryset` hook is appended as given, regardless of selections under it.
 - `test_plan_records_nested_fk_id_elision_with_resolver_key` — id-only nested forward FK lands in `fk_id_elisions` keyed by parent type, field name, and runtime branch.
 
-Link-column execution tests over a holder HTTP mount over the test-local models of `tests/optimizer/_link_models.py` in `examples/fakeshop/test_query/test_relation_link_api.py` (fakeshop exposes no `ForeignObject`):
+Link-column execution tests over a holder HTTP mount over the test-local models of `tests/optimizer/_link_models.py` in `examples/fakeshop/test_query/test_relation_link_api.py` (the fakeshop schema publishes only one `ForeignObject`, the forward two-column `ShelfLabel.shelf`):
 
 - `examples/fakeshop/test_query/test_relation_link_api.py::test_second_parent_link_loads_its_key_with_the_child_row` (cases `reverse_fk_list`, `reverse_fk_connection`, `reverse_m2m_list`, `hook_prefetch`) — a reverse FK or reverse M2M onto a multi-table child's second parent runs in 2 queries as a list, a window, or a hook's own prefetch: the child row loads that parent's key, which it reaches only through a parent link that is not its own key.
 - `examples/fakeshop/test_query/test_relation_link_api.py::test_forward_link_prefetch_loads_the_child_carrier` — a one-column `ForeignObject` and a `to_field` FK downgraded to a `Prefetch` run in 2 queries: the source row carries the carrier, the prefetched rows their target.
@@ -181,17 +182,17 @@ Extension integration tests in `tests/optimizer/test_extension.py`:
 
 The query-count rows belong to the live tier, because they are reachable through a real query against the example project (`AGENTS.md` "Test through real usage"); a package-level stand-in for a live-reachable row is retired by the live row that replaces it:
 
-- a depth-2 reverse-FK chain, `{ allCategories { items { entries { value } } } }`, executes in 3 queries over `/graphql/`;
-- a depth-2 forward-FK chain, `{ allEntries { item { category { name } } } }`, executes in 1 query where no type on the chain overrides `get_queryset`, and pays one round trip per O6-downgraded link where one does. Pin whichever count the example project's own types produce, and derive it from a real run.
+- a depth-2 reverse-FK chain, `{ allCategories { edges { node { items { entries { value } } } } } }`, executes in 3 queries over `/graphql/`;
+- a depth-2 forward-FK chain, `{ allEntries { edges { node { item { category { name } } } } } }`, executes in 1 query where no type on the chain overrides `get_queryset`, and pays one round trip per O6-downgraded link where one does. Pin whichever count the example project's own types produce, and derive it from a real run.
 - a nested id-only branch does not elide a same-name relation branch elsewhere. The sibling-root axis is pinned live by `examples/fakeshop/test_query/test_scalars_api.py::test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_root_in_http_query`; the parent-type axis is pinned by the resolver test below.
 
-Use the real fakeshop service seeders (`services.seed_data(n)`) for database tests. The four-model graph `Category → Item → Entry → Property` covers every cardinality the spec exercises.
+Use the real fakeshop service seeders (`services.seed_data(n)`) for database tests. The four-model graph `Category → Item → Entry → Property` covers the forward and reverse foreign-key chains; the many-to-many and `ForeignObject` rows use the test-local link models named above.
 
 Resolver-focused tests in `tests/types/test_resolvers.py`:
 
 - The B2 stub/null tests key on branch-sensitive resolver keys, not bare field names.
 - `test_forward_fk_id_elision_does_not_leak_across_parent_types` for the parent-type leak a bare field name allowed.
-- A runtime-path helper test that proves numeric list indexes are stripped and aliases/response keys are preserved.
+- The runtime-path helper is tested beside the plan helpers instead, in `tests/optimizer/test_plans.py::TestRuntimePathFromInfo.test_strips_list_indexes`: numeric list indexes are stripped and aliases/response keys are preserved.
 
 ## Definition of done
 O4 is complete when:
@@ -201,7 +202,7 @@ O4 is complete when:
 - Prefetch boundaries carry child queryset optimization without pushing invalid child `only()` paths onto the root queryset, and the link's connector columns (child carriers, parent targets beyond the parent row's own key) are injected automatically.
 - O6 custom `get_queryset` branches compose with nested child plans and correctly mark plans uncacheable.
 - B2 and B3 context sentinels use branch-sensitive resolver identities (parent type + field + runtime response path, or an equivalent scheme) and do not leak across siblings, parent types, aliases, or root fields.
-- The lookup-path flattening in `plans.py` (published as `OptimizationPlan.finalized_lookup_paths`) serves B8/debugging, recurses through nested `Prefetch` objects to arbitrary depth, and is kept separate from resolver strictness keys.
+- The lookup-path flattening in `plans.py` recurses through nested `Prefetch` objects to arbitrary depth, serves B8 directly and debugging through `OptimizationPlan.finalized_lookup_paths` (its paths plus the plan's `select_related` strings), and is kept separate from resolver strictness keys.
 - The walker, extension, live, and resolver tests above pass.
 
 <!-- LINK DEFINITIONS -->

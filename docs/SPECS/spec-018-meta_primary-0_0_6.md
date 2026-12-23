@@ -17,7 +17,7 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 - [`Meta.primary`][glossary-metaprimary] — the `Meta` key this spec defines; `shipped (0.0.6)`.
 - [`finalize_django_types`][glossary-finalize-django-types] — runs the cross-type ambiguity audit after every subclass has registered.
 - [`Relation handling`][glossary-relation-handling] — the resolution path that binds a relation target to the **primary** `DjangoType` for the related model (or to the lone registered type when no primary is declared).
-- [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] — its reverse-lookup (`model_for_type`) and schema-audit pass must keep working when a model has multiple registered types.
+- [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] — its return-type lookup (`registry.get_definition`) and schema-audit pass must keep working when a model has multiple registered types.
 - [`ConfigurationError`][glossary-configurationerror] — raised at registration time for duplicate-primary collisions and at finalization for unresolved-primary models.
 - [Choice enum generation][glossary-choice-enum-generation] — enums are cached by `(model, field_name)`; multiple types reading the same choice column **share one enum**.
 
@@ -124,7 +124,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_optimizer_walker_uses_primary_for_nested_relation_target` — multi-type `Item` reached via a nested relation field on `CategoryType.items`. Assert the walker plans the nested step against `ItemType.field_map` (the primary): an auto-synthesized nested relation keeps the primary.
     - [ ] `test_schema_audit_warns_on_relation_field_exposed_only_on_secondary_type` (reachable-secondary regression) — declare `ItemType(primary=True)` exposing only scalar fields, and `AdminItemType` exposing a `category` relation whose target model has no registered `DjangoType`. Assert the audit produces the `"AdminItemType (Item.category) has no registered target DjangoType"` warning (matched on `Item.category` and `no registered target`). Switching the audit to a "primary only" iteration would silently skip the secondary type's `category` field; this test is what forbids it.
     - [ ] `test_schema_audit_warning_names_the_source_type_for_multi_type_models` (reachable-secondary regression) — declare `ItemType(primary=True)` and `AdminItemType` on `Item`, both selecting `category` (a relation whose target has no registered `DjangoType`). Assert exactly one warning is produced for `Item.category` (not two — one per reachable type). Pins the dedupe contract.
-    - [ ] `test_model_for_type_reverse_lookup_works_for_secondary_type` — `registry.model_for_type(AdminItemType) is Item`. Secondary types remain discoverable for the optimizer when a resolver returns an `AdminItemType` directly.
+    - [ ] `test_model_for_type_reverse_lookup_works_for_secondary_type` — `registry.model_for_type(AdminItemType) is Item`. The optimizer's return-type lookup (`django_strawberry_framework/optimizer/extension.py::_resolve_model_from_return_type`) finds the `AdminItemType` definition for a resolver returning one directly.
 - [ ] Slice 5: Version at `0.0.6`
   - [ ] `django_strawberry_framework/__init__.py` `__version__` (the single version source) carries the bump to `0.0.6`; `tests/base/test_init.py::test_version` compares the installed distribution metadata with it and holds no version literal. `0.0.6` carries `DONE-016-0.0.6`, `DONE-017-0.0.6`, this card and `DONE-019-0.0.6`; the bump is one change for the release, not one per card.
 - [ ] Slice 6: Docs and board
@@ -333,7 +333,7 @@ def models_with_multiple_types(self) -> Iterator[type[models.Model]]:
 | `django_strawberry_framework/optimizer/extension.py::_collect_schema_reachable_types` #"registered = registry.get_definition(" and `django_strawberry_framework/optimizer/extension.py::_resolve_model_from_return_type` #"return registry.get_definition(" (`registry.get_definition(...)` of the schema type's `origin`) | registry lookups that work for primary AND secondary types | Secondary-type resolvers stay planable. The wrapper `_resolve_model_from_return_type` returns the registered `DjangoTypeDefinition`, which carries the origin and its model — see the dedicated checklist item. |
 | `django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.check_schema` (schema audit) | iterates every reachable registered type via `registry.iter_types()`; dedupes warning collection in a `(source_model, field_name)`-keyed `dict` | Reachable secondary types whose relation fields the primary does not expose are still audited. Duplicate warnings from overlapping field maps are collapsed. |
 
-Secondary types are still **discoverable** for any `(type → model)` reverse-lookup path — `get_definition(AdminItemType).model is Item` regardless of primary status. That keeps the optimizer's `model_for_type(resolver_return_type)` working when a consumer's resolver returns an `AdminItemType` directly.
+Secondary types are still **discoverable** for any `(type → model)` reverse-lookup path — `get_definition(AdminItemType).model is Item` regardless of primary status. That keeps the optimizer's return-type lookup (`registry.get_definition` in `django_strawberry_framework/optimizer/extension.py::_resolve_model_from_return_type`) working when a consumer's resolver returns an `AdminItemType` directly.
 
 ### Decision 7 — Test strategy
 
@@ -393,7 +393,7 @@ The sixth slot is the operation's effective connection cap (`django_strawberry_f
 
 **Cache scope.** `_get_or_build_plan` is the sole insertion site of `DjangoOptimizerExtension._plan_cache`. Nested plans built inside walker recursion or `_plan_prefetch_relation` are NOT inserted through `_build_cache_key`, and in production paths the `origin` slot always receives a concrete type: the type a root resolver returns, a connection's node type, or a mutation payload's object type. The `None` value of the slot is reserved for direct or test-only callers of `_build_cache_key` that deliberately build a plan without an origin. Nested walker recursion stays uncached by `DjangoOptimizerExtension` and passes the relation target the parent level resolved as `source_type` (`None` only when no target is registered). A nested connection resolved through its per-parent pipeline enters `_get_or_build_plan` with its node type as the origin, so a cacheable plan it builds is cached under that key. The contract is "two resolvers for the same model with different root Strawberry return types must not share a cached plan."
 
-**Lookups that need no origin.** `model_for_type` works for any registered type (primary or secondary), so the extension's `origin → model` resolution path stays one line. Nested relation targets resolve through `DjangoTypeDefinition.published_relation_target`, which returns the *primary* unless an annotation override publishes the relation as a secondary.
+**Lookups that need no origin.** `get_definition` works for any registered type (primary or secondary), so the extension's `origin → model` resolution path stays one line. Nested relation targets resolve through `DjangoTypeDefinition.published_relation_target`, which returns the *primary* unless an annotation override publishes the relation as a secondary.
 
 The origin is threaded through the walker rather than passed to `registry.get(model)` as a hint; the rejected alternative and its two reasons are in [the rationale companion][spec-018-rationale].
 
@@ -412,7 +412,7 @@ class AdminItemType(DjangoType):
         fields = ("id", "name", "internal_notes")
 ```
 
-Both types are registered. `Category.items` relation resolves to `ItemType` (the primary). A resolver returning `AdminItemType` instances stays planable through the optimizer (reverse lookup via `model_for_type(AdminItemType) is Item`).
+Both types are registered. `Category.items` relation resolves to `ItemType` (the primary). A resolver returning `AdminItemType` instances stays planable through the optimizer (reverse lookup via `get_definition(AdminItemType).model is Item`).
 
 A single `DjangoType` declared without `Meta.primary` needs no flag:
 
@@ -504,7 +504,7 @@ Test categories (numbered for traceability against the slice checklist):
 18. Optimizer nested-relation planning: an auto-synthesized nested relation keeps the primary; a relation an annotation override publishes as a secondary plans against that secondary (`DjangoTypeDefinition.published_relation_target`).
 19. **Reachable-secondary regression**: schema audit warns on a relation field exposed only on a reachable secondary type whose target is unregistered.
 20. **Reachable-secondary regression**: schema audit dedupes when the same `(source_model, field_name)` is visited via multiple reachable types — exactly one warning per `(model, field)` pair.
-21. Optimizer reverse lookup: secondary types remain reachable via `model_for_type` for resolvers returning them.
+21. Optimizer return-type lookup: secondary types remain reachable via `registry.get_definition` for resolvers returning them.
 22. `registry.clear()` resets `_primaries`.
 
 ## Doc updates

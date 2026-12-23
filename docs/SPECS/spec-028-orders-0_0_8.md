@@ -43,7 +43,7 @@ Project conventions to follow:
 
 - [`AGENTS.md`][agents] — the test-placement rule at [`AGENTS.md`][agents] #"Test placement:" (package tests under `tests/orders/`; live HTTP tests under `examples/fakeshop/test_query/`); the live-HTTP-priority rule at [`AGENTS.md`][agents] #"any line reachable via a real GraphQL query against fakeshop"; the settings-keys rule at [`AGENTS.md`][agents] #"Add a settings key only when the feature that needs it lands".
 - [`CONTRIBUTING.md`][contributing] — 100% coverage target; coverage is earned through fakeshop live-HTTP flows where practical per [Decision 13](#decision-13--live-http-coverage-strategy).
-- [`docs/TREE.md`][tree] — tests mirror source one-to-one. The subsystem lives at [`django_strawberry_framework/orders/`][orders] per [Decision 2](#decision-2--subpackage-layout-and-public-export-surface); [`docs/TREE.md`][tree] lists `orders/` in its current on-disk layout (rendered from module docstrings by [`scripts/build_tree_md.py`][build-tree], which omits `__init__.py`) and the mirrored `tests/orders/` tree alongside it.
+- [`docs/TREE.md`][tree] — the package test tree's subsystem directories broadly mirror the source tree. The subsystem lives at [`django_strawberry_framework/orders/`][orders] per [Decision 2](#decision-2--subpackage-layout-and-public-export-surface); [`docs/TREE.md`][tree] lists `orders/` in its current on-disk layout (rendered from module docstrings by [`scripts/build_tree_md.py`][build-tree], which omits `__init__.py`) and the mirrored `tests/orders/` tree alongside it.
 - [`START.md`][start] — markdown link convention (reference-style for cross-file links, all defs at the bottom under the 10 canonical group headers).
 
 ## Slice checklist

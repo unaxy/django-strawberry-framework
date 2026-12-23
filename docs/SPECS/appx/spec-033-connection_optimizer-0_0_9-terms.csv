@@ -7,7 +7,7 @@ Meta.connection,metaconnection,target-type total_count opt-in; nested totalCount
 Meta.filterset_class,metafilterset_class,sidecar source of nested/root filter: arguments; sidecar input forces per-parent fallback with a strictness reason
 Meta.orderset_class,metaorderset_class,sidecar source of orderBy: arguments; same fallback and strictness-reason rule as filterset_class
 Meta.optimizer_hints,metaoptimizer_hints,per-relation hint surface; SKIP leaves the connection sibling unplanned (strictness still sees it) and strategy() selects the fetch backend
-Meta.interfaces,metainterfaces,Relay-Node gate; all four products types declare relay.Node which is why their relations synthesize siblings
+Meta.interfaces,metainterfaces,Relay-Node gate; the four products types behind the root connections declare relay.Node which is why their relations synthesize siblings
 Meta.search_fields,metasearch_fields,planned for 0.1.2; no connection generates a search: argument
 DjangoNodeField,djangonodefield,root node(id:) field; not part of the products conversion
 DjangoNodesField,djangonodesfield,root nodes(ids:) field; not part of the products conversion

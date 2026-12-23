@@ -67,24 +67,24 @@ Spec: [Decision 4 — Windowed-prefetch planning under a package-reserved `to_at
 - **Prefetching onto the relation accessor (no `to_attr`).** Rejected: collides with the list sibling under `"both"`, Django's duplicate-lookup error at best and silently windowed list data at worst.
 - **Porting upstream's `SliceMetadata` arithmetic by hand.** Rejected: `strawberry.relay.utils.SliceMetadata` is the engine's own helper, already a dependency of the connection field; a copy invites drift. Only the keyset vocabulary derives its own bounds (`utils/connections.py::derive_keyset_window_bounds`), because `SliceMetadata` cannot parse a value cursor.
 
-## Decision 5 — Connection-class fast path with annotation-presence detection and a per-parent fallback
+## Decision 5 — Connection-class fast path with planned-window detection and a per-parent fallback
 
-Spec: [Decision 5 — Connection-class fast path with annotation-presence detection and a per-parent fallback][spec-033-d5].
+Spec: [Decision 5 — Connection-class fast path with planned-window detection and a per-parent fallback][spec-033-d5].
 
 ### Justification
 
-- **The package-reserved `to_attr` is the handoff.** Only the walker writes it, so its presence says a window served the parent: no queryset-attached optimization flag and no `QuerySet._clone` monkeypatch. The rows are not probed for the count, which is conditional ([Decision 4](#decision-4--windowed-prefetch-planning-under-a-package-reserved-to_attr)); demanding it would refuse every count-free page.
+- **The package-reserved `to_attr` is the handoff.** Only the walker writes it, and a list there is served only when the plan published a window under the field's resolver key with the bounds the page's own arguments derive: no queryset-attached optimization flag and no `QuerySet._clone` monkeypatch. The rows are not probed for the count, which is conditional ([Decision 4](#decision-4--windowed-prefetch-planning-under-a-package-reserved-to_attr)); demanding it would refuse every count-free page.
 - **The fast path skips visibility, filter, and order by construction**: visibility is baked into the windowed child queryset at plan time like every generated prefetch child, and sidecar-carrying selections are never window-planned ([Decision 6](#decision-6--refusal-arms-divergent-aliases-hints-and-scalar-only-connections)). The resolver's sidecar-kwargs guard is a belt against a planner/argument desync: it refuses the window rather than serve unfiltered rows.
 - **Cursor parity is recomputed, not trusted.** Strawberry's `ConnectionExtension.resolve` consumes `first` / `last` / `before` / `after` and forwards them only to `resolve_connection`, so the resolver cannot classify its rows. `resolve_connection` re-derives the bounds through the same `utils/connections.py` helper the walker planned with, and `_dst_row_number` stays the forward row number for every window, so the offset cursor is `_dst_row_number - 1` throughout and matches `ListConnection`'s cursors directly.
 - **The marker carries a `fallback` callable** because `resolve_connection` cannot rebuild the per-parent relation manager the resolver holds.
-- **Marker rows keep the ambiguous-empty shapes in one query.** Keeping each partition's row 1 lets `first: 0` and an overshot `after:` distinguish an empty page from a childless parent without a per-parent fallback, and makes an empty rows list proof that the parent has no children.
+- **Marker rows keep the ambiguous-empty shapes in one query.** Keeping each partition's row 1 lets `first: 0` and an overshot `after:` distinguish an empty page from a childless parent without a per-parent fallback, and makes an empty rows list proof that the parent has no children, except under a count-free keyset seek, whose empty tail can follow earlier children.
 - **`last: 0` is rewritten to `first: 0`** (`utils/connections.py::page_arguments`) because Strawberry's `edges[-0:]` slices to the whole set, which would serve every edge past the page cap.
 - **One `resolve_connection`.** `connection.py::DjangoConnection.resolve_connection` is the single override every generated connection class inherits, and the `totalCount` opt-in is a class attribute, so the count handling cannot drift away from the window handling.
 
 ### Alternatives considered (and rejected)
 
 - **A context-stash handshake** (the walker records windowed paths on `info.context`; the resolver checks the stash instead of the rows). Rejected: a second source of truth that can desynchronize from what Django actually prefetched, for example when a consumer prefetch wins; the rows are the ground truth.
-- **Carrying slice metadata on the `_WindowedConnectionRows` marker.** Rejected: the resolver never receives the pagination arguments, and recomputing the bounds at resolve time through the plan-time helper is the stronger parity guarantee.
+- **Serving the page from slice metadata carried on the `_WindowedConnectionRows` marker.** Rejected: the resolver never receives the pagination arguments, and recomputing the bounds at resolve time through the plan-time helper is the stronger parity guarantee. The marker carries the planned bounds only as a gate: a window whose planned bounds differ from the derived ones is not served.
 - **Building the connection in `_build_relation_connection_resolver`.** Rejected: Strawberry wraps `relay.connection(...)` fields with `ConnectionExtension`, which feeds the resolver's return value to `resolve_connection` as the node iterable; a prebuilt connection would be treated as nodes.
 - **Re-running the pipeline over the prefetched rows.** Rejected: `FilterSet` and queryset operations on a materialized list need a re-query, which is the N+1 again.
 - **Raising when annotations are missing.** Rejected: missing annotations are a cooperation outcome (a consumer prefetch won, or no optimizer ran), not an error. The package falls back silently and leaves the policy voice to strictness ([Decision 8](#decision-8--strictness-mode-wiring-for-connection-paths)).
@@ -128,8 +128,8 @@ Spec: [Decision 8 — Strictness-mode wiring for connection paths][spec-033-d8].
 ### Justification
 
 - **The synthesized connection resolver is the only place the access happens**, so without this wiring a per-parent nested-connection access goes unflagged while the same query shaped as a list relation fails under `"raise"`.
-- **The three conditions reproduce list-relation semantics**: planned is silent, window-served is silent (no query happens), unplanned-and-will-query is flagged. False positives are excluded the same way `_check_n1`'s cache probes exclude them.
-- **Strictness is read from the per-execution `ContextVar` first.** The `DST_OPTIMIZER_STRICTNESS` stash is unavailable to an execution without a `context_value` and is written only when a plan publishes, so an operation whose root the walker cannot plan never writes it; reading only the stash would leave a configured guard silently disarmed. "Planned" likewise accepts the stash or the per-execution scoped-relations set that every execution publishes.
+- **The three conditions reproduce list-relation semantics**: planned is silent, window-served is silent (no query happens), unplanned-and-will-query is flagged. Unlike for a list relation, `_check_n1` probes no instance cache for a connection: its caller has already decided that the window is not served, so a loaded NULL key whose manager would read nothing is still reported.
+- **Strictness is read from the per-execution `ContextVar` first.** The `DST_OPTIMIZER_STRICTNESS` stash is written only when a plan publishes, so an operation whose root the walker cannot plan never writes it; reading only the stash would leave a configured guard silently disarmed. "Planned" likewise accepts the stash or the per-execution scoped-relations set that every execution publishes.
 - **The key uses the relation field name and the declaring type.** The resolve-time `resolver_key(declaring_type, relation_field_name, runtime_path)` must match the walker's emission, and the message names the `books` relation a consumer can act on, byte-uniform with the list-relation message. The finalizer passes the iterated type, not the model's primary, so a divergent secondary type's never-planned connection stays flagged ([Decision 3](#decision-3--walker-recognition-is-definition-metadata-driven-not-name-pattern-guessing)).
 - **Union publication preserves the parent's sentinels.** Nested fallback pipelines are real optimizer runs; overwriting `DST_OPTIMIZER_PLANNED` or `DST_OPTIMIZER_FK_ID_ELISIONS` would break the parent's strictness and FK-id elision after the nested connection returns, which matters most under `"warn"`, where execution continues.
 - **Root connections need nothing**: with an optimizer installed they are always planned, and without one there is no strictness to consult.
@@ -165,7 +165,7 @@ Spec: [Decision 10 — The products connections-only conversion lands with this 
 
 ### Alternatives considered (and rejected)
 
-- **Deferring the conversion to the fakeshop activation card.** Rejected: contradicts the card's sequencing, and leaves the live SQL-shape proof confined to the library graph's M2M shapes; products adds the reverse-FK depth-2 shapes the dogfooding tests pin.
+- **Deferring the conversion to the fakeshop activation card.** Rejected: contradicts the card's sequencing, and leaves the reverse-FK depth-2 shapes the dogfooding tests pin without a live proof through `edges { node }`.
 - **Keeping the list resolvers beside the connections.** Rejected: the cookbook mirror is connections-only, and carrying both doubles the live surface while the example stops modeling a real consumer choice.
 
 ## Decision 11 — Module and test-file locations
@@ -215,7 +215,7 @@ Spec: [Decision 12 — Version bumps are owned by the joint `0.0.9` cut][spec-03
 [spec-033-d2]: ../spec-033-connection_optimizer-0_0_9.md#decision-2--card-scope-boundary-what-already-shipped-what-this-card-ships
 [spec-033-d3]: ../spec-033-connection_optimizer-0_0_9.md#decision-3--walker-recognition-is-definition-metadata-driven-not-name-pattern-guessing
 [spec-033-d4]: ../spec-033-connection_optimizer-0_0_9.md#decision-4--windowed-prefetch-planning-under-a-package-reserved-to_attr
-[spec-033-d5]: ../spec-033-connection_optimizer-0_0_9.md#decision-5--connection-class-fast-path-with-annotation-presence-detection-and-a-per-parent-fallback
+[spec-033-d5]: ../spec-033-connection_optimizer-0_0_9.md#decision-5--connection-class-fast-path-with-planned-window-detection-and-a-per-parent-fallback
 [spec-033-d6]: ../spec-033-connection_optimizer-0_0_9.md#decision-6--refusal-arms-divergent-aliases-hints-and-scalar-only-connections
 [spec-033-d7]: ../spec-033-connection_optimizer-0_0_9.md#decision-7--plan-cache-key-hygiene-nested-pagination-variables-hash-root-pagination-arguments-do-not
 [spec-033-d8]: ../spec-033-connection_optimizer-0_0_9.md#decision-8--strictness-mode-wiring-for-connection-paths

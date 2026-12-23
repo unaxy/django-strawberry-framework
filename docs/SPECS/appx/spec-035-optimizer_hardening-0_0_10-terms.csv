@@ -20,5 +20,5 @@ DjangoConnectionField,djangoconnectionfield,shares apply_to tail but builds own 
 Meta.optimizer_hints,metaoptimizer_hints,unchanged; hints shape relation planning, orthogonal to the guards
 OptimizerHint,optimizerhint,unchanged
 DjangoMutation,djangomutation,0.0.11 consumer G2 protects (mutation root querysets)
-Auth mutations,auth-mutations,0.0.11 cohort; named for the composition map
+Auth mutations,auth-mutations,shipped 0.0.13; named for the composition map
 apply_cascade_permissions,apply_cascade_permissions,joint-0.0.10-cut sibling (DONE-034); independent of these guards

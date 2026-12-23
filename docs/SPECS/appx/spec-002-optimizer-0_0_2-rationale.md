@@ -51,9 +51,9 @@ generated resolver must not replace it. The skip set is
 `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers`; its file/image branch
 takes the broader `consumer_authored_fields`, so an annotation-only override also wins there.
 
-- **A per-field `only()` opt-out in this spec.** Not this spec's contract: `Meta.optimizer_hints` with
-  `OptimizerHint` ([`spec-004`][spec-004] B4) covers it, with positive overrides as well as opt-out, and
-  the scope rule keeps another spec's option out of this one.
+- **A per-field `only()` opt-out in this spec.** Not offered: `Meta.optimizer_hints` with
+  `OptimizerHint` ([`spec-004`][spec-004] B4) overrides or skips the planning of a relation, and a hint
+  on a scalar field raises `ConfigurationError`.
 
 <!-- LINK DEFINITIONS -->
 

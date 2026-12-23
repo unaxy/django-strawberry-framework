@@ -61,9 +61,11 @@ Spec: [Prefetch-boundary recursion for many-side and downgraded paths][spec-003-
 - **The planner does not call `get_queryset` itself.** Every framework-side invocation routes through
   the shared visibility boundary ([`spec-045`][spec-045]), so sealing, degradation, and the
   sliced-queryset allowance are decided at one seam.
-- **No connector injection when the child plan projected nothing.** With no child `only()`, Django
-  fetches full rows and the connectors come for free; an unconditional inject would turn a full-row
-  fetch into a one-column projection.
+- **No connector injection when nothing projects the child rows.** With no `only()` from the child
+  plan and no `.only()` / `.defer()` on its base queryset (the target type's hook or default manager),
+  Django fetches full rows and the connectors come for free; an unconditional inject would turn a
+  full-row fetch into a connector-only projection. A base queryset that projects gets the connectors
+  even when the selection reads no column, or the attach would load them once per row.
 - **The parent is marked uncacheable before the child is built.** A child build that degrades instead
   of completing must still leave the parent uncacheable, or a request-scoped visibility result is
   cached.
@@ -79,7 +81,9 @@ Spec: [Prefetch-boundary recursion for many-side and downgraded paths][spec-003-
 Spec: [Implementation design][spec-003-design].
 
 A consumer-supplied `Prefetch` carries the consumer's own queryset, projection, and nested prefetches,
-so recursing into it would overwrite the source of truth. A hint otherwise chooses which of the two
+so recursing into it would overwrite how the consumer chose to fetch the relation. Which rows are
+admitted stays the target type's decision: its `get_queryset` hook narrows the hinted queryset,
+or the relation's generated rows when the hinted lookup continues below the relation. A hint otherwise chooses which of the two
 recursion paths a relation takes and never changes what that path does. `force_select` is rejected for
 a many-side relation (Django cannot join it) and yields to O6, because a hint cannot suppress a
 visibility hook.
