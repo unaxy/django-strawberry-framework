@@ -1,6 +1,6 @@
 # 🦄🍓 Django Strawberry Framework
 
-[![build][build-image]][build-url] [![coveralls][coveralls-image]][coveralls-url] [![license][license-image]][license-url] [![changelog][changelog-image]][changelog-url]
+[![build][build-image]][build-url] [![coveralls][coveralls-image]][coveralls-url] [![coderabbit][coderabbit-image]][coderabbit-url] [![license][license-image]][license-url] [![changelog][changelog-image]][changelog-url]
 
 GraphQL for Django the way DRF taught you: `class Meta`, not decorators. Built on [Strawberry](https://github.com/strawberry-graphql/strawberry), with a cooperative N+1 optimizer in the box.
 
@@ -171,6 +171,8 @@ Install, quick start, reading and writing data, transport, and deployment all li
 [build-url]: https://github.com/unaxy/django-strawberry-framework/actions
 [coveralls-image]: https://coveralls.io/repos/github/unaxy/django-strawberry-framework/badge.svg?branch=main
 [coveralls-url]: https://coveralls.io/github/unaxy/django-strawberry-framework?branch=main
+[coderabbit-image]: https://img.shields.io/coderabbit/prs/github/unaxy/django-strawberry-framework?utm_source=oss&utm_medium=github&utm_campaign=unaxy%2Fdjango-strawberry-framework&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews
+[coderabbit-url]: https://coderabbit.ai
 [license-image]: https://img.shields.io/github/license/unaxy/django-strawberry-framework
 [license-url]: https://github.com/unaxy/django-strawberry-framework/blob/main/LICENSE
 [changelog-image]: https://img.shields.io/badge/changelog-CHANGELOG.md-blue
