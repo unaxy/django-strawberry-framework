@@ -1978,6 +1978,7 @@ Shipped cards, newest first. Each retains its spec link, parity claims, and comp
 ### [DONE-051-0.0.15 - Generated input field names follow the schema naming config (`auto_camel_case`, `NameConverter`)](KANBAN.html#generated_input_field_names_follow_the_schema_naming_config_auto_camel_case_nameconverter)
 
 - Priority: Medium
+- Parity: 🍓 strawberry-graphql-django (Required)
 - Status: Done
 - Relative size: L
 - Labels: `config`, `filters`, `mutations`, `ordering`, `public-api`

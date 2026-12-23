@@ -114,10 +114,10 @@ Each phase finishes completely (every agent it dispatched has reported) before t
   consumer shapes over monkeypatches); docs in the same change (README, GLOSSARY through the DB, specs, docstrings,
   test READMEs), no CHANGELOG; verification steps (ruff, trailing commas, citations, generators, pre-commit,
   each targeted test file alone, coverage of changed modules at 100%, the repro grid, `scripts/prove_failability.py`
-  per fix, basedpyright main + floor, `check_public_types`, the `tests/test_ci_governance.py` rows the change can
-  reach (`-k forbidden_optimizer_extensions_form` for any change that builds a test schema, the prose rows for any
-  comment or docstring edit: `work.py gate` and `commit` run no pytest), the Python 3.10 floor run last); the report
-  format.
+  per fix, basedpyright main + floor, `check_public_types`, `scripts/check_source_rules.py` (the rules on test
+  schemas, comments and docstrings; `work.py gate` runs it too), the `tests/test_ci_governance.py` rows for any
+  workflow, `pyproject.toml` or source-rule change (`gate` and `commit` run no pytest), the Python 3.10 floor run
+  last); the report format.
 - **Proof and docs rules** (in both the implementer and the verifier brief):
   - Every broad `except` the change adds gets a row raising a non-default exception type, and an
     `except <narrow type>` mutant in the failability manifest.
