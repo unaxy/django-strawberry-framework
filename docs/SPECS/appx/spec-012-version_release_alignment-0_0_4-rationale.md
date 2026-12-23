@@ -25,9 +25,9 @@ disagree; the editable root entry in `uv.lock` carries no version to drift eithe
 - **Declare the version in both `pyproject.toml` and the init.** Rejected: two literals kept in
   lockstep by hand is a pairing nothing enforces, and a bump that edits one of them ships
   inconsistent metadata.
-- **`tests/base/test_init.py::test_version` still pins a literal.** It reads `__version__` and
-  compares it to the expected string, so a release cut edits the test in the same change; an
-  accidental edit to the init literal fails the suite.
+- **`tests/base/test_init.py::test_version` holds no literal.** It compares the installed
+  distribution metadata with `__version__`, so a release cut does not edit the test, and metadata
+  that disagrees with the init literal fails the suite.
 
 ## Why the spec states an obligation rather than a version
 
@@ -35,7 +35,7 @@ Bears on [Scope][spec-012-scope].
 
 The card cut `0.0.4`, but every later release moves the same surfaces. A spec that said "the package
 is at `0.0.4`" would be false one release later, so `## Scope` states the release obligation (one
-source, the test literal, the changelog entry) and confines `0.0.4`-specific facts to the `0.0.4`
+source, the docs naming it, the changelog entry) and confines `0.0.4`-specific facts to the `0.0.4`
 changelog entry, which is unchanged since the cut.
 
 - **Restate the versioning policy in the spec.** Rejected: [`CHANGELOG.md`][changelog]

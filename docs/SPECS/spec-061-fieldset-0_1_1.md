@@ -626,9 +626,10 @@ release-state artifact here (its spec's Decision 10). This card lands last
 at `0.1.1`, so per the
 [joint version cut][glossary-joint-version-cut] rule this spec's Slice 5
 owns the version triplet: the package `__version__` (the single version
-literal — `pyproject.toml` is `dynamic = ["version"]` and `uv.lock` records
-no version for the editable root package), `tests/base/test_init.py`, and
-the GLOSSARY package-version row.
+literal — `pyproject.toml` is `dynamic = ["version", "readme"]` and `uv.lock` records
+no version for the editable root package),
+`tests/base/test_init.py::test_version` (which holds no literal and needs no
+edit), and the GLOSSARY package-version row.
 `0.1.1` is a routine patch on the beta line, **not** a milestone `.0` cut —
 none of the milestone-cut extras from [`spec-059`][spec-059] apply.
 
@@ -661,7 +662,7 @@ coroutine and bypassed.
 | 2 | `fieldset/factories.py`, `types/finalizer.py` (`_bind_fieldsets`, phase-2.5 call), `types/base.py` (key promotion + `fields_class` value validation), `types/definition.py` (slot populator docs), `tests/fieldset/test_factories.py`, `tests/types/…` | Owner binding via `_bind_set_owner_common`, wrapper cascade construction from the field-name → callable mappings (no method-name lookup at wrap time), FieldSet-managed-name skip in `_attach_generated_resolvers`, promotion out of `DEFERRED_META_KEYS`, idempotent rerun marking |
 | 3 | `fieldset/factories.py`, `types/finalizer.py`, `optimizer/plans.py` (or the plan-construction seam that merges per-type extra columns), `tests/fieldset/test_depends_on.py`, `tests/optimizer/…` | Computed-field transplant + fail-closed audits (Decision 5), selection-sensitive `depends_on` map → `only_fields` merge (Decision 7) |
 | 4 | `examples/fakeshop/apps/products/fields.py` (activate the already-staged FieldSet classes — repoint the `AdvancedFieldSet` base to `FieldSet`; not a new file), fakeshop schema wiring, `examples/fakeshop/test_query/test_fieldset*.py`, `tests/fieldset/test_composability.py` | Live HTTP: tiered visibility / redaction / denial / computed field across the four user tiers; composability with `FilterSet` / `OrderSet` / cascade |
-| 5 | `docs/GLOSSARY.md` (DB + regen), `docs/README.md`, `docs/TREE.md` (regen), `README.md`, `GOAL.md`, `TODAY.md`, `KANBAN.md`/`KANBAN.html` (DB + regen), `CHANGELOG.md`, `django_strawberry_framework/__init__.py`, `tests/base/test_init.py` | Status flips, new `Meta.depends_on` glossary entry, `0.1.1` entry + version triplet, card wrap |
+| 5 | `docs/GLOSSARY.md` (DB + regen), `docs/README.md`, `docs/TREE.md` (regen), `README.md`, `GOAL.md`, `TODAY.md`, `KANBAN.md`/`KANBAN.html` (DB + regen), `CHANGELOG.md`, `django_strawberry_framework/__init__.py` | Status flips, new `Meta.depends_on` glossary entry, `0.1.1` entry + version triplet, card wrap |
 
 ## Helper-reuse obligations (DRY)
 
@@ -896,8 +897,8 @@ cannot reach.
   including the new `Meta.depends_on` entry; TREE regen; KANBAN card wrap
   via DB + regen).
 - [ ] `CHANGELOG.md` gains the `0.1.1` entry (Slice 5 permission).
-- [ ] The `0.1.1` version triplet lands: `__version__`,
-  `tests/base/test_init.py`, the GLOSSARY package-version row.
+- [ ] The `0.1.1` version triplet lands: `__version__` and the GLOSSARY
+  package-version row, with `tests/base/test_init.py::test_version` passing.
 
 <!-- LINK DEFINITIONS -->
 

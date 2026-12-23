@@ -30,7 +30,7 @@ The following are the invariants every reviewer should test the design against. 
 - [`Meta.fields`][glossary-metafields] `= "__all__"` produces concrete rich related `DjangoType`s by default, regardless of declaration order.
 - Schema shape never silently degrades based on import order.
 - Unresolved exposed relation targets fail loud at finalization, not silently and not at class creation.
-- The optimizer always sees concrete relation metadata after finalization; `registry.get(target_model)` returns the registered `DjangoType` for every relation field that survived selection.
+- The optimizer always sees concrete relation metadata after finalization; `registry.get(target_model)` returns the registered `DjangoType` for every auto-synthesized relation field that survived selection. A consumer-authored relation is never pending, so finalization does not check that its target model has a registered type; `DjangoOptimizerExtension.check_schema` warns about one on a schema-reachable type unless an `OptimizerHint.SKIP` hint opts it out.
 - `registry.clear()` returns the package to a fully clean state; no test ever sees pending relations or finalized markers from a previous test.
 - Calling `finalize_django_types()` twice is a no-op on the second call.
 - A `DjangoType` whose `Meta` is omitted (intermediate abstract subclass) skips the pipeline cleanly.
@@ -45,10 +45,10 @@ The following are the invariants every reviewer should test the design against. 
 - Same-module string forward references (`items: list["ItemType"]`) resolve without `strawberry.lazy(...)`. `Annotated[..., strawberry.lazy("module.path")]` is a documented optional override path for users who want a non-primary target type or who want to defer a relation across modules; it requires a real importable module path. It is not the default and not required for normal `Meta.fields = "__all__"`.
 ### Manual annotation contract for relation fields
 For relation fields, the foundation slice pins this contract:
-- **Annotation override**: if the consumer has supplied an annotation on the same Python name as a Django relation field (`items: list["ItemType"]`, `items: list[Annotated["ItemType", strawberry.lazy("module.path")]]`, etc.), the collection phase **skips** placeholder synthesis for that field, so it is never pending. The user's annotation is left untouched and flows through Strawberry's normal annotation handling at finalization time.
+- **Annotation override**: if the consumer has supplied an annotation other than `auto` on the same Python name as a Django relation field (`items: list["ItemType"]`, `items: list[Annotated["ItemType", strawberry.lazy("module.path")]]`, etc.), the collection phase **skips** placeholder synthesis for that field, so it is never pending. The user's annotation is left untouched and flows through Strawberry's normal annotation handling at finalization time.
 - **`strawberry.lazy` marker placement is load-bearing**: the marker must annotate the **target type itself**, inside the collection parameter — `list[Annotated["ItemType", strawberry.lazy("module.path")]]` for a to-many relation, `Annotated["ItemType", strawberry.lazy("module.path")] | None` for a nullable FK. Wrapping the collection instead (`Annotated[list["ItemType"], strawberry.lazy("module.path")]`) does not defer anything: Strawberry converts a lazy reference into a `LazyType` only when the annotated type is itself a `ForwardRef`, so in that position the marker is discarded and `"ItemType"` degrades to a plain string forward reference resolved against the declaring module's namespace. It therefore fails with `UnresolvedFieldTypeError` at `strawberry.Schema(...)` construction in exactly the cross-module case the escape hatch exists for, and appears to work only when the target was importable at module scope anyway.
 - **Field / resolver override**: if the consumer assigns a Strawberry field or resolver to the same Python name (`items: list["ItemType"] = strawberry.field(resolver=custom_items)`, `@strawberry.field def items(...) -> list["ItemType"]`), the collection phase records the field name on `DjangoTypeDefinition.consumer_assigned_relation_fields` and the **finalizer's resolver-attachment phase skips that field**. `_attach_generated_resolvers` consults this set and `setattr(cls, field.name, ...)` only for relation fields the consumer did not assign. The consumer-assigned field/resolver wins; the finalizer never clobbers it.
-- **Detection rule**: a relation field is treated as consumer-authored if either (a) `field.name` appears in the consumer's pre-collection `__annotations__`, or (b) `field.name` is present in `cls.__dict__` **and the value is a `StrawberryField`**. Any other class-attribute shadow of a selected Django field name is a `ConfigurationError` at class creation, naming the field and pointing at the two supported override forms — an annotation for a type override, `strawberry.field(resolver=...)` / `@strawberry.field` for a resolver override. The detection is positive rather than exclusionary on purpose: an "anything that is not Django's own descriptor" test admits every accidental shadow as a silent override and defers the failure to schema build, where it no longer names the field that caused it. The two sets are unioned into `consumer_authored_fields`, while `consumer_annotated_relation_fields` and `consumer_assigned_relation_fields` preserve the split for finalization.
+- **Detection rule**: a relation field is treated as consumer-authored if either (a) `field.name` appears in the consumer's pre-collection `__annotations__` with any annotation other than the `auto` marker, or (b) `field.name` is present in `cls.__dict__` **and the value is a `StrawberryField`**. Any other class-attribute shadow of a selected Django field name is a `ConfigurationError` at class creation, naming the field and pointing at the two supported override forms — an annotation for a type override, `strawberry.field(resolver=...)` / `@strawberry.field` for a resolver override. The detection is positive rather than exclusionary on purpose: an "anything that is not Django's own descriptor" test admits every accidental shadow as a silent override and defers the failure to schema build, where it no longer names the field that caused it. The two sets are unioned into `consumer_authored_fields`, while `consumer_annotated_relation_fields` and `consumer_assigned_relation_fields` preserve the split for finalization.
 - The finalizer **never** rewrites a relation annotation that was consumer-supplied and **never** attaches a resolver to a consumer-assigned relation field. Annotation-only overrides still receive generated relation resolvers.
 - No validation checks that a consumer-supplied annotation matches the Django relation cardinality (`many_to_many` → `list[T]`, nullable FK → `T | None`, etc.). The contract is "trust the user's annotation; do not silently overwrite."
 - Tests cover all four shapes:
@@ -68,11 +68,12 @@ class DjangoTypeDefinition:
     origin: type
     model: type[models.Model]
     name: str | None
-    description: str | None
+    description: str | Promise | None
     # Selected Django field objects, in iteration order. Stored alongside
-    # field_map because resolver attachment and several optimizer paths
-    # need real Django field objects (attname, related_model.DoesNotExist,
-    # cardinality flags), not just FieldMeta. FieldMeta is a precomputed
+    # field_map because resolver attachment needs the real Django field
+    # objects for what FieldMeta does not carry (a many-side link's key
+    # columns, a reverse M2M's related_query_name(), the field class the
+    # file / image output type is looked up by). FieldMeta is a precomputed
     # projection; selected_fields is the source of truth.
     # tuple[models.Field | ForeignObjectRel, ...]
     selected_fields: tuple[Any, ...]
@@ -112,7 +113,6 @@ The dataclass is an **extension point**, and later subsystems have taken it up. 
 | Slot | Owning spec |
 |---|---|
 | `interfaces` | `spec-015-relay_interfaces-0_0_5.md` |
-| `primary` | `spec-018-meta_primary-0_0_6.md` |
 | `filterset_class` | `spec-027-filters-0_0_8.md` |
 | `orderset_class` | `spec-028-orders-0_0_8.md` |
 | `connection` | `spec-030-connection_field-0_0_9.md` |
@@ -141,7 +141,7 @@ class TypeRegistry:
         # sibling _primaries map that spec owns; the foundation owns only
         # the shape that makes more than one registration representable.
         self._types: dict[type[models.Model], list[type]] = {}
-        self._enums: dict[tuple[type[models.Model], str], type[Enum]] = {}
+        self._enums: dict[type[models.Model], dict[str, type[Enum]]] = {}
         self._finalized: bool = False
         # Slots later specs own sit beside these: _primaries (spec-018),
         # _type_teardowns, and the per-build GlobalID setting snapshot
@@ -347,12 +347,12 @@ def finalize_django_types() -> None:
     # rerun after a later-phase failure never resolves it twice.
     for type_cls, name, annotation in resolved:
         type_cls.__annotations__[name] = annotation
-    # Phase 2 (attach generated resolvers). Uses definition.selected_fields
-    # — the real Django field objects — not field_map (FieldMeta), because
-    # _make_relation_resolver needs `attname`, `related_model.DoesNotExist`,
-    # cardinality flags, etc. This is the only window in which resolvers
-    # may attach: it runs after phase 1 has settled every annotation and
-    # before the final phase freezes the class. The relation pass skips
+    # Phase 2 (attach generated resolvers). Walks definition.selected_fields
+    # — the real Django field objects — because the resolver makers need
+    # what FieldMeta does not carry; _make_relation_resolver reads
+    # cardinality, related_model and the FK-id stub's attname from field_map. Resolvers may attach only after
+    # phase 1 has settled every annotation and before the final phase
+    # freezes the class. The relation pass skips
     # consumer-ASSIGNED Strawberry fields/resolvers so generated resolvers
     # never clobber them; annotation-only overrides still get generated
     # resolvers. The file/image branch of the same walk takes the
@@ -368,7 +368,9 @@ def finalize_django_types() -> None:
     for type_cls, definition in registry.iter_definitions():
         if definition.finalized:
             continue
-        strawberry.type(type_cls, name=definition.name, description=definition.description)
+        # A lazy Meta.description renders to plain text here, once.
+        description = None if definition.description is None else str(definition.description)
+        strawberry.type(type_cls, name=definition.name, description=description)
         definition.finalized = True
     registry.mark_finalized()
 ```
@@ -396,7 +398,7 @@ The message above is the canonical wording. Tests assert against substrings (`"C
 ## What we take from strawberry-graphql-django
 We borrow concepts and shapes, not the decorator API or the generic-fallback default. Line numbers here address pinned third-party snapshots, so they are exact and stay exact. That is the whole of this spec's line-addressing convention, and it holds wherever a third-party file is cited, including the few citations outside this section and the graphene-django one below: a line is addressed only when the file it addresses cannot move. Every in-repo citation is symbol-qualified instead.
 - **Definition-object pattern**: mirror `StrawberryDjangoDefinition` at `strawberry_django/type.py:425` as our `DjangoTypeDefinition`. Same idea (one canonical metadata object stashed on the class), but stored under our own attribute name.
-- **Lifecycle split**: take the *shape* of `_process_type` at `strawberry_django/type.py:73` — collect, inject auto annotations, finalize via `strawberry.type(cls, **kwargs)` (`type.py:246`), post-process `type_def.fields` (`type.py:252`). Invert the timing: we collect at class creation but only finalize when `finalize_django_types()` runs.
+- **Lifecycle split**: take the *shape* of `_process_type` at `strawberry_django/type.py:73` — collect, inject auto annotations, finalize via `strawberry.type(cls, **kwargs)` (`type.py:246`). Its post-processing of `type_def.fields` (`type.py:252`) is *not borrowed*: generated annotations and resolvers are attached before `strawberry.type` runs. Invert the timing: we collect at class creation but only finalize when `finalize_django_types()` runs.
 - **Annotation namespace preservation**: `get_strawberry_annotations` at `strawberry_django/utils/typing.py:105` is *not borrowed*. Collection records consumer provenance directly on the definition (the `consumer_*_fields` sets), so re-walking the annotation namespace would be a second provenance system.
 - **Reverse-relation lookup quirks**: `get_model_field` at `strawberry_django/fields/types.py:584` and `resolve_model_field_name` at `:569` know that reverse relations cannot be reached via `model._meta.get_field(name)` directly. We borrow this *concept* in `_select_fields`, which iterates `_meta.get_fields()` in field order, so reverse relations are selected like any other field and the pending relation's `field_map` key is the iterated `field.name`.
 - **`is_optional`**: `strawberry_django/fields/types.py:607` centralizes nullability rules. Our `resolved_relation_annotation` reads `FieldMeta.nullable`, whose cardinality-gated rule handles forward-FK `field.null` and reverse OneToOne specially. We keep our smaller version inline; we do not import the strawberry-django function.
@@ -416,8 +418,8 @@ We take one concept and explicitly reject everything else.
 - `django_strawberry_framework/types/base.py::_build_annotations` is a per-field dispatch: non-relation fields convert through `convert_field_output` (which delegates to `convert_scalar`), and every auto-synthesized relation gets the `PendingRelationAnnotation` sentinel as its annotation.
 - The `PendingRelationAnnotation` sentinel on the class is the only forward-reference mechanism; the registry carries no lazy-reference placeholder and no pending-relation list.
 - `DjangoTypeDefinition.field_map` and `.optimizer_hints` are the **only** store for field metadata and hints: no class attribute carries either. The walker resolves both through the registered definition per planning entry (`optimizer/walker.py::_resolve_field_map`, then `optimizer/walker.py::_walk_selections` for the hints), and the [schema audit][glossary-schema-audit] reads `registry.get_definition(type_cls).field_map` directly. Resolving per entry rather than off the class is what lets a nested branch plan against the metadata of the type it is descending into rather than the root's.
-- `_is_default_get_queryset` is the one class attribute beside the definition. The definition carries the signal as `DjangoTypeDefinition.has_custom_get_queryset`, populated by `django_strawberry_framework/utils/introspection.py::overrides` (`cls`'s `get_queryset`, read through its real MRO, is not `DjangoType`'s own stored function), **not** by `"get_queryset" in cls.__dict__` alone: reading through the MRO is what lets an abstract base that overrides `get_queryset` (a tenant-scoped mixin, say) count for its concrete subclasses. The class attribute is a `ClassVar` stamped at collection step 1 — **before** the `Meta` opt-out — because that opt-out is exactly the case the definition cannot serve: an abstract base without `Meta` returns before any `DjangoTypeDefinition` is built. `DjangoType.has_custom_get_queryset()` returns the class's own negated sentinel, never an inherited definition's copy, so a `Meta`-less subclass that overrides `get_queryset` under a concrete parent answers for its own hook.
-- `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers` is called from `finalize_django_types()` with the definition and walks `definition.selected_fields`, because resolver attachment no longer has `_select_fields`'s return value at hand; the definition is the only source of truth at that point. `FieldMeta` is **not** sufficient for resolver bodies because they need `attname`, `related_model.DoesNotExist`, and cardinality flags.
+- `_is_default_get_queryset` is the one class attribute beside the definition. The definition carries the signal as `DjangoTypeDefinition.has_custom_get_queryset`, populated by `django_strawberry_framework/utils/introspection.py::overrides` (`cls`'s `get_queryset`, read through its real MRO, is not `DjangoType`'s own stored function), **not** by `"get_queryset" in cls.__dict__` alone: reading through the MRO is what lets an abstract base that overrides `get_queryset` (a tenant-scoped mixin, say) count for its concrete subclasses. The class attribute is a `ClassVar` stamped at collection step 1 — **before** the `Meta` opt-out — because that opt-out is exactly the case the definition cannot serve: an abstract base without `Meta` returns before any `DjangoTypeDefinition` is built. `DjangoType.has_custom_get_queryset()` returns the class's own negated sentinel, so an abstract base without `Meta` that overrides `get_queryset` answers for its own hook. A `Meta`-less subclass of a concrete type is refused at collection step 2.
+- `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers` is called from `finalize_django_types()` with the definition and walks `definition.selected_fields`, because resolver attachment no longer has `_select_fields`'s return value at hand; the definition is the only source of truth at that point. Resolver bodies read cardinality, `related_model` and the FK-id stub's `attname` from the definition's `FieldMeta`. The real Django field supplies what `FieldMeta` does not carry: the full set of link columns a many-side manager reads its key from, a reverse M2M's `related_query_name()`, whether a forward relation is a `ForeignKey`, and the field class the file / image output type is looked up by.
 - `types/base.py::DEFERRED_META_KEYS` rejects `aggregate_class`, `fields_class`, and `search_fields`, and nothing else. A key leaves that set only when the subsystem that applies it end-to-end ships — never as a reservation — so `filterset_class`, `orderset_class`, and `interfaces` are accepted `Meta` keys belonging to the specs listed under "DjangoTypeDefinition".
 - The `cls.__annotations__ = {**synthesized, **consumer_annotations}` merge puts the consumer last so the consumer wins. This spec pins what the merge does for relation names; the scalar half of the override semantics is `spec-019-consumer_overrides_scalar-0_0_6.md`'s.
 - Multi-`DjangoType`-per-model **selection**. The registry represents it (see "TypeRegistry extensions"); the declaration that resolves it and the audit that refuses to guess are `spec-018-meta_primary-0_0_6.md`'s.
@@ -462,7 +464,7 @@ Under `examples/fakeshop/test_query/test_library_api.py`:
 - Consumer-shaped queryset cooperation, [`OptimizerHint`][glossary-optimizerhint]`.prefetch_related()`, `OptimizerHint.SKIP`, and consumer-authored relation overrides are observable through the HTTP layer.
 ### Optimizer regression tests
 Under `tests/optimizer/test_definition_order.py`:
-- The walker (`optimizer/walker.py::_walk_selections`) makes the same relation decisions for cyclic graphs after finalization: `select_related` for a forward or one-to-one relation, a `Prefetch` for a many-side relation or a target with a custom `get_queryset`.
+- The walker (`optimizer/walker.py::_walk_selections`) makes the same relation decisions for cyclic graphs after finalization: `select_related` for a forward or one-to-one relation, a `Prefetch` for a many-side relation. The downgrade to `Prefetch` for a target with a custom `get_queryset` is asserted over HTTP by `examples/fakeshop/test_query/test_scalars_api.py::test_scalars_optimizer_downgrade_to_prefetch_for_custom_get_queryset_in_http_query`.
 - `DjangoOptimizerExtension.check_schema(schema)` returns no warnings for reachable types whose relation targets are registered.
 - The registered `DjangoTypeDefinition.field_map` carries an entry for every selected field, relation and scalar alike — the optimizer's canonical source, asserted directly rather than through any class-attribute proxy.
 ### Idempotency / isolation tests
@@ -480,7 +482,7 @@ The `__django_strawberry_definition__` attribute is *not* part of the public API
 ## Cross-references
 - Definition-order problem space, prior art, decision options: [`docs/SPECS/spec-008-definition_order_independence-0_0_4.md`][spec-008].
 - Long-term architecture and layered subsystems: [`docs/SPECS/spec-009-rich_schema_architecture-0_0_4.md`][spec-009].
-- Operational entry point — install, quick start, and the schema-setup boundary this slice defines: [`docs/README.md`][docs-readme]. Contributor workflow (dev setup, format, test, build, publish) is [`CONTRIBUTING.md`][contributing]'s; the root [`README.md`][readme] is positioning, and carries the public-API list and landing snippet.
+- Operational entry point — install, quick start, and the schema-setup boundary this slice defines: [`docs/README.md`][docs-readme]. Contributor workflow (dev setup, format, test, build, publish) is [`CONTRIBUTING.md`][contributing]'s; the root [`README.md`][readme] is positioning, and carries the landing snippet.
 - North star and goal: [`GOAL.md`][goal].
 - Today's shipped surface: [`TODAY.md`][today].
 - Tree layout: [`docs/TREE.md`][tree].

@@ -76,8 +76,8 @@ the one class that most needs it.
 
 - *Rejected: synthesizing a definition for `Meta`-less bases.* It would put a non-type into
   `iter_definitions()`, which every finalizer phase loops over.
-- *Rejected: walking the MRO at read time and dropping the stamp.* `has_custom_get_queryset()` is
-  consulted by the optimizer per relation traversal per plan; an import-time computation would become a
+- *Rejected: walking the MRO at read time and dropping the stamp.* The answer is
+  read by the optimizer per relation traversal per plan; an import-time computation would become a
   planning-time one.
 
 ## `### Manual annotation contract for relation fields` — the detection rule is positive
@@ -119,8 +119,8 @@ an upstream message buys a suite failure on a Strawberry release for no contract
 `fields_class` is a slot whose `Meta` key is still rejected; `aggregate_class` and `search_fields` are
 rejected keys with no slot. Declaring a slot before its subsystem exists guesses the shape it will
 hold, and only `fields_class` has a designed shape. The spec carries a table naming each later slot's
-owner rather than an inventory of the dataclass, because an inventory would be a second copy of seven
-other specs' contracts.
+owner rather than an inventory of the dataclass, because an inventory would be a second copy of the
+owning specs' contracts.
 
 ## `### Finalization phase` — the resolution call reads the precomputed projection
 
@@ -128,14 +128,14 @@ The finalizer passes the owning definition's `FieldMeta` to
 `django_strawberry_framework/types/converters.py::resolved_relation_annotation`, so the annotation it
 writes and the metadata the optimizer plans against come from one object and cannot disagree.
 
-*Rejected: making `field_meta` required.* The helper's other callers hold a Django field and no
-definition; the keyword default keeps that path while the finalizer passes the projection.
+`field_meta` is a required parameter and the helper accepts no Django field: the finalizer is its only
+caller and always holds the owning definition.
 
 ## `### Finalization phase` — two passes, one window, two skip sets
 
-Phase 2 attaches relation resolvers and file/image resolvers. It is the only window in which a
-resolver may attach (after phase 1 settles every annotation, before `strawberry.type` freezes the
-class), so every resolver-installing subsystem shares it. The relation pass skips
+Phase 2 attaches relation resolvers and file/image resolvers. A resolver may
+attach only after phase 1 settles every annotation and before `strawberry.type` freezes the class, so
+every resolver-installing subsystem works in that window. The relation pass skips
 `consumer_assigned_relation_fields`, the file pass the broader `consumer_authored_fields`: an
 annotation-only relation override still receives its generated resolver, while an annotation-only file
 override must suppress the generated file resolver.

@@ -226,7 +226,7 @@ The negative-shape test of [Test plan](#test-plan) therefore forbids three keys:
 
 ### Decision 6 — Joint `0.0.7` cut
 
-`0.0.7` shipped as a bundle per [`spec-020`][spec-020]'s [Decision 10][spec-020-decision-10]: the last `0.0.7` card to ship owns the version bump; this card does not. The release is single-sourced in `django_strawberry_framework/__init__.py`'s `__version__` (hatchling reads it via `pyproject.toml`'s `[tool.hatch.version]`), and `tests/base/test_init.py::test_version` pins it. Each bundled card writes its own line under the shared `[0.0.7]` `### Added` heading in `CHANGELOG.md`.
+`0.0.7` shipped as a bundle per [`spec-020`][spec-020]'s [Decision 10][spec-020-decision-10]: the last `0.0.7` card to ship owns the version bump; this card does not. The release is single-sourced in `django_strawberry_framework/__init__.py`'s `__version__` (hatchling reads it via `pyproject.toml`'s `[tool.hatch.version]`), and `tests/base/test_init.py::test_version` compares the installed distribution metadata with it. Each bundled card writes its own line under the shared `[0.0.7]` `### Added` heading in `CHANGELOG.md`.
 
 ### Decision 7 — No fakeshop `INSTALLED_APPS` entry change
 

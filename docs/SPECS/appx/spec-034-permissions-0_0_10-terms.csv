@@ -23,7 +23,7 @@ FK-id elision,fk-id-elision,elision already falls back when a target hook must r
 Meta.optimizer_hints,metaoptimizer_hints,typo-guard precedent for the loud fields= validation (Decision 9); hints untouched
 OptimizerHint,optimizerhint,untouched; hints shape relation planning not parent-row narrowing
 DjangoConnectionField,djangoconnectionfield,card DoD composition target; pipeline applies get_queryset first so the cascade narrows edges + totalCount
-DjangoConnection,djangoconnection,connection return alias named in the Key glossary references composition map
+DjangoConnection,djangoconnection,generic connection base class named in the Key glossary references composition map
 Meta.connection,metaconnection,totalCount counted post-visibility — reflects the cascade
 DjangoNodeField,djangonodefield,cascade-hidden rows refetch as null; no existence leak
 DjangoNodesField,djangonodesfield,batch holes for cascade-hidden rows

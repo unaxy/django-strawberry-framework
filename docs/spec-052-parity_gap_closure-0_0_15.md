@@ -1366,7 +1366,8 @@ land owns the bump. That is card `055`, by its own declared dependency on
 this card and on `053` (`spec-055` Decision 11); its Risks entry gates its
 Slice 5 on both. The
 version triplet (`django_strawberry_framework/__init__.py::__version__`,
-`tests/base/test_init.py`, the GLOSSARY package-version row) already reads
+the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
+which compares the installed metadata with `__version__`) already stands at
 `0.0.15` for the open line; this card's Slice 5 verifies it and moves
 nothing, writes no `CHANGELOG.md` entry, and flips no GLOSSARY status. New
 rows this card adds carry the planned-for-`0.0.15` status: card `050`

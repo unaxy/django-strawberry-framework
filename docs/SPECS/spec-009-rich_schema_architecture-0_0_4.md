@@ -24,7 +24,7 @@ The target user-facing schema should feel like the cookbook schema from the Grap
 
 The Graphene reference exposes four model nodes, each with:
 
-- `fields = "__all__"`
+- `fields = "__all__"` (`ValueNode` instead lists its fields, leaving out `description`)
 - `interfaces = (Node,)`
 - `filterset_class`
 - `orderset_class`
@@ -118,9 +118,9 @@ Important source references:
 
 - `AdvancedDjangoObjectType`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py#L119`
 - `AdvancedDjangoObjectType.__init_subclass_with_meta__`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py#L156`
-- `AdvancedDjangoObjectType.get_node`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py#L251`
-- `_wrap_field_resolvers`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py#L363`
-- `_convert_field_to_list_or_connection`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py#L459`
+- `AdvancedDjangoObjectType.get_node`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py::AdvancedDjangoObjectType.get_node`
+- `_wrap_field_resolvers`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py::_wrap_field_resolvers`
+- `_convert_field_to_list_or_connection`: `~/projects/django-graphene-filters/django_graphene_filters/object_type.py::_convert_field_to_list_or_connection`
 - `AdvancedDjangoFilterConnectionField`: `~/projects/django-graphene-filters/django_graphene_filters/connection_field.py#L67`
 - `AdvancedDjangoFilterConnectionField.args`: `~/projects/django-graphene-filters/django_graphene_filters/connection_field.py#L156`
 - `AdvancedDjangoFilterConnectionField.filterset_class`: `~/projects/django-graphene-filters/django_graphene_filters/connection_field.py#L169`
@@ -348,7 +348,7 @@ Important source references:
 7. replace plain Strawberry fields with Django-aware fields
 8. attach origin metadata
 
-This package borrows that lifecycle, but not the decorator API:
+This package borrows that lifecycle without its field rewrite (steps 6 and 7) and without the decorator API:
 
 - `DjangoType.__init_subclass__` collects and `finalize_django_types()` finalizes
 - `DjangoTypeDefinition` is built during class creation
@@ -374,7 +374,7 @@ class DjangoTypeDefinition:
     finalized: bool = False
 ```
 
-That is the load-bearing subset: `types/definition.py::DjangoTypeDefinition` also carries the selection and field-map slots, the consumer-provenance frozensets, the Relay and connection sidecars, a GraphQL-type-name property, and two memoized lookup methods. A sidecar slot is a plain `type | None`, validated to a concrete class at class creation (the sidecar gate in `types/base.py::_validate_meta`). `aggregate_class` and `search_fields` have **no slot at all**: their `Meta` keys sit in `types/base.py::DEFERRED_META_KEYS` and are rejected at class creation, so each slot lands with the card that promotes its key (`TODO-BETA-064-0.1.3`, `TODO-BETA-062-0.1.2`). `fields_class` alone is reserved ahead of its key, for `TODO-BETA-061-0.1.1`.
+That is the load-bearing subset: `types/definition.py::DjangoTypeDefinition` also carries the selection and field-map slots, the consumer-provenance frozensets, the Relay and connection sidecars, a GraphQL-type-name property, and three memoized lookup methods. A sidecar slot is a plain `type | None`, validated to a concrete class at class creation (the sidecar gate in `types/base.py::_validate_meta`). `aggregate_class` and `search_fields` have **no slot at all**: their `Meta` keys sit in `types/base.py::DEFERRED_META_KEYS` and are rejected at class creation, so each slot lands with the card that promotes its key (`TODO-BETA-064-0.1.3`, `TODO-BETA-062-0.1.2`). `fields_class` alone is reserved ahead of its key, for `TODO-BETA-061-0.1.1`.
 
 It is stored on the class as `__django_strawberry_definition__`. This mirrors Strawberry-Django's `__strawberry_django_definition__`, but keeps this package's namespace distinct.
 
@@ -411,7 +411,7 @@ Async-safe queryset access runs through the `utils/querysets.py::apply_type_visi
 The invariant this distribution has to keep is that **one object still answers every question about a generated field**: `types/definition.py::DjangoTypeDefinition` is that object, and every seam reads it rather than carrying a private copy. Scattering the metadata across generated annotations, class attributes, resolver closures, and optimizer maps is the failure mode a field class is usually reached for to prevent, and it is prevented here by the definition being single-sourced instead.
 
 ### Borrow `resolve_type`, but change relation fallback behavior
-`StrawberryDjangoFieldBase.resolve_type` handles `strawberry.auto`, `Any`, and unresolved annotations by calling `resolve_model_field_type`.
+On a Django type's field, `StrawberryDjangoFieldBase.resolve_type` handles `strawberry.auto`, `Any`, and an input type on an output type's field (or the reverse) by calling `resolve_model_field_type`; an unresolved annotation is returned unresolved.
 
 Borrow that hook, but change relation semantics.
 
@@ -420,7 +420,7 @@ Strawberry-Django's default relation fallback maps:
 - `ForeignKey` -> `DjangoModelType`
 - reverse FK -> `list[DjangoModelType]`
 
-That is useful for Strawberry-Django's goals, but it is too weak for this package. This package resolves every exposed relation field to a concrete registered [`DjangoType`][glossary-djangotype]:
+That is useful for Strawberry-Django's goals, but it is too weak for this package. This package resolves every auto-synthesized relation field to a concrete registered [`DjangoType`][glossary-djangotype]:
 
 1. scalar fields use a local `resolve_model_field_type`-style map
 2. every auto-synthesized relation field is left pending under a sentinel annotation at collection
@@ -428,7 +428,7 @@ That is useful for Strawberry-Django's goals, but it is too weak for this packag
 4. a target still missing at finalization raises [`ConfigurationError`][glossary-configurationerror]
 5. no generic model placeholder ever substitutes for a concrete target type
 
-There is no placeholder tier in this architecture — not as a default, not as an internal reserve, not as an opt-in. A relation either resolves to a concrete registered `DjangoType` or finalization fails; `### The unresolved-relation contract is error-only` states the contract and Decision 6 states why a weaker schema is not an acceptable answer to a missing type.
+There is no placeholder tier in this architecture — not as a default, not as an internal reserve, not as an opt-in. An auto-synthesized relation either resolves to a concrete registered `DjangoType` or finalization fails; `### The unresolved-relation contract is error-only` states the contract and Decision 6 states why a weaker schema is not an acceptable answer to a missing type.
 
 ### Borrow `resolve_model_field_type`, `get_model_field`, `resolve_model_field_name`, and `is_optional`
 These functions encode many Django edge cases:
@@ -493,7 +493,7 @@ The package's optimizer:
 
 Borrowed from Strawberry-Django:
 
-- `_must_use_prefetch_related` logic for custom queryset/polymorphic/annotation cases
+- the custom-queryset case of `_must_use_prefetch_related`: a relation whose target type overrides `get_queryset` is planned as a `Prefetch`, not a `select_related`
 - `_get_prefetch_queryset` and `_optimize_prefetch_queryset` concepts for nested connection prefetches, which `optimizer/nested_planner.py` carries
 - connection-aware optimization for `edges.node` and total count
 
@@ -510,7 +510,7 @@ Strawberry-Django's optimizer is not copied wholesale. This package's optimizer 
 - reverse one-to-one `DoesNotExist` -> `None`
 - async contexts
 
-Borrow these patterns into the generated relation resolver (`types/resolvers.py::_make_relation_resolver`) — except async contexts: that resolver is a sync callable, and under an async execution it hands back the awaitable from `utils/querysets.py::apply_type_visibility_async` instead of reading the ORM synchronously.
+Borrow these patterns into the generated relation resolver (`types/resolvers.py::_make_relation_resolver`), async contexts included. The resolver is a sync callable; under an async execution, a relation read that can query returns an awaitable that runs the read in a `sync_to_async` hop. Where the target has a custom `get_queryset` the optimizer has not applied to the relation, the awaitable applies it through `utils/querysets.py::apply_type_visibility_async`.
 
 Centralizing them there is what keeps the N+1 probe, the prefetch-cache read, the FK-id elision, and the row-bound call out of a variant per relation kind.
 
@@ -595,7 +595,7 @@ During finalization:
 - all pending relation targets are resolved
 - unresolved exposed targets raise `ConfigurationError`
 - relation annotations become concrete target types
-- many-side relations become `list[target_type]`
+- many-side relations become `list[target_type]`; between two Relay-Node-shaped types a `<field>Connection` field then replaces that list, unless `Meta.relation_shapes` asks for `"list"` or `"both"`
 - reverse one-to-one becomes `target_type | None`
 - nullable forward relations become `target_type | None`
 
@@ -620,11 +620,11 @@ Generated relation fields are produced by the finalizer, and their responsibilit
 - **annotation** — `types/converters.py::resolved_relation_annotation` produces the concrete annotation once the target type is resolved, in the cardinality-correct spelling (`target`, `list[target]`, `target | None`)
 - **resolution** — `types/resolvers.py::_make_relation_resolver` generates one resolver per relation, and `types/resolvers.py::_attach_generated_resolvers` installs them at finalizer Phase 2, before `strawberry.type` runs at Phase 3
 - **visibility** — `utils/querysets.py::apply_type_visibility_sync` composes the target type's row-level `get_queryset` onto the relation queryset. It runs on the connection pipeline, on `list_field.py::DjangoListField`, and on the optimizer's prefetch child (`optimizer/walker.py::_build_child_queryset`); for a relation the optimizer did not plan (no optimizer, an unplanned path, a consumer's own prefetch), the generated resolver applies a custom target hook itself (`types/resolvers.py::_make_relation_resolver`)
-- **arguments** — `connection.py::DjangoConnectionField` sets the field's `StrawberryField.arguments` to the sidecar arguments `connection.py::_connection_arguments` builds, which is how `filter:` and `orderBy:` appear on a field nobody hand-wrote a signature for
+- **arguments** — `types/finalizer.py::_synthesize_relation_connections` (for a generated relation connection) and `connection.py::DjangoConnectionField` (for a declared one) set the field's `StrawberryField.arguments` to the sidecar arguments `connection.py::_connection_arguments` builds, which is how `filter:` and `orderBy:` appear on a field nobody hand-wrote a signature for
 
 `types/definition.py::DjangoTypeDefinition` is what keeps this coherent: it holds the Django field name, the origin type, the relation metadata, and the sidecar bindings, and every seam above reads it. Field-level `fields_class` behavior wraps the generated resolver rather than replacing it (`spec-061-fieldset-0_1_1.md` owns that mechanism).
 
-The load-bearing constraint on this layer: **generation happens at finalization and nowhere else.** A relation field cannot be generated at class creation, because its target may not exist yet, and it cannot be generated after `strawberry.type`, because the type is frozen by then. Phase 2 is the only window, which is why it is a permanent mechanism rather than a transitional one.
+The load-bearing constraint on this layer: **generation happens at finalization and nowhere else.** A relation field cannot be generated at class creation, because its target may not exist yet, and it cannot be generated after `strawberry.type`, because the type is frozen by then. Finalization before Phase 3 is the only window (Phase 2 attaches the relation resolvers, Phase 2.5 the relation connection fields), which is why it is a permanent mechanism rather than a transitional one.
 
 ### Layer 5: Connection field
 `DjangoConnectionField`:
@@ -832,7 +832,7 @@ If `Item.category` becomes `DjangoModelType`, users cannot naturally query:
 That is the core value of the package. The default must be concrete related types.
 
 ### The unresolved-relation contract is error-only
-A `Meta.unresolved_relations` opt-in (with values such as `"generic"` or `"error"`) is **not** part of the architecture. The contract is **error-only**: every exposed relation field must resolve to a concrete registered `DjangoType` at finalization, or `finalize_django_types()` raises with the unresolved-targets format. `spec-010-foundation-0_0_4.md` #"### Unresolved-target error format" owns the wording.
+A `Meta.unresolved_relations` opt-in (with values such as `"generic"` or `"error"`) is **not** part of the architecture. The contract is **error-only**: every auto-synthesized relation field must resolve to a concrete registered `DjangoType` at finalization, or `finalize_django_types()` raises with the unresolved-targets format. `spec-010-foundation-0_0_4.md` #"### Unresolved-target error format" owns the wording.
 
 If a real project surfaces a use case where error-only is too strict, relaxing it is a design change that earns its own card and design doc — not an assumption baked into Layer 3 work. No subsystem in this architecture may be designed against `Meta.unresolved_relations`.
 
@@ -881,12 +881,12 @@ Acceptance tests:
 - unresolved target raises at finalization
 
 ### Phase 3: Generated relation fields
-The finalizer generates the annotation and resolver for every exposed relation, in the cardinality-correct spelling — Layer 4.
+The finalizer generates the annotation of every auto-synthesized relation, in the cardinality-correct spelling, and a resolver for every selected relation the consumer did not assign — Layer 4.
 
 Acceptance tests:
 
 - scalar fields still resolve
-- many-side relations return lists
+- many-side relations return lists, except between two Relay-node types, where the default is a `<field>Connection` alone
 - reverse one-to-one returns `None` when absent
 - async-safe relation access
 - field metadata points back to `DjangoTypeDefinition`

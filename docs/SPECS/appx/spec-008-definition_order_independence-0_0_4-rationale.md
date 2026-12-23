@@ -37,8 +37,10 @@ under `auto` maps relations to generic types (`ForeignKey` to `DjangoModelType`,
 - **Cons.** Automatic relations do not become the concrete related type; rich relations must be
   annotated by hand; `fields="__all__"` does not produce a rich graph; a generic type limits nested
   querying.
-- **What the package took.** Namespace-aware annotation handling and the post-`strawberry.type`
-  field rewrite. The generic fallback is not taken: automatic relations resolve to the concrete
+- **What the package took.** Namespace-aware annotation handling, through Strawberry's own
+  resolution of postponed annotations. The custom field class and the post-`strawberry.type` field
+  rewrite are not taken: generated annotations and resolvers are attached before `strawberry.type`
+  runs. The generic fallback is not taken: automatic relations resolve to the concrete
   related `DjangoType`, and no generic relation type exists in the package.
 
 ## Design criteria

@@ -471,7 +471,7 @@ Rejected alternatives: [the rationale companion][rationale-d8].
 
 ### Decision 9 — Joint `0.0.7` cut
 
-`0.0.7` ships under the joint-cut policy from [`docs/SPECS/spec-020-list_field-0_0_7.md`][spec-020] [Decision 10][spec-020-decision-10--joint-007-cut]: every card in the bundle accumulates `### Added` entries under the same `[0.0.7]` heading in [`CHANGELOG.md`][changelog], and the version bump — the `__version__` literal in `django_strawberry_framework/__init__.py`, the single version source, which `tests/base/test_init.py::test_version` pins — is owned by whichever card ships last in the bundle, NOT this card. The Slice 3 doc-updates list excludes the version bump.
+`0.0.7` ships under the joint-cut policy from [`docs/SPECS/spec-020-list_field-0_0_7.md`][spec-020] [Decision 10][spec-020-decision-10--joint-007-cut]: every card in the bundle accumulates `### Added` entries under the same `[0.0.7]` heading in [`CHANGELOG.md`][changelog], and the version bump — the `__version__` literal in `django_strawberry_framework/__init__.py`, the single version source — is owned by whichever card ships last in the bundle, NOT this card. The Slice 3 doc-updates list excludes the version bump.
 
 Rejected alternatives: [the rationale companion][rationale-d9].
 

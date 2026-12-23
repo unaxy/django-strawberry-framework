@@ -205,9 +205,11 @@ is a distinct gate.
 - [ ] **Slice 5 — The `0.1.0` cut + tag + publish + card wrap**
   - [ ] The version triplet:
         `django_strawberry_framework/__init__.py::__version__` (the single
-        version literal — `pyproject.toml` is `dynamic = ["version"]` and
+        version literal — `pyproject.toml` is `dynamic = ["version", "readme"]` and
         `uv.lock` records no version for the editable root package),
-        `tests/base/test_init.py`, and the GLOSSARY package-version row.
+        `tests/base/test_init.py::test_version` (which compares the installed
+        metadata with that literal and needs no edit), and the GLOSSARY
+        package-version row.
   - [ ] `uv build` artifact smoke; the maintainer pushes the `v0.1.0` tag
         and approves the `pypi` environment run of `publish.yml`
         ([Decision 8](#decision-8--the-maintainer-tags-ci-publishes-through-trusted-publishing));
@@ -370,8 +372,8 @@ to the last shipped alpha patch (the 058 cut, planned `0.0.17`).
 
 **Decision**: this card ships no code beyond the version-triplet sites (the
 card's predicted files are `django_strawberry_framework/__init__.py` and
-`tests/base/test_init.py`, plus `pyproject.toml` for the trove
-classifier only). Every
+`tests/base/test_init.py`, whose `test_version` needs no edit, plus
+`pyproject.toml` for the trove classifier only). Every
 verification failure discovered by Slices 1–3 is dispositioned as either
 (a) a doc fix (in scope — Slice 3/4 own doc truthfulness), or (b) a code
 defect, which **blocks the cut and gets its own card** rather than being
@@ -418,8 +420,9 @@ nearest alpha-queue neighbor is `0.0.17` (card 058 solo, owning that cut,
 behind the `0.0.16` and `0.0.15` lines), and the next column starts
 the `0.1.x` beta line. So Slice 5 carries the version triplet —
 `django_strawberry_framework/__init__.py::__version__` (the single version
-literal; `pyproject.toml` is `dynamic = ["version"]`),
-`tests/base/test_init.py`, and the GLOSSARY package-version row — and no
+literal; `pyproject.toml` is `dynamic = ["version", "readme"]`),
+`tests/base/test_init.py::test_version` (which holds no literal and needs no
+edit), and the GLOSSARY package-version row — and no
 earlier slice moves any of the triplet.
 The [joint version cut][glossary-joint-version-cut] rule is satisfied
 trivially: a queue of one is its own last card. Unusually for the shape,
@@ -574,7 +577,7 @@ delta is the triplet):
 | 2 | Full-matrix CI dispatch + isolated floor/ceiling venv runs + release-readiness checklist | none (verification only) | MEDIUM — a red row blocks the cut |
 | 3 | Doc status cross-check | `README.md`, `docs/README.md`, `docs/GLOSSARY.md` (DB+regen), `docs/TREE.md` (regen) | LOW — doc-only |
 | 4 | Milestone chores + the CHANGELOG `0.1.0` entry | GLOSSARY DB+regen, kanban DB+regen, `README.md`, `GOAL.md`, `TODAY.md`, `pyproject.toml` (classifier), `CHANGELOG.md` | MEDIUM — permission-gated file; generated-file discipline |
-| 5 | Version triplet + build + tag + publish + card wrap | `django_strawberry_framework/__init__.py`, `tests/base/test_init.py`, GLOSSARY version row, kanban regen | MEDIUM — the irreversible step is the maintainer's tag push and publish approval |
+| 5 | Version triplet + build + tag + publish + card wrap | `django_strawberry_framework/__init__.py`, GLOSSARY version row, kanban regen | MEDIUM — the irreversible step is the maintainer's tag push and publish approval |
 
 Sequencing constraints: Slice 1 gates everything (Decision 2). Slice 2 runs
 against the tree after the last alpha patch lands (the 058 cut, planned
@@ -623,13 +626,13 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   Django 6.x rows require Python ≥ 3.12.
 - **ASCII-only applies to `.py` sources**; the doc flips may keep existing
   typography. Ruff format/check run after any edit that touches Python
-  (here: `tests/base/test_init.py`, `__init__.py`).
+  (here: `__init__.py`).
 
 ## Test plan
 
-- **No new test surface**: the card adds no code, so the only test edit is
-  `tests/base/test_init.py::test_version` moving to `0.1.0` in the same
-  commit as the triplet (the [live-first coverage
+- **No new test surface**: the card adds no code and edits no test;
+  `tests/base/test_init.py::test_version` compares the installed metadata
+  with `__version__` and holds no version literal (the [live-first coverage
   mandate][glossary-live-first-coverage-mandate] is untriggered — there is
   no new line to cover).
 - **Gate 1 (Slice 2)**: full-matrix CI dispatch green — every
@@ -752,8 +755,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
       Removed sections covering the shipped alpha line, wire breaks called
       out (Decision 7).
 - [ ] Version triplet at `0.1.0`:
-      `django_strawberry_framework/__init__.py::__version__`,
-      `tests/base/test_init.py`, and the GLOSSARY package-version row.
+      `django_strawberry_framework/__init__.py::__version__` and the GLOSSARY
+      package-version row, with `tests/base/test_init.py::test_version` passing.
 - [ ] Release tag `v0.1.0` pushed by the maintainer and the `publish.yml`
       upload approved on the `pypi` environment (Decision 8); post-publish
       isolated-venv smoke green (clean import with no extras,

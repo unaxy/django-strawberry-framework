@@ -1149,7 +1149,8 @@ gives non-strict mode a correct fallback.
 
 `TODO-BETA-061-0.1.1` shares the patch version and lands after this card, so
 061 owns the version triplet (`__init__.py::__version__`,
-`tests/base/test_init.py`, the GLOSSARY package-version row), `CHANGELOG.md`,
+`tests/base/test_init.py::test_version`, which holds no literal, and the
+GLOSSARY package-version row), `CHANGELOG.md`,
 and all release-state prose
 ([Joint version cut][glossary-joint-version-cut]); card 061's version-cut
 decision (its Decision 10) holds bump ownership as the joint cut's last

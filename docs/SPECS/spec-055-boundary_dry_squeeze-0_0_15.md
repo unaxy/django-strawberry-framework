@@ -229,11 +229,12 @@ independently verifiable; the weight is breadth, not depth.
         ([Decision 11](#decision-11--joint-0015-cut--slice-5-owns-the-version-bump)).
   - [ ] The version triplet:
         `django_strawberry_framework/__init__.py::__version__` (the single
-        version literal — `pyproject.toml` is `dynamic = ["version"]` and
+        version literal — `pyproject.toml` is `dynamic = ["version", "readme"]` and
         `uv.lock` records no version for the editable root package),
-        `tests/base/test_init.py`, and the GLOSSARY package-version row,
-        all of which already read `0.0.15` for the open development line;
-        Slice 5 verifies them and moves none.
+        `tests/base/test_init.py::test_version`, which compares the installed
+        metadata with that literal, and the GLOSSARY package-version row.
+        The literal and the row already read `0.0.15` for the open development
+        line; Slice 5 verifies all three and moves none.
   - [ ] `CHANGELOG.md` `0.0.15` release notes under the existing
         `## [0.0.15] - Unreleased` heading, covering every card on the line
         (permission granted by this slice).
@@ -631,7 +632,8 @@ edge because `052` touches every file in this card's WP list except
 `optimizer/walker.py` and `optimizer/nested_planner.py`, which this card's
 `optimizer/*` axis covers), so it cannot precede them. The version triplet
 (`django_strawberry_framework/__init__.py::__version__`,
-`tests/base/test_init.py`, the GLOSSARY package-version row) already reads
+the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
+which compares the installed metadata with `__version__`) already stands at
 `0.0.15` for the open development line; Slice 5 carries the release-status
 doc moves, the glossary status flips for every card on the line whose rows do
 not already read `shipped (0.0.15)` (card 050's do), and the `CHANGELOG.md`
@@ -642,7 +644,7 @@ release notes (`spec-053` Decision 7).
 Per the repo's staging discipline, staged-but-unbuilt slices carry
 `TODO(spec-055 Slice N)` source anchors at the sites they will change,
 removed in the change that ships the slice. None are placed; the
-version-triplet sites need none, since they already read `0.0.15`.
+version-triplet sites need none: the literal and the GLOSSARY row already read `0.0.15`.
 
 ## Implementation plan
 

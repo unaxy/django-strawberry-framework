@@ -173,8 +173,8 @@ Each top-level item maps to one commit / PR. **Four slices: read output objects
     `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers` attaches
     `django_strawberry_framework/types/resolvers.py::_make_file_resolver` to every
     selected non-relation column that resolves through `FIELD_OUTPUT_TYPE_MAP`, in the
-    same walk that attaches the relation resolvers; the finalizer calls it in Phase 2 (the
-    only place resolvers attach before `strawberry.type(...)` freezes the class). The
+    same walk that attaches the relation resolvers; the finalizer calls it in Phase 2,
+    before `strawberry.type(...)` freezes the class. The
     parent resolver returns `None` for an empty / falsy `FieldFile` and otherwise the
     bound `FieldFile` (**object nullability only**); the per-subfield exception guard
     lives on the output types' own resolvers
@@ -305,7 +305,7 @@ card does not copy.
 - **Fakeshop.** The `scalars` app's `MediaSpecimen` carries `attachment`
   (`FileField`, required), `image` (`ImageField`, required), `optional_attachment`
   (`FileField`, `blank=True`) and `spare_image` (`ImageField`, `null=True`), exposed by
-  `MediaSpecimenType` (selecting its four columns by `Meta.fields`), the opt-in
+  `MediaSpecimenType` (selecting `id`, `label`, `attachment` and `image` by `Meta.fields`), the opt-in
   `MediaSpecimenWithPathType` (the same four by `Meta.exclude`,
   `filesystem_path_fields = ("attachment",)`) and the `createMediaSpecimen` /
   `updateMediaSpecimen` mutations. The products `Item.attachment` (`FileField`,
@@ -557,7 +557,7 @@ requests (`multipart_uploads_enabled=True` on the mounted view).
 
 - An unsupported field class with no supported ancestor raises
   [`ConfigurationError`][glossary-configurationerror] at type creation
-  (`scalar_for_field`'s `Unsupported Django field type`); every `FileField` /
+  (`_scalar_map_entry`'s `Unsupported Django field type`); every `FileField` /
   `ImageField` subclass resolves through its ancestor.
 - On write, a missing required `Upload` is rejected by GraphQL validation as a missing
   required input field; a model `full_clean()` failure — a declared field validator or
@@ -649,9 +649,8 @@ reading `url` / `path` / `size` on it raises. So a generated **file-column read
 resolver** is attached at `DjangoType` finalization in the **same phase as the
 relation resolvers**: [`types/finalizer.py`][types-finalizer] calls
 `_attach_generated_resolvers` ([`types/resolvers.py`][types-resolvers]) in Phase 2, whose one
-walk over the selected fields attaches the relation and the file-column resolvers (the only
-place resolvers attach before `strawberry.type(...)` freezes the class), before interface
-injection. The parent resolver does object nullability only —
+walk over the selected fields attaches the relation and the file-column resolvers, before
+interface injection and before `strawberry.type(...)` freezes the class. The parent resolver does object nullability only —
 `value if value else None` — and Strawberry resolves the subfields off the returned
 `FieldFile` through the output type's own **resolver-backed** fields (the per-subfield
 guard, [Decision 4](#decision-4--read-side-resolution-empty-file-as-null-and-storage-safe-subfield-nullability)).
@@ -769,8 +768,8 @@ non-required file column widens to `Upload | None` and may be **omitted**
 make an explicit `null` a clear instruction. Because `FILE` rides the scalar handler,
 `_explicit_null_error` returns a [`FieldError`][glossary-fielderror-envelope]
 (the column's `error_messages["null"]`) for a provided `None` on a `null=False` file column —
-including the `blank=True, null=False` shape, which `full_clean()` alone would let slip
-to a `save()`-time `IntegrityError` — at decode, after the update's locate and
+including the `blank=True, null=False` shape, which `full_clean()` alone would let through
+to a save that stores an empty file name — at decode, after the update's locate and
 authorization and before `full_clean()` and any write. A `null=True` file column
 accepts `None` as a value; clearing is otherwise out of scope
 ([Risks and open questions][rationale-risks]).
@@ -803,7 +802,7 @@ per-query validation overhead.
 
 Should a future file/image feature need a setting, the standing line is the
 [`RELAY_GLOBALID_STRATEGY`][types-relay] shape: [`conf.py`][conf] owns top-level
-settings-dict normalization and reload wiring; a domain module owns key-specific
+settings-dict normalization and reads the current value on every access; a domain module owns key-specific
 validation where it needs local domain concepts (avoiding import cycles); and any
 setting that affects request behavior is **resolved / validated / stamped once at
 schema build / finalization** — as [`types/relay.py`][types-relay] reads

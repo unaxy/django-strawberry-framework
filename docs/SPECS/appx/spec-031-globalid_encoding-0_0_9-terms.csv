@@ -12,7 +12,7 @@ Definition-order independence,definition-order-independence,Collection-then-fina
 get_queryset visibility hook,get_queryset-visibility-hook,Decode dispatch routes through resolve_node which honors get_queryset
 SyncMisuseError,syncmisuseerror,Sync-branch async-get_queryset marker inherited by the decode dispatch unchanged
 DjangoConnectionField,djangoconnectionfield,DONE-030 connection field; edges{node{id}} pick up the model-label payload via the same seam
-DjangoConnection,djangoconnection,Connection return alias; nodes emit GlobalIDs through the shared resolve_typename seam
+DjangoConnection,djangoconnection,Generic Relay connection base class; nodes emit GlobalIDs through the shared resolve_typename seam
 DjangoNodeField,djangonodefield,Root single-node lookup (DONE-032-0.0.9); first consumer of decode_global_id
 Connection-aware optimizer planning,connection-aware-optimizer-planning,Sibling DONE-033-0.0.9 card; orthogonal to the GlobalID payload
 DjangoListField,djangolistfield,Non-Relay list sibling; list{id} picks up the model-label payload

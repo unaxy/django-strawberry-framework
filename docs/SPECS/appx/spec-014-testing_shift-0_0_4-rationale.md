@@ -35,7 +35,9 @@ Bears on [Settled decisions][spec-014-settled].
 The example schema must prove definition-order-independent finalization at real app-import time,
 which only a module declaring types out of dependency order can do. The order is therefore stated
 as a contract in the spec rather than left to class docstrings: an editor who tidies the module reads
-the order as an accident, and the coverage retires with no test failing.
+the order as an accident. The spec states what the order proves, and
+`examples/fakeshop/apps/library/tests/test_schema.py::test_library_djangotype_declaration_order_stays_awkward`
+fails when a pair it names is reversed.
 
 ## Why the live tier rebuilds project schema state
 
@@ -46,8 +48,8 @@ cached `config.schema` would build against a registry another module emptied, fa
 order-dependently (`DuplicatedTypeName`, `LazyType` `KeyError`). The rebuild is single-sited in
 `examples/fakeshop/schema_reload.py::reload_all_project_schemas` so every contributing app schema
 module is reloaded from one list, and the per-test guard in `examples/fakeshop/test_query/conftest.py`
-rebuilds only the cheap schema and URLconf shell, falling back to the full rebuild only when a test
-mutated registrations.
+empties the served optimizer's plan cache and fingerprints the registrations, running the full
+rebuild first only when an earlier test left them changed.
 
 - **Describe the fixture generically ("an autouse fixture rebuilds schema state").** Rejected: the
   mechanism is the contract. The single list is what stops a new app being added to one reload list

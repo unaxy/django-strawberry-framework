@@ -93,15 +93,13 @@ Strawberry-Django solves the problem differently. It does not generally perform 
 The per-line source tour of the annotation-namespace and field-post-processing machinery, the two mode examples, and the full Pros / Cons weighing of the approach are in [the rationale][spec-008-rationale].
 
 ### Relevance to this package
-Strawberry-Django proves that Strawberry can support cyclic graphs through annotation namespaces, postponed annotations, and post-processing of Strawberry fields. Those mechanics are the ones worth borrowing.
+Strawberry-Django proves that Strawberry can support cyclic graphs through annotation namespaces, postponed annotations, and post-processing of Strawberry fields. This package relies on the first two, through Strawberry's own annotation resolution, and not on the third: generated annotations and resolvers are attached before `strawberry.type` runs.
 
 The parts this package borrows are implementation patterns:
 
 - namespace-aware annotation handling
 - preserving user-authored annotations
 - injecting generated annotations before Strawberry finalization
-- custom Strawberry field classes with Django metadata
-- field post-processing after `strawberry.type`
 - async-safe resolver and queryset handling
 
 The parts it avoids as the default public behavior are product choices that do not match this package's goal:
@@ -173,7 +171,7 @@ The collection-then-finalization split — pending-relation sentinel annotations
 Those three elements are the one part of the shape this record still states as a requirement: any implementation must name the source model, the source field, and the target model when it raises. That is a design constraint, not a message — the canonical wording, the message format, and the substring assertions that pin them are [`spec-010`][spec-010-error]'s, which is why spec-010 cites this section as the requirement's source rather than restating the constraint as its own. The split is deliberate and is stated in both documents.
 
 ## Acceptance criteria
-The checkable acceptance inventory — the cyclic fixtures declared in either order, all six relation shapes, `Meta.fields = "__all__"` over a bidirectional graph, the unresolved-target `ConfigurationError`, optimizer plans that still see concrete targets, [schema audit][glossary-schema-audit] distinguishing unresolved targets from intentionally skipped fields, and the idempotency and isolation tests — is [`spec-010`][spec-010-acceptance]'s.
+The checkable acceptance inventory — the cyclic fixtures declared in either order, all six relation shapes, `Meta.fields = "__all__"` over a bidirectional graph, the unresolved-target `ConfigurationError`, optimizer plans that still see concrete targets, [schema audit][glossary-schema-audit] returning no warnings for reachable types whose relation targets are registered, and the idempotency and isolation tests — is [`spec-010`][spec-010-acceptance]'s.
 
 The design criteria the four options are judged against are in [the rationale][spec-008-rationale].
 

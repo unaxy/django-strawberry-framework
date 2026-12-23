@@ -1628,11 +1628,9 @@ and a reader who followed a stale copy would wire the insecure shape.
 
 ### Decision 15 — The version bump is deferred to the joint cut
 
-**Decision.** The version literals — `__version__` in
+**Decision.** The version surfaces — `__version__` in
 `django_strawberry_framework/__init__.py` (which `[tool.hatch.version]` derives the packaging
-metadata from), `tests/base/test_init.py::test_version`, the
-[`docs/GLOSSARY.md`][glossary] package-version line, and the root package `version` entry in
-`uv.lock` — are owned by the [joint version cut][glossary-joint-version-cut] of the `0.0.14`
+metadata from) and the [`docs/GLOSSARY.md`][glossary] package-version line — are owned by the [joint version cut][glossary-joint-version-cut] of the `0.0.14`
 patch line this card shares with cards 041-045 and 047-049, so no slice here moves them and no
 slice edits `CHANGELOG.md`. The card adds no dependency: `channels` is already in the dev
 group, and the view rides the existing hard `strawberry-graphql` requirement.
@@ -3201,7 +3199,7 @@ Every generated doc is regenerated from its source, never hand-edited.
   [`DONE-048-0.0.14`][kanban]. This card proves the knobs work on the package view.
 - **A fakeshop ASGI surface and live Channels acceptance tier.** A fakeshop-activation card,
   if the maintainer wants one.
-- **The version literals and the `CHANGELOG.md` entry.** The joint cut
+- **The version surfaces and the `CHANGELOG.md` entry.** The joint cut
   ([Decision 15](#decision-15--the-version-bump-is-deferred-to-the-joint-cut)).
 
 ## Definition of done

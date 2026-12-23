@@ -156,7 +156,7 @@ Spec: [Decision 10 — Non-relation scope; relation-field overrides rejected and
 ### Justification
 
 - The non-relation annotation path (`convert_field_output`, and `convert_scalar` behind it) is the only path `force_nullable` threads through; relation fields take the `field.is_relation` branch in [`_build_annotations`][base] → `PendingRelationAnnotation` / `resolved_relation_annotation`, an entirely separate annotation path the override does not touch. The discriminator is that path, not the column's storage class, which is why a file/image output object is in scope: it is nullable by default (the generated parent resolver returns `None` for an empty `FieldFile`), and `required_overrides` is the opt-in to `DjangoFileType!` that [`docs/README.md`][docs-readme] and the [`Meta.required_overrides`][glossary-metarequired_overrides] entry describe.
-- Relation nullability override is a genuinely harder design: a forward single-valued relation (`TargetType | None` ↔ `TargetType`) would thread an override into `resolved_relation_annotation`, but a many-side relation ([Relation handling][glossary-relation-handling] reverse-FK / M2M) renders as `list[TargetType]` (`[T!]!`) where "make it nullable" is ambiguous — does it mean the list is nullable (`[T!]`) or the element (`[T]!`)? Resolving that ambiguity is its own card.
+- Relation nullability override is a genuinely harder design: a forward single-valued relation (`TargetType | None` ↔ `TargetType`) would thread an override into `resolved_relation_annotation`, but a many-side relation ([Relation handling][glossary-relation-handling] reverse-FK / M2M) in its raw form renders as `list[TargetType]` (`[T!]!`) where "make it nullable" is ambiguous — does it mean the list is nullable (`[T!]`) or the element (`[T]!`)? Resolving that ambiguity is its own card.
 - Scoping to non-relation fields keeps Slice 3 bounded and ships the common case (a `NOT NULL` text column the consumer wants optional in GraphQL) without inventing the many-side list-vs-element semantics.
 
 ### Alternatives considered (and rejected)
@@ -171,7 +171,7 @@ Spec: [Decision 11 — Version bumps are owned by the joint `0.0.9` cut][spec-02
 ### Justification
 
 - A feature card mutating shared release state would race its sibling cards for "who owns the `0.0.9` bump"; centralizing the bump in the joint cut removes the race.
-- Keeping version edits command-gated prevents an implementer from touching `pyproject.toml` / `__version__` / the pinned version test while implementing a DX slice.
+- Keeping version edits command-gated prevents an implementer from touching `__version__` while implementing a DX slice.
 
 ### Alternatives considered (and rejected)
 

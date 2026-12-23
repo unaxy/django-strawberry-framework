@@ -79,7 +79,7 @@ This is a tests + docs contract with **zero production code change**. Its discip
 - No `DATABASE_ROUTERS` are registered in `examples/fakeshop/config/settings.py`. All routing in fakeshop is explicit via `.using(alias)`; the cooperation contract works the same way against an implicit router and an explicit `.using()`, and the fakeshop live tests use `.using()` because that is what fakeshop's seed pipeline does.
 - [`docs/GLOSSARY.md`][glossary] `docs/GLOSSARY.md #"## Multi-database cooperation"` is the shipped four-axis statement of the contract; this spec's [Decision 3](#decision-3--the-cooperation-contract-four-axes) is its long form.
 - [`tests/optimizer/`][tests-optimizer-dir] is an established test package (it carries `__init__.py` and the shipped optimizer-test modules), so `test_multi_db.py` extends it in place.
-- The release is single-sourced in [`django_strawberry_framework/__init__.py`][django-strawberry-framework-init] `django_strawberry_framework/__init__.py #"__version__ ="` (hatchling derives the packaging metadata from it) and pinned by [`tests/base/test_init.py::test_version`][test-init]. This contract touches neither: the `[0.0.7]` heading in [`CHANGELOG.md`][changelog] is shared by every card in the joint cut — [`DjangoListField`][glossary-djangolistfield] (`DONE-020-0.0.7`), [`Django AppConfig`][glossary-django-appconfig] (`DONE-021-0.0.7`), [`Schema export management command`][glossary-schema-export-management-command] (`DONE-022-0.0.7`) and the rest — per [Decision 9](#decision-9--joint-007-cut).
+- The release is single-sourced in [`django_strawberry_framework/__init__.py`][django-strawberry-framework-init] `django_strawberry_framework/__init__.py #"__version__ ="` (hatchling derives the packaging metadata from it) and checked against the installed distribution metadata by [`tests/base/test_init.py::test_version`][test-init]. This contract touches neither: the `[0.0.7]` heading in [`CHANGELOG.md`][changelog] is shared by every card in the joint cut — [`DjangoListField`][glossary-djangolistfield] (`DONE-020-0.0.7`), [`Django AppConfig`][glossary-django-appconfig] (`DONE-021-0.0.7`), [`Schema export management command`][glossary-schema-export-management-command] (`DONE-022-0.0.7`) and the rest — per [Decision 9](#decision-9--joint-007-cut).
 
 ## Goals
 
@@ -334,7 +334,7 @@ Rationale companion: [Decision 8][rationale-d8].
 
 ### Decision 9 — Joint `0.0.7` cut
 
-`0.0.7` shipped under the joint-cut policy from [`docs/SPECS/spec-020-list_field-0_0_7.md`][spec-020] [Decision 10][spec-020-decision-10--joint-007-cut]: every card in the bundle — this one among them — carries its `### Added` entry under the same `[0.0.7]` heading in [`CHANGELOG.md`][changelog], and the bundle was cut once as a whole. The version bump (the `__version__` literal in `django_strawberry_framework/__init__.py` and `tests/base/test_init.py`'s pinned assertion) belonged to whichever card shipped last in the bundle, NOT this card.
+`0.0.7` shipped under the joint-cut policy from [`docs/SPECS/spec-020-list_field-0_0_7.md`][spec-020] [Decision 10][spec-020-decision-10--joint-007-cut]: every card in the bundle — this one among them — carries its `### Added` entry under the same `[0.0.7]` heading in [`CHANGELOG.md`][changelog], and the bundle was cut once as a whole. The version bump (the `__version__` literal in `django_strawberry_framework/__init__.py`) belonged to whichever card shipped last in the bundle, NOT this card.
 
 Rationale companion: [Decision 9][rationale-d9].
 
@@ -460,14 +460,14 @@ The card is complete when all of the following are true:
 5. `examples/fakeshop/config/settings.py` ships an additive `DATABASES` layout: `default → db.sqlite3` is declared unconditionally in both modes, and `FAKESHOP_SHARDED=1` ADDS `shard_b → db_shard_b.sqlite3` on top. The committed `examples/fakeshop/db_shard_b.sqlite3` fixture (materialized via `seed_shards`) ships so sharded mode works out of the box. The `seed_shards` management command operates only on the secondary `shard_b` alias (the dev `db.sqlite3` is populated via `manage.py seed_data` regardless of mode).
 6. The contract adds no production code in `django_strawberry_framework/` per [Decision 2](#decision-2--no-production-code-change).
 7. `__all__` in `django_strawberry_framework/__init__.py` carries no multi-database symbol.
-8. `tests/base/test_init.py`'s `__all__` assertion carries no multi-database symbol; its version assertion belongs to the release bump ([Decision 9](#decision-9--joint-007-cut)).
+8. `tests/base/test_init.py`'s `__all__` assertion carries no multi-database symbol; its version assertion holds no version literal, so the release bump ([Decision 9](#decision-9--joint-007-cut)) does not edit it.
 9. Package coverage stays at 100% (`pyproject.toml [tool.coverage.report] fail_under = 100`) — **enforced by CI's gate**. The local check is item 17's suite pass.
 10. [`docs/GLOSSARY.md`][glossary]'s [`Multi-database cooperation`][glossary-multi-database-cooperation] entry is `shipped (0.0.7)` (Index row at `docs/GLOSSARY.md #"| [Multi-database cooperation](#multi-database-cooperation) |"`; entry body at `docs/GLOSSARY.md #"## Multi-database cooperation"`) and lists the four cooperation axes from [Decision 3](#decision-3--the-cooperation-contract-four-axes).
 11. [`docs/README.md`][readme]'s `### Sharded mode (multi-DB)` section carries the forward-pointer to [`GLOSSARY.md#multi-database-cooperation`][glossary-multi-database-cooperation].
 12. [`README.md`][root-readme] and [`GOAL.md`][goal] carry no multi-database text, and [`TODAY.md`][today] links the GLOSSARY entry rather than restating the contract, per [Decision 8](#decision-8--no-readme--goal--today-edits); [`docs/TREE.md`][tree] lists both `test_multi_db.py` modules from their docstrings per [Doc updates](#doc-updates).
 13. [`KANBAN.md`][kanban] records the card as `DONE-023-0.0.7` in the Done column, with its `Spec:` row naming the structured spec filename per [Decision 1](#decision-1--spec-filename-and-canonical-naming).
 14. [`CHANGELOG.md`][changelog]'s `[0.0.7]` `### Added` subsection carries the `Multi-database cooperation` bullet; there is one `[0.0.7]` heading.
-15. The version bump is NOT in this card per [Decision 9](#decision-9--joint-007-cut); the release is single-sourced in `__version__` and pinned by `tests/base/test_init.py::test_version`.
+15. The version bump is NOT in this card per [Decision 9](#decision-9--joint-007-cut); the release is single-sourced in `__version__`, and `tests/base/test_init.py::test_version` compares the installed distribution metadata with it.
 16. Zero new public exports.
 17. `uv run ruff check --fix .` passes; `uv run ruff format .` passes; `uv run pytest` passes (coverage enforcement is CI's per `pyproject.toml [tool.coverage.report] fail_under = 100`).
 

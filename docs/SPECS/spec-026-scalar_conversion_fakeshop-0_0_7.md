@@ -37,7 +37,7 @@ A package-internal test standing up a synthetic `managed = False` model can read
 
 ## Non-goals
 
-1. **`ArrayField` and `HStoreField`.** Both are PostgreSQL-only and the fakeshop runs on SQLite, so neither can be exercised from a live fakeshop request at all. Neither has a `SCALAR_MAP` row of its own — they are sentinel-guarded arms of [`converters.py`][converters] `::scalar_route`, which `convert_scalar` branches on — and their coverage stays in `tests/` against package-internal fixtures. The exclusion is recorded in [`apps/scalars/models.py`][scalars-models]'s module docstring so the next reader of the app does not add them.
+1. **`ArrayField` and `HStoreField`.** Both are PostgreSQL-only and the fakeshop's default database is SQLite, so the permanent `apps.scalars` tables carry neither. Neither has a `SCALAR_MAP` row of its own — they are sentinel-guarded arms of [`converters.py`][converters] `::scalar_route`, which `convert_scalar` branches on. Their live coverage uses models the suites declare themselves: `examples/fakeshop/test_query/test_converter_outputs_api.py` for both fields and `examples/fakeshop/test_query/test_postgres_array_filter_bindability_api.py` for array filters. The fake-sentinel branches stay in `tests/`. The exclusion is recorded in [`apps/scalars/models.py`][scalars-models]'s module docstring so the next reader of the app does not add them.
 2. **The sixteen trivial-collapse rows.** A column mapped to plain `int` or plain `str` is already read over HTTP wherever the other example apps select one; adding a column per row here would buy nothing.
 3. **A write, filter or order surface.** This card ships two read-only root query fields and no mutation, `FilterSet`, or `OrderSet`; the app's `Mutation`, `filters.py`, and `orders.py` belong to other cards ([Card snapshot](#card-snapshot)).
 4. **Package source changes.** No file under `django_strawberry_framework/` is touched, `__all__` is unchanged, and no new public export lands.
@@ -95,7 +95,7 @@ The coverage models prove the converter row; `Patron` proves it keeps working on
 
 ### Decision 5 — No package test duplicates the live coverage
 
-The `BigInt` and `JSON` field-mapping introspection and round-trip assertions live only in the live tier. [`tests/types/test_converters.py`][test-converters] stands up no synthetic `managed = False` owner model to read a `BigIntegerField`, `PositiveBigIntegerField`, or `JSONField` conversion out of a schema; its `BigInt` section keeps only the cases no real query reaches, which are not this card's.
+The `BigInt` and `JSON` field-mapping introspection and round-trip assertions live only in the live tier. [`tests/types/test_converters.py`][test-converters] stands up no synthetic `managed = False` owner model to read a `BigIntegerField`, `PositiveBigIntegerField`, or `JSONField` conversion out of a schema; the `BigInt` scalar cases no real query reaches live in `tests/test_scalars.py` and are not this card's.
 
 Package coverage of the underlying rows is earned through the live tests. This is the standing live-first posture, not a coverage trade: a package test that survives its live replacement is the shape the rule exists to remove.
 

@@ -28,7 +28,7 @@ Decision 3 states what the `partner` edge itself does — `SET_NULL` clears `par
 
 **Keys to:** [`## Non-goals`][spec-026-non-goals], item 1.
 
-`ArrayField` and `HStoreField` are absent from the coverage models on purpose. Both are PostgreSQL-only, the fakeshop's default database is SQLite, and a column the example database cannot create is a column no live `/graphql/` request can reach. Their coverage stays in `tests/` against package-internal fixtures. The spec states the exclusion as a non-goal, beside the module docstring of [`apps/scalars/models.py`][scalars-models], so it does not read as an oversight to fix.
+`ArrayField` and `HStoreField` are absent from the coverage models on purpose. Both are PostgreSQL-only, the fakeshop's default database is SQLite, and a permanent example table cannot carry a column that database cannot create. Their live coverage uses models the suites declare themselves (`examples/fakeshop/test_query/test_converter_outputs_api.py`, `examples/fakeshop/test_query/test_postgres_array_filter_bindability_api.py`). The spec states the exclusion as a non-goal, beside the module docstring of [`apps/scalars/models.py`][scalars-models], so it does not read as an oversight to fix.
 
 Neither field has a `SCALAR_MAP` row. Both are dispatched by sentinel-guarded arms of [`converters.py`][converters] `::scalar_route` (the routing `convert_scalar` branches on), matched **before** the table's MRO walk, because neither type can be imported unconditionally; "their converter rows" would send a reader looking for two table entries that do not exist.
 

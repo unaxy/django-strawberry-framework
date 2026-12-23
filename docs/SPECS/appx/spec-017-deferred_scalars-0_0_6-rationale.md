@@ -8,7 +8,7 @@ Companion to [`spec-017-deferred_scalars-0_0_6.md`][spec-017]. The spec states t
 - **`parse_value=int` rejected.** `int(True) == 1`, `int(False) == 0` and `int(1.9) == 1`; the last is a silent truncation. The parser therefore checks `bool` before `int` (`bool` subclasses `int`) and rejects `float` outright.
 - **`serialize=str` rejected.** It stringifies `True`, `1.9`, `Decimal(...)` and arbitrary objects, so a schema could emit values its own parser rejects. Parser and serializer are strict symmetrically because `BigInt` is a public scalar.
 - **A permissive regex or plain `int(str)` rejected.** The regex `^(0|-?[1-9][0-9]*)$` is deliberately narrower than `int(str)`: `"1_000"` (PEP 515), `"+1"`, `"01"`, `"-0"` and Unicode decimal digits raise. Predictability over leniency.
-- **Subclass normalization.** `int.__int__`, `int.__repr__` and `utils/introspection.py::text` (a `str` subclass's base-slot copy) read the base slots, so a hostile `int` / `str` subclass can neither change the accepted value nor replace the scalar's error contract; error text names a rejected value's kind through `utils/introspection.py::kind`.
+- **Subclass normalization.** `int.__int__` and `int.__repr__` read the base slots, so a hostile `int` subclass can neither change the accepted value nor replace the scalar's error contract. The parser matches a string against the canonical pattern and passes it to Python's `int`, with no normalization of a `str` subclass; error text names an unsupported value's kind through `utils/introspection.py::kind`.
 - **Int64 range enforcement rejected.** `BigInt` is arbitrary-precision; a hard 64-bit cap is a separate concern a consumer can enforce in a resolver or `clean`. A `BigInt64` variant stays out of scope.
 - **`BigAutoField` stays `int`.** PK wire-format stability; the consumer recourse for a PK past `2**31` is the annotation override of `DONE-019-0.0.6`.
 
@@ -26,7 +26,7 @@ Companion to [`spec-017-deferred_scalars-0_0_6.md`][spec-017]. The spec states t
 ## Decision 4 — soft import via module-level sentinels
 
 - **No postgres driver in dev dependencies.** The package must import cleanly without one, so the postgres-only classes are soft-imported into sentinels.
-- **Not registered in `SCALAR_MAP`.** The sentinel branches run *before* the `scalar_for_field` MRO walk, so a `models.Field` test double cannot match a parent entry by accident.
+- **Not registered in `SCALAR_MAP`.** The sentinel branches run *before* the `SCALAR_MAP` MRO walk, so a `models.Field` test double cannot match a parent entry by accident.
 - **One optional-import owner.** `django_strawberry_framework/utils/imports.py::import_attr_if_importable` is stricter than a hand-rolled `try` / `except ImportError`: an importable-but-incomplete `django.contrib.postgres.fields` raises `AttributeError` instead of degrading to `None`, and its branches are tested once, at the helper.
 
 ## Decision 5 — `HStoreField` wire shape

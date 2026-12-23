@@ -56,8 +56,8 @@ it; onboarding prose points at them instead of carrying markers of its own.
 - **Restate the marker vocabulary here.** Rejected: `docs/GLOSSARY.md` `## Status legend` renders
   from the same database as the markers it explains, so it is the single source; a copy here decays
   the moment the rendered one moves.
-- **Why two legend properties are restated.** A marker names a release, and condition 3 reads that
-  stamp; a marker attaches to an entry, which is the argument against sectioning. Changing either
+- **Why two legend properties are restated.** The marker on a root-exported
+  name's entry names the release it shipped in, and condition 3 reads that stamp; a marker attaches to an entry, which is the argument against sectioning. Changing either
   changes this spec's gate.
 
 ## Why the signaling rules use patterns, not named features

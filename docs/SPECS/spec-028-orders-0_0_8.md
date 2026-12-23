@@ -659,7 +659,7 @@ Rationale companion — this Decision's justification and its three rejected alt
 
 ### Decision 10 — Version bumps are maintainer-commanded
 
-Ordering shipped in `0.0.8`. The release is single-sourced in [`django_strawberry_framework/__init__.py::__version__`][package-init] (hatchling derives the packaging metadata from it, and [`tests/base/test_init.py::test_version`][test-base-init] pins it), and bumping it — like promoting a `CHANGELOG.md` release heading — happens only on the maintainer's explicit command, never as a side effect of a feature card completing.
+Ordering shipped in `0.0.8`. The release is single-sourced in [`django_strawberry_framework/__init__.py::__version__`][package-init] (hatchling derives the packaging metadata from it, and [`tests/base/test_init.py::test_version`][test-base-init] compares the installed metadata with it), and bumping it — like promoting a `CHANGELOG.md` release heading — happens only on the maintainer's explicit command, never as a side effect of a feature card completing.
 
 Rationale companion — this Decision's justification and its two rejected alternatives: [Decision 10][rationale-d10].
 

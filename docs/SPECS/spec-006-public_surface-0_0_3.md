@@ -83,7 +83,7 @@ Internal helpers — factories, walkers, individual `Filter` / `Order` / aggrega
 
 Two documents publish the markers, and both are generated from a database, never hand-maintained, so a marker cannot drift from the record behind it:
 
-- `docs/GLOSSARY.md` — one entry per public symbol, `Meta` key, configuration argument, and named behavior, each carrying its own status marker stamped with the release the marker is true of. This is the per-feature locus, and the one the re-export rule's documentation condition reads.
+- `docs/GLOSSARY.md` — one entry per public symbol, `Meta` key, configuration argument, and named behavior, each carrying its own status marker, with the release it is true of where the marker names one. This is the per-feature locus, and the one the re-export rule's documentation condition reads.
 - `docs/TREE.md` — the module layouts, kept as two trees: what is on disk, and the target shape with each not-yet-existing entry naming the card that will ship it. Naming the card satisfies this rule: it resolves to a target release, which a bare marker does not.
 
 **Prose elsewhere in the documentation — the onboarding README, the capability snapshot — may not publish a marker of its own; it points at the per-feature locus, which is how a capability described there stays marked.** Any status word such prose does use comes from the legend `### Status-marker vocabulary` delegates to, and is read at the scope it is written at: a release-scoped summary over a group of capabilities says where the group stands and is not a per-feature marker for anything inside it. Such prose stays subject to `### Alpha signaling rules`: its language may not claim more than the marker it points at.
@@ -96,10 +96,10 @@ The vocabulary is single-sourced, and this spec is not the source. `docs/GLOSSAR
 
 Two properties of the legend are load-bearing for the rules in this spec, so a change to either is a change to this spec's gate:
 
-- **A marker names a release, not only a state.** `shipped` is stamped with the version it shipped in and an unshipped marker with the version it is committed to. The re-export rule's condition 3 reads that stamp, not the bare word.
+- **A marker can name a release, not only a state.** A `planned` marker carries the release it is committed to, and the entry behind a root-exported name carries the version it shipped in; the re-export rule's condition 3 reads that stamp, not the bare word. A `shipped` marker with no version, on an entry for no root-exported name, states availability alone.
 - **A marker is attached to the feature's own entry, never to a document or a section.** A section boundary is not a marker and does not substitute for one.
 
-A `Meta` key held back for a later spec is published as `deferred`. Which keys those are, and what accepting or rejecting one means, is the contract of `spec-005-django_type_contract-0_0_3.md` "Accepted vs deferred Meta keys" and not this spec's.
+A `Meta` key held back for a later spec is published with the unshipped marker that matches its state, so one committed to a release reads `planned for X.Y.Z`; membership in `django_strawberry_framework/types/base.py::DEFERRED_META_KEYS` does not make its marker `deferred`. Which keys those are, and what accepting or rejecting one means, is the contract of `spec-005-django_type_contract-0_0_3.md` "Accepted vs deferred Meta keys" and not this spec's.
 
 ### Alpha signaling rules
 

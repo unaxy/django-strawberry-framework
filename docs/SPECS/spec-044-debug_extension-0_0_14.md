@@ -1507,7 +1507,7 @@ engine's results before a view encodes them for a client.
 [joint version cut][glossary-joint-version-cut] rule and the
 [`docs/SPECS/NEXT.md`][next] ownership rule its Slice 3 carried the `0.0.14`
 cut: the `__version__` bump (the single source; hatchling derives the packaging
-version from it) with `tests/base/test_init.py::test_version`,
+version from it),
 the GLOSSARY `shipped (0.0.14)` status flips for the
 router (and its [Channels request adapter][glossary-channels-request-adapter] /
 [`require_optional_module`][glossary-require-optional-module] companions), the

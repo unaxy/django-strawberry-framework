@@ -457,7 +457,8 @@ and the ordering is fixed rather than incidental: card `055` declares a
 dependency on this card and writes its import-linter contracts against the
 post-extraction tree, so `055` is necessarily last. The version triplet
 (`django_strawberry_framework/__init__.py::__version__`,
-`tests/base/test_init.py`, the GLOSSARY package-version row) already reads
+the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
+which compares the installed metadata with `__version__`) already stands at
 `0.0.15` for the open development line; card `055`'s Slice 5 carries the
 release-status doc moves, the glossary status flips, and the `CHANGELOG.md`
 release notes — for every card on the line.

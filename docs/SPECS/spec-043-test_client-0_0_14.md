@@ -1039,7 +1039,7 @@ Alternatives rejected: [rationale][rationale-d11].
 ### Decision 12 — Version bumps are owned by the joint `0.0.14` cut
 
 No slice in this card edits the package-version state (`__version__` in
-[`__init__.py`][init] and [`tests/base/test_init.py::test_version`][test-base-init]).
+[`__init__.py`][init]; [`tests/base/test_init.py::test_version`][test-base-init] holds no literal).
 The card shared the `0.0.14` patch line with `DONE-041-0.0.14`,
 `DONE-042-0.0.14`, and `DONE-044-0.0.14`; per [`docs/SPECS/NEXT.md`][next]
 Step 3 / Step 6, when several cards target one patch version the bump, the

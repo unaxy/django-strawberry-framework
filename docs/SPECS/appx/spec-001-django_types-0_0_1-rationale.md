@@ -49,7 +49,7 @@ Spec: [Choice field enum generation][spec-001-enums].
   and strawberry-graphql-django both build member names from the value and use the label only as the
   member description.
 - **Why import order picks the enum name.** The cache is keyed on `(model, field_name)` so two types
-  over one column share one enum; the first type to read the column names it. The spec states the
+  over one column share one enum; the first reader of the column names it. The spec states the
   consequence as consumer instruction (declare the type you want to win first).
 
 ## Relation field conversion and the registry
@@ -81,15 +81,17 @@ Spec: [N+1 strategy][spec-001-n1].
   issue #572 and fixed it in PR #583: a `select_related` join to a target type with a custom
   `get_queryset` returns rows the hook would exclude. Converting it to a `Prefetch` over the target's
   filtered queryset closes the leak.
-- **A projection over a join keeps the local FK column.** Masking it makes Django treat the joined
-  attributes as deferred and re-query on first access, the N+1 the projection exists to remove
+- **A projection over a join keeps the local FK column.** A `select_related`
+  relation the `only()` mask leaves out is refused: Django raises `FieldError` when it compiles
+  the query
   (`django_strawberry_framework/optimizer/plans.py #"including the FK columns required to materialize"`).
 - **Visibility is applied to every queryset the planner builds.**
   `django_strawberry_framework/optimizer/walker.py::_build_child_queryset` applies the target's
   `get_queryset` to the child queryset of every planner-built `Prefetch`, independent of why the
-  prefetch branch fired. The claim is bounded to planner-built querysets on purpose: a
-  consumer-supplied `Prefetch` hint is taken as authoritative and appended as given
-  (`django_strawberry_framework/optimizer/walker.py::_apply_hint #"if hint.prefetch_obj is not None:"`).
+  prefetch branch fired. A
+  consumer-supplied `Prefetch` hint is held to the same rule: the hint chooses how the relation is
+  fetched, and a target type's own `get_queryset` still narrows the hinted queryset
+  (`django_strawberry_framework/optimizer/walker.py::_scoped_hint_prefetch`).
 - **Why the callable-factory opt-in.** The factory hands Strawberry the same instance per operation,
   preserving the instance-bound plan cache, and avoids Strawberry's warning on a bare instance in
   `extensions=`.

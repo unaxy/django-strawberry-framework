@@ -89,15 +89,15 @@ responsibility must attach to it. This package's public API is `class Meta`, so 
 generation and each responsibility lives at its own seam: annotation in
 `types/converters.py::resolved_relation_annotation`, access in
 `types/resolvers.py::_make_relation_resolver`, visibility at the queryset-owning seams, and
-arguments through the field's argument table on `connection.py::DjangoConnectionField`.
+arguments through the field's argument table, which `connection.py::_connection_arguments` builds.
 The class would close no consumer-visible gap: `StrawberryDjangoField` is upstream plumbing and
 graphene-django has no analogue. The risk a field class usually prevents, metadata scattered across
 annotations, class attributes, closures and optimizer maps, is answered by `DjangoTypeDefinition`
 being the one object every seam reads.
 
 Resolver generation is permanent, not transitional: a relation field cannot be generated at class
-creation (its target may not exist) or after `strawberry.type` (the type is frozen), so finalizer
-Phase 2 is the only window.
+creation (its target may not exist) or after `strawberry.type` (the type is frozen), so finalization
+before Phase 3 is the only window.
 
 ## ``### Borrow `resolve_type`, but change relation fallback behavior``
 

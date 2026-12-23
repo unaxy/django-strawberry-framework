@@ -314,15 +314,15 @@ Spec: [Decision 12 — This card owns the `0.0.13` version bump AND completes th
 ### Justification
 
 The release is single-sourced in `__version__` (hatchling derives the distribution
-version from it through `[tool.hatch.version]`), so the cut is that one literal and its
-`tests/base/test_init.py::test_version` pin. The version moves after the feature it
+version from it through `[tool.hatch.version]`), so the bump is that one literal.
+The version moves after the feature it
 describes, together with the release-status wording for both `0.0.13` cards, so neither
 card advertises a release the version does not carry.
 
 ### Alternatives considered (and rejected)
 
-- **A separate release-alignment card owning the bump.** Rejected: the bump is one literal
-  and its test pin, which the last card of a patch line carries; a dedicated card adds an
+- **A separate release-alignment card owning the bump.** Rejected: the bump is one literal,
+  which the last card of a patch line carries; a dedicated card adds an
   owner without adding work.
 - **Bumping before the auth surface lands.** Rejected: the version would name a release
   whose feature is not in the tree.

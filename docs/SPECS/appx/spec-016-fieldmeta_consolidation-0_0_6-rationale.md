@@ -23,8 +23,8 @@ outlive `registry.clear()`, and a cleared registry with a live class attribute i
 one type with nothing to reconcile them, so the registry is the only lifetime field metadata has.
 
 - **Every reader site is named by `path::QualifiedName`.** An audit that finds a re-derivation inside
-  a cited function can then tell drift from design: the spec lists the readers, so anything else
-  is drift.
+  a cited function can then tell drift from design: a cited reader takes the stored
+  `FieldMeta`, so a re-derivation there is drift.
 - **`_build_annotations` is not a reader.** A pending relation is only its sentinel annotation under
   the raw field name that keys `field_map`; finalization reads cardinality and nullability from the
   map, so nothing can hold a stale copy.

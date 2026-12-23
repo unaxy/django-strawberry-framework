@@ -72,7 +72,7 @@ Three independent functional slices plus a card-completion wrap. Boxes stay unti
   - [ ] [`docs/GLOSSARY.md`][glossary] carries the `## Meta.nullable_overrides` and `## Meta.required_overrides` entries; [`CHANGELOG.md`][changelog] `## [0.0.9]` carries the `### Added` bullet.
 - [ ] Card-completion wrap (NOT a code slice)
   - [ ] [`KANBAN.md`][kanban] records this card as [`DONE-029-0.0.9`][kanban], its `Spec:` reference pointing at [`docs/SPECS/spec-029-consumer_dx_cleanup-0_0_9.md`][spec-029] (this document).
-  - [ ] **No version-file edits in this card.** `pyproject.toml`, [`__version__`][package-init], [`tests/base/test_init.py::test_version`][test-base-init], and `uv.lock` belong to the joint `0.0.9` cut per [Decision 11](#decision-11--version-bumps-are-owned-by-the-joint-009-cut).
+  - [ ] **No version-file edits in this card.** The bump of [`__version__`][package-init], the single version source, belongs to the joint `0.0.9` cut per [Decision 11](#decision-11--version-bumps-are-owned-by-the-joint-009-cut).
 
 ## Problem statement
 

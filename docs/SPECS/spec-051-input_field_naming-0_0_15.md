@@ -249,9 +249,8 @@ way refuses before any write: `django_strawberry_framework/utils/inputs.py::publ
 finds no published field for the dropped one and raises `ConfigurationError` naming it and
 pointing at `DjangoSchema`. `docs/README.md` and the
 [`FilterSet`][glossary-filterset], [`OrderSet`][glossary-orderset],
-[Input type generation][glossary-input-type-generation],
-[`strawberry_config`][glossary-strawberry_config] and [`DjangoSchema`][glossary-djangoschema]
-glossary rows say so.
+[Input type generation][glossary-input-type-generation] and
+[`DjangoSchema`][glossary-djangoschema] glossary rows say so.
 
 **Rationale**: the read surface builds and resolves under a plain schema by design, and
 refusing there needs a hook into a class the package does not own. Generated mutations

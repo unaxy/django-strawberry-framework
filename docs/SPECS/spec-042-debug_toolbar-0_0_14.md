@@ -1314,7 +1314,8 @@ Alternatives rejected: [rationale][rationale-d9].
 
 No slice in this card edits the package version: `__version__` in
 [`__init__.py`][init] (the single source; hatchling derives the packaging version
-from it) or [`tests/base/test_init.py::test_version`][test-base-init]. This card shares the
+from it). [`tests/base/test_init.py::test_version`][test-base-init] holds no literal and
+needs no bump. This card shares the
 `0.0.14` patch line with [`DONE-041-0.0.14`][kanban], [`DONE-043-0.0.14`][kanban]
 and [`DONE-044-0.0.14`][kanban], and the bump, the release-status flips and the
 `CHANGELOG.md` bullets belong to the **[joint `0.0.14`

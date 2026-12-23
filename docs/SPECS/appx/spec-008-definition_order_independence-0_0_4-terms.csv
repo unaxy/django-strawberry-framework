@@ -8,4 +8,4 @@ finalize_django_types,finalize_django_types,Carried by The finalization trigger:
 Meta.fields,metafields,Carried by the Strawberry-Django relevance section: explicit annotations are not required on the Meta.fields = __all__ path.
 Meta.primary,metaprimary,"Carried by The finalization trigger: primary-type selection is Meta.primary, owned by spec-018."
 Relay node,relay-node-integration,Carried by Why this matters for the goal: Relay node lookup is among the features this foundation supports.
-schema audit,schema-audit,Carried by Acceptance criteria: the audit distinguishes unresolved targets from intentionally skipped fields.
+schema audit,schema-audit,Carried by Acceptance criteria: the audit returns no warnings for reachable types whose relation targets are registered.

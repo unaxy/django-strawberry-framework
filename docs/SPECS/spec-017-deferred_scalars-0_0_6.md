@@ -72,7 +72,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Module-level sentinel `ARRAY_FIELD_CLS` in `django_strawberry_framework/utils/_array_field.py`, soft-imported through the package's shared optional-import owner per [Decision 4](#decision-4--soft-import-via-module-level-sentinels)
   - [ ] `convert_scalar` branch on `scalar_route`'s array arm, which asks `django_strawberry_framework/utils/_array_field.py::array_element_field` (a `GeneratedField` read as the column it computes, then `ARRAY_FIELD_CLS is not None and isinstance(field, ARRAY_FIELD_CLS)`) per [Decision 2](#decision-2--arrayfield-dimensionality-cap-and-outer-choices-rejection)
   - [ ] Outer `choices` and nested `ArrayField` rejected with `ConfigurationError` per [Decision 2](#decision-2--arrayfield-dimensionality-cap-and-outer-choices-rejection)
-  - [ ] Fake-field test double `FakeArrayField(models.Field)` in the shared `tests/_postgres_fields.py` per [Decision 7](#decision-7--test-strategy); test models hosting it declare `class Meta: managed = False; app_label = "test_arrayfield"`.
+  - [ ] Fake-field test double `FakeArrayField(models.Field)` in the shared `tests/_postgres_fields.py` per [Decision 7](#decision-7--test-strategy); test models hosting it declare `class Meta: managed = False`, with `app_label = "test_arrayfield"` in the `ArrayField` section of `tests/types/test_converters.py`.
   - [ ] Each `FakeArrayField`-based test calls `tests/_postgres_fields.py::patch_array_field` *before* declaring the `DjangoType`. (See the [Schema test fixture pattern](#decision-7--test-strategy).)
   - [ ] Tests in `tests/types/test_converters.py`:
     - Soft-import branch coverage: owned by the shared helper's own tests (`tests/utils/test_imports.py`), not duplicated here — see [Decision 4](#decision-4--soft-import-via-module-level-sentinels).
@@ -92,7 +92,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `convert_scalar` branch guarded by `_HSTORE_FIELD_CLS is not None and isinstance(field, _HSTORE_FIELD_CLS)` returning `strawberry.scalars.JSON` per [Decision 5](#decision-5--hstorefield-wire-shape)
   - [ ] Outer `choices` on `HStoreField` rejected with `ConfigurationError` per [Decision 5](#decision-5--hstorefield-wire-shape), consistent with the `ArrayField` outer-`choices` rejection in Decision 2
   - [ ] `HStoreField` is **not** in `SCALAR_MAP`
-  - [ ] Fake-field test double `FakeHStoreField(models.Field)` in the shared `tests/_postgres_fields.py`; test models hosting it declare `class Meta: managed = False; app_label = "test_hstorefield"`
+  - [ ] Fake-field test double `FakeHStoreField(models.Field)` in the shared `tests/_postgres_fields.py`; test models hosting it declare `class Meta: managed = False`, with `app_label = "test_hstorefield"` in the `HStoreField` section of `tests/types/test_converters.py`
   - [ ] Each `FakeHStoreField`-based test calls `monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)` *before* declaring the `DjangoType`.
   - [ ] Tests in `tests/types/test_converters.py`:
     - Soft-import branch coverage: owned by the shared helper's own tests (`tests/utils/test_imports.py`), not duplicated here — see [Decision 4](#decision-4--soft-import-via-module-level-sentinels).
@@ -103,7 +103,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
       - [ ] `test_hstore_field_sentinel_none_path` — monkey-patch sentinel to `None`
   - [ ] Optional-driver HTTP test: [`examples/fakeshop/test_query/test_converter_outputs_api.py::test_real_hstore_field_publishes_json_and_preserves_each_member`][test-converter-outputs-api] — a real `HStoreField` on an unsaved unmanaged owner publishes exact `JSON!` / `JSON` wrappers and preserves string members, null members, the empty map and outer null. The same requests run on SQLite because no HStore value is persisted.
 - [ ] Slice 5: Version bump to `0.0.6`
-  - [ ] `django_strawberry_framework/__init__.py` `__version__` (the single version source; hatchling derives the packaging metadata from it) and the pinned `__version__` assertion in `tests/base/test_init.py` move together.
+  - [ ] `django_strawberry_framework/__init__.py` `__version__` (the single version source; hatchling derives the packaging metadata from it) carries the bump; `tests/base/test_init.py::test_version` compares the installed distribution metadata with it and holds no version literal.
 - [ ] Slice 6: Docs and board
   - [ ] `docs/GLOSSARY.md` (rendered from the fakeshop glossary database by `scripts/build_glossary_md.py`; edit the database, then re-render):
     - [Specialized scalar conversions][glossary-specialized-scalar-conversions] -> `shipped (0.0.6)`, listing `PostgreSQL HStoreField -> strawberry.scalars.JSON` (soft-registered, only when `django.contrib.postgres.fields` imports) and `PositiveBigIntegerField -> BigInt`.
@@ -273,7 +273,7 @@ The [`strawberry_config`][glossary-strawberry-config] factory's own surface - th
 
 - `tests/test_scalars.py` — direct `BigInt` calls for integer subclass normalization, unsupported Python values and `None`, plus the warning-free fresh package import in a subprocess. The scalar factory and Upload schema cases also live here.
 - `tests/types/test_converters.py` — the sentinel-swap field-mapping tests and the package-internal schema-execution tests. Mirrors `django_strawberry_framework/types/converters.py`.
-- `examples/fakeshop/test_query/test_scalars_api.py` — the live `/graphql/` tier. Any mapping reachable from a real query against fakeshop is pinned HERE (per [`AGENTS.md`][agents]); the `apps.scalars` app carries the `ScalarSpecimen` / `NullableScalarSpecimen` pair whose `payload` (`JSONField`), `signed_big` (`BigIntegerField`), and `unsigned_big` (`PositiveBigIntegerField`) columns exercise every mapping this spec owns that a SQLite-backed example can reach, including every string-form parse and reject case. `ArrayField` / `HStoreField` are postgres-only and stay at the package tier behind fake sentinels.
+- `examples/fakeshop/test_query/test_scalars_api.py` — the live `/graphql/` tier. Any mapping reachable from a real query against fakeshop is pinned HERE (per [`AGENTS.md`][agents]); the `apps.scalars` app carries the `ScalarSpecimen` / `NullableScalarSpecimen` pair whose `payload` (`JSONField`), `signed_big` (`BigIntegerField`), and `unsigned_big` (`PositiveBigIntegerField`) columns exercise every mapping this spec owns that a SQLite table can hold, including every string-form parse and reject case. `ArrayField` / `HStoreField` columns are postgres-only, so those tables carry neither: the package tier covers their branches behind fake sentinels, and `examples/fakeshop/test_query/test_converter_outputs_api.py` serves the real fields over HTTP on unsaved rows where `django.contrib.postgres.fields` imports.
 
 **Fake field doubles** (in `tests/_postgres_fields.py`, shared by every test module that reaches a container arm):
 
@@ -286,8 +286,8 @@ class FakeArrayField(models.Field):
     because convert_choices_to_enum reads field.model.__name__ and field.name
     to build enum_name = f"{type_name}{pascal_case(field.name)}Enum".
     """
-    def __init__(self, base_field, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self, base_field, *, null=False, choices=None):
+        super().__init__(null=null, choices=choices)
         self.base_field = base_field
 
     def contribute_to_class(self, cls, name, **kwargs):
@@ -307,7 +307,7 @@ class FakeHStoreField(models.Field):
     pass
 ```
 
-**Test-model `Meta` requirement**: every test model hosting `FakeArrayField` or `FakeHStoreField` declares `class Meta: managed = False` with its section's `app_label` (`"test_arrayfield"`, `"test_hstorefield"`). The `managed = False` flag tells Django the model has no migrated table: no migration is implied, and `MyModel.objects.create(...)` would fail at the database boundary, so test rows are instantiated directly (`MyModel(field=value)`).
+**Test-model `Meta` requirement**: every test model declaring a `FakeArrayField` or `FakeHStoreField` column directly (not as a `GeneratedField`'s `output_field`) declares `class Meta: managed = False` with an explicit `app_label` (`"test_arrayfield"` and `"test_hstorefield"` in the two container sections of `tests/types/test_converters.py`). The `managed = False` flag tells Django the model has no migrated table: no migration is implied, and `MyModel.objects.create(...)` would fail at the database boundary, so test rows are instantiated directly (`MyModel(field=value)`).
 
 **Sentinel-swap requirement**: every `FakeArrayField` / `FakeHStoreField`-based test must call `patch_array_field(monkeypatch)` (or `monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)`) *before* declaring the `DjangoType`. Without the swap, `convert_scalar` falls through to the unsupported-field `ConfigurationError`.
 
@@ -338,20 +338,12 @@ def test_package_import_does_not_emit_strawberry_deprecation_warning():
     subprocess inherits the editable package install - no PATH / PYTHONPATH
     munging needed.
     """
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-W",
-            "error::DeprecationWarning",
-            "-c",
-            "import django_strawberry_framework",
-        ],
-        capture_output=True,
-        text=True,
+    # tests/_subprocess.py::run_in_fresh_process runs sys.executable and asserts exit status 0.
+    run_in_fresh_process(
+        "import django_strawberry_framework",
+        fakeshop=False,
+        interpreter_flags=("-W", "error::DeprecationWarning"),
         timeout=15,
-    )
-    assert result.returncode == 0, (
-        f"Importing the package under -W error::DeprecationWarning failed:\nstderr: {result.stderr}"
     )
 ```
 
@@ -404,7 +396,7 @@ Files: `django_strawberry_framework/types/converters.py` (sentinel + branch retu
 
 ### Slice 5 — Version bump
 
-Files: `django_strawberry_framework/__init__.py` (`__version__`), `tests/base/test_init.py`.
+Files: `django_strawberry_framework/__init__.py` (`__version__`).
 
 ### Slice 6 — Docs and board
 
@@ -419,7 +411,7 @@ Files: `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` (each re-rendered from it
 - **`ArrayField` with `choices` on `base_field`** — handled by the recursive `convert_scalar` call.
 - **`ArrayField` with `choices` on the outer field** — rejected with `ConfigurationError`.
 - **`JSONField` with custom `encoder`.** Annotation is `JSON` regardless.
-- **MRO walk for subclasses.** `ArrayField` / `HStoreField` are checked via sentinel guards *before* the `scalar_for_field` MRO walk.
+- **MRO walk for subclasses.** `ArrayField` / `HStoreField` are checked via sentinel guards *before* the `SCALAR_MAP` MRO walk.
 - **`from __future__ import annotations`.** The annotations survive stringified module imports.
 - **`SCALAR_MAP` value type.** Per Decision 8.
 - **Strict parser tradeoffs.** Regex narrower than `int(str)` — predictability over leniency.
@@ -429,10 +421,10 @@ Files: `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` (each re-rendered from it
 
 ## Test plan
 
-Three test files, all run unconditionally:
+`examples/fakeshop/test_query/test_converter_outputs_api.py` posts consumer-declared schemas over HTTP for the resolver-value serializer verdicts, the nullable `BigInt` argument and the real `ArrayField` / `HStoreField` columns; only its real-container tests skip, where `django.contrib.postgres.fields` does not import. The files below run unconditionally:
 
 - **`tests/test_scalars.py`** — direct parser calls with integer subclasses or unsupported Python values, a direct serializer call with `None`, and the warning-free package import in a subprocess. The factory and Upload registration also have package tests. The package export inventory is pinned separately in `tests/base/test_init.py`.
-- **`tests/types/test_converters.py`** — the sentinel-guarded `ArrayField` / `HStoreField` mappings (postgres-only, unreachable from a real fakeshop query), the `null` input position, and a resolver returning `bool`, via the [Schema test fixture pattern](#decision-7--test-strategy).
+- **`tests/types/test_converters.py`** — the `ArrayField` / `HStoreField` branches behind a fake or missing sentinel, via the [Schema test fixture pattern](#decision-7--test-strategy). `examples/fakeshop/test_query/test_converter_outputs_api.py` serves the `null` input position, a resolver returning `bool` and, where `django.contrib.postgres.fields` imports, the real container fields over HTTP.
 - **`examples/fakeshop/test_query/test_scalars_api.py`** — the live `/graphql/` tier for every case a real fakeshop query reaches: `BigInt` and `JSON` annotation shape via introspection, the `BigAutoField` pk staying `Int`, nullable widening, wire round-trip (including zero, negative, int64-min and int64-max), string-form / int-form argument parsing, and every malformed-string and `bool` / `float` literal rejection.
 
 Per [`AGENTS.md`][agents], any mapping reachable from a real query against fakeshop is pinned at the live tier rather than by a synthetic package-tier substitute.
@@ -454,7 +446,7 @@ Test categories:
 13. Dimensionality rejection.
 14. **Warning-free-import regression** — subprocess invocation `python -W error::DeprecationWarning -c "import django_strawberry_framework"` returns exit code 0 (no Strawberry class-direct-to-`scalar()` warning escapes the package import). Subprocess isolation avoids the `importlib.reload`-doesn't-reload-submodules trap; see [Decision 7](#decision-7--test-strategy).
 15. HStore-with-`None`-value resolver test.
-16. Optional real-postgres compatibility — `pytest.importorskip("django.contrib.postgres.fields")`; ArrayField introspects as `[Int!]!`; HStoreField introspects as `JSON!` AND resolver returning `{"k1": "v", "k2": None}` serializes through `schema.execute_sync` with the dict shape (including the `None`) preserved.
+16. Optional real-postgres compatibility — `pytest.importorskip("django.contrib.postgres.fields")`; ArrayField introspects as `[Int!]!`; HStoreField introspects as `JSON!` AND resolver returning `{"k1": "v", "k2": None}` serializes over HTTP with the dict shape (including the `None`) preserved.
 
 Coverage target: 100%.
 
@@ -480,7 +472,7 @@ Per the slice checklist's Slice 6. The `KANBAN.md` card body is not reproduced h
 - All six slices land per the [Slice checklist](#slice-checklist).
 - Test suite green, coverage at 100%.
 - `SCALAR_MAP`'s value type admits scalar type forms (Decision 8).
-- `__version__` and its `tests/base/test_init.py` pin at `0.0.6`.
+- The surface ships in the `0.0.6` release, single-sourced in `__version__`.
 - `docs/GLOSSARY.md`, `docs/TREE.md`, `TODAY.md`, `CHANGELOG.md`, and `KANBAN.md` (the `DONE-017-0.0.6` body) reflect shipped state.
 - `docs/GLOSSARY.md` updated entries: [Specialized scalar conversions][glossary-specialized-scalar-conversions], [`BigInt` scalar][glossary-bigint-scalar], [Scalar field conversion][glossary-scalar-field-conversion], [Index][glossary-index], [Public exports][glossary-public-exports].
 - `BigInt` strict parser **and strict serializer** pinned live in `examples/fakeshop/test_query/test_scalars_api.py` for every request-expressible case, in `examples/fakeshop/test_query/test_converter_outputs_api.py` for the resolver-value serializer cases, and in `tests/test_scalars.py` for the Python-object parser cases.
@@ -529,6 +521,7 @@ Per the slice checklist's Slice 6. The `KANBAN.md` card body is not reproduced h
 <!-- tests/ -->
 
 <!-- examples/ -->
+[test-converter-outputs-api]: ../../examples/fakeshop/test_query/test_converter_outputs_api.py
 
 <!-- scripts/ -->
 

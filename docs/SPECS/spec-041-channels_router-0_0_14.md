@@ -53,8 +53,8 @@ card **shared the `0.0.14` patch line** with three sibling cards —
 middleware][glossary-debug-toolbar-middleware]), [`DONE-043-0.0.14`][kanban]
 ([`TestClient`][glossary-testclient] / [`GraphQLTestCase`][glossary-graphqltestcase]),
 and [`DONE-044-0.0.14`][kanban] ([Response-extensions debug
-middleware][glossary-response-extensions-debug-middleware]) — so the `__version__` /
-[`tests/base/test_init.py::test_version`][test-base-init] bump to `0.0.14` belongs to
+middleware][glossary-response-extensions-debug-middleware]) — so the `__version__`
+bump to `0.0.14` belongs to
 the **[joint `0.0.14` cut][glossary-joint-version-cut]** (the last `0.0.14` card to
 land), not to this card. No slice below bumps the version.
 
@@ -338,8 +338,7 @@ genuinely-unreachable-live case, not a live-first weakening
         `build_kanban_html.py` re-render, never a hand-edit).
   - [ ] **Deferred to the joint `0.0.14` cut** (not this slice): the version
         (`__version__`, the single source hatchling derives the packaging version
-        from, with [`tests/base/test_init.py::test_version`][test-base-init] and the
-        GLOSSARY package-version line), the GLOSSARY status flip to `shipped (0.0.14)`, the
+        from, with the GLOSSARY package-version line), the GLOSSARY status flip to `shipped (0.0.14)`, the
         [`README.md`][readme] / [`docs/README.md`][docs-readme] "Coming next" →
         "Shipped today" moves, and the `CHANGELOG.md` bullets. Per
         [`AGENTS.md`][agents] #"No CHANGELOG.md updates unless told", the `CHANGELOG.md` edit additionally requires the joint-cut
@@ -1060,7 +1059,8 @@ the [`docs/GLOSSARY.md`][glossary] entry and the migration note in
 
 No slice in this card edits the package version: `__version__` in
 [`__init__.py`][init] (the single source; hatchling derives the packaging version
-from it) or [`tests/base/test_init.py::test_version`][test-base-init]. This card
+from it). [`tests/base/test_init.py::test_version`][test-base-init] holds no literal and
+needs no bump. This card
 **shares the `0.0.14` patch line** with [`DONE-042-0.0.14`][kanban],
 [`DONE-043-0.0.14`][kanban], and [`DONE-044-0.0.14`][kanban], so the bump to `0.0.14`
 belongs to the **joint `0.0.14` cut** (the last `0.0.14` card to land). The
@@ -1696,8 +1696,8 @@ behavior; a Channels reshape is absorbed by updating one helper.
       router ships the session transport and the package's read-path request
       contract consumes it, without claiming this card verified session-mutating
       auth over Channels.
-- [ ] **No slice bumps the version** — `__version__` /
-      [`tests/base/test_init.py`][test-base-init] are the joint `0.0.14` cut's
+- [ ] **No slice bumps the version** — `__version__` is the joint
+      `0.0.14` cut's
       ([Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)).
 - [ ] `uv run ruff format .` / `ruff check --fix .` clean; no `pytest` beyond the
       slices' own test additions unless the maintainer asks (the

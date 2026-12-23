@@ -22,7 +22,7 @@ Schema reload discipline,schema-reload-discipline,required of every live suite
 `seed_data`,seed_data,first line of every live catalog test
 Live-first coverage mandate,live-first-coverage-mandate,decides HTTP-side placement (live) vs the router matrix (package tier)
 Single-upstream parity,single-upstream-parity,the honest-parity rule this spec deliberately diverges from (Borrowing posture)
-Joint version cut,joint-version-cut,the 0.0.14 line is shared so the version literals defer to the cut (Decision 15)
+Joint version cut,joint-version-cut,the 0.0.14 line is shared so the version surfaces defer to the cut (Decision 15)
 `DjangoOptimizerExtension`,djangooptimizerextension,must survive the schema pass-through on both protocols and in the view
 `strawberry_config`,strawberry_config,same schema-construction surface
 Developer-only debug posture,developer-only-debug-posture,named in the transport guidance; the debug-disclosure change is card 048

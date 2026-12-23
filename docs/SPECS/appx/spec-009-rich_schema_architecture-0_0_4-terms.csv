@@ -7,7 +7,7 @@ DjangoConnection,djangoconnection,Carried by Borrow DjangoListConnection and Pha
 DjangoConnectionField,djangoconnectionfield,Carried by Take the connection-field integration point and Layer 5: the root and nested connection factory.
 DjangoNodeField,djangonodefield,"Carried by Phase 1 and Phase 4: the Relay node lookup factory, nullable by contract."
 DjangoOptimizerExtension,djangooptimizerextension,Carried by Local package substrate: the optimizer extension whose check_schema audits relation targets.
-DjangoType,djangotype,Carried by Borrow resolve_type: every exposed relation resolves to a concrete registered DjangoType.
+DjangoType,djangotype,Carried by Borrow resolve_type: every auto-synthesized relation resolves to a concrete registered DjangoType.
 FieldSet,fieldset,"Carried by Target outcome, Layer 9 and Phase 7: the planned field-level behavior class, owned by TODO-BETA-061-0.1.1."
 FilterSet,filterset,"Carried by Layer 6: the filter base, a subclass of django-filter's BaseFilterSet."
 finalize_django_types,finalize_django_types,"Carried by Layer 3: the public finalizer, triggered only by the consumer's explicit call."

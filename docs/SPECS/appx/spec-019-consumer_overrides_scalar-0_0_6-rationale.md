@@ -4,8 +4,8 @@ Companion to [`spec-019-consumer_overrides_scalar-0_0_6.md`][spec-019]. The spec
 
 ## [Decision 1 — Annotation-only scalar override collection][spec-019-d1]
 
-- **A single walk-and-bucket loop rejected.** One `for` loop with an `if`/`else` would compress the two comprehensions, but it loses the visual symmetry with the relation collection one line above and makes the two override paths look like they do different things. They are the same logic with a polarity flip.
-- **`field.is_relation is False` rejected.** The `not` form is bool-coercion-safe, and `_build_annotations` uses bare `if field.is_relation:`.
+- **Separate comprehensions per corner rejected.** The annotated and the assigned names take the same relation/scalar split over two name sets, so `django_strawberry_framework/types/base.py::_partition_by_relation` owns it and both collection sites call it. One comprehension per corner would write one rule four times.
+- **`field.is_relation is False` rejected.** The `not` form is bool-coercion-safe.
 
 ## [Decision 2 — `consumer_authored_fields` union shape][spec-019-d2]
 
@@ -37,7 +37,7 @@ Assignments come from `cls.__dict__`, annotations from `cls.__annotations__`: tw
 
 ## [Decision 7a — Converter validation bypass][spec-019-d7a]
 
-1. **Consistency with the relation override path.** Annotation-only relation overrides bypass `convert_relation` through the same `consumer_authored_fields` short-circuit; the scalar contract matches rather than inventing an asymmetry.
+1. **Consistency with the relation override path.** Annotation-only relation overrides skip relation synthesis (the `PendingRelationAnnotation` sentinel) through the same `consumer_authored_fields` short-circuit; the scalar contract matches rather than inventing an asymmetry.
 2. **Override is escape, not augmentation.** If `convert_scalar`'s validations still fired on overridden fields, an unsupported scalar would keep raising even when the consumer supplied a valid manual annotation — defeating the purpose.
 
 <!-- LINK DEFINITIONS -->
