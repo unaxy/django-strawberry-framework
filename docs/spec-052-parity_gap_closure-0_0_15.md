@@ -21,7 +21,7 @@ no other card owns them. None is a new subsystem.
    [Decision 5](#decision-5--the-description-is-attached-where-each-field-object-is-built)).
 4. **`django-choices-field` enum reuse**
    ([Decision 6](#decision-6--a-declared-choices_enum-is-reused-through-soft-dependency-detection)):
-   a column's own `choices_enum` is published instead of a second enum.
+   a column's own `choices_enum` is published instead of a generated copy.
 5. **`FieldError` keying**
    ([Decision 7](#decision-7--fielderror-keying-is-the-shipped-key-map-contract-no-toggle)).
 6. **`PAGINATION_INVALID`**
@@ -82,7 +82,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 ## Slice checklist
 
 Each top-level item is one commit. Slice 1 goes first and Slice 5 last;
-Slices 3 and 4 do not depend on each other. Slices 1, 3 and 4 are about 115
+Slices 3 and 4 do not depend on each other. Slices 1, 3 and 4 are about 120
 package lines together. The only migration left is Slice 3's.
 
 - [ ] **Slice 1 — The `through=` guard**
@@ -106,7 +106,10 @@ package lines together. The only migration left is Slice 3's.
         scalars.
   - [ ] Input side: the model and form input builders.
   - [ ] A `help_text` on the library app's existing `Book.genres`, with its
-        one `AlterField` migration (the next free number); no new column.
+        one `AlterField` migration (the next free number); no new column. The
+        field sits in a module constant with a quoted annotation, as
+        `examples/fakeshop/apps/library/migrations/0017_series_and_printing_relations.py`
+        does, since basedpyright rejects the bare `makemigrations` output.
   - [ ] `examples/fakeshop/schema.graphql` refreshed; live and package tests;
         the `docs/README.md` sentence.
 - [ ] **Slice 4 — `choices_enum` reuse**
@@ -162,7 +165,8 @@ own enum.
 - A generated column behaves as the column it computes and is never written.
 - A documented column is documented in the SDL, on outputs and inputs, with
   no setting.
-- A `choices_enum` publishes once, as the project's own enum.
+- A `choices_enum` publishes as the project's own enum on the read type, the
+  filters and every input that takes the column's own enum.
 
 ## Non-goals
 
@@ -222,7 +226,7 @@ class ShelfType(DjangoType):
   the generated inputs.
 - `codeLength: Int!` is readable, filterable and orderable, and in no
   generated input.
-- `grade` publishes the project's `ShelfGrade` enum, once.
+- `grade` publishes the project's `ShelfGrade` enum.
 - A mutation that would write a many-to-many through a model with a required
   extra column raises:
 
@@ -288,9 +292,9 @@ and rides the model call.
 
 The serializer call finds the column by passing `field.source or name`, where
 `name` is the field's key in `effective`, to
-`django_strawberry_framework/utils/relations.py::written_model_field`:
-`source` is `None` on an unbound field that a `get_serializer_for_schema` hook
-returns. The call does not belong in
+`django_strawberry_framework/utils/relations.py::written_model_field`, as the
+package's other callers do, since that parameter is a `str`. The call does not
+belong in
 `django_strawberry_framework/rest_framework/inputs.py::_walk_serializer_fields`:
 that walk also runs for nested serializers, whose rows the parent's own
 `create()` / `update()` writes, and for a speculative default-shape walk that
@@ -495,12 +499,8 @@ a text, when its name
   its default, so a mixin's `title = None` counts as stored), so a mixin's
   field, plain default or property is left alone.
 
-The place matters. Attached in Phase 2, the name would already be in the class
-body when
-`django_strawberry_framework/types/finalizer.py::_audit_base_class_fields`
-reads it, which counts as "replaced", and a mixin's field would be dropped
-silently. In a separate pass before the loop, a child type would
-see its parent's not-yet-decorated field and lose its own text.
+The place matters: attached any earlier, a child type would see its parent's
+not-yet-decorated field and lose its own text.
 
 **Inputs**: one `description` keyword each, in the field kwargs of
 `django_strawberry_framework/mutations/inputs.py::build_mutation_input` (the
@@ -537,6 +537,12 @@ includes the computed column of a `GeneratedField`, whose clone is rebuilt
 from its `choices`. `loaded_attr` never imports: a model that declares the
 field has already loaded the module, and absence is the plain generated path.
 
+- A reused enum publishes its member names (`STANDARD`); a generated enum's
+  members are spelled from the stored values (`std`). Adopting reuse therefore
+  changes a column's published values.
+- Two inputs still publish a generated enum of their own: a hand-declared
+  serializer `ChoiceField`, and a form `ChoiceField` that lists fewer values
+  than the column.
 - No `BLANK` member is added and a blank column is not refused: a blank
   `TextChoicesField` must also be `null=True` and reads `""` as `None`. Two
   rules, below, make that hold on the write side too.
@@ -545,8 +551,11 @@ field has already loaded the module, and absence is the plain generated path.
   converter.
 - `registry.clear()` needs no teardown: the enum keeps its Strawberry
   definition, so step 1 finds it and does not wrap again.
-- A name collision with a generated enum stays Strawberry's own error; card
-  `067` owns naming.
+- A name collision, with a generated enum or between two declared enums of one
+  class name (two models that each nest `class Status(TextChoices)`), stays
+  Strawberry's own `DuplicatedTypeName`. The remedy is to decorate the declared
+  enum, `@strawberry.enum(name="BookStatus")`, which step 1 keeps. Card `067`
+  owns generated naming.
 
 **The two blank rules.** Both are the column's own, with no check for the
 library:
@@ -757,7 +766,8 @@ the live schema cannot show, such as a refusal that stops it from loading.
   field description, an explicit description wins, an annotation-only
   override opts out.
 - **Slice 4**: `docs/README.md` "Installation", after the four optional
-  packages: a `django-choices-field` column's `choices_enum` is reused.
+  packages: a `django-choices-field` column's `choices_enum` is reused, and
+  `@strawberry.enum(name=...)` on the enum resolves a name collision.
   `START.md` "Soft deps": `django-choices-field`, observed only and not
   floor-pinned.
 - **Slice 5**, in this order, since `import_spec_terms` reads only Done cards:
@@ -765,9 +775,12 @@ the live schema cannot show, such as a refusal that stops it from loading.
      `GeneratedField`, `help_text` descriptions and `choices_enum` reuse, and
      append each new anchor to this spec's `-terms.csv` with a link here; in
      the "Choice enum generation" row's body, say that a declared
-     `choices_enum` is reused, that a blank text column that reads `""` back as
-     `None` gets no `BLANK`, and that a serializer's `""` over a nullable such
-     column is accepted and stored as null;
+     `choices_enum` is reused under its own member names, that a blank text
+     column that reads `""` back as `None` gets no `BLANK`, and that a
+     serializer's `""` over a nullable such column is accepted and stored as
+     null; and limit "The member is the same on read, filter input and every
+     write flavor", false for a declared enum on Decision 6's two inputs that
+     publish their own;
   2. link one term from that CSV to the card (one `CardGlossaryTerm`), since
      a card with no linked term cannot be saved as Done
      (`docs/builder/worker-0.md` "Procedure" has the mechanics);
@@ -802,8 +815,9 @@ the live schema cannot show, such as a refusal that stops it from loading.
 - [ ] Slice 2: `GeneratedField` behaves as Decision 3 states, pinned live.
 - [ ] Slice 3: `help_text` is published as Decisions 4 and 5 state, and
       `examples/fakeshop/schema.graphql` is refreshed.
-- [ ] Slice 4: a declared `choices_enum` is the one enum published, and the
-      absence of `django-choices-field` changes nothing.
+- [ ] Slice 4: a declared `choices_enum` is the enum on the read type, the
+      filters and every input that takes the column's own enum, and the absence
+      of `django-choices-field` changes nothing.
 - [ ] Items 5 and 6: their tests are green in CI.
 - [ ] Slice 5: the seven card rows are amended, card `055`'s row is added, and
       the rows on cards `073` and `055` are confirmed.
