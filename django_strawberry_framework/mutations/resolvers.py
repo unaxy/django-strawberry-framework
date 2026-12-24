@@ -176,6 +176,7 @@ from django_strawberry_framework.utils.querysets import (
     initial_queryset,
     model_for,
     names_row,
+    related_queryset,
     sync_pipeline_recourse,
 )
 from django_strawberry_framework.utils.relations import is_row_key_column
@@ -1115,7 +1116,10 @@ def refetch_optimized(
     ``qs = initial_queryset(target_type).filter(pk=pk)`` - **by pk, WITHOUT the
     visibility ``get_queryset`` filter** - the one deliberate exception to the
     visibility contract: the actor just wrote the row, so round-tripping their own
-    write back to them is not an existence leak. Routes through ``apply_connection_optimization`` so
+    write back to them is not an existence leak. A row the model's default manager
+    hides (an archived row under a manager listing the live ones) is read from every
+    row of the model instead, without what that manager adds: a filtered default
+    manager is not a visibility rule. Routes through ``apply_connection_optimization`` so
     the active optimizer plans the response selection: ``select_related`` /
     ``prefetch_related`` load the relations, and because the operation is a
     ``MUTATION`` the plan introduces no ``.only(...)`` on a queryset that carries
@@ -1137,14 +1141,19 @@ def refetch_optimized(
     else would miss the uncommitted write.
     """
     slot = payload_object_slot(target_type)
-    queryset = initial_queryset(target_type).using(alias).filter(pk=pk)
-    queryset = apply_connection_optimization(
-        target_type,
-        queryset,
-        info,
-        selection_extractor=mutation_payload_child_selections(slot),
-    )
-    return queryset.first()
+
+    def planned_row(rows: models.QuerySet[models.Model]) -> models.Model | None:
+        return apply_connection_optimization(
+            target_type,
+            rows.filter(pk=pk),
+            info,
+            selection_extractor=mutation_payload_child_selections(slot),
+        ).first()
+
+    row = planned_row(initial_queryset(target_type).using(alias))
+    if row is None:
+        row = planned_row(related_queryset(model_for(target_type), using=alias))
+    return row
 
 
 def _run_pipeline_sync(

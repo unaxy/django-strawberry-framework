@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 
@@ -18,6 +19,7 @@ from django.db.models import F, Model, QuerySet
 from django.db.models.signals import m2m_changed, pre_save
 from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount, json_at, json_list, response_json
+from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.schema.config import StrawberryConfig
@@ -153,6 +155,75 @@ def test_custom_node_id_update_uses_the_named_row_and_preserves_the_pk_decoy() -
     target.refresh_from_db()
     decoy.refresh_from_db()
     assert (target.description, decoy.description) == ("after", "decoy-untouched")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_write_answers_the_row_its_models_default_manager_hides(transport: str) -> None:
+    """A row the write moves outside its default manager's rows is stored and answered.
+
+    ``OpenVenue``'s default manager keeps the venues that have opened. A create leaving
+    ``opened_on`` unset and an update clearing it each store a row that manager hides, and
+    each payload answers it; the update that keeps the venue open is the control.
+    """
+    make_django_type(
+        "OpenVenueType",
+        library_models.OpenVenue,
+        ("name", "opened_on"),
+        node=False,
+    )
+
+    class CreateVenue(DjangoMutation):
+        class Meta:
+            model = library_models.OpenVenue
+            operation = "create"
+            fields = ("name", "opened_on")
+            permission_classes = []
+
+    class UpdateVenue(DjangoMutation):
+        class Meta:
+            model = library_models.OpenVenue
+            operation = "update"
+            fields = ("name", "opened_on")
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_venue = DjangoMutationField(CreateVenue)
+        update_venue = DjangoMutationField(UpdateVenue)
+
+    finalize_django_types()
+    schema = _schema(Mutation)
+    venue = library_models.OpenVenue.objects.create(
+        name="Open",
+        opened_on=datetime.date(2026, 1, 2),
+    )
+    slots = "{ result{ name openedOn } errors{ field codes } }"
+    document = f"""
+        mutation {{
+          created: createVenue(data:{{name:"Planned"}}){slots}
+          renamed: updateVenue(id:"{venue.pk}", data:{{name:"Renamed"}}){slots}
+          closed: updateVenue(id:"{venue.pk}", data:{{openedOn:null}}){slots}
+        }}
+    """
+
+    async def post_async() -> object:
+        with _MOUNT.serving(schema):
+            result = await AsyncTestClient().query(document, url="/graphql-model-flows-async/")
+        return response_json(result.response)
+
+    payload = (
+        asyncio.run(post_async()) if transport == "async" else _MOUNT.payload(schema, document)
+    )
+    assert payload == {
+        "data": {
+            "created": {"result": {"name": "Planned", "openedOn": None}, "errors": []},
+            "renamed": {"result": {"name": "Renamed", "openedOn": "2026-01-02"}, "errors": []},
+            "closed": {"result": {"name": "Renamed", "openedOn": None}, "errors": []},
+        },
+    }
+    stored = library_models.Venue.objects.order_by("name").values_list("name", "opened_on")
+    assert list(stored) == [("Planned", None), ("Renamed", None)]
 
 
 @pytest.mark.django_db
