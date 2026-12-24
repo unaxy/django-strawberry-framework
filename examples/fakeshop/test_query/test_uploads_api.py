@@ -37,7 +37,10 @@ model. They cover:
   stored, never the text ``"False"`` the field would clean the clear sentinel to, over a
   column whose validators would refuse that text too, and beside a multipart upload
   spooled to a temporary file in the ``QueryDict`` a ``get_form_kwargs`` binds as ``files``,
-  and a ``clean_attachment`` value is written.
+  and a ``clean_attachment`` value is written;
+- holder ``ModelForm`` updates over all four file columns: an explicit ``null`` on the
+  optional one stores the empty name and keeps the other three files, and a ``disabled``
+  file or image field ignores the ``null`` and keeps its stored file, its storage read once.
 
 The suite drives through the package's own ``TestClient`` (spec-043):
 the JSON posts earn the helper's happy-path lines live, and the multipart
@@ -48,7 +51,7 @@ operation is exactly the envelope the engine base's map builder cannot produce.
 
 from functools import wraps
 from pathlib import Path
-from typing import NoReturn
+from typing import ClassVar, NoReturn
 
 import pytest
 import strawberry
@@ -1418,3 +1421,175 @@ def test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http(
     assert specimen.label == "renamed"
     assert str(specimen.image.name).endswith("up.png")
     assert specimen.optional_attachment.name == ""
+
+
+#: The stored file names the updates over all four file columns start from.
+_STORED_FILES = {
+    "attachment": "scalar_media/files/stored.txt",
+    "image": "scalar_media/images/stored.png",
+    "optional_attachment": "scalar_media/files/optional.txt",
+    "spare_image": "scalar_media/images/spare.png",
+}
+
+
+def _four_files_update(
+    sent: dict[str, object],
+    declared: dict[str, forms.Field],
+    **settings: object,
+) -> tuple[JSONObject, list[dict[str, object]]]:
+    """Update a specimen holding ``_STORED_FILES`` under ``settings``; the payload and the rows.
+
+    The holder ``ModelForm`` writes ``label`` and all four file columns, declaring
+    ``declared``; the update renames the row and sends ``sent``.
+    """
+    meta = {"model": models.MediaSpecimen, "fields": ("label", *_STORED_FILES)}
+    media_form = type(
+        "MediaForm",
+        (forms.ModelForm,),
+        {"Meta": type("Meta", (), meta), **declared},
+    )
+
+    class MediaNode(DjangoType):
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("id", "label")
+
+    class UpdateMedia(DjangoModelFormMutation):
+        class Meta:
+            form_class = media_form
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_media = DjangoMutationField(UpdateMedia)
+
+    del MediaNode
+    finalize_django_types()
+    specimen = models.MediaSpecimen.objects.create(label="stored", **_STORED_FILES)
+    _HOLDER["schema"] = DjangoSchema(query=PingQuery, mutation=Mutation)
+    try:
+        with override_settings(ROOT_URLCONF=__name__, **settings):
+            payload = graphql_payload(
+                "mutation($id: ID!, $d: MediaFormPartialInput!){ updateMedia(id:$id, "
+                "data:$d){ result{ label } errors{ field messages codes } } }",
+                variables={"id": str(specimen.pk), "d": {"label": "renamed", **sent}},
+                url="/graphql-media-form/",
+            )
+    finally:
+        _HOLDER["schema"] = None
+    return payload, list(models.MediaSpecimen.objects.values("label", *_STORED_FILES))
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_form_update_explicit_null_on_an_optional_file_clears_it_alone_over_http(
+    tmp_path: Path,
+) -> None:
+    """``optionalAttachment: null`` stores the empty name and leaves the other files stored.
+
+    The form flavor binds the ``null`` as Django's clear sentinel ``False``
+    (``django_strawberry_framework/forms/resolvers.py::_file_clears``), which the
+    ``blank=True`` column's own ``FileField`` cleans to a clear.
+    """
+    payload, rows = _four_files_update(
+        {"optionalAttachment": None},
+        {},
+        MEDIA_ROOT=str(tmp_path),
+    )
+    assert payload == {"data": {"updateMedia": _SAVED}}
+    assert rows == [{"label": "renamed", **_STORED_FILES, "optional_attachment": ""}]
+
+
+class _RecordingStorage(FileSystemStorage):
+    """A consumer ``FileSystemStorage`` recording its ``size()`` reads and its opens.
+
+    It keeps each file it opens: Django's ``ImageField.to_python`` reads a stored image
+    through the instance's ``FieldFile`` and leaves it open, so the test closes them.
+    """
+
+    reads: ClassVar[list[str]] = []
+    opened: ClassVar[list[File[bytes]]] = []
+
+    @override
+    def size(self, name: str) -> int:
+        self.reads.append(f"size {name}")
+        return super().size(name)
+
+    @override
+    def open(self, name: str, mode: str = "rb") -> File[bytes]:
+        self.reads.append(f"open {name}")
+        opened = super().open(name, mode)
+        self.opened.append(opened)
+        return opened
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    (
+        "column",
+        "form_field",
+        "input_name",
+        "content",
+        "reads",
+    ),
+    [
+        pytest.param(
+            "optional_attachment",
+            forms.FileField(disabled=True, required=False),
+            "optionalAttachment",
+            b"stored",
+            ["size scalar_media/files/optional.txt"],
+            id="file",
+        ),
+        pytest.param(
+            "spare_image",
+            forms.ImageField(disabled=True, required=False),
+            "spareImage",
+            _png_bytes(),
+            ["size scalar_media/images/spare.png", "open scalar_media/images/spare.png"],
+            id="image",
+        ),
+    ],
+)
+def test_form_update_sending_null_for_a_disabled_file_keeps_it_over_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    column: str,
+    form_field: forms.Field,
+    input_name: str,
+    content: bytes,
+    reads: list[str],
+) -> None:
+    """A ``disabled`` file field ignores the ``null`` sent and reads its stored file once.
+
+    Django cleans the disabled field's initial, the stored ``FieldFile``: ``FileField``
+    reads its ``size()`` and an ``ImageField`` opens it for Pillow too, so the file exists
+    under the storage's location. The update cleans it no second time, so the storage
+    records each read once.
+    """
+    stored = tmp_path / _STORED_FILES[column]
+    stored.parent.mkdir(parents=True)
+    _ = stored.write_bytes(content)
+    monkeypatch.setattr(_RecordingStorage, "reads", [])
+    monkeypatch.setattr(_RecordingStorage, "opened", [])
+    storages = {
+        "default": {
+            "BACKEND": f"{__name__}.{_RecordingStorage.__qualname__}",
+            "OPTIONS": {"location": str(tmp_path)},
+        },
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+    try:
+        payload, rows = _four_files_update(
+            {input_name: None},
+            {column: form_field},
+            STORAGES=storages,
+        )
+    finally:
+        for opened in _RecordingStorage.opened:
+            opened.close()
+    assert payload == {"data": {"updateMedia": _SAVED}}
+    assert rows == [{"label": "renamed", **_STORED_FILES}]
+    assert _RecordingStorage.reads == reads

@@ -8,15 +8,20 @@ these hooks.
   model or the form declares. A model's own ``clean_fields``, ``validate_unique`` and
   ``validate_constraints`` each run once, the refused column in the ``exclude`` they are
   handed; a ``validate_unique`` a ``get_form`` hook sets on the instance runs and stays set; a
-  form ``clean()`` skipping ``super().clean()`` still refuses; and a refused column the form
-  declares no field for is answered under its own name.
+  form ``clean()`` skipping ``super().clean()`` still refuses; a refused column the form
+  declares no field for is answered under its own name; and one a ``clean_<field>`` sets is
+  answered beside the form's own errors. An exception a form ``clean()`` raises propagates.
 - A field an update omits is disabled for that request alone, so Django cleans the stored
   value: the form's and the model's ``clean()`` and the uniqueness check read it, and
   ``changed_data`` leaves it out. An ``initial`` a hook sets, or a value it binds under any
-  key the field's widget reads, is the consumer's and is written; a key a sent field fills, or
-  one the field's name merely prefixes, is not. A field object a ``get_form`` hook shares
-  between requests is enabled again however the write ends, one the consumer disabled stays
-  disabled, and one object under two names is a ``ConfigurationError``.
+  key the field's widget reads, is the consumer's and is written, a file field's upload and
+  clear key included; a key a sent field fills, or one the field's name merely prefixes, is
+  not. A field object a ``get_form`` hook shares between requests is enabled again however
+  the write ends, one the consumer disabled stays disabled, and one object under two names is
+  a ``ConfigurationError``.
+- Under a form prefix, a consumer's own ``add_prefix`` included, the data and the files a hook
+  binds are each re-keyed on their own, only while they hold no prefixed key; a key no field
+  names stays as bound, and a mapping the hook keeps is never changed.
 """
 
 from __future__ import annotations
@@ -24,12 +29,18 @@ from __future__ import annotations
 import datetime
 import json
 from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
 
 import pytest
 from django import forms
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, models
+from django.http import QueryDict
+from django.test import override_settings
+from django.utils.datastructures import MultiValueDict
 from form_rows import WRITTEN, FormRowMount, row_form, row_model, row_schema, stored_rows
 from graphql_client import JSONObject
 from typing_extensions import Never, override
@@ -107,10 +118,10 @@ def _raised(message: str) -> dict[str, object]:
     return {"data": None, "errors": [error]}
 
 
-def _kwargs_hook(
-    edit: Callable[[dict[str, object]], Mapping[str, object]],
+def _binding_hook(
+    edit: Callable[[dict[str, object], dict[str, object]], Mapping[str, object]],
 ) -> dict[str, object]:
-    """A ``get_form_kwargs`` adding what ``edit`` answers for the decoded data."""
+    """A ``get_form_kwargs`` adding what ``edit`` answers for the decoded data and files."""
 
     def get_form_kwargs(
         self: DjangoModelFormMutation,
@@ -127,9 +138,16 @@ def _kwargs_hook(
             files=files,
             instance=instance,
         )
-        return {**kwargs, **edit(data)}
+        return {**kwargs, **edit(data, files)}
 
     return {"get_form_kwargs": get_form_kwargs}
+
+
+def _kwargs_hook(
+    edit: Callable[[dict[str, object]], Mapping[str, object]],
+) -> dict[str, object]:
+    """A ``get_form_kwargs`` adding what ``edit`` answers for the decoded data."""
+    return _binding_hook(lambda data, _files: edit(data))
 
 
 def _form_hook(edit: Callable[[forms.BaseForm], object]) -> dict[str, object]:
@@ -405,6 +423,94 @@ def test_a_refused_column_without_a_form_field_is_answered_after_is_valid() -> N
     assert calls["validate_unique"] == [True]
 
 
+#: Midnight UTC of ``0001-01-01``, whose date under ``America/New_York`` falls in year 0.
+_YEAR_ONE = datetime.datetime(1, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def _clean_to_year_one(_form: forms.BaseForm) -> datetime.datetime:
+    """A ``clean_day`` answering an instant the date column cannot store."""
+    return _YEAR_ONE
+
+
+def _refuse_the_title(_form: forms.BaseForm) -> Never:
+    """A ``clean_title`` refusing every title."""
+    raise ValidationError("Refused by clean_title().", code="refused")
+
+
+def test_an_unstorable_date_a_clean_method_sets_is_refused_beside_the_forms_errors() -> None:
+    """A ``clean_day`` value the date column cannot store is refused before it is converted.
+
+    ``DateField.to_python`` would raise ``OverflowError`` for it inside ``_post_clean``. The
+    ``title`` error collected before it and ``day``'s ``invalid`` error are answered together,
+    and nothing is written.
+    """
+    model_class = row_model(day=models.DateField())
+    form_class = row_form(
+        model_class,
+        clean_title=_refuse_the_title,
+        clean_day=_clean_to_year_one,
+    )
+    with model_tables(model_class), override_settings(TIME_ZONE="America/New_York"):
+        payload = _MOUNT.create_row(
+            model_class,
+            form_class,
+            "sync",
+            {"title": "New", "day": "0001-01-01"},
+        )
+        assert payload == _refused(
+            _error("title", "Refused by clean_title().", "refused"),
+            _error("day", "Enter a value the database can represent.", "invalid"),
+        )
+        assert stored_rows(model_class, "title") == []
+
+
+def _overflow(_form: forms.BaseForm) -> Never:
+    """A form ``clean()`` raising an ``OverflowError`` that names no column."""
+    raise OverflowError("The form's own arithmetic overflowed.")
+
+
+def _fail_holding_year_one(form: forms.ModelForm[models.Model]) -> Never:
+    """A form ``clean()`` raising while the instance holds a value the database refuses."""
+    vars(form.instance)["day"] = _YEAR_ONE
+    raise ValueError("The form's own check failed.")
+
+
+@pytest.mark.parametrize(
+    ("attrs", "message"),
+    [
+        pytest.param(
+            {"clean": _overflow},
+            "The form's own arithmetic overflowed.",
+            id="own-overflow",
+        ),
+        pytest.param(
+            {"clean": _fail_holding_year_one, "clean_day": _clean_to_year_one},
+            "The form's own check failed.",
+            id="beside-an-unstorable-day",
+        ),
+    ],
+)
+def test_an_exception_a_form_clean_raises_reaches_the_client_as_raised(
+    attrs: dict[str, object],
+    message: str,
+) -> None:
+    """An exception a form ``clean()`` raises is the application's, never a column's error.
+
+    So it is while the instance holds a value its column cannot store. Nothing is written.
+    """
+    model_class = row_model(day=models.DateField())
+    stored = datetime.date(2020, 1, 2)
+    with model_tables(model_class), override_settings(TIME_ZONE="America/New_York"):
+        [payload] = _updates(
+            model_class,
+            row_form(model_class, **attrs),
+            {"title": "New", "day": "2021-06-15"},
+            stored={"day": stored},
+        )
+        assert payload == _raised(message)
+        assert stored_rows(model_class, "title", "day") == [("Old", stored)]
+
+
 # ---------------------------------------------------------------------------
 # A value a hook gives a field the update omits
 # ---------------------------------------------------------------------------
@@ -515,6 +621,50 @@ def test_update_omitting_a_field_beside_a_bound_one_its_name_prefixes_keeps_it()
         )
         assert payload == WRITTEN
         assert stored_rows(model_class, "title", "value") == [("New", "kept")]
+
+
+@pytest.mark.parametrize(
+    ("hooks", "written"),
+    [
+        pytest.param(
+            _binding_hook(lambda data, _files: {"data": {**data, "attachment-clear": "on"}}),
+            "",
+            id="clear-key",
+        ),
+        pytest.param(
+            _binding_hook(
+                lambda _data, files: {
+                    "files": {**files, "attachment": SimpleUploadedFile("hooked.txt", b"x")},
+                },
+            ),
+            "hooked.txt",
+            id="upload",
+        ),
+    ],
+)
+def test_update_writes_what_a_hook_binds_for_an_omitted_file_field(
+    tmp_path: Path,
+    hooks: dict[str, object],
+    written: str,
+) -> None:
+    """A clear key or an upload a hook binds for an omitted optional file field is written.
+
+    ``ClearableFileInput`` reads ``<name>-clear`` from the data and the upload from the files.
+    An omitted file field is never disabled, so it reads what the hook bound; with nothing
+    bound the stored file is kept
+    (``test_update_under_a_half_keyed_prefix_writes_the_title_and_keeps_the_file``).
+    """
+    model_class = row_model(attachment=models.FileField(blank=True))
+    with model_tables(model_class), override_settings(MEDIA_ROOT=str(tmp_path)):
+        [payload] = _updates(
+            model_class,
+            row_form(model_class),
+            {"title": "New"},
+            stored={"attachment": "stored.txt"},
+            hooks=hooks,
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "attachment") == [("New", written)]
 
 
 @pytest.mark.parametrize("null", [True, False], ids=["nullable", "required"])
@@ -852,6 +1002,181 @@ def test_update_uniqueness_between_a_sent_and_an_omitted_field_runs_through_the_
         )
         assert payload == _refused(error)
         assert stored_rows(model_class, "title", "code") == [("Taken", "x"), ("Old", "x")]
+
+
+# ---------------------------------------------------------------------------
+# Data and files a hook binds under a form prefix
+# ---------------------------------------------------------------------------
+
+
+def _under_m(bound: Mapping[str, object]) -> dict[str, object]:
+    """``bound`` keyed as a form prefixed ``m`` reads it."""
+    return {f"m-{name}": value for name, value in bound.items()}
+
+
+#: A hook keying the data itself, the files left to the package.
+_OWN_DATA = _binding_hook(lambda data, _files: {"data": _under_m(data)})
+#: A hook keying the files itself, the data left to the package.
+_OWN_FILES = _binding_hook(lambda _data, files: {"files": _under_m(files)})
+#: A hook binding both bare, as the immutable ``QueryDict`` and the files of a form post.
+_FORM_POST = _binding_hook(
+    lambda data, files: {
+        "data": QueryDict(urlencode(data)),
+        "files": MultiValueDict({name: [value] for name, value in files.items()}),
+    },
+)
+#: A hook keying the data itself beside a bare ``title`` the form never reads.
+_PARTLY_KEYED = _binding_hook(
+    lambda data, _files: {"data": {**_under_m(data), "title": "unprefixed"}},
+)
+#: A hook adding a key no form field names to the bare data.
+_SOURCE_KEY = _binding_hook(lambda data, _files: {"data": {**data, "source": "api"}})
+
+
+@pytest.mark.parametrize(
+    "hooks",
+    [
+        pytest.param(_OWN_DATA, id="own-data"),
+        pytest.param(_OWN_FILES, id="own-files"),
+        pytest.param(_FORM_POST, id="form-post"),
+        pytest.param(_PARTLY_KEYED, id="partly-keyed-data"),
+        pytest.param(_SOURCE_KEY, id="non-field-key"),
+    ],
+)
+def test_update_under_a_half_keyed_prefix_refuses_a_null_for_the_required_file(
+    hooks: dict[str, object],
+) -> None:
+    """The form reads the files under its prefix whichever of data and files a hook keyed.
+
+    The explicit ``attachment: null`` is read under ``m-attachment``, so the required file
+    answers its ``required`` error, ``title`` read too and answering none. Nothing is written.
+    """
+    model_class = row_model(attachment=models.FileField())
+    with model_tables(model_class):
+        [payload] = _updates(
+            model_class,
+            row_form(model_class, prefix="m"),
+            {"title": "New", "attachment": None},
+            stored={"attachment": "kept.txt"},
+            hooks=hooks,
+        )
+        assert payload == _refused(_error("attachment", "This field is required.", "required"))
+        assert stored_rows(model_class, "title", "attachment") == [("Old", "kept.txt")]
+
+
+@pytest.mark.parametrize(
+    ("hooks", "source"),
+    [
+        pytest.param(_OWN_DATA, "None", id="own-data"),
+        pytest.param(_OWN_FILES, "None", id="own-files"),
+        pytest.param(_FORM_POST, "None", id="form-post"),
+        pytest.param(_PARTLY_KEYED, "None", id="partly-keyed-data"),
+        pytest.param(_SOURCE_KEY, "api", id="non-field-key"),
+    ],
+)
+def test_update_under_a_half_keyed_prefix_writes_the_title_and_keeps_the_file(
+    hooks: dict[str, object],
+    source: str,
+) -> None:
+    """The form reads the data under its prefix whichever of data and files a hook keyed.
+
+    Bare data is re-keyed, an immutable ``QueryDict`` into a copy; data holding a prefixed key
+    is left as bound, its bare ``title`` never read; and a ``source`` no field names stays
+    under its own key, where the form's ``save()`` reads it. The omitted file is kept.
+    """
+    model_class = row_model(
+        attachment=models.FileField(),
+        audit=models.TextField(default="", editable=False),
+    )
+    form_class = row_form(
+        model_class,
+        prefix="m",
+        save=_audited_save(lambda form: form.data.get("source")),
+    )
+    with model_tables(model_class):
+        [payload] = _updates(
+            model_class,
+            form_class,
+            {"title": "New"},
+            stored={"attachment": "kept.txt"},
+            hooks=hooks,
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "attachment", "audit") == [
+            ("New", "kept.txt", source),
+        ]
+
+
+def test_update_under_a_prefix_never_changes_the_files_a_hook_keeps() -> None:
+    """A files ``dict`` a hook binds and keeps still holds its bare key when the form saves.
+
+    The package binds a re-keyed copy in its place, from which the form reads the explicit
+    ``attachment: null`` as a clear. The form's ``save()`` stores the text of the hook's own
+    ``dict``, where the clear is Django's ``False`` under ``attachment``.
+    """
+    kept: dict[str, object] = {}
+
+    def bind_the_kept_files(
+        _data: dict[str, object],
+        files: dict[str, object],
+    ) -> dict[str, object]:
+        kept.update(files)
+        return {"files": kept}
+
+    model_class = row_model(
+        attachment=models.FileField(blank=True),
+        audit=models.TextField(default="", editable=False),
+    )
+    form_class = row_form(model_class, prefix="m", save=_audited_save(lambda _form: kept))
+    with model_tables(model_class):
+        [payload] = _updates(
+            model_class,
+            form_class,
+            {"title": "New", "attachment": None},
+            stored={"attachment": "stored.txt"},
+            hooks=_binding_hook(bind_the_kept_files),
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "attachment", "audit") == [
+            ("New", "", "{'attachment': False}"),
+        ]
+
+
+def _dotted_key(form: forms.BaseForm, field_name: str) -> str:
+    """An ``add_prefix`` joining the prefix and the field name with a dot."""
+    return f"{form.prefix}.{field_name}"
+
+
+def _create_under_a_dotted_prefix(model_class: type[models.Model], locked: object) -> JSONObject:
+    """Create a row through a form reading ``item.<name>`` keys, sending ``locked``."""
+    return _MOUNT.create_row(
+        model_class,
+        row_form(model_class, prefix="item", add_prefix=_dotted_key),
+        "sync",
+        {"title": "New", "locked": locked},
+    )
+
+
+def test_create_binds_each_field_under_the_forms_own_add_prefix() -> None:
+    """A consumer ``add_prefix`` names the keys the data is bound under: every value is stored."""
+    model_class = row_model(locked=models.BooleanField(default=False))
+    with model_tables(model_class):
+        payload = _create_under_a_dotted_prefix(model_class, locked=True)
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "locked") == [("New", True)]
+
+
+def test_create_reads_an_explicit_null_under_the_forms_own_add_prefix() -> None:
+    """A ``null`` bound under a consumer ``add_prefix`` key is the ``null`` error.
+
+    The checkbox cleans it to ``False``, so only a check reading the bound ``None`` under
+    ``item.locked`` refuses it. Nothing is written.
+    """
+    model_class = row_model(locked=models.BooleanField(default=False))
+    with model_tables(model_class):
+        payload = _create_under_a_dotted_prefix(model_class, locked=None)
+        assert payload == _refused(_error("locked", "This field cannot be null.", "null"))
+        assert stored_rows(model_class, "title") == []
 
 
 # ---------------------------------------------------------------------------

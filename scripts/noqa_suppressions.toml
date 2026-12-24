@@ -191,7 +191,6 @@
 "tests/forms/test_converter.py::test_postgres_array_form_fields_read_a_list" = { PLC0415 = 1 }
 "tests/forms/test_inputs.py::_pg_tag_list_field" = { PLC0415 = 1 }
 "tests/forms/test_inputs.py::_pg_tags_model" = { PLC0415 = 1 }
-"tests/forms/test_resolvers.py::_ExcludedPrivateForm.Meta.exclude" = { DJ006 = 1 }
 "tests/forms/test_resolvers.py::test_is_unstorable_blank_on_postgres_columns" = { PLC0415 = 1 }
 "tests/middleware/test_debug_toolbar.py::middleware" = { PLC0415 = 1 }
 "tests/middleware/test_debug_toolbar.py::test_package_and_middleware_imports_stay_clean_without_toolbar" = { S102 = 1 }

@@ -7,21 +7,27 @@ One matrix over the flavors that run a validator ({model ``DjangoMutation``,
 ``create()``; the model flavor's update save too, which runs a forced update) x the
 key shapes a validator name can take against its input
 ({multi-word, forward-key suffix, forward-key column name, rename, primary key written
-through the ``pk`` alias, unexposed field, non-field}). Each cell
-raises one error from the flavor's own validator seam under the validator-side
-name and asserts the envelope key and ``path``: the GraphQL input name for an
-exposed field, the validator-side name verbatim for a field the input does not
-expose, and ``"__all__"`` with an empty ``path`` for a non-field error. The
-shared key map is ``django_strawberry_framework/utils/errors.py::build_error_key_map``;
-a new flavor joins this matrix rather than growing its own keying.
+through the ``pk`` alias, unexposed field, a name no field answers to, dotted name,
+non-field}). Each cell raises one error from the flavor's own validator seam under the
+validator-side name and asserts the whole error entry, with nothing written: ``field``
+and ``path`` hold the GraphQL input name for an exposed field, the validator-side name
+verbatim for a field the input does not expose or a name no field answers to (a dotted
+one's ``path`` split at its dots), and ``"__all__"`` with an empty ``path`` for a
+non-field error. The shared key map is
+``django_strawberry_framework/utils/errors.py::build_error_key_map``; a new flavor joins
+this matrix rather than growing its own keying.
 
 Cells a flavor cannot express are absent, not skipped: forms and ``register``
 have no ``Meta.input_class`` rename, and a form's validation error names the form
 field, never a forward key's column name (a ``ModelForm``'s save-time error comes
-from model code, so it can). ``register`` x forward-key needs a user model whose
-``REQUIRED_FIELDS`` names a forward key; the stock user has none and
-``get_user_model()`` cannot be swapped per test, so that cell is left to the model
-flavor's forward-key cells, which run the same tail ``register`` delegates to.
+from model code, so it can). A plain form has no model, so its save-time error is read
+against its form fields alone: a forward key's column name and a model column name that
+is no form field are kept verbatim.
+
+``register`` x forward-key needs a user model whose ``REQUIRED_FIELDS`` names a forward
+key; the stock user has none and ``get_user_model()`` cannot be swapped per test, so that
+cell is left to the model flavor's forward-key cells, which run the same tail
+``register`` delegates to.
 Consumer-declared validators and input renames run on a holder HTTP mount; stock
 kanban, products and library mutation surfaces have their own live suites.
 """
@@ -75,8 +81,8 @@ if TYPE_CHECKING:
 #: The error a cell's validator raises: ``(validator-side name, message)``, or
 #: ``(None, message)`` for a non-field error.
 _Raised = tuple[str | None, str]
-#: A flavor runner: ``(shape, raised) -> [(field, path), ...]`` from the payload.
-_Runner = Callable[[str, _Raised, pytest.MonkeyPatch], list[tuple[str, list[str]]]]
+#: A flavor runner: ``(shape, raised) -> errors``, the payload's error entries.
+_Runner = Callable[[str, _Raised, pytest.MonkeyPatch], list[object]]
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -114,11 +120,21 @@ def _raise_at(
 
 
 def _django_error(raised: _Raised) -> DjangoValidationError:
-    """The Django ``ValidationError`` for ``raised``: field-keyed, or a bare non-field one."""
+    """The Django ``ValidationError`` for ``raised``, coded ``keyed``: field-keyed, or non-field."""
     name, message = raised
-    return (
-        DjangoValidationError(message) if name is None else DjangoValidationError({name: message})
-    )
+    error = DjangoValidationError(message, code="keyed")
+    return error if name is None else DjangoValidationError({name: error})
+
+
+def _keyed(field: str, message: str, code: str = "keyed") -> dict[str, object]:
+    """One error's whole entry under ``field``, coded as :func:`_django_error` codes it."""
+    path = [] if field == NON_FIELD_ERROR_KEY else field.split(".")
+    return {
+        "field": field,
+        "messages": [message],
+        "codes": [code],
+        "path": path,
+    }
 
 
 def _execute(
@@ -126,8 +142,8 @@ def _execute(
     data_literal: Callable[[], str],
     *,
     id_literal: Callable[[], str] | None = None,
-) -> list[tuple[str, list[str]]]:
-    """Finalize a one-field ``write`` schema, send ``data_literal()``, return ``(field, path)``s.
+) -> list[object]:
+    """Finalize a one-field ``write`` schema, send ``data_literal()``, return its error entries.
 
     ``data_literal`` (and ``id_literal``, the located row's ``id`` for an update) runs
     after finalization, so it can mint GlobalIDs.
@@ -142,7 +158,7 @@ def _execute(
     id_argument = "" if id_literal is None else f'id: "{id_literal()}", '
     query = (
         f"mutation {{ write({id_argument}data: {{ {data_literal()} }}) "
-        "{ errors { field path } } }"
+        "{ errors { field messages codes path } } }"
     )
     with _MOUNT.serving(schema):
         data = assert_graphql_success(query, url="/graphql-keyed-write/")
@@ -150,14 +166,15 @@ def _execute(
     assert is_object_dict(write)
     errors = write["errors"]
     assert is_object_list(errors)
-    keys: list[tuple[str, list[str]]] = []
-    for error in errors:
-        assert is_object_dict(error)
-        field, path = error["field"], error["path"]
-        assert isinstance(field, str)
-        assert is_object_list(path)
-        keys.append((field, [str(segment) for segment in path]))
-    return keys
+    return errors
+
+
+def _stored_names() -> tuple[list[str], list[str]]:
+    """The name of every stored ``Item`` and of every stored ``User``."""
+    return (
+        list(product_models.Item.objects.order_by("pk").values_list("name", flat=True)),
+        list(User.objects.order_by("pk").values_list("username", flat=True)),
+    )
 
 
 def _category_gid(category_type: type[DjangoType]) -> str:
@@ -175,7 +192,7 @@ def _run_model(
     monkeypatch: pytest.MonkeyPatch,
     *,
     seam: _Seam = "clean",
-) -> list[tuple[str, list[str]]]:
+) -> list[object]:
     """``DjangoMutation`` over ``Item``; ``Item.clean`` or ``Item.save`` raises."""
     category_type, _item_type = item_category_primaries()
     meta: dict[str, object] = {
@@ -206,7 +223,7 @@ def _run_model_update_save(
     shape: str,
     raised: _Raised,
     monkeypatch: pytest.MonkeyPatch,
-) -> list[tuple[str, list[str]]]:
+) -> list[object]:
     """``DjangoMutation`` UPDATE over ``Item``; the forced-update ``Item.save`` raises.
 
     The update saves through ``forced_save_or_field_errors``, whose save-time
@@ -248,7 +265,7 @@ def _run_modelform(
     monkeypatch: pytest.MonkeyPatch,
     *,
     seam: _Seam = "clean",
-) -> list[tuple[str, list[str]]]:
+) -> list[object]:
     """``DjangoModelFormMutation`` over an ``Item`` form whose ``clean()`` or model save raises."""
     category_type, _item_type = item_category_primaries()
 
@@ -290,7 +307,7 @@ def _run_plain_form(
     monkeypatch: pytest.MonkeyPatch,
     *,
     seam: _Seam = "clean",
-) -> list[tuple[str, list[str]]]:
+) -> list[object]:
     """Plain ``DjangoFormMutation`` over a form whose ``clean()`` or ``perform_mutate`` raises."""
     del monkeypatch
     category_type, _item_type = item_category_primaries()
@@ -346,14 +363,10 @@ def _serializer_mutation(serializer_class: type[DRFSerializer]) -> type[Serializ
 def _run_serializer(
     *,
     save_time: bool,
-) -> Callable[[str, _Raised, pytest.MonkeyPatch], list[tuple[str, list[str]]]]:
+) -> Callable[[str, _Raised, pytest.MonkeyPatch], list[object]]:
     """A serializer runner raising from ``validate()`` or, ``save_time``, from ``create()``."""
 
-    def run(
-        shape: str,
-        raised: _Raised,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> list[tuple[str, list[str]]]:
+    def run(shape: str, raised: _Raised, monkeypatch: pytest.MonkeyPatch) -> list[object]:
         del shape, monkeypatch
         category_type, _item_type = item_category_primaries()
         name, message = raised
@@ -376,6 +389,7 @@ def _run_serializer(
                 if not save_time:
                     raise serializers.ValidationError(
                         message if name is None else {name: [message]},
+                        code="keyed",
                     )
                 return attrs
 
@@ -400,7 +414,7 @@ def _run_register(
     monkeypatch: pytest.MonkeyPatch,
     *,
     seam: _Seam = "clean",
-) -> list[tuple[str, list[str]]]:
+) -> list[object]:
     """``register_mutation()`` over a user model requiring ``first_name``; ``clean`` raises."""
     del shape
 
@@ -686,6 +700,18 @@ _CELLS: list[tuple[str, str, str | None, str]] = [
     ),
     (
         "modelform_save",
+        "no_such_field",
+        "code",
+        "code",
+    ),
+    (
+        "modelform_save",
+        "dotted",
+        "shelves.1.code",
+        "shelves.1.code",
+    ),
+    (
+        "modelform_save",
         "non_field",
         None,
         NON_FIELD_ERROR_KEY,
@@ -701,6 +727,24 @@ _CELLS: list[tuple[str, str, str | None, str]] = [
         "fk_suffix",
         "category",
         "categoryId",
+    ),
+    (
+        "plain_form_save",
+        "fk_attname",
+        "category_id",
+        "category_id",
+    ),
+    (
+        "plain_form_save",
+        "no_such_field",
+        "name",
+        "name",
+    ),
+    (
+        "plain_form_save",
+        "dotted",
+        "shelves.1.code",
+        "shelves.1.code",
     ),
     (
         "plain_form_save",
@@ -753,12 +797,13 @@ def test_validator_error_keys_to_the_input_field_sent(
     expected: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The flavor's validator error comes back under the input name, one-segment ``path``."""
+    """The flavor's validator error comes back whole under the input name, nothing written."""
     seed_data(1)
+    before = _stored_names()
     errors = _RUNNERS[flavor](shape, (raised_name, "keyed failure"), monkeypatch)
 
-    expected_path = [] if expected == NON_FIELD_ERROR_KEY else [expected]
-    assert errors == [(expected, expected_path)]
+    assert errors == [_keyed(expected, "keyed failure")]
+    assert _stored_names() == before
 
 
 @pytest.mark.django_db
@@ -788,14 +833,19 @@ def test_rename_onto_an_unexposed_model_name_shares_one_key(
             permission_classes = [AllowAll]
 
     def clean(_self: product_models.Item) -> None:
-        raise DjangoValidationError({"name": "on name", "category": "on category"})
+        raise DjangoValidationError(
+            {
+                "name": DjangoValidationError("on name", code="keyed"),
+                "category": DjangoValidationError("on category", code="keyed"),
+            },
+        )
 
     monkeypatch.setattr(product_models.Item, "clean", clean)
     errors = _execute(
         DjangoMutationField(CreateItem),
         lambda: 'category: "keyed"',
     )
-    assert errors == [("category", ["category"]), ("category", ["category"])]
+    assert errors == [_keyed("category", "on name"), _keyed("category", "on category")]
 
 
 @pytest.mark.django_db
@@ -829,7 +879,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
         DjangoMutationField(CreateItem),
         lambda: f'description: null, categoryId: "{_category_gid(category_type)}"',
     )
-    assert decoded == [("description", ["description"])]
+    assert decoded == [_keyed("description", "This field cannot be null.", "null")]
 
     registry.clear()
     category_type, _item_type = item_category_primaries()
@@ -847,7 +897,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
             permission_classes = [AllowAll]
 
     def clean(_self: product_models.Item) -> None:
-        raise DjangoValidationError({"name": "on name"})
+        raise _django_error(("name", "on name"))
 
     monkeypatch.setattr(product_models.Item, "clean", clean)
     validated = _execute(
@@ -856,7 +906,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
             f'description: "keyed", name: "sent", categoryId: "{_category_gid(category_type)}"'
         ),
     )
-    assert validated == [("description", ["description"])]
+    assert validated == [_keyed("description", "on name")]
 
 
 @pytest.mark.django_db
@@ -891,4 +941,6 @@ def test_constraint_listing_a_forward_key_column_keys_to_its_input(
         DjangoMutationField(CreateItem),
         lambda: f'name: "second", categoryId: "{_category_gid(category_type)}"',
     )
-    assert errors == [("categoryId", ["categoryId"])]
+    assert errors == [
+        _keyed("categoryId", "Item with this Category already exists.", "unique"),
+    ]

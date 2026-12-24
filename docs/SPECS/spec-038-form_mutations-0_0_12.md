@@ -3375,10 +3375,10 @@ behavior reachable through `/graphql/`, package tests own internals.
     a naive one under `USE_TZ = False` too,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_naive_datetime_keeps_its_microseconds`),
     a value sent for a `disabled` `CharField` keeps a stored `"  padded  "` and `NULL`
-    (`tests/forms/test_resolvers.py::test_update_sending_a_disabled_text_field_keeps_its_stored_value`),
+    (`examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_value_sent_for_a_disabled_text_field_keeps_the_stored_value`),
     a `disabled` `FileField` and `ImageField` keep their stored file under a sent `null`,
     the storage's `size()` read once per update (no restore check cleans it again)
-    (`tests/forms/test_resolvers.py::test_update_keeps_a_disabled_file_fields_stored_file`),
+    (`examples/fakeshop/test_query/test_uploads_api.py::test_form_update_sending_null_for_a_disabled_file_keeps_it_over_http`),
     a hook's bound value (a copy or set in place), a `clean_<field>`, a form `clean()` and
     a model `clean()` other than the form field's own cleaning are written, an empty
     cleaned value a model `clean()` fills is never converted, a stored `{}` / `[]` under
@@ -3420,20 +3420,22 @@ behavior reachable through `/graphql/`, package tests own internals.
     while a `to_python` raising another exception names no column and the save's own
     `ValueError` propagates
     (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_empty_text_a_nullable_column_does_not_call_invalid_reaches_the_client_as_raised`);
-    an `isPrivate: null` the consumer form resolves (a `clean_is_private`, a
+    a `null` for a `null=False` checkbox the consumer form resolves (a `clean_<field>`, a
     `get_form_kwargs` override, a `disabled` field, a declared field `Meta.fields` /
     `Meta.exclude` leaves out) writes with empty `errors`
-    (`tests/forms/test_resolvers.py::test_modelform_null_the_consumer_form_resolves_is_written`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_the_consumer_form_resolves_on_a_not_null_checkbox_is_written`);
     a consumer `add_prefix` override names the key the package binds and reads
-    (`tests/forms/test_resolvers.py::test_modelform_create_binds_and_reads_through_the_form_add_prefix`),
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_create_binds_each_field_under_the_forms_own_add_prefix`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_create_reads_an_explicit_null_under_the_forms_own_add_prefix`),
     and a `get_form_kwargs` binding its own prefixed copy of `data` or of `files` (a plain
     `dict`) keeps it while the package re-keys the other, a bare immutable `QueryDict` and
     `MultiValueDict` are re-keyed into copies, data holding a prefixed key beside a bare
     one is left as bound, a `source` key no field names stays bare for the form's
-    `clean()`, and a files `dict` the hook keeps a reference to reads unchanged after the
-    write
-    (`tests/forms/test_resolvers.py::test_update_under_a_prefix_never_mutates_the_bound_files_mapping`)
-    (`tests/forms/test_resolvers.py::test_update_under_a_half_rekeyed_prefix_binds_both_mappings`);
+    `save()`, and a files `dict` the hook keeps a reference to reads unchanged when
+    the form saves
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_under_a_half_keyed_prefix_refuses_a_null_for_the_required_file`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_under_a_half_keyed_prefix_writes_the_title_and_keeps_the_file`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_under_a_prefix_never_changes_the_files_a_hook_keeps`);
     **a field whose widget reads several keys** (over module-local forms and columns:
     fakeshop declares no such form field) — on PostgreSQL a
     `SplitArrayField` (text and integer elements, required and optional,
@@ -3511,7 +3513,7 @@ behavior reachable through `/graphql/`, package tests own internals.
     refused column excluded, a `validate_unique` a `get_form` hook sets on the instance run and kept, a form
     `clean()` skipping `super().clean()`, a disabled field's kept column sent or omitted
     and a refused column the form declares no field for answered after `is_valid()`
-    (`tests/forms/test_resolvers.py::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_an_unstorable_date_a_clean_method_sets_is_refused_beside_the_forms_errors`,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
     `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
     `examples/fakeshop/test_query/test_decimal_writes_api.py::test_form_decimal_the_database_cannot_hold_is_refused_before_its_uniqueness_check`,
@@ -3537,7 +3539,7 @@ behavior reachable through `/graphql/`, package tests own internals.
     `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_async_write_answers_the_same_errors`);
     and a form `clean()`'s own `OverflowError`, any other exception and a plain form's
     propagating
-    (`tests/forms/test_resolvers.py::test_an_exception_naming_no_unstorable_column_propagates_from_is_valid`,
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_an_exception_a_form_clean_raises_reaches_the_client_as_raised`,
     `tests/forms/test_resolvers.py::test_an_overflow_inside_a_plain_form_s_is_valid_propagates`);
     **the `get_form_kwargs` / `get_form` hook** — a `get_form_kwargs` override leaves the
     generated input class unchanged

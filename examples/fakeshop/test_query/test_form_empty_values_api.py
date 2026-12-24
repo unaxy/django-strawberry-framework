@@ -342,6 +342,38 @@ def test_none_on_a_not_null_number_is_its_null_error(
         )
 
 
+def _branch_key(messages: dict[str, str] | None = None) -> models.Field[Never, object]:
+    """A ``blank=True, null=False`` key to a branch, its errors worded by ``messages``."""
+    return models.ForeignKey(
+        library_models.Branch,
+        on_delete=models.CASCADE,
+        blank=True,
+        related_name="+",
+        error_messages=messages,
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_null_on_a_not_null_foreign_key_is_its_null_error() -> None:
+    """An update clearing a ``blank=True, null=False`` foreign key answers its ``null`` error.
+
+    The error is keyed to the input's ``branchId`` and worded by the column's own
+    ``error_messages``. The stored key is unchanged.
+    """
+    branch = library_models.Branch.objects.create(name="Held")
+    model_class = row_model(branch=_branch_key({"null": "A row needs a branch."}))
+    with model_tables(model_class):
+        payload = _MOUNT.update_row(
+            model_class,
+            row_form(model_class),
+            "sync",
+            {"title": "New", "branchId": None},
+            {"branch_id": saved_pk(branch)},
+        )
+        assert payload == _refused(_error("branchId", "A row needs a branch.", "null"))
+        assert stored_rows(model_class, "title", "branch_id") == [("Old", saved_pk(branch))]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("column", "declared", "sent"),
@@ -794,15 +826,7 @@ def test_an_empty_foreign_key_inside_update_fields_is_its_null_error(update_fiel
     key is unchanged.
     """
     branch = library_models.Branch.objects.create(name="Held")
-    model_class = row_model(
-        branch=models.ForeignKey(
-            library_models.Branch,
-            on_delete=models.CASCADE,
-            blank=True,
-            related_name="+",
-        ),
-        save=_save_updating_only(update_field),
-    )
+    model_class = row_model(branch=_branch_key(), save=_save_updating_only(update_field))
     with model_tables(model_class):
         payload = _MOUNT.update_row(
             model_class,
@@ -1039,6 +1063,88 @@ def test_a_null_a_clean_method_answers_on_a_nullable_checkbox_is_its_answer(
         )
         assert payload == WRITTEN
         assert stored_rows(model_class, "title", "value") == [("New", expected)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "form_attrs",
+        "options",
+        "hooks",
+        "stored",
+        "written",
+    ),
+    [
+        pytest.param(
+            {"clean_value": _clean_to_true},
+            {"fields": "__all__"},
+            {},
+            False,
+            True,
+            id="clean-value",
+        ),
+        pytest.param(
+            {},
+            {"fields": "__all__"},
+            _binding(value=True),
+            False,
+            True,
+            id="hook-binds-value",
+        ),
+        pytest.param(
+            {"value": forms.BooleanField(required=False, disabled=True)},
+            {"fields": "__all__"},
+            {},
+            False,
+            False,
+            id="disabled",
+        ),
+        pytest.param(
+            {"value": forms.BooleanField(required=False)},
+            {"fields": ("title",)},
+            {},
+            True,
+            True,
+            id="outside-meta-fields",
+        ),
+        pytest.param(
+            {"value": forms.BooleanField(required=False)},
+            {"exclude": ("value",)},
+            {},
+            True,
+            True,
+            id="in-meta-exclude",
+        ),
+    ],
+)
+def test_a_null_the_consumer_form_resolves_on_a_not_null_checkbox_is_written(
+    form_attrs: dict[str, object],
+    options: dict[str, object],
+    hooks: dict[str, object],
+    stored: object,
+    written: object,
+) -> None:
+    """An explicit ``null`` the consumer's form resolves is no ``null`` error.
+
+    Only the checkbox's own cleaning of the bound ``None`` is refused. A ``clean_value``
+    answering ``True``, a ``get_form_kwargs`` binding ``True`` in place of the ``null``, a
+    ``disabled`` field (the stored ``False`` cleaned in its place) and a declared field
+    ``Meta.fields`` or ``Meta.exclude`` keeps off the row each write the row, ``value``
+    holding what the form resolved.
+    """
+    model_class = row_model(value=models.BooleanField(default=False))
+    form_meta = type("Meta", (), {"model": model_class, **options})
+    with model_tables(model_class):
+        payload = _MOUNT.update_row(
+            model_class,
+            row_form(model_class, Meta=form_meta, **form_attrs),
+            "sync",
+            {"title": "New", "value": None},
+            {"value": stored},
+            hooks,
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "value") == [("New", written)]
 
 
 @pytest.mark.django_db(transaction=True)

@@ -9,40 +9,33 @@ deadline live in ``examples/fakeshop/test_query/test_form_construction_api.py``;
 ``test_form_empty_values_api.py`` beside it, a field whose widget reads several form-data
 keys in ``test_form_widget_parts_api.py``, and what an update stores for an omitted column
 or a JSON form field in ``test_form_omitted_values_api.py``; omitted relation keys,
-replacement and decode refusals (a hidden Relay many-to-many member and an
-``async def get_queryset`` relation target included) live in
+replacement and decode refusals (a hidden Relay many-to-many member and an ``async def
+get_queryset`` relation target included) live in
 ``examples/fakeshop/test_query/test_form_relation_binding_api.py``. An explicit ``null`` the
 form coerces to a storable value is answered over HTTP by the shipped prefixed item forms
 and ``updateItemViaForm`` in ``test_products_api.py``, and on a required image by a holder
-form in ``test_uploads_api.py``.
+form in ``test_uploads_api.py``, where file clears and disabled file fields live too.
 
 The shipped form surfaces are exercised by ``test_products_api.py``,
 ``test_library_api.py``, ``test_scalars_mutation_api.py`` and
 ``test_uploads_api.py`` under ``examples/fakeshop/test_query/``.
 
 Also kept here because fakeshop has no column or form for them: a field that is no
-model-choice field over a relation column, handed the row's key sent or omitted. A value the
-write alias cannot store is refused before model validation inside ``is_valid()`` converts
-or binds it: a ``clean_<field>``'s value beside a form error collected before it. A decimal
+model-choice field over a relation column, handed the row's key sent or omitted. A decimal
 the database cannot hold lives in
 ``examples/fakeshop/test_query/test_decimal_writes_api.py``. What a consumer's validation
 overrides and form hooks do to a write lives in
-``examples/fakeshop/test_query/test_form_update_hooks_api.py``. An exception ``is_valid()``
-raises propagates: a form ``clean()``'s own ``OverflowError``, any other exception and a
-plain form's.
+``examples/fakeshop/test_query/test_form_update_hooks_api.py``. An ``OverflowError`` a plain
+form's ``is_valid()`` raises propagates.
 """
 
 from __future__ import annotations
 
-import contextlib
-import datetime
 import itertools
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Iterator
 from enum import Enum
-from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, ClassVar, TypeAlias
-from urllib.parse import urlencode
+from typing import TYPE_CHECKING, TypeAlias
 
 import pytest
 import strawberry
@@ -52,16 +45,9 @@ from apps.products import models as product_models
 from apps.products.services import seed_data
 from apps.scalars import models as scalars_models
 from django import forms
-from django.core.exceptions import ValidationError
-from django.core.files.base import File
-from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, models
-from django.db.models.signals import pre_save
-from django.http import QueryDict
-from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from django.utils.datastructures import MultiValueDict
 from django.utils.functional import SimpleLazyObject
 from strawberry import relay
 from strawberry.types import ExecutionResult
@@ -103,14 +89,12 @@ from django_strawberry_framework.utils.typing import call_forwarded
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
-    NULL_IS_PRIVATE_ERROR,
     TEST_ASYNC_RECOURSE,
     AllowAll,
     PingQuery,
     async_identity_hook,
     json_at,
     model_tables,
-    png_bytes,
     saved_pk,
 )
 from tests._info import make_info, unread_info
@@ -174,7 +158,6 @@ def _build_item_form_schema(
     category_get_queryset: object = None,
     item_get_queryset: object = None,
     permission_classes: list[type] | None = None,
-    form_class: type[forms.BaseForm] | None = None,
 ) -> tuple[
     strawberry.Schema,
     tuple[
@@ -209,7 +192,7 @@ def _build_item_form_schema(
         item_body["get_queryset"] = item_get_queryset
     ItemT = type("ItemT", (DjangoType, relay.Node), item_body)
 
-    form_cls = form_class or _item_model_form()
+    form_cls = _item_model_form()
     # Build via ``type(...)`` so the ``Meta`` body can carry the parameterized
     # ``permission_classes`` (a nested ``class Meta:`` body cannot read the
     # enclosing function's parameter name).
@@ -516,412 +499,6 @@ def test_bound_form_validation_preserves_the_construction_hooks_returned_object(
     assert bound is not None
     assert bound is returned_form
     assert bound.cleaned_data == {"keep": "k", "injected": "from-get-form"}
-
-
-# ---------------------------------------------------------------------------
-# partial-update omitted fields
-# ---------------------------------------------------------------------------
-
-
-def _update_media_file_schema(
-    *,
-    disabled: str | None = None,
-) -> tuple[strawberry.Schema, type[DjangoType]]:
-    """Build an ``updateMedia`` ModelForm mutation over every ``MediaSpecimen`` file column.
-
-    ``disabled`` names the one file field (``optional_attachment`` or ``spare_image``) the
-    form declares ``disabled``.
-    """
-
-    class MediaForm(forms.ModelForm[scalars_models.MediaSpecimen]):
-        if disabled == "optional_attachment":
-            optional_attachment = forms.FileField(disabled=True, required=False)
-        if disabled == "spare_image":
-            spare_image = forms.ImageField(disabled=True, required=False)
-
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = (
-                "label",
-                "attachment",
-                "image",
-                "optional_attachment",
-                "spare_image",
-            )
-
-    class MediaT(DjangoType, relay.Node):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("id", "label")
-            primary = True
-
-    assert registry.get(scalars_models.MediaSpecimen) is MediaT
-
-    class UpdateMedia(DjangoModelFormMutation):
-        class Meta:
-            form_class = MediaForm
-            operation = "update"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        update_media = DjangoMutationField(UpdateMedia)
-
-    finalize_django_types()
-    return _schema(Mutation), MediaT
-
-
-def _stored_media_specimen() -> scalars_models.MediaSpecimen:
-    return scalars_models.MediaSpecimen.objects.create(
-        label=_uniq("Spec"),
-        attachment="scalar_media/files/stored.txt",
-        image="scalar_media/images/stored.png",
-        optional_attachment="scalar_media/files/optional.txt",
-        spare_image="scalar_media/images/spare.png",
-    )
-
-
-_UPDATE_MEDIA = (
-    "mutation($id: ID!, $d: MediaFormPartialInput!){ updateMedia(id:$id, data:$d){ "
-    "node{ label } errors{ field codes } } }"
-)
-
-
-@pytest.mark.django_db
-def test_update_explicit_null_on_an_optional_file_clears_it() -> None:
-    """An explicit ``null`` on an optional file field is Django's clear, never "no change".
-
-    The form flavor binds it through ``files=`` as ``False`` (``_file_clears``), which the
-    optional ``FileField`` of the ``blank=True`` column cleans to ``False`` and the model
-    field stores as the empty name. The other stored files are untouched.
-    """
-    schema, media_type = _update_media_file_schema()
-    specimen = _stored_media_specimen()
-    res = schema.execute_sync(
-        _UPDATE_MEDIA,
-        variable_values={
-            "id": global_id_for(media_type, saved_pk(specimen)),
-            "d": {"optionalAttachment": None},
-        },
-    )
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateMedia", "errors") == []
-    specimen.refresh_from_db()
-    assert specimen.optional_attachment.name == ""
-    assert specimen.attachment.name == "scalar_media/files/stored.txt"
-    assert specimen.spare_image.name == "scalar_media/images/spare.png"
-
-
-class _CountingStorage(FileSystemStorage):
-    """A consumer ``FileSystemStorage`` counting its ``size()`` reads and file opens.
-
-    It keeps each file it opens: Django's ``ImageField.to_python`` reads a stored image
-    through the instance's ``FieldFile`` and leaves it open, so the test closes them.
-    """
-
-    sizes: ClassVar[int] = 0
-    opened: ClassVar[list[File[bytes]]] = []
-
-    @override
-    def size(self, name: str) -> int:
-        type(self).sizes += 1
-        return super().size(name)
-
-    @override
-    def open(self, name: str, mode: str = "rb") -> File[bytes]:
-        opened = super().open(name, mode)
-        type(self).opened.append(opened)
-        return opened
-
-
-def _one_pixel_png() -> bytes:
-    """Return a valid one-pixel PNG, so Pillow's open and ``verify()`` accept it."""
-    return png_bytes(1, 1)
-
-
-@pytest.mark.parametrize(
-    (
-        "disabled",
-        "input_key",
-        "stored_name",
-        "content",
-        "opens",
-    ),
-    [
-        pytest.param(
-            "optional_attachment",
-            "optionalAttachment",
-            "scalar_media/files/optional.txt",
-            b"stored",
-            0,
-            id="file",
-        ),
-        pytest.param(
-            "spare_image",
-            "spareImage",
-            "scalar_media/images/spare.png",
-            None,
-            1,
-            id="image",
-        ),
-    ],
-)
-@pytest.mark.django_db
-def test_update_keeps_a_disabled_file_fields_stored_file(
-    tmp_path: Path,
-    disabled: str,
-    input_key: str,
-    stored_name: str,
-    content: bytes | None,
-    opens: int,
-) -> None:
-    """A ``disabled`` file field keeps its stored file, cleaned by Django once per update.
-
-    Django cleans the disabled field's initial, the stored ``FieldFile`` itself, and ignores
-    the explicit ``null`` the input sends for it. Its ``FileField.to_python`` reads the
-    file's ``size()`` (an ``ImageField`` also opens it for Pillow), so the file exists under
-    the storage's location; no restore check cleans it a second time, so the update reads
-    the storage once.
-    """
-    stored = tmp_path / stored_name
-    stored.parent.mkdir(parents=True)
-    _ = stored.write_bytes(_one_pixel_png() if content is None else content)
-    backend = f"{_CountingStorage.__module__}.{_CountingStorage.__qualname__}"
-    storages = {
-        "default": {"BACKEND": backend, "OPTIONS": {"location": str(tmp_path)}},
-        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
-    }
-    schema, media_type = _update_media_file_schema(disabled=disabled)
-    specimen = _stored_media_specimen()
-    _CountingStorage.sizes = 0
-    _CountingStorage.opened = []
-    with override_settings(STORAGES=storages):
-        try:
-            res = schema.execute_sync(
-                _UPDATE_MEDIA,
-                variable_values={
-                    "id": global_id_for(media_type, saved_pk(specimen)),
-                    "d": {"label": "Renamed", input_key: None},
-                },
-            )
-        finally:
-            for opened in _CountingStorage.opened:
-                opened.close()
-        counted = (_CountingStorage.sizes, len(_CountingStorage.opened))
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateMedia", "errors") == []
-    assert counted == (1, opens)
-    specimen.refresh_from_db()
-    assert specimen.label == "Renamed"
-    assert str(read_attr(specimen, disabled)) == stored_name
-    assert specimen.attachment.name == "scalar_media/files/stored.txt"
-
-
-# ---------------------------------------------------------------------------
-# save-time Django ValidationError keying: ModelForm (backing model) vs plain form (form)
-# ---------------------------------------------------------------------------
-
-_ITEM_SAVE_REFUSAL_DISPATCH_UID = "tests.forms.item_save_time_refusal"
-
-
-@contextlib.contextmanager
-def _item_save_refused(error_key: str) -> Generator[None, None, None]:
-    """Refuse every ``Item`` save inside the block with a Django error keyed ``error_key``."""
-
-    def _refuse(**_kwargs: object) -> None:
-        raise ValidationError({error_key: ValidationError("Refused at save.", code="refused")})
-
-    pre_save.connect(
-        _refuse,
-        sender=product_models.Item,
-        weak=False,
-        dispatch_uid=_ITEM_SAVE_REFUSAL_DISPATCH_UID,
-    )
-    try:
-        yield
-    finally:
-        _ = pre_save.disconnect(
-            sender=product_models.Item,
-            dispatch_uid=_ITEM_SAVE_REFUSAL_DISPATCH_UID,
-        )
-
-
-class ItemSubmitForm(forms.Form):
-    """A model-less form whose field names differ from the ``Item`` columns it writes."""
-
-    item_name = forms.CharField()
-    category = forms.ModelChoiceField(queryset=product_models.Category.objects.all())
-
-
-def _save_refusal_schema(flavor: str) -> tuple[strawberry.Schema, str, str, str]:
-    """Build the ``flavor`` mutation writing one ``Item``.
-
-    Returns the schema, the create query, the input name of the ``Item`` name and a
-    ``Category`` GlobalID.
-    """
-    if flavor == "modelform":
-        (
-            schema,
-            (
-                CategoryT,
-                _ItemT,
-                _C,
-                _U,
-            ),
-        ) = _build_item_form_schema()
-        query = (
-            "mutation($d: ItemModelFormInput!){ createItem(data:$d){ "
-            "node{ id } errors{ field messages codes path } } }"
-        )
-        name_input = "name"
-    else:
-        CategoryT = type(
-            "CategoryT",
-            (DjangoType, relay.Node),
-            {
-                "Meta": type(
-                    "Meta",
-                    (),
-                    {"model": product_models.Category, "fields": ("id", "name"), "primary": True},
-                ),
-            },
-        )
-
-        class SubmitItem(DjangoFormMutation):
-            class Meta:
-                form_class = ItemSubmitForm
-                permission_classes = [AllowAll]
-
-            @override
-            def perform_mutate(
-                self,
-                form: forms.BaseForm,
-                info: strawberry.Info[object, object],
-            ) -> None:
-                _ = product_models.Item.objects.create(
-                    name=form.cleaned_data["item_name"],
-                    category=form.cleaned_data["category"],
-                )
-
-        @strawberry.type
-        class Mutation:
-            create_item = DjangoMutationField(SubmitItem)
-
-        finalize_django_types()
-        schema = _schema(Mutation)
-        query = (
-            "mutation($d: ItemSubmitFormInput!){ createItem(data:$d){ "
-            "ok errors{ field messages codes path } } }"
-        )
-        name_input = "itemName"
-    (category,) = categories_from_seed((_uniq("Cat"), False))
-    return schema, query, name_input, global_id_for(CategoryT, saved_pk(category))
-
-
-#: The payload slot a refused write answers, per flavor: no ``node``, or ``ok: false``.
-_FAILED_WRITE_SLOT: dict[str, dict[str, object]] = {
-    "modelform": {"node": None},
-    "plain": {"ok": False},
-}
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    (
-        "flavor",
-        "error_key",
-        "field",
-        "path",
-    ),
-    [
-        pytest.param("modelform", "name", "name", ["name"], id="modelform-model-field"),
-        pytest.param(
-            "modelform",
-            "is_private",
-            "isPrivate",
-            ["isPrivate"],
-            id="modelform-multi-word",
-        ),
-        pytest.param(
-            "modelform",
-            "category",
-            "categoryId",
-            ["categoryId"],
-            id="modelform-relation",
-        ),
-        pytest.param(
-            "modelform",
-            "category_id",
-            "categoryId",
-            ["categoryId"],
-            id="modelform-relation-attname",
-        ),
-        pytest.param("modelform", "code", "code", ["code"], id="modelform-no-such-model-field"),
-        pytest.param(
-            "modelform",
-            "shelves.1.code",
-            "shelves.1.code",
-            ["shelves", "1", "code"],
-            id="modelform-dotted-name-verbatim",
-        ),
-        pytest.param("plain", "item_name", "itemName", ["itemName"], id="plain-form-field"),
-        pytest.param("plain", "category", "categoryId", ["categoryId"], id="plain-form-relation"),
-        pytest.param("plain", "name", "name", ["name"], id="plain-model-field-is-no-form-field"),
-        pytest.param(
-            "plain",
-            "category_id",
-            "category_id",
-            ["category_id"],
-            id="plain-attname-is-no-form-field",
-        ),
-        pytest.param(
-            "plain",
-            "shelves.1.code",
-            "shelves.1.code",
-            ["shelves", "1", "code"],
-            id="plain-dotted-name-verbatim",
-        ),
-    ],
-)
-def test_save_time_django_validation_error_keys_against_the_flavor_field_set(
-    flavor: str,
-    error_key: str,
-    field: str,
-    path: list[str],
-) -> None:
-    """A save-time Django error keys each name against the flavor's one field set.
-
-    A ``pre_save`` receiver refuses the ``Item`` write with one name. The ``ModelForm``
-    reads it as a field of the backing ``Item`` (``save_time_error_key_map``): the
-    relation keys to ``categoryId`` under its name and its ``attname``, and a name
-    ``Item`` lacks keeps it. The model-less ``DjangoFormMutation`` has no model and
-    reads it as a field of its form: ``item_name`` lands on ``itemName``, while the
-    ``Item`` columns ``name`` and ``category_id``, which name no form field, keep their
-    names. On both, a dotted name is kept verbatim (its ``path`` split at the dots),
-    never re-keyed. Nothing is written.
-    """
-    seed_data(0)
-    schema, query, name_input, category_gid = _save_refusal_schema(flavor)
-    with _item_save_refused(error_key):
-        res = schema.execute_sync(
-            query,
-            variable_values={"d": {name_input: "Refused", "categoryId": category_gid}},
-        )
-    assert res.errors is None, res.errors
-    assert res.data == {
-        "createItem": {
-            **_FAILED_WRITE_SLOT[flavor],
-            "errors": [
-                {
-                    "field": field,
-                    "messages": ["Refused at save."],
-                    "codes": ["refused"],
-                    "path": path,
-                },
-            ],
-        },
-    }
-    assert not product_models.Item.objects.filter(name="Refused").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1895,14 +1472,10 @@ def test_decode_form_relation_multi_materializes_before_any_visibility_query() -
 def _blank_choice_schema(
     model_class: type[models.Model],
     fields: tuple[str, ...],
-    *,
-    type_fields: tuple[str, ...] | None = None,
-) -> tuple[strawberry.Schema, str, str]:
-    """A non-Relay primary + create / update ModelForm mutations over ``model_class``.
+) -> tuple[strawberry.Schema, str]:
+    """A non-Relay primary and a create ModelForm mutation over ``model_class``.
 
-    The primary type selects ``type_fields`` (default ``fields``) beside ``id``, so a form
-    may carry a relation whose target has no registered type. Returns the schema and the
-    create / update input type names.
+    Returns the schema and the create input type name.
     """
     form_class = type(
         f"{model_class.__name__}Form",
@@ -1912,13 +1485,7 @@ def _blank_choice_schema(
     type(
         f"{model_class.__name__}T",
         (DjangoType,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {"model": model_class, "fields": ("id", *(type_fields or fields))},
-            ),
-        },
+        {"Meta": type("Meta", (), {"model": model_class, "fields": ("id", *fields)})},
     )
     create = type(
         "CreateRow",
@@ -1931,27 +1498,14 @@ def _blank_choice_schema(
             ),
         },
     )
-    update = type(
-        "UpdateRow",
-        (DjangoModelFormMutation,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {"form_class": form_class, "operation": "update", "permission_classes": []},
-            ),
-        },
-    )
 
     @strawberry.type
     class Mutation:
         create_row = DjangoMutationField(create)
-        update_row = DjangoMutationField(update)
 
     finalize_django_types()
     assert create._input_class is not None
-    assert update._input_class is not None
-    return _schema(Mutation), create._input_class.__name__, update._input_class.__name__
+    return _schema(Mutation), create._input_class.__name__
 
 
 #: The one exception instance the consumer ``save()`` raises, so the test can prove the
@@ -1980,7 +1534,7 @@ def test_a_consumer_save_error_is_the_instance_the_response_error_carries() -> N
             raise _CONSUMER_SAVE_ERROR
 
     with model_tables(FailingRow):
-        schema, create_input, _ = _blank_choice_schema(FailingRow, ("note",))
+        schema, create_input = _blank_choice_schema(FailingRow, ("note",))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
             "result{ id } errors{ field messages codes } } }",
@@ -2053,434 +1607,6 @@ def test_is_unstorable_blank_on_postgres_columns() -> None:
     hstore: models.Field[Never, object] = postgres_fields.HStoreField()
     assert form_resolvers._is_unstorable_blank(array, "") is True
     assert form_resolvers._is_unstorable_blank(hstore, "") is False
-
-
-# ---------------------------------------------------------------------------
-# Save-time ``None`` on a ``null=False`` column (``_unstorable_cleaned_fields``)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.django_db(transaction=True)
-def test_modelform_update_null_on_not_null_foreign_key_is_field_keyed_null_error() -> None:
-    """An update sending ``itemId: null`` on ``ItemHold.item`` is the ``itemId`` ``null`` error.
-
-    ``item`` is ``blank=True, null=False``: the form's optional ``ModelChoiceField``
-    cleans the ``null`` to ``None`` and the forced UPDATE hits ``NOT NULL`` inside
-    ``forced_save_or_field_errors``'s savepoint. The error is keyed through the
-    backing model's ``item`` to the input's ``itemId``, as the model flavor keys the
-    same input, and the stored reference is unchanged. (Fakeshop's live
-    ``createItemHoldViaForm`` pins the create; it has no ``ItemHold`` update form.)
-    """
-    seed_data(1)
-    item = product_models.Item.objects.earliest("pk")
-    hold = product_models.ItemHold.objects.create(reason="reserved", item=item)
-    schema, _, update_input = _blank_choice_schema(
-        product_models.ItemHold,
-        ("reason", "item"),
-        type_fields=("reason",),
-    )
-    res = schema.execute_sync(
-        f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
-        "result{ id } errors{ field messages codes } } }",
-        variable_values={"id": str(saved_pk(hold)), "d": {"itemId": None}},
-    )
-    assert res.errors is None, res.errors
-    assert res.data is not None
-    assert res.data["updateRow"] == {
-        "result": None,
-        "errors": [
-            {"field": "itemId", "messages": ["A hold needs an item."], "codes": ["null"]},
-        ],
-    }
-    assert list(product_models.ItemHold.objects.values_list("item", flat=True)) == [item.pk]
-
-
-def _dotted_prefix_item_form() -> type[forms.ModelForm[product_models.Item]]:
-    """An item form under the prefix ``item`` whose ``add_prefix`` joins with a dot."""
-
-    class DottedPrefixItemForm(_item_model_form()):
-        prefix = "item"
-
-        @override
-        def add_prefix(self, field_name: str) -> str:
-            return f"{self.prefix}.{field_name}" if self.prefix else field_name
-
-    return DottedPrefixItemForm
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("is_private", "errors", "stored"),
-    [(None, [NULL_IS_PRIVATE_ERROR], []), (True, [], [True])],
-    ids=["explicit-null", "value"],
-)
-def test_modelform_create_binds_and_reads_through_the_form_add_prefix(
-    is_private: object,
-    errors: list[dict[str, object]],
-    stored: list[bool],
-) -> None:
-    """A consumer ``add_prefix`` override names the key the package binds and reads.
-
-    The data is re-keyed through the form's own ``add_prefix`` (``item.<name>``, never a
-    hand-built ``item-<name>``), so the form reads every value, and the explicit-``null``
-    check reads the bound ``None`` under the same key: ``isPrivate: null`` is the ``null``
-    error, nothing written; a value is stored.
-    """
-    seed_data(0)
-    catalog_categories = categories_from_seed(("__fixture_category_0__", False))
-    (
-        schema,
-        (
-            CategoryT,
-            _ItemT,
-            _C,
-            _U,
-        ),
-    ) = _build_item_form_schema(form_class=_dotted_prefix_item_form())
-    cat = catalog_categories[0]
-    product_models.Category.objects.filter(pk=cat.pk).update(
-        description="",
-        is_private=False,
-        name=_uniq("Cat"),
-    )
-    cat.refresh_from_db()
-    res = schema.execute_sync(
-        "mutation($d: DottedPrefixItemFormInput!){ createItem(data:$d){ "
-        "node{ id } errors{ field messages codes } } }",
-        variable_values={
-            "d": {
-                "name": "DottedPrefix",
-                "categoryId": global_id_for(CategoryT, saved_pk(cat)),
-                "isPrivate": is_private,
-            },
-        },
-    )
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "createItem", "errors") == errors
-    written = product_models.Item.objects.filter(name="DottedPrefix")
-    assert list(written.values_list("is_private", flat=True)) == stored
-
-
-def _update_prefixed_media_schema(
-    *,
-    own: str,
-    seen: list[dict[str, object]] | None = None,
-) -> tuple[strawberry.Schema, type[DjangoType]]:
-    """Build ``updateMedia`` over a ``MediaSpecimen`` form under the prefix ``m``.
-
-    The mutation's ``get_form_kwargs`` binds its own ``m-<name>`` keyed copy of the
-    mapping ``own`` names (``"data"`` or ``"files"``) and passes the package's other
-    mapping through, so the package re-keys only that one. ``"multivalue"`` binds the
-    bare data as the immutable ``QueryDict`` a form post arrives as and the bare files as
-    a ``MultiValueDict``, both of which the package re-keys into copies. ``"partial"``
-    binds the data keyed ``m-<name>`` beside a bare ``label`` the form never reads, a
-    mapping its builder keyed, which the package leaves as bound. ``"source"`` adds a
-    bare ``source`` key the form's ``clean()`` reads, which is no form field and so stays
-    as bound. ``"kept-files"`` binds its own bare copy of the files and appends it to
-    ``seen``, so a test can read it after the write.
-    """
-
-    class MediaForm(forms.ModelForm[scalars_models.MediaSpecimen]):
-        prefix = "m"
-
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("label", "attachment")
-
-        @override
-        def clean(self) -> dict[str, object] | None:
-            cleaned = super().clean()
-            if own == "source" and self.data.get("source") != "api":
-                raise ValidationError("The source key was not bound as sent.")
-            return cleaned
-
-    class MediaT(DjangoType, relay.Node):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("id", "label")
-            primary = True
-
-    class UpdateMedia(DjangoModelFormMutation):
-        class Meta:
-            form_class = MediaForm
-            operation = "update"
-            permission_classes = [AllowAll]
-
-        @override
-        def get_form_kwargs(
-            self,
-            info: strawberry.Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-        ) -> dict[str, object]:
-            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
-            if own == "multivalue":
-                kwargs["data"] = QueryDict(urlencode(data))
-                kwargs["files"] = MultiValueDict({name: [value] for name, value in files.items()})
-                return kwargs
-            if own == "source":
-                kwargs["data"] = {**data, "source": "api"}
-                return kwargs
-            if own == "kept-files":
-                kept = dict(files)
-                if seen is not None:
-                    seen.append(kept)
-                kwargs["files"] = kept
-                return kwargs
-            if own == "partial":
-                prefixed = {f"m-{name}": value for name, value in data.items()}
-                kwargs["data"] = {"label": "unprefixed", **prefixed}
-                return kwargs
-            bound = data if own == "data" else files
-            kwargs[own] = {f"m-{name}": value for name, value in bound.items()}
-            return kwargs
-
-    @strawberry.type
-    class Mutation:
-        update_media = DjangoMutationField(UpdateMedia)
-
-    finalize_django_types()
-    return _schema(Mutation), MediaT
-
-
-_STORED_ATTACHMENT = "scalar_media/files/stored.txt"
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "own",
-    [
-        "data",
-        "files",
-        "multivalue",
-        "partial",
-        "source",
-    ],
-    ids=[
-        "consumer-data",
-        "consumer-files",
-        "multivalue",
-        "partial",
-        "non-field-key",
-    ],
-)
-@pytest.mark.parametrize(
-    ("change", "errors", "new_label"),
-    [
-        (
-            {"label": "renamed", "attachment": None},
-            [{"field": "attachment", "codes": ["required"]}],
-            None,
-        ),
-        ({"label": "renamed"}, [], "renamed"),
-    ],
-    ids=["explicit-null", "file-omitted"],
-)
-def test_update_under_a_half_rekeyed_prefix_binds_both_mappings(
-    own: str,
-    change: dict[str, object],
-    errors: list[dict[str, object]],
-    new_label: str | None,
-) -> None:
-    """Each of ``data`` / ``files`` is re-keyed on its own, only while it holds no prefixed key.
-
-    A ``get_form_kwargs`` that binds its own prefixed copy of one mapping keeps it as
-    bound, and the package re-keys the other; a bare-keyed immutable ``QueryDict`` and
-    ``MultiValueDict`` are re-keyed into copies, data holding a prefixed key beside a
-    bare one is left as bound, and a key no form field names stays bare beside the
-    re-keyed fields. The form reads both: the explicit
-    ``attachment: null`` on the required file is its ``required`` error, nothing written,
-    and an update omitting the file writes the label and keeps the file.
-    """
-    schema, media_type = _update_prefixed_media_schema(own=own)
-    specimen = _stored_media_specimen()
-    label = specimen.label
-    res = schema.execute_sync(
-        _UPDATE_MEDIA,
-        variable_values={"id": global_id_for(media_type, saved_pk(specimen)), "d": change},
-    )
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateMedia", "errors") == errors
-    specimen.refresh_from_db()
-    assert specimen.label == (new_label or label)
-    assert specimen.attachment.name == _STORED_ATTACHMENT
-
-
-@pytest.mark.django_db
-def test_update_under_a_prefix_never_mutates_the_bound_files_mapping() -> None:
-    """A files ``dict`` the hook binds and keeps a reference to reads unchanged after the write.
-
-    The package re-keys it into a new mapping it binds in its place, so the hook's dict
-    keeps its bare key while the form reads the explicit ``attachment: null`` under the
-    prefix and answers the required file's ``required`` error.
-    """
-    seen: list[dict[str, object]] = []
-    schema, media_type = _update_prefixed_media_schema(own="kept-files", seen=seen)
-    specimen = _stored_media_specimen()
-    res = schema.execute_sync(
-        _UPDATE_MEDIA,
-        variable_values={
-            "id": global_id_for(media_type, saved_pk(specimen)),
-            "d": {"attachment": None},
-        },
-    )
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateMedia", "errors") == [
-        {"field": "attachment", "codes": ["required"]},
-    ]
-    assert seen == [{"attachment": False}]
-
-
-class _CleanedPrivateForm(forms.ModelForm[product_models.Item]):
-    """``clean_is_private`` supplies ``True`` whatever the client sent."""
-
-    class Meta:
-        model = product_models.Item
-        fields = ("name", "category", "is_private")
-
-    def clean_is_private(self) -> bool:
-        return True
-
-
-class _DisabledPrivateForm(forms.ModelForm[product_models.Item]):
-    """A ``disabled`` ``is_private``: the bound value is ignored for the field's initial."""
-
-    is_private = forms.BooleanField(required=False, disabled=True)
-
-    class Meta:
-        model = product_models.Item
-        fields = ("name", "category", "is_private")
-
-
-class _UnwrittenPrivateForm(forms.ModelForm[product_models.Item]):
-    """A declared ``is_private`` that ``Meta.fields`` leaves out of ``construct_instance``."""
-
-    is_private = forms.BooleanField(required=False)
-
-    class Meta:
-        model = product_models.Item
-        fields = ("name", "category")
-
-
-class _ExcludedPrivateForm(forms.ModelForm[product_models.Item]):
-    """A declared ``is_private`` that ``Meta.exclude`` leaves out of ``construct_instance``."""
-
-    is_private = forms.BooleanField(required=False)
-
-    class Meta:
-        model = product_models.Item
-        # ``Meta.exclude`` is the shape under test.
-        exclude = ("is_private", "attachment")  # noqa: DJ006 - Meta.exclude is the shape under test
-
-
-@pytest.mark.parametrize(
-    ("shape", "stored", "written"),
-    [
-        pytest.param("clean_field", False, True, id="clean-field"),
-        pytest.param("get_form_kwargs", False, True, id="get-form-kwargs"),
-        pytest.param("disabled", False, False, id="disabled"),
-        pytest.param("unwritten", True, True, id="unwritten"),
-        pytest.param("excluded", True, True, id="excluded"),
-    ],
-)
-@pytest.mark.django_db(transaction=True)
-def test_modelform_null_the_consumer_form_resolves_is_written(
-    shape: str,
-    stored: object,
-    written: object,
-) -> None:
-    """An explicit ``isPrivate: null`` the consumer's form resolves is no ``null`` error.
-
-    Only the form field's own cleaning of the bound ``None`` is refused. A ``clean_is_private``
-    supplying ``True``, a ``get_form_kwargs`` override binding ``True`` in place of the
-    ``null``, a ``disabled`` field (the bound value ignored for the stored ``False``, the
-    value its own cleaning of the ``null`` would give) and a declared field ``Meta.fields``
-    or ``Meta.exclude`` leaves out of ``construct_instance`` each succeed, the row holding
-    the value the form resolved.
-    """
-    seed_data(1)
-    catalog_categories = categories_from_seed(("__fixture_category_0__", False))
-    catalog_items = items_from_seed(catalog_categories[0], ("__fixture_item_0__", False))
-    product_models.Entry.objects.filter(item__in=catalog_items).delete()
-    chosen_form = {
-        "clean_field": _CleanedPrivateForm,
-        "get_form_kwargs": _item_model_form(),
-        "disabled": _DisabledPrivateForm,
-        "unwritten": _UnwrittenPrivateForm,
-        "excluded": _ExcludedPrivateForm,
-    }[shape]
-
-    # The ``category`` relation input needs the target's registered primary type.
-    type(
-        "CategoryT",
-        (DjangoType, relay.Node),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {"model": product_models.Category, "fields": ("id", "name"), "primary": True},
-            ),
-        },
-    )
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
-
-    class UpdateItem(DjangoModelFormMutation):
-        class Meta:
-            form_class = chosen_form
-            operation = "update"
-            permission_classes = [AllowAll]
-
-        @override
-        def get_form_kwargs(
-            self,
-            info: strawberry.Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-        ) -> dict[str, object]:
-            bound = {**data, "is_private": True} if shape == "get_form_kwargs" else data
-            return super().get_form_kwargs(info, data=bound, files=files, instance=instance)
-
-    @strawberry.type
-    class Mutation:
-        update_item = DjangoMutationField(UpdateItem)
-
-    finalize_django_types()
-    assert UpdateItem._input_class is not None
-    cat = catalog_categories[0]
-    product_models.Category.objects.filter(pk=cat.pk).update(
-        description="",
-        is_private=False,
-        name=_uniq("Cat"),
-    )
-    cat.refresh_from_db()
-    item = catalog_items[0]
-    product_models.Item.objects.filter(pk=item.pk).update(
-        description="",
-        is_private=stored,
-        attachment="",
-        name="Private",
-        category=cat,
-    )
-    item.refresh_from_db()
-    res = _schema(Mutation).execute_sync(
-        f"mutation($id: ID!, $d: {UpdateItem._input_class.__name__}!){{ "
-        "updateItem(id:$id, data:$d){ node{ id } errors{ field codes } } }",
-        variable_values={"id": global_id_for(ItemT, saved_pk(item)), "d": {"isPrivate": None}},
-    )
-    assert res.errors is None, res.errors
-    assert res.data is not None
-    assert res.data["updateItem"]["errors"] == []
-    item.refresh_from_db()
-    assert item.is_private is written
 
 
 # ---------------------------------------------------------------------------
@@ -4054,217 +3180,8 @@ def test_get_form_whose_instance_is_a_row_of_the_model_writes(
 
 
 # ---------------------------------------------------------------------------
-# An update omitting a column keeps its stored value where the form's cleaning rewrote it
+# An exception a plain form's ``is_valid()`` raises
 # ---------------------------------------------------------------------------
-
-_PADDED = "  Padded  "
-
-
-@pytest.mark.parametrize(
-    "stored",
-    [pytest.param(_PADDED, id="padded-text"), pytest.param(None, id="null")],
-)
-@pytest.mark.django_db
-def test_update_sending_a_disabled_text_field_keeps_its_stored_value(stored: str | None) -> None:
-    """A value the input sends for a ``disabled`` field is ignored and the column kept as stored.
-
-    Django cleans the disabled ``CharField``'s initial, the stored value, to its stripped text
-    or, for a stored ``NULL``, its ``""``; the instance gets the stored value back before the
-    save, while ``flag`` is written as sent.
-    """
-
-    class LockedLabelForm(forms.ModelForm[scalars_models.NullableScalarSpecimen]):
-        label = forms.CharField(disabled=True, required=False)
-
-        class Meta:
-            model = scalars_models.NullableScalarSpecimen
-            fields = ("label", "flag")
-
-    class LockedT(DjangoType):
-        class Meta:
-            model = scalars_models.NullableScalarSpecimen
-            fields = ("id", "label", "flag")
-
-    assert registry.get(scalars_models.NullableScalarSpecimen) is LockedT
-
-    class UpdateLocked(DjangoModelFormMutation):
-        class Meta:
-            form_class = LockedLabelForm
-            operation = "update"
-            permission_classes = []
-
-    @strawberry.type
-    class Mutation:
-        update_locked = DjangoMutationField(UpdateLocked)
-
-    finalize_django_types()
-    schema = _schema(Mutation)
-    assert UpdateLocked._input_class is not None
-    row = scalars_models.NullableScalarSpecimen.objects.create(label=stored, flag=False)
-    res = schema.execute_sync(
-        f"mutation($id: ID!, $d: {UpdateLocked._input_class.__name__}!){{ "
-        "updateLocked(id: $id, data: $d){ errors{ field codes } } }",
-        variable_values={"id": str(pk_of(row)), "d": {"label": "sent", "flag": True}},
-    )
-    assert res.errors is None, res.errors
-    assert res.data == {"updateLocked": {"errors": []}}
-    assert list(
-        scalars_models.NullableScalarSpecimen.objects.values_list("label", "flag"),
-    ) == [(stored, True)]
-
-
-# ---------------------------------------------------------------------------
-# A value refused before model validation inside ``is_valid()`` converts or binds it
-# (``_unstorable_values_kept_from_checks``), and exceptions ``is_valid()`` raises
-# ---------------------------------------------------------------------------
-
-#: The aware datetime a hook answers for ``0001-01-01``: its midnight UTC, whose date under
-#: ``America/New_York`` falls in year 0.
-_YEAR_ONE_MIDNIGHT_UTC = datetime.datetime(1, 1, 1, tzinfo=datetime.timezone.utc)
-
-#: The input a ``ScalarSpecimen`` create sends.
-_SPECIMEN_INPUT: dict[str, object] = {
-    "label": "written",
-    "occurredOn": "0001-01-01",
-    "occurredAt": "2021-06-15T09:30:00+00:00",
-    "occurredTime": "09:30:00",
-    "externalId": "12345678-1234-5678-1234-567812345678",
-}
-
-
-class _SpecimenForm(forms.ModelForm[scalars_models.ScalarSpecimen]):
-    class Meta:
-        model = scalars_models.ScalarSpecimen
-        fields = (
-            "label",
-            "occurred_on",
-            "occurred_at",
-            "occurred_time",
-            "external_id",
-        )
-
-
-class _InstantDayForm(_SpecimenForm):
-    """``clean_occurred_on`` answers the aware midnight UTC of ``0001-01-01``."""
-
-    def clean_occurred_on(self) -> datetime.datetime:
-        return _YEAR_ONE_MIDNIGHT_UTC
-
-
-class _RefusedLabelInstantDayForm(_InstantDayForm):
-    """``_InstantDayForm`` whose ``clean_label`` refuses the label first."""
-
-    def clean_label(self) -> str:
-        raise ValidationError("Refused by clean_label().", code="refused")
-
-
-class _OwnOverflowForm(_SpecimenForm):
-    """A form ``clean()`` raising its own ``OverflowError``, naming no column."""
-
-    @override
-    def clean(self) -> dict[str, object] | None:
-        raise OverflowError("the hook's own arithmetic")
-
-
-class _InstantDayValueErrorForm(_InstantDayForm):
-    """A form ``clean()`` setting the instance's ``occurred_on`` to the hook's value, then raising.
-
-    The instance holds a value the database cannot store when the ``ValueError`` is raised.
-    """
-
-    @override
-    def clean(self) -> dict[str, object] | None:
-        self.instance.occurred_on = _YEAR_ONE_MIDNIGHT_UTC
-        raise ValueError("the hook's own failure")
-
-
-def _create_specimen(
-    specimen_form: type[forms.ModelForm[scalars_models.ScalarSpecimen]],
-) -> ExecutionResult:
-    """Run a ``ModelForm`` create over ``specimen_form`` sending ``_SPECIMEN_INPUT``."""
-
-    class ScalarSpecimenT(DjangoType):
-        class Meta:
-            model = scalars_models.ScalarSpecimen
-            fields = ("label", "occurred_on")
-            primary = True
-
-    class CreateSpecimen(DjangoModelFormMutation):
-        class Meta:
-            form_class = specimen_form
-            operation = "create"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_specimen = DjangoMutationField(CreateSpecimen)
-
-    finalize_django_types()
-    del ScalarSpecimenT
-    return _schema(Mutation).execute_sync(
-        f"mutation($d: {specimen_form.__name__}Input!) {{ createSpecimen(data: $d) "
-        "{ result { label } errors { field messages codes } } }",
-        variable_values={"d": _SPECIMEN_INPUT},
-    )
-
-
-@pytest.mark.django_db
-@override_settings(TIME_ZONE="America/New_York")
-def test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors() -> None:
-    """A column the instance cannot store is refused before ``clean_fields()`` converts it.
-
-    ``clean_label`` refuses the label, and ``clean_occurred_on``'s aware midnight UTC of
-    ``0001-01-01``, whose date under ``America/New_York`` falls in year 0, would make
-    ``DateField.to_python`` raise ``OverflowError`` inside ``_post_clean``. The form's own
-    error and ``occurred_on``'s ``invalid`` error are answered together, keyed to the input
-    fields, with nothing written.
-    """
-    result = _create_specimen(_RefusedLabelInstantDayForm)
-
-    assert result.errors is None, result.errors
-    assert result.data == {
-        "createSpecimen": {
-            "result": None,
-            "errors": [
-                {
-                    "field": "label",
-                    "messages": ["Refused by clean_label()."],
-                    "codes": ["refused"],
-                },
-                {
-                    "field": "occurredOn",
-                    "messages": ["Enter a value the database can represent."],
-                    "codes": ["invalid"],
-                },
-            ],
-        },
-    }
-    assert not scalars_models.ScalarSpecimen.objects.exists()
-
-
-@pytest.mark.django_db
-@override_settings(TIME_ZONE="America/New_York")
-@pytest.mark.parametrize(
-    ("form_class", "raised"),
-    [
-        pytest.param(_OwnOverflowForm, OverflowError, id="own-overflow"),
-        pytest.param(_InstantDayValueErrorForm, ValueError, id="another-exception"),
-    ],
-)
-def test_an_exception_naming_no_unstorable_column_propagates_from_is_valid(
-    form_class: type[forms.ModelForm[scalars_models.ScalarSpecimen]],
-    raised: type[Exception],
-) -> None:
-    """An exception ``is_valid()`` raises is the application's and propagates.
-
-    A form ``clean()`` raising its own ``OverflowError`` propagates, and so does any other
-    exception, even when the instance holds a value the database refuses.
-    """
-    result = _create_specimen(form_class)
-
-    assert result.errors is not None
-    assert [type(error.original_error) for error in result.errors] == [raised]
-    assert not scalars_models.ScalarSpecimen.objects.exists()
 
 
 @pytest.mark.django_db
@@ -4298,99 +3215,6 @@ def test_an_overflow_inside_a_plain_form_s_is_valid_propagates() -> None:
 # ---------------------------------------------------------------------------
 # An update disables each field its input omits (``_disable_omitted``)
 # ---------------------------------------------------------------------------
-
-
-def _hooked_media_schema(
-    *,
-    data: Mapping[str, object],
-    files: Mapping[str, object],
-) -> tuple[strawberry.Schema, type[DjangoType]]:
-    """An ``updateMedia`` over ``label`` / ``optional_attachment`` whose hook adds ``data`` / ``files``."""
-
-    class MediaForm(forms.ModelForm[scalars_models.MediaSpecimen]):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("label", "optional_attachment")
-
-    class MediaT(DjangoType, relay.Node):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("id", "label")
-            primary = True
-
-    class UpdateMedia(DjangoModelFormMutation):
-        class Meta:
-            form_class = MediaForm
-            operation = "update"
-            permission_classes = [AllowAll]
-
-        @override
-        def get_form_kwargs(
-            self,
-            info: strawberry.Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-        ) -> dict[str, object]:
-            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
-            kwargs["data"] = {**data, **hook_data}
-            kwargs["files"] = {**files, **hook_files}
-            return kwargs
-
-    hook_data, hook_files = dict(data), dict(files)
-
-    @strawberry.type
-    class Mutation:
-        update_media = DjangoMutationField(UpdateMedia)
-
-    finalize_django_types()
-    return _schema(Mutation), MediaT
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("data", "upload", "written"),
-    [
-        pytest.param({"optional_attachment-clear": "on"}, False, "", id="clear-key"),
-        pytest.param({}, True, "scalar_media/files/hooked.txt", id="hooked-file"),
-    ],
-)
-def test_update_omitting_a_file_field_reads_what_a_hook_binds_for_it(
-    tmp_path: Path,
-    data: dict[str, object],
-    written: str,
-    *,
-    upload: bool,
-) -> None:
-    """An omitted file field is never disabled: a hook's clear key or upload is read.
-
-    ``ClearableFileInput`` reads ``<name>-clear``, so a hook binding it clears the optional
-    file; a hook binding an upload under ``files`` writes it. File fields keep reading the
-    bound form, as Django cleans a disabled one's initial through ``to_python``.
-    """
-    files = {"optional_attachment": SimpleUploadedFile("hooked.txt", b"x")} if upload else {}
-    storages = {
-        "default": {
-            "BACKEND": "django.core.files.storage.FileSystemStorage",
-            "OPTIONS": {"location": str(tmp_path)},
-        },
-        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
-    }
-    schema, media_type = _hooked_media_schema(data=data, files=files)
-    specimen = _stored_media_specimen()
-    with override_settings(STORAGES=storages):
-        res = schema.execute_sync(
-            _UPDATE_MEDIA,
-            variable_values={
-                "id": global_id_for(media_type, saved_pk(specimen)),
-                "d": {"label": "renamed"},
-            },
-        )
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateMedia", "errors") == []
-    specimen.refresh_from_db()
-    assert (specimen.label, specimen.optional_attachment.name) == ("renamed", written)
 
 
 @pytest.mark.django_db

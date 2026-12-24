@@ -243,6 +243,25 @@ def test_an_omitted_text_column_is_kept_unless_consumer_code_sets_another_value(
         assert stored_rows(model_class, "title", "note") == [("New", note)]
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "stored",
+    [pytest.param(_PADDED, id="padded-text"), pytest.param(None, id="null")],
+)
+def test_a_value_sent_for_a_disabled_text_field_keeps_the_stored_value(stored: str | None) -> None:
+    """A ``disabled`` ``CharField`` ignores the value sent and keeps the column as stored.
+
+    Django cleans the stored value in its place, to its stripped text or, for ``NULL``, to
+    ``""``; neither is written, while the ``title`` sent beside it is.
+    """
+    model_class = row_model(note=models.TextField(null=True, blank=True))
+    form_class = row_form(model_class, note=forms.CharField(disabled=True, required=False))
+    with model_tables(model_class):
+        payload = _update(model_class, form_class, {"note": stored}, sent={"note": "sent"})
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "note") == [("New", stored)]
+
+
 def _another_stamp() -> datetime.datetime:
     """An ``initial`` a hook gives as a callable."""
     return _OTHER_STAMP
