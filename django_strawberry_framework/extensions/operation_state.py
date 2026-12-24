@@ -408,6 +408,14 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         schema = getattr(value, "schema", None)
         if issubclass(type(schema), DjangoSchema):
             return
+        # A binding whose state no longer exists - one this context copied from
+        # a runner that has ended - must not shadow the state this assignment
+        # is about to make: clearing it lets reads here fall back to that
+        # state, while a copied context that never runs this setter still
+        # answers for no operation through the dead binding.
+        binding = self._operation_carrier.get()
+        if binding is not None and binding() is None:
+            _ = self._operation_carrier.set(None)
         namespace = self.__dict__
         namespace["_compatibility_state"] = (
             None if value is None else self._new_operation_state(value)
@@ -423,13 +431,17 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
 
         The runner owns the bound state. The extension holds a weak reference
         to it. Instance state lasts until the engine replaces or clears it.
+
+        A binding present in this context always answers, dead or alive: a
+        copied context whose runner has ended reads no state at all, rather
+        than whatever instance state a later operation on another schema
+        left behind. The fallback stands only where no binding was made here.
         """
         binding = self._operation_carrier.get()
         # The carrier is only ever set to a reference to the state this extension's own
         # ``_new_operation_state`` built (``_bind`` over ``_operation_states``).
-        state = None if binding is None else cast("_StateT_co | None", binding())
-        if state is not None:
-            return state
+        if binding is not None:
+            return cast("_StateT_co | None", binding())
         return self.__dict__.get("_compatibility_state")
 
 

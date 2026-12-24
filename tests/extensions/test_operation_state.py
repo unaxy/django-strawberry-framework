@@ -959,6 +959,80 @@ def test_a_django_schema_operation_drops_what_a_raw_schema_left_on_an_extension(
     assert shared.execution_context is None
 
 
+def test_a_copied_binding_whose_runner_is_gone_answers_for_no_operation() -> None:
+    """A copied binding whose state is gone must not fall back to a later operation's state.
+
+    A task created while a ``DjangoSchema`` operation runs carries a copy of
+    its binding. Once that operation's runner is gone, the state it named is
+    gone with it, so the copy answers for no operation - including after the
+    same instance has served a plain ``strawberry.Schema`` operation, whose
+    state sits on the instance for that schema's own reads.
+    """
+    copies: list[contextvars.Context] = []
+
+    class _CopyingProbe(_SilentProbe):
+        """Keep the bindings a task created during the operation inherits."""
+
+        @override
+        def on_operation(self) -> Iterator[None]:
+            copies.append(contextvars.copy_context())
+            yield
+
+    shared = _CopyingProbe()
+    managed = DjangoSchema(query=_Query, extensions=[lambda: shared])
+    assert managed.execute_sync("{ hello }").errors is None
+    copied = copies[0]
+    assert copied.run(lambda: shared.execution_context) is None
+
+    raw = strawberry.Schema(query=_Query, extensions=[lambda: shared])
+    assert raw.execute_sync("{ hello }").errors is None
+    assert shared.execution_context is not None
+
+    gc.collect()
+    assert copied.run(lambda: shared.execution_context) is None
+    assert copied.run(shared._operation_state) is None
+    with pytest.raises(ConfigurationError, match="outside an operation"):
+        copied.run(shared._hook_context)
+
+
+def test_a_plain_operation_in_a_copied_context_answers_from_its_own_assignment() -> None:
+    """A plain operation started in a copied context reads the state its assignment made.
+
+    The copy was taken during a ``DjangoSchema`` operation that has ended, so
+    its binding names a state that no longer exists. A plain
+    ``strawberry.Schema`` operation started there is signalled only by the
+    engine's assignment, and its hooks read the state that assignment made
+    rather than the absence the copied binding would otherwise answer.
+    """
+    copies: list[contextvars.Context] = []
+
+    class _RecordingCopying(_Probe):
+        """Record each hook's context and keep the bindings a child task inherits."""
+
+        @override
+        def on_operation(self) -> Iterator[None]:
+            copies.append(contextvars.copy_context())
+            yield from super().on_operation()
+
+    shared = _RecordingCopying()
+    managed = DjangoSchema(query=_Query, extensions=[lambda: shared])
+    assert managed.execute_sync("{ hello }").errors is None
+    copied = copies[0]
+    gc.collect()
+
+    raw = strawberry.Schema(query=_Query, extensions=[lambda: shared])
+    result = copied.run(lambda: raw.execute_sync("{ hello }"))
+
+    assert result.errors is None
+    plain_seen = [
+        entry for entry in shared.seen if entry is not None and not isinstance(entry, tuple)
+    ]
+    assert plain_seen
+    plain_context = plain_seen[-1]
+    assert isinstance(plain_context, ExecutionContext)
+    assert plain_context.schema is raw
+
+
 # ---------------------------------------------------------------------------
 # The operation's executor mode
 
