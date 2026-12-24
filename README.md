@@ -81,7 +81,7 @@ class CreateItemViaSerializer(SerializerMutation):
 - **N+1 detection.** `DjangoOptimizerExtension(strictness="raise")` turns an unplanned lazy load into an error, so N+1 fails CI instead of surprising production.
 - **Visibility that cascades.** Override `get_queryset` as you already do; `apply_cascade_permissions` pushes it across FK / OneToOne edges with zero extra queries.
 - **Write permissions by default.** Generated mutations deny unless `DjangoModelPermission` (a signed-in user with Django's `add` / `change` / `delete`) or your own class says yes.
-- **Production defaults.** `DjangoSchema` masks unexpected exceptions behind a `correlationId` and enforces an execution resource budget (`ResourcePolicy`: document size, depth, aliases, list rows, uploads), `DjangoGraphQLView` / `AsyncDjangoGraphQLView` cap request bodies, and file output hides the server's filesystem path by default (`Meta.filesystem_path_fields` restores it per field). Build on plain Strawberry's schema or view and you keep none of these.
+- **Production defaults.** `DjangoSchema` masks unexpected exceptions behind a `correlationId` and enforces an execution resource budget (`ResourcePolicy`: document size, depth, aliases, list rows, uploads), `DjangoGraphQLView` / `AsyncDjangoGraphQLView` cap request bodies, and file output hides the server's filesystem path by default (`Meta.filesystem_path_fields` restores it per field). Masking and the operation budget come with `DjangoSchema` and the body cap with the package views, so replacing either with plain Strawberry's drops its protections; the path-free file output and the default row bounds on the package's own lists and connections hold on any schema.
 - **Session auth.** Opt-in `login` / `logout` / `register` mutations and a `current_user` query.
 - **Tooling.** `TestClient` for in-process GraphQL tests, `DjangoDebugExtension` for SQL in `extensions.debug`, django-debug-toolbar integration, and a Channels router for subscriptions.
 
@@ -105,7 +105,7 @@ Benchmarks: [`bench_plan_cache.py`][bench-plan-cache], [`bench_optimizer_walk.py
 | N+1 handling | no bundled optimizer | bundled optimizer | cooperative optimizer that respects your own `select_related` / `prefetch_related` |
 | N+1 detection | none | preventive only | `strictness="raise"` |
 | Filtering | django-filter `FilterSet` | `filter_type` decorated classes | `FilterSet` + `Meta.filterset_class` |
-| Mutations | form and serializer classes | create / update / delete decorators | model, form, and serializer on one `Meta` |
+| Mutations | form and serializer classes | create / update / delete field functions | model, form, and serializer on one `Meta` |
 | Unregistered relation target | silently dropped | `DjangoModelType { pk }` stub | raises at `finalize_django_types()`, naming the field |
 
 Coming from `graphene-django`: your `Meta` stays, `DjangoObjectType` becomes `DjangoType`. Coming from `strawberry-graphql-django`: keep Strawberry, lose the decorators. Coming from DRF: `model` / `fields` / `exclude` / `filterset_class` mean what you think they mean.

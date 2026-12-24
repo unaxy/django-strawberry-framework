@@ -11,9 +11,10 @@ whose ``lookup_expr`` crosses the relation cleans each as the column the crossin
 ``method=`` filter on a relation cleans none.
 A number past an integer column's range, which django-filter's ``NumberFilter`` caps only
 from above (``-1e999999999999999999`` cleans to a decimal whose ``int()`` cannot finish),
-answers from the end it lies past without converting it, on both parents and on every
-generated and declared integer lookup; a fraction short of one past an end keeps the
-truncated value's verdict.
+answers from the end it lies past without converting it, on every generated and declared
+integer comparison under the package's set and on the package's own ``RangeFilter`` and
+``ListFilter`` under a plain django-filter parent; a fraction short of one past an end
+keeps the truncated value's verdict.
 Raw members and bounds over a duration or integer annotation of the queryset handed to the set
 clean as that annotation's output field under both parents, a ``method=`` twin receiving them
 as sent, and a set handed no queryset leaves the path to Django's ``FieldError``.

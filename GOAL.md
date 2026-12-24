@@ -22,7 +22,7 @@
 
 ## What success looks like in your code
 
-At `1.0.0`, a single Django app — call it `astronomy`, one parent model (`Galaxy`) and one child model (`CelestialBody`) — is laid out across seven short files. Nothing is hand-rolled that the package can generate. This app is the acceptance test for the whole project: when it runs as written, the destination is reached. Every symbol below has a [`docs/GLOSSARY.md`][glossary] entry answering "is this shipped today, and what exactly does it do?" (start at its [Index][glossary-index], e.g. [`#filterset`][glossary-filterset]).
+At `1.0.0`, a single Django app — call it `astronomy`, one parent model (`Galaxy`) and one child model (`CelestialBody`) — is laid out across seven short files. Nothing is hand-rolled that the package can generate. This app is the acceptance test for the whole project: when it runs as written, the destination is reached. Every symbol below except the declared-visibility ones (`Rule`, `Field`, `Actor`, `visibility`) has a [`docs/GLOSSARY.md`][glossary] entry answering "is this shipped today, and what exactly does it do?" (start at its [Index][glossary-index], e.g. [`#filterset`][glossary-filterset]).
 
 ```bash
 apps/astronomy/
@@ -489,7 +489,7 @@ An unregistered relation target raises at `finalize_django_types()` here, where 
 
 ### Coming from DRF + `django-filter`
 
-An existing `django_filters.FilterSet` migrates with a one-line parent-class swap: the package's `FilterSet` **is** a `django_filters.filterset.BaseFilterSet` subclass, so its documented `Filter`, `method=` and form-cleaning spellings carry over; behaviour django-filter leaves undefined is refused, not emulated. An existing `ModelSerializer` or `ModelForm` that keeps the contract [`docs/README.md`][docs-readme] states becomes a mutation by naming it in `Meta`, and all three mutation flavors share one `FieldError` envelope.
+An existing `django_filters.FilterSet` migrates with a one-line parent-class swap: the package's `FilterSet` **is** a `django_filters.filterset.BaseFilterSet` subclass, so its documented `Filter`, `method=` and form-cleaning spellings carry over for every filter the schema can publish; one it cannot, such as a `LookupChoiceFilter` or a `NumericRangeFilter`, is refused when the schema is built; behaviour django-filter leaves undefined is refused, not emulated. An existing `ModelSerializer` or `ModelForm` that keeps the contract [`docs/README.md`][docs-readme] states becomes a mutation by naming it in `Meta`, and all three mutation flavors share one `FieldError` envelope.
 
 ```python
 from django_strawberry_framework.filters import FilterSet

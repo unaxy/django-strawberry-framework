@@ -11,7 +11,7 @@ Rejected alternatives and derivations live in the companion
 
 **[Decision 5](#decision-5--default_relation_shape-becomes-connection-a-clean-alpha-break)
 is an intentional alpha break:** the package default for a many-side relation on a
-Relay-Node-shaped type is `"connection"`, so a schema that wants the generated raw list
+Relay-Node-shaped type whose target is also Relay-Node-shaped is `"connection"`, so a schema that wants the generated raw list
 sibling asks for it. The documented API freeze begins at `1.0.0`.
 
 Status: **SHIPPED — all five slices are built and released.**
@@ -1434,7 +1434,7 @@ is in the [rationale][rationale].*
       built, proven by a zero-query assertion. Uploads are the documented exception to
       "before the work": they are charged post-materialization
       ([Goals](#goals) 2).
-- [x] `DEFAULT_RELATION_SHAPE` is `"connection"`; a raw many-side list is an explicit
+- [x] `DEFAULT_RELATION_SHAPE` is `"connection"`; between Relay-Node-shaped types a raw many-side list is an explicit
       `Meta.relation_shapes` opt-in and is row-bounded when opted into.
 - [x] `DjangoListField` carries a required effective bound with a narrowing `max_rows` and
       an explicit trusted widening; a non-positive value fails at construction.

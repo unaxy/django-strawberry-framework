@@ -5,7 +5,7 @@ Thanks for your interest in contributing to `django-strawberry-framework`. The p
 ## Where things live
 
 - **Package layout & test placement** — [`docs/TREE.md`][tree] is the canonical layout reference: upstream tree comparisons, the current on-disk shape, the target shape (each planned row marked "planned by <card id>"), and the test-placement rules across the package and example-project test trees.
-- **Capability catalog** — [`docs/GLOSSARY.md`][glossary] is the source of truth for what's shipped / planned / deferred plus the `0.1.0` / `1.0.0` milestone framing.
+- **Capability catalog** — [`docs/GLOSSARY.md`][glossary] is the source of truth for what's shipped / planned / deferred, with the target version of each planned capability.
 - **Per-card sequencing** — [`KANBAN.md`][kanban] tracks all planned work as `TODO-ALPHA-*`, `TODO-BETA-*`, `TODO-STABLE-*`, `WIP-*`, and `DONE-*` cards with version pins; blocking is not a status but a derived badge on a card with unfinished blockers.
 - **Strategic differentiation roadmap** — [`BACKLOG.md`][backlog] holds post-`1.0.0` items that aren't on the milestone roadmap. Items graduate to `KANBAN.md` cards when scheduled.
 - **In-flight design work** — the one spec being built lives at `docs/spec-<NNN>-<topic>-<0_0_X>.md` (NNN is the 3-digit KANBAN card number; naming and slice mechanics are in [`docs/builder/BUILD.md`][build]). When the next spec is authored, every prior spec moves to [`docs/SPECS/`][specs] and its `-terms.csv` / `-rationale.md` companions to `docs/SPECS/appx/`, so `docs/SPECS/` is the archive and `docs/` holds exactly one spec at a time.
@@ -38,7 +38,7 @@ Coverage runs automatically and the build will fail if total coverage of `django
 The default invocation is parallel (`-n auto --dist loadscope`). For one test:
 
 ```bash
-uv run pytest -n0 tests/test_connection.py::test_name
+uv run pytest -n0 --no-cov tests/test_connection.py::test_name
 ```
 
 Four test trees run under one `pytest.ini`:
@@ -47,7 +47,7 @@ Four test trees run under one `pytest.ini`:
 |---|---|---|
 | `tests/` | the package itself | in-process; fakeshop models are fine as fixtures |
 | `examples/fakeshop/test_query/` | any package line reachable by a real query | live `/graphql/` HTTP through Django's test client; the first place to add a test |
-| `examples/fakeshop/apps/<app>/tests/` | one app's models, admin, services, commands | in-process `schema.execute_sync`; each app owns its package |
+| `examples/fakeshop/apps/<app>/tests/` | one app's models, admin, services, commands | in-process: model methods, admin, services, `call_command`; each app owns its package |
 | `examples/fakeshop/tests/` | project and config only (URLs, settings guard, schema export) | not a package |
 
 Anything a real GraphQL query can reach must be covered from `test_query/`, with the other trees as fallback for lines a query cannot reach. [`examples/fakeshop/test_query/README.md`][test-query-readme] documents the isolation contract between the trees and the schema-reload fixture. `apps.accounts` is schema-only and has no `tests/` package; its coverage lives in the live tier.
@@ -64,7 +64,7 @@ docker compose -f docker-compose.postgres.yml up -d
 FAKESHOP_PG_DSN=postgres://fakeshop:fakeshop@127.0.0.1:5432/fakeshop uv run --group pg pytest
 ```
 
-CI runs the SQLite tiers on every push and pull request, at the exact dependency floor and at latest; the full `django.yml` matrix runs on manual dispatch and weekly. The Postgres workflow (`postgres.yml`) runs on manual dispatch and weekly.
+CI runs the single-database SQLite suite on every push to `main` and every pull request against it, at the exact dependency floor and at latest; the full `django.yml` matrix, the `FAKESHOP_SHARDED=1` cells included, runs on manual dispatch and weekly. The Postgres workflow (`postgres.yml`) runs on manual dispatch and weekly.
 
 ## Linting, formatting, and pre-commit
 
@@ -95,7 +95,7 @@ The hooks in `.pre-commit-config.yaml` run in this order, and CI's lint job runs
 - **check-spec-glossaries** runs `scripts/check_spec_glossary.py` over every spec: each terms CSV row must name a `docs/GLOSSARY.md` heading the spec links, and every terms CSV must belong to a spec.
 - **check-citations** runs after every hook that rewrites a file. Every `path::Symbol` reference in first-party source and on the board must resolve, so a rename means sweeping `::OldName` in the same change. Cite by symbol, never by line number.
 - **ruff-whole-tree** lints and format-checks every file when a commit changes a ruff config, `.gitignore` or `uv.lock`, since the staged Python files say nothing about the rest of the tree.
-- **source-rules** reads every first-party `.py` file for the rules about its text: no optimizer built per operation in an `extensions=` list, no `TODO(spec-NNN ...)` anchor whose card is done, no change history, release number, plan label or spec section number in comments, docstrings and names, and a declared reason above every raw `.post(` in the live tests. It also refuses a file out of place under `docs/SPECS/`. Each finding prints its remedy.
+- **source-rules** reads every first-party `.py` file for the rules about its text: no optimizer built per operation in an `extensions=` list, no `TODO(spec-NNN ...)` anchor whose card is done, no change history, release number, plan label or spec section number in comments, docstrings and names, a declared reason above every raw `.post(` in the live tests, and no test that branches or loops around its claims. It also refuses a file out of place under `docs/SPECS/`. Each finding prints its remedy.
 
 ## The example project and the rendered docs
 
@@ -103,7 +103,7 @@ The hooks in `.pre-commit-config.yaml` run in this order, and CI's lint job runs
 
 `examples/fakeshop/db.sqlite3` is tracked. It carries the seeded catalog rows and the source tables for [`KANBAN.md`][kanban] and [`docs/GLOSSARY.md`][glossary]. Do not reset or regenerate it casually; a board or glossary edit is a database edit.
 
-Three files are rendered, and CI fails if a hand edit makes them disagree with their generator. Edit the source, then re-render:
+Four files are rendered, and CI fails if a hand edit makes them disagree with their generator. Edit the source, then re-render:
 
 | Rendered file | Source | Renderer |
 |---|---|---|

@@ -11,9 +11,9 @@ the leaves included. A declared ``ListFilter`` / ``RangeFilter`` over such a pat
 itself, an alias of the reverse ``children`` relation or a ``year`` of a date annotation
 cleans and compares each value as the queryset does, a served set's own ``filter_queryset``
 annotation included under the sync and the async view, its junk ``FILTER_INVALID`` keyed by
-the leaf or its logical arm; a ``GlobalIDFilter`` over an alias of a typed relation
-decodes and refuses as over that relation, and one over an alias into an untyped model or
-over a key annotation coerces its node id through the related key.
+the leaf or its logical arm; a ``GlobalIDFilter`` over an alias of a relation whose
+target type is no Relay node refuses every id as over that relation, and one over an alias
+into an untyped model or over a key annotation coerces its node id through the related key.
 """
 
 from __future__ import annotations

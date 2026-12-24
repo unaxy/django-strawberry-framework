@@ -6,5 +6,5 @@ cascade visibility, upload inputs, and model/form/serializer mutations.
 
 It is the operational fixture app: services and management commands create users,
 seed/delete catalog rows, and prepare sharded data; non-live tests cover admin and
-tooling, while schema behavior is exercised both in-process and through live GraphQL HTTP.
+tooling, while schema behavior is exercised through live GraphQL HTTP.
 """

@@ -1244,7 +1244,7 @@ It deliberately stays service-free: tests create rows inline so relation behavio
 
 It carries Category, Item, Property, and Entry data plus Faker-backed services, management commands, admin shortcuts, Relay connections, filter/order sidecars, cascade visibility, upload inputs, and model/form/serializer mutations.
 
-It is the operational fixture app: services and management commands create users, seed/delete catalog rows, and prepare sharded data; non-live tests cover admin and tooling, while schema behavior is exercised both in-process and through live GraphQL HTTP.
+It is the operational fixture app: services and management commands create users, seed/delete catalog rows, and prepare sharded data; non-live tests cover admin and tooling, while schema behavior is exercised through live GraphQL HTTP.
 
 Management commands:
 - `manage.py create_users` - Create permission-shaped products test users for admin and API access checks.

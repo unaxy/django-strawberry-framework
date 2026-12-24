@@ -1154,8 +1154,8 @@ So this card fixes the root cause for the **read** half:
    every new request shape is supported in
    [`request_from_info()`][utils-permissions] only (Helper-reuse D-P2).
 2. **Auth *mutations* are out of this card** ([Decision 2](#decision-2--card-scope-boundary-the-transport-router-ships-websocket-auth-semantics-and-fakeshop-asgi-stay-out)):
-   `login` / `logout` / `register` mutate the session through
-   `django.contrib.auth` against an `HttpRequest`, and Channels ships its own
+   `login` / `logout` mutate the session through
+   `django.contrib.auth` against an `HttpRequest` (`register` only writes a row), and Channels ships its own
    async `channels.auth.login()` / `logout()` precisely because those semantics
    differ (session cycling against the scope). Wiring that is real auth-subsystem
    work with its own failure modes: the GLOSSARY [Auth mutations][glossary-auth-mutations]

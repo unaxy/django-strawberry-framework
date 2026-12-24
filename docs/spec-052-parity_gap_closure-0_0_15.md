@@ -1647,7 +1647,8 @@ schema cannot express or an import-time refusal the live schema cannot load.
   (`BigInt!` and `Int`) under both a holder `Meta.fields = "__all__"` type
   and `ShelfType`'s explicit list; a shelf with an empty `topic` reads
   `topicLength: null`; `exact` / `gt` / `lt` / `in` / `range` / `isNull`
-  filter both, flat and through `BookFilter.shelf`; a `codeLength` `in`
+  filter both flat, and `codeLength` `gt` with `topicLength` `lt` filters
+  through `BookFilter.shelf`; a `codeLength` `in`
   member past 64 bits is dropped (all of them: no row) and a `range` bound
   past it applies as `gte` / `lte`, never a raw bind; both order, nulls
   placed as asked; a holder Relay type declaring `code_length:

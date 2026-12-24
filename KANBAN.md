@@ -180,7 +180,7 @@ The six code gaps left by the `0.1.0` parity audit after everything homeable was
 
 #### Why it matters
 
-- The beta line is defined as feature parity with both upstreams. These six are the entire remaining build-side delta after the `0.1.0` parity audit homed everything else: two declarations (`through=` with required extras, which fails every write that links a new target, and `GeneratedField`, which converts through its `output_field`), a whole-schema SDL regression (`help_text`), a duplicate-enum surprise, an error keying that is uniform and pinned, with its `CAMELCASE_ERRORS` disposition row on TODO-BETA-073-0.1.8, and rejections that read as bugs. Closing them before `0.1.0` is what makes the parity claim on TODO-ALPHA-059-0.1.0 true rather than asserted.
+- The beta line is defined as feature parity with both upstreams. These six are the entire build-side delta the `0.1.0` parity audit left after homing everything else: two declarations (`through=` with required extras, which fails every write that links a new target, and `GeneratedField`, which converts through its `output_field`), a whole-schema SDL regression (`help_text`), a duplicate-enum surprise, an error keying that is uniform and pinned, with its `CAMELCASE_ERRORS` disposition row on TODO-BETA-073-0.1.8, and rejections that read as bugs. Closing them before `0.1.0` is what makes the parity claim on TODO-ALPHA-059-0.1.0 true rather than asserted.
 
 #### Dependencies
 
@@ -3038,13 +3038,13 @@ blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoco
 #### Scope
 
 - **Required arguments**: `first: Int`, `after: String`, `last: Int`, `before: String`. Backward pagination (`last`/`before`) is required by the Relay spec.
-- Reverse-FK and M2M relations on those types expose their Connection counterparts
+- Reverse-FK and M2M relations between `relay.Node`-implementing types expose their Connection counterparts
 
 #### Definition of done
 
 - [x] New spec: `docs/SPECS/spec-032-full_relay-0_0_9.md` covering all eight goals above with worked examples and decision rationale.
 - [x] [`DjangoNodeField`](docs/GLOSSARY.md#djangonodefield) and [`DjangoNodesField`](docs/GLOSSARY.md#djangonodesfield) exported from the package public surface; both wired through the registry's GlobalID decode path and the per-type `get_queryset`.
-- [x] Reverse-FK and M2M relations on `relay.Node`-implementing types expose their Connection counterparts; [`Meta.relation_shapes`](docs/GLOSSARY.md#metarelation_shapes) opt-out documented.
+- [x] Reverse-FK and M2M relations between `relay.Node`-implementing types expose their Connection counterparts; [`Meta.relation_shapes`](docs/GLOSSARY.md#metarelation_shapes) opt-out documented.
 - [x] Cursor pagination math passes the package's hand-authored Relay-spec conformance suite (the `first`/`after`/`last`/`before`/`pageInfo` edge cases), against both a root connection and a synthesized relation connection.
 - [x] `Meta.connection = {"total_count": True}` adds a `totalCount` field that runs `qs.count()` on the unpaginated post-filter queryset.
 - [x] Filter / order arguments accepted on Connection fields when the corresponding `*_class` is declared on the type.

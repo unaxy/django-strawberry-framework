@@ -1,12 +1,12 @@
 # Fakeshop tutorial
 
 A Django project that exercises the shipped surface of `django-strawberry-framework`
-end to end, and the tutorial that walks through it. Every declaration below is the real code in
-`examples/fakeshop/`, and every query is lifted from the live test suite in
-[`test_query/`][test-query-readme], so what you paste into GraphiQL is what the
-package is tested against. It is the preliminary shape of the full documentation the
-project will grow into; until then it sits between the pitch in the
-[root `README.md`][readme] and the reference in [`docs/README.md`][docs-readme].
+end to end, and the tutorial that walks through it. The fakeshop declarations below
+come from `examples/fakeshop/`, some of them shortened, and the queries use root fields
+that the live test suite in [`test_query/`][test-query-readme] covers. It is the
+preliminary shape of the full documentation the project will grow into; until then it
+sits between the pitch in the [root `README.md`][readme] and the reference in
+[`docs/README.md`][docs-readme].
 
 How to read it alongside the other files:
 
@@ -63,9 +63,9 @@ need 3.11, and Django refuses to start a project with image fields without it.
 `seed_data` discovers Faker providers and creates one `Category` per provider with
 `Item`, `Property`, and `Entry` rows beneath it. `create_users` creates a set of six
 test users, all with the password `admin`: `staff_1` (`is_staff`), `regular_1` (no
-permissions), and one `view_<model>_1` holder per products model. Both commands are
-idempotent. The shipped `db.sqlite3` already carries a few `library` rows, so the
-first queries below return data immediately.
+permissions), and one `view_<model>_1` holder per catalog model (not `ItemHold`). Both
+commands are idempotent. The shipped `db.sqlite3` already carries a few `library` rows,
+so the first queries below return data immediately.
 
 **`db.sqlite3` is tracked by git.** It carries the board and glossary tables the
 repository's rendered docs are built from, so every user, catalog row, and upload you
@@ -329,8 +329,8 @@ fields are connections, and `seed_data` filled them:
 ```
 
 `relation_shapes = {"books": "both"}` on `GenreType` is the opt-in for a raw list
-beside the connection. A many-side relation on a Relay node renders as a connection
-only, so `genre { books { title } }` and `genre { booksConnection { ... } }`
+beside the connection. By default a many-side relation between two Relay nodes is a
+connection only, so `genre { books { title } }` and `genre { booksConnection { ... } }`
 coexist here because the type asked for both
 ([`Meta.relation_shapes`][glossary-metarelation_shapes]).
 
@@ -391,13 +391,14 @@ class BookOrder(OrderSet):
 
 If you have used django-filter, the `Meta.fields` dict is the one you know. The
 package's [`FilterSet`][glossary-filterset] is a `django_filters` `BaseFilterSet`
-subclass, so an existing filterset migrates with a parent-class swap.
-[`RelatedFilter`][glossary-relatedfilter] and [`RelatedOrder`][glossary-relatedorder]
-traverse relations, and accept a class, an import path string, or an unqualified
-name from the same module for the circular cases. `TitleStartsFilter` is a `CharFilter`
-whose `__init__` stores a `filter` of its own on the instance; reached flat from another
-filter set (`booksTitleStarts` on genres) it runs inside a `BookFilter` over the books the
-viewer can see, as its nested spelling `books: { titleStarts: ... }` does.
+subclass, so an existing filterset whose filters the schema can publish migrates with
+a parent-class swap. [`RelatedFilter`][glossary-relatedfilter] and
+[`RelatedOrder`][glossary-relatedorder] traverse relations, and accept a class, an
+import path string, or an unqualified name from the same module for the circular cases.
+`TitleStartsFilter` is a `CharFilter` whose `__init__` stores a `filter` of its own on
+the instance; reached flat from another filter set (`booksTitleStarts` on genres) it
+runs inside a `BookFilter` over the books the viewer can see, as its nested spelling
+`books: { titleStarts: ... }` does.
 
 `BookType.Meta` bound both sidecars in Part 2, so the arguments are already on
 `allLibraryBooks`:
@@ -468,7 +469,7 @@ class BranchOrder(OrderSet):
 Run `allLibraryBranches(orderBy: [{ name: ASC }]) { name }` while logged out and you
 get that error with its extension code; `orderBy: [{ city: ASC }]` is quiet. The gate
 fires only when the input names the guarded field
-([per-field permission hooks][glossary-per-field-permission-hooks]).
+([visibility and permissions][docs-readme-visibility]).
 
 Reference: [filtering][docs-readme-filtering] and [ordering][docs-readme-ordering] in
 `docs/README.md`. Design records: [spec-027][spec-027], [spec-028][spec-028].
@@ -492,8 +493,9 @@ See it flip. First, logged out:
 ```
 
 No `repair` rows. Now log in as the staff test user through the auth surface (Part 9
-covers it fully). GraphiQL keeps the session cookie, so every query after this one is
-authenticated:
+covers it fully). A login rotates the CSRF token, and GraphiQL reads that token only
+when the page loads, so reload the page after every login. The browser keeps the session
+cookie, so every query after the reload is authenticated:
 
 ```graphql
 mutation {
@@ -512,7 +514,18 @@ mutation {
 }
 ```
 
-Run the book query again and the `repair` rows are back.
+The shipped database has no `repair` book, so give one that status:
+
+```bash
+uv run python examples/fakeshop/manage.py shell -c "
+from apps.library import models
+book = models.Book.objects.last()
+book.circulation_status = 'repair'
+book.save()
+"
+```
+
+Run the book query again: staff see that row, and a logged-out viewer does not.
 
 The `products` app applies the same hook with a cascade. Every non-staff branch
 narrows the queryset and wraps it in `apply_cascade_permissions`, so a visible
@@ -539,13 +552,15 @@ keys, and `ShelfLabelType`'s multi-column `shelf` is an edge the helper cannot w
 so for anyone not staff a visible book on a `secret` shelf stays listed: it orders
 and filters as a book with no shelf, `shelf: { isNull: true }` on
 `allLibraryShelfLabelsFiltered` matches a label on that shelf, and selecting
-`shelf { code }` answers the masked `An unexpected error occurred.` They are the
-acceptance fixtures for what the package answers when a hook does not cascade,
-which is the hook's own contract to keep.
+`shelf { code }` answers a non-null error, masked as `An unexpected error occurred.`
+when `DEBUG` is off. They are the acceptance fixtures for what the package answers when
+a hook does not cascade, which is the hook's own contract to keep.
 
-The hook is enforced at the queryset boundary, not by a list of resolver call sites,
-which is why a consumer-authored resolver or a custom `Prefetch` cannot route around
-it ([visibility boundary][glossary-visibility-boundary]).
+Every call the framework makes to the hook goes through one queryset boundary
+([visibility boundary][glossary-visibility-boundary]), and a custom `Prefetch` onto a
+hooked relation is narrowed by the hook too. A hand-written `strawberry.field` resolver
+is outside that boundary: it must call the type's `get_queryset` itself for the rows it
+returns.
 
 Reference: [visibility and permissions][docs-readme-visibility]. Design records:
 [spec-034][spec-034], [spec-045][spec-045].
@@ -794,8 +809,9 @@ curl -b /tmp/fakeshop.jar -H "X-CSRFToken: $TOKEN" http://127.0.0.1:8000/graphql
 `MediaSpecimenType` is not a Relay node, so the payload carries the row in `result`, and
 `updateMediaSpecimen(id:, data:)` takes the raw pk: leaving `attachment` out keeps the
 stored file, a new upload replaces it, and an explicit `null` on the required column is a
-field error. The `url` in the response is a public URL; the server's
-filesystem path is never on the wire. The package bounds upload bytes through the
+field error. The `url` in the response is a public URL; the server's filesystem path
+stays off the wire unless a type's `Meta.filesystem_path_fields` names the column. The
+package bounds upload bytes through the
 [execution resource policy][glossary-execution-resource-policy]; scanning and content
 rules belong to the deployment ([uploads in the production profile][docs-readme-uploads]).
 
@@ -849,7 +865,7 @@ Walk the session:
 }
 ```
 
-`null` while logged out. Register, which logs the new user in:
+`null` while logged out. Register a new user, which does not log them in:
 
 ```graphql
 mutation {
@@ -872,7 +888,9 @@ mutation {
 ```
 
 Django's password validators run, so a weak password comes back in `errors` with
-structured `codes`. Run `me` again, then:
+structured `codes`. Registering does not log the new user in: run the
+`login` mutation from Part 5 with the new credentials, reload the page, run `me` again,
+then:
 
 ```graphql
 mutation {
@@ -918,7 +936,7 @@ A `GraphQLTestCase` unittest flavor exists as well
 Run fakeshop's own suites from the repository root:
 
 ```bash
-uv run pytest examples/fakeshop
+uv run pytest --no-cov examples/fakeshop
 ```
 
 The tiers, the isolation contract between them, and the sharded and Postgres
@@ -938,9 +956,10 @@ design record, and the aggregation card lists authoring its spec as still open:
 - `Meta.aggregate_class` and [`AggregateSet`][glossary-aggregateset], for per-type
   `count` / `min` / `max` / custom stats over the filtered queryset (spec pending).
 
-The `products` app carries commented-out `Meta` lines for all three, so the day a
-slice ships the demonstration is one uncomment away.
-[`TODAY.md`][today] tracks that list against the canonical app.
+The `products` app carries commented-out `Meta` lines for all three, each to
+uncomment as its slice ships. `fields_class` also needs its commented import and a
+`FieldSet` base in `fields.py`, and `aggregate_class` its commented import and an
+`aggregates.py` module. [`TODAY.md`][today] tracks that list against the canonical app.
 
 ## Reference: the example project
 
@@ -948,7 +967,7 @@ slice ships the demonstration is one uncomment away.
 
 - **`apps.library`**: the acceptance app this tutorial is built on. FK, reverse FK,
   OneToOne, M2M, Relay nodes, keyset cursors, optimizer hints, consumer relation
-  overrides, `FilterSet` / `OrderSet` on every type, root `node` / `nodes` refetch.
+  overrides, `FilterSet` / `OrderSet` on most types, root `node` / `nodes` refetch.
   The publishing surface beneath it carries the shapes a query planner has to
   resolve rather than assume: a relation primary key, a text primary key not named
   `id`, `<word>_<digit>` field and relation names, mixed-case field, key and
@@ -1025,7 +1044,7 @@ holds the add and delete permissions for the rows.
 uv run python examples/fakeshop/manage.py seed_data 50        # 50 items per Faker provider
 uv run python examples/fakeshop/manage.py delete_data 10      # first 10 items (cascading entries)
 uv run python examples/fakeshop/manage.py delete_data all     # every item and entry
-uv run python examples/fakeshop/manage.py delete_data everything  # wipe all four tables
+uv run python examples/fakeshop/manage.py delete_data everything  # wipe the four catalog tables
 uv run python examples/fakeshop/manage.py create_users 3      # 3 sets of 6 test users, password admin
 uv run python examples/fakeshop/manage.py delete_users all    # every non-superuser
 ```
@@ -1109,7 +1128,6 @@ FAKESHOP_PG_DSN=postgres://fakeshop:fakeshop@127.0.0.1:5432/fakeshop uv run pyte
 [glossary-metarelation_shapes]: ../../docs/GLOSSARY.md#metarelation_shapes
 [glossary-metasearch_fields]: ../../docs/GLOSSARY.md#metasearch_fields
 [glossary-multi-database-cooperation]: ../../docs/GLOSSARY.md#multi-database-cooperation
-[glossary-per-field-permission-hooks]: ../../docs/GLOSSARY.md#per-field-permission-hooks
 [glossary-plan-cache]: ../../docs/GLOSSARY.md#plan-cache
 [glossary-relatedfilter]: ../../docs/GLOSSARY.md#relatedfilter
 [glossary-relatedorder]: ../../docs/GLOSSARY.md#relatedorder
