@@ -48,7 +48,7 @@ from django_strawberry_framework.optimizer._context import (
     stashed_strictness,
 )
 from django_strawberry_framework.optimizer.plans import resolver_key, runtime_path_from_info
-from django_strawberry_framework.optimizer.selections import field_node_is_id_only
+from django_strawberry_framework.optimizer.walker import field_node_is_key_only
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.resource_policy import (
     bounded_rows,
@@ -789,7 +789,11 @@ def _make_relation_resolver(
         # relation; a sibling concrete branch of an abstract ancestor selects
         # under the same path without a typename, so the stub serves only
         # when this field node's own selection is id-only as well.
-        if elisions and key in elisions and field_node_is_id_only(info, field_meta.target_pk_name):
+        if (
+            elisions
+            and key in elisions
+            and field_node_is_key_only(getattr(info, "_raw_info", None), field_meta)
+        ):
             # spec-035 Decision 5: ``_build_fk_id_stub`` returns
             # ``_FK_ELISION_UNSAFE`` when the FK column is deferred (a consumer
             # ``.only(...)`` that dropped it) or the target model refuses the

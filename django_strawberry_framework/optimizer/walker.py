@@ -78,6 +78,7 @@ from .selections import (
     RESPONSE_KEY_SIDECAR_TEXTS_ATTR,
     RESPONSE_KEYS_ATTR,
     RUNTIME_PREFIXES_ATTR,
+    ast_to_converted_selections,
     included_field_selections,
     python_arguments,
     response_key,
@@ -584,7 +585,7 @@ def _plan_select_relation(
             pk_is_relation=django_field.related_model is not None
             and django_field.related_model._meta.pk.is_relation,
         )
-        and _selected_scalar_names(sel.selections, django_field.related_model) == {target_pk_name}
+        and _selects_only_target_key(sel.selections, django_field)
     ):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
         return
@@ -1125,6 +1126,35 @@ def _selected_scalar_names(
             return None
         scalar_names.add(python_name)
     return scalar_names
+
+
+def _selects_only_target_key(
+    selections: Sequence[ConvertedSelection],
+    django_field: FieldMeta,
+) -> bool:
+    """Return whether ``selections`` below a relation read its target key and nothing else."""
+    names = _selected_scalar_names(selections, django_field.related_model)
+    return names == {django_field.target_pk_name}
+
+
+def field_node_is_key_only(
+    info: GraphQLResolveInfo[object] | None,
+    django_field: FieldMeta,
+) -> bool:
+    """Return whether the relation ``info`` resolves selects its target key and nothing else.
+
+    A resolver key carries the response path without the type each segment ran on,
+    so an elision one concrete branch of an abstract field published is read by
+    every sibling branch under that path. The forward resolver asks here whether
+    its own field nodes would elide, by the rule the plan elided on
+    (``_selects_only_target_key``). A relation in a validated document always
+    carries a selection set; a resolver called directly, with none, keeps the stub.
+    """
+    if info is None or all(node.selection_set is None for node in info.field_nodes):
+        return True
+    relation = ast_to_converted_selections(info, info.field_nodes)
+    children = [child for node in relation for child in node.selections]
+    return _selects_only_target_key(children, django_field)
 
 
 def _has_custom_id_resolver(

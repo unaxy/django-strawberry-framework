@@ -82,7 +82,10 @@ def _post_write(
     data: Mapping[str, object],
     row: models.Model | None = None,
 ) -> JSONObject:
-    """Send ``data`` through ``mutation``: a create or plain form, or an update of ``row``."""
+    """Send ``data`` through ``mutation``: a create or plain form, or an update of ``row``.
+
+    ``write`` is indented: graphql-core 3.3.1 locates a field that opens a line on the line above.
+    """
 
     @strawberry.type
     class Mutation:
@@ -98,7 +101,7 @@ def _post_write(
     return _MOUNT.payload(
         mutation_schema(Mutation),
         f"mutation({declared}$data: {input_class.__name__}!) {{\n"
-        f"write({located}data: $data) "
+        f" write({located}data: $data) "
         f"{{ {selection} errors {{ field messages codes path }} }} }}",
         variables,
     )
@@ -106,7 +109,7 @@ def _post_write(
 
 def _refused(message: str) -> JSONObject:
     """The whole response of a ``_post_write`` whose request raised ``message``."""
-    location = {"line": 2, "column": 1}
+    location = {"line": 2, "column": 2}
     return {
         "data": None,
         "errors": [{"message": message, "locations": [location], "path": ["write"]}],
