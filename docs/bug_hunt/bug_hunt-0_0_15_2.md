@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 691 done, 9 to do. The CHANGELOG entries filed here moved to
+Progress: 695 done, 5 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4330,24 +4330,28 @@ Progress: 691 done, 9 to do. The CHANGELOG entries filed here moved to
   secondary `type` ids
 - [x] 914. closed, out of scope: the README states that an undeclared leaf over an unscoped hop is Django's to resolve
 - [x] 242. done: the dry-0015 worktree, the tarball and the ref are gone from rio-ubu too, so no machine holds them
+- [x] 1041. fixed, text only: `scripts/check_citations.py`'s docstring and START.md now say the gate refuses a span
+  opening with `::` (or an ellipsis and `::`) and does not check one whose head is no `.py` path, so a method is
+  written `path.py::Class.method`. 15 unchecked citations in spec-027, spec-028, spec-042 and spec-043 are respelled
+  and resolve. No CHANGELOG entry (repo tooling)
+- [x] 1046. ruled from the rules and fixed: spec-029 Decision 3 lets a test module share one module-level optimizer
+  when its schemas take the same configuration and its tests assert no cache counter, which holds in all four modules.
+  No CHANGELOG entry (docs only)
+- [x] 85. kept and stated: a present branch constrains whatever it holds, so `shelves: {}` keeps only the parents with
+  a visible, admitted shelf, and `shelves: null` is an absent branch. README, GLOSSARY `RelatedFilter` and spec-027
+  Decision 8 say so, and the spec sentence and docstring that said the opposite are corrected. Pinned by
+  `examples/fakeshop/test_query/test_library_api.py::test_library_branches_present_empty_shelves_branch_still_constrains_over_http`,
+  which fails when an empty branch is dropped. The planned change of meaning is item 729. No CHANGELOG entry (no
+  behaviour change)
+- [x] 197. ruled from GOAL "Trust boundary" and stated: a `get_queryset` hook returns rows drawn from the `queryset`
+  it is given. The README and GLOSSARY name the per-parent reads that do not narrow the result again, where a hook
+  that starts over from `Model.objects` shows every parent the same rows; a probe confirmed each one, sync and async.
+  No CHANGELOG entry (docs only)
 
 ## To do: found along the way
 
-- [ ] 1041. The `pathless-symbol` refusal (item 1036) catches only spans opening `::` or `…::`; other spans naming a
-  symbol with no resolvable path pass: `` `Class::test_x` ``, `` `pkg.module::Symbol` ``, an ASCII `` `...::build` ``,
-  `` `::build(count)` ``, `` `utils/querysets::_seal_or_defect` `` (no `.py`), and the method half of
-  `` `path.py::Class::method` `` is never checked. Live at `fc25cd32`: spec-043 (two `Class::test` spans), spec-027 and
-  spec-028 (`pkg.module::Symbol` spans), spec-042 (two `path.py::Class::method`). Short basename spellings with several
-  candidate files (spec-036's `test_inputs.py::` respells, six candidates) pass if any candidate defines the name. The
-  module docstring and START say "any other `::Symbol` span ... names no path and fails". Refuse or read these shapes
-  without a new reader, respell the live sites, and pin each. Found by the two-day review
 - [ ] 1045. Decide: `typos` and `zizmor` joined the dev dependency group with lock entries (`dbd1c83a`, `7e055555`);
   AGENTS allows a new dependency only with your consent, and no commit records it. Keep both, or remove them?
-- [ ] 1046. Decide: four modules share one module-level optimizer across several schemas
-  (`examples/fakeshop/test_query/test_debug_extension_api.py`, `test_extension_isolation_api.py`,
-  `tests/extensions/test_operation_state.py`, `tests/test_schema.py`), while spec-029 Decision 3 asks for one optimizer
-  per construction site and the governance row refuses only the bare class and the constructing lambda. Add an
-  exception clause to the Decision, or align those modules (and gate the per-site half)?
 - [ ] 729. Decide: the to-one shape for the relation-quantifier contract change. The ruled part: `{}` constrains nothing
   everywhere and a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every` wrapper (Prisma's shape),
   which retires spec-027's contradictory `apply_async` sentence (a present nested branch is active whatever its inner
@@ -4383,13 +4387,6 @@ Progress: 691 done, 9 to do. The CHANGELOG entries filed here moved to
   G3) that spec-035 Decisions 6/7 defer to BACKLOG `polymorphic_interface_connections`, about 400-800 lines across three
   test trees in all. AGENTS rule 5 bars landing the typed form alone ahead of the bare one. Row 353
   (`relay.py::_stamp_nodes` / `_stamp_node_type`) has landed. Fact-found at `116b57f6` (regraded 2026-12-05)
-- [ ] 85. A nested branch that constrains nothing (`shelves: {}`, `shelves: { condition: { in: null } }`) still keeps only parents
-  with a visible child (`_apply_related_constraints`), at the top level and inside `and` / `or` / `not`; strawberry-django treats
-  it as no condition. Make it the identity, or keep (and state it in spec-027 Decision 8)?
-- [ ] 197. The per-parent visibility paths (`types/resolvers.py::_visible_many_rows`, `_visible_related_object`, relation
-  connections, `resolver=`) never narrow the hook's result to the source's rows, so a hook that ignores its input shows other
-  parents' rows or the wrong to-one object. Decide the contract (narrow at the five seams, with a live row for an
-  input-ignoring hook)
 - [ ] 114. Request-rejection precedence: is the admission-seam rewrite still wanted? It changes only which rejection a
   request past the deadline gets (item 113: `FILTER_INVALID` instead of the deadline rejection), touches about 31 files,
   and D-A / D-B below were never ratified. The design (approved 2026-10-08, all 7 decisions;

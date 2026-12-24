@@ -1269,7 +1269,7 @@ the transport error:**
     a per-call `self.query(..., url="/alt/")` reaches the alternate endpoint
     (`examples/fakeshop/test_query/test_client_api.py::test_per_call_url_routes_to_the_probe_endpoint`)
     — and
-    `GraphQLTestCaseClassAttrEndpointTests::test_class_attr_endpoint_hits_the_real_view`
+    `examples/fakeshop/test_query/test_client_api.py::GraphQLTestCaseClassAttrEndpointTests.test_class_attr_endpoint_hits_the_real_view`
     pins the `GRAPHQL_URL = "/alt/"` rung. Both endpoint rows run against a
     **probe URLconf** that maps `"/alt/"` to the same schema view and stamps a
     marker response header the real `/graphql/` mount does not set, so a
@@ -1287,7 +1287,7 @@ the transport error:**
     `assertResponseHasErrors` fails on a clean response and carries a custom
     `msg` — composed over `unittest.TestCase` against canned `Response`
     objects so the file stays DB-free.
-    `GraphQLTransactionTestCaseSmokeTests::test_one_clean_seeded_query_round_trips`
+    `examples/fakeshop/test_query/test_client_api.py::GraphQLTransactionTestCaseSmokeTests.test_one_clean_seeded_query_round_trips`
     proves the second concrete combination is wired.
 
 **Surface guards (package-tier, DB-free):**

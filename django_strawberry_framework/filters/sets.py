@@ -7220,8 +7220,8 @@ class FilterSet(
         (``_named_flat_copies``, ``_leaf_absent``), so the pre-pass sees exactly
         the leaves the form runs as supplied. It runs before any form exists, so a
         named ordinary value the filter then skips (an empty string) costs one
-        awaited ``get_queryset`` and constrains nothing, as a present-but-empty
-        nested branch does. An unresolved annotation with a complete field waits
+        awaited ``get_queryset`` and constrains nothing, unlike a present-but-empty
+        nested branch. An unresolved annotation with a complete field waits
         for the postclean bind phase instead. A leaf the form data does not name (absent, or a range
         naming no bound) costs this pass nothing: once the form has cleaned it,
         ``apply_async`` awaits its hops only when its filter acts on the absent

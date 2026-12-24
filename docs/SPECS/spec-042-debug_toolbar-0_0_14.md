@@ -1681,8 +1681,8 @@ header is present and equals `len(response.content)` after the mutation.
     stamping `MIDDLEWARE`, asserts the HTML row carries no bridge script and no
     `debugToolbar`, the JSON row carries its `data` and no `debugToolbar`, and the
     response still carries the stamped encoding
-    (`TestToolbarPresent::test_an_encoded_graphiql_html_response_gets_no_package_append`,
-    `TestToolbarPresent::test_an_encoded_operation_json_response_gets_no_package_injection`).
+    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_an_encoded_graphiql_html_response_gets_no_package_append`,
+    `examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_an_encoded_operation_json_response_gets_no_package_injection`).
 
 **Package tier — toolbar-absent** (the shared `tests/_soft_dependency.py` eviction +
 two-sided restore with a `sys.modules["debug_toolbar"] = None` importlib sentinel; a
@@ -1781,7 +1781,7 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     expose properties, so the callable arm is package-only. The **non-object-body
     bail** is live: a batched operation on a holder mount with batching enabled
     answers a JSON array, which passes through with no `debugToolbar` member
-    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_batched_array_response_is_passed_through_without_a_payload`).
+    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_batched_array_response_is_passed_through_without_a_payload`).
 
 14a. **`process_view` non-class `view_class` guard.** Call `process_view` with a
     `view_func` whose `view_class` attribute is the string `"not-a-class"` and assert
@@ -1799,10 +1799,10 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     whose bytes do not decode under the declared charset (`b"\xff"`), or that nests
     a million levels deep, served through the toolbar chain; each response keeps
     its body and `Content-Length`
-    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_declared_json_body_that_does_not_decode_is_not_rewritten`).
+    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_declared_json_body_that_does_not_decode_is_not_rewritten`).
     The same view answering an object the test thread decodes but cannot
     re-encode (its depth measured on that thread) keeps its body too
-    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_body_the_thread_decodes_but_cannot_re_encode_is_not_rewritten`;
+    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_body_the_thread_decodes_but_cannot_re_encode_is_not_rewritten`;
     skipped where the interpreter's decoder nests no deeper than its encoder).
     This is the rest of the
     response-shape family Test 14's non-object case starts, and it is parametrized
@@ -1868,7 +1868,7 @@ main branches (HTML — Test 1; JSON — Tests 3/5), the header-present
 (Test 8a), the non-GraphiQL HTML and untagged-JSON early-outs (Tests 7, 8), the
 pass-through of a tagged response that is neither a 200 HTML page nor
 `application/json`
-(`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_plain_text_graphql_error_is_left_unchanged`),
+(`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_plain_text_graphql_error_is_left_unchanged`),
 the introspection skip (Test 4), the `operationName` except-branch (Test 5), the
 `TemplatesPanel` skip and both `has_content` outcomes (Test 3), and the panel-route
 round trip (Test 6); Test 2 pins the inert-under-`DEBUG=False` direction. Reached by

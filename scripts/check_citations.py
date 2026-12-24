@@ -75,9 +75,9 @@ pinpoint is an ``unread-head``. In first-party ``.py`` no code-span head is
 read. A quote a read head opens and leaves open at its line end is a
 ``wrapped-pinpoint`` finding.
 
-In every gated source a code span naming a symbol with no path in its text
-(`` `::Symbol` ``, the same after an ellipsis or with ``()``, in a reference link
-or not; ``PATHLESS_SYMBOL_RE``) leaves its file to the reader, so the symbol is
+In every gated source a code span opening with its ``::``, or with an ellipsis and
+``::`` (`` `::Symbol` ``, the same with ``()``, in a reference link or not;
+``PATHLESS_SYMBOL_RE``), leaves its file to the reader, so the symbol is
 never checked and ``--cited-by`` never finds it: it fails as ``pathless-symbol``
 unless it is the symbol half of a citation the gate reads (a ``.py`` path ending
 the line above it, an absolute one included and then skipped like an upstream
@@ -89,7 +89,10 @@ read head). Restate it as `` `path::Symbol` `` (in a link
 double-backtick example) and a span that names no symbol (``::integer[]``, a bare
 ``::``) are not refused; a cast naming one bare type is refused alone
 (`` `::text` ``) and passes with its operand (`` `%s::jsonb` ``);
-``path::QualifiedName`` names the form and is no citation.
+``path::QualifiedName`` names the form and is no citation. A span with a head the
+gate cannot read as a ``.py`` path (``Class::test_x``, ``pkg.module::Symbol``) is
+neither refused nor checked, and of ``path.py::Class::method`` only ``Class`` is
+checked: write ``path.py::Class.method``.
 
 Two corpora, deliberately different strictness:
 
@@ -299,8 +302,8 @@ CODE_SPAN_SUBSTRING_RE = re.compile(_CODE_SPAN_HEAD + _PINPOINT_QUOTE)
 # Group 2 is the path, 3 a symbol inside the path span (`` `widgets.py::build` `::gone` ``,
 # whose `::gone` is then read by no citation and fails as pathless), 4 the symbol.
 CODE_SPAN_SYMBOL_RE = re.compile(_CODE_SPAN_PATH + _SYMBOL_SPAN)
-# A code span naming a symbol with no path in its text: `` `::Symbol` ``, the same
-# after an ellipsis (a path cut short) or with ``()``, in a reference link or not.
+# A code span opening with its `::`: `` `::Symbol` ``, the same after an ellipsis (a
+# path cut short) or with ``()``, in a reference link or not.
 # A span is one or two backticks closed by a run of the same length; any other span
 # matches with group 2 empty and is passed over whole, so a span quoted inside a
 # longer one (a double-backtick example) is never read as its own.

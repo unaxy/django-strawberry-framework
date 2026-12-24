@@ -5550,7 +5550,7 @@ def test_library_branches_filter_respects_related_queryset_boundary_on_parent() 
     ]
 
 
-_BRANCHES_BY_SHELF_HOME_BRANCHES = """
+_BRANCHES_BY_FILTER = """
 query ($filter: BranchFilterInputType) {
   allLibraryBranches(filter: $filter) { name }
 }
@@ -5586,7 +5586,7 @@ def test_library_branches_shelves_queryset_bounds_a_distinct_model_choice_leaf_o
 
     with CaptureQueriesContext(connection) as captured:
         _assert_graphql_data(
-            _BRANCHES_BY_SHELF_HOME_BRANCHES,
+            _BRANCHES_BY_FILTER,
             {"allLibraryBranches": [{"name": name} for name in expected]},
             variables={"filter": filter_input},
         )
@@ -5597,6 +5597,60 @@ def test_library_branches_shelves_queryset_bounds_a_distinct_model_choice_leaf_o
         "library_branch": 2,
         "library_shelf": 0,
     }, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("filter_input", "expected"),
+    [
+        pytest.param({"shelves": dict[str, object]()}, ["Admitted"], id="empty"),
+        pytest.param({"shelves": {"code": None}}, ["Admitted"], id="null-leaf"),
+        pytest.param({"and": [{"shelves": dict[str, object]()}]}, ["Admitted"], id="and-arm"),
+        pytest.param(
+            {"or": [{"shelves": dict[str, object]()}, {"name": {"exact": "Shelfless"}}]},
+            ["Admitted", "Shelfless"],
+            id="or-arm",
+        ),
+        pytest.param(
+            {"not": {"shelves": dict[str, object]()}},
+            ["Shelfless", "Hidden", "Outside"],
+            id="not-arm",
+        ),
+        pytest.param(
+            {"shelves": None},
+            [
+                "Admitted",
+                "Shelfless",
+                "Hidden",
+                "Outside",
+            ],
+            id="null-branch",
+        ),
+    ],
+)
+def test_library_branches_present_empty_shelves_branch_still_constrains_over_http(
+    filter_input: dict[str, object],
+    expected: list[str],
+) -> None:
+    """A present ``shelves`` branch keeps only branches with an admitted shelf, whatever it holds.
+
+    ``BranchFilter.shelves`` admits ``permanent collection`` shelves alone, so neither a
+    ``secret`` shelf, which ``ShelfType`` hides too, nor a ``seasonal`` one keeps its
+    branch. A ``null`` branch is absent and keeps every branch.
+    """
+    admitted = models.Branch.objects.create(name="Admitted")
+    _ = models.Branch.objects.create(name="Shelfless")
+    hidden = models.Branch.objects.create(name="Hidden")
+    outside = models.Branch.objects.create(name="Outside")
+    _ = models.Shelf.objects.create(code="A-1", topic="permanent collection", branch=admitted)
+    _ = models.Shelf.objects.create(code="H-1", topic="secret", branch=hidden)
+    _ = models.Shelf.objects.create(code="O-1", topic="seasonal", branch=outside)
+
+    _assert_graphql_data(
+        _BRANCHES_BY_FILTER,
+        {"allLibraryBranches": [{"name": name} for name in expected]},
+        variables={"filter": filter_input},
+    )
 
 
 @pytest.mark.django_db
