@@ -1006,19 +1006,24 @@ a factory ignoring its input and returning `Loan.objects.all()` re-widens
 what the target's `get_queryset` hid (privilege escalation), and no seal —
 integrity, model, routing — can prove a returned queryset is a subset of
 its input. Predicate composition removes the entire class: the framework
-only ever *filters* the visibility-scoped queryset it already holds. Four plan-time consumers flow through that one builder — the
-plain `Prefetch` (`walker.py::_plan_prefetch_relation`), the
+only ever *filters* the visibility-scoped queryset it already holds. Four
+plan-time consumers flow through that one builder. Two do so for every
+target: the plain `Prefetch` (`walker.py::_plan_prefetch_relation`) and the
 nested-connection window (`nested_planner.py`'s injected
-`build_child_queryset` callable), a hinted `Prefetch` onto a target with a
-`get_queryset` of its own (`walker.py::_scoped_hint_prefetch`) and the seal
-over a consumer `Prefetch` (`walker.py::_record_prefetch_seal`) — so
-composing there covers those four. A hinted `Prefetch` onto a target with no
-`get_queryset` of its own is installed outside the builder (as given, except
-that a combined queryset is rewritten as its primary-key set or refused), so
-the no-fail-open rule below binds it separately. The
-composed child queryset lands in the ordinary accessor-keyed `Prefetch` the
-walker already emits — **no reserved `to_attr` for plain relations**: the
-generated resolver reads `_prefetched_objects_cache` under the relation's
+`build_child_queryset` callable). Two do so only when the target type has a
+`get_queryset` of its own: a hinted `Prefetch`
+(`walker.py::_scoped_hint_prefetch`) and the seal over a consumer `Prefetch`
+(`walker.py::_record_prefetch_seal`). Composing in the builder therefore
+covers the first two on every scoped edge, and a hinted `Prefetch` onto a
+target with that hook. No scoped edge relies on the seal: a consumer prefetch
+over an edge-scoped accessor is refused, as the no-fail-open list below
+states. A hinted `Prefetch` onto a target with no `get_queryset` of its own
+is installed outside the builder (as given, except that a combined queryset
+is rewritten as its primary-key set or refused), so composing in the builder
+does not reach it; how it meets the no-fail-open rule is undecided (Risks and
+open questions). The composed child queryset lands in the ordinary
+accessor-keyed `Prefetch` the walker already emits — **no reserved `to_attr`
+for plain relations**: the generated resolver reads `_prefetched_objects_cache` under the relation's
 prefetch-cache name, and
 `optimizer/walker.py::_apply_hint` already rejects `to_attr` prefetches on
 generated relations because rows landed there are invisibly bypassed by
@@ -1528,6 +1533,13 @@ version triplet stay untouched (Decision 10).
   (cache-scope keys, per-edge strictness), the mapping outgrows a dict. The
   sidecar-class fallback in Decision 11 is the escape hatch; adding it later
   is compatible.
+- **Hinted `Prefetch` onto a scoped edge whose target has no `get_queryset`.**
+  `OptimizerHint.prefetch(...)` installs that queryset outside
+  `_build_child_queryset`, so the edge scope composed there never narrows it,
+  and serving it as given would break Decision 7's no-fail-open rule. Two
+  answers keep the rule: compose the edge scope over the hinted queryset, or
+  refuse the hint on a scoped edge with a typed error. Neither is chosen, and
+  the `Meta.edge_scopes` slice needs one before it ships.
 - **Fixture collision with card 062.** Card 062's spec plans
   `LoanType.Meta.search_fields`, searched through the existing
   acceptance-only `allLibraryLoansConnection` (a
