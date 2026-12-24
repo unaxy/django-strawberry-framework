@@ -459,10 +459,14 @@ def pair(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def test_on_joins_stderr_unless_told_to_leave_it_out(pair: Path) -> None:
-    assert (pair / "a").is_dir()
+@pytest.mark.usefixtures("pair")
+def test_on_joins_stderr_after_stdout() -> None:
     warning = "warning: this host greets every session"
     assert fleet_setup.on("a", "echo out") == (0, f"out\n{warning}")
+
+
+@pytest.mark.usefixtures("pair")
+def test_on_told_to_leave_stderr_out_returns_stdout_alone() -> None:
     assert fleet_setup.on("a", "echo out", stderr=False) == (0, "out")
 
 

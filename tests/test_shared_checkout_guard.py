@@ -157,7 +157,10 @@ def test_a_file_left_loose_in_the_home_folder_is_refused(home: Path, relative: s
     reason = guard.edit_refusal(_edit(home / relative), _AGENTLESS)
     assert reason is not None
     assert ".work/evidence/<stem>/" in reason
-    assert guard.edit_refusal(_edit(home / relative), {guard.EDIT_OVERRIDE_ENV: "1"}) is None
+
+
+def test_the_override_allows_a_file_loose_in_the_home_folder(home: Path) -> None:
+    assert guard.edit_refusal(_edit(home / "notes.md"), {guard.EDIT_OVERRIDE_ENV: "1"}) is None
 
 
 @pytest.mark.parametrize(

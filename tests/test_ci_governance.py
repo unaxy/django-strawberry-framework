@@ -436,48 +436,46 @@ def _planted(
     ("body", "expected"),
     [
         # optimizer-extensions
-        (
+        pytest.param(
             f"extensions = [Debug, {_OPTIMIZER}]\n",
             [f"1: [optimizer-extensions] bare class in a sequence: {_OPTIMIZER}"],
+            id="bare-class-in-a-list",
         ),
-        (
+        pytest.param(
             f"def f() -> tuple[int, {_OPTIMIZER}]:\n    return (dsf.{_OPTIMIZER},)\n",
             [f"2: [optimizer-extensions] bare class in a sequence: dsf.{_OPTIMIZER}"],
+            id="dotted-class-in-a-tuple-beside-a-type-argument",
         ),
-        (
+        pytest.param(
             f"from dsf import {_OPTIMIZER} as Opt\nextensions = [Opt, lambda: Opt()]\n",
             [
                 "2: [optimizer-extensions] bare class in a sequence: Opt",
                 "2: [optimizer-extensions] constructing lambda: Opt()",
             ],
+            id="import-alias-bare-and-in-a-lambda",
         ),
-        (
+        pytest.param(
             f"extensions = [lambda: dsf.My{_OPTIMIZER}(strict=1)] if on else []\n",
             [
                 f"1: [optimizer-extensions] constructing lambda: dsf.My{_OPTIMIZER}(strict=1)",
             ],
-        ),
-        (
-            (
-                f"ext = {_OPTIMIZER}()\nextensions = [ext, lambda: ext, Debug, lambda: Debug()]\n"
-                f"class Sub({_OPTIMIZER}): ...\n{_OPTIMIZER}.check_schema(schema)\n"
-                f"kinds: dict[str, tuple[dsf.{_OPTIMIZER}, int]] = {{}}\n"
-            ),
-            [],
+            id="dotted-lambda-in-a-conditional",
         ),
         # staged-anchor
-        (
+        pytest.param(
             f"# {_ANCHOR}028): x\n# {_LOWER_ANCHOR}028 slice 1): x\n",
             [
                 f"1: [staged-anchor] {_ANCHOR}028): card DONE-028-0.0.8 is done",
                 f"2: [staged-anchor] {_LOWER_ANCHOR}028 slice 1): card DONE-028-0.0.8 is done",
             ],
+            id="anchor-of-a-done-card",
         ),
-        (
+        pytest.param(
             f"# {_ANCHOR}030 Slice 1): x\n",
             [f"1: [staged-anchor] {_ANCHOR}030 Slice 1): no card 030 is on the board"],
+            id="anchor-with-no-card",
         ),
-        (
+        pytest.param(
             f"# {_ANCHOR}999): x\n",
             [
                 (
@@ -485,16 +483,28 @@ def _planted(
                     "docs/SPECS/spec-999-*.md exists"
                 ),
             ],
+            id="anchor-with-no-spec",
         ),
-        (f"# {_ANCHOR}029 Slice 1): x\n", []),
         # provenance, and what every text rule reads
         *(
-            (f"VALUE = 1\n# it {phrase} x\n", _refused("2: [provenance] comment", phrase))
+            pytest.param(
+                f"VALUE = 1\n# it {phrase} x\n",
+                _refused("2: [provenance] comment", phrase),
+                id=f"provenance-{phrase}",
+            )
             for phrase in _PHRASES.split("|")
         ),
-        ("# exactly as\n# before\n", _refused("1: [provenance] comment", "exactly as\nbefore")),
-        ("def test_used_to_run(): ...\n", _refused("1: [provenance] name", "used to")),
-        (
+        pytest.param(
+            "# exactly as\n# before\n",
+            _refused("1: [provenance] comment", "exactly as\nbefore"),
+            id="provenance-wrapped-comment",
+        ),
+        pytest.param(
+            "def test_used_to_run(): ...\n",
+            _refused("1: [provenance] name", "used to"),
+            id="provenance-name",
+        ),
+        pytest.param(
             (
                 'class A:\n    """A.\n\n    It is exactly as\n    before.\n    """\n    B = 1\n'
                 '    """formerly"""\n    if B:\n        f"""{B} previously"""\n'
@@ -504,88 +514,93 @@ def _planted(
                 "8: [provenance] docstring: 'formerly'",
                 "10: [provenance] docstring: 'previously'",
             ],
-        ),
-        (
-            (
-                "MESSAGE = 'it used to run'\n# reused token; unused token; pre-1.10; pre-2024\n"
-                "# exactly as\n\n# before\nVALUE = 1  # exactly as\n# before\nf'it used {VALUE} to'\n"
-            ),
-            [],
+            id="provenance-string-statements",
         ),
         # release
-        (
+        pytest.param(
             "# since 0.0.9.\n# DONE-033-0.0.9 and TODO-BETA-059-9.0.1\n",
             [
                 "1: [release] comment: '0.0.9'",
                 "2: [release] comment: 'DONE-033-0.0.9'",
                 "2: [release] comment: 'TODO-BETA-059-9.0.1'",
             ],
+            id="release-and-card-ids",
         ),
-        ("def test_0_0_9_default(): ...\n", _refused("1: [release] name", "0 0 9")),
-        (
-            (
-                "# upstream 0.322.2; 127.0.0.1 and 10.0.0.1; spec-032-full_relay-0_0_9.md\n"
-                "# a later 9.0.1; a four-part 0.0.8.4\nFIXTURE = '0.0.8'\n"
-            ),
-            [],
+        pytest.param(
+            "def test_0_0_9_default(): ...\n",
+            _refused("1: [release] name", "0 0 9"),
+            id="release-name",
         ),
         # plan-label
-        (
+        pytest.param(
             "# B1-B8 O6 G3 D17 P1 R12 A12 C3 D-N1 D-P2 AR-H3 AR-M12 `B2` ``AR-H4``\n",
             _refused(
                 "1: [plan-label] comment",
                 "B1|B8|O6|G3|D17|P1|R12|A12|C3|D-N1|D-P2|AR-H3|AR-M12|B2|AR-H4",
             ),
+            id="plan-label-comment",
         ),
-        (
+        pytest.param(
             "# D-\n# N1 and AR-\n# M6\n",
             ["1: [plan-label] comment: 'D-\\nN1'", "2: [plan-label] comment: 'AR-\\nM6'"],
+            id="plan-label-wrapped-at-its-hyphen",
         ),
-        ("def test_o6_d_n1_ar_h3(): ...\n", _refused("1: [plan-label] name", "o6|d n1|ar h3")),
-        (
+        pytest.param(
+            "def test_o6_d_n1_ar_h3(): ...\n",
+            _refused("1: [plan-label] name", "o6|d n1|ar h3"),
+            id="plan-label-name",
+        ),
+        pytest.param(
             "class TestB8Diff: ...\nclass TestDN1Rule: ...\nclass TestARM4Undo: ...\n",
             [
                 "1: [plan-label] name: 'B8'",
                 "2: [plan-label] name: 'DN1'",
                 "3: [plan-label] name: 'ARM4'",
             ],
-        ),
-        (
-            (
-                '# ``"A1"``, `"G1"`, ``B3 rows`` and the bytes ``C3 A9`` quote values\n'
-                "# B9, O7, G4, AB1, B1a, U+D800, P100, R100, A100, AR-H100, D-4, WD3, TR002, S3\n"
-                "# 1.4.15-R8339.1, Qm9va1R5cGU6MQ==, a seed b2, r1 or a -r2 copy, spec-035 Decision 3\n"
-                "class O2OField: ...\nclass P2PLink: ...\nDESK = 'D1'\n"
-            ),
-            [],
+            id="plan-label-camel-case-class",
         ),
         # spec-ordinal
-        (
+        pytest.param(
             "# DoD-4, DoD (2), DoD #4, D.o.D. item 5, the `Definition of done` item 4\n",
             _refused(
                 "1: [spec-ordinal] comment",
                 "DoD-4|DoD (2|DoD #4|D.o.D. item 5|Definition of done` item 4",
             ),
+            id="definition-of-done-item",
         ),
-        (
+        pytest.param(
             "# Goal 4, Goal: 2, Goals item 3, Non-goal 3, slice-1, Slices 1-2, Slice C.3a\n",
             _refused(
                 "1: [spec-ordinal] comment",
                 "Goal 4|Goal: 2|Goals item 3|Non-goal 3|slice-1|Slices 1|Slice C.3",
             ),
+            id="goal-and-slice",
         ),
-        (
+        pytest.param(
             '"""Per spec-027 Decision 8,\nstep 3 + Definition-of-done\nitem 4."""\n',
             [
                 "1: [spec-ordinal] docstring: 'Decision 8,\\nstep 3'",
                 "2: [spec-ordinal] docstring: 'Definition-of-done\\nitem 4'",
             ],
+            id="ordinals-in-a-wrapped-docstring",
         ),
-        (
+        pytest.param(
+            (
+                'def run():\n    """Per spec-027 Decision 8\n    step 3 + Definition-of-done\n'
+                '    item 4.\n    """\n'
+            ),
+            [
+                "2: [spec-ordinal] docstring: 'Decision 8\\n    step 3'",
+                "3: [spec-ordinal] docstring: 'Definition-of-done\\n    item 4'",
+            ],
+            id="ordinals-in-an-indented-docstring",
+        ),
+        pytest.param(
             "def test_dod_4_decision_8_step_3(): ...\n",
             _refused("1: [spec-ordinal] name", "dod 4|decision 8 step 3"),
+            id="ordinal-name",
         ),
-        (
+        pytest.param(
             (
                 "# Decision 3 axis 2. Decision 3 Layer-5. Decision 8 rule 4. Decision 6 subpass 4.\n"
                 "# Decision 10's reason (a). Decision 4 step f. Decision 6 R1. Decision 2 stages 1\n"
@@ -602,15 +617,22 @@ def _planted(
                     "Decision 2 stages 1|Decision 4 step f|Decision 6 R1",
                 ),
             ],
+            id="decision-list-words",
+        ),
+        pytest.param(
+            "# per Decisions 3 and 4 step 2\n",
+            _refused("1: [spec-ordinal] comment", "Decisions 3 and 4 step 2"),
+            id="ordinal-after-a-list-of-decisions",
         ),
         *(
-            (
+            pytest.param(
                 f"# {ordinal}\n",
                 _refused("1: [spec-ordinal] comment", ordinal.replace("\n# ", "\n")),
+                id=f"ordinal-{ordinal}",
             )
             for ordinal in _DECISION_ORDINALS
         ),
-        (
+        pytest.param(
             (
                 "# Steps 5-6 of the Decision 7 pipeline. Layers 1 and 2 of the call pipe (Decision 3).\n"
                 "# ``step 3`` (``spec-027 Decision 8``) and step 5 (Decision 8; the cap)\n"
@@ -625,21 +647,10 @@ def _planted(
                     "step 3`` (``spec-027 Decision 8|step 5 (Decision 8",
                 ),
             ],
-        ),
-        (
-            (
-                f"# spec-036 DoD: every row; {_ANCHOR}029 Slice 1): x; a queryset sliced 0:5; goals\n"
-                "# spec-019 Decision 7a; Decisions 3 and 4 hold; the Decision 7 rule raises; step 3 runs.\n"
-                "# per spec-032 Decision 7. Stage 1 runs (spec-010 #"
-                '"Decision 2 step 7 defers it")\n'
-                "# DoDs, Goalpost 4, preslice 2 and the goal: keep 3 rows; Decision 3 rules a lot\n"
-                "# the step (Decision 8) runs; step 2 (spec-027 Decision 8`` orders it)\n"
-                "goal_4 = 'DoD 4'\n"
-            ),
-            [],
+            id="ordinal-before-its-decision",
         ),
         # raw-post
-        (
+        pytest.param(
             (
                 "Client().post(x)\n# raw-envelope exemption:\nclient.generic(x)\n"
                 "# raw-envelope exemption: a body\n\nclient.post(x)  # raw-envelope exemption: a body\n"
@@ -649,19 +660,19 @@ def _planted(
                 "3: [raw-post] client.generic(",
                 "6: [raw-post] client.post(",
             ],
+            id="raw-post-undeclared",
         ),
-        (
-            (
-                "async def row():\n    # raw-envelope exemption: a hand-built body\n    # of two parts.\n"
-                "    await client.post(\n        x,\n    )\n    client.query(x)\n"
-            ),
-            [],
+        pytest.param(
+            "# raw-envelope exemption: a body\nclient = Client()\nclient.post(x)\n",
+            ["3: [raw-post] client.post("],
+            id="raw-post-below-a-code-line",
         ),
         # branched-claim
         *(
-            (
+            pytest.param(
                 f"class TestA:\n    async def test_a(self):\n        {path}:\n            {claim}\n",
                 [f"3: [branched-claim] {kind} in test_a"],
+                id=f"{path}: {claim}",
             )
             for path, kind, claim in (
                 ("if x", "If", "assert x"),
@@ -672,7 +683,7 @@ def _planted(
                 ("while x", "While", "_assert_rows(x)"),
             )
         ),
-        (
+        pytest.param(
             (
                 "def test_a():\n    with b:\n        for x in y:\n            if x: assert x\n"
                 "    try: f()\n    except E as error: assert error\n"
@@ -685,8 +696,75 @@ def _planted(
                 "7: [branched-claim] If in test_a",
                 "9: [branched-claim] Match in test_a",
             ],
+            id="branched-claims-outermost-in-each-path",
         ),
-        (
+    ],
+)
+def test_the_source_rules_report_each_refused_form(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    expected: list[str],
+) -> None:
+    """Each finding names its line, its rule and what sits there, and nothing else is found."""
+    assert _planted(tmp_path, monkeypatch, body) == expected
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            (
+                f"ext = {_OPTIMIZER}()\nextensions = [ext, lambda: ext, Debug, lambda: Debug()]\n"
+                f"class Sub({_OPTIMIZER}): ...\n{_OPTIMIZER}.check_schema(schema)\n"
+                f"kinds: dict[str, tuple[dsf.{_OPTIMIZER}, int]] = {{}}\n"
+            ),
+            id="optimizer-instance-factory-subclass-and-annotation",
+        ),
+        pytest.param(f"# {_ANCHOR}029 Slice 1): x\n", id="anchor-of-an-open-card"),
+        pytest.param(
+            (
+                "MESSAGE = 'it used to run'\n# reused token; unused token; pre-1.10; pre-2024\n"
+                "# exactly as\n\n# before\nVALUE = 1  # exactly as\n# before\nf'it used {VALUE} to'\n"
+            ),
+            id="provenance-plain-string-other-words-and-split-phrases",
+        ),
+        pytest.param(
+            (
+                "# upstream 0.322.2; 127.0.0.1 and 10.0.0.1; spec-032-full_relay-0_0_9.md\n"
+                "# a later 9.0.1; a four-part 0.0.8.4\nFIXTURE = '0.0.8'\n"
+            ),
+            id="release-upstream-address-path-and-later-series",
+        ),
+        pytest.param(
+            (
+                '# ``"A1"``, `"G1"`, ``B3 rows`` and the bytes ``C3 A9`` quote values\n'
+                "# B9, O7, G4, AB1, B1a, U+D800, P100, R100, A100, AR-H100, D-4, WD3, TR002, S3\n"
+                "# 1.4.15-R8339.1, Qm9va1R5cGU6MQ==, a seed b2, r1 or a -r2 copy, spec-035 Decision 3\n"
+                "class O2OField: ...\nclass P2PLink: ...\nDESK = 'D1'\n"
+            ),
+            id="plan-label-quoted-values-and-other-tokens",
+        ),
+        pytest.param(
+            (
+                f"# spec-036 DoD: every row; {_ANCHOR}029 Slice 1): x; a queryset sliced 0:5; goals\n"
+                "# spec-019 Decision 7a; Decisions 3 and 4 hold; the Decision 7 rule raises; step 3 runs.\n"
+                "# per spec-032 Decision 7. Stage 1 runs (spec-010 #"
+                '"Decision 2 step 7 defers it")\n'
+                "# DoDs, Goalpost 4, preslice 2 and the goal: keep 3 rows; Decision 3 rules a lot\n"
+                "# the step (Decision 8) runs; step 2 (spec-027 Decision 8`` orders it)\n"
+                "goal_4 = 'DoD 4'\n"
+            ),
+            id="ordinal-free-pointers-and-own-steps",
+        ),
+        pytest.param(
+            (
+                "async def row():\n    # raw-envelope exemption: a hand-built body\n    # of two parts.\n"
+                "    await client.post(\n        x,\n    )\n    client.query(x)\n"
+            ),
+            id="raw-post-declared",
+        ),
+        pytest.param(
             (
                 "def test_a():\n    for x in y:\n        if x: made.append(x)\n"
                 "        def answer(): return x\n"
@@ -694,18 +772,17 @@ def _planted(
                 "    try:\n        assert [x for x in y if x] == made\n    finally:\n        assert x\n"
                 "def helper():\n    for x in y: assert x\n"
             ),
-            [],
+            id="branches-that-only-prepare",
         ),
     ],
 )
-def test_the_source_rules_report_each_refused_form_and_nothing_else(
+def test_the_source_rules_report_nothing_for_a_permitted_form(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     body: str,
-    expected: list[str],
 ) -> None:
-    """Each finding names its line, its rule and what sits there; a permitted form has none."""
-    assert _planted(tmp_path, monkeypatch, body) == expected
+    """A form that only looks like a refused one is left alone by every rule."""
+    assert _planted(tmp_path, monkeypatch, body) == []
 
 
 def test_the_text_rules_read_a_package_files_strings_but_not_its_version(
@@ -713,12 +790,14 @@ def test_the_text_rules_read_a_package_files_strings_but_not_its_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body = "__version__ = '0.0.9'\nMESSAGE = 'since 0.0.9'\nraise E(f'{x} formerly ran')\n"
+    phrase = "3: [provenance] string: 'formerly'"
     message = "2: [release] string: '0.0.9'"
-    assert _planted(tmp_path, monkeypatch, body, "package/__init__.py") == [
-        "3: [provenance] string: 'formerly'",
+    assert _planted(tmp_path, monkeypatch, body, "package/__init__.py") == [phrase, message]
+    assert _planted(tmp_path, monkeypatch, body, "package/a.py") == [
+        phrase,
+        "1: [release] string: '0.0.9'",
         message,
     ]
-    assert "1: [release] string: '0.0.9'" in _planted(tmp_path, monkeypatch, body, "package/a.py")
 
 
 def test_a_file_that_does_not_parse_is_a_finding(
@@ -758,7 +837,6 @@ _TREE = frozenset(
 @pytest.mark.parametrize(
     ("listed", "finding"),
     [
-        (_TREE, None),
         (_TREE | {"new/tool.py"}, "new/tool.py: no rule reads it"),
         (_TREE - {"conftest.py"}, "conftest.py: read, but git ignores it"),
         (_TREE - {"docs/SPECS/NEXT.md"}, "docs/SPECS/NEXT.md: git did not list it"),
@@ -781,10 +859,25 @@ _TREE = frozenset(
 )
 def test_the_tree_rules_refuse_a_narrowed_corpus_and_a_misplaced_archive_file(
     listed: frozenset[str],
-    finding: str | None,
+    finding: str,
 ) -> None:
     found = [line for _, line in rules.tree_entries(set(listed), {"conftest.py"})]
-    assert found == ([] if finding is None else [finding])
+    assert found == [finding]
+
+
+def test_the_tree_rules_accept_a_whole_corpus_and_the_archive_layout() -> None:
+    assert rules.tree_entries(set(_TREE), {"conftest.py"}) == []
+
+
+def _run_over_planted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Return the exit of a run whose one swept file is ``planted.py``, in a tree git lists."""
+    scope = ((_TREE - {"conftest.py"}) | {"planted.py"}, frozenset[str]())
+    monkeypatch.setattr(rules, "git_visible_scope", lambda: scope)
+    monkeypatch.setattr(rules, "iter_python_sources", lambda: [tmp_path / "planted.py"])
+    # Threads, since a worker process would not hold the patches above.
+    monkeypatch.setattr(rules, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(gc, "disable", lambda: None)
+    return rules.main()
 
 
 def test_a_finding_in_a_file_fails_the_run(
@@ -795,34 +888,53 @@ def test_a_finding_in_a_file_fails_the_run(
     """A form one file holds is printed under that file's name, and the exit is ``1``."""
     body = "def test_a():\n    if x: assert x\n"
     assert _planted(tmp_path, monkeypatch, body) == ["2: [branched-claim] If in test_a"]
-    scope = ((_TREE - {"conftest.py"}) | {"planted.py"}, frozenset[str]())
-    monkeypatch.setattr(rules, "git_visible_scope", lambda: scope)
-    monkeypatch.setattr(rules, "iter_python_sources", lambda: [tmp_path / "planted.py"])
-    # Threads, since a worker process would not hold the patches above.
-    monkeypatch.setattr(rules, "ProcessPoolExecutor", ThreadPoolExecutor)
-    monkeypatch.setattr(gc, "disable", lambda: None)
-    assert rules.main() == 1
+    assert _run_over_planted(tmp_path, monkeypatch) == 1
     assert capsys.readouterr().err.splitlines() == [
         "planted.py:2: [branched-claim] If in test_a",
         f"branched-claim: {rules.REMEDIES['branched-claim']}",
     ]
 
 
-@pytest.mark.parametrize("listed", [None, frozenset({"README.md"})], ids=["no-answer", "one-file"])
+def test_a_board_with_no_card_fails_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """With no staged anchor in the tree, only this finding says the card pattern read nothing."""
+    assert _planted(tmp_path, monkeypatch, "VALUE = 1\n") == []
+    monkeypatch.setattr(rules, "board_cards", dict[str, str])
+    assert _run_over_planted(tmp_path, monkeypatch) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"{rules.KANBAN_PATH}: no card was read",
+        f"staged-anchor: {rules.REMEDIES['staged-anchor']}",
+    ]
+
+
+def test_a_run_with_no_answer_from_git_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(rules, "git_visible_scope", lambda: None)
+    assert rules.main() == 1
+    assert capsys.readouterr().err == f"source-rules: git listed no file under {REPO_ROOT}\n"
+
+
 def test_a_git_answer_that_is_not_the_repository_fails_the_run(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    listed: frozenset[str] | None,
 ) -> None:
     """The run exits ``1``, printing each finding and the remedy of its rule."""
-    scope = None if listed is None else (listed, frozenset[str]())
+    scope = (frozenset({"README.md"}), frozenset[str]())
     monkeypatch.setattr(rules, "git_visible_scope", lambda: scope)
     monkeypatch.setattr(rules, "iter_python_sources", tuple)
     assert rules.main() == 1
-    err = capsys.readouterr().err
-    assert ("git listed no file" in err) is (listed is None)
-    assert (rules.REMEDIES["archive-layout"] in err) is (listed is not None)
-    assert ("test_query: holds no module" in err) is (listed is not None)
+    assert capsys.readouterr().err.splitlines() == [
+        "docs/SPECS/NEXT.md: git did not list it",
+        "docs/SPECS/appx/: git did not list it",
+        f"{rules.LIVE_TIER}: holds no module",
+        f"archive-layout: {rules.REMEDIES['archive-layout']}",
+        f"raw-post: {rules.REMEDIES['raw-post']}",
+    ]
 
 
 #: The pyproject row each ``*_FLOOR`` constant of ``django_strawberry_framework.utils.imports``

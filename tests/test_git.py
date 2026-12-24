@@ -350,7 +350,12 @@ def test_the_suppression_corpus_holds_stub_files(
     _ = _fixture_git(repo, "add", "-A")
     monkeypatch.setattr(check_type_suppressions, "REPO_ROOT", repo)
 
-    assert f"{PACKAGE}/core.pyi" in check_type_suppressions.tracked_python_files()
+    assert sorted(check_type_suppressions.tracked_python_files()) == [
+        f"{PACKAGE}/__init__.py",
+        f"{PACKAGE}/core.py",
+        f"{PACKAGE}/core.pyi",
+        "tests/test_core.py",
+    ]
 
 
 STATUS_SITES: list[Callable[[Path], object]] = [

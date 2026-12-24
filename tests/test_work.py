@@ -3360,13 +3360,18 @@ def test_gc_of_a_gone_worktree_leaves_the_tombstone_that_removes_its_replicas(
     gone = _new("spike-gone", "--worktree")
     note = dict(work.locate(repo, "spike-gone").note)
     work.delete_tree(gone)
-    assert work.main(["gc", "--dry-run"]) == 0
-    assert work.tombstones(repo) == []
     assert work.main(["gc"]) == 0
     [grave] = work.tombstones(repo)
     assert grave.buries("spike-gone", {**note, "replica": "true"})
     assert grave.dropped_pins == (("start", note["start"]),)
     assert not (repo / ".work" / "names" / "spike-gone").exists()
+
+
+def test_a_gc_dry_run_leaves_a_gone_worktree_no_tombstone(repo: Path) -> None:
+    work.delete_tree(_new("spike-gone", "--worktree"))
+    assert work.main(["gc", "--dry-run"]) == 0
+    assert work.tombstones(repo) == []
+    assert (repo / ".work" / "names" / "spike-gone").exists()
 
 
 @pytest.mark.parametrize("form", [(), ("--worktree",)], ids=["clone", "worktree"])
@@ -3406,33 +3411,41 @@ def _buried(name: str) -> None:
     assert work.main(["rm", name]) == 0
 
 
-def test_grave_moments_reads_a_record_once_and_again_only_when_its_file_changed(
-    repo: Path,
-) -> None:
-    _buried("spike-one")
-    _buried("spike-two")
+def _moments(repo: Path) -> tuple[dict[str, float], list[str]]:
+    """Return the moment of each tombstone, and the names of the records read to list them."""
     read: list[str] = []
 
     def reading(root: Path, file_name: str) -> work.Tombstone | None:
         read.append(file_name)
         return work.read_tombstone(root, file_name)
 
-    def moments() -> tuple[dict[str, float], list[str]]:
-        read.clear()
-        return work.grave_moments(repo, work.TOMBSTONES, reading), sorted(read)
+    return work.grave_moments(repo, work.TOMBSTONES, reading), sorted(read)
 
+
+def test_grave_moments_reads_a_record_once_and_again_only_when_its_file_changed(
+    repo: Path,
+) -> None:
+    _buried("spike-one")
+    _buried("spike-two")
     listed = {grave.file_name: grave.removed_at for grave in work.tombstones(repo)}
     names = sorted(listed)
-    assert moments() == (listed, names)
-    assert moments() == (listed, [])
+    assert _moments(repo) == (listed, names)
+    assert _moments(repo) == (listed, [])
     broken, kept = names
     _ = (repo / ".work" / work.TOMBSTONES / broken).write_text("{", encoding="utf-8")
-    assert moments() == ({kept: listed[kept]}, [broken])
+    assert _moments(repo) == ({kept: listed[kept]}, [broken])
     (repo / ".work" / work.TOMBSTONES / broken).unlink()
-    assert moments() == ({kept: listed[kept]}, [])
+    assert _moments(repo) == ({kept: listed[kept]}, [])
+
+
+def test_grave_moments_reads_every_record_again_when_its_cache_is_unreadable(repo: Path) -> None:
+    _buried("spike-one")
+    listed = {grave.file_name: grave.removed_at for grave in work.tombstones(repo)}
+    assert _moments(repo) == (listed, sorted(listed))
     cache = repo / ".work" / work.FLEET / f"moments-{work.TOMBSTONES}.json"
+    assert cache.is_file()
     _ = cache.write_text("not json", encoding="utf-8")
-    assert moments() == ({kept: listed[kept]}, [kept])
+    assert _moments(repo) == (listed, sorted(listed))
 
 
 def test_rm_on_the_home_leaves_a_tombstone_of_this_copy_and_off_the_home_none(
@@ -7185,18 +7198,29 @@ def test_commit_checks_refuse_a_workflow_that_does_not_parse(tmp_path: Path) -> 
     assert [check.run()[0] for check in checks if check.name == "zizmor"] == [1]
 
 
+@pytest.mark.usefixtures("committer")
+def test_gate_passes_a_copy_whose_new_check_or_mains_staged_one_main_does_not_hold(
+    repo: Path,
+) -> None:
+    """Only a check committed to main makes a copy without it too old to gate."""
+    path = _new("fix-gate-own")
+    _fake_venv(path)
+    _ = _write(path / "scripts" / "check_own.py", "")
+    _ = _write(repo / "scripts" / "check_later.py", "")
+    _ = _git_out(repo, "add", "scripts/check_later.py")
+    assert work.main(["gate", "fix-gate-own"]) == 0
+
+
 def test_gate_refuses_a_copy_started_before_main_gained_a_check(
     repo: Path,
     committer: _Committer,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A check the copy adds itself, or main only stages, refuses nothing."""
     path = _new("fix-gate-old")
     _fake_venv(path)
     _ = _write(path / "scripts" / "check_own.py", "")
     _ = _write(repo / "scripts" / "check_later.py", "")
     _ = _git_out(repo, "add", "scripts/check_later.py")
-    assert work.main(["gate", "fix-gate-old"]) == 0
     _ = _git_out(repo, "commit", "-q", "-m", "a later check")
     committer.commands = ("echo reached; false",)
     _ = capsys.readouterr()

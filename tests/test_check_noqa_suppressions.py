@@ -230,21 +230,34 @@ _UNFORMATTED = "x  =  1\n"
 
 
 @pytest.mark.parametrize(
-    "source",
+    ("source", "switches"),
     [
-        f"# isort: skip_file\n{_UNSORTED}",
-        f"# ruff: isort: off\n{_UNSORTED}",
-        "import sys\n\n# isort: split\nimport os\n",
-        "import sys  # isort:skip\nimport os  # path first, isort: skip\n",
-        f"# fmt: off\n{_UNFORMATTED}",
-        "x  =  1  # why #fmt:skip\n",
-        f"# yapf: disable\n{_UNFORMATTED}",
+        (f"# isort: skip_file\n{_UNSORTED}", [(1, "# isort: skip_file")]),
+        (f"# ruff: isort: off\n{_UNSORTED}", [(1, "# ruff: isort: off")]),
+        ("import sys\n\n# isort: split\nimport os\n", [(3, "# isort: split")]),
+        (
+            "import sys  # isort:skip\nimport os  # path first, isort: skip\n",
+            [(1, "# isort:skip"), (2, "# path first, isort: skip")],
+        ),
+        (f"# fmt: off\n{_UNFORMATTED}", [(1, "# fmt: off")]),
+        ("x  =  1  # why #fmt:skip\n", [(1, "#fmt:skip")]),
+        (f"# yapf: disable\n{_UNFORMATTED}", [(1, "# yapf: disable")]),
+    ],
+    ids=[
+        "isort-skip-file",
+        "ruff-isort-off",
+        "isort-split",
+        "isort-skip-per-line",
+        "fmt-off",
+        "fmt-skip",
+        "yapf-disable",
     ],
 )
 def test_a_comment_that_switches_a_layout_check_off_is_refused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     source: str,
+    switches: list[tuple[int, str]],
 ) -> None:
     """The installed ruff passes each unsorted or unformatted source, so the gate refuses it."""
     monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
@@ -252,8 +265,9 @@ def test_a_comment_that_switches_a_layout_check_off_is_refused(
     command = ["check", "--select", "I001"] if "import" in source else ["format", "--check"]
     _ = cns._ruff(*command, "--isolated", "--preview", "form.py")  # raises on a finding
 
-    assert [line for line, _ in _refused(source)] == [
-        number for number, line in enumerate(source.splitlines(), start=1) if "#" in line
+    assert _refused(source) == [
+        (line, f"`{switch}` switches import sorting or the formatter off: drop it")
+        for line, switch in switches
     ]
 
 
@@ -268,7 +282,10 @@ def test_a_comment_that_switches_a_layout_check_off_is_refused(
     ],
 )
 def test_what_the_scan_leaves_alone(source: str) -> None:
-    """Quoted comment text and prose that mentions noqa are neither refused nor counted."""
+    """Quoted comment text, prose naming noqa or isort and another tool's ignore.
+
+    None is refused or counted.
+    """
     assert cns.scan("probe.py", source) == ([], [])
 
 
@@ -587,21 +604,35 @@ def test_ruff_config_reads_the_effective_config_from_ruff(
         ("fix-only = true", "fix_only = true"),
         ("unsafe-fixes = true", "unsafe_fixes = enabled"),
         ('format.exclude = ["*.md", "raw.py"]', 'formatter.exclude = "*.md", "raw.py",'),
-        ('unsafe-fixes = false\nformat.exclude = ["*.md"]', None),
-        ("", None),
     ],
 )
 def test_a_setting_that_lets_ruff_pass_a_file_is_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     setting: str,
-    passing: str | None,
+    passing: str,
 ) -> None:
     """``ruff check`` exits 0 on a file it rewrites, ``ruff format`` on one it excludes."""
     monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
     _ = (tmp_path / cns.CONFIG).write_text(f"[tool.ruff]\n{setting}\n")
 
-    assert cns.ruff_config().passing == (() if passing is None else (passing,))
+    assert cns.ruff_config().passing == (passing,)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    ['unsafe-fixes = false\nformat.exclude = ["*.md"]', ""],
+    ids=["reporting-values", "defaults"],
+)
+def test_a_setting_under_which_ruff_reports_every_file_is_not_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+) -> None:
+    monkeypatch.setattr(cns, "REPO_ROOT", tmp_path)
+    _ = (tmp_path / cns.CONFIG).write_text(f"[tool.ruff]\n{setting}\n")
+
+    assert cns.ruff_config().passing == ()
 
 
 def test_coverage_refuses_every_way_a_file_escapes_ruff(tmp_path: Path) -> None:

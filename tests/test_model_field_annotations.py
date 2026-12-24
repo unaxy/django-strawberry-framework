@@ -790,6 +790,6 @@ def test_test_tree_field_annotation_agrees_with_the_field_call(case: Case) -> No
 
 
 def test_the_gate_reaches_every_fakeshop_app_and_both_fixture_modules() -> None:
-    assert FAKESHOP_APP_LABELS
-    assert {case.origin for case in FAKESHOP_CASES} == set(FAKESHOP_APP_LABELS)
+    model_files = (FAKESHOP_ROOT / "apps").glob("*/models.py")
+    assert {case.origin for case in FAKESHOP_CASES} == {path.parent.name for path in model_files}
     assert set(FIXTURE_MODEL_FILES) <= {case.origin for case in TEST_TREE_CASES}

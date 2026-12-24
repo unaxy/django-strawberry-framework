@@ -753,7 +753,7 @@ def test_apply_installs_only_what_is_off_its_pin_and_reads_each_back(
     assert f"/{PINS['osv-scanner']}/osv-scanner_linux_amd64" in pinned[1]
 
 
-def test_apply_runs_each_latest_tools_installer_every_time(
+def test_apply_moves_each_installed_latest_tool_by_its_installer_or_its_own_updater(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -3261,7 +3262,7 @@ def test_an_agent_refuses_an_imported_body_sent_under_another_id(fleet: Fleet) -
     assert created == [grave.file_name]
 
 
-def test_the_timer_reads_no_content_of_a_copy_and_a_full_sync_does(
+def test_the_timer_reads_no_content_of_a_copy(
     fleet: Fleet,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3280,63 +3281,97 @@ def test_the_timer_reads_no_content_of_a_copy_and_a_full_sync_does(
     ]
     assert [(copy["tree"], copy["head"], copy["users"]) for copy in listed] == [("", "", None)]
     assert "save-1" in work.pins(fleet.repo_b)[NAME]
-    seen.clear()
-    _ = fleet.run("sync")
-    assert not any("--no-content" in call.args for call in seen)
 
 
-def test_status_says_when_each_machines_timer_last_ran_and_names_a_dead_one(
+def test_a_full_sync_reads_the_content_of_each_copy(
     fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def timers() -> dict[str, tuple[object, object]]:
-        _, document = fleet.run("status")
-        return {
-            name: (entry["timer"], entry["timer_stale"])
-            for name, entry in _machines(document).items()
-        }
+    _save()
+    path = work.locate(fleet.repo_a, NAME).path
+    assert path is not None
+    tree = work.content_tree(path)
+    seen = _record_calls(monkeypatch)
+    code, document = fleet.run("sync")
+    assert code == 0, document
+    trees = [
+        json_object(json_loads(call.stdout.decode()), "copies", NAME)["tree"]
+        for call in seen
+        if call.args[0] == "inventory" and call.machine == "a"
+    ]
+    assert trees
+    assert set(trees) == {tree}
 
-    assert timers() == {"a": ("timer never ran", True), "b": ("timer never ran", True)}
-    assert fleet.run("sync", "--timer", "--dry-run")[0] == 0
-    assert timers()["a"] == ("timer never ran", True)
+
+def _timers(fleet: Fleet) -> dict[str, tuple[object, object]]:
+    """Return what ``status`` says of each machine's timer, and whether it calls it stale."""
+    _, document = fleet.run("status")
+    return {
+        name: (entry["timer"], entry["timer_stale"]) for name, entry in _machines(document).items()
+    }
+
+
+def _timer_ran_only_at_a(fleet: Fleet) -> None:
+    """Run ``a``'s timer now; leave ``b`` the mark of one that last ran 39 days ago."""
     assert fleet.run("sync", "--timer")[0] == 0
-    ran = fleet.repo_b / ".work" / work.FLEET / fleet_sync.TIMER_RAN
-    _ = _write(ran, "")
+    ran = _write(fleet.repo_b / ".work" / work.FLEET / fleet_sync.TIMER_RAN, "")
     past = time.time() - 39 * 86400
     os.utime(ran, (past, past))
-    assert timers() == {"a": ("timer ran 0 min ago", False), "b": ("timer ran 39 days ago", True)}
+
+
+def test_status_calls_a_timer_that_never_ran_stale(fleet: Fleet) -> None:
+    assert _timers(fleet) == {"a": ("timer never ran", True), "b": ("timer never ran", True)}
+
+
+def test_a_dry_run_of_the_timer_is_not_recorded_as_a_run(fleet: Fleet) -> None:
+    assert fleet.run("sync", "--timer", "--dry-run")[0] == 0
+    assert _timers(fleet)["a"] == ("timer never ran", True)
+
+
+def test_status_says_when_each_machines_timer_last_ran(fleet: Fleet) -> None:
+    _timer_ran_only_at_a(fleet)
+    assert _timers(fleet) == {
+        "a": ("timer ran 0 min ago", False),
+        "b": ("timer ran 39 days ago", True),
+    }
+
+
+def test_status_prints_a_warning_under_the_one_machine_whose_timer_is_dead(fleet: Fleet) -> None:
+    _timer_ran_only_at_a(fleet)
     _ = fleet.capsys.readouterr()
     assert fleet_sync.main(["status", "--remote-scripts", SCRIPTS]) == 0
-    assert fleet.capsys.readouterr().out.count("TIMER NOT RUNNING") == 1
+    lines = fleet.capsys.readouterr().out.splitlines()
+    warned = [above for above, line in pairwise(lines) if "TIMER NOT RUNNING" in line]
+    assert [line.split()[0] for line in warned] == ["b"]
+
+
+def _left_out(document: dict[object, object]) -> list[tuple[str, str, str]]:
+    """Return the rows that say a machine was left out of the run."""
+    return [row for row in _results(document) if row[1] == "machine"]
 
 
 @pytest.mark.parametrize(
-    ("flags", "expected"),
-    [
-        ((), 1),
-        (("--pins-only",), 1),
-        (("--main-only",), 1),
-        (("--timer",), 0),
-    ],
-    ids=[
-        "full",
-        "pins-only",
-        "main-only",
-        "timer",
-    ],
+    "flags",
+    [(), ("--pins-only",), ("--main-only",)],
+    ids=["full", "pins-only", "main-only"],
 )
 def test_a_sync_that_leaves_an_online_fleet_machine_out_says_so_and_exits_1(
     fleet: Fleet,
     flags: tuple[str, ...],
-    expected: int,
 ) -> None:
     """A device no row names (``phone``) is no fleet machine, so it is never one left out."""
     fleet.peer("phone", None, os_name="iOS")
     with fleet_sync.holding(fleet.repo_b):
         code, document = fleet.run("sync", *flags)
-    assert code == expected, document
-    left_out = [row for row in _results(document) if row[1] == "machine"]
-    skipped = [("skip", "machine", "another fleet_sync run holds its lock")]
-    assert left_out == (skipped if expected else [])
+    assert code == 1, document
+    assert _left_out(document) == [("skip", "machine", "another fleet_sync run holds its lock")]
+
+
+def test_the_timer_leaves_a_busy_machine_out_silently(fleet: Fleet) -> None:
+    with fleet_sync.holding(fleet.repo_b):
+        code, document = fleet.run("sync", "--timer")
+    assert code == 0, document
+    assert _left_out(document) == []
 
 
 def test_a_peer_without_tombstone_ids_gets_the_full_exchange_and_both_sides_still_converge(
