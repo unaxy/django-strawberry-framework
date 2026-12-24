@@ -64,14 +64,13 @@ surface onto that restriction; it designs neither a compilation strategy
 nor a visibility mechanism of its own.
 
 That groundwork is **this spec's pre-card slice ("Slice 0")**, shipped;
-its standing contract is the [`docs/GLOSSARY.md`][glossary] entry
-"Row-preserving to-many predicates (Part 1)" and
-spec-027 Decision 8 for walked declared hops. The
-`docs/GLOSSARY.md` / `docs/TREE.md` entries and the
-`examples/fakeshop/test_query/README.md` Part 1 coverage descriptions are in place; **this card
-owns the remaining `KANBAN.md` fold-in** for the `FilterSet`
-multiset-contract change and the `optimizer/predicates.py` module. The
-groundwork ships no release-state artifacts of its own.
+its standing contract is the paragraph "Row-preserving to-many predicates (Part 1)" of the
+glossary's [`FilterSet`][glossary-filterset] entry, and spec-027 Decision 8 for walked
+declared hops. That paragraph, the `docs/TREE.md` rows and the
+`examples/fakeshop/test_query/README.md` Part 1 coverage descriptions are in place; **this
+card owns the remaining `KANBAN.md` fold-in** for the `FilterSet` multiset-contract change and
+the `optimizer/predicates.py` module. The groundwork ships no release-state artifacts of its
+own.
 
 Permission caveat: [`AGENTS.md`][agents] prohibits `CHANGELOG.md` edits
 without explicit permission. This card does not touch `CHANGELOG.md`; card
@@ -187,7 +186,7 @@ with a typed [`ConfigurationError`][glossary-configurationerror], so the
 [`GOAL.md`][goal] astronomy cookbook's
 `search_fields = ("name", "description", "galaxy__name", "galaxy__description")`
 declaration — flat names AND relation-traversal paths in one tuple —
-cannot be written — the fakeshop products schema stages four commented
+cannot be written. The fakeshop products schema stages four commented
 `search_fields` tuples that this card's Slice 4 activates (card
 `TODO-BETA-068-0.1.5`, the `node` / `nodes` entry points plus
 `totalCount`, does not gate them). The consumer-facing promise is small and sharp: one
@@ -229,7 +228,7 @@ viewer cannot see.
   `is_supplied` (not `None`, not `UNSET`). A naive third `is_supplied`
   slot would classify whitespace-only search as an active sidecar — the
   presence predicate for search must be the shared `active_search` gate
-  ([Decision 11](#decision-11--input-hygiene-strip-check-only-literals-stay-literal)).
+  ([Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal)).
 - `utils/relations.py::path_traverses_to_many` answers "does this
   `__`-separated path cross a to-many hop" from model metadata with a
   cache; filter generation and order resolution share it. Beside it,
@@ -409,7 +408,7 @@ Element classification:
   ([Decision 12](#decision-12--visibility-aware-relational-search),
   [Decision 13](#decision-13--search-honors-filterset-permission-gates));
   a documented input length cap with a typed error
-  ([Decision 11](#decision-11--input-hygiene-strip-check-only-literals-stay-literal));
+  ([Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal));
   typo'd paths fail loudly at finalize with
   [`ConfigurationError`][glossary-configurationerror] instead of upstream's
   silent runtime `FieldError`; shortcut-prefixed declarations fail loudly
@@ -439,9 +438,10 @@ celestialBodies(
   orderBy: [CelestialBodyOrderInputType!]
   # new — present only when Meta.search_fields is declared
   search: String
-  first: Int
+  before: String
   after: String
-  ...
+  first: Int
+  last: Int
 ): CelestialBodyNodeConnection!
 ```
 
@@ -463,7 +463,7 @@ Semantics:
   behaves exactly like no row
   ([Decision 12](#decision-12--visibility-aware-relational-search)).
 - Input longer than `SEARCH_MAX_LENGTH` (256 characters) → typed GraphQL
-  error naming the cap ([Decision 11](#decision-11--input-hygiene-strip-check-only-literals-stay-literal)).
+  error naming the cap ([Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal)).
 - A declared path gated by a FilterSet `check_<field>_permission` method →
   the gate fires for every active search; a denied viewer gets the gate's
   own loud error, exactly as the equivalent `filter:` input would produce
@@ -609,7 +609,7 @@ message lists. **The search presence test is the shared
 `active_search` predicate, NOT `is not None`** — the guard must reject a
 non-queryset consumer resolver only for an ACTIVE search
 (`search_input is not None and bool(search_input.strip())`), because
-[Decision 11](#decision-11--input-hygiene-strip-check-only-literals-stay-literal)
+[Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal)
 pins empty/whitespace input as an unconditional no-op; a naive
 `is_supplied` slot would turn `search: "  "` into an observable error.
 The predicate's canonical definition CANNOT live in `filters/search.py`:
@@ -701,7 +701,7 @@ after the filterset step and before the orderset step:
    1. the `active_search` no-op gate — inactive input returns the same
       queryset object, before every other check;
    2. the `SEARCH_MAX_LENGTH` cap
-      ([Decision 11](#decision-11--input-hygiene-strip-check-only-literals-stay-literal));
+      ([Decision 11](#decision-11--input-hygiene-strip-check-no-op-a-documented-length-cap-literals-stay-literal));
    3. the permission-gate pass
       ([Decision 13](#decision-13--search-honors-filterset-permission-gates));
    4. visibility derivation — every relational arm's hop visible rows,
@@ -1490,9 +1490,9 @@ implement the original per-action policy.
   applies before slicing/fingerprinting; cursors remain stable within a
   fixed search value; changing the search string between pages is the same
   consumer contract as changing `filter:` between pages.
-- **Case sensitivity** — `icontains` is ASCII-case-insensitive on SQLite
-  for non-ASCII codepoints (Django-documented SQLite limitation); tests
-  assert portable ASCII behavior only.
+- **Case sensitivity** — on SQLite `icontains` ignores case for ASCII
+  letters only (Django-documented SQLite limitation); tests assert portable
+  ASCII behavior only.
 - **Thread/async safety** — the definition slots are finalize-frozen
   metadata; the resolve-time step builds fresh predicates per call and
   mutates nothing shared.
@@ -1773,7 +1773,7 @@ compiler shape.
 - `KANBAN.md` / `KANBAN.html`: card flip via DB + regen only.
 - **Slice-0 fold-in audit (the opener's card-owned bookkeeping,
   enumerated so no item can be silently dropped OR silently redone).**
-  Three of them are already in the tree; Slice 5 re-verifies each is
+  All three are already in the tree; Slice 5 re-verifies each is
   present and still accurate, and does not rewrite what is already
   correct:
   1. `docs/TREE.md` carries `optimizer/predicates.py` and

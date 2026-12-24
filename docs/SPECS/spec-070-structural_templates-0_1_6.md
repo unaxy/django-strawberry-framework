@@ -550,6 +550,11 @@ unchanged.
   narrow form; `061` expands it). Binding treats unknown dependency kinds
   as bind-time walks, so the template layer does not gate on `061`'s
   expansion.
+- **Declared rules and schema restrictions are not scheduled.** Only
+  `get_queryset` filters rows today; the other two are the post-`1.0.0`
+  `declarative_row_and_field_permissions` row in `BACKLOG.md`. The verdict
+  predicate (Decision 4) reads whatever exists, so the arms of R1 (visibility
+  slot) and R10 (visibility bindings) that need one of them wait for that row.
 - **Legacy-key window.** Between this card and the explain card, the plan
   map and `DST_OPTIMIZER_PLAN` coexist; the legacy key stays last-wins and
   documented as such. The window is one card wide by seating (Decision 1).

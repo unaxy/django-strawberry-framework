@@ -228,8 +228,6 @@ class EntryType(DjangoType):
         fields = (
             "id",
             "value",
-            # Future: drop this entry to exercise field-level permission gating
-            # (spec-061 FieldSet read gates).
             "description",
             "property",
             "item",

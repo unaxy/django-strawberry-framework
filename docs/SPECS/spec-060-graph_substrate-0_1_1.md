@@ -432,20 +432,18 @@ of the first foundation card.
 - **The generated relation resolver reads the accessor-keyed prefetch
   cache.** `types/resolvers.py::_make_relation_resolver`'s many-side
   resolver probes `root._prefetched_objects_cache` under the relation's
-  prefetch-cache name and falls back to `getattr(root, accessor_name).all()`;
-  it never probes a `to_attr`, and `optimizer/walker.py::_apply_hint` rejects
-  hinted `to_attr` prefetches on generated relations for exactly that
-  reason. When the target declares a custom `get_queryset`, the resolver
-  serves the cache only when its queryset carries the mark of that hook's
-  type (`utils/_queryset_private.py::is_scoped_for`) and the optimizer
-  planned the relation
-  (`types/resolvers.py::_optimizer_scoped_relation`, answered from the
-  execution frame's scoped-relation set,
-  `optimizer/_context.py::relation_is_optimizer_scoped`); any other cache,
-  and every cache miss, is re-read through target visibility and then
-  row-bounded (`types/resolvers.py::_visible_many_rows`, color-matched by
-  `async_execution()`). Any edge-scoping design must keep the
-  accessor-keyed cache (Decision 7).
+  prefetch-cache name and otherwise reads the related manager's `all()`
+  through `utils/querysets.py::related_manager_rows`, which answers a cache the optimizer
+  loaded under a type's hook from that hook's own source; it never probes a `to_attr`, and
+  `optimizer/walker.py::_apply_hint` rejects hinted `to_attr` prefetches on generated
+  relations for exactly that reason. When the target declares a custom `get_queryset`, the
+  resolver serves the cache only when its queryset carries the mark of that hook's type
+  (`utils/_queryset_private.py::is_scoped_for`) and the optimizer planned the relation
+  (`types/resolvers.py::_optimizer_scoped_relation`, answered from the execution frame's
+  scoped-relation set, `optimizer/_context.py::relation_is_optimizer_scoped`); any other
+  cache, and every cache miss, is re-read through target visibility and then row-bounded
+  (`types/resolvers.py::_visible_many_rows`, color-matched by `async_execution()`). Any
+  edge-scoping design must keep the accessor-keyed cache (Decision 7).
 - **Request-bound visibility poisons plan cacheability.**
   `optimizer/walker.py::_plan_prefetch_relation` sets
   `plan.cacheable = False` whenever the target type has a custom

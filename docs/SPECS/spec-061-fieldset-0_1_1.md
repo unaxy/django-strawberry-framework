@@ -4,8 +4,8 @@ Planned for `0.1.1` (card `TODO-BETA-061-0.1.1`); **this card lands last at
 `0.1.1` — after the graph-substrate card `TODO-BETA-060-0.1.1` — and owns the
 version bump**
 ([Decision 10](#decision-10--joint-cut-at-011--this-slice-owns-the-version-cut)).
-First Beta-line feature card: the Strawberry port of graphene-django's
-`AdvancedFieldSet` (from `django-graphene-filters`), the declarative
+First Beta-line feature card: the Strawberry port of
+`django-graphene-filters`' `AdvancedFieldSet`, the declarative
 field-level behavior layer the cookbook drives via `Meta.fields_class`. A
 consumer-authored `class GalaxyFieldSet(FieldSet)` carries three flavors of
 declaration ([Decision 2](#decision-2--the-three-declaration-contract)):
@@ -307,14 +307,16 @@ Borrowed, engine-adapted, and deliberately diverged:
 
 ## User-facing API
 
-Exactly the `GOAL.md` cookbook shape (import path mirrors
-`django_strawberry_framework.filters`; no root re-export, matching
-`FilterSet` / `OrderSet` precedent):
+The `GOAL.md` cookbook shape plus the optional `Meta.depends_on` (import path
+mirrors `django_strawberry_framework.filters`; no root re-export, matching
+`FilterSet` / `OrderSet` precedent; `_user` and `_resolve_date` are the
+cookbook's module helpers):
 
 ```python
 import strawberry
 from graphql import GraphQLError
 
+from django_strawberry_framework import DjangoType
 from django_strawberry_framework.fieldset import FieldSet
 
 from . import models
@@ -789,8 +791,8 @@ Live (`examples/fakeshop/test_query/`, per the
    with the gate's message and, since the field is `DateTime!`, a `null` at
    its nearest nullable ancestor (Decision 3); authenticated gets data.
 10. Computed field: `displayName` resolves for authenticated, `null` for
-   anonymous; query-count assertion proving `depends_on` kept it
-   deferred-fetch-free under the optimizer.
+    anonymous; query-count assertion proving `depends_on` kept it
+    deferred-fetch-free under the optimizer.
 11. Composability: gated field still filterable (FieldSet + `FilterSet`)
     and orderable (FieldSet + `OrderSet`) by authorized users; cascade
     narrows first (FieldSet + `apply_cascade_permissions`) — a
@@ -845,6 +847,12 @@ cannot reach.
   `resolve_<field>` method name for card/upstream compatibility, while the
   binder normalizes them to selected field names for planning. Gates remain
   I/O-free and therefore declare no column dependencies.
+- **Dependencies beyond concrete columns.** Open: the card's
+  consume-the-substrate item and spec-060 Decision 8 place relation
+  traversals, annotations, contextual prefetches and batch assemblers with
+  their first consumer, and the card names itself. No slice here plans them:
+  the five slices ship the column form only, so a computed field over related
+  rows is not optimized by this card as written.
 - **Per-row wrapper overhead.** Method-call-only per managed field per row;
   upstream flags the same. Slice 4's query-count tests double as a smoke
   benchmark; no optimization work planned for `0.1.1`.
