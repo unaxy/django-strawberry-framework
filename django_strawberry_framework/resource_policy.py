@@ -64,7 +64,7 @@ from .conf import resource_policy_setting
 from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .utils import introspection
 from .utils._narrowing import is_queryset, iter_of, read_attr, require_instance
-from .utils.context import get_context_value, restored_context_keys, stash_on_context
+from .utils.context import MISSING, clear_context_key, get_context_value, stash_on_context
 from .utils.errors import coded_error_extensions
 from .utils.policies import resolve_policy
 from .utils.querysets import is_async_only_iterable
@@ -555,13 +555,46 @@ class _BudgetScope:
     come. Once that has happened this scope no longer has a binding of its own
     to end, and ending it again would be a used token rather than a restore.
 
+    ``context`` and ``saved`` are the mirror this scope published and what
+    each key held on entry, so :meth:`end` can put the mirror back from
+    outside the generator that armed it. ``ended`` records that the ending
+    already ran: the generator's own exit and the operation state's close
+    are two callers for one ending, and the second one restores nothing -
+    a token reset again would be a used token, and a mirror restored again
+    would write a dead operation's snapshot over whatever its context holds
+    by then.
+
     Mutable and not a ``NamedTuple``: ownership is settled after the scope is
     built, by whoever adopts it.
     """
 
     budget: _RequestBudget
     token: Token[_RequestBudget | None]
+    context: object
+    saved: list[tuple[str, object]]
     adopted: bool = False
+    ended: bool = False
+
+    def end(self) -> None:
+        """Take the armed binding and the published mirror back, exactly once.
+
+        The binding reset comes first, as the nested scopes ran it: this
+        context gets back whatever an enclosing operation had armed, and
+        only then does the mirror get back what it held on entry. A token
+        another context made cannot be reset here and is skipped, exactly as
+        the generator's exit skipped it; a reused token is not caught.
+        """
+        if self.ended:
+            return
+        self.ended = True
+        if not self.adopted:
+            with contextlib.suppress(ValueError):
+                _active_budget.reset(self.token)
+        for key, value in self.saved:
+            if value is MISSING:
+                clear_context_key(self.context, key)
+            else:
+                stash_on_context(self.context, key, value)
 
 
 @contextlib.contextmanager
@@ -584,6 +617,15 @@ def resource_budget(
     from teardown. A reused token is ``RuntimeError`` and is not caught. An adopted
     scope has nothing left to reset: the resume that took the binding over ended it
     when it handed its frame back (:func:`adopt_budget_binding`).
+
+    The ending is the scope's own (:meth:`_BudgetScope.end`), and it runs
+    exactly once whoever calls it: this generator's exit, or the operation
+    state's close when a later hook's setup fails after the arming hook
+    entered and this generator stays suspended at its yield - an ending
+    nobody resumes would otherwise leave the binding armed and the mirror
+    published in a reused task or thread until the generator is collected,
+    and its collection would then re-arm a dead budget in whatever context
+    dropped the last reference.
     """
     # ``execution_deadline_seconds`` is an exact built-in by construction
     # (:func:`_is_valid_deadline`), so this addition is plain ``float``
@@ -591,17 +633,15 @@ def resource_budget(
     seconds = policy.execution_deadline_seconds
     deadline = None if seconds is None else time.monotonic() + seconds
     mirror = {DST_RESOURCE_POLICY: policy, DST_RESOURCE_DEADLINE: deadline}
-    with restored_context_keys(context, *mirror):
-        for key, value in mirror.items():
-            stash_on_context(context, key, value)
-        budget = _RequestBudget(policy, deadline)
-        scope = _BudgetScope(budget, _active_budget.set(budget))
-        try:
-            yield scope
-        finally:
-            if not scope.adopted:
-                with contextlib.suppress(ValueError):
-                    _active_budget.reset(scope.token)
+    saved = [(key, get_context_value(context, key, MISSING)) for key in mirror]
+    for key, value in mirror.items():
+        stash_on_context(context, key, value)
+    budget = _RequestBudget(policy, deadline)
+    scope = _BudgetScope(budget, _active_budget.set(budget), context, saved)
+    try:
+        yield scope
+    finally:
+        scope.end()
 
 
 def budget_resume_binding(

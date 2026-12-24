@@ -68,7 +68,9 @@ Row groups, in the order a request meets them:
   in an unselected operation or a shadowed variable default too - the
   largest configurable bound executing as a real ``LIMIT``, and an inner schema
   run on the request's context restoring the outer
-  policy, deadline and budget (``/rp-nested/``, sync and async);
+  policy, deadline and budget (``/rp-nested/``, sync and async), and a later
+  hook's setup failing after a consumer resource entry armed leaving no
+  budget armed and the outer budget standing (``/rp-setup-failure/`` mounts);
 - a request context refusing the write of every published key with ``ValueError``
   (as a ``pydantic`` model refuses an undeclared field), plain and frozen, served
   under its armed budget (``/rp-declared-context/`` and its frozen twin); and
@@ -155,6 +157,7 @@ from django_strawberry_framework.extensions.resource_policy import (
 from django_strawberry_framework.resource_policy import (
     MAX_RESOURCE_BOUND,
     ResourcePolicy,
+    armed_resource_policy,
     bounded_rows,
     policy_from_info,
 )
@@ -1026,6 +1029,78 @@ class _NestedQuery:
         return _nested_report(info, before, context_before, inner.errors)
 
 
+class _ConsumerResourceEntry(DjangoResourcePolicyExtension):
+    """A consumer-listed resource entry: a subclass travels into the chain beside the schema's own."""
+
+
+def _fail_setup() -> Iterator[None]:
+    """Fail the operation setup outright: raises before producing anything."""
+    raise RuntimeError("setup boom")
+
+
+class _SetupFailure(SchemaExtension):
+    """An extension whose operation setup fails, after the entries ahead of it entered."""
+
+    @override
+    def on_operation(self) -> Iterator[None]:
+        yield from _fail_setup()
+
+
+@cache
+def _setup_failure_inner_schema() -> DjangoSchema:
+    """An inner schema whose consumer resource entry arms, then a later hook's setup fails."""
+    return DjangoSchema(
+        query=_NestedInnerQuery,
+        extensions=[_ConsumerResourceEntry, _SetupFailure],
+        resource_policy=ResourcePolicy(max_list_rows=999),
+    )
+
+
+@cache
+def _setup_failure_inner_async_schema() -> DjangoSchema:
+    """The async twin of the setup-failing inner schema."""
+    return DjangoSchema(
+        query=_NestedInnerAsyncQuery,
+        extensions=[_ConsumerResourceEntry, _SetupFailure],
+        resource_policy=ResourcePolicy(max_list_rows=999),
+    )
+
+
+@strawberry.type
+class _SetupFailureNestedQuery:
+    """An outer resolver running an inner schema whose later hook setup fails."""
+
+    @strawberry.field
+    def nested_setup_failure(self, info: strawberry.Info[object, object]) -> str:
+        before = policy_from_info(info)
+        context_before: dict[str, object] = dict(vars(info.context))
+        inner = _setup_failure_inner_schema().execute_sync(
+            "{ ping }",
+            context_value=info.context,
+        )
+        after = policy_from_info(info)
+        context_after: dict[str, object] = dict(vars(info.context))
+        return (
+            f"{before.max_list_rows}:{after.max_list_rows}:{len(inner.errors or [])}:"
+            f"{context_after == context_before}"
+        )
+
+    @strawberry.field
+    async def nested_setup_failure_async(self, info: strawberry.Info[object, object]) -> str:
+        before = policy_from_info(info)
+        context_before: dict[str, object] = dict(vars(info.context))
+        inner = await _setup_failure_inner_async_schema().execute(
+            "{ ping }",
+            context_value=info.context,
+        )
+        after = policy_from_info(info)
+        context_after: dict[str, object] = dict(vars(info.context))
+        return (
+            f"{before.max_list_rows}:{after.max_list_rows}:{len(inner.errors or [])}:"
+            f"{context_after == context_before}"
+        )
+
+
 #: The outer policy the nested mounts run under: one list row and a one-minute
 #: deadline, both different from the package defaults the inner schema resolves.
 NESTED_POLICY = ResourcePolicy(max_list_rows=1, execution_deadline_seconds=60)
@@ -1038,6 +1113,22 @@ def _nested_schema() -> DjangoSchema:
 
 _nested_view = schema_view(_nested_schema)
 _nested_async_view = async_schema_view(_nested_schema)
+
+
+@cache
+def _setup_failure_schema() -> DjangoSchema:
+    """The mount whose own operation setup fails after its consumer resource entry armed."""
+    return _setup_failure_inner_schema()
+
+
+@cache
+def _setup_failure_nested_schema() -> DjangoSchema:
+    return DjangoSchema(query=_SetupFailureNestedQuery, resource_policy=NESTED_POLICY)
+
+
+_setup_failure_view = schema_view(_setup_failure_schema)
+_setup_failure_nested_view = schema_view(_setup_failure_nested_schema)
+_setup_failure_nested_async_view = async_schema_view(_setup_failure_nested_schema)
 
 
 class _DeclaredFieldsContext:
@@ -1094,6 +1185,9 @@ urlpatterns = [
     path("", include("config.urls")),
     path("rp-nested/", _nested_view),
     path("rp-nested-async/", _nested_async_view),
+    path("rp-setup-failure/", _setup_failure_view),
+    path("rp-setup-failure-nested/", _setup_failure_nested_view),
+    path("rp-setup-failure-nested-async/", _setup_failure_nested_async_view),
     path("rp-authority/", _authority_view),
     path("rp-declared-context/", _declared_fields_view(frozen=False)),
     path("rp-declared-context-frozen/", _declared_fields_view(frozen=True)),
@@ -4974,3 +5068,55 @@ def test_a_nested_schema_restores_the_outer_policy_and_deadline(mount: str, fiel
     rows = NESTED_POLICY.max_list_rows
     deadline = NESTED_POLICY.execution_deadline_seconds
     assert payload["data"] == {field: f"{rows}:{rows}:{rows}:{deadline}:{deadline}:None:True"}
+
+
+def test_a_later_setup_failure_leaves_no_budget_armed() -> None:
+    """A hook setup failing after a consumer resource entry entered ends that entry's budget.
+
+    The mount's chain arms through the consumer entry, then the next hook's
+    setup raises before any teardown is entered, so the arming hook never
+    resumes. The runner ends the budget through the operation state's
+    close: the response carries the failure as an error, nothing stays
+    armed in this thread, and the next request on it answers under its own
+    policy.
+    """
+    payload = _post("/rp-setup-failure/", "{ ping }")
+    assert payload["data"] is None, payload
+    assert payload["errors"], payload
+    assert armed_resource_policy() is None
+    rows = NESTED_POLICY.max_list_rows
+    deadline = NESTED_POLICY.execution_deadline_seconds
+    follow_up = _post("/rp-nested/", "{ nested }")
+    assert follow_up["data"] == {
+        "nested": f"{rows}:{rows}:{rows}:{deadline}:{deadline}:None:True",
+    }
+    assert armed_resource_policy() is None
+
+
+@pytest.mark.parametrize(
+    ("mount", "field"),
+    [
+        ("/rp-setup-failure-nested/", "nestedSetupFailure"),
+        ("/rp-setup-failure-nested-async/", "nestedSetupFailureAsync"),
+    ],
+    ids=["sync", "async"],
+)
+def test_a_nested_setup_failure_hands_the_outer_budget_back(mount: str, field: str) -> None:
+    """An inner setup failure after its resource entry armed leaves the outer budget standing.
+
+    The inner run fails in setup and answers one error; the outer policy
+    the resolver read before it, the policy it reads after it, and every
+    attribute of the request context are the outer operation's again, so
+    the remainder of the frame runs under the outer budget rather than the
+    inner schema's.
+    """
+    if mount.endswith("-async/"):
+        response = _await_response(
+            AsyncTestClient().query(f"{{ {field} }}", assert_no_errors=False, url=mount),
+        )
+        payload = response_json(response.response)
+    else:
+        payload = _post(mount, f"{{ {field} }}")
+    assert "errors" not in payload, payload
+    rows = NESTED_POLICY.max_list_rows
+    assert payload["data"] == {field: f"{rows}:{rows}:1:True"}

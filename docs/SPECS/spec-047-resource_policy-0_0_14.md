@@ -408,13 +408,20 @@ consumer can write.
 `DjangoSchema` always installs the extension that arms a budget, so none of its requests take it.
 
 **The operation SNAPSHOTS both keys and puts them back; it does not clear them.**
-`utils/context.py::restored_context_keys` brackets each operation: it records what each key
-held before the stash — distinguishing a key that was ABSENT from one explicitly stashed as
-`None`, through the public `utils/context.py` `MISSING` sentinel — and restores that on the
-way out, on the exception path as well as the normal one. A nested schema execution inside an
-outer operation therefore hands the outer operation back its own row cap and its own
-deadline. Clearing instead would leave the outer request running with no deadline for the
-rest of its work, which is a fail-open on the one bound that is allowed to be absent.
+`resource_policy.py::resource_budget` brackets each operation: its scope records what each
+key held before the stash — distinguishing a key that was ABSENT from one explicitly stashed
+as `None`, through the public `utils/context.py` `MISSING` sentinel — and the scope's ending
+(`resource_policy.py::_BudgetScope.end`) restores that on the way out, on the exception path
+as well as the normal one. A nested schema execution inside an outer operation therefore
+hands the outer operation back its own row cap and its own deadline. Clearing instead would
+leave the outer request running with no deadline for the rest of its work, which is a
+fail-open on the one bound that is allowed to be absent. When a later extension's setup
+fails after the resource extension entered, its hook stays suspended at the yield and no
+teardown resumes it; the runner ends the budget through the operation state's close
+(`extensions/resource_policy.py::_ResourcePolicyState.close`), so neither the armed binding
+nor the mirror keys outlive that refused operation, and a nested failure hands the outer
+operation its budget back. A plain `strawberry.Schema` has no runner to close it and relies
+on the hook's own teardown.
 
 The shape-agnostic read / write / delete dispatch lives in `utils/context.py` and is shared by
 both subsystems: it handles the four context shapes (`None`, object, `dict`, frozen) and is
@@ -1335,7 +1342,11 @@ dict / frozen shapes, the fail-closed miss, and the snapshot round trip that han
 operation its keys back — pinned on the normal path by the live sync and async rows of
 `examples/fakeshop/test_query/test_resource_policy_api.py::test_a_nested_schema_restores_the_outer_policy_and_deadline`, with the
 restore's `finally` pinned separately by a row that rejects in the document scan and asserts
-the key is absent afterwards, which is the restore-to-cleared half of the same round trip; the
+the key is absent afterwards, which is the restore-to-cleared half of the same round trip; a
+later hook's setup failing after a consumer resource entry armed leaves no budget armed, and
+the nested twin hands the outer budget back
+(`examples/fakeshop/test_query/test_resource_policy_api.py::test_a_later_setup_failure_leaves_no_budget_armed`,
+`examples/fakeshop/test_query/test_resource_policy_api.py::test_a_nested_setup_failure_hands_the_outer_budget_back`); the
 cooperative deadline armed, unarmed, and passed — the passed row asserting the CONFIGURED
 seconds in `limit` and in the message, with a hand-written-key row for the
 no-policy-behind-it case;
