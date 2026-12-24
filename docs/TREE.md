@@ -797,6 +797,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_filter_querysets_api.py  # Live HTTP filters preserve consumer row occurrences and paginate generated deep loan predicates.
 ├── test_filter_widget_binding_api.py  # Native filter widgets read supplied values through their bound forms over HTTP.
 ├── test_flat_copy_binding_api.py # A walked flat copy filters as a filter of the hop's target set, model included.
+├── test_form_agreement_api.py    # Live HTTP form tests: a bound form's choices and instance must agree with its mutation.
 ├── test_form_construction_api.py # Live HTTP form construction, validation and narrowed-update contracts.
 ├── test_form_empty_values_api.py # Live HTTP model-form writes of an empty value: stored, or refused under the column it empties.
 ├── test_form_omitted_values_api.py  # Live HTTP form updates over omitted columns and JSON form fields: what each stores.

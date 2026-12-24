@@ -193,6 +193,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_filter_querysets_api.py",
     "examples/fakeshop/test_query/test_filter_widget_binding_api.py",
     "examples/fakeshop/test_query/test_flat_copy_binding_api.py",
+    "examples/fakeshop/test_query/test_form_agreement_api.py",
     "examples/fakeshop/test_query/test_form_construction_api.py",
     "examples/fakeshop/test_query/test_form_empty_values_api.py",
     "examples/fakeshop/test_query/test_form_omitted_values_api.py",

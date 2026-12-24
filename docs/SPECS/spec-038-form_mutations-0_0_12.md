@@ -3124,8 +3124,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     narrowed-out field on an update but not on a create, while a scalar field over a
     relation column takes the relation's id input and is handed each row's stored key,
     sent or, over an M2M, omitted on an update, never the row
-    (`tests/forms/test_resolvers.py::test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key`,
-    `tests/forms/test_resolvers.py::test_an_omitted_multiple_choice_field_over_an_m2m_cleans_the_stored_rows_keys`),
+    (`examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_scalar_field_over_a_relation_is_handed_the_sent_rows_stored_key`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_an_omitted_multiple_choice_field_over_an_m2m_keeps_the_stored_rows`),
     a custom field with a `FileInput`
     widget builds over a file column, or as an `Upload` with no column, and a text widget
     asking for a multipart form stays a `String`
@@ -3217,19 +3217,19 @@ behavior reachable through `/graphql/`, package tests own internals.
     any pk spelling, a name-for-attname respelling and a subclass queryset bind the
     decoded row, and a bound field whose queryset `get_form` clears is left to the form's
     own validation
-    (`tests/forms/test_resolvers.py::test_bound_choice_disagreeing_with_the_decode_is_refused_before_validation`,
-    `tests/forms/test_resolvers.py::test_bound_choice_agreeing_with_the_decode_links_the_decoded_row`,
-    `tests/forms/test_resolvers.py::test_queryset_less_bound_choice_is_left_to_the_form`);
+    (`examples/fakeshop/test_query/test_form_agreement_api.py::test_a_bound_choice_disagreeing_with_the_decoded_input_is_refused`,
+    `examples/fakeshop/test_query/test_form_agreement_api.py::test_a_bound_choice_agreeing_with_the_decoded_input_hands_on_the_row_sent`,
+    `examples/fakeshop/test_query/test_form_agreement_api.py::test_a_bound_choice_with_no_queryset_is_left_to_the_forms_validation`);
     a `get_form` form whose instance is no row of the mutation's model (another model on a
     coincident-pk create and update, a plain `Form`, an MTI parent, a concrete base and a
     sibling proxy under a proxy-backed mutation, an unsaved instance whose `__str__` reads
     a relation) is a request-time `ConfigurationError` with no table written, a `save()`
     that swaps `form.instance` rolls its write back, and an MTI child's form, a proxy
     subclass's form and another model's form handed the located row write
-    (`tests/forms/test_resolvers.py::test_create_through_a_form_over_another_model_with_a_coincident_pk_is_refused`,
-    `tests/forms/test_resolvers.py::test_get_form_over_another_row_model_is_refused_before_validation`,
-    `tests/forms/test_resolvers.py::test_save_that_swaps_the_form_instance_rolls_its_write_back`,
-    `tests/forms/test_resolvers.py::test_get_form_whose_instance_is_a_row_of_the_model_writes`);
+    (`examples/fakeshop/test_query/test_form_agreement_api.py::test_a_create_through_a_form_over_another_model_with_a_coincident_pk_is_refused`,
+    `examples/fakeshop/test_query/test_form_agreement_api.py::test_a_form_whose_instance_is_no_row_of_the_model_is_refused`,
+    `examples/fakeshop/test_query/test_form_agreement_api.py::test_a_save_that_swaps_the_form_instance_rolls_its_write_back`,
+    `examples/fakeshop/test_query/test_form_agreement_api.py::test_a_form_whose_instance_is_a_row_of_the_model_writes_it`);
     a row whose stored key is `NULL` is the relation error, single and multi
     (`tests/forms/test_resolvers.py::test_decode_form_relation_refuses_a_row_whose_stored_key_is_null`);
     **write-time `IntegrityError`** — a valid `form.save()` raising `IntegrityError` (and

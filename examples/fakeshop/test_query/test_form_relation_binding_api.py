@@ -1,5 +1,9 @@
 """Live HTTP form tests: omitted, supplied, replaced and null-cleaned relation keys, refusals."""
 
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
+from typing import TypeAlias
+
 import pytest
 import strawberry
 from apps.library import models
@@ -17,8 +21,10 @@ from graphql_client import (
     json_list,
     post_lock_rereads,
     statement_counts,
+    table_reads,
 )
 from strawberry import relay
+from strawberry.utils.str_converters import to_camel_case
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -36,6 +42,7 @@ from django_strawberry_framework.utils._narrowing import (
     call_method,
     dict_of,
     get_item,
+    pk_of,
     read_attr,
     require_instance,
 )
@@ -1315,3 +1322,440 @@ def test_an_omitted_stock_fk_field_keeps_a_stored_null() -> None:
     }, sql
     edition.refresh_from_db()
     assert read_attr(edition, "publisher_2_id") is None
+
+
+def _update_row(
+    row_form: type[forms.BaseForm],
+    row: Model,
+    data: Mapping[str, object],
+    **hooks: object,
+) -> JSONObject:
+    """Update ``row`` with ``data`` through ``row_form``, on a mutation declaring ``hooks``.
+
+    The row's type publishes the first column ``row_form`` names, and the request selects it.
+    """
+    published = str(get_item(read_attr(read_attr(row_form, "_meta"), "fields"), 0))
+    type_meta = type("Meta", (), {"model": type(row), "fields": (published,), "primary": True})
+    _ = type("RowType", (DjangoType,), {"Meta": type_meta})
+    meta = type(
+        "Meta",
+        (),
+        {"form_class": row_form, "operation": "update", "permission_classes": []},
+    )
+    mutation = type("UpdateRow", (DjangoModelFormMutation,), {"Meta": meta, **hooks})
+
+    @strawberry.type
+    class Mutation:
+        write = DjangoMutationField(mutation)
+
+    return _post(
+        _schema(Mutation),
+        f"mutation($id: ID!, $data: {row_form.__name__}PartialInput!) {{ "
+        f"write(id: $id, data: $data) {{ result {{ {to_camel_case(published)} }} "
+        "errors { field messages codes path } } }",
+        {"id": str(pk_of(row)), "data": data},
+    )
+
+
+def _invalid_choice(field: str) -> JSONObject:
+    """The write payload refusing ``field`` with the form field's own ``invalid_choice`` error."""
+    error = {
+        "field": field,
+        "messages": ["Select a valid choice. That choice is not one of the available choices."],
+        "codes": ["invalid_choice"],
+        "path": [field],
+    }
+    return {"data": {"write": {"result": None, "errors": [error]}}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [
+        pytest.param(
+            "extra_choice",
+            forms.ModelChoiceField(
+                queryset=product_models.Category.objects.all(),
+                to_field_name="name",
+                required=False,
+            ),
+            id="extra-field",
+        ),
+        pytest.param(
+            "entries",
+            forms.ModelChoiceField(queryset=product_models.Entry.objects.all(), required=False),
+            id="named-after-a-reverse-relation",
+        ),
+    ],
+)
+def test_an_update_omitting_a_choice_field_over_no_column_writes_the_sent_column(
+    name: str,
+    field: forms.Field,
+) -> None:
+    """An omitted choice field no column backs cleans its empty initial, and the row is written.
+
+    An extra field and one named after a reverse relation alike: the item keeps its category
+    and its entries.
+    """
+    seed_data(1)
+    item = product_models.Item.objects.order_by("pk")[0]
+    entries = list(product_models.Entry.objects.order_by("pk").values())
+    category_id = item.category_id
+    meta = type(
+        "Meta",
+        (),
+        {"model": product_models.Item, "fields": ("name", "category", name)},
+    )
+    item_form = type("ItemForm", (forms.ModelForm,), {name: field, "Meta": meta})
+
+    payload = _update_row(item_form, item, {"name": "Renamed"})
+
+    assert payload == {"data": {"write": {"result": {"name": "Renamed"}, "errors": []}}}
+    item.refresh_from_db()
+    assert (item.name, item.category_id) == ("Renamed", category_id)
+    assert entries
+    assert list(product_models.Entry.objects.order_by("pk").values()) == entries
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("key", [None, "pk"], ids=["default", "named-pk"])
+def test_an_omitted_fk_a_pk_keyed_field_resolves_is_kept_in_two_reads(key: str | None) -> None:
+    """An omitted foreign key whose field resolves its choice by the pk cleans the stored pk.
+
+    ``Book.shelf`` stores the shelf pk, so the stored value is the field's own key (no
+    ``to_field_name``, or ``"pk"``): the shelf is kept, in two shelf reads either way. A field
+    keyed by another column than the stored one cleans the related row's key
+    (``test_an_omitted_fk_stored_by_another_column_than_its_field_reads_is_kept``).
+    """
+    book = _book()
+    shelf_id = book.shelf_id
+
+    class BookForm(forms.ModelForm[models.Book]):
+        shelf = forms.ModelChoiceField(queryset=models.Shelf.objects.all(), to_field_name=key)
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "shelf")
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _update_row(BookForm, book, {"title": "Renamed"})
+
+    assert payload == {"data": {"write": {"result": {"title": "Renamed"}, "errors": []}}}
+    assert table_reads(captured_sql(captured), "library_shelf") == {"library_shelf": 2}
+    assert list(models.Book.objects.values_list("title", "shelf_id")) == [("Renamed", shelf_id)]
+
+
+class _GenreByIdProfileForm(forms.ModelForm[models.PatronProfile]):
+    """``PatronProfile.favorite_genre``, stored by genre name, resolved by genre id."""
+
+    favorite_genre = forms.ModelChoiceField(queryset=models.Genre.objects.all(), required=False)
+
+    class Meta:
+        model = models.PatronProfile
+        fields = ("address_2", "favorite_genre")
+
+
+#: The pks of the genres ``_genre_profile`` stores; the favorite's name reads as the other's pk.
+_OTHER_GENRE_PK = 801
+_FAVORITE_GENRE_PK = 802
+
+
+def _genre_profile(favorite_genre_id: str | None) -> models.PatronProfile:
+    """A profile at ``Suite 1`` whose favorite genre is stored as ``favorite_genre_id``."""
+    _ = models.Genre.objects.create(pk=_OTHER_GENRE_PK, name="Other genre")
+    _ = models.Genre.objects.create(pk=_FAVORITE_GENRE_PK, name=str(_OTHER_GENRE_PK))
+    patron = models.Patron.objects.create(name="Profile patron")
+    return models.PatronProfile.objects.create(
+        patron=patron,
+        address_2="Suite 1",
+        favorite_genre_id=favorite_genre_id,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("stored", "reads"),
+    [pytest.param(None, 0, id="null"), pytest.param("801", 3, id="genre")],
+)
+def test_an_omitted_fk_stored_by_another_column_than_its_field_reads_is_kept(
+    stored: str | None,
+    reads: int,
+) -> None:
+    """An omitted foreign key whose stored key names a row, or is ``NULL``, is kept.
+
+    ``favorite_genre`` stores the genre name and the field resolves a genre by id, so the
+    omitted field cleans the related row's id, never the stored name read as one (here another
+    genre's id). The update reads no genre over ``NULL`` and three over a stored genre.
+    """
+    profile = _genre_profile(stored)
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _update_row(_GenreByIdProfileForm, profile, {"address2": "Suite 9"})
+
+    assert payload == {"data": {"write": {"result": {"address2": "Suite 9"}, "errors": []}}}
+    assert list(models.PatronProfile.objects.values_list("address_2", "favorite_genre_id")) == [
+        ("Suite 9", stored),
+    ]
+    assert table_reads(captured_sql(captured), "library_genre") == {"library_genre": reads}
+
+
+@contextmanager
+def _genre_missing(genre: models.Genre) -> Generator[None]:
+    """Remove ``genre`` alone for the block, leaving the keys that name it, then put it back."""
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM library_genre WHERE id = %s", [genre.pk])
+    try:
+        yield
+    finally:
+        genre.save(force_insert=True)
+
+
+@pytest.mark.django_db
+def test_an_omitted_fk_naming_no_row_is_refused_and_the_stored_key_is_kept() -> None:
+    """An omitted foreign key whose stored key names no row is refused, never cleaned by that key.
+
+    ``favorite_genre`` stores the genre name and the field resolves a genre by id. A stored
+    name no genre carries has no id: neither that name, read as an id (here another genre's),
+    nor the empty value, which would clear the relation, is cleaned. The answer is the field's
+    own ``invalid_choice`` error with nothing written, in one genre read.
+    """
+    profile = _genre_profile("801")
+    favorite = models.Genre.objects.get(pk=_FAVORITE_GENRE_PK)
+    before = list(models.PatronProfile.objects.values())
+
+    with _genre_missing(favorite), CaptureQueriesContext(connection) as captured:
+        payload = _update_row(_GenreByIdProfileForm, profile, {"address2": "Suite 9"})
+        sql = captured_sql(captured)
+
+    assert payload == _invalid_choice("favoriteGenreId")
+    assert list(models.PatronProfile.objects.values()) == before
+    assert table_reads(sql, "library_genre") == {"library_genre": 1}
+
+
+def _name_keyed_loan(patron_name: str) -> tuple[type[forms.ModelForm[models.Loan]], models.Loan]:
+    """A ``Loan`` form resolving ``patron`` by name, and a loan of the patron ``patron_name``."""
+
+    class LoanForm(forms.ModelForm[models.Loan]):
+        patron = forms.ModelChoiceField(queryset=models.Patron.objects.all(), to_field_name="name")
+
+        class Meta:
+            model = models.Loan
+            fields = ("note", "patron")
+
+    patron = models.Patron.objects.create(name=patron_name)
+    return LoanForm, models.Loan.objects.create(book=_book(), patron=patron, note="Original")
+
+
+@pytest.mark.django_db
+def test_an_omitted_fk_whose_form_key_is_empty_is_refused_and_kept() -> None:
+    """An omitted relation whose related row's form key is ``""`` is refused, never cleared.
+
+    ``Loan.patron`` stores the patron pk and the field resolves its choice by name, so the
+    omitted field cleans the related patron's name, ``""``, which a choice field reads as no
+    choice.
+    """
+    loan_form, loan = _name_keyed_loan("")
+    before = list(models.Loan.objects.values())
+
+    payload = _update_row(loan_form, loan, {"note": "Renamed"})
+
+    assert payload == _invalid_choice("patronId")
+    assert list(models.Loan.objects.values()) == before
+
+
+@pytest.mark.django_db
+def test_an_omitted_name_keyed_fk_takes_the_initial_a_get_form_kwargs_hook_gives() -> None:
+    """A ``get_form_kwargs`` initial for an omitted foreign key is cleaned, never replaced.
+
+    The initial names another patron in the field's own key column, so the loan moves to that
+    patron; the related row's key replaces only the initial Django read off the row.
+    """
+
+    def get_form_kwargs(
+        self: DjangoModelFormMutation,
+        info: strawberry.Info[object, object],
+        *,
+        data: dict[str, object],
+        files: dict[str, object],
+        instance: Model | None = None,
+    ) -> dict[str, object]:
+        kwargs = DjangoModelFormMutation.get_form_kwargs(
+            self,
+            info,
+            data=data,
+            files=files,
+            instance=instance,
+        )
+        return {**kwargs, "initial": {"patron": "Chosen patron"}}
+
+    loan_form, loan = _name_keyed_loan("Previous patron")
+    _ = models.Patron.objects.create(name="Chosen patron")
+
+    payload = _update_row(loan_form, loan, {"note": "Renamed"}, get_form_kwargs=get_form_kwargs)
+
+    assert payload == {"data": {"write": {"result": {"note": "Renamed"}, "errors": []}}}
+    assert list(models.Loan.objects.values_list("note", "patron__name")) == [
+        ("Renamed", "Chosen patron"),
+    ]
+
+
+#: What a ``clean_<field>`` was handed: the value bound for the field (``None`` when nothing
+#: was) and the value it cleaned to.
+_Handed: TypeAlias = "list[tuple[object, object]]"
+
+
+def _shelf_id_form(handed: _Handed) -> type[forms.BaseForm]:
+    """A ``Book`` form reading ``shelf`` as an integer and resolving the shelf itself."""
+
+    class ShelfIdForm(forms.ModelForm[models.Book]):
+        shelf = forms.IntegerField()
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "shelf")
+
+        def clean_shelf(self) -> models.Shelf:
+            handed.append((self.data.get("shelf"), dict_of(self.cleaned_data)["shelf"]))
+            return models.Shelf.objects.get(pk=self.cleaned_data["shelf"])
+
+    return ShelfIdForm
+
+
+def _genre_name_form(handed: _Handed) -> type[forms.BaseForm]:
+    """A ``PatronProfile`` form reading ``favorite_genre`` as text and resolving it by name."""
+
+    class GenreNameForm(forms.ModelForm[models.PatronProfile]):
+        favorite_genre = forms.CharField()
+
+        class Meta:
+            model = models.PatronProfile
+            fields = ("address_2", "favorite_genre")
+
+        def clean_favorite_genre(self) -> models.Genre:
+            name = dict_of(self.cleaned_data)["favorite_genre"]
+            handed.append((self.data.get("favorite_genre"), name))
+            return models.Genre.objects.get(name=self.cleaned_data["favorite_genre"])
+
+    return GenreNameForm
+
+
+def _genre_choices_form(handed: _Handed) -> type[forms.BaseForm]:
+    """A ``Book`` form reading ``genres`` as plain choices and resolving the rows itself."""
+
+    class GenreChoicesForm(forms.ModelForm[models.Book]):
+        genres = forms.MultipleChoiceField(
+            choices=lambda: [(genre.pk, genre.name) for genre in models.Genre.objects.all()],
+        )
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "genres")
+
+        def clean_genres(self) -> QuerySet[models.Genre]:
+            handed.append((self.data.get("genres"), dict_of(self.cleaned_data)["genres"]))
+            return models.Genre.objects.filter(pk__in=self.cleaned_data["genres"])
+
+    return GenreChoicesForm
+
+
+def _publish_raw_keys(*targets: type[Model]) -> None:
+    """Register an id-only primary type for each of ``targets``, taking raw pks as ids."""
+    for target in targets:
+        meta = type("Meta", (), {"model": target, "fields": ("id",), "primary": True})
+        _ = type(f"{target.__name__}Keyed", (DjangoType,), {"Meta": meta})
+
+
+#: Beyond any pk the shelf ``_book`` stores takes: a PostgreSQL sequence never rewinds.
+_SENT_SHELF_PK = 1_900_701
+
+
+def _unfavored_profile() -> models.PatronProfile:
+    """A profile whose favorite genre is ``NULL``."""
+    return _genre_profile(None)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "build_form",
+        "make_row",
+        "sent",
+        "handed",
+        "stored",
+    ),
+    [
+        pytest.param(
+            _shelf_id_form,
+            _book,
+            ("title", "shelfId", _SENT_SHELF_PK),
+            (_SENT_SHELF_PK, _SENT_SHELF_PK),
+            ("shelf_id", [_SENT_SHELF_PK]),
+            id="integer-over-fk",
+        ),
+        pytest.param(
+            _genre_name_form,
+            _unfavored_profile,
+            ("address2", "favoriteGenreId", 801),
+            ("Other genre", "Other genre"),
+            ("favorite_genre_id", ["Other genre"]),
+            id="text-over-to-field-fk",
+        ),
+        pytest.param(
+            _genre_choices_form,
+            _book,
+            ("title", "genres", [811, 812]),
+            ([811, 812], ["811", "812"]),
+            ("genres", [811, 812]),
+            id="multiple-choice-over-m2m",
+        ),
+    ],
+)
+def test_a_scalar_field_over_a_relation_is_handed_the_sent_rows_stored_key(
+    build_form: Callable[[_Handed], type[forms.BaseForm]],
+    make_row: Callable[[], Model],
+    sent: tuple[str, str, object],
+    handed: tuple[object, object],
+    stored: tuple[str, list[object]],
+) -> None:
+    """A sent relation id reaches a field that is no model-choice field as its row's key.
+
+    The field resolves the key itself, so it is handed what an HTML form posts for the row:
+    the key the relation stores (the pk for ``Book.shelf`` and ``Book.genres``, the genre name
+    for ``PatronProfile.favorite_genre``), never the row object. The row stores that key.
+    """
+    _publish_raw_keys(models.Shelf, models.Genre)
+    branch = models.Branch.objects.create(name="Sent shelf branch")
+    _ = models.Shelf.objects.create(pk=_SENT_SHELF_PK, code="Sent shelf", branch=branch)
+    _ = models.Genre.objects.create(pk=811, name="First genre")
+    _ = models.Genre.objects.create(pk=812, name="Second genre")
+    seen: _Handed = []
+    row = make_row()
+    text, relation, value = sent
+
+    payload = _update_row(build_form(seen), row, {text: "Sent", relation: value})
+
+    assert payload == {"data": {"write": {"result": {text: "Sent"}, "errors": []}}}
+    assert seen == [handed]
+    column, keys = stored
+    rows = type(row)._base_manager.order_by(column).values_list(column, flat=True)
+    assert list(rows) == keys
+
+
+@pytest.mark.django_db
+def test_an_omitted_multiple_choice_field_over_an_m2m_keeps_the_stored_rows() -> None:
+    """An update omitting a ``MultipleChoiceField`` over ``Book.genres`` keeps the stored genres.
+
+    Django reads the relation's initial as its related rows; the field reads keys, so it cleans
+    each stored row's key, as it does a sent value.
+    """
+    _publish_raw_keys(models.Genre)
+    book = _book()
+    book.genres.add(models.Genre.objects.create(pk=811, name="Stored genre"))
+    _ = models.Genre.objects.create(pk=812, name="Other genre")
+    seen: _Handed = []
+
+    payload = _update_row(_genre_choices_form(seen), book, {"title": "Renamed"})
+
+    assert payload == {"data": {"write": {"result": {"title": "Renamed"}, "errors": []}}}
+    assert seen == [(None, ["811"])]
+    assert list(models.Book.objects.values_list("title", "genres")) == [("Renamed", 811)]
