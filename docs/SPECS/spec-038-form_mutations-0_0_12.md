@@ -3115,7 +3115,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     `MultipleChoiceField` over a real `ArrayField` keep `[String!]!` while a `ChoiceField` is
     `String!`, and a built-in single-value field over an `ArrayField` creates, updates and keeps an
     omitted value through the form's initial, refused field-keyed without one
-    (`tests/forms/test_resolvers.py::test_single_value_fields_over_array_columns_update`). **Column kind agreement:** a relation field over a
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_update_stores_the_list_a_single_value_field_wraps_from_its_initial`,
+    `examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_update_omitting_a_single_value_field_over_an_array_is_refused_without_an_initial`). **Column kind agreement:** a relation field over a
     scalar, file or other-cardinality relation column, a file field over a scalar or
     relation column and a scalar field over a file column are refused on both inputs, a
     narrowed-out field on an update but not on a create, while a scalar field over a
@@ -3242,13 +3243,13 @@ behavior reachable through `/graphql/`, package tests own internals.
     with nothing written, as does a consumer form's optional `TypedChoiceField` or
     `CharField` over a `blank=False` integer column omitted on a create or sent `null` on
     a create and an update, sync and async
-    (`tests/forms/test_resolvers.py::test_modelform_optional_field_over_required_column_cleaned_to_empty_string_is_null_error`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_optional_field_left_empty_over_a_required_number_is_its_null_error`),
     and, on PostgreSQL, an optional single-value `ChoiceField`, `TypedChoiceField` or
     `CharField` (also one whose `clean_tags` wraps only a non-empty value) over a
     `blank=True` or `blank=False`, `null=False` `ArrayField` sent `""` or `null` on a
     create, a client-assigned-key create and an update, or omitted on either create, sync
     and async
-    (`tests/forms/test_resolvers.py::test_modelform_blank_array_cleaned_to_empty_string_is_field_keyed_null_error`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_single_value_field_left_empty_over_an_array_is_its_null_error`);
     a model `save()` filling the value in (`""` or `None`) writes; a consumer `save()`
     `ValueError`, or a `DataError` PostgreSQL raises for it, with no such column
     propagates; a consumer `save()` setting another column a value its own preparation
@@ -3270,15 +3271,15 @@ behavior reachable through `/graphql/`, package tests own internals.
     `price`'s `""`, names both when the save stopped at `score`, sync and async
     (`test_save_time_written_value_api.py::test_every_empty_column_is_named_when_one_of_them_refused_the_save`); a model `save()` narrowing an update's `update_fields` away from a `None`
     column answers the `"__all__"` `constraint` envelope for the other column it refuses
-    (`tests/forms/test_resolvers.py::test_modelform_save_time_null_skips_a_column_outside_update_fields`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_empty_column_outside_update_fields_is_never_named`),
     one naming the cleared foreign key by field name or `attname` keeps its `null` error,
     a consumer `ValidationError` raised before the row saves maps as raised, a refused
     save of a sibling row and a failure after the row saved (`save_m2m()`) name no column
     of the form's row (the `"__all__"` envelope), and a retried save is read at its latest
     attempt
-    (`tests/forms/test_resolvers.py::test_modelform_save_time_null_is_read_from_the_refused_row_only`,
-    `tests/forms/test_resolvers.py::test_modelform_failure_after_the_row_saved_names_no_column`,
-    `tests/forms/test_resolvers.py::test_modelform_save_time_null_reads_the_latest_attempt_of_the_row`);
+    (`test_save_time_refused_row_api.py::test_another_holds_refused_save_is_named_only_by_a_flavor_reading_any_row`,
+    `examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_failure_after_the_row_saved_names_no_empty_column`,
+    `examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_empty_column_is_read_from_the_attempt_that_raised`);
     a `save()` override that swallows the instance's refused save (an `IntegrityError`, or
     a `ValueError` before any statement) and then fails another write answers the
     envelope, or lets another model's `ValueError` propagate (a fallback refused through a
@@ -3299,10 +3300,10 @@ behavior reachable through `/graphql/`, package tests own internals.
     a `True` row, a `blank=True` text choice column sent `null` on create and update, and
     a consumer `CharField` over a `blank=True` or `blank=False` `JSONField` sent `null` on
     create and update
-    (`tests/forms/test_resolvers.py::test_modelform_optional_char_field_over_json_column_explicit_null_is_null_error`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_text_field_reads_as_empty_over_json_is_its_null_error`),
     each return the column-keyed `null` envelope with nothing written, a model `save()`
     that would fill the column never running
-    (`tests/forms/test_resolvers.py::test_modelform_null_coerced_on_a_not_null_column_is_refused_before_a_filling_save`;
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_checkbox_reads_as_false_is_refused_before_a_filling_save`;
     `isPrivate: null` over HTTP through the prefixed item forms,
     `test_products_api.py::test_create_item_via_prefixed_form_explicit_null_is_a_field_error`,
     `test_products_api.py::test_update_item_via_prefixed_form_explicit_null_is_a_field_error`);
@@ -3388,35 +3389,35 @@ behavior reachable through `/graphql/`, package tests own internals.
     `tests/forms/test_resolvers.py::test_update_omitting_an_empty_json_value_keeps_it`,
     `tests/forms/test_resolvers.py::test_update_omitting_a_column_a_rebound_instance_holds_writes_its_value`);
     a text column whose form field cleans `null` to a value other than `""` stores `NULL`
-    (`tests/forms/test_resolvers.py::test_modelform_null_a_text_column_form_field_cleans_to_a_non_empty_value_stores_null`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_text_field_reads_as_other_text_is_stored_as_null`),
     a `clean_<field>` value written over it unless it equals the checkbox's own `False`
-    (`tests/forms/test_resolvers.py::test_modelform_null_a_consumer_form_resolves_on_a_nullable_column`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_clean_method_answers_on_a_nullable_checkbox_is_its_answer`),
     and on PostgreSQL a `null=True` `ArrayField` under `SimpleArrayField` (a
     `default=None` column too) and `SplitArrayField` with and without
     `remove_trailing_nulls`, sync and async, a create omitting the column under those and
     a consumer `CharField` too, with `[]` sent and an omission over a list kept as
     controls
-    (`tests/forms/test_resolvers.py::test_modelform_null_on_a_nullable_array_column_stores_null`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_or_omitted_nullable_array_stores_null`);
     a model `clean()` filling a `null=True` integer column a consumer `CharField` cleaned
     empty (create omitted, create and update `null`) is written, sync and async
-    (`tests/forms/test_resolvers.py::test_modelform_null_a_model_clean_fills_on_a_nullable_column_writes_the_models_value`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_empty_value_a_model_clean_fills_in_is_written`);
     a create omitting a `null=True` column keeps a `default=7`, writes a checkbox's
     `False` over a `default=True` or `default=False` column and stores `NULL` under a
     `db_default`, sync and async
-    (`tests/forms/test_resolvers.py::test_modelform_create_omitting_a_nullable_column_with_a_default_keeps_djangos_answer`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_create_omitting_a_nullable_column_with_a_default_stores_djangos_answer`);
     a value a `get_form_kwargs` hook binds only under a `SplitDateTimeWidget`'s or
     `SelectDateWidget`'s part keys over such a column with no default is written, sync and
     async
-    (`tests/forms/test_resolvers.py::test_modelform_create_omitting_a_field_a_hook_binds_under_its_widget_parts_writes_it`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_an_omitted_field_a_hook_binds_under_its_widget_parts_is_written`);
     a `""` a `clean_value` (create and update) or a `get_form_kwargs` binding sets on an
     integer, decimal, date or UUID column is the column's own `to_python` refusal (code
     `invalid`, Django's message) on a `null=True` column and its `null` error on a
     `null=False` twin, nothing written
-    (`tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal`,
-    `tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_on_a_not_null_column_is_its_null_error`),
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_empty_text_set_on_a_nullable_column_is_the_columns_own_refusal`,
+    `examples/fakeshop/test_query/test_form_empty_values_api.py::test_empty_text_set_on_a_not_null_column_is_its_null_error`),
     while a `to_python` raising another exception names no column and the save's own
     `ValueError` propagates
-    (`tests/forms/test_resolvers.py::test_modelform_blank_a_nullable_column_to_python_refuses_otherwise_is_not_named`);
+    (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_empty_text_a_nullable_column_does_not_call_invalid_reaches_the_client_as_raised`);
     an `isPrivate: null` the consumer form resolves (a `clean_is_private`, a
     `get_form_kwargs` override, a `disabled` field, a declared field `Meta.fields` /
     `Meta.exclude` leaves out) writes with empty `errors`

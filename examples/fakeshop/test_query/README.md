@@ -597,6 +597,7 @@ Module docstring = authoritative description; this = index. Read the docstring b
 | [`test_converter_outputs_api.py`][test-converter-outputs-api] | Scalar, file, image, enum and container output conversion, `BigInt` serialization verdicts on resolver values, choice-enum nullability overrides, both path-bearing file/image output objects; blank, null-spelled and padded choice members, raw form-data controls and row-preserving to-many choice predicates through native HTTP holders. |
 | [`test_decimal_column_name_readback_api.py`][test-decimal-column-name-readback-api] | SQLite decimal read-back through a labeled `db_column` and `PARSE_COLNAMES`: live model, ModelForm and serializer creates and updates, fitting and boundary values, actual ORM read-back, field errors and preserved rows. |
 | [`test_form_construction_api.py`][test-form-construction-api] | Form construction hooks, omitted NullBoolean inputs, scoped relation choices, narrowed partial validation, an empty value over a column with a default, a uniqueness rule or a check constraint (sync and async), and a plain form's write-phase guard and expired deadline. |
+| [`test_form_empty_values_api.py`][test-form-empty-values-api] | What a model form stores or refuses for a blank, `null` or omitted value: the `null` error under the column a refused save left empty, a failure no empty column explains answered as raised or as `constraint`, a value a model `save()` or `clean()` fills in, `NULL` in a nullable column whose field reads `null` as something else, PostgreSQL array columns, and `commit=False` over a client-assigned key. |
 | [`test_form_relation_binding_api.py`][test-form-relation-binding-api] | Form omitted and supplied relation keys, replacement, a nullable foreign key whose consumer field cleans `null` to a row (`NULL` stored, a stored value kept by a disabled or omitted field), empty-key refusals, visibility (a hidden Relay many-to-many member) and an `async def get_queryset` relation target refused as sync misuse. |
 | [`test_generic_connection_api.py`][test-generic-connection-api] | Generic relations, proxy content types, exact nested pages and optimizer query cost. |
 | [`test_generic_connection_sharded_api.py`][test-generic-connection-sharded-api] | Sharded generic-relation content types and database routing. |
@@ -758,6 +759,7 @@ Outside this dir: [`../tests/`][fakeshop-tests] = project-level rows (urls, sett
 [test-filter-widget-binding-api]: test_filter_widget_binding_api.py
 [test-flat-copy-binding-api]: test_flat_copy_binding_api.py
 [test-form-construction-api]: test_form_construction_api.py
+[test-form-empty-values-api]: test_form_empty_values_api.py
 [test-form-relation-binding-api]: test_form_relation_binding_api.py
 [test-generated-relation-filters-api]: test_generated_relation_filters_api.py
 [test-generated-reverse-filters-api]: test_generated_reverse_filters_api.py

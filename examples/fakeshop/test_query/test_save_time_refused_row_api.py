@@ -591,13 +591,15 @@ def test_another_holds_refused_save_is_named_only_by_a_flavor_reading_any_row(
     The refused save is the second hold's. The serializer reads any backing-model row and
     names its ``itemId``; the model create reads only its own row and the ``ModelForm``
     only ``form.instance``, so for them it is the envelope, although their own row holds
-    ``None`` on ``item`` too.
+    ``None`` on ``item`` too. Nothing is written.
     """
     seed_data(1)
     variables = _variables(flavor)
+    before = _held_rows()
     _SCENARIO.update(escape="sibling_hold")
     answer = _post(flavor, variables)
     assert answer == {"answer": {"result": None, "errors": expected}}
+    assert _held_rows() == before
 
 
 @pytest.mark.django_db
