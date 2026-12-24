@@ -4,7 +4,7 @@ term,anchor,notes
 `DjangoMutation`,djangomutation,write-side set family; PermissionClassesMixin B2
 `DjangoFormMutation`,djangoformmutation,plain-form flavor; rides the skeleton inside the alias guard (C2)
 `DjangoModelFormMutation`,djangomodelformmutation,ModelForm flavor riding shared skeleton
-`SerializerMutation`,serializermutation,serializer flavor; conversion spine stays separate (C10)
+`SerializerMutation`,serializermutation,serializer flavor; scalar conversion stays separate (C10)
 `DjangoType`,djangotype,type system whose definitions feed the optimizer
 `finalize_django_types`,finalize_django_types,finalizes the collected DjangoTypeDefinition objects the optimizer reads
 `DjangoOptimizerExtension`,djangooptimizerextension,optimizer entry point; boundary work
@@ -12,7 +12,7 @@ term,anchor,notes
 Connection-aware optimizer planning,connection-aware-optimizer-planning,D1 territory
 Plan cache,plan-cache,hot-path exclusion rationale (Decision 9)
 Strictness mode,strictness-mode,D1 accounting constraint
-FK-id elision,fk-id-elision,DST_OPTIMIZER_FK_ID_ELISIONS context name (Decision 4)
+FK-id elision,fk-id-elision,fk_id_elision_keys promoted reader (Decision 4)
 `DjangoConnection`,djangoconnection,dispatch tails C6
 Soft dependency,soft-dependency,extras advertise these seams (Decision 5)
 Hard dependency,hard-dependency,strawberry-graphql is hard; contrast for extras

@@ -384,8 +384,8 @@ def generated_output_field(field: object) -> "ConcreteField | None":
     under the generated field's model and name, carrying its ``choices``, ``blank`` and
     either-flag ``null``), so every read of it, the ``Model.field`` label of every message
     included, answers for the generated field. The one ``GeneratedField`` unwrap of the type
-    side (``scalar_route``, ``convert_scalar``, ``_scalar_map_entry``,
-    ``_column_admits_empty_string``). Filter resolution reads the neutral
+    side (``scalar_route``, ``convert_scalar``, ``_registered_scalar_entry``,
+    ``_scalar_map_entry``, ``_column_admits_empty_string``). Filter resolution reads the neutral
     ``generated_column`` and asks ``_generated_output_issue`` in its own context before
     input dispatch. This output reader refuses three outputs no conversion can publish,
     each a ``ConfigurationError`` naming the generated field:

@@ -100,7 +100,8 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
         runtime errors, helper mechanics, and model-ordering state; the cap arithmetic is
         pinned by
         `tests/test_resource_policy.py::test_effective_bound_takes_the_tighter_of_the_two_unless_trusted`,
-        and no-argument SQL parity live in `examples/fakeshop/test_query/test_list_field_api.py`;
+        and no-argument SQL parity is pinned live in
+        `examples/fakeshop/test_query/test_list_field_api.py`;
         wire-reachable sync and async wrapper behavior stays in the live tier.
   - [ ] The live async suite
         ([`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async])
@@ -238,7 +239,7 @@ not by themselves establish the separate [cookbook-parity][glossary-cookbook-par
 The working cookbook's
 [`~/projects/django-graphene-filters/examples/cookbook/cookbook/recipes/schema.py::Query`][cookbook-schema]
 declares all four root collections as `AdvancedDjangoFilterConnectionField`, while each node
-owns `filterset_class`, `orderset_class`, `aggregate_class`, `fields_class`, `search_fields`,
+owns `filterset_class`, `orderset_class`, `aggregate_class`, `fields_class` and `search_fields`
 through its nested `Meta` declaration and defines `get_queryset` as a class hook beside that
 declaration. The parity path for those fields is therefore this package's
 `DjangoConnectionField` and cursor response, not a flat list. `DjangoListField` is the other
@@ -432,7 +433,7 @@ closed rather than being recursively awaited.
 
 ## Caps and error table
 
-Let `P = info`'s `ResourcePolicy.max_list_rows`, `F = max_rows`, and
+Let `P` be the `max_list_rows` of `info`'s `ResourcePolicy`, `F = max_rows`, and
 `T = trusted_max_rows`.
 
 | Quantity | Effective ceiling | Accepted values | Rejection |
@@ -677,16 +678,16 @@ requires an EXACT `int` (which rejects `bool` and every other subclass, so no co
 `__gt__` / `__format__` can run inside the range checks or the error rendering), and performs
 the cap checks in the table above. A value that is not an exact `int` renders through
 `django_strawberry_framework/utils/introspection.py::describe`; every other numeric value the
-rejection wording interpolates is an exact `int` the boundary admitted, rendered with `repr`. It
-validates `offset` before `limit`, matching the argument table and SDL order, so a direct call
-with both values invalid has one deterministic first failure.
+rejection wording interpolates is an exact `int` the boundary admitted. It validates `offset`
+before `limit`, matching the argument table and SDL order, so a direct call with both values
+invalid has one deterministic first failure.
 
 The record answers distinct questions with distinct fields, and no consumer of one reads
 another as a proxy for it. The `window` fields (`offset`, `limit`) say which rows are
 returned, and `offset: 0` with an omitted limit produces the same window as omission.
 `order_by_supplied` says whether an order argument arrived at all, and it,
 never material activity, drives the `queryset_required` source check, because an empty list is
-still a supplied order argument. Material order activity is the fourth question and is answered
+still a supplied order argument. Material order activity is a separate question, answered
 only after public apply succeeds. Collapsing any pair of these into one bit would let one
 question answer another - `orderBy: []` is a supplied order argument with no material activity -
 so the record keeps them apart by construction, and
@@ -979,10 +980,10 @@ evaluating sync resolver is made safe by asynchronous completion.
 queryset:
 
 - a supplied `orderBy` contains at least one non-null `Ordering` leaf that survives
-`OrderSet` normalization and the validated post-apply queryset reports
-`QuerySet.ordered`; or
+  `OrderSet` normalization and the validated post-apply queryset reports
+  `QuerySet.ordered`; or
 - the target model declares non-empty `Meta.ordering` and the sealed queryset still has that
-default ordering materially enabled;
+  default ordering materially enabled;
 
 and the order Django will compile draws none of its terms at random.
 
@@ -1883,12 +1884,12 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
    visible rows in that exact order, with one `library_branch` statement carrying
    `LIMIT 2 OFFSET 1`; `limit: 2` alone carries `LIMIT 2` and no `OFFSET`.
 3. `test_shipped_branches_anonymous_visibility_before_offset`: an anonymous request orders by
-   the unguarded `city`, then `id`, and gets the second and third visible rows at `offset: 1`,
-   `limit: 2`; `city` avoids the example's staff-only `name` order gate while keeping visibility
-   active. The restricted Branch sorts last, so this row does not show that visibility runs
-   before the window.
+   the unguarded `city` descending, then `id`, and gets the second and third visible rows at
+   `offset: 1`, `limit: 2`; `city` avoids the example's staff-only `name` order gate while
+   keeping visibility active. The restricted Branch sorts first, so a window cut before
+   visibility would return the first and second visible rows instead.
    `examples/fakeshop/test_query/test_combined_visibility_api.py::test_root_list_limits_the_ordered_combined_rows`
-   shows it for `limit`, over hidden rows that sort ahead of visible ones.
+   shows the same for `limit` over a combined source.
 4. `test_shipped_branches_order_by_alone`: `orderBy` alone arranges the whole policy-bounded
    list and exercises the order permission path under staff context.
 5. `test_shipped_branches_nonzero_offset_without_order_rejected`: nonzero offset with no order
@@ -2174,7 +2175,7 @@ state (`default_ordering`, `order_by`, `extra_order_by`, `group_by`, `combinator
 `_result_cache`, `_hints`), Strawberry argument definitions and name conversion, and
 graphql-core list completion. The CI matrix, not a local run, is the contract for those reads:
 every push and PR runs the whole suite on the exact-floor cell and the latest cell, and manual
-dispatch runs it across the full supported matrix.
+dispatch and the weekly schedule run it across the full supported matrix.
 
 The resource-policy mount in [`test_resource_policy_api.py`][fakeshop-test-resource-policy]
 pins that a legal client limit narrows the field and the first over-ceiling value rejects
@@ -2697,7 +2698,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       repeatable page, and a published `offset` is documented as a runtime precondition rather
       than a per-field pagination capability.
 - [ ] A raw-list row source is bounded by slicing when it is a `QuerySet` (a project queryset
-      class included, so it keeps its SQL `LIMIT`) or an exact built-in sequence, and by
+      class included, so it keeps its SQL `LIMIT`) or a built-in sequence, and by
       counting into a fresh list otherwise.
 - [ ] The generated many-side relation resolver reaches that seam on its no-custom-visibility
       branch too - the one path with no visibility seal in front of it. Proven live with the
@@ -2775,9 +2776,9 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 - [ ] CI gates the suite in `.github/workflows/django.yml`: every push and PR runs it on the
       exact-floor cell and the latest cell, the latest cell tracing the coverage that the
       `coverage` job combines and gates at `fail_under = 100`, beside
-      the lint job's formatting, type and structural checks; manual dispatch runs the full
-      supported Python/Django matrix in both the single-database and `FAKESHOP_SHARDED=1`
-      layouts.
+      the lint job's formatting, type and structural checks; manual dispatch and the weekly
+      schedule run the full supported Python/Django matrix in both the single-database and
+      `FAKESHOP_SHARDED=1` layouts.
 - [ ] The list-field docstring and shipped docs state the argument, cap, and order contracts.
 - [ ] The shipped docs state the trust contract where a deployer reads it: application Python
       is trusted and its documented result contracts are validated; the wire and configuration
@@ -2923,7 +2924,6 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 
 <!-- .venv/ -->
 [django-compiler]: ../../.venv/lib/python3.14/site-packages/django/db/models/sql/compiler.py
-[django-query]: ../../.venv/lib/python3.14/site-packages/django/db/models/sql/query.py
 [django-queryset]: ../../.venv/lib/python3.14/site-packages/django/db/models/query.py
 [graphql-executor]: ../../.venv/lib/python3.14/site-packages/graphql/execution/executor.py
 [graphql-scalars]: ../../.venv/lib/python3.14/site-packages/graphql/type/scalars.py

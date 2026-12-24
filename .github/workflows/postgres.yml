@@ -128,11 +128,11 @@ jobs:
           docker logs postgres || true
           exit 1
       - name: Run Tests (Postgres)
-        # Two overrides vs the pytest.ini defaults, both carried by a single
-        # `-o addopts=...`, which REPLACES the ini `addopts` wholesale -- so we
+        # A single `-o addopts=...` carries every flag that differs from the
+        # pytest.ini defaults. It REPLACES the ini `addopts` wholesale, so we
         # re-list the flags we keep. Every other ini key (testpaths,
         # filterwarnings=error, asyncio_mode, markers) is a separate option and
-        # stays in force.
+        # stays in force. What differs:
         #
         # 1. Path-disjoint matrix shards run on independent runners and
         #    Postgres servers; `scripts/postgres_shards.py paths` prints a
