@@ -1,8 +1,9 @@
 """Completion source audits and window ownership that a wire response cannot inspect.
 
 HTTP behavior belongs to examples/fakeshop/test_query/test_completion_lifecycle.py.
-Here source refusal, metadata preservation and owner non-retention are observable
-only through the private adapter and the owning execution context.
+Here source refusal, metadata preservation, owner non-retention, settled-work
+cancellation and coroutine closing are driven through the private adapter and the
+owning execution context.
 """
 
 import ast
@@ -12,12 +13,12 @@ import gc
 import inspect
 import textwrap
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import FunctionType
 from unittest.mock import patch
 
 import pytest
-from graphql.pyutils import gather_with_cancel
+from graphql.pyutils import AwaitableOrValue, gather_with_cancel
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 
 from django_strawberry_framework import _completion as completion
@@ -38,6 +39,29 @@ SITES = ("execute_fields", "complete_async_iterator_value", "complete_iterable_v
 
 def execution_context() -> StrawberryGraphQLCoreExecutionContext:
     return object.__new__(StrawberryGraphQLCoreExecutionContext)
+
+
+def owning_context() -> completion.CompletionExecutionContext:
+    """Return a bare context that can own a window and track settled work."""
+    context = object.__new__(completion.CompletionExecutionContext)
+    context.background_futures = set()
+    return context
+
+
+async def cancel_a_window(
+    context: completion.CompletionExecutionContext,
+    run: Callable[[], AwaitableOrValue[object]],
+) -> None:
+    """Complete ``run`` inside its window, cancel it once under way, and wait for the window."""
+    completing = asyncio.create_task(completion.complete_owned(context, run))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    _ = completing.cancel()
+    # ``wait_for`` awaits what it cancels, so it would not end on a window that never closes.
+    done, _pending = await asyncio.wait((completing,), timeout=15)
+    assert done, "the cancelled window never closed"
+    with pytest.raises(asyncio.CancelledError):
+        await completing
 
 
 def test_owned_context_is_nested_and_not_retained() -> None:
@@ -238,22 +262,41 @@ async def test_drain_cancels_every_settled_sibling_and_outlasts_its_owner_cancel
             ended.append(name)
         return []
 
-    settling: list[asyncio.Future[list[object]]] = [
-        asyncio.ensure_future(sibling("first")),
-        asyncio.ensure_future(sibling("second")),
-    ]
-    draining = asyncio.create_task(completion.drain_settling(settling))
-    await asyncio.sleep(0)
-    _ = draining.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await draining
+    context = owning_context()
+
+    def run() -> None:
+        for name in ("first", "second"):
+            context.settle_in_background([sibling(name)])
+
+    await cancel_a_window(context, run)
     assert sorted(ended) == ["first", "second"]
-    assert settling == []
+
+
+async def test_work_settled_during_a_cancelled_wait_is_cancelled_and_waited_for() -> None:
+    """Work a cancelled sibling's cleanup settles is cancelled too, before the window closes."""
+    context = owning_context()
+    ended: list[str] = []
+
+    async def settled_late() -> None:
+        try:
+            _ = await asyncio.Event().wait()
+        finally:
+            ended.append("late")
+
+    async def sibling() -> None:
+        try:
+            _ = await asyncio.Event().wait()
+        finally:
+            context.settle_in_background([settled_late()])
+            await asyncio.sleep(0)
+            ended.append("sibling")
+
+    await cancel_a_window(context, lambda: context.settle_in_background([sibling()]))
+    assert ended == ["sibling", "late"]
 
 
 async def test_settling_outside_an_owned_window_stays_upstream_background_work() -> None:
-    context = object.__new__(completion.CompletionExecutionContext)
-    context.background_futures = set()
+    context = owning_context()
     ran: list[bool] = []
 
     async def sibling() -> None:
@@ -267,24 +310,56 @@ async def test_settling_outside_an_owned_window_stays_upstream_background_work()
     assert ran == [True]
 
 
-async def test_a_cancelled_drain_reads_the_settled_gather_it_cancelled() -> None:
+async def test_work_tracked_from_a_thread_without_a_loop_is_closed_and_not_recorded() -> None:
+    """A thread without a running loop hands over nothing the window could wait for."""
+    context = owning_context()
+
+    async def work() -> None:
+        """Never started."""
+
+    tracked = work()
+    with completion.owned_completion(context) as settling:
+        await asyncio.to_thread(context.settle_in_background, [tracked])
+        assert settling == []
+    assert inspect.getcoroutinestate(tracked) == inspect.CORO_CLOSED
+
+
+async def logged_by_a_cancelled_window(
+    context: completion.CompletionExecutionContext,
+    run: Callable[[], AwaitableOrValue[object]],
+) -> list[dict[str, object]]:
+    """Cancel ``run`` inside its window; return what asyncio logs once it is collected."""
     loop = asyncio.get_running_loop()
     reported: list[dict[str, object]] = []
     loop.set_exception_handler(lambda _loop, report: reported.append(report))
-    context = object.__new__(completion.CompletionExecutionContext)
-    context.background_futures = set()
     try:
-        with completion.owned_completion(context) as settling:
-            context.settle_in_background([asyncio.Event().wait()])
-            draining = asyncio.create_task(completion.drain_settling(settling))
-            await asyncio.sleep(0)
-            _ = draining.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await draining
-        # The finished task's frames hold the gather; drop them so collection finalizes it.
-        del draining
+        await cancel_a_window(context, run)
+        # Whatever nobody read is reported when it is collected.
         _ = gc.collect()
         await asyncio.sleep(0)
     finally:
         loop.set_exception_handler(None)
-    assert reported == []
+    return reported
+
+
+async def test_a_cancelled_drain_reads_the_settled_gather_it_cancelled() -> None:
+    """A cancelled window leaves asyncio no settled work to log as unretrieved."""
+    context = owning_context()
+    assert (
+        await logged_by_a_cancelled_window(
+            context,
+            lambda: context.settle_in_background([asyncio.Event().wait()]),
+        )
+        == []
+    )
+
+
+async def test_a_cancelled_join_leaves_no_gather_unretrieved() -> None:
+    """A cancelled join leaves asyncio no gather to log as unretrieved."""
+    assert (
+        await logged_by_a_cancelled_window(
+            owning_context(),
+            lambda: completion._gather_with_cancel(asyncio.Event().wait()),
+        )
+        == []
+    )

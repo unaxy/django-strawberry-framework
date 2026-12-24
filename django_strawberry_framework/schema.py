@@ -98,10 +98,9 @@ from strawberry.types.execution import PreExecutionError
 from strawberry.types.field import StrawberryField
 from strawberry.types.graphql import OperationType
 from strawberry.types.private import is_private
-from strawberry.utils.await_maybe import await_maybe
 from typing_extensions import override
 
-from ._completion import CompletionExecutionContext, drain_settling, owned_completion
+from ._completion import CompletionExecutionContext, complete_owned
 from .connection import refuse_merged_connection_edges
 from .error_policy import ErrorPolicy, resolve_error_policy
 from .exceptions import ConfigurationError
@@ -352,15 +351,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         async def complete() -> object:
             if cancelled:
                 raise asyncio.CancelledError
-            with owned_completion(self) as settling:
-                interrupted = False
-                try:
-                    return await await_maybe(execute())
-                except asyncio.CancelledError:
-                    interrupted = True
-                    raise
-                finally:
-                    await drain_settling(settling, cancelled=interrupted)
+            return await complete_owned(self, execute)
 
         caller = getattr(AsyncToSync.executors, "current", None)
 

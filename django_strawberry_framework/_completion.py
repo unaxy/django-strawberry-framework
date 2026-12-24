@@ -1,4 +1,4 @@
-"""Join graphql-core-owned concurrent completion before returning to its owner."""
+"""Window that joins a generated mutation's async payload completion before its atomic exits."""
 
 import asyncio
 import functools
@@ -8,6 +8,8 @@ from types import FunctionType, MappingProxyType
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
+from strawberry.utils.await_maybe import await_maybe
+from strawberry.utils.inspect import in_async_context
 from typing_extensions import override
 
 from .utils import introspection
@@ -44,9 +46,10 @@ if TYPE_CHECKING:
     _GraphQLOutputType: TypeAlias = (
         _GraphQLNullableOutputType | GraphQLNonNull[_GraphQLNullableOutputType]
     )
-    #: What graphql-core settles in the background during the open window: the pending fields
-    #: or list items a failed completion left, awaited (``drain_settling``) before it closes.
-    _Settling: TypeAlias = list[asyncio.Future[list[object]]]
+    #: What graphql-core settles in the background during the open window, which waits for it
+    #: before closing: the pending fields or list items of a failed completion, and work a
+    #: resolver hands to ``info.async_helpers.track``.
+    _Settling: TypeAlias = list[asyncio.Future[object]]
 
     class _ListCompletion(Protocol):
         """The two list-completion methods of Strawberry's execution context.
@@ -135,11 +138,11 @@ def _as_list_completion(view: "_ListCompletion") -> "_ListCompletion":
 
 @contextmanager
 def owned_completion(context: object) -> "Generator[_Settling]":
-    """Mark only this generated-mutation context's async completion window.
+    """Open the async completion window of ``context``, a generated mutation's execution.
 
     Auditing the three upstream methods first refuses an unsupported body before any
-    completion work starts. Yields the window's settle list, which the owner drains
-    (``drain_settling``) before the window closes.
+    completion work starts. Yields the window's settle list, which ``complete_owned``
+    waits for before the window closes.
     """
     _ = _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields)
     _ = _completion_method(_LIST_COMPLETION.complete_async_iterator_value)
@@ -154,34 +157,44 @@ def owned_completion(context: object) -> "Generator[_Settling]":
         _owner.reset(token)
 
 
-async def drain_settling(settling: "_Settling", *, cancelled: bool = False) -> None:
-    """Await the background futures recorded during this completion window.
+async def complete_owned(context: object, run: "Callable[[], AwaitableOrValue[object]]") -> object:
+    """Complete one generated mutation field inside its own window, and return its value.
 
-    When collection raises, graphql-core can settle pending fields or list items in the
-    background. The owner waits for that work before the transaction exits. The owner's
-    own cancellation (``cancelled``), or one arriving during the drain, cancels each
-    recorded future once; one arriving during the drain is re-raised once the recorded
-    work finishes.
+    The window waits for everything graphql-core settles in the background before it
+    closes. The completion's own cancellation, or one arriving during the wait, cancels
+    all of that work still pending, each future once.
     """
-    interrupted = False
-    while settling:
-        future = settling.pop()
+    with owned_completion(context) as settling:
+        cancelled = False
+        try:
+            return await await_maybe(run())
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        finally:
+            if await _outlast(settling, cancelled=cancelled) and not cancelled:
+                raise asyncio.CancelledError
+
+
+async def _outlast(futures: "_Settling", *, cancelled: bool) -> bool:
+    """Wait until every one of ``futures`` is done; return whether a cancellation was seen.
+
+    ``cancelled`` on entry, or a cancellation arriving during the wait, cancels the
+    pending futures together, each once; a repeated cancellation only waits on.
+    ``futures`` may grow during the wait: a late entry is waited for, and is cancelled
+    too once a cancellation was seen.
+    """
+    told = 0
+    while pending := [future for future in futures if not future.done()]:
         if cancelled:
-            _ = future.cancel()
-        while not future.done():
-            try:
-                _ = await asyncio.wait((future,))
-            except asyncio.CancelledError:  # noqa: PERF203 - cleanup must outlast repeated cancellation
-                interrupted = True
-                if not cancelled:
-                    cancelled = True
-                    _ = future.cancel()
-        if not future.cancelled():
-            # A cancelled gather ends holding ``CancelledError``: read it, so asyncio
-            # does not log it as never retrieved.
-            _ = future.exception()
-    if interrupted:
-        raise asyncio.CancelledError
+            for future in futures[told:]:
+                _ = future.cancel()
+            told = len(futures)
+        try:
+            _ = await asyncio.wait(pending)
+        except asyncio.CancelledError:
+            cancelled = True
+    return cancelled
 
 
 async def _gather_with_cancel(*awaitables: "Awaitable[object]") -> list[object]:
@@ -190,42 +203,27 @@ async def _gather_with_cancel(*awaitables: "Awaitable[object]") -> list[object]:
     graphql-core's own ``gather_with_cancel`` cancels every sibling on the first
     failure; this join cancels none on an ordinary failure, which must not cancel a
     shared DataLoader future that a surviving branch also awaits. A ``CancelledError``
-    that ends the join first, the caller's or a child's own, cancels the pending ones.
-    The shielded drain
-    keeps repeated caller cancellation from ending the owning mutation window before
-    cleanup finishes. GeneratorExit is deliberately outside this handler: closing a
-    coroutine cannot await cleanup.
+    that ends the join first, the caller's or a child's own, cancels the pending ones,
+    and so does a caller cancellation arriving while a failed join waits for them.
+    Repeated cancellation does not end the wait, so the owning window cannot close
+    before their cleanup finishes. GeneratorExit is deliberately outside this handler:
+    closing a coroutine cannot await cleanup.
     """
-    futures = [asyncio.ensure_future(value) for value in awaitables]
+    futures: _Settling = [asyncio.ensure_future(value) for value in awaitables]
     running = asyncio.gather(*futures)
     try:
         return await asyncio.shield(running)
     except (Exception, asyncio.CancelledError) as error:
-        cancelled = isinstance(error, asyncio.CancelledError)
-        if cancelled:
-            for future in futures:
-                if not future.done():
-                    _ = future.cancel()
-        # Also observe the original gather if cancellation reached its shield
-        # before it delivered its own exception.
-        remaining: list[Awaitable[object]] = [running, *futures]
-        drain = asyncio.gather(*remaining, return_exceptions=True)
-        while not drain.done():
-            try:
-                _ = await asyncio.shield(drain)
-            except asyncio.CancelledError:  # noqa: PERF203 - cleanup must outlast repeated cancellation
-                if not cancelled:
-                    for future in futures:
-                        if not future.done():
-                            _ = future.cancel()
-                cancelled = True
-        if cancelled:
+        # A cancellation reaches the shield before the gather has its own outcome: read
+        # that outcome when it comes, so asyncio does not log it as never retrieved.
+        running.add_done_callback(lambda joined: joined.exception())
+        if await _outlast(futures, cancelled=isinstance(error, asyncio.CancelledError)):
             raise asyncio.CancelledError from None
         raise
 
 
-# Each accepted body is keyed by its docstring-free syntax digest. graphql-core 3.3.1
-# and 3.3.2 share these bodies. Formatting and comments do not affect the digest.
+# The accepted bodies of each method, as docstring-free syntax digests. graphql-core 3.3.1
+# and 3.3.2 share these bodies. Formatting and comments do not affect a digest.
 _AUDITED = MappingProxyType(
     {
         "execute_fields": frozenset(
@@ -254,9 +252,10 @@ _R = TypeVar("_R")
 def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
     """Rebuild the installed upstream method with only its gather dependency replaced.
 
-    The selected body retains upstream field ordering, error paths and the release's
-    error-collection protocol. No global in graphql-core is changed. The rebuilt
-    function runs the installed method's own code object.
+    Refuses a method that is not a plain Python function, is wrapped, has no readable
+    source, or whose body is not in ``_AUDITED``. The rebuilt function runs the installed
+    method's own code object, so its signature, field ordering, error paths and error
+    collection stay upstream's. No global in graphql-core is changed.
     """
     if not isinstance(method, FunctionType):
         raise TypeError(
@@ -292,13 +291,16 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
     )
     adapted.__kwdefaults__ = method.__kwdefaults__
     _ = functools.update_wrapper(adapted, method)
-    # FunctionType preserves the audited callable code and call signature exactly, so the
-    # rebuilt function takes the method's parameters and returns its result.
     return adapted
 
 
 class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
-    """Use the installed engine's completion with owned concurrent-child cleanup."""
+    """Strawberry's execution context, with sibling joins owned by an open mutation window.
+
+    Outside its own window every method is ``super()``'s. Inside it the three completion
+    methods run the audited bodies read from Strawberry's class, so a class placed after
+    this one in a subclass's bases is not consulted for them.
+    """
 
     def _owns_completion(self) -> bool:
         return _owner.get() is self
@@ -312,7 +314,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         grouped_field_set: "GroupedFieldSet",
         position_context: "DeliveryGroupMap | None",
     ) -> "AwaitableOrValue[dict[str, object]]":
-        """Supervise concurrent completion only inside its generated mutation owner."""
+        """Execute the fields, joining siblings by ``_gather_with_cancel`` inside the window."""
         if self._owns_completion():
             execute_fields: _ExecuteFields = _completion_method(
                 StrawberryGraphQLCoreExecutionContext.execute_fields,
@@ -343,7 +345,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         async_iterator: "AsyncIterator[object]",
         position_context: "DeliveryGroupMap | None",
     ) -> list[object]:
-        """Join an async iterator's items under the sibling rule, only inside its owner."""
+        """Complete the iterator's items, joined as in ``execute_fields``."""
         if not self._owns_completion():
             return await _as_list_completion(super()).complete_async_iterator_value(
                 item_type,
@@ -376,7 +378,7 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         items: "Iterable[object]",
         position_context: "DeliveryGroupMap | None",
     ) -> "AwaitableOrValue[list[object]]":
-        """Join an iterable's items under the sibling rule, only inside its owner."""
+        """Complete the items, joined as in ``execute_fields``."""
         if self._owns_completion():
             complete_iterable: _CompleteIterableValue = _completion_method(
                 _LIST_COMPLETION.complete_iterable_value,
@@ -401,11 +403,15 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
 
     @override
     def settle_in_background(self, awaitables: "list[Awaitable[object]]") -> None:
-        """Record what the owned window settles in the background, so the window awaits it."""
-        settling = _settling.get() if self._owns_completion() else None
+        """Record what the owned window settles in the background, so the window awaits it.
+
+        In a thread without a running loop the work can never run: graphql-core closes it
+        and nothing is recorded.
+        """
+        settling = _settling.get() if self._owns_completion() and in_async_context() else None
         if settling is None:
             super().settle_in_background(awaitables)
             return
-        known = set(self.background_futures)
-        super().settle_in_background(awaitables)
-        settling.extend(self.background_futures - known)
+        futures: _Settling = [asyncio.ensure_future(value) for value in awaitables]
+        super().settle_in_background([*futures])
+        settling.extend(futures)

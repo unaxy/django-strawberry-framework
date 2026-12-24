@@ -71,6 +71,9 @@ class CompletionState:
     cleanup_started: asyncio.Event | None = None
     fail_before_cancel: bool = False
     cleanup_release: asyncio.Event = field(default_factory=asyncio.Event)
+    held_started: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(0))
+    held_cancelled: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(0))
+    held_cleaned: int = 0
     start_atomic: bool | None = None
     start_rows: list[str] = field(default_factory=list)
     orm_atomic: bool | None = None
@@ -162,6 +165,19 @@ async def late() -> str:
     raise ValueError("LATE_SYNTHETIC_EXCEPTION")
 
 
+async def held() -> str | None:
+    """Count each sibling in at the I/O barrier, and again when a cancellation reaches it."""
+    CURRENT.state.held_started.release()
+    try:
+        await CURRENT.state.release.wait()
+    except asyncio.CancelledError:
+        CURRENT.state.held_cancelled.release()
+        await CURRENT.state.cleanup_release.wait()
+        CURRENT.state.held_cleaned += 1
+        raise
+    return None
+
+
 class Observe(SchemaExtension):
     """Keep the real engine result before the framework masks its returned copy."""
 
@@ -237,6 +253,8 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
     @strawberry.type
     class SettlingInner:
         """A synchronous non-null failure after an async sibling the engine settles."""
+
+        held: str | None = strawberry.field(resolver=held)
 
         @strawberry.field
         async def late(self) -> str | None:
@@ -776,7 +794,7 @@ async def test_live_late_mutation_orm(
     work_kind: str,
     mutation_shape: str,
 ) -> None:
-    """Observe a normal thread-sensitive ORM call from a late payload resolver."""
+    """A late payload resolver's ORM call runs inside the window and rolls back with it."""
     assert private_registry is None
     await _assert_late_mutation_orm(
         view_kind,
@@ -798,7 +816,7 @@ def test_live_sync_bridge_mutation_orm(
     work_kind: str,
     mutation_shape: str,
 ) -> None:
-    """Observe the same async view with Django's supported sync client bridge."""
+    """Through the sync client a late resolver's ORM call also runs inside the window and rolls back."""
     assert private_registry is None
     CURRENT.state = CompletionState(
         started=asyncio.Event(),
@@ -880,6 +898,7 @@ def test_live_sync_bridge_cleanup(
     mutation_shape: str,
     view_kind: str,
 ) -> None:
+    """The sync client keeps a surviving sibling's ORM call inside the window too."""
     test_live_sync_bridge_mutation_orm(
         private_registry,
         view_kind,
@@ -921,7 +940,7 @@ async def test_live_direct_cleanup(
     result: JSONValue,
     view_kind: str,
 ) -> None:
-    """A late sibling's cleanup ORM call on the async client stays inside the window."""
+    """A surviving sibling's ORM call runs inside the window, for a field or a list item."""
     assert private_registry is None
     await _assert_late_mutation_orm(
         view_kind,
@@ -937,31 +956,31 @@ async def test_live_direct_cleanup(
 
 
 def _draining_after_failure() -> bool:
-    """Whether an owned join is awaiting its drain after an ordinary sibling failure.
+    """Return whether a failed owned join is still waiting for its surviving siblings.
 
-    Reads the suspended ``_gather_with_cancel`` frames of every running task: one
-    that has created ``drain`` with ``cancelled`` still false took the
-    ordinary-failure path and is waiting only on its surviving siblings.
+    Reads the suspended frames of every running task: a ``_gather_with_cancel`` awaiting
+    ``_outlast`` with ``cancelled`` still false took the ordinary-failure path, and no
+    cancellation has reached it.
     """
     for task in asyncio.all_tasks():
         awaited: object = task.get_coro()
+        joining = False
         while inspect.iscoroutine(awaited):
             frame = awaited.cr_frame
-            if frame is not None and awaited.cr_code is completion._gather_with_cancel.__code__:
-                state = frame.f_locals
-                if "drain" in state and state.get("cancelled") is False:
-                    return True
+            if joining and frame is not None and awaited.cr_code is completion._outlast.__code__:
+                return frame.f_locals["cancelled"] is False
+            joining = awaited.cr_code is completion._gather_with_cancel.__code__
             awaited = awaited.cr_await
     return False
 
 
 async def _until_draining_after_failure() -> None:
-    """Yield to the loop, never to the clock, until the failed join reaches its drain."""
+    """Yield to the loop, never to the clock, until the failed join waits for its siblings."""
     for _ in range(1000):
         if _draining_after_failure():
             return
         await asyncio.sleep(0)
-    pytest.fail("the owned join never drained after the sibling failure")
+    pytest.fail("the owned join never waited for its siblings after the failure")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1008,17 +1027,21 @@ async def test_live_cancellation_waits_for_payload_cleanup(
             AsyncTestClient(path="/graphql-async/").query(query, assert_no_errors=False),
         )
         assert CURRENT.state.cleanup_started is not None
-        await asyncio.wait_for(CURRENT.state.started.wait(), timeout=15)
-        if first == "failure":
-            await _until_draining_after_failure()
-        assert not CURRENT.state.cancelled
-        request.cancel()
-        await asyncio.wait_for(CURRENT.state.cleanup_started.wait(), timeout=15)
-        for _ in range(cancels - 1):
+        try:
+            await asyncio.wait_for(CURRENT.state.started.wait(), timeout=15)
+            if first == "failure":
+                await _until_draining_after_failure()
+            assert not CURRENT.state.cancelled
             request.cancel()
-            await asyncio.sleep(0)
-        assert not request.done()
-        CURRENT.state.cleanup_release.set()
+            await asyncio.wait_for(CURRENT.state.cleanup_started.wait(), timeout=15)
+            for _ in range(cancels - 1):
+                request.cancel()
+                await asyncio.sleep(0)
+            assert not request.done()
+        finally:
+            # The held sibling would otherwise keep the window open for good.
+            CURRENT.state.cleanup_release.set()
+            CURRENT.state.release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(request, timeout=15)
     assert CURRENT.state.drained.is_set()
@@ -1083,6 +1106,48 @@ async def test_live_cancellation_cancels_a_settled_sibling_once(
     assert CURRENT.state.drained.is_set()
     assert CURRENT.state.orm_atomic is True
     assert CURRENT.state.orm_pk is not None
+    assert not await Branch.objects.aexists()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_live_cancellation_reaches_every_settled_sibling_while_one_cleans_up(
+    private_registry: None,
+) -> None:
+    """One caller cancellation cancels every engine-settled sibling, whatever its cleanup takes.
+
+    Each alias settles its ``held`` in a group of its own. The first cleanup to start is
+    held open, so a sibling whose cancellation waited for it would never see one.
+    """
+    assert private_registry is None
+    CURRENT.state = CompletionState(shape="mutation")
+    schema, _ = make_schema("mutation")
+    CURRENT.state.schema = schema
+    query = (
+        'mutation { create(data: {name: "mutation-created"}) { result {'
+        " first: settling { held refused } second: settling { held refused } } } }"
+    )
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        DEBUG=False,
+        MIDDLEWARE=middleware_without_debug_toolbar(),
+    ):
+        request = asyncio.create_task(
+            AsyncTestClient(path="/graphql-async/").query(query, assert_no_errors=False),
+        )
+        try:
+            for _ in range(2):
+                await asyncio.wait_for(CURRENT.state.held_started.acquire(), timeout=15)
+            request.cancel()
+            for _ in range(2):
+                await asyncio.wait_for(CURRENT.state.held_cancelled.acquire(), timeout=15)
+            assert CURRENT.state.held_cleaned == 0
+            assert not request.done()
+        finally:
+            CURRENT.state.cleanup_release.set()
+            CURRENT.state.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=15)
+    assert CURRENT.state.held_cleaned == 2
     assert not await Branch.objects.aexists()
 
 
