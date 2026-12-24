@@ -1,9 +1,10 @@
 """Live HTTP coverage for the values DRF uniqueness validators actually bind.
 
 A value no validator binds is held where the row's own save would write it: a duration past
-64 bits of microseconds, a datetime a ``validate_<field>`` hook leaves for a ``DateField``
-and an aware time ``validate()`` sets after the validators ran. A nested value no validator
-binds is the consumer's ``create()``'s to write.
+64 bits of microseconds, a datetime a ``validate_<field>`` hook leaves for a ``DateField``, a
+date or naive datetime one leaves for a ``DateTimeField`` and an aware time ``validate()``
+sets after the validators ran. A nested value no validator binds is the consumer's
+``create()``'s to write.
 """
 
 from __future__ import annotations
@@ -2276,6 +2277,117 @@ def test_a_hooks_instant_for_a_date_field_is_stored_as_its_default_zone_date() -
 
     assert payload == _written("hooked"), payload
     assert stored == [datetime.date(2021, 6, 16)]
+
+
+def _day_kept(_serializer: object, value: datetime.datetime) -> datetime.date:
+    """A ``validate_occurred_at`` hook answering the validated datetime's date alone."""
+    return value.date()
+
+
+def _utc_wall_clock_kept(_serializer: object, value: datetime.datetime) -> datetime.datetime:
+    """A ``validate_occurred_at`` hook answering the validated datetime's UTC wall clock, naive."""
+    return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def _write_kept_stamp(
+    zone: str,
+    sent: str,
+    keep: Callable[[object, datetime.datetime], datetime.date],
+) -> tuple[JSONObject, list[object]]:
+    """Create a ``_Parent`` whose ``validate_occurred_at`` is ``keep``, with ``zone`` the default.
+
+    Returns the payload and every stored ``occurred_at``.
+    """
+    serializer_class = _serializer_over(
+        _Parent,
+        ("label", "occurred_at"),
+        {"validate_occurred_at": keep},
+    )
+    with override_settings(TIME_ZONE=zone):
+        payload = _post(_schema(serializer_class), f'label: "kept", occurredAt: "{sent}"')
+        return payload, list(_Parent.objects.values_list("occurred_at", flat=True))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(
+    ("zone", "keep"),
+    [
+        pytest.param("Asia/Tokyo", _day_kept, id="tokyo-date"),
+        pytest.param("Etc/GMT-14", _day_kept, id="utc-plus-14-date"),
+        pytest.param("Asia/Tokyo", _utc_wall_clock_kept, id="tokyo-naive-datetime"),
+    ],
+)
+def test_a_hooks_date_or_naive_datetime_whose_instant_overflows_is_the_datetime_fields_error(
+    zone: str,
+    keep: Callable[[object, datetime.datetime], datetime.date],
+) -> None:
+    """A date or naive datetime a hook leaves for a ``DateTimeField`` is refused before year 1.
+
+    Django stores a date there as its midnight and a naive datetime as it is, each made aware
+    in the default time zone; ahead of UTC, midnight of 0001-01-01 is an instant in year 0:
+    ``occurredAt``'s ``invalid`` error, nothing written.
+    """
+    payload, stored = _write_kept_stamp(zone, "0001-01-01T00:00:00Z", keep)
+
+    _assert_invalid(payload, "occurredAt")
+    assert stored == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(
+    (
+        "zone",
+        "keep",
+        "left",
+        "instant",
+    ),
+    [
+        pytest.param(
+            "UTC",
+            _day_kept,
+            "2021-06-15 00:00:00",
+            datetime.datetime(2021, 6, 15, tzinfo=datetime.timezone.utc),
+            id="utc-date",
+        ),
+        pytest.param(
+            "America/Chicago",
+            _day_kept,
+            "2021-06-15 00:00:00",
+            datetime.datetime(2021, 6, 15, 5, tzinfo=datetime.timezone.utc),
+            id="chicago-date",
+        ),
+        pytest.param(
+            "America/Chicago",
+            _utc_wall_clock_kept,
+            "2021-06-15 09:30:00",
+            datetime.datetime(2021, 6, 15, 14, 30, tzinfo=datetime.timezone.utc),
+            id="chicago-naive-datetime",
+        ),
+    ],
+)
+def test_a_hooks_date_or_naive_datetime_is_stored_as_its_default_zone_instant(
+    zone: str,
+    keep: Callable[[object, datetime.datetime], datetime.date],
+    left: str,
+    instant: datetime.datetime,
+) -> None:
+    """A date the backend can store is written as its default-zone midnight, a naive datetime as is.
+
+    Django warns once, as the save makes the value aware; the hold reads the same instant
+    beforehand without a warning of its own.
+    """
+    with pytest.warns(RuntimeWarning, match="received a naive datetime") as warned:
+        payload, stored = _write_kept_stamp(zone, "2021-06-15T09:30:00Z", keep)
+
+    assert payload == _written("kept"), payload
+    assert stored == [instant]
+    (warning,) = warned
+    assert str(warning.message) == (
+        f"DateTimeField _Parent.occurred_at received a naive datetime ({left}) "
+        "while time zone support is active."
+    )
 
 
 def _aware_stamp(_serializer: object, attrs: dict[str, object]) -> dict[str, object]:

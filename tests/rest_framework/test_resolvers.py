@@ -18,10 +18,9 @@ branch is earned LIVE; this file holds the genuinely-unreachable internals:
   `test_serializer_m2m_relation_visibility_over_http`);
 - the value-preserving `save()`-called-once capture (a save spy);
 - the `IntegrityError` diagnosis branch;
-- the `IntegrityError` over a `None` column by its place in the refused save's
-  `update_fields`: a foreign key named there by field name or `attname` keeps its `null`
-  error, and a deferred column left out of it is never loaded. The other `NOT NULL`
-  refusals are live in ``examples/fakeshop/test_query/test_serializer_runtime_api.py``;
+- a deferred column the refused save leaves out of its `update_fields`, which the
+  `IntegrityError` diagnosis never loads. The `NOT NULL` refusals themselves are live in
+  ``examples/fakeshop/test_query/test_serializer_runtime_api.py``;
 - the `get_serializer_kwargs` / framework-merge / `partial` seams + the bare
   `HttpRequest` `request_from_info` fallback;
 - the config-assessment grep-guard + the post-finalization
@@ -38,10 +37,6 @@ branch is earned LIVE; this file holds the genuinely-unreachable internals:
   the shared safe renderers, so a registered hostile-named class degrades its
   labels instead of escaping the metaclass exception raw; honest labels are pinned
   byte-identical (direct-called: no wire query can declare a hostile class).
-- a ``validate_<field>`` hook that leaves a date for a ``DateTimeField`` column:
-  refused when its default-zone midnight cannot be stored, else stored as that
-  midnight. Django warns on every such store, so the example app declares no such
-  serializer and the schema is built in-process.
 - a ``DateTimeField`` DRF cannot place in a time zone below the top level (a ``ListField``
   child, a nested and a ``many=True`` nested serializer) and a ``DateTimeField`` subclass:
   DRF's ``overflow`` error keyed at its depth, and a ``to_internal_value`` override that
@@ -75,8 +70,6 @@ import decimal
 import inspect
 import sys
 import threading
-import uuid
-import zoneinfo
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
@@ -183,7 +176,6 @@ from tests._idioms import (
     PingQuery,
     is_object_dict,
     item_category_primaries,
-    json_object,
     run_capturing,
     saved_pk,
 )
@@ -1037,63 +1029,8 @@ def test_save_time_integrity_error_maps_to_all_sentinel_envelope() -> None:
 
 
 # ===========================================================================
-# A save-time ``IntegrityError`` over a ``blank=True, null=False`` column
+# A save-time ``IntegrityError`` beside a column the save left out
 # ===========================================================================
-
-
-@pytest.mark.parametrize("update_field", ["category", "category_id"])
-@pytest.mark.django_db
-def test_save_time_null_inside_update_fields_by_name_or_attname_is_field_keyed(
-    update_field: str,
-) -> None:
-    """A ``None`` column the refused save names in ``update_fields`` keeps its ``null`` error.
-
-    Django accepts an ``update_fields`` entry by field name or by ``attname``; a custom
-    ``update()`` that saves the cleared foreign key under either spelling writes the column,
-    so the database's ``NOT NULL`` refusal is that column's field-keyed ``null`` error, and
-    the stored key is unchanged.
-    """
-    seed_data(1)
-    item = product_models.Item.objects.select_related("category").first()
-    assert item is not None
-    category_pk = item.category_id
-
-    class NarrowedUpdateSerializer(ModelSerializerBase[product_models.Item]):
-        category: _PkRelation[product_models.Category] = serializers.PrimaryKeyRelatedField(
-            queryset=product_models.Category.objects.all(),
-            allow_null=True,
-        )
-
-        class Meta:
-            model = product_models.Item
-            fields = ("category",)
-
-        @override
-        def update(
-            self,
-            instance: product_models.Item,
-            validated_data: dict[str, object],
-        ) -> product_models.Item:
-            for attr, value in validated_data.items():
-                setattr(instance, attr, value)
-            instance.save(update_fields=[update_field])
-            return instance
-
-    mutation_cls = _bind_item_serializer_mutation(NarrowedUpdateSerializer, operation="update")
-    with write_pipeline("default", lock=False):
-        result = serializer_resolvers._serializer_write_step(
-            mutation_cls(),
-            _info(),
-            item,
-            {"category": None},
-            specs=mutation_cls._input_field_specs,
-        )
-    assert isinstance(result, StepFailure)
-    assert [(fe.field, fe.messages, fe.codes) for fe in result.errors] == [
-        ("categoryId", ["This field cannot be null."], ["null"]),
-    ]
-    stored = product_models.Item.objects.get(pk=item.pk)
-    assert stored.category_id == category_pk
 
 
 @pytest.mark.django_db
@@ -3120,147 +3057,6 @@ def test_serializer_decode_step_returns_field_errors_on_decode_failure() -> None
     assert isinstance(res, StepFailure)
     assert len(res.errors) == 1
     assert res.errors[0].field == "name"
-
-
-# ===========================================================================
-# A date or naive datetime a serializer validates into a DateTimeField column
-# ===========================================================================
-# A ``validate_<field>`` hook returning ``value.date()`` or a naive datetime makes
-# Django emit a naive-datetime ``RuntimeWarning`` on every store, so the shape stays
-# out of the example app and is driven in-process here.
-
-
-def _day_of(value: datetime.datetime) -> object:
-    """Keep only the validated datetime's date."""
-    return value.date()
-
-
-def _naive_utc_wall_clock(value: datetime.datetime) -> object:
-    """Keep the validated datetime's UTC wall clock, naive."""
-    return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-
-
-def _build_day_stamp_schema(keep: Callable[[datetime.datetime], object]) -> DjangoSchema:
-    """A create ``SerializerMutation`` whose ``validate_occurred_at`` returns ``keep(value)``."""
-
-    class SpecimenT(DjangoType):
-        class Meta:
-            model = ScalarSpecimen
-            fields = ("id", "label")
-            primary = True
-
-    class DayStampSerializer(ModelSerializerBase[ScalarSpecimen]):
-        def validate_occurred_at(self, value: datetime.datetime) -> object:
-            return keep(value)
-
-        class Meta:
-            model = ScalarSpecimen
-            fields = (
-                "label",
-                "occurred_on",
-                "occurred_at",
-                "occurred_time",
-                "external_id",
-            )
-
-    class WriteDayStamp(SerializerMutation):
-        class Meta:
-            serializer_class = DayStampSerializer
-            operation = "create"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        write_day_stamp = DjangoMutationField(WriteDayStamp)
-
-    finalize_django_types()
-    del SpecimenT
-    return DjangoSchema(query=PingQuery, mutation=Mutation)
-
-
-def _write_day_stamp(
-    occurred_at: str,
-    keep: Callable[[datetime.datetime], object] = _day_of,
-) -> dict[object, object]:
-    """Run the day-stamp create with ``occurred_at`` on the wire; return its payload."""
-    request = HttpRequest()
-    request.user = User(username="u")
-    result = _build_day_stamp_schema(keep).execute_sync(
-        "mutation($d: DayStampSerializerInput!){ writeDayStamp(data:$d){ "
-        "result{ label } errors{ field messages codes } } }",
-        variable_values={
-            "d": {
-                "label": "day",
-                "occurredOn": "2021-06-15",
-                "occurredAt": occurred_at,
-                "occurredTime": "09:30:00",
-                "externalId": str(uuid.uuid4()),
-            },
-        },
-        context_value=SimpleNamespace(request=request),
-    )
-    assert result.errors is None, result.errors
-    assert result.data is not None
-    return json_object(result.data, "writeDayStamp")
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("zone", "keep"),
-    [
-        pytest.param("Asia/Tokyo", _day_of, id="tokyo-date"),
-        pytest.param("Etc/GMT-14", _day_of, id="utc-plus-14-date"),
-        pytest.param("Asia/Tokyo", _naive_utc_wall_clock, id="tokyo-naive-datetime"),
-    ],
-)
-def test_serializer_date_over_a_datetime_column_whose_midnight_overflows_is_refused(
-    zone: str,
-    keep: Callable[[datetime.datetime], object],
-) -> None:
-    """A validated date or naive datetime Django would bind before year 1 is the field's ``invalid``.
-
-    Django stores a date held by a ``DateTimeField`` as its midnight and a naive datetime
-    as it is, each made aware in the default time zone; in a zone ahead of UTC a year-1
-    midnight falls in year 0, which the adapter cannot bind. The refusal is keyed to the
-    input field, nothing is written, and no masked error escapes.
-    """
-    with override_settings(TIME_ZONE=zone):
-        payload = _write_day_stamp("0001-01-01T00:00:00Z", keep)
-
-    assert payload["result"] is None
-    assert payload["errors"] == [
-        {
-            "field": "occurredAt",
-            "messages": ["Enter a value the database can represent."],
-            "codes": ["invalid"],
-        },
-    ]
-    assert not ScalarSpecimen.objects.exists()
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "zone",
-    [pytest.param("UTC", id="utc"), pytest.param("America/Chicago", id="chicago")],
-)
-def test_serializer_date_over_a_datetime_column_stores_its_default_zone_midnight(
-    zone: str,
-) -> None:
-    """A validated date the database can hold stores as its midnight in the default zone.
-
-    Django warns as it makes that midnight at the save; the package reads the same
-    projection silently and lets the write through.
-    """
-    with (
-        override_settings(TIME_ZONE=zone),
-        pytest.warns(RuntimeWarning, match="received a naive datetime"),
-    ):
-        payload = _write_day_stamp("2021-06-15T09:30:00Z")
-
-    assert payload["errors"] == []
-    assert payload["result"] == {"label": "day"}
-    stored = ScalarSpecimen.objects.get(label="day").occurred_at
-    assert stored == datetime.datetime(2021, 6, 15, tzinfo=zoneinfo.ZoneInfo(zone))
 
 
 # A naive year-1 datetime made aware in Tokyo, and an aware one projected onto UTC under

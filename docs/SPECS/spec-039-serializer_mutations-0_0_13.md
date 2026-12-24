@@ -3262,6 +3262,11 @@ same transport, different app.
     `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_hooks_instant_whose_default_zone_date_overflows_is_the_date_fields_error`
     refuses an aware datetime a `validate_<field>` hook leaves for a `DateField` whose
     default-zone date leaves years 1..9999;
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_hooks_date_or_naive_datetime_whose_instant_overflows_is_the_datetime_fields_error`
+    refuses a date or naive datetime a hook leaves for a `DateTimeField` whose default-zone
+    instant leaves them, and
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_hooks_date_or_naive_datetime_is_stored_as_its_default_zone_instant`
+    writes one the backend stores;
     `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_an_aware_time_validate_sets_after_the_unique_check_is_refused`
     refuses an aware time `validate()` sets after every validator ran, and
     `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_to_internal_value_answering_no_mapping_meets_drfs_own_refusal`
@@ -3470,8 +3475,9 @@ same transport, different app.
     field's `null` on create and update, a cleared foreign key a custom `update()` saves
     under `update_fields` by field name or `attname`; a model `save()` filling the value in
     writes, and a `create()` raising before any row save, another thread's attempted row
-    (all live but the cleared foreign key:
+    (all live:
     `test_serializer_runtime_api.py::test_a_create_leaving_a_not_null_column_empty_is_its_null_error`,
+    `test_serializer_runtime_api.py::test_a_null_foreign_key_the_refused_save_names_either_way_is_its_null_error`,
     `test_serializer_runtime_api.py::test_a_not_null_column_the_models_save_fills_is_written`,
     `test_serializer_runtime_api.py::test_an_integrity_error_with_no_row_of_this_write_saved_is_the_envelope`),
     a refused save of a class outside the model's family (live:

@@ -1107,6 +1107,56 @@ def test_a_null_column_outside_the_refused_saves_update_fields_is_never_named() 
     assert rows == [(7, "taken"), (8, "mine")]
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("saved_as", ["category", "category_id"])
+def test_a_null_foreign_key_the_refused_save_names_either_way_is_its_null_error(
+    saved_as: str,
+) -> None:
+    """A cleared foreign key in the refused save's ``update_fields`` is the relation's ``null`` error.
+
+    Django accepts an ``update_fields`` entry by field name or by ``attname``. The custom
+    ``update()`` saves the cleared ``category`` under either spelling, so the database's
+    ``NOT NULL`` refused that column: ``categoryId``'s error, the row kept.
+    """
+
+    class NarrowedUpdateSerializer(ModelSerializerBase[product_models.Item]):
+        category: _PkRelation = serializers.PrimaryKeyRelatedField(
+            queryset=product_models.Category.objects.all(),
+            allow_null=True,
+        )
+
+        class Meta:
+            model = product_models.Item
+            fields = ("category",)
+
+        @override
+        def update(
+            self,
+            instance: product_models.Item,
+            validated_data: dict[str, object],
+        ) -> product_models.Item:
+            for name, value in validated_data.items():
+                setattr(instance, name, value)
+            instance.save(update_fields=[saved_as])
+            return instance
+
+    seed_data(0)
+    (category,) = categories_from_seed(("Kept category", False))
+    item = product_models.Item.objects.create(name="Kept item", category=category)
+    schema, _category_type, item_type = _schema(NarrowedUpdateSerializer, operation="update")
+
+    payload = _post(
+        schema,
+        _document(schema, update=True),
+        {"d": {"categoryId": None}, "id": global_id_for(item_type, item.pk, schema=schema)},
+    )
+
+    assert payload == {"data": {"write": {"node": None, "errors": [_null_error("categoryId")]}}}
+    assert list(product_models.Item.objects.values_list("name", "category_id")) == [
+        ("Kept item", category.pk),
+    ]
+
+
 class SpelledDecimalKey(Model):
     """A many-to-many target keyed by a ``DecimalField`` without ``max_digits``."""
 
