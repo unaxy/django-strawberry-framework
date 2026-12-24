@@ -2686,7 +2686,11 @@ def test_extra_hook_root_pages_backward_every_row_once(
     reverse: bool,
     keyset: bool,
 ) -> None:
-    """``last`` then ``before: startCursor`` walks the same ``extra`` order from its end."""
+    """``last`` then ``before: startCursor`` walks the same ``extra`` order from its end.
+
+    Each page is one statement; the offset fork's first page has no ``before``, so it
+    counts the rows ahead of it.
+    """
     _seed_hook_order_rows("fk")
     schema = _extra_hook_schema("fk", spelling, reverse=reverse, keyset=keyset)
     with CaptureQueriesContext(connection) as tail_captured:
@@ -2697,7 +2701,7 @@ def test_extra_hook_root_pages_backward_every_row_once(
     assert [_issue_labels(head), _issue_labels(tail)] == [expected[:2], expected[2:]]
     assert _root_flags(head, tail) == [[False, True], [True, False]]
     assert [_issue_page_reads(tail_captured), _issue_page_reads(head_captured)] == [
-        _ONE_ISSUE_PAGE,
+        {**_ONE_ISSUE_PAGE, "library_issue": 1 if keyset else 2},
         _ONE_ISSUE_PAGE,
     ]
 

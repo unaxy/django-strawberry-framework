@@ -1679,6 +1679,14 @@ async def _async_queryset_genres(
     return library_models.Genre.objects.all()
 
 
+def _book_ordered_genres(
+    _root: object,
+    _info: strawberry.Info[object, object],
+) -> models.QuerySet[library_models.Genre]:
+    """Genres ordered by a to-many relation: each genre repeats once per book."""
+    return library_models.Genre.objects.order_by("books")
+
+
 def _cursor_schema() -> DjangoSchema:
     """One consumer-resolver connection per source shape, capped at three rows a page.
 
@@ -1710,6 +1718,10 @@ def _cursor_schema() -> DjangoSchema:
         async_queryset_genres = DjangoConnectionField(
             library_schema.GenreType,
             resolver=_async_queryset_genres,
+        )
+        book_ordered_genres = DjangoConnectionField(
+            library_schema.GenreType,
+            resolver=_book_ordered_genres,
         )
         key_error_genres = DjangoConnectionField(
             library_schema.GenreType,
@@ -2426,6 +2438,273 @@ def test_page_bound_of_sys_maxsize_serves_every_row(field: str, after: str | Non
     }
     statements = captured_sql(queries)
     assert table_reads(statements, "library_genre") == {"library_genre": 1}, statements
+
+
+#: ``(id, variables, indexes the page serves, hasPreviousPage)`` over three genres: a page
+#: asking ``last`` with no ``before``. ``hasPreviousPage`` answers whether ``last`` trimmed
+#: a row past ``after``, so a page serving the whole remainder says ``False``.
+_LAST_PAGE_ROWS: list[tuple[str, JSONObject, list[int], bool]] = [
+    (
+        "last",
+        {"last": 2},
+        [1, 2],
+        True,
+    ),
+    (
+        "last-whole-set",
+        {"last": 3},
+        [0, 1, 2],
+        False,
+    ),
+    (
+        "after-trimmed",
+        {"after": _cursor("0"), "last": 1},
+        [2],
+        True,
+    ),
+    (
+        "after-remainder",
+        {"after": _cursor("0"), "last": 2},
+        [1, 2],
+        False,
+    ),
+    (
+        "after-over-remainder",
+        {"after": _cursor("1"), "last": 3},
+        [2],
+        False,
+    ),
+    (
+        "after-last-row",
+        {"after": _cursor("2"), "last": 2},
+        [],
+        False,
+    ),
+    (
+        "after-past-end",
+        {"after": _cursor("9"), "last": 2},
+        [],
+        False,
+    ),
+    (
+        "empty-before",
+        {"before": "", "last": 2},
+        [1, 2],
+        True,
+    ),
+]
+
+_LAST_PAGE_NAMES = ["Alpha", "Bravo", "Charlie"]
+
+
+def _last_page(indexes: list[int], *, has_previous: bool) -> JSONObject:
+    """Return the page serving ``indexes`` of ``_LAST_PAGE_NAMES``."""
+    return {
+        "edges": [
+            {"cursor": _cursor(str(index)), "node": {"name": _LAST_PAGE_NAMES[index]}}
+            for index in indexes
+        ],
+        "pageInfo": {
+            "hasNextPage": False,
+            "hasPreviousPage": has_previous,
+            "endCursor": _cursor(str(indexes[-1])) if indexes else None,
+        },
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("selects_count", [False, True], ids=["page", "page-and-total"])
+@pytest.mark.parametrize(
+    ("variables", "indexes", "has_previous"),
+    [row[1:] for row in _LAST_PAGE_ROWS],
+    ids=[row[0] for row in _LAST_PAGE_ROWS],
+)
+def test_last_page_without_before_reads_only_its_rows(
+    *,
+    variables: JSONObject,
+    indexes: list[int],
+    has_previous: bool,
+    selects_count: bool,
+) -> None:
+    """``last`` with no ``before`` costs one ``COUNT`` and at most one ``LIMIT``ed read.
+
+    ``totalCount`` reuses the page's count. A cursor past the count is checked against a
+    second one, over the ordered rows. The engine alone would read every row past
+    ``after`` to keep the final ones.
+    """
+    for name in _LAST_PAGE_NAMES:
+        library_models.Genre.objects.create(name=name)
+    query = _ROOT_GENRE_PAGE_QUERY
+    expected = _last_page(indexes, has_previous=has_previous)
+    if selects_count:
+        expected["totalCount"] = len(_LAST_PAGE_NAMES)
+    else:
+        query = query.replace(" totalCount", "")
+
+    with CaptureQueriesContext(connection) as queries:
+        payload = graphql_payload(query, variables=variables)
+
+    assert payload == {"data": {"allLibraryGenresConnection": expected}}, payload
+    counts = [sql for sql in captured_sql(queries) if "COUNT(" in sql]
+    reads = [sql for sql in captured_sql(queries) if "COUNT(" not in sql]
+    past_count = variables.get("after") == _cursor("9")
+    assert table_reads(counts, "library_genre") == {"library_genre": 1 + past_count}, counts
+    assert len(reads) <= 1, reads
+    assert all(" LIMIT " in sql for sql in reads), reads
+
+
+@pytest.mark.django_db
+def test_last_page_over_an_empty_set_is_empty() -> None:
+    """An empty source counts zero and serves the empty page."""
+    payload = graphql_payload(_ROOT_GENRE_PAGE_QUERY, variables={"last": 2})
+
+    assert payload == {
+        "data": {
+            "allLibraryGenresConnection": {**_last_page([], has_previous=False), "totalCount": 0},
+        },
+    }, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("field", ["asyncListGenres", "asyncQuerysetGenres"])
+@pytest.mark.parametrize(
+    ("variables", "indexes", "has_previous"),
+    [row[1:] for row in _LAST_PAGE_ROWS],
+    ids=[row[0] for row in _LAST_PAGE_ROWS],
+)
+async def test_async_last_page_without_before_matches_a_list_source(
+    *,
+    field: str,
+    variables: JSONObject,
+    indexes: list[int],
+    has_previous: bool,
+) -> None:
+    """A counted ``QuerySet`` page answers what the engine's own slice of a list answers."""
+    for name in _LAST_PAGE_NAMES:
+        await library_models.Genre.objects.acreate(name=name)
+
+    payload = await _post_local_async(
+        _ROOT_GENRE_PAGE_QUERY.replace("allLibraryGenresConnection", field).replace(
+            " totalCount",
+            "",
+        ),
+        variables,
+    )
+
+    assert payload == {
+        "data": {field: _last_page(indexes, has_previous=has_previous)},
+    }, payload
+
+
+#: ``(id, variables, indexes the page serves, hasPreviousPage)`` over ``_REPEATED_GENRES``.
+#: ``after-third`` starts past the two genres ``count()`` answers.
+_REPEATED_LAST_PAGE_ROWS: list[tuple[str, JSONObject, list[int], bool]] = [
+    (
+        "last",
+        {"last": 2},
+        [2, 3],
+        True,
+    ),
+    (
+        "after-first",
+        {"after": _cursor("0"), "last": 3},
+        [1, 2, 3],
+        False,
+    ),
+    (
+        "after-third",
+        {"after": _cursor("2"), "last": 2},
+        [3],
+        False,
+    ),
+]
+
+#: The genre of each book in creation order: the rows ``_book_ordered_genres`` serves.
+_REPEATED_GENRES = [
+    "Alpha",
+    "Bravo",
+    "Alpha",
+    "Alpha",
+]
+
+
+def _seed_repeated_genres() -> None:
+    """Two genres over four books, so an order by ``books`` returns four rows."""
+    shelf = library_models.Shelf.objects.create(
+        code="A-1",
+        topic="Fiction",
+        branch=library_models.Branch.objects.create(name="Central", city="Boston"),
+    )
+    genres = {name: library_models.Genre.objects.create(name=name) for name in ("Alpha", "Bravo")}
+    for index, name in enumerate(_REPEATED_GENRES):
+        book = library_models.Book.objects.create(title=f"Book {index}", shelf=shelf)
+        book.genres.add(genres[name])
+
+
+def _repeated_page(indexes: list[int], *, has_previous: bool) -> JSONObject:
+    """The response serving ``indexes`` of the four rows, counting the two genres."""
+    page = {
+        "edges": [
+            {"cursor": _cursor(str(index)), "node": {"name": _REPEATED_GENRES[index]}}
+            for index in indexes
+        ],
+        "totalCount": 2,
+        "pageInfo": {
+            "hasNextPage": False,
+            "hasPreviousPage": has_previous,
+            "endCursor": _cursor("3"),
+        },
+    }
+    return {"data": {"bookOrderedGenres": page}}
+
+
+_REPEATED_PAGE_QUERY = _ROOT_GENRE_PAGE_QUERY.replace(
+    "allLibraryGenresConnection",
+    "bookOrderedGenres",
+)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("variables", "indexes", "has_previous"),
+    [row[1:] for row in _REPEATED_LAST_PAGE_ROWS],
+    ids=[row[0] for row in _REPEATED_LAST_PAGE_ROWS],
+)
+def test_last_page_under_a_row_repeating_order_ends_at_the_last_row(
+    *,
+    variables: JSONObject,
+    indexes: list[int],
+    has_previous: bool,
+) -> None:
+    """``count()`` misses the rows a to-many order repeats; the page still ends at the last one."""
+    _seed_repeated_genres()
+
+    with CaptureQueriesContext(connection) as queries:
+        payload = _post_local_sync(_REPEATED_PAGE_QUERY, variables)
+
+    assert payload == _repeated_page(indexes, has_previous=has_previous), payload
+    reads = [sql for sql in captured_sql(queries) if "COUNT(" not in sql]
+    assert all(" LIMIT " in sql for sql in reads), reads
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("variables", "indexes", "has_previous"),
+    [row[1:] for row in _REPEATED_LAST_PAGE_ROWS],
+    ids=[row[0] for row in _REPEATED_LAST_PAGE_ROWS],
+)
+async def test_async_last_page_under_a_row_repeating_order_ends_at_the_last_row(
+    *,
+    variables: JSONObject,
+    indexes: list[int],
+    has_previous: bool,
+) -> None:
+    """The async colour of the row-repeating pages, over ``/graphql-cursor-async/``."""
+    await sync_to_async(_seed_repeated_genres)()
+
+    payload = await _post_local_async(_REPEATED_PAGE_QUERY, variables)
+
+    assert payload == _repeated_page(indexes, has_previous=has_previous), payload
 
 
 _MINTED_PAGE_QUERY = (

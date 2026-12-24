@@ -548,11 +548,11 @@ def test_a_row_reached_twice_over_a_join_batches_each_connections_own_page(
 
 #: The loan reads each ``_TWO_WINDOWS`` pair takes behind a hooked patron, read row-first and
 #: back-first: a batch for each window on the row itself, and a read for each of the four
-#: patrons on the way back (two where the page counts too), or none where the row's own batch
-#: covers it.
+#: patrons on the way back (two where the page counts too, or asks ``last``), or none where
+#: the row's own batch covers it.
 _HOOKED_LOAN_READS = {
     "first-first": (5, 5),
-    "first-last": (5, 5),
+    "first-last": (9, 9),
     "first-after": (5, 5),
     "none-zero": (9, 9),
     "edges-then-page-info": (5, 5),

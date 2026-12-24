@@ -770,6 +770,18 @@ which `utils/connections.py::derive_connection_window_bounds` and
 `connection.py::_consume_fallback` run before anything slices, so `before` on a list source
 can never cut a wrapped Python slice wider than the cap. Every other shape is unchanged.
 
+**A backward page fetches its own rows, not the table.** Strawberry's `ListConnection` serves
+`last` without `before` by reading every row past `after` and keeping the final ones, so the cap
+would bound the page while the whole filtered set was loaded into Python.
+`connection.py::_resolve_last_page` counts a `QuerySet` source first and slices with the count as
+the end bound: one `COUNT` and one `LIMIT`ed read, whatever the table's size. A selected
+`totalCount` reuses that count. Rows, cursors and page flags are the unbounded page's;
+`hasPreviousPage` stays `false` when `last` covers everything after the `after` cursor. An order
+joining a to-many relation returns a row once per match, which `count()` does not see; the page
+is then cut again at a count of the ordered rows, still without loading them. A write between the
+statements can shift the page by the rows it adds or removes. A list or generator
+source is already in Python and is sliced there.
+
 This keeps the existing precedence intact (an explicit field `max_results` still beats the
 schema config, which still beats Strawberry's default) and adds the policy strictly on top.
 A connection can be narrower than the policy and can never be wider. The package default

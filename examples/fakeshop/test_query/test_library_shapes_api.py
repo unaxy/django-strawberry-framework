@@ -1289,8 +1289,9 @@ def test_random_book_order_leaves_genre_books_connection_to_the_per_parent_pipel
     row-number window, the reversed window of a ``last:`` page and the outer
     ``ORDER BY`` - and a random term is a new draw at each, while a bare ``"?"``
     cannot be a window order term at all. So ``booksConnection`` is left unplanned
-    under every spelling: one ``library_book`` statement per genre (three), none a
-    window, each ordering by the database's random function. Every page is then a
+    under every spelling: one ``library_book`` page per genre (three), none a
+    window, each ordering by the database's random function; a ``last:`` page with no
+    ``before`` counts its genre's books first. Every page is then a
     slice of ONE permutation, so its edge cursors and ``pageInfo`` are exactly the
     ones the shipped primary-key order serves through its window first (one
     windowed statement), and its titles are distinct books of that genre. A
@@ -1308,8 +1309,10 @@ def test_random_book_order_leaves_genre_books_connection_to_the_per_parent_pipel
     with register_lookup(FloatField, Abs):
         shuffled, shuffled_sql = _shuffled_books_pages(window)
 
-    assert len(shuffled_sql) == len(titles), shuffled_sql
-    assert [("OVER (" in sql, "RAND" in sql.upper()) for sql in shuffled_sql] == [
+    page_sql = [sql for sql in shuffled_sql if "COUNT(" not in sql]
+    assert len(shuffled_sql) - len(page_sql) == len(titles) * (window == "last"), shuffled_sql
+    assert len(page_sql) == len(titles), shuffled_sql
+    assert [("OVER (" in sql, "RAND" in sql.upper()) for sql in page_sql] == [
         (False, True),
     ] * len(titles), shuffled_sql
     served = {
@@ -1890,7 +1893,8 @@ def test_one_to_one_key_name_order_is_made_total_and_pages_like_the_pipeline(
     the key is appended as the tiebreaker on every path: the root ``children``
     connection, the window planning a genre's ``favoringProfilesConnection`` (two
     statements, one ``ROW_NUMBER``) and each per-parent statement without the
-    optimizer, which serves exactly the optimized pages. ``pk`` names the same key
+    optimizer, which serves exactly the optimized pages (a ``last:`` page with no
+    ``before`` counts its genre's profiles first). ``pk`` names the same key
     but is never substituted, so it stays the key column on every path.
     """
     order, rows, compiled = _PROFILE_KEY_ORDERS[key]
@@ -1933,7 +1937,9 @@ def test_one_to_one_key_name_order_is_made_total_and_pages_like_the_pipeline(
         ("library_patronprofile", True),
     ], planned_sql
     assert order_by in planned_sql[1], planned_sql
-    assert [(statement_table(sql), order_by in sql) for sql in served_sql] == [
+    page_sql = [sql for sql in served_sql if "COUNT(" not in sql]
+    assert len(served_sql) - len(page_sql) == 2 * (window == "last"), served_sql
+    assert [(statement_table(sql), order_by in sql) for sql in page_sql] == [
         ("library_genre", False),
         ("library_patronprofile", True),
         ("library_patronprofile", True),

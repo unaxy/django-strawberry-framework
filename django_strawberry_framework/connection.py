@@ -41,6 +41,7 @@ from __future__ import annotations
 import functools
 import inspect
 import itertools
+import sys
 import types
 from collections.abc import (
     AsyncIterable,
@@ -68,6 +69,7 @@ from django.db import models
 from graphql import GraphQLError, GraphQLObjectType, get_named_type
 from strawberry import relay
 from strawberry.relay.types import NodeIterableType
+from strawberry.relay.utils import to_base64
 from strawberry.types import Info, get_object_definition
 from strawberry.types.arguments import StrawberryArgument
 from strawberry.types.base import StrawberryObjectDefinition
@@ -136,6 +138,7 @@ from .utils.connections import (
     UnwindowableConnection,
     assert_relay_pagination_bound,
     connection_sidecar_inputs_from_kwargs,
+    decode_offset_cursor,
     derive_connection_window_bounds,
     derive_keyset_window_bounds,
     guard_first_and_last,
@@ -844,6 +847,63 @@ def _consume_window(
     return fallback(nodes)
 
 
+def _resolve_last_page(
+    cls: type[_ConnectionT],
+    page: Callable[[str], AwaitableOrValue[_ConnectionT]],
+    nodes: models.QuerySet[models.Model, object],
+    *,
+    prefix: str,
+    start: int,
+    last: int,
+    want_count: bool,
+) -> AwaitableOrValue[_ConnectionT]:
+    """Serve an offset ``last`` page with no ``before`` from a counted queryset.
+
+    Without an end bound ``ListConnection`` fetches every row from ``start`` on to keep
+    the final ``last``. The count is that bound: ``page`` slices with it as the
+    ``before`` cursor, so the database returns the page's rows alone, under the same
+    cursors. The engine then answers ``hasPreviousPage`` for the bounded slice (any row
+    before it), so the flag is set to what the unbounded page reports: whether ``last``
+    trimmed a row at or past ``start``. A selected ``totalCount`` is the same count.
+
+    Django drops the ordering before it counts, so an order joining a to-many relation
+    returns more rows than ``count()`` says. The engine's overfetched row
+    (``hasNextPage``) or a ``start`` past the count shows it, and the page is cut again
+    at the count of the ordered rows, which a sliced queryset keeps. ``totalCount``
+    stays ``count()``, the value every other page of the connection reports.
+    """
+    ordered_rows = nodes.all()[: sys.maxsize]
+
+    def _short(conn: _ConnectionT, total: int) -> bool:
+        return conn.page_info.has_next_page or start > total
+
+    def _finish(conn: _ConnectionT, total: int, end: int) -> _ConnectionT:
+        conn.page_info.has_previous_page = end - start > last
+        if want_count:
+            setattr(conn, _TOTAL_COUNT_ATTR, total)
+        return conn
+
+    if async_execution():
+
+        async def _resolve_async() -> _ConnectionT:
+            total = end = await nodes.acount()
+            conn = await await_maybe(page(to_base64(prefix, end)))
+            if _short(conn, total):
+                end = await ordered_rows.acount()
+                conn = await await_maybe(page(to_base64(prefix, end)))
+            return _finish(conn, total, end)
+
+        return _resolve_async()
+
+    total = end = nodes.count()
+    # The synchronous executor's page is never awaitable.
+    conn = require_instance(page(to_base64(prefix, end)), cls)
+    if _short(conn, total):
+        end = ordered_rows.count()
+        conn = require_instance(page(to_base64(prefix, end)), cls)
+    return _finish(conn, total, end)
+
+
 def _consume_fallback(
     cls: type[_ConnectionT],
     nodes: object,
@@ -878,6 +938,8 @@ def _consume_fallback(
     largest index is the same past-the-end page the window serves.
     A page selecting neither ``edges`` nor ``pageInfo`` (``_page_requested``) is
     served empty before ``ListConnection`` slices, on both transports.
+    A ``QuerySet`` page asking ``last`` with no ``before`` is counted first
+    (``_resolve_last_page``), so it fetches the page's rows, not every row.
     ``ListConnection`` is then called with no ``try`` around it: once the
     arguments are valid, whatever it raises comes from the consumer's
     source or from row hydration, and travels as that exception for the error
@@ -913,13 +975,14 @@ def _consume_fallback(
     # strawberry-graphql 0.343.2 ``ListConnection`` decodes the cursors with
     # ``int()`` alone and an async-iterable source (a ``QuerySet`` from an async
     # resolver) slices inside the coroutine it returns.
+    prefix = _window_edge_class(cls).CURSOR_PREFIX
     before, after, first = offset_engine_arguments(
         before=before,
         after=after,
         first=first,
         last=last,
         cap=max_results,
-        prefix=_window_edge_class(cls).CURSOR_PREFIX,
+        prefix=prefix,
         info=info,
     )
     if not _page_requested(info):
@@ -929,17 +992,34 @@ def _consume_fallback(
         if isinstance(nodes, AsyncIterable) and operation_is_async():
             return _attach_count_async(empty, nodes, want_count=want_count)
         return _attach_count_sync(empty, nodes, want_count=want_count)
+
     # The cast states the source as ``ListConnection`` takes it.
-    conn = super(DjangoConnection, cls).resolve_connection(
-        cast("NodeIterableType[relay.Node]", nodes),
-        info=info,
-        before=before,
-        after=after,
-        first=first,
-        last=last,
-        max_results=max_results,
-        **kwargs,
-    )
+    source = cast("NodeIterableType[relay.Node]", nodes)
+
+    def _page(before: str | None) -> AwaitableOrValue[_ConnectionT]:
+        return super(DjangoConnection, cls).resolve_connection(
+            source,
+            info=info,
+            before=before,
+            after=after,
+            first=first,
+            last=last,
+            max_results=max_results,
+            **kwargs,
+        )
+
+    if isinstance(last, int) and not before and is_queryset(nodes):
+        position = decode_offset_cursor(after, argument="after", prefix=prefix, info=info)
+        return _resolve_last_page(
+            cls,
+            _page,
+            nodes,
+            prefix=prefix,
+            start=0 if position is None else position + 1,
+            last=last,
+            want_count=want_count,
+        )
+    conn = _page(before)
     if inspect.isawaitable(conn):
         return _attach_count_async(conn, nodes, want_count=want_count)
     return _attach_count_sync(conn, nodes, want_count=want_count)
