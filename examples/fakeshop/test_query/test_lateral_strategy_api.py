@@ -5,7 +5,17 @@ from typing import NamedTuple
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, Genre, Issue, Loan, Patron, Periodical, Shelf
+from apps.library.models import (
+    Book,
+    Branch,
+    CirculationDesk,
+    Genre,
+    Issue,
+    Loan,
+    Patron,
+    Periodical,
+    Shelf,
+)
 from apps.products.services import create_users
 from django import VERSION as DJANGO_VERSION
 from django.apps import apps
@@ -1512,3 +1522,91 @@ def test_single_parent_fast_path_pages_identically_to_lateral() -> None:
     assert "_dst_total_count" not in _joined_sql(statements), statements
     assert data is not None
     assert len(json_list(data, "shelves")) == 1
+
+
+def test_a_lateral_shelf_answers_the_way_back_to_it_without_its_hook_running_again() -> None:
+    """A lateral row serves a reverse one-to-one's way back to it, marked for its hooked type.
+
+    Django puts the lateral row itself on each desk's ``shelf``, over the row the planned
+    lookup loaded. ``ShelfType`` declares a hook, so an unmarked row would be read again
+    through that hook, one statement per desk. The desks' own hook makes them a prefetch: a
+    JOIN would take the window off the lateral path.
+    """
+    for city in ("a", "b"):
+        branch = Branch.objects.create(name=city)
+        for code in (f"{city}-hidden", f"{city}-shown"):
+            shelf = Shelf.objects.create(code=code, branch=branch)
+            _ = CirculationDesk.objects.create(name=f"desk {code}", branch=branch, shelf=shelf)
+
+    @classmethod
+    def _hide(_cls: type[DjangoType], queryset: QuerySet[Model], _info: object) -> QuerySet[Model]:
+        column = "code" if queryset.model is Shelf else "name"
+        return queryset.exclude(**{f"{column}__endswith": "-hidden"})
+
+    def ordered_branches(_root: object, _info: object) -> QuerySet[Branch]:
+        return Branch.objects.order_by("name")
+
+    branch_type = _make_type("BranchType", Branch, ("id", "name", "shelves"))
+    _ = make_django_type(
+        "ShelfType",
+        Shelf,
+        ("id", "code", "circulation_desk"),
+        namespace_extra={"get_queryset": _hide},
+    )
+    _ = make_django_type(
+        "CirculationDeskType",
+        CirculationDesk,
+        ("id", "name", "shelf"),
+        namespace_extra={"get_queryset": _hide},
+    )
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"branches": list[branch_type]},
+                "branches": DjangoListField(branch_type, resolver=ordered_branches),
+            },
+        ),
+    )
+    schema = _build_strategy_schema(query_cls, "lateral")
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _post(
+            schema,
+            "{ branches { name shelvesConnection(first: 1) "
+            "{ edges { node { code circulationDesk { name shelf { code } } } } } } }",
+        )
+
+    assert result.errors is None, result.errors
+    assert result.data == {
+        "branches": [
+            {
+                "name": city,
+                "shelvesConnection": {
+                    "edges": [
+                        {
+                            "node": {
+                                "code": f"{city}-shown",
+                                "circulationDesk": {
+                                    "name": f"desk {city}-shown",
+                                    "shelf": {"code": f"{city}-shown"},
+                                },
+                            },
+                        },
+                    ],
+                },
+            }
+            for city in ("a", "b")
+        ],
+    }
+    statements = _application_selects(captured)
+    assert "CROSS JOIN LATERAL" in _joined_sql(statements), statements
+    assert _statement_tables(captured) == [
+        "library_branch",
+        "library_shelf",
+        "library_circulationdesk",
+        # The desks' planned lookup, one batch for every desk.
+        "library_shelf",
+    ]

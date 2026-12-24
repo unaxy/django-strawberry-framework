@@ -864,12 +864,24 @@ class TestConsumerPrefetchSeal:
         categories = Category.objects.prefetch_related(*lookups)
         return Item.objects.prefetch_related(Prefetch("category", queryset=categories))
 
-    def test_seals_consumer_prefetch_reads_the_lookups_nested_in_a_consumer_queryset(self) -> None:
+    @pytest.mark.parametrize(
+        ("lookup", "expected"),
+        [
+            pytest.param("items", True, id="on-sealed-path"),
+            pytest.param("properties", False, id="elsewhere"),
+        ],
+    )
+    def test_seals_consumer_prefetch_reads_the_lookups_nested_in_a_consumer_queryset(
+        self,
+        lookup: str,
+        *,
+        expected: bool,
+    ) -> None:
+        """A lookup on a consumer ``Prefetch``'s queryset meets the seal at its full path."""
         seal = PrefetchSeal(own_keys=("items-key",), model=Item, seal=_seal_as_is)
         plan = OptimizationPlan(prefetch_path_seals={"category__items": seal}).finalize()
 
-        assert seals_consumer_prefetch(plan, self._items_beneath_category("items"))
-        assert not seals_consumer_prefetch(plan, self._items_beneath_category("properties"))
+        assert seals_consumer_prefetch(plan, self._items_beneath_category(lookup)) is expected
 
     @pytest.mark.parametrize(
         ("nested", "keys"),
@@ -1721,35 +1733,92 @@ def test_loads_reads_an_entry_through_djangos_select_mask(entry: str, *, loaded:
     assert _loads(_select_mask(Item, ["name", "category__name"]), entry, Item) is loaded
 
 
-def test_row_loads_tells_apart_what_a_row_carries() -> None:
-    """Loads hold another queryset's exactly when its rows leave nothing more to load."""
-    genres = Prefetch("genres", queryset=Genre.objects.only("name"))
-    title = Book.objects.only("id", "title")
-    shelved = Book.objects.only("title", "shelf__code").select_related("shelf")
+_TITLES = Book.objects.only("id", "title")
+_SHELVED_TITLES = Book.objects.only("title", "shelf__code").select_related("shelf")
 
+
+def test_row_loads_of_the_primary_key_alone_are_empty() -> None:
+    """Every row carries its key, so reading nothing else loads nothing to compare."""
     assert row_loads(Book.objects.only("id")) == frozenset()
-    assert row_loads(title) < row_loads(shelved)
-    assert row_loads(title) < row_loads(title.prefetch_related("genres"))
-    assert row_loads(title.prefetch_related("genres")) < row_loads(title.prefetch_related(genres))
-    assert not row_loads(Book.objects.all()) <= row_loads(shelved)
-    assert not row_loads(Book.objects.all()) <= row_loads(Book.objects.defer("title"))
+
+
+@pytest.mark.parametrize(
+    ("fewer", "more"),
+    [
+        pytest.param(_TITLES, _SHELVED_TITLES, id="joined-column"),
+        pytest.param(_TITLES, _TITLES.prefetch_related("genres"), id="prefetch"),
+        pytest.param(
+            _TITLES.prefetch_related("genres"),
+            _TITLES.prefetch_related(Prefetch("genres", queryset=Genre.objects.only("name"))),
+            id="prefetch-of-its-own-queryset",
+        ),
+    ],
+)
+def test_row_loads_hold_those_of_a_queryset_that_loads_less(
+    fewer: QuerySet[Book],
+    more: QuerySet[Book],
+) -> None:
+    """A queryset's loads strictly contain another's when its rows leave nothing more to load."""
+    assert row_loads(fewer) < row_loads(more)
+
+
+@pytest.mark.parametrize(
+    "deferring",
+    [
+        pytest.param(_SHELVED_TITLES, id="only"),
+        pytest.param(Book.objects.defer("title"), id="defer"),
+    ],
+)
+def test_row_loads_of_a_deferring_queryset_never_hold_those_of_whole_rows(
+    deferring: QuerySet[Book],
+) -> None:
+    """A deferred column is one the whole row carries and the deferring row does not."""
+    assert not row_loads(Book.objects.all()) <= row_loads(deferring)
 
 
 def _uncounted(queryset: QuerySet[Book]) -> WindowFetch:
     return WindowFetch("_dst_books_connection", FetchMode.NONE, row_loads(queryset), queryset)
 
 
-def test_whole_rows_cover_every_column_of_their_level() -> None:
-    """A fetch that defers nothing serves any column of its rows, and no JOIN it lacks."""
-    title = Book.objects.only("title")
-    name = Genre.objects.only("name")
-    whole = _uncounted(Book.objects.prefetch_related("genres"))
-    whole_genres = _uncounted(title.prefetch_related(Prefetch("genres", Genre.objects.all())))
-
-    assert whole.covers(_uncounted(title))
-    assert not whole.covers(_uncounted(title.select_related("shelf")))
-    assert whole_genres.covers(_uncounted(title.prefetch_related(Prefetch("genres", name))))
-    assert not whole_genres.covers(_uncounted(Book.objects.only("subtitle")))
+@pytest.mark.parametrize(
+    ("whole", "other", "expected"),
+    [
+        pytest.param(
+            Book.objects.prefetch_related("genres"),
+            Book.objects.only("title"),
+            True,
+            id="column",
+        ),
+        pytest.param(
+            Book.objects.prefetch_related("genres"),
+            Book.objects.only("title").select_related("shelf"),
+            False,
+            id="join-it-lacks",
+        ),
+        pytest.param(
+            Book.objects.only("title").prefetch_related(Prefetch("genres", Genre.objects.all())),
+            Book.objects.only("title").prefetch_related(
+                Prefetch("genres", Genre.objects.only("name")),
+            ),
+            True,
+            id="column-of-the-prefetched-level",
+        ),
+        pytest.param(
+            Book.objects.only("title").prefetch_related(Prefetch("genres", Genre.objects.all())),
+            Book.objects.only("subtitle"),
+            False,
+            id="column-of-the-deferring-level",
+        ),
+    ],
+)
+def test_whole_rows_cover_every_column_of_their_level(
+    whole: QuerySet[Book],
+    other: QuerySet[Book],
+    *,
+    expected: bool,
+) -> None:
+    """A level that defers nothing serves any column of its rows, and no JOIN it lacks."""
+    assert _uncounted(whole).covers(_uncounted(other)) is expected
 
 
 def test_a_planned_window_never_runs_the_queryset_its_fetch_holds() -> None:

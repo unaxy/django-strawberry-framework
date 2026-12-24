@@ -4280,42 +4280,34 @@ async def test_a_revoked_session_closes_the_socket_on_the_next_operation_without
         assert _connection_actor(consumer) is stale
 
 
+@contextlib.asynccontextmanager
+async def _open_ws_past_a_session_age(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    session_engine: str,
+    expiry: int | None,
+    elapsed: int,
+) -> AsyncGenerator[WebsocketCommunicator, None]:
+    """Open a socket that answered one operation ``elapsed`` seconds ago.
+
+    ``SESSION_COOKIE_AGE`` is an hour; ``expiry`` is the session's own ``set_expiry()``.
+    """
+    monkeypatch.setattr(settings, "SESSION_ENGINE", session_engine)
+    monkeypatch.setattr(settings, "SESSION_COOKIE_AGE", 3600)
+    _user, cookie, _session_key = await _make_user_and_session("expiry_probe", expiry=expiry)
+    async with _open_ws(_router(), cookie=cookie) as communicator:
+        first = await _ws_operation(communicator, "{ username }", op_id="1")
+        assert json_at(first, "payload", "data") == {"username": "expiry_probe"}
+        _advance_the_session_clock(monkeypatch, elapsed)
+        yield communicator
+
+
 @pytest.mark.parametrize(
-    (
-        "session_engine",
-        "expiry",
-        "elapsed",
-        "answer",
-    ),
+    ("session_engine", "expiry", "elapsed"),
     [
-        pytest.param(
-            _DB_ENGINE,
-            None,
-            3601,
-            ("websocket.close", _REVOKED_CLOSE_CODE),
-            id="db-cookie-age",
-        ),
-        pytest.param(
-            _SIGNED_COOKIE_ENGINE,
-            None,
-            3601,
-            ("websocket.close", _REVOKED_CLOSE_CODE),
-            id="signed-cookie-cookie-age",
-        ),
-        pytest.param(
-            _DB_ENGINE,
-            60,
-            61,
-            ("websocket.close", _REVOKED_CLOSE_CODE),
-            id="db-set-expiry",
-        ),
-        pytest.param(
-            _SIGNED_COOKIE_ENGINE,
-            60,
-            61,
-            ("websocket.send", None),
-            id="signed-cookie-set-expiry",
-        ),
+        pytest.param(_DB_ENGINE, None, 3601, id="db-cookie-age"),
+        pytest.param(_SIGNED_COOKIE_ENGINE, None, 3601, id="signed-cookie-cookie-age"),
+        pytest.param(_DB_ENGINE, 60, 61, id="db-set-expiry"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
@@ -4323,32 +4315,51 @@ async def test_an_expired_session_closes_the_socket_as_its_engine_reads_the_expi
     session_engine: str,
     expiry: int | None,
     elapsed: int,
-    answer: tuple[str, int | None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Spec-046 Decision 16: the engine decides which expiry ends an open socket.
 
-    ``SESSION_COOKIE_AGE`` ends it under both engines. A shorter ``set_expiry()``
-    ends it only where a server-side record carries the date: the signed-cookie
-    engine checks a cookie's age against ``SESSION_COOKIE_AGE`` alone.
+    ``SESSION_COOKIE_AGE`` ends it under both engines, and a shorter ``set_expiry()``
+    where a server-side record carries the date. The operation gets no frame of its own.
+    ``test_a_signed_cookie_session_outlives_its_own_set_expiry`` is the engine that keeps
+    no such record.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
     """
-    monkeypatch.setattr(settings, "SESSION_ENGINE", session_engine)
-    monkeypatch.setattr(settings, "SESSION_COOKIE_AGE", 3600)
-    _user, cookie, _session_key = await _make_user_and_session("expiry_probe", expiry=expiry)
-
-    async with _open_ws(_router(), cookie=cookie) as communicator:
-        first = await _ws_operation(communicator, "{ username }", op_id="1")
-        assert json_at(first, "payload", "data") == {"username": "expiry_probe"}
-
-        _advance_the_session_clock(monkeypatch, elapsed)
-
+    async with _open_ws_past_a_session_age(
+        monkeypatch,
+        session_engine=session_engine,
+        expiry=expiry,
+        elapsed=elapsed,
+    ) as communicator:
         await _send_operation(communicator, "{ username }", op_id="2")
-        second = await communicator.receive_output(timeout=10)
+        closed, frames = await _drain_until_close(communicator)
 
-    assert (second["type"], second.get("code")) == answer, second
+    assert frames == []
+    _assert_revoked_close(closed)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_signed_cookie_session_outlives_its_own_set_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec-046 Decision 16: past a shorter ``set_expiry()`` the open socket still answers.
+
+    The signed-cookie engine checks a cookie's age against ``SESSION_COOKIE_AGE`` alone.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    async with _open_ws_past_a_session_age(
+        monkeypatch,
+        session_engine=_SIGNED_COOKIE_ENGINE,
+        expiry=60,
+        elapsed=61,
+    ) as communicator:
+        second = await _ws_operation(communicator, "{ username }", op_id="2")
+
+    assert second == {"id": "2", "type": "next", "payload": {"data": {"username": "expiry_probe"}}}
 
 
 @pytest.mark.django_db(transaction=True)

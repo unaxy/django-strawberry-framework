@@ -20,8 +20,8 @@ import dataclasses
 import datetime
 import inspect
 import uuid
-from collections.abc import Callable, Iterable, Sized
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator, Iterable, Sized
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, NoReturn
 from unittest.mock import Mock
@@ -59,15 +59,6 @@ from django_strawberry_framework.optimizer._context import (
     begin_execution_frame,
     end_execution_frame,
     publish_scoped_relations,
-)
-from django_strawberry_framework.optimizer._context import (
-    begin_execution_frame as _begin_execution_frame,
-)
-from django_strawberry_framework.optimizer._context import (
-    end_execution_frame as _end_execution_frame,
-)
-from django_strawberry_framework.optimizer._context import (
-    publish_scoped_relations as _publish_scoped_relations,
 )
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.plans import resolver_key
@@ -203,8 +194,25 @@ def test_forward_fk_id_elision_returns_stub_without_accessing_relation() -> None
     assert result._state.db == router.db_for_read(Category)
 
 
+@contextmanager
+def _frame_planning(key: str) -> Generator[None]:
+    """The execution frame of an optimizer that elided ``key`` and published it as planned."""
+    frame = begin_execution_frame({DST_OPTIMIZER_FK_ID_ELISIONS: {key}}, nested=False)
+    try:
+        publish_scoped_relations({key})
+        yield
+    finally:
+        end_execution_frame(frame)
+
+
 @pytest.mark.django_db
-def test_fk_id_elision_stub_is_scoped_when_the_relation_was_not_planned() -> None:
+@pytest.mark.parametrize(
+    "execution",
+    [pytest.param(nullcontext, id="unplanned"), pytest.param(_frame_planning, id="planned")],
+)
+def test_fk_id_elision_stub_is_scoped_whether_or_not_the_relation_was_planned(
+    execution: Callable[[str], AbstractContextManager[object]],
+) -> None:
     """An FK-id stub for a CUSTOM-visibility target is re-read through the hook.
 
     The walker refuses to elide a target whose type overrides ``get_queryset``
@@ -212,7 +220,9 @@ def test_fk_id_elision_stub_is_scoped_when_the_relation_was_not_planned() -> Non
     ``visibility_type`` comes from ``registry.get(related_model)`` while that gate
     reads the plan-time target type - a multi-type registry can disagree. The
     guard therefore stays, and it must fail CLOSED: an unscoped stub is resolved
-    through the target hook, which drops a stub whose row the hook excludes.
+    through the target hook, which drops a stub whose row the hook excludes. One the
+    optimizer published as planned is too: a stub built from the row's key never came
+    through the hook.
     """
     services.seed_data(1)
     category = Category.objects.first()
@@ -262,23 +272,8 @@ def test_fk_id_elision_stub_is_scoped_when_the_relation_was_not_planned() -> Non
         path=response_path("allItems", 0, "category"),
     )
 
-    # No optimizer published this relation as planned, so the stub is rescoped -
-    # and this target's hook hides every row.
-    assert resolver(Root(), fake_info) is None
-
-    # Published as planned: a stub built from the row's key never came through the
-    # hook, so it is rescoped all the same. The execution that planned it published
-    # its elisions to its own frame, which is where a managed read looks; the
-    # unmanaged read above has only the context.
-    frame = _begin_execution_frame(
-        {DST_OPTIMIZER_FK_ID_ELISIONS: {key}},
-        nested=False,
-    )
-    try:
-        _publish_scoped_relations({key})
+    with execution(key):
         assert resolver(Root(), fake_info) is None
-    finally:
-        _end_execution_frame(frame)
 
 
 def test_forward_fk_id_elision_uses_registered_field_meta_attname() -> None:

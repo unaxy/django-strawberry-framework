@@ -1202,7 +1202,11 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
 def test_lateral_rows_carry_the_mark_of_the_queryset_that_loaded_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rows built outside Django's row iterable are marked for the hooked type as its rows are."""
+    """Rows built outside Django's row iterable are marked for the hooked type as its rows are.
+
+    What the mark saves a response needs a PostgreSQL server:
+    ``test_lateral_strategy_api.py::test_a_lateral_shelf_answers_the_way_back_to_it_without_its_hook_running_again``.
+    """
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     mark_scoped(queryset, Book)
     row = (

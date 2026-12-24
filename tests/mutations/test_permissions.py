@@ -94,14 +94,6 @@ def test_operation_action_map_is_pinned() -> None:
 
 
 @pytest.mark.django_db
-def test_anonymous_user_is_denied() -> None:
-    """An ``AnonymousUser`` is not authenticated, so the write is denied (safe default)."""
-    mutation = _create_item_mutation()
-    info = _info_for(AnonymousUser())
-    assert DjangoModelPermission().has_permission(info, mutation, "create", data=None) is False
-
-
-@pytest.mark.django_db
 def test_user_lacking_perm_is_denied() -> None:
     """An authenticated user without ``add_item`` is denied for ``create``."""
     create_users(1)

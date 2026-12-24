@@ -212,19 +212,31 @@ def _child_of(parent: type[object], name: str) -> type[object]:
 _PRIMARY_META = type("Meta", (), {"model": Book, "fields": ("id", "title"), "primary": True})
 
 
-@pytest.mark.parametrize("declared_on", ["parent", "mixin above the parent"])
+def _parent_declaring(guarded: object) -> type[object]:
+    """A primary ``BookType`` assigning ``guarded`` to its own ``title``."""
+    return _book_type(Meta=_PRIMARY_META, title=guarded, __annotations__={"title": str})
+
+
+def _parent_over_a_mixin_declaring(guarded: object) -> type[object]:
+    """A primary ``BookType`` whose base ``Guarded`` assigns ``guarded`` to ``title``."""
+    return _book_type(_base(guarded, name="title"), Meta=_PRIMARY_META)
+
+
+@pytest.mark.parametrize(
+    ("declare_parent", "owner"),
+    [
+        pytest.param(_parent_declaring, "BookType", id="parent"),
+        pytest.param(_parent_over_a_mixin_declaring, "Guarded", id="mixin above the parent"),
+    ],
+)
 def test_a_column_never_replaces_the_guarded_field_a_concrete_parent_publishes(
-    declared_on: str,
+    declare_parent: Callable[[object], type[object]],
+    owner: str,
 ) -> None:
     """The parent is decorated first and publishes its guard, which the child's column drops."""
     guarded = object_result(strawberry.field, default="", permission_classes=[_Denied])
-    if declared_on == "parent":
-        parent = _book_type(Meta=_PRIMARY_META, title=guarded, __annotations__={"title": str})
-    else:
-        parent = _book_type(_base(guarded, name="title"), Meta=_PRIMARY_META)
-    _ = _child_of(parent, "title")
+    _ = _child_of(declare_parent(guarded), "title")
 
-    owner = "BookType" if declared_on == "parent" else "Guarded"
     with pytest.raises(
         ConfigurationError,
         match=f"ChildType: .* 'title', which {owner} declares",

@@ -67,6 +67,9 @@ query shape, off the SQL the request emitted:
   the ``lendingdesk_ptr`` -> ``venue_ptr`` chain, so ``kioskId`` is typed ``Int!`` from
   ``Venue.id``; a visible kiosk stores, and a kiosk under a closed venue or a missing
   one is the relation error with nothing written.
+- A create through a multi-table child whose parent is keyed by the client: both rows are
+  INSERTed with no UPDATE tried on either table, and a parent row a competing writer keyed
+  after the uniqueness check is the ``constraint`` envelope, never overwritten and adopted.
 - Write-input requiredness: ``Book.archive_genres`` (``editable=False``) is
   absent from both generated ``Book`` inputs, and ``MediaSpecimen``'s optional
   file columns are optional through the ``blank`` arm and the ``null`` arm
@@ -77,7 +80,7 @@ import asyncio
 import datetime
 import re
 from collections.abc import Callable, Generator
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 import pytest
 import strawberry
@@ -134,7 +137,7 @@ from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.testing import AsyncTestClient
-from tests._idioms import ModelSerializerBase, PingQuery, saved_pk
+from tests._idioms import ModelSerializerBase, PingQuery, model_tables, saved_pk
 
 
 def _sql_from_table(captured: CaptureQueriesContext, table: str) -> list[str]:
@@ -568,8 +571,13 @@ _BRANCH_MOUNT = SchemaMount(
 )
 #: The private schema ``_post_family`` serves, set for one request.
 _FAMILY_MOUNT = SchemaMount(__name__, "graphql-venue-family/")
-# Served only while ``_branch_reads`` or ``_post_family`` serves its mount.
-urlpatterns = [*_BRANCH_MOUNT.urlpatterns, *_FAMILY_MOUNT.urlpatterns]
+_KEYED_DESK_MOUNT = SchemaMount(__name__, "graphql-keyed-desk/")
+# Served only while ``_branch_reads``, ``_post_family`` or ``_create_keyed_desk`` serves its mount.
+urlpatterns = [
+    *_BRANCH_MOUNT.urlpatterns,
+    *_FAMILY_MOUNT.urlpatterns,
+    *_KEYED_DESK_MOUNT.urlpatterns,
+]
 
 
 async def _branch_reads_async(document: str) -> JSONObject:
@@ -2969,3 +2977,130 @@ def test_related_order_joins_descendant_columns_and_keeps_inherited_orders(
             "inherited": [{"code": code} for code in expected_inherited],
         },
     }, reply
+
+
+class _KeyedDesk(NamedTuple):
+    """A venue keyed by the client's ``code`` and its multi-table child, on their own tables."""
+
+    venue: type[Model]
+    desk: type[Model]
+
+    def stored(self) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+        """Every venue's code and name, and every desk's code and seats."""
+        return (
+            list(self.venue._base_manager.values_list("code", "name")),
+            list(self.desk._base_manager.values_list("code", "seats")),
+        )
+
+
+@pytest.fixture
+def keyed_desk(transactional_db: None) -> Generator[_KeyedDesk]:
+    """The client-keyed venue and its child desk; no fakeshop model inherits such a parent."""
+    del transactional_db
+
+    def declare(name: str, base: type[Model], /, **columns: object) -> type[Model]:
+        meta = {"app_label": "library", "managed": False, "db_table": f"live_{name.lower()}"}
+        namespace = {"__module__": __name__, "Meta": type("Meta", (), meta), **columns}
+        return type(name, (base,), namespace)
+
+    venue = declare(
+        "KeyedVenue",
+        Model,
+        code=db_models.TextField(primary_key=True),
+        name=db_models.TextField(blank=True, default=""),
+    )
+    desk = declare("KeyedDesk", venue, seats=db_models.IntegerField(default=0))
+    with model_tables(venue, desk):
+        yield _KeyedDesk(venue, desk)
+
+
+def _create_keyed_desk(desk: type[Model]) -> tuple[JSONObject, list[str]]:
+    """POST a create of ``desk`` under the client's key ``K1``; return the payload and the SQL."""
+
+    class KeyedDeskType(DjangoType):
+        class Meta:
+            model = desk
+            fields = ("code", "name", "seats")
+
+    class CreateKeyedDesk(DjangoMutation):
+        class Meta:
+            model = desk
+            fields = ("code", "name", "seats")
+            operation = "create"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_keyed_desk = DjangoMutationField(CreateKeyedDesk)
+
+    del KeyedDeskType
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
+    with _KEYED_DESK_MOUNT.serving(schema), CaptureQueriesContext(connection) as captured:
+        payload = graphql_payload(
+            "mutation($d: KeyedDeskInput!) { createKeyedDesk(data: $d) "
+            "{ result { code name seats } errors { field messages codes path } } }",
+            variables={"d": {"code": "K1", "name": "Desk", "seats": 3}},
+            url="/graphql-keyed-desk/",
+        )
+    return payload, captured_sql(captured)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_child_create_inserts_its_client_keyed_parent_row(keyed_desk: _KeyedDesk) -> None:
+    """A create under a free key INSERTs the parent row and the child's, trying no UPDATE."""
+    payload, sql = _create_keyed_desk(keyed_desk.desk)
+
+    assert payload == {
+        "data": {
+            "createKeyedDesk": {
+                "result": {"code": "K1", "name": "Desk", "seats": 3},
+                "errors": [],
+            },
+        },
+    }
+    assert _family_writes(sql) == ['INSERT "live_keyedvenue"', 'INSERT "live_keyeddesk"']
+    assert keyed_desk.stored() == ([("K1", "Desk")], [("K1", 3)])
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_child_create_never_adopts_a_parent_row_a_competing_writer_keyed_first(
+    keyed_desk: _KeyedDesk,
+) -> None:
+    """A client-keyed parent row stored after the uniqueness check is the ``constraint`` envelope.
+
+    A ``pre_save`` receiver stands in for the competing writer, on the create's own
+    connection: its venue rolls back with the create, never updated and adopted as the
+    desk's parent.
+    """
+    venue = keyed_desk.venue
+
+    def insert_competing_venue(**_kwargs: object) -> None:
+        _ = venue._base_manager.bulk_create([venue(code="K1", name="Competing")])
+
+    pre_save.connect(insert_competing_venue, sender=keyed_desk.desk, weak=False)
+    try:
+        payload, sql = _create_keyed_desk(keyed_desk.desk)
+    finally:
+        _ = pre_save.disconnect(insert_competing_venue, sender=keyed_desk.desk)
+
+    assert payload == {
+        "data": {
+            "createKeyedDesk": {
+                "result": None,
+                "errors": [
+                    {
+                        "field": "__all__",
+                        "messages": ["A database constraint was violated."],
+                        "codes": ["constraint"],
+                        "path": [],
+                    },
+                ],
+            },
+        },
+    }
+    # The competing venue's INSERT, then the create's own, which the taken key refuses.
+    assert _family_writes(sql) == ['INSERT "live_keyedvenue"', 'INSERT "live_keyedvenue"']
+    assert keyed_desk.stored() == ([], [])
