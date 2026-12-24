@@ -38,6 +38,7 @@ from graphql_client import (
     SchemaMount,
     assert_graphql_success,
     captured_sql,
+    json_str,
     statement_counts,
 )
 from rest_framework import serializers
@@ -50,6 +51,7 @@ from django_strawberry_framework import (
     DjangoConnection,
     DjangoConnectionField,
     DjangoListField,
+    DjangoMutation,
     DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
@@ -69,6 +71,7 @@ from tests.optimizer._link_models import (
     LnkOptionalPairChild,
     LnkPairChild,
     LnkParent,
+    LnkRight,
     LnkRightNote,
     LnkRightTag,
     LnkSlugChild,
@@ -910,6 +913,42 @@ def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
     assert statement_counts(statements) == {"products_lnkboth": 1, _SECOND_PARENT_BATCH[row]: 1}, (
         statements
     )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_create_of_a_two_parent_child_makes_its_own_row_in_each_parent() -> None:
+    """The second parent's link is no create input, so a create adds a row to that parent too.
+
+    A document naming the link is refused before anything is written.
+    """
+    make_django_type("LnkBothType", LnkBoth, ("name",), node=False)
+
+    class CreateBoth(DjangoMutation):
+        class Meta:
+            model = LnkBoth
+            operation = "create"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_both = DjangoMutationField(CreateBoth)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation)
+    document = (
+        "mutation {{ createBoth(data: {{ {} }}) {{ result {{ name }} errors {{ field }} }} }}"
+    )
+    with second_parent_tables(connection):
+        taken = set(LnkRight.objects.values_list("pk", flat=True))
+        data = _post(schema, document.format('name: "d"'))
+        assert data == {"createBoth": {"result": {"name": "d"}, "errors": []}}
+        assert LnkBoth.objects.get(name="d").right_key not in taken
+        assert LnkRight.objects.count() == len(taken) + 1
+
+        linked = document.format(f'name: "e", lnkrightPtrId: {min(taken)}')
+        refused = _MOUNT.payload(schema, linked)
+        assert "lnkrightPtrId" in json_str(refused, "errors", 0, "message")
+        assert not LnkBoth.objects.filter(name="e").exists()
 
 
 class _ShelfLabelSerializer(ModelSerializerBase[models.ShelfLabel]):

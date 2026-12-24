@@ -157,8 +157,8 @@ def editable_input_fields(
     ``CompositePrimaryKey``), the one way a create names its
     row; it is required exactly when ``input_field_required`` says so (a key with a
     ``default`` or a ``db_default`` is optional). Dropped: a primary key Django assigns itself (the
-    ``_meta.auto_field``, ``editable=True`` though it is, and a multi-table child's
-    parent link; FK targets come via ``<field>_id``), every
+    ``_meta.auto_field``, ``editable=True`` though it is; FK targets come via
+    ``<field>_id``), every multi-table parent link, the child's key or not, every
     primary-key column on the ``PARTIAL`` (update) input, a composite key's members
     included (``is_row_key_column``; the ``id`` argument names the
     row and an update never writes its key; naming it in ``fields`` raises the
@@ -214,14 +214,15 @@ def editable_input_fields(
         if not is_stored_column(field) or not getattr(field, "editable", False):
             continue
         # Django assigns the ``_meta.auto_field`` (left out of the INSERT, the database value
-        # taken) and a multi-table child's parent link (``Model._save_parents``); every other
-        # key takes the client's value, as ``ModelForm`` and ``ModelSerializer`` publish it on
-        # create. ``formfield()`` returning ``None`` says nothing about who assigns the key.
+        # taken) and every multi-table parent link (``Model._save_parents``), the child's key
+        # or not; an id sent for a link would save that parent row over with the child's
+        # columns. Every other key takes the client's value, as ``ModelForm`` and
+        # ``ModelSerializer`` publish it on create. ``formfield()`` returning ``None`` says
+        # nothing about who assigns the key.
         remote = field.remote_field
-        if not is_row_key_column(field) or (
-            field is not field.model._meta.auto_field
-            and (remote is None or not remote.parent_link)
-        ):
+        if remote is not None and remote.parent_link:
+            continue
+        if not is_row_key_column(field) or field is not field.model._meta.auto_field:
             selected.append(field)
 
     by_name = {field.name: field for field in selected}

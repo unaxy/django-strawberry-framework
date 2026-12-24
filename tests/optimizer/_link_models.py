@@ -237,6 +237,18 @@ class LnkBoth(LnkLeft, LnkRight):
     """A multi-table child of two parents; ``lnkleft_ptr`` is its key."""
 
 
+class LnkOwnKey(LnkLeft):
+    """A multi-table child of one parent with a key of its own, ``code``, beside its link."""
+
+    code: _Auto = models.AutoField(primary_key=True)
+    left: models.OneToOneField[LnkLeft, LnkLeft] = models.OneToOneField(
+        LnkLeft,
+        on_delete=models.CASCADE,
+        parent_link=True,
+        related_name="+",
+    )
+
+
 class LnkRightNote(_LnkUnmanaged):
     """A reverse ``ForeignKey`` onto the second parent (``LnkRight.notes``)."""
 

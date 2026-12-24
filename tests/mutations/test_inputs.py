@@ -136,6 +136,7 @@ from tests._idioms import (
 )
 from tests._relation_fixtures import RpCompositeParent, RpGenericTag
 from tests.optimizer import _link_models
+from tests.optimizer._link_models import LnkBoth, LnkOwnKey
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -220,6 +221,21 @@ def test_editable_fields_exclude_pk_auto_timestamps_and_reverse_relations() -> N
     assert "created_date" not in names  # auto_now_add / editable=False
     assert "updated_date" not in names  # auto_now / editable=False
     assert "entries" not in names  # reverse FK
+
+
+@pytest.mark.parametrize("operation_kind", [CREATE, PARTIAL])
+@pytest.mark.parametrize("model", [LnkBoth, LnkOwnKey])
+def test_editable_fields_leave_out_every_parent_link(
+    model: type[models.Model],
+    operation_kind: str,
+) -> None:
+    """A parent link is no input, whether or not it is the child's own key.
+
+    ``LnkBoth`` links its second parent through ``lnkright_ptr`` beside its key, and
+    ``LnkOwnKey`` its one parent beside a key of its own.
+    """
+    names = [f.name for f in editable_input_fields(model, operation_kind=operation_kind)]
+    assert names == ["name"]
 
 
 def test_editable_fields_narrow_by_fields() -> None:
