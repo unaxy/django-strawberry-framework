@@ -38,7 +38,6 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
     InputFieldSpec,
     build_strawberry_input_class,
-    in_basis_order,
     make_input_namespace,
     name_set_input_type_name,
     normalize_field_name_sequence,
@@ -236,7 +235,7 @@ def editable_input_fields(
         fields,
         label="fields",
         flavor="DjangoMutation",
-        ordered=True,
+        ordered=False,
     )
     exclude = normalize_field_name_sequence(
         exclude,
@@ -289,6 +288,7 @@ def editable_input_fields(
     # in ``DjangoMutation._validate_meta`` and the generator both refuse here.
     effective = resolve_effective_fields(
         by_name,
+        fields_ordered=False,
         fields=fields,
         exclude=exclude,
         subject=f"DjangoMutation for {model.__name__}",
@@ -302,7 +302,7 @@ def editable_input_fields(
         ),
         row_identity=row_identity,
     )
-    return list(in_basis_order(by_name, effective).values())
+    return list(effective.values())
 
 
 def input_field_required(field: ConcreteField) -> bool:

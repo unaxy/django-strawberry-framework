@@ -336,6 +336,7 @@ def _normalized_form_field_selection(
     fields, exclude = normalize_meta_field_selection(
         meta,
         flavor="DjangoFormMutation / DjangoModelFormMutation",
+        fields_ordered=False,
     )
     _ = resolve_effective_form_fields(
         form_class,

@@ -1524,6 +1524,7 @@ def _narrow_probe_basis(
     *,
     fields: tuple[str, ...] | None = None,
     exclude: tuple[str, ...] | None = None,
+    fields_ordered: bool = True,
     row_identity: Collection[str] = (),
 ) -> list[str]:
     """Narrow ``basis`` through the shared spine under the probe flavor's message knobs."""
@@ -1536,9 +1537,19 @@ def _narrow_probe_basis(
             seq_flavor="Probe",
             unknown_noun="unknown field(s)",
             empty_message="Probe input for Row has no fields",
+            fields_ordered=fields_ordered,
             row_identity=row_identity,
         ),
     )
+
+
+def test_resolve_effective_fields_keeps_the_declared_order_only_when_ordered() -> None:
+    """``fields_ordered`` keeps the declared order; without it the basis orders the selection."""
+    basis = {"key": 1, "name": 2, "note": 3}
+    declared = ("note", "key")
+
+    assert _narrow_probe_basis(basis, fields=declared) == ["note", "key"]
+    assert _narrow_probe_basis(basis, fields=declared, fields_ordered=False) == ["key", "note"]
 
 
 def test_resolve_effective_fields_leaves_the_row_identity_out_of_the_basis() -> None:

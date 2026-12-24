@@ -125,11 +125,13 @@ def normalize_meta_field_selection(
     meta: type[object],
     *,
     flavor: str,
+    fields_ordered: bool,
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
     """Normalize ``Meta.fields`` and ``Meta.exclude`` into field-name tuples.
 
-    ``None`` denotes an unset selector. Fields require an ordered declaration,
-    and exclusions also accept unordered collections. Materializing the
+    ``None`` denotes an unset selector. ``fields_ordered`` says whether the flavor's
+    input keeps the declared ``fields`` order (the serializer's), which refuses a set;
+    exclusions always accept unordered collections. Materializing the
     declaration consumes one-shot iterables once.
     The serializer bind narrows the stored tuples through the shared helper.
     Callers check field existence, mutual exclusion, and an empty effective set.
@@ -138,7 +140,7 @@ def normalize_meta_field_selection(
         introspection.mro_attr(meta, "fields"),
         label="fields",
         flavor=flavor,
-        ordered=True,
+        ordered=fields_ordered,
     )
     exclude = normalize_field_name_sequence(
         introspection.mro_attr(meta, "exclude"),

@@ -22,9 +22,9 @@ differing only by an underscore before a digit (``field_2`` / ``field2``), a pla
 ``strawberry.Schema`` publishing one refusing a write through the other and both written
 under ``auto_camel_case=False``,
 with narrowings over them, two merged narrowed inputs Strawberry would re-case to one
-name, and two form or model mutations listing one ``Meta.fields`` set in two orders,
-which share one input in the form's field order or the model's column order whichever
-declaration binds first.
+name, and two form or model mutations listing one ``Meta.fields`` set in two orders, or
+one as a ``set``, which share one input in the form's field order or the model's column
+order whichever declaration binds first.
 """
 
 from typing import TYPE_CHECKING
@@ -65,6 +65,7 @@ from django_strawberry_framework.utils._narrowing import dict_of
 from tests._idioms import PingQuery
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from typing import TypeAlias
 
     _IntColumn: TypeAlias = models.IntegerField[float | int | str, int]
@@ -790,11 +791,12 @@ def test_merged_narrowed_inputs_recased_alike_publish_both_names_over_http(
     ) == (fields)
 
 
-def _reversed_pair_mutations(
+def _same_selection_mutations(
     flavor: str,
-    first: tuple[str, ...],
+    first: "Collection[str]",
+    second: "Collection[str]",
 ) -> tuple[type[DjangoFormMutation | DjangoMutation], type[DjangoFormMutation | DjangoMutation]]:
-    """Declare two ``flavor`` mutations selecting one field set, ``first`` order declared first."""
+    """Declare two ``flavor`` mutations whose ``Meta.fields`` are ``first``, then ``second``."""
     if flavor == "form":
 
         class LetterForm(forms.Form):
@@ -811,7 +813,7 @@ def _reversed_pair_mutations(
         class SendSecond(DjangoFormMutation):
             class Meta:
                 form_class = LetterForm
-                fields = first[::-1]
+                fields = second
                 permission_classes = []
 
         return SendFirst, SendSecond
@@ -833,7 +835,7 @@ def _reversed_pair_mutations(
         class Meta:
             model = library_models.Branch
             operation = "create"
-            fields = first[::-1]
+            fields = second
             permission_classes = []
 
     del BranchNode
@@ -877,11 +879,25 @@ def _reversed_pair_mutations(
             ["name", "city"],
             id="model-reversed-first",
         ),
+        pytest.param(
+            "form",
+            {"subject", "body"},
+            "LetterFormBodySubjectInput",
+            ["subject", "body"],
+            id="form-set-first",
+        ),
+        pytest.param(
+            "model",
+            frozenset({"name", "city"}),
+            "BranchCityNameInput",
+            ["name", "city"],
+            id="model-frozenset-first",
+        ),
     ],
 )
 def test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_http(
     flavor: str,
-    first: tuple[str, ...],
+    first: "Collection[str]",
     type_name: str,
     basis_order: list[str],
 ) -> None:
@@ -889,9 +905,11 @@ def test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_
 
     ``Meta.fields`` selects and the basis orders (``utils/inputs.py::in_basis_order``): the form
     input follows the form's declared fields, the model input the model's columns, whichever
-    declaration binds first.
+    declaration binds first. A set names the same selection; the declaration paired with one
+    lists the names out of basis order.
     """
-    first_mutation, second_mutation = _reversed_pair_mutations(flavor, first)
+    second = first[::-1] if isinstance(first, tuple) else basis_order[::-1]
+    first_mutation, second_mutation = _same_selection_mutations(flavor, first, second)
 
     @strawberry.type
     class Mutation:

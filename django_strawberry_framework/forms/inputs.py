@@ -98,7 +98,6 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
     InputFieldSpec,
     build_strawberry_input_class,
-    in_basis_order,
     is_input_attribute_name,
     make_input_namespace,
     name_set_input_type_name,
@@ -347,8 +346,9 @@ def resolve_effective_form_fields(
     and the form-flavor message knobs (the ``seq_flavor`` arg).
     """
     basis = _form_field_basis(form_class, form_fields)
-    selected = resolve_effective_fields(
+    return resolve_effective_fields(
         basis,
+        fields_ordered=False,
         fields=fields,
         exclude=exclude,
         subject=f"DjangoFormMutation for {form_class.__name__}",
@@ -372,7 +372,6 @@ def resolve_effective_form_fields(
             and column.editable
         ),
     )
-    return in_basis_order(basis, selected)
 
 
 def form_input_type_name(

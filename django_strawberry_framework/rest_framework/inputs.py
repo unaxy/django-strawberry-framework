@@ -618,6 +618,7 @@ def resolve_effective_serializer_fields(
     model = serializer_model(serializer_class)
     effective = resolve_effective_fields(
         writable,
+        fields_ordered=True,
         fields=fields,
         exclude=exclude,
         subject=f"SerializerMutation for {serializer_class.__name__}",

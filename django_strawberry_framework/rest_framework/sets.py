@@ -416,7 +416,11 @@ class SerializerMutation(DjangoMutation):
         # Materialize selectors once before any validation/bind phase can reuse
         # them.  A public Meta declaration may provide a one-shot iterable; the
         # validated snapshot must hold tuples, not an exhausted iterator.
-        fields, exclude = normalize_meta_field_selection(meta, flavor="SerializerMutation")
+        fields, exclude = normalize_meta_field_selection(
+            meta,
+            flavor="SerializerMutation",
+            fields_ordered=True,
+        )
         # Discover the schema-time field set ONCE through the OVERRIDABLE
         # ``get_serializer_for_schema()`` classmethod hook (spec-039
         # Decision 7), so a serializer whose ``.fields`` cannot be materialized no-arg

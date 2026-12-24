@@ -60,7 +60,9 @@ Progress: 0 done, 272 to do.
   name in one filter set now build, where the schema raised `DuplicatedTypeName`
 - [ ] 84. CHANGELOG entry for item 40: a write mutation's `Meta.exclude`, and a `SerializerMutation`'s
   `optional_fields` / `injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`), accept a set
-  or frozenset, stored in canonical order; `Meta.fields` still requires a list or tuple
+  or frozenset, stored in canonical order; so does the `Meta.fields` of a `DjangoMutation` or form mutation, whose
+  input follows the model's column order or the form's field order, while a `SerializerMutation`'s (and a
+  `NestedSerializerConfig`'s) `fields` still requires a list or tuple
 - [ ] 85. CHANGELOG entry for items 51 and 52: a dotted `FilterSet` `Meta.fields` key ending on the set model's pk is
   that row's plain column filter (Int, every lookup) instead of a GlobalID own-pk filter, and a dotted relation key
   whose leaf shares a name with another relation on the set's model takes its own relation's target type

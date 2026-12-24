@@ -1125,9 +1125,9 @@ def normalize_field_name_sequence(
     caller states it. ``Meta.fields`` is ordered for the serializer input, whose field order
     and type name (``rest_framework/inputs.py::serializer_input_type_name``) follow the
     declaration, so a set / frozenset there is refused - its iteration order varies between
-    processes under hash randomization. The model and form inputs take the basis order
-    (``in_basis_order``) and share the same refusal. The other keys name a set of fields
-    whose order never reaches the generated shape (``exclude`` narrows in the basis order,
+    processes under hash randomization. A model or form input's ``Meta.fields`` and the
+    other keys name a set of fields whose order never reaches the generated shape (those
+    inputs take the basis order, ``in_basis_order``; ``exclude`` narrows in it too,
     ``optional_fields`` is read as a ``frozenset``, ``injected_fields`` is read as a set of
     names whose specs ``rest_framework/inputs.py::resolve_injected_field_specs`` builds in
     stored order into ``SerializerMutation._injected_field_specs``, whose walk decides only
@@ -1211,13 +1211,15 @@ def resolve_effective_fields(
     seq_flavor: str,
     unknown_noun: str,
     empty_message: str,
+    fields_ordered: bool,
     row_identity: Collection[str] = (),
 ) -> dict[str, _FieldT]:
     """Return the effective ``{name: field}`` dict after ``fields`` / ``exclude`` narrowing.
 
-    The caller supplies the field basis and declaration diagnostics. An explicit
-    ``fields`` selector preserves its declared order, which the serializer input keeps;
-    the model and form inputs reorder it by basis (``in_basis_order``). ``exclude`` and
+    The caller supplies the field basis and declaration diagnostics. With
+    ``fields_ordered`` (the serializer input) an explicit ``fields`` selector keeps its
+    declared order, so a set is refused; without it (the model and form inputs) ``fields``
+    selects, a set included, and the basis orders (``in_basis_order``). ``exclude`` and
     an omitted selector preserve basis order. Declaring both selectors or naming a field
     outside the basis is a configuration error.
 
@@ -1242,7 +1244,7 @@ def resolve_effective_fields(
         fields,
         label="fields",
         flavor=seq_flavor,
-        ordered=True,
+        ordered=fields_ordered,
     )
     exclude = normalize_field_name_sequence(
         exclude,
@@ -1278,7 +1280,11 @@ def resolve_effective_fields(
 
     if fields is not None:
         _reject_unknown(fields, "fields")
-        effective = {name: basis[name] for name in fields}
+        effective = (
+            {name: basis[name] for name in fields}
+            if fields_ordered
+            else in_basis_order(basis, fields)
+        )
     elif exclude is not None:
         _reject_unknown(exclude, "exclude")
         excluded = set(exclude)

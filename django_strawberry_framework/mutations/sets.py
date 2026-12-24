@@ -348,7 +348,11 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         # ``normalize_meta_field_selection`` (spec-039 - no per-flavor
         # re-binding wrapper); the ``DjangoMutation`` flavor label keeps the
         # messages byte-identical.
-        fields, exclude = normalize_meta_field_selection(meta, flavor="DjangoMutation")
+        fields, exclude = normalize_meta_field_selection(
+            meta,
+            flavor="DjangoMutation",
+            fields_ordered=False,
+        )
         if fields is not None and exclude is not None:
             raise ConfigurationError(
                 f"DjangoMutation {name}.Meta declares both `fields` and `exclude`; "

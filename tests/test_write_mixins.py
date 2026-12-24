@@ -79,6 +79,8 @@ from tests._idioms import (
     InheritingModelPermission,
     ModelSerializerBase,
     OverridingModelPermission,
+    canonical_order,
+    scrambled,
 )
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -327,12 +329,40 @@ def test_normalize_meta_field_selection_returns_normalized_pair() -> None:
     assert normalize_meta_field_selection(
         _meta_class(fields=["name"], exclude=None),
         flavor="DjangoMutation",
+        fields_ordered=False,
     ) == (("name",), None)
     with pytest.raises(ConfigurationError, match="not a bare string"):
         normalize_meta_field_selection(
             _meta_class(fields="name", exclude=None),
             flavor="DjangoMutation",
+            fields_ordered=False,
         )
+
+
+@pytest.mark.parametrize("kind", [set, frozenset])
+def test_normalize_meta_field_selection_takes_a_set_only_where_fields_are_unordered(
+    kind: type[set[str] | frozenset[str]],
+) -> None:
+    """A set ``Meta.fields`` is stored sorted where unordered and refused where ordered."""
+    declared = scrambled(
+        kind,
+        (
+            "name",
+            "city",
+            "code",
+            "notes",
+            "topic",
+        ),
+    )
+    meta = _meta_class(fields=declared, exclude=None)
+
+    assert normalize_meta_field_selection(
+        meta,
+        flavor="DjangoMutation",
+        fields_ordered=False,
+    ) == (tuple(canonical_order(declared)), None)
+    with pytest.raises(ConfigurationError, match="ordered sequence of field name strings"):
+        normalize_meta_field_selection(meta, flavor="SerializerMutation", fields_ordered=True)
 
 
 def test_model_backed_permission_and_lock_defaults_and_explicit_opt_out() -> None:
