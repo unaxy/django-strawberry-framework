@@ -20,11 +20,14 @@ the snapshot included) and the nullable-column explicit ``null`` in ``test_produ
 ``examples/fakeshop/test_query/test_mutation_atomicity.py``. JSON defaults, naive datetimes
 and JSON text preflight live in
 ``examples/fakeshop/test_query/test_scalars_mutation_api.py``. A decimal the database cannot
-hold lives in ``examples/fakeshop/test_query/test_decimal_writes_api.py``. ``save()``
-overrides, multi-table children, the rules a partial update validates through an unprovided
-column and the dates a model ``clean()`` sets live in
-``examples/fakeshop/test_query/test_model_mutation_columns_api.py``. Fakeshop's text-mapped
-duration and date checks are covered by
+hold lives in ``examples/fakeshop/test_query/test_decimal_writes_api.py``. Relations written
+through carrier columns, ``to_field`` keys and other spellings of a key live in
+``examples/fakeshop/test_query/test_relation_key_writes_api.py``, and a relation target
+hidden while its lock waited, and a read after an async write, in
+``test_mutation_atomicity.py``. ``save()`` overrides, multi-table children, the rules a
+partial update validates through an unprovided column and the dates a model ``clean()`` sets
+live in ``examples/fakeshop/test_query/test_model_mutation_columns_api.py``. Fakeshop's
+text-mapped duration and date checks are covered by
 ``examples/fakeshop/test_query/test_dated_entry_writes_api.py``.
 """
 
@@ -33,47 +36,35 @@ from __future__ import annotations
 import contextlib
 import datetime
 import itertools
-import threading
-import time
-import zoneinfo
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeAlias, TypeVar
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
-import django
 import pytest
 import strawberry
 from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products.services import seed_data
-from asgiref.sync import sync_to_async
-from django import forms
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Lower
-from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
-from rest_framework import serializers
 from strawberry import relay
-from strawberry.types import ExecutionResult
-from strawberry.types.base import get_object_definition, has_object_definition
+from strawberry.types.base import has_object_definition
 from typing_extensions import Self, override
 
 from django_strawberry_framework import (
-    DjangoModelFormMutation,
     DjangoMutation,
     DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
-    SerializerMutation,
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -88,12 +79,9 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
-    call_method,
     instance_state,
-    pk_of,
     read_attr,
     require,
-    require_instance,
 )
 from django_strawberry_framework.utils.errors import (
     NON_FIELD_ERROR_KEY,
@@ -117,15 +105,12 @@ from tests._idioms import (
     TEST_ASYNC_RECOURSE,
     AllowAll,
     PingQuery,
-    json_at,
-    json_list,
-    json_object,
+    hidden_while_waited_on,
     requires_fetch_modes,
     saved_pk,
 )
 from tests._info import make_info, unread_info
 from tests._relation_fixtures import _RpUnmanagedProductsModel as _UnmanagedProductsModel
-from tests.optimizer import _link_models
 
 if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
@@ -143,7 +128,7 @@ _category_name_counter = itertools.count(1)
 def _category_name() -> str:
     """A unique ``Category.name`` per call.
 
-    ``Category.name`` is ``unique=True``; one test runs with ``transaction=True``
+    ``Category.name`` is ``unique=True``; the lock tests run with ``transaction=True``
     (real commits, flushed at teardown rather than rolled back), so a fixed name
     can collide across tests depending on ordering. A per-call name keeps every
     test's category independent.
@@ -170,7 +155,6 @@ def _build_item_schema(
     *,
     category_get_queryset: object | None = None,
     item_get_queryset: object | None = None,
-    input_cls: object | None = None,
 ) -> tuple[strawberry.Schema, tuple[type[DjangoType], type[DjangoType]]]:
     """Declare Item/Category primaries + create/update/delete mutations; return (schema, types)."""
     category_body: dict[str, object] = {
@@ -200,8 +184,6 @@ def _build_item_schema(
         "operation": "create",
         "permission_classes": [AllowAll],
     }
-    if input_cls is not None:
-        create_meta["input_class"] = input_cls
     update_meta = {
         "model": product_models.Item,
         "operation": "update",
@@ -225,33 +207,6 @@ def _build_item_schema(
 
     finalize_django_types()
     return _schema(Mutation), (CategoryT, ItemT)
-
-
-def assert_mutation_field_error(
-    result: ExecutionResult,
-    payload_key: str,
-    field: str,
-) -> dict[object, object]:
-    """Assert the common in-band mutation error envelope.
-
-    Pins the shape every in-band failure test shares: no top-level GraphQL errors
-    (the failure is in-band), a null object slot, and exactly one ``FieldError`` on
-    ``field``. Returns the payload so a caller can add test-specific assertions
-    (e.g. "no row was written"); those DB side-effect checks stay inline.
-    """
-    assert result.errors is None, result.errors
-    assert result.data is not None
-    payload = json_object(result.data, payload_key)
-    assert payload["node"] is None
-    errors = json_list(payload, "errors")
-    assert [json_at(error, "field") for error in errors] == [field], errors
-    return payload
-
-
-_CREATE = (
-    "mutation($d: ItemInput!){ createItem(data:$d){ "
-    "node{ id name category{ name } } errors{ field messages } } }"
-)
 
 
 # ---------------------------------------------------------------------------
@@ -836,158 +791,6 @@ def test_sync_misuse_async_get_queryset_from_sync_path() -> None:
         )
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_async_mutation_does_not_leak_into_later_read_optimizer_execution() -> None:
-    """An async mutation must not corrupt a later read-side optimizer execution.
-
-    The regression pin for the async-ORM cross-test row leak. The cause is leaked
-    rows, not ContextVar lifecycle: the async pipeline runs its whole ORM body -
-    the ``transaction.atomic()`` write included - inside one
-    ``sync_to_async(thread_sensitive=True)`` call, so the ``save()``
-    commits on asgiref's executor-thread connection, NOT the main-thread
-    connection that the plain ``django_db`` marker wraps in a rollback
-    transaction. Under plain ``django_db`` that committed row escapes per-test
-    rollback and persists into the NEXT test's database. The read-side optimizer
-    suite (``test_extension.py``) then plans a relation whose visibility-narrowed
-    child queryset does not match the leaked row's category, and the forward-FK
-    resolver re-raises ``RelatedObjectDoesNotExist``. The
-    optimizer's per-execution ContextVars are NOT leaked (``on_execute`` resets
-    cleanly across the ``sync_to_async`` hop - verified); the corruption is leaked
-    ROWS, a test-isolation defect cured by the suite-wide ``transaction=True``
-    convention for async-ORM tests.
-
-    This pin reproduces the async-mutation-THEN-read sequence in ONE process and
-    is order-independent in BOTH directions:
-
-    * **Canary (catches a prior leaker):** under ``transaction=True`` this test
-      reads with a connection that sees committed rows, so an entry guard asserts
-      the products tables are empty - if an EARLIER async test reverted to plain
-      ``django_db`` and leaked, that committed row is visible here and trips the
-      guard, regardless of which leaker ran first.
-    * **Self-contained (catches its own regression):** it runs an async create
-      then a read-side optimizer execution over a node type whose category target
-      carries a user-narrowing ``get_queryset`` (the exact read shape that
-      surfaced the leak), asserting the read plans + resolves the relation, sees
-      exactly the row it wrote, and round-trips the relation. Flip this test's own
-      decorator to plain ``django_db`` and the cross-test leak it documents
-      returns.
-    """
-    # Canary entry guard: under ``transaction=True`` this connection sees any
-    # committed-but-unrolled-back rows. A non-empty table here means an earlier
-    # async-ORM test escaped its rollback (the row leak) - fail loudly with the
-    # offending rows rather than letting the corruption surface downstream.
-    leaked_cats = await sync_to_async(
-        lambda: list(product_models.Category.objects.values_list("name", flat=True)),
-        thread_sensitive=True,
-    )()
-    leaked_items = await sync_to_async(
-        lambda: list(product_models.Item.objects.values_list("name", flat=True)),
-        thread_sensitive=True,
-    )()
-    assert (leaked_cats, leaked_items) == ([], []), (
-        f"Row leak: an earlier async-ORM test committed rows that escaped "
-        f"per-test rollback (categories={leaked_cats}, items={leaked_items}). "
-        f"Async-ORM tests must use @pytest.mark.django_db(transaction=True)."
-    )
-
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-        @classmethod
-        @override
-        def get_queryset(
-            cls,
-            queryset: QuerySet[product_models.Category],
-            info: strawberry.Info[object, object],
-            **kwargs: object,
-        ) -> QuerySet[product_models.Category]:
-            # Narrow the category by a request-user-derived predicate so a leaked
-            # row's category (created under a DIFFERENT name) would NOT match,
-            # reproducing the read-side ``RelatedObjectDoesNotExist`` the leak caused.
-            user_name = read_attr(read_attr(info.context, "user", None), "name", None)
-            if user_name is not None:
-                queryset = queryset.filter(name=user_name)
-            return queryset
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
-
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
-            permission_classes = [AllowAll]
-
-    def _all_items() -> QuerySet[product_models.Item]:
-        return product_models.Item.objects.all()
-
-    @strawberry.type
-    class Query:
-        all_items: QuerySet[product_models.Item] = strawberry.field(
-            resolver=_all_items,
-            graphql_type=list[ItemT],
-        )
-
-    @strawberry.type
-    class Mutation:
-        create_item = DjangoMutationField(CreateItem)
-
-    finalize_django_types()
-    optimizer = DjangoOptimizerExtension()
-    schema = DjangoSchema(
-        query=Query,
-        mutation=Mutation,
-        extensions=[lambda: optimizer],
-    )
-
-    user_name = _category_name()
-    cat = await product_models.Category.objects.acreate(name=user_name)
-    create = (
-        "mutation($d: ItemInput!){ createItem(data:$d){ "
-        "node{ name category{ name } } errors{ field messages } } }"
-    )
-    res = await schema.execute(
-        create,
-        variable_values={
-            "d": {"name": "LeakProbe", "categoryId": global_id_for(CategoryT, saved_pk(cat))},
-        },
-    )
-    assert res.errors is None, res.errors
-    assert res.data is not None
-    assert res.data["createItem"]["node"]["name"] == "LeakProbe"
-
-    # The read-side optimizer execution: the category target's user-narrowing
-    # get_queryset means a leaked item (whose category was created under a name
-    # that does not match this request's user) would re-raise
-    # RelatedObjectDoesNotExist when the optimizer plans the relation. This is the
-    # exact read shape the leak corrupted, run as a SYNC execution (the failing
-    # ``test_extension.py`` read used ``schema.execute_sync``); it is driven
-    # through ``sync_to_async`` so the sync ORM runs off the event loop, the
-    # suite's standard async-test idiom for a synchronous ORM read.
-    ctx = SimpleNamespace(user=SimpleNamespace(name=user_name))
-    read = await sync_to_async(schema.execute_sync, thread_sensitive=True)(
-        "{ allItems { name category { name } } }",
-        context_value=ctx,
-    )
-    assert read.errors is None, read.errors
-    # Exactly the one row this test wrote - no phantom leaked rows.
-    assert read.data is not None
-    names = sorted(
-        require_instance(json_at(row, "name"), str) for row in json_list(read.data, "allItems")
-    )
-    assert names == ["LeakProbe"], names
-    # The relation round-trips through the optimizer plan (the leak's failure mode
-    # is a None relation -> RelatedObjectDoesNotExist; here it resolves).
-    assert read.data["allItems"][0]["category"]["name"] == user_name
-
-
 @pytest.mark.django_db
 def test_raw_pk_m2m_existence_check_coerces_out_of_range_pk_no_overflow() -> None:
     """An out-of-range raw-pk M2M id is treated as not-found, never a raw ``OverflowError``.
@@ -1293,43 +1096,6 @@ def _public_rows(
     return queryset.filter(is_private=False)
 
 
-def _await_a_lock_waiter() -> None:
-    """Return once another backend of this database waits on a lock; fail after 10 seconds."""
-    deadline = time.monotonic() + 10
-    with connection.cursor() as cursor:
-        while time.monotonic() < deadline:
-            cursor.execute(
-                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                "AND datname = current_database() AND pid <> pg_backend_pid()",
-            )
-            if call_method(cursor, "fetchall") != [(0,)]:
-                return
-            time.sleep(0.01)
-    pytest.fail("no backend waited on the held row lock")
-
-
-def _hide_while_a_reader_waits(model: type[Model], pk: object, held: threading.Event) -> None:
-    """On this thread's connection, mark a row private and commit once another backend waits on it."""
-    try:
-        with transaction.atomic():
-            model._base_manager.filter(pk=pk).update(is_private=True)
-            held.set()
-            _await_a_lock_waiter()
-    finally:
-        connection.close()
-
-
-@contextlib.contextmanager
-def _hidden_while_waited_on(model: type[Model], pk: object) -> Generator[None]:
-    """Run the body while another connection holds ``pk``'s row and hides it once the body waits."""
-    held = threading.Event()
-    with ThreadPoolExecutor(max_workers=1) as other:
-        hiding = other.submit(_hide_while_a_reader_waits, model, pk, held)
-        assert held.wait(10)
-        yield
-        hiding.result()
-
-
 @pytest.mark.pg
 @pytest.mark.django_db(transaction=True)
 def test_locate_instance_misses_a_row_hidden_while_its_lock_waited() -> None:
@@ -1360,7 +1126,7 @@ def test_locate_instance_misses_a_row_hidden_while_its_lock_waited() -> None:
     )
     item.refresh_from_db()
 
-    with _hidden_while_waited_on(product_models.Item, saved_pk(item)), transaction.atomic():
+    with hidden_while_waited_on(product_models.Item, saved_pk(item)), transaction.atomic():
         located = mutation_resolvers.locate_instance(
             ItemT,
             saved_pk(item),
@@ -1425,42 +1191,6 @@ def test_locate_instance_lock_blocks_a_second_connections_writer() -> None:
 
 @pytest.mark.pg
 @pytest.mark.django_db(transaction=True)
-def test_relation_target_hidden_while_its_lock_waited_is_a_relation_error() -> None:
-    """A create's category, hidden by the commit its row lock waited on, answers the relation error."""
-    seed_data(0)
-    catalog_categories = categories_from_seed(("__fixture_category_0__", False))
-
-    @strawberry.input
-    class GidItemInput:
-        category_id: strawberry.ID = strawberry.field(description="custom category ref")
-
-    schema, (CategoryT, _ItemT) = _build_item_schema(
-        category_get_queryset=classmethod(_public_rows),
-        input_cls=GidItemInput,
-    )
-    category = catalog_categories[0]
-    product_models.Category.objects.filter(pk=category.pk).update(
-        description="",
-        is_private=False,
-        name=_category_name(),
-    )
-    category.refresh_from_db()
-    variables = {
-        "d": {
-            "name": "Linked mid-lock",
-            "categoryId": global_id_for(CategoryT, saved_pk(category)),
-        },
-    }
-
-    with _hidden_while_waited_on(product_models.Category, saved_pk(category)):
-        res = schema.execute_sync(_CREATE, variable_values=variables)
-
-    assert_mutation_field_error(res, "createItem", "categoryId")
-    assert not product_models.Item.objects.filter(name="Linked mid-lock").exists()
-
-
-@pytest.mark.pg
-@pytest.mark.django_db(transaction=True)
 def test_visible_related_object_misses_a_target_hidden_while_its_lock_waited() -> None:
     """The single-object relation decode re-reads visibility after its row lock too."""
     seed_data(0)
@@ -1475,7 +1205,7 @@ def test_visible_related_object_misses_a_target_hidden_while_its_lock_waited() -
     category.refresh_from_db()
 
     with (
-        _hidden_while_waited_on(product_models.Category, saved_pk(category)),
+        hidden_while_waited_on(product_models.Category, saved_pk(category)),
         transaction.atomic(),
         write_pipeline("default", lock=True),
     ):
@@ -2176,971 +1906,3 @@ def test_delete_of_zero_target_rows_is_conflict() -> None:
         errors = resolvers._delete_or_field_errors(cat)
     assert isinstance(errors, list)
     assert [(error.field, error.codes) for error in errors] == [("id", ["conflict"])]
-
-
-# ---------------------------------------------------------------------------
-# A forward ``ForeignObject`` written through its carriers (no fakeshop model has one)
-# ---------------------------------------------------------------------------
-
-
-def _link_model(name: str) -> type[Model]:
-    """Return the link fixture model ``tests.optimizer._link_models`` declares as ``name``."""
-    model = read_attr(_link_models, name)
-    assert isinstance(model, type)
-    assert issubclass(model, Model)
-    return model
-
-
-def _build_link_child_schema(
-    child_model: type[Model],
-    hidden_label: str | None = None,
-) -> tuple[strawberry.Schema, type[DjangoType]]:
-    """Primaries over ``LnkParent`` and ``child_model`` + all-fields create / update mutations.
-
-    The child type exposes every field, its generated ``parent`` relation
-    included; the mutations name no ``Meta.fields``, so their inputs carry the
-    link's carrier columns as scalars and no relation input. ``hidden_label``
-    names a parent the parent primary's ``get_queryset`` hides.
-    """
-    parent_namespace: dict[str, object] = {
-        "Meta": type("Meta", (), {"model": _link_models.LnkParent, "fields": ("id", "label")}),
-    }
-    if hidden_label is not None:
-
-        def get_queryset(
-            cls: type[DjangoType],
-            queryset: QuerySet[_link_models.LnkParent],
-            info: strawberry.Info,
-            **kwargs: object,
-        ) -> QuerySet[_link_models.LnkParent]:
-            del cls, info, kwargs
-            return queryset.exclude(label=hidden_label)
-
-        parent_namespace["get_queryset"] = classmethod(get_queryset)
-    type("LnkParentT", (DjangoType, relay.Node), parent_namespace)
-    child_type = type(
-        "LnkChildT",
-        (DjangoType, relay.Node),
-        {"Meta": type("Meta", (), {"model": child_model, "fields": "__all__"})},
-    )
-    create = type(
-        "CreateChild",
-        (DjangoMutation,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {"model": child_model, "operation": "create", "permission_classes": [AllowAll]},
-            ),
-        },
-    )
-    update = type(
-        "UpdateChild",
-        (DjangoMutation,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {"model": child_model, "operation": "update", "permission_classes": [AllowAll]},
-            ),
-        },
-    )
-
-    @strawberry.type
-    class Mutation:
-        create_child = DjangoMutationField(create)
-        update_child = DjangoMutationField(update)
-
-    finalize_django_types()
-    return _schema(Mutation), child_type
-
-
-_LINK_CHILD_CARRIER_ROWS: list[
-    tuple[str, Callable[[_link_models.LnkParent], dict[str, object]]]
-] = [
-    ("LnkPairChild", lambda parent: {"pTenant": parent.tenant, "pCode": parent.code}),
-    ("LnkColumnChild", lambda parent: {"pId": saved_pk(parent)}),
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("child_name", "carriers"),
-    _LINK_CHILD_CARRIER_ROWS,
-    ids=["two_column_fo", "one_column_fo"],
-)
-def test_all_fields_mutation_writes_a_foreign_object_through_its_carriers(
-    child_name: str,
-    carriers: Callable[[_link_models.LnkParent], dict[str, object]],
-) -> None:
-    """Create and update set the link by writing its carrier columns; ``parent`` reads it back.
-
-    ``pa`` and ``pb`` share ``code="A"``, so the two-column create lands on
-    ``pb`` only when both carriers are written; the update moves the row to
-    ``pc`` and the payload's generated ``parent`` follows it.
-    """
-    child_model = _link_model(child_name)
-    schema, child_type = _build_link_child_schema(child_model)
-    payload = "node { id name parent { label } } errors { field messages }"
-    create = f"mutation($d: {child_name}Input!) {{ createChild(data: $d) {{ {payload} }} }}"
-    update = (
-        f"mutation($id: ID!, $d: {child_name}PartialInput!) "
-        f"{{ updateChild(id: $id, data: $d) {{ {payload} }} }}"
-    )
-
-    with _link_models.link_fixture_tables(connection):
-        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
-        created = schema.execute_sync(
-            create,
-            variable_values={"d": {"name": "new", **carriers(parents["pb"])}},
-        )
-        assert created.errors is None, created.errors
-        assert created.data is not None
-        node = json_object(created.data, "createChild", "node")
-        assert created.data["createChild"]["errors"] == []
-        assert (node["name"], node["parent"]) == ("new", {"label": "pb"})
-        row = child_model.objects.get(name="new")
-        assert node["id"] == global_id_for(child_type, saved_pk(row))
-
-        updated = schema.execute_sync(
-            update,
-            variable_values={"id": node["id"], "d": carriers(parents["pc"])},
-        )
-        assert updated.errors is None, updated.errors
-        assert updated.data is not None
-        assert updated.data["updateChild"]["errors"] == []
-        assert updated.data["updateChild"]["node"]["parent"] == {"label": "pc"}
-        assert read_attr(child_model.objects.get(pk=saved_pk(row)), "parent") == parents["pc"]
-
-
-_CARRIER_REFUSAL_ROWS: list[
-    tuple[str, str, Callable[[dict[str, _link_models.LnkParent]], dict[str, object]]]
-] = [
-    ("LnkPairChild", "create", lambda p: {"pTenant": p["pb"].tenant, "pCode": p["pb"].code}),
-    ("LnkPairChild", "create", lambda _p: {"pTenant": 9, "pCode": "Z"}),
-    ("LnkPairChild", "update", lambda p: {"pTenant": p["pb"].tenant}),
-    ("LnkColumnChild", "create", lambda p: {"pId": saved_pk(p["pb"])}),
-    ("LnkColumnChild", "create", lambda p: {"pId": saved_pk(p["pc"]) + 1000}),
-    ("LnkColumnChild", "update", lambda p: {"pId": saved_pk(p["pb"])}),
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("child_name", "operation", "carriers"),
-    _CARRIER_REFUSAL_ROWS,
-    ids=[
-        "two_column_create_hidden",
-        "two_column_create_missing",
-        "two_column_partial_update_hidden",
-        "one_column_create_hidden",
-        "one_column_create_missing",
-        "one_column_update_hidden",
-    ],
-)
-def test_carriers_naming_a_hidden_or_missing_parent_are_refused(
-    child_name: str,
-    operation: str,
-    carriers: Callable[[dict[str, _link_models.LnkParent]], dict[str, object]],
-) -> None:
-    """Carrier columns naming a row the target type hides are the relation ``FieldError``.
-
-    ``pb`` is hidden. A missing parent answers alike, so the refusal tells no hidden
-    row apart from a missing one. The two-column partial update sends ``pTenant``
-    alone: with the row's stored ``pCode`` (``"A"``) it names ``pb``. The error keys
-    to each carrier the request sent, and nothing is written.
-    """
-    child_model = _link_model(child_name)
-    schema, child_type = _build_link_child_schema(child_model, hidden_label="pb")
-    payload = "node { name } errors { field messages }"
-    with _link_models.link_fixture_tables(connection):
-        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
-        sent = carriers(parents)
-        if operation == "create":
-            result = schema.execute_sync(
-                f"mutation($d: {child_name}Input!) {{ createChild(data: $d) {{ {payload} }} }}",
-                variable_values={"d": {"name": "new", **sent}},
-            )
-            slot = "createChild"
-        else:
-            row = child_model.objects.get(name="a1")
-            result = schema.execute_sync(
-                f"mutation($id: ID!, $d: {child_name}PartialInput!) "
-                f"{{ updateChild(id: $id, data: $d) {{ {payload} }} }}",
-                variable_values={"id": global_id_for(child_type, saved_pk(row)), "d": sent},
-            )
-            slot = "updateChild"
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        assert result.data[slot] == {
-            "node": None,
-            "errors": [
-                {"field": name, "messages": [f"Invalid id for relation {name!r}."]}
-                for name in sent
-            ],
-        }
-        assert read_attr(child_model.objects.get(name="a1"), "parent") == parents["pa"]
-        assert not child_model.objects.filter(name="new").exists()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_carrier_writes_naming_a_visible_parent_or_sending_no_carrier_are_kept() -> None:
-    """A partial carrier naming a visible parent, and a write sending no carrier.
-
-    ``pb`` is hidden. ``pCode="B"`` with ``a1``'s stored ``pTenant`` (``1``) names the
-    visible ``pc``; renaming ``b1``, whose stored carriers name the hidden ``pb``, sends
-    no carrier and attaches nothing.
-    """
-    schema, child_type = _build_link_child_schema(_link_models.LnkPairChild, hidden_label="pb")
-    update = (
-        "mutation($id: ID!, $d: LnkPairChildPartialInput!) "
-        "{ updateChild(id: $id, data: $d) { node { name } errors { field messages } } }"
-    )
-    with _link_models.link_fixture_tables(connection):
-        a1 = _link_models.LnkPairChild.objects.get(name="a1")
-        b1 = _link_models.LnkPairChild.objects.get(name="b1")
-        moved = schema.execute_sync(
-            update,
-            variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": {"pCode": "B"}},
-        )
-        renamed = schema.execute_sync(
-            update,
-            variable_values={"id": global_id_for(child_type, saved_pk(b1)), "d": {"name": "b9"}},
-        )
-        assert moved.errors is None, moved.errors
-        assert moved.data == {"updateChild": {"node": {"name": "a1"}, "errors": []}}
-        assert renamed.errors is None, renamed.errors
-        assert renamed.data == {"updateChild": {"node": {"name": "b9"}, "errors": []}}
-        assert _link_models.LnkPairChild.objects.get(name="a1").parent.label == "pc"
-
-
-@pytest.mark.django_db(transaction=True)
-def test_a_null_carrier_names_no_parent_and_is_kept() -> None:
-    """A link whose other carrier stays ``NULL`` names no row, so nothing is checked.
-
-    ``o3`` stores ``p_code`` as ``NULL``; sending ``pTenant=2`` (``pb``'s tenant, and
-    ``pb`` is hidden) leaves the link naming no row, which is no attach.
-    """
-    schema, child_type = _build_link_child_schema(
-        _link_models.LnkOptionalPairChild,
-        hidden_label="pb",
-    )
-    with _link_models.link_fixture_tables(connection):
-        o3 = _link_models.LnkOptionalPairChild.objects.get(name="o3")
-        result = schema.execute_sync(
-            "mutation($id: ID!, $d: LnkOptionalPairChildPartialInput!) "
-            "{ updateChild(id: $id, data: $d) { node { name } errors { field messages } } }",
-            variable_values={"id": global_id_for(child_type, saved_pk(o3)), "d": {"pTenant": 2}},
-        )
-        assert result.errors is None, result.errors
-        assert result.data == {"updateChild": {"node": {"name": "o3"}, "errors": []}}
-        o3.refresh_from_db()
-        assert (o3.p_tenant, o3.p_code) == (2, None)
-
-
-def _build_link_child_flavor_schema(
-    flavor: str,
-    injected_tenant: int | None = None,
-) -> tuple[strawberry.Schema, type[DjangoType], str, str]:
-    """``LnkPairChild`` create / update over a ``ModelForm`` or a ``ModelSerializer``.
-
-    The parent primary hides ``pb``. The form and the serializer write the link's carrier
-    columns (``p_tenant``, ``p_code``) beside ``name``. ``injected_tenant`` (serializer
-    only) takes ``p_tenant`` out of the input and injects that value through
-    ``Meta.injected_fields``. Returns the schema, the child primary and the create and
-    update input type names.
-    """
-
-    def get_queryset(
-        cls: type[DjangoType],
-        queryset: QuerySet[_link_models.LnkParent],
-        info: strawberry.Info,
-        **kwargs: object,
-    ) -> QuerySet[_link_models.LnkParent]:
-        del cls, info, kwargs
-        return queryset.exclude(label="pb")
-
-    type(
-        "LnkParentT",
-        (DjangoType, relay.Node),
-        {
-            "Meta": type("Meta", (), {"model": _link_models.LnkParent, "fields": ("id", "label")}),
-            "get_queryset": classmethod(get_queryset),
-        },
-    )
-    child_type = type(
-        "LnkChildT",
-        (DjangoType, relay.Node),
-        {"Meta": type("Meta", (), {"model": _link_models.LnkPairChild, "fields": "__all__"})},
-    )
-    columns = ("p_tenant", "p_code", "name")
-
-    def meta(operation: str, writer: dict[str, object]) -> type:
-        return type(
-            "Meta",
-            (),
-            {**writer, "operation": operation, "permission_classes": [AllowAll]},
-        )
-
-    if flavor == "form":
-        writer: dict[str, object] = {
-            "form_class": forms.modelform_factory(_link_models.LnkPairChild, fields=columns),
-        }
-        create = type("CreateChild", (DjangoModelFormMutation,), {"Meta": meta("create", writer)})
-        update = type("UpdateChild", (DjangoModelFormMutation,), {"Meta": meta("update", writer)})
-    else:
-        serializer = type(
-            "LnkPairChildSerializer",
-            (serializers.ModelSerializer,),
-            {
-                "Meta": type(
-                    "Meta",
-                    (),
-                    {"model": _link_models.LnkPairChild, "fields": ("id", *columns)},
-                ),
-            },
-        )
-        writer = {"serializer_class": serializer}
-        body: dict[str, object] = {}
-        if injected_tenant is not None:
-            writer |= {"injected_fields": ("p_tenant",), "exclude": ("p_tenant",)}
-
-            def get_serializer_injected_data(
-                self: object,
-                info: object,
-                *,
-                data: object,
-                hook_context: object,
-            ) -> dict[str, object]:
-                del self, info, data, hook_context
-                return {"p_tenant": injected_tenant}
-
-            body["get_serializer_injected_data"] = get_serializer_injected_data
-        create = type(
-            "CreateChild",
-            (SerializerMutation,),
-            {"Meta": meta("create", writer), **body},
-        )
-        update = type(
-            "UpdateChild",
-            (SerializerMutation,),
-            {"Meta": meta("update", writer), **body},
-        )
-
-    @strawberry.type
-    class Mutation:
-        create_child = DjangoMutationField(create)
-        update_child = DjangoMutationField(update)
-
-    finalize_django_types()
-    names = [
-        get_object_definition(read_attr(mutation, "_input_class"), strict=True).name
-        for mutation in (create, update)
-    ]
-    return _schema(Mutation), child_type, names[0], names[1]
-
-
-def _request_context() -> SimpleNamespace:
-    """A context carrying a request, which the serializer flavor requires."""
-    return SimpleNamespace(request=RequestFactory().post("/"))
-
-
-_FLAVOR_CARRIER_REFUSAL_ROWS: list[
-    tuple[str, Callable[[dict[str, _link_models.LnkParent]], dict[str, object]]]
-] = [
-    ("create", lambda p: {"pTenant": p["pb"].tenant, "pCode": p["pb"].code}),
-    ("create", lambda _p: {"pTenant": 9, "pCode": "Z"}),
-    ("update", lambda p: {"pTenant": p["pb"].tenant}),
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", ["form", "serializer"])
-@pytest.mark.parametrize(
-    ("operation", "carriers"),
-    _FLAVOR_CARRIER_REFUSAL_ROWS,
-    ids=["create_hidden", "create_missing", "partial_update_hidden"],
-)
-def test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused(
-    flavor: str,
-    operation: str,
-    carriers: Callable[[dict[str, _link_models.LnkParent]], dict[str, object]],
-) -> None:
-    """The form and serializer flavors refuse carriers naming a hidden or missing parent.
-
-    ``pb`` is hidden, and a missing parent answers alike. The partial update sends
-    ``pTenant`` alone: with ``a1``'s stored ``pCode`` (``"A"``) it names ``pb``. The error
-    keys to each carrier sent, and nothing is written.
-    """
-    schema, child_type, create_input, update_input = _build_link_child_flavor_schema(flavor)
-    with _link_models.link_fixture_tables(connection):
-        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
-        sent = carriers(parents)
-        a1 = _link_models.LnkPairChild.objects.get(name="a1")
-        if operation == "create":
-            result = schema.execute_sync(
-                f"mutation($d: {create_input}!) "
-                "{ createChild(data: $d) { errors { field messages } } }",
-                variable_values={"d": {"name": "new", **sent}},
-                context_value=_request_context(),
-            )
-        else:
-            result = schema.execute_sync(
-                f"mutation($id: ID!, $d: {update_input}!) "
-                "{ updateChild(id: $id, data: $d) { errors { field messages } } }",
-                variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": sent},
-                context_value=_request_context(),
-            )
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        assert json_at(result.data, f"{operation}Child", "errors") == [
-            {"field": name, "messages": [f"Invalid id for relation {name!r}."]} for name in sent
-        ]
-        assert _link_models.LnkPairChild.objects.get(name="a1").parent == parents["pa"]
-        assert not _link_models.LnkPairChild.objects.filter(name="new").exists()
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", ["form", "serializer"])
-def test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept(
-    flavor: str,
-) -> None:
-    """A partial carrier naming a visible parent, and a write sending no carrier.
-
-    ``pCode="B"`` with ``a1``'s stored ``pTenant`` (``1``) names the visible ``pc``;
-    renaming ``b1``, whose stored carriers name the hidden ``pb``, sends no carrier.
-    """
-    schema, child_type, _create_input, update_input = _build_link_child_flavor_schema(flavor)
-    update = (
-        f"mutation($id: ID!, $d: {update_input}!) "
-        "{ updateChild(id: $id, data: $d) { errors { field messages } } }"
-    )
-    with _link_models.link_fixture_tables(connection):
-        a1 = _link_models.LnkPairChild.objects.get(name="a1")
-        b1 = _link_models.LnkPairChild.objects.get(name="b1")
-        moved = schema.execute_sync(
-            update,
-            variable_values={"id": global_id_for(child_type, saved_pk(a1)), "d": {"pCode": "B"}},
-            context_value=_request_context(),
-        )
-        renamed = schema.execute_sync(
-            update,
-            variable_values={"id": global_id_for(child_type, saved_pk(b1)), "d": {"name": "b9"}},
-            context_value=_request_context(),
-        )
-        assert moved.errors is None, moved.errors
-        assert moved.data == {"updateChild": {"errors": []}}
-        assert renamed.errors is None, renamed.errors
-        assert renamed.data == {"updateChild": {"errors": []}}
-        assert _link_models.LnkPairChild.objects.get(name="a1").parent.label == "pc"
-        assert _link_models.LnkPairChild.objects.filter(name="b9").exists()
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "injected_tenant",
-        "row",
-        "expected_errors",
-        "expected_parent",
-    ),
-    [
-        (
-            2,
-            None,
-            [{"field": "pCode", "messages": ["Invalid id for relation 'pCode'."]}],
-            None,
-        ),
-        (
-            2,
-            "a1",
-            [{"field": "pCode", "messages": ["Invalid id for relation 'pCode'."]}],
-            "pa",
-        ),
-        (
-            1,
-            "b1",
-            [],
-            "pa",
-        ),
-    ],
-    ids=["create_hidden", "update_hidden", "update_visible"],
-)
-def test_serializer_injected_carrier_reads_as_the_save_writes_it(
-    injected_tenant: int,
-    row: str | None,
-    expected_errors: list[dict[str, object]],
-    expected_parent: str | None,
-) -> None:
-    """An injected ``p_tenant`` completes the link the sent ``pCode`` belongs to.
-
-    ``pb`` is ``(2, "A")`` and hidden, ``pa`` ``(1, "A")`` visible. The injected tenant is
-    read as ``save()`` writes it, never the row's stored one: injecting ``2`` beside a sent
-    ``pCode="A"`` names ``pb`` and is refused on ``pCode``; injecting ``1`` while
-    updating ``b1`` (stored on ``pb``) names ``pa`` and is kept.
-    """
-    schema, child_type, create_input, update_input = _build_link_child_flavor_schema(
-        "serializer",
-        injected_tenant=injected_tenant,
-    )
-    with _link_models.link_fixture_tables(connection):
-        if row is None:
-            result = schema.execute_sync(
-                f"mutation($d: {create_input}!) "
-                "{ createChild(data: $d) { errors { field messages } } }",
-                variable_values={"d": {"name": "new", "pCode": "A"}},
-                context_value=_request_context(),
-            )
-            slot, name = "createChild", "new"
-        else:
-            located = _link_models.LnkPairChild.objects.get(name=row)
-            result = schema.execute_sync(
-                f"mutation($id: ID!, $d: {update_input}!) "
-                "{ updateChild(id: $id, data: $d) { errors { field messages } } }",
-                variable_values={
-                    "id": global_id_for(child_type, saved_pk(located)),
-                    "d": {"pCode": "A"},
-                },
-                context_value=_request_context(),
-            )
-            slot, name = "updateChild", row
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        assert json_at(result.data, slot, "errors") == expected_errors
-        stored = _link_models.LnkPairChild.objects.filter(name=name).first()
-        assert (None if stored is None else stored.parent.label) == expected_parent
-
-
-def _build_link_key_schema(
-    hidden_label: str,
-) -> tuple[strawberry.Schema, type[DjangoType], type[DjangoType], type[DjangoType]]:
-    """Relation-input mutations over the ``Lnk*`` links keyed by ``to_field`` columns.
-
-    ``CreateSlugChild`` / ``UpdateSlugChild`` write ``LnkSlugChild.parent`` (a
-    ``ForeignKey(to_field="slug")``) through ``parentId``; ``UpdateParentTags`` writes
-    ``LnkParent.tags``, whose through row stores the tag's ``code``. The parent
-    primary hides the parent labelled ``hidden_label``. Returns the schema and the
-    parent, tag and child primaries the ids are minted against.
-    """
-
-    class LnkParentT(DjangoType, relay.Node):
-        class Meta:
-            model = _link_models.LnkParent
-            fields = ("id", "label")
-
-        @classmethod
-        @override
-        def get_queryset(
-            cls,
-            queryset: QuerySet[_link_models.LnkParent],
-            info: strawberry.Info,
-            **kwargs: object,
-        ) -> QuerySet[_link_models.LnkParent]:
-            return queryset.exclude(label=hidden_label)
-
-    class LnkTagT(DjangoType, relay.Node):
-        class Meta:
-            model = _link_models.LnkTag
-            fields = ("id", "name")
-
-    class LnkSlugChildT(DjangoType, relay.Node):
-        class Meta:
-            model = _link_models.LnkSlugChild
-            fields = ("id", "name", "parent")
-
-    class CreateSlugChild(DjangoMutation):
-        class Meta:
-            model = _link_models.LnkSlugChild
-            operation = "create"
-            fields = ("name", "parent")
-            permission_classes = [AllowAll]
-
-    class UpdateSlugChild(DjangoMutation):
-        class Meta:
-            model = _link_models.LnkSlugChild
-            operation = "update"
-            fields = ("name", "parent")
-            permission_classes = [AllowAll]
-
-    class UpdateParentTags(DjangoMutation):
-        class Meta:
-            model = _link_models.LnkParent
-            operation = "update"
-            fields = ("tags",)
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_slug_child = DjangoMutationField(CreateSlugChild)
-        update_slug_child = DjangoMutationField(UpdateSlugChild)
-        update_parent_tags = DjangoMutationField(UpdateParentTags)
-
-    finalize_django_types()
-    return _schema(Mutation), LnkParentT, LnkTagT, LnkSlugChildT
-
-
-_SLUG_CHILD_PAYLOAD = "node { name parent { label } } errors { field messages }"
-_SLUG_CHILD_RELATION_ERROR = [
-    {"field": "parentId", "messages": ["Invalid id for relation 'parentId'."]},
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "operation",
-        "target",
-        "expected_errors",
-        "expected_keys",
-    ),
-    [
-        (
-            "create",
-            "pa",
-            [],
-            ["s-a"],
-        ),
-        (
-            "create",
-            "pc",
-            _SLUG_CHILD_RELATION_ERROR,
-            [],
-        ),
-        (
-            "update",
-            "pa",
-            [],
-            ["s-a"],
-        ),
-        (
-            "update",
-            "pc",
-            _SLUG_CHILD_RELATION_ERROR,
-            ["s-b"],
-        ),
-    ],
-    ids=[
-        "create_visible",
-        "create_hidden",
-        "update_visible",
-        "update_hidden",
-    ],
-)
-def test_to_field_relation_input_stores_the_key_of_the_visible_row_it_names(
-    operation: str,
-    target: str,
-    expected_errors: list[dict[str, object]],
-    expected_keys: list[str],
-) -> None:
-    """A ``to_field`` FK input names its target by id and stores the target's key column.
-
-    The hidden ``pc``'s ``slug`` is ``pa``'s id, so storing the id ``pa`` is named by
-    would link ``pc``: a create and an update (of ``b1``, linked to ``pb``) naming
-    ``pa`` store ``pa``'s slug and answer ``pa``, and naming the hidden ``pc`` is the
-    uniform relation error that writes nothing (no row created, ``b1`` keeps ``pb``'s
-    slug).
-    """
-    with _link_models.link_fixture_tables(connection):
-        parents = {p.label: p for p in _link_models.LnkParent.objects.all()}
-        _link_models.LnkParent.objects.filter(pk=saved_pk(parents["pc"])).update(
-            slug=str(saved_pk(parents["pa"])),
-        )
-        schema, parent_type, _tag_type, child_type = _build_link_key_schema(hidden_label="pc")
-        parent_id = global_id_for(parent_type, saved_pk(parents[target]))
-        if operation == "create":
-            name = "new"
-            result = schema.execute_sync(
-                "mutation($d: LnkSlugChildInput!) "
-                f"{{ createSlugChild(data: $d) {{ {_SLUG_CHILD_PAYLOAD} }} }}",
-                variable_values={"d": {"name": name, "parentId": parent_id}},
-            )
-        else:
-            name = "b1"
-            child = _link_models.LnkSlugChild.objects.get(name=name)
-            result = schema.execute_sync(
-                "mutation($id: ID!, $d: LnkSlugChildPartialInput!) "
-                f"{{ updateSlugChild(id: $id, data: $d) {{ {_SLUG_CHILD_PAYLOAD} }} }}",
-                variable_values={
-                    "id": global_id_for(child_type, saved_pk(child)),
-                    "d": {"parentId": parent_id},
-                },
-            )
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        answer = json_object(result.data, f"{operation}SlugChild")
-        assert answer["errors"] == expected_errors
-        expected_node = (
-            {"name": name, "parent": {"label": target}} if not expected_errors else None
-        )
-        assert answer["node"] == expected_node
-        stored = _link_models.LnkSlugChild.objects.filter(name=name).values_list(
-            "parent_id",
-            flat=True,
-        )
-        assert list(stored) == expected_keys
-
-
-@pytest.mark.django_db(transaction=True)
-def test_to_field_through_m2m_input_sets_the_key_its_through_rows_store() -> None:
-    """An M2M whose through row keys the target by ``to_field`` stores each tag's ``code``.
-
-    ``LnkTagging.tag`` is ``ForeignKey(LnkTag, to_field="code")``; the ``tags`` input
-    names tags by id, and the replace-set written is their codes, which ``.set()``
-    reads a non-instance member as.
-    """
-    update = (
-        "mutation($id: ID!, $d: LnkParentTagsPartialInput!) "
-        "{ updateParentTags(id: $id, data: $d) { node { id } errors { field messages } } }"
-    )
-
-    with _link_models.link_fixture_tables(connection):
-        schema, parent_type, tag_type, _child_type = _build_link_key_schema(hidden_label="")
-        parent = _link_models.LnkParent.objects.get(label="pb")
-        tags = {t.name: t for t in _link_models.LnkTag.objects.all()}
-        result = schema.execute_sync(
-            update,
-            variable_values={
-                "id": global_id_for(parent_type, saved_pk(parent)),
-                "d": {
-                    "tags": [
-                        global_id_for(tag_type, saved_pk(tags[name])) for name in ("t3", "t2")
-                    ],
-                },
-            },
-        )
-        assert result.errors is None, result.errors
-        assert result.data is not None
-        assert result.data["updateParentTags"]["errors"] == []
-        stored = _link_models.LnkTagging.objects.filter(parent=parent).values_list(
-            "tag_id",
-            flat=True,
-        )
-        assert sorted(stored) == ["c-t2", "c-t3"]
-
-
-class SpelledDecimalTarget(models.Model):
-    """A relation target keyed by a ``DecimalField`` without ``max_digits``."""
-
-    code: models.DecimalField[str | float | Decimal, Decimal] = models.DecimalField(
-        primary_key=True,
-        max_digits=None,
-        decimal_places=None,
-    )
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "mutations_spelled_decimal_target"
-
-
-class SpelledStampTarget(models.Model):
-    """A relation target keyed by an aware ``DateTimeField``."""
-
-    stamp: models.DateTimeField[
-        str | datetime.datetime | datetime.date,
-        datetime.datetime,
-    ] = models.DateTimeField(primary_key=True)
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "mutations_spelled_stamp_target"
-
-
-class SpelledDecimalOwner(models.Model):
-    """A row relating to the decimal-keyed target by a nullable FK and an M2M."""
-
-    name: _Text = models.TextField()
-    decimal_target: models.ForeignKey[
-        SpelledDecimalTarget | None,
-        SpelledDecimalTarget | None,
-    ] = models.ForeignKey(
-        SpelledDecimalTarget,
-        on_delete=models.CASCADE,
-        null=True,
-        related_name="+",
-    )
-    decimal_targets: models.ManyToManyField[SpelledDecimalTarget, models.Model] = (
-        models.ManyToManyField(SpelledDecimalTarget, related_name="+")
-    )
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "mutations_spelled_decimal_owner"
-
-
-class SpelledStampOwner(models.Model):
-    """A row relating to the datetime-keyed target by a nullable FK and an M2M.
-
-    An owner of its own: a row also carrying the decimal key reads that column back
-    whenever it is fetched, and Django reads a ``DecimalField`` without
-    ``decimal_places`` only from 6.1, so the datetime rows run on every supported Django.
-    """
-
-    name: _Text = models.TextField()
-    stamp_target: models.ForeignKey[
-        SpelledStampTarget | None,
-        SpelledStampTarget | None,
-    ] = models.ForeignKey(
-        SpelledStampTarget,
-        on_delete=models.CASCADE,
-        null=True,
-        related_name="+",
-    )
-    stamp_targets: models.ManyToManyField[SpelledStampTarget, models.Model] = (
-        models.ManyToManyField(SpelledStampTarget, related_name="+")
-    )
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "mutations_spelled_stamp_owner"
-
-
-def _spelled_key_models(stored: object) -> tuple[type[models.Model], type[models.Model]]:
-    """The target keyed by ``stored``'s kind and the owner relating to it."""
-    if isinstance(stored, Decimal):
-        return SpelledDecimalTarget, SpelledDecimalOwner
-    return SpelledStampTarget, SpelledStampOwner
-
-
-@contextlib.contextmanager
-def _spelled_key_tables(stored: object) -> Generator[None, None, None]:
-    """Create the tables of ``stored``'s kind; its target holds one row keyed by it."""
-    target, owner = _spelled_key_models(stored)
-    created: list[type[models.Model]] = []
-    try:
-        with connection.schema_editor() as editor:
-            for model in (target, owner):
-                editor.create_model(model)
-                created.append(model)
-        _ = target._default_manager.create(pk=stored)
-        yield
-    finally:
-        with connection.schema_editor() as editor:
-            for model in reversed(created):
-                editor.delete_model(model)
-
-
-def _spelled_key_schema(stored: object) -> strawberry.Schema:
-    """A create mutation writing both relations of ``stored``'s owner by raw pk."""
-    _, owner = _spelled_key_models(stored)
-    prefix = "decimal" if isinstance(stored, Decimal) else "stamp"
-
-    class SpelledKeyOwnerT(DjangoType):
-        class Meta:
-            model = owner
-            fields = ("name",)
-
-    class CreateSpelledKeyOwner(DjangoMutation):
-        class Meta:
-            model = owner
-            operation = "create"
-            fields = ("name", f"{prefix}_target", f"{prefix}_targets")
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_spelled_key_owner = DjangoMutationField(CreateSpelledKeyOwner)
-
-    finalize_django_types()
-    del SpelledKeyOwnerT
-    return _schema(Mutation)
-
-
-_SPELLED_DECIMAL_PAIRS = [
-    pytest.param(Decimal("2.5"), "2.50", id="trailing-zero"),
-    pytest.param(Decimal(7), "7.0", id="one-fractional-zero"),
-    pytest.param(Decimal(7), "7.00", id="two-fractional-zeros"),
-    pytest.param(Decimal(70), "7E+1", id="exponent"),
-    pytest.param(Decimal(0), "0.00", id="zero"),
-]
-_SPELLED_STAMP_PAIR = pytest.param(
-    datetime.datetime(2024, 1, 1, 8, tzinfo=datetime.timezone.utc),
-    "2024-01-01T10:00:00+02:00",
-    id="aware-datetime-in-another-offset",
-)
-
-
-def _decimal_reads_back() -> bool:
-    """Whether this Django reads back a ``DecimalField`` without ``decimal_places``."""
-    return django.VERSION >= (6, 1)
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("stored", "spelled"),
-    [
-        *(
-            pytest.param(
-                *case.values,
-                id=case.id,
-                marks=pytest.mark.skipif(
-                    connection.vendor != "sqlite" or not _decimal_reads_back(),
-                    reason="SQLite stores the value it is bound, read back from Django 6.1",
-                ),
-            )
-            for case in _SPELLED_DECIMAL_PAIRS
-        ),
-        _SPELLED_STAMP_PAIR,
-    ],
-)
-def test_relation_ids_spelling_a_stored_key_differently_link_its_row(
-    stored: object,
-    spelled: str,
-) -> None:
-    """A raw-pk FK and M2M id names its row by the key's value, as the ``pk__in`` lookup does.
-
-    The membership check keys the requested ids and the rows it found by the pk column's
-    value, so ``2.50`` is the stored ``2.5`` and an aware datetime in a ``+02:00`` offset
-    is the row stored in UTC: the write links the row through both relations, never the
-    uniform "Invalid id" error.
-    """
-    _assert_relation_ids_link(stored, spelled)
-
-
-#: A non-UTC default time zone, so a naive id read in UTC would name another instant.
-_NAIVE_ZONE = "America/New_York"
-
-
-@pytest.mark.django_db(transaction=True)
-def test_relation_ids_spelling_a_datetime_key_naively_link_the_row_at_that_wall_clock() -> None:
-    """A naive datetime FK and M2M id names the row at its wall clock in ``TIME_ZONE``.
-
-    The id is made aware in the default zone, as Django's lookup binds it, without the
-    naive-datetime warning, so the membership check keys it as the aware row it found
-    and the write links that row through both relations.
-    """
-    stored = datetime.datetime(2024, 1, 1, 8, tzinfo=zoneinfo.ZoneInfo(_NAIVE_ZONE))
-    with override_settings(TIME_ZONE=_NAIVE_ZONE):
-        _assert_relation_ids_link(stored, "2024-01-01T08:00:00")
-
-
-def _assert_relation_ids_link(stored: object, spelled: str) -> None:
-    """Create an owner naming the ``stored`` key's row as ``spelled`` through its FK and M2M."""
-    is_decimal = isinstance(stored, Decimal)
-    prefix = "decimal" if is_decimal else "stamp"
-    _, owner_model = _spelled_key_models(stored)
-    with _spelled_key_tables(stored):
-        result = _spelled_key_schema(stored).execute_sync(
-            f"mutation($d: {owner_model.__name__}Input!) "
-            "{ createSpelledKeyOwner(data: $d) { errors { field messages } } }",
-            variable_values={
-                "d": {
-                    "name": "owner",
-                    f"{prefix}TargetId": spelled,
-                    f"{prefix}Targets": [spelled],
-                },
-            },
-        )
-        assert result.errors is None, result.errors
-        assert result.data == {"createSpelledKeyOwner": {"errors": []}}
-        owner = owner_model._default_manager.get(name="owner")
-        assert read_attr(owner, f"{prefix}_target_id") == stored
-        if isinstance(owner, SpelledDecimalOwner):
-            linked = [pk_of(row) for row in owner.decimal_targets.all()]
-        else:
-            assert isinstance(owner, SpelledStampOwner)
-            linked = [pk_of(row) for row in owner.stamp_targets.all()]
-        assert linked == [stored]

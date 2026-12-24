@@ -1106,8 +1106,11 @@ update — a DRF behavior pinned to the verified floor, [Decision 12](#decision-
   included) and the row's kept or default ones
   (`django_strawberry_framework/utils/write_values.py::hidden_carrier_errors`), before
   `save()`; a `NULL` carrier names no row
-  (`tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused`, `tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept`,
-  `tests/mutations/test_resolvers.py::test_serializer_injected_carrier_reads_as_the_save_writes_it`).
+  (`examples/fakeshop/test_query/test_relation_key_writes_api.py::test_carriers_naming_a_hidden_parent_answer_exactly_as_a_missing_one`,
+  `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_a_partial_carrier_naming_a_visible_parent_is_written`,
+  `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_an_update_sending_no_carrier_never_reads_the_stored_link`,
+  `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_an_injected_carrier_completing_a_hidden_link_refuses_the_carrier_sent`,
+  `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_an_injected_carrier_is_read_over_the_one_the_row_stores`).
 - A sync serializer mutation whose target type has an `async def`
   [`get_queryset`][glossary-get_queryset-visibility-hook] raises
   [`SyncMisuseError`][glossary-syncmisuseerror] (coroutine closed first), the standing

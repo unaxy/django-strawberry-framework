@@ -55,6 +55,10 @@ class, so the result reads as the original type rather than ``Any``.
 it runs ``fn`` and appends whatever it raises to ``errors``, so the main thread asserts the
 list is empty after ``join`` instead of every worker body carrying its own catch-all.
 
+``hidden_while_waited_on`` is the concurrent commit a PostgreSQL row-lock test needs: a second
+connection holds a row's lock for the block and marks the row private, committing once the
+block's own statement waits on it.
+
 ``ClassReadRaisesBase`` / ``ClaimsClassBase`` hold the two hostile ``__class__`` shapes a guard
 on a consumer-supplied value is tested against, so the one override the checker rejects (a
 read-only ``__class__`` property in place of ``object``'s settable attribute) is suppressed once
@@ -146,8 +150,11 @@ import json
 import pickle
 import struct
 import sys
+import threading
+import time
 import zlib
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence, Sized
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from decimal import Decimal
 from pathlib import Path
@@ -174,7 +181,7 @@ import strawberry
 from apps.library.models import Genre
 from apps.products import models as product_models
 from django import forms
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import DecimalField, Field, IntegerField, Model, QuerySet
 from django.test.testcases import SimpleTestCase
 from django_filters import Filter, TypedChoiceFilter
@@ -719,6 +726,47 @@ def run_capturing(errors: list[BaseException], fn: Callable[[], object]) -> None
         fn()
     except BaseException as exc:  # noqa: BLE001 - worker thread reports to the main thread
         errors.append(exc)
+
+
+def _await_a_lock_waiter() -> None:
+    """Return once another backend of this database waits on a lock; fail after 10 seconds."""
+    deadline = time.monotonic() + 10
+    with connection.cursor() as cursor:
+        while time.monotonic() < deadline:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND datname = current_database() AND pid <> pg_backend_pid()",
+            )
+            if call_method(cursor, "fetchall") != [(0,)]:
+                return
+            time.sleep(0.01)
+    pytest.fail("no backend waited on the held row lock")
+
+
+def _hide_while_a_reader_waits(model: type[Model], pk: object, held: threading.Event) -> None:
+    """On this thread's connection, mark a row private and commit once another backend waits on it."""
+    try:
+        with transaction.atomic():
+            model._base_manager.filter(pk=pk).update(is_private=True)
+            held.set()
+            _await_a_lock_waiter()
+    finally:
+        connection.close()
+
+
+@contextmanager
+def hidden_while_waited_on(model: type[Model], pk: object) -> Generator[None]:
+    """Run the body while another connection holds ``pk``'s row and hides it once the body waits.
+
+    PostgreSQL only, under ``@pytest.mark.django_db(transaction=True)``: the row must be
+    committed for the second connection to lock it.
+    """
+    held = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as other:
+        hiding = other.submit(_hide_while_a_reader_waits, model, pk, held)
+        assert held.wait(10)
+        yield
+        hiding.result()
 
 
 def run_once_before_reading(

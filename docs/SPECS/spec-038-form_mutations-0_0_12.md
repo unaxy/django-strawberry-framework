@@ -1580,7 +1580,9 @@ whose own docstring pins it and which every write flavor rides.
    ([`utils/write_values.py`][utils-write-values]`::hidden_carrier_errors`), and a hidden or
    missing row is the relation `FieldError` on each carrier sent, before `form.save()`; a
    `NULL` carrier names no row
-   (`tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_hidden_or_missing_parent_are_refused`, `tests/mutations/test_resolvers.py::test_form_and_serializer_carriers_naming_a_visible_parent_or_none_sent_are_kept`).
+   (`examples/fakeshop/test_query/test_relation_key_writes_api.py::test_carriers_naming_a_hidden_parent_answer_exactly_as_a_missing_one`,
+   `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_a_partial_carrier_naming_a_visible_parent_is_written`,
+   `examples/fakeshop/test_query/test_relation_key_writes_api.py::test_an_update_sending_no_carrier_never_reads_the_stored_link`).
 4. **Construct + validate** the form **once**, through the overridable
    **`get_form_kwargs(self, info, *, data, files, instance=None) -> dict`** hook (the
    graphene-django `get_form_kwargs` parity seam, used by `create`, `update`, and

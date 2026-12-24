@@ -22,6 +22,9 @@ as a plain field, and the refusal of a generated mutation that a plain
 ``strawberry.Schema`` serves, or that a ``DjangoSchema`` reaches with no window open
 (on a namespace type a plain root field returns, or under an execution context not
 derived from ``DjangoMutationExecutionContext``).
+What the transaction reads and leaves behind is pinned over the shipped schema too: a relation
+target another connection hides while the write waits for its row lock is refused as a hidden
+one is, and an async write is committed, whole, before the next request reads.
 Async colour uses a module-local ``/graphql-async/`` mount (``graphql_client.py``'s posts
 are sync-only).
 """
@@ -35,7 +38,7 @@ import pytest
 import strawberry
 from apps.products import models
 from apps.products import schema as products_schema
-from apps.products.services import create_users, seed_data
+from apps.products.services import create_users, seed_cascade_split, seed_data
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.apps import apps
@@ -46,12 +49,15 @@ from django.test import AsyncClient, Client, override_settings
 from django.urls import path
 from graphql_client import (
     JSONObject,
+    RecordCompiledSql,
     SchemaMount,
+    graphql_payload,
     json_at,
     json_list,
     read_attr,
     response_json,
     schema_view,
+    table_reads,
 )
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 
@@ -59,7 +65,7 @@ from django_strawberry_framework import DjangoMutationField, DjangoSchema, straw
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from tests._idioms import saved_pk
+from tests._idioms import hidden_while_waited_on, saved_pk
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
@@ -671,6 +677,56 @@ def test_a_django_schema_with_no_generated_mutation_window_refuses_before_writin
     _assert_refused_before_writing(client, route, document, item_pk, f"{label}-item")
 
 
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("create", "input_type"),
+    [
+        pytest.param("createItem", "ItemInput", id="model"),
+        pytest.param("createItemViaForm", "ItemModelFormInput", id="form"),
+        pytest.param("createItemViaSerializer", "ItemSerializerInput", id="serializer"),
+    ],
+)
+def test_a_category_hidden_while_its_lock_waited_is_refused_as_a_hidden_one(
+    create: str,
+    input_type: str,
+) -> None:
+    """A create re-reads its category's visibility once it holds the category's row lock.
+
+    Another connection holds the row as the request names it, and commits ``is_private`` once
+    the request waits on that lock. The locked read still returns the row, its visibility
+    subquery keeping the snapshot from before the wait; the read after it does not. The answer
+    is byte for byte the one the same request gets once the category is hidden outright.
+    """
+    create_users(1)
+    category = seed_cascade_split()["public_cat"]
+    client = _login_with_perm("view_item_1", "add_item")
+    variables = {
+        "d": {
+            "name": "linked-mid-lock",
+            "categoryId": _global_id("products.category", saved_pk(category)),
+        },
+    }
+    document = (
+        f"mutation($d: {input_type}!) {{ {create}(data: $d) {{ "
+        "node { name } errors { field path messages codes } } }"
+    )
+
+    with hidden_while_waited_on(models.Category, saved_pk(category)):
+        hidden_mid_lock = graphql_payload(document, client=client, variables=variables)
+    hidden_outright = graphql_payload(document, client=client, variables=variables)
+
+    error = {
+        "field": "categoryId",
+        "path": ["categoryId"],
+        "messages": ["Invalid id for relation 'categoryId'."],
+        "codes": ["invalid"],
+    }
+    assert hidden_mid_lock == {"data": {create: {"node": None, "errors": [error]}}}
+    assert hidden_outright == hidden_mid_lock
+    assert not models.Item.objects.filter(name="linked-mid-lock").exists()
+
+
 async def _post_async(
     query: str,
     *,
@@ -752,3 +808,52 @@ async def test_successful_update_still_commits_over_graphql_async() -> None:
     assert json_at(payload, "data", "updateItem", "errors") == []
     stored = await sync_to_async(_stored_item_name)(item_pk)
     assert stored == "async-committed-update"
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_read_after_an_async_create_runs_its_own_plan_and_answers_the_written_row(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """An async write leaves the next request over the served schema nothing but its row.
+
+    One client reads its items, creates one, and reads again: the second read runs the first
+    one's statements, one for the items and one for their visible categories, and answers the
+    same rows with the created one, its category resolved, added.
+    """
+    await sync_to_async(create_users)(1)
+    category = (await sync_to_async(seed_cascade_split)())["public_cat"]
+    client = await _async_client_with_perm("view_item_1", "add_item")
+    read = "{ allItems(orderBy: [{ name: ASC }]) { edges { node { name category { name } } } } }"
+    recorded = record_compiled_sql("products_")
+
+    before = response_json(await _post_async(read, client=client))
+    read_statements = list(recorded)
+    created = response_json(
+        await _post_async(
+            "mutation($d: ItemInput!) { createItem(data: $d) { node { name category { name } } "
+            "errors { field messages } } }",
+            client=client,
+            variables={
+                "d": {
+                    "name": "zzz_written_async",
+                    "categoryId": _global_id("products.category", saved_pk(category)),
+                },
+            },
+        ),
+    )
+    recorded.clear()
+    after = response_json(await _post_async(read, client=client))
+
+    def rows(*names: str) -> JSONObject:
+        nodes = [{"name": name, "category": {"name": category.name}} for name in names]
+        return {"data": {"allItems": {"edges": [{"node": node} for node in nodes]}}}
+
+    assert before == rows("zzz_item_under_public")
+    node = {"name": "zzz_written_async", "category": {"name": category.name}}
+    assert created == {"data": {"createItem": {"node": node, "errors": []}}}
+    assert after == rows("zzz_item_under_public", "zzz_written_async")
+    assert table_reads(read_statements, "products_item", "products_category") == {
+        "products_item": 1,
+        "products_category": 1,
+    }, read_statements
+    assert recorded == read_statements
