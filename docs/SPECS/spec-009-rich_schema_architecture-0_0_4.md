@@ -710,7 +710,8 @@ Public API:
 
 ```python
 class ObjectAggregate(AggregateSet):
-    object_type = RelatedAggregate("ObjectTypeAggregate", field_name="object_type")
+    # field_name is the target model's relation back to Object: a reverse name, then a foreign key.
+    object_type = RelatedAggregate("ObjectTypeAggregate", field_name="object")
     values = RelatedAggregate("ValueAggregate", field_name="object")
 
     class Meta:
@@ -850,7 +851,7 @@ The layers live in **packages** where a subsystem spans more than one module (`f
 - `django_strawberry_framework/relay.py` — `DjangoNodeField`, `DjangoNodesField`
 - `django_strawberry_framework/connection.py` — `DjangoConnection`, `DjangoConnectionField` (Layer 5)
 - `django_strawberry_framework/filters/` — `base.py` (Filter classes), `sets.py` (FilterSet), `factories.py` (GraphQL-arguments factory), `inputs.py` (input types + adapters)
-- `django_strawberry_framework/orders/` — `base.py` (Order classes), `sets.py` (OrderSet), `factories.py` (GraphQL-arguments factory), `inputs.py` (input types + the direction enum + adapters)
+- `django_strawberry_framework/orders/` — `base.py` (`RelatedOrder`), `sets.py` (OrderSet), `factories.py` (GraphQL-arguments factory), `inputs.py` (input types + the direction enum + adapters)
 - `django_strawberry_framework/permissions.py` — cascade visibility; migrating to a `permissions/` package at `TODO-BETA-066-0.1.4`, when opt-in node-sentinel redaction joins the cascade helpers
 - `django_strawberry_framework/optimizer/` — the root optimizer and nested-connection planning (Layer 11)
 - `django_strawberry_framework/management/commands/export_schema.py`

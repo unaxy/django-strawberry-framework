@@ -1,5 +1,5 @@
 term,anchor,notes
-ConfigurationError,configurationerror,Carried by B4 validation: every Meta.optimizer_hints rejection raises it at schema-build time.
+ConfigurationError,configurationerror,Carried by B4 validation: every Meta.optimizer_hints rejection raises it when the type is created.
 DjangoOptimizerExtension,djangooptimizerextension,Carried by B1 cache storage: the plan cache is bound to the extension instance.
 DjangoType,djangotype,Carried by B4: a DjangoType accepts an optional Meta.optimizer_hints dict.
 FK-id elision,fk-id-elision,Carried by Foundation: B2 elides the join for id-only forward FK selections.

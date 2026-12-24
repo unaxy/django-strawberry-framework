@@ -8,9 +8,10 @@ Decisions, so each entry is keyed to a spec section.
 
 Spec: [Plan shape][spec-003-current].
 
-- **The spec lists only the bags O4 owns.** The dataclass carries more (per-path resolver-key ledgers
-  owned by [`spec-033`][spec-033], and the frozen membership sets
-  `django_strawberry_framework/optimizer/plans.py::OptimizationPlan.finalize` publishes). Enumerating
+- **The spec lists only the bags O4 owns.** The dataclass carries more (the per-path resolver-key
+  ledgers [`spec-004`][spec-004] B8 reads, the planned windows [`spec-033`][spec-033] owns, and the
+  frozen membership sets `django_strawberry_framework/optimizer/plans.py::OptimizationPlan.finalize`
+  publishes). Enumerating
   every field would be a symbol map of another spec's contract, which goes stale in one copy.
 - **The planner signature is not published.** Later specs add keyword parameters; what this spec
   owns is the two starting conditions: an empty Django prefix and the root field's own runtime path.
@@ -42,7 +43,7 @@ Spec: [Prefetch-boundary recursion for many-side and downgraded paths][spec-003-
 
 - **The parent-side link-column append.** A forward relation reaching this branch (downgraded by
   O6, or forced by `force_prefetch`) is matched by Django reading its carrier columns off each parent
-  (`<field>_id`, a one-column `ForeignObject`'s `from_fields` column); a reverse, M2M or generic
+  (`<field>_id`, every `from_fields` column of a `ForeignObject`); a reverse, M2M or generic
   relation can be attached by Django reading source columns beyond the source row's own key off each
   parent (a `to_field`, a `ForeignObject`'s `to_fields`, a through FK's `to_field`, the key of a
   parent a multi-table child reaches through a parent link that is not its own key), so those
@@ -138,6 +139,7 @@ call site, so a new absorb site cannot forget it.
 [spec-003-prefetch]: ../spec-003-optimizer_nested_prefetch_chains-0_0_2.md#prefetch-boundary-recursion-for-many-side-and-downgraded-paths
 [spec-003-samequery]: ../spec-003-optimizer_nested_prefetch_chains-0_0_2.md#same-query-recursion-for-single-valued-paths
 [spec-003-sentinel]: ../spec-003-optimizer_nested_prefetch_chains-0_0_2.md#resolver-sentinel-keys
+[spec-004]: ../spec-004-optimizer_beyond-0_0_3.md
 [spec-033]: ../spec-033-connection_optimizer-0_0_9.md
 [spec-045]: ../spec-045-visibility_boundary-0_0_14.md
 

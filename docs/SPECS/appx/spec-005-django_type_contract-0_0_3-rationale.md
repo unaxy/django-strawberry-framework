@@ -51,8 +51,8 @@ Spec: [Invalid `Meta.fields` and `Meta.exclude` names][spec-005-selection].
 The model + unknowns + available shape lets a consumer fix a typo from the message alone. Because
 every `Meta` key that targets model fields by name reuses `types/base.py::_refuse_unknown_fields`
 (`Meta.cursor_field` takes ordering references and words its own refusal), the spec states
-the obligation a new key inherits rather than listing the keys: a reader who finds a list short still
-has the rule.
+the obligation a new key inherits beside the keys that reuse the helper: a reader who finds that list
+short still has the rule.
 
 ## Accepted vs deferred Meta keys
 

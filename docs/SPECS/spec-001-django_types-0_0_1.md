@@ -89,7 +89,7 @@ class TenantScopedType(DjangoType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        return queryset.filter(tenant=info.context.tenant)
+        return queryset.filter(tenant=info.context.request.tenant)
 
 
 class CategoryType(TenantScopedType):
@@ -223,7 +223,7 @@ The rejections, all `ConfigurationError`:
 - **Django's grouped-choices form** (a sequence of `(group_label, [...inner_pairs])` tuples). The choices source must be a flat sequence of `(value, label)` pairs. Detection reads the *label* slot for a list / tuple, not the value slot: in the grouped form the value slot holds the human-readable group name, so testing it would false-negative. This is a read-enum rule: the serializer write-side subset check reads a grouped column's values flattened (`choice_column_values`).
 - **Two choice values that sanitize to the same member name.** The message names the colliding member and every value that produced it. A declared `"BLANK"` value beside the blank member (declared `""` or added by `include_blank`) is this rejection.
 
-Member names are sanitized from the choice value, in this order: coerce to `str()`, an `Enum` member as its `value` (so `IntegerChoices` produce identifiers, and a `(str, Enum)` or `IntEnum` member is named by the value its column stores rather than the class and member name its `str()` can spell); rewrite ASCII non-identifier characters to `_`; name the empty string `BLANK`; prefix `MEMBER_` when the result starts with a digit; prefix `_` when the result is a Python keyword; prefix `MEMBER_` when the result is a name graphql-core's `assert_enum_value_name` refuses (exactly `true`, `false` or `null`, case-sensitive; `NULL` or `Null` publishes bare), starts with `__`, or is a name Python's `enum` reserves (`mro`, a `_sunder_` name, or the generated class's private `_<EnumName>__` namespace). The order is load-bearing: folding the keyword and reserved rewrites into one condition changes which values the collision rejection above reports.
+Member names are sanitized from the choice value, in this order: coerce to `str()`, an `Enum` member as its `value` (so `IntegerChoices` produce identifiers, and a `(str, Enum)` or `IntEnum` member is named by the value its column stores rather than the class and member name its `str()` can spell); replace each run of characters other than ASCII letters, digits and `_` with one `_`; name the empty string `BLANK`; prefix `MEMBER_` when the result starts with a digit; prefix `_` when the result is a Python keyword; prefix `MEMBER_` when the result is a name graphql-core's `assert_enum_value_name` refuses (exactly `true`, `false` or `null`, case-sensitive; `NULL` or `Null` publishes bare), starts with `__`, or is a name Python's `enum` reserves (`mro`, a `_sunder_` name, or the generated class's private `_<EnumName>__` namespace). The order is load-bearing: folding the keyword and reserved rewrites into one condition changes which values the collision rejection above reports.
 
 Sanitization runs on the value, not the label. Labels are display strings consumers may translate or restyle, and coupling the GraphQL schema to them is fragile; the `MEMBER_<digit>` prefix is the explicit cost of that choice. The rejected label-based alternative is in the [rationale file][spec-001-rationale].
 
