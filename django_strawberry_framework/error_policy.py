@@ -4,17 +4,19 @@ The error classifier reads ``GraphQLError.original_error`` (spec-048 Decision 8)
 Errors without an original exception, including parse and validation errors,
 travel unchanged. An original exception that is a ``GraphQLError`` also travels
 unchanged. An original exception of any other type is masked when masking is
-active.
+active. A refused variable is classified by the error inside graphql-core's
+variable wrapper, not by the wrapper (``extensions/error_policy.py::_raised_error``).
 
 Each masked error carries a fresh ``uuid4().hex`` in its ``extensions``. The
 server logs the same identifier with the original exception and traceback so an
 operator can look up a reported failure.
 
 ``schema.py::DjangoSchema`` resolves the policy values through
-``resolve_error_policy`` at construction. This makes invalid configuration a
-startup error. The enforcement seams read Django's live DEBUG setting when
-applying the policy (spec-048 Decision 9). Masking applies when the policy
-is enabled and DEBUG is anything other than the boolean ``True``.
+``resolve_error_policy`` at construction, so invalid configuration fails when
+the schema is built, not when an error is first masked. The enforcement seams
+read Django's live DEBUG setting when applying the policy (spec-048 Decision 9).
+Masking applies when the policy is enabled and DEBUG is anything other than the
+boolean ``True``.
 """
 
 from __future__ import annotations
@@ -93,7 +95,7 @@ def resolve_error_policy(explicit: ErrorPolicy | Mapping[str, object] | None) ->
     """Normalize the deployment's error policy once, at schema construction.
 
     Precedence, highest first: the ``DjangoSchema(error_policy=...)`` argument,
-    the ``DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]`` mapping, and the package
+    the ``DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]`` setting, and the package
     defaults. An ``ErrorPolicy`` instance from either override slot is used as
     it is, having validated itself at construction; a mapping from either source
     is applied over the package defaults so a deployment overrides only what it

@@ -692,8 +692,8 @@ Four surfaces, each mirroring a resource-policy one:
   construction, and exposes it as `schema.error_policy` — a read-only attribute, so assigning
   it raises `AttributeError`.
 
-**Resolved once at construction** so an invalid deployment fails at startup rather than on
-the first request that happens to raise. **Frozen** so a resolver holding the policy cannot
+**Resolved once at construction** so an invalid policy fails when the schema is built rather than
+on the first request that happens to raise. **Frozen** so a resolver holding the policy cannot
 loosen it. **Mirroring the resource policy exactly** so the package has one policy-object
 idiom rather than two similar ones — a future third policy has an obvious shape, and a
 reader who has understood one has understood all of them.

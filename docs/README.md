@@ -143,7 +143,7 @@ schema = DjangoSchema(
 | a custom scalar whose `parse_value` raises `GraphQLError` | unchanged, whether the value came as a literal or a variable |
 | any other exception from a resolver, a hook or a scalar's `parse_value` reported in a result | the policy message + a fresh `correlationId` |
 
-A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` mapping (the constructor argument wins), and opt out explicitly:
+A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` setting (the constructor argument wins), and opt out explicitly:
 
 ```python
 from django_strawberry_framework import DjangoSchema, strawberry_config

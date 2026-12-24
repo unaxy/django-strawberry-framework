@@ -178,7 +178,7 @@ def test_a_str_subclass_is_rejected_at_construction(
 
 
 def test_a_schema_refuses_a_policy_option_carrying_a_str_subclass() -> None:
-    """The rejection is a deployment-time failure, not a per-request surprise."""
+    """The schema is refused at construction, so the value never reaches a masked error."""
     with pytest.raises(
         ConfigurationError,
         match=r"ErrorPolicy\.message must be a non-empty string",
@@ -276,7 +276,7 @@ def test_the_schema_resolves_and_exposes_its_policy_once() -> None:
 
 
 def test_an_invalid_policy_fails_the_deployment_at_schema_construction() -> None:
-    """Startup, not the first request that happens to raise."""
+    """A bad policy stops the schema being built, before any error is there to mask."""
     with pytest.raises(ConfigurationError, match=r"Unknown error-policy option\(s\): nope"):
         DjangoSchema(query=_Query, error_policy={"nope": 1})
 
@@ -299,16 +299,21 @@ def test_the_error_policy_extension_runs_first_in_every_chain() -> None:
 
 
 def test_a_consumer_extension_is_prepended_behind_the_policy_not_in_front_of_it() -> None:
-    """A consumer's own extension keeps its order relative to its peers."""
+    """Consumer extensions sit between the two policies, in the order they are listed."""
 
     class _ConsumerExtension(SchemaExtension):
         """A consumer extension with no behavior, present only to hold a position."""
 
-    schema = DjangoSchema(query=_Query, extensions=[_ConsumerExtension])
-    assert list(schema.extensions) == [_ConsumerExtension]
+    class _LaterConsumerExtension(SchemaExtension):
+        """A second one, so the order between consumer entries is visible."""
+
+    entries = [_ConsumerExtension, _LaterConsumerExtension]
+    schema = DjangoSchema(query=_Query, extensions=entries)
+    assert list(schema.extensions) == entries
     assert [type(entry).__name__ for entry in schema.get_extensions(sync=True)] == [
         "DjangoErrorPolicyExtension",
         "_ConsumerExtension",
+        "_LaterConsumerExtension",
         "DjangoResourcePolicyExtension",
         "_OperationModeMarker",
     ]
@@ -360,11 +365,8 @@ def test_a_plain_schema_with_the_extension_installed_by_hand_masks_with_no_polic
 def _run_teardown(result: GraphQLExecutionResult | None) -> None:
     """Drive one ``on_operation`` teardown over ``result`` under the default policy.
 
-    Built directly rather than through a schema because a request cannot be
-    relied on to hand the hook these shapes: whether the hooks see
-    ``execution_context.result`` at ``None`` on a parse/validation early
-    return is engine-version behavior, and Strawberry never hands the hook a
-    result object it did not build. The context's schema is a plain
+    Built directly rather than through a schema so that a test holds the result
+    object the hook rewrites. The context's schema is a plain
     ``strawberry.Schema``, which carries no ``error_policy``, so the hook falls
     back to the package's default policy.
     """
@@ -381,7 +383,7 @@ def _run_teardown(result: GraphQLExecutionResult | None) -> None:
 
 
 def test_a_none_result_is_a_no_op() -> None:
-    """A parse or validation early return has nothing to mask."""
+    """A teardown with no result, as after a subscription without events, masks nothing."""
     _run_teardown(None)
 
 
