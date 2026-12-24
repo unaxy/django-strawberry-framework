@@ -3845,7 +3845,9 @@ def refuse_querysetless_choice(
     value, whatever it holds, and is not judged. Consumer code that can supply the queryset
     per request is trusted and not judged: a filter class overriding ``get_queryset`` or
     ``field`` (``utils/introspection.py::overrides``; the package's ``RelatedFilter`` derives its
-    target's), a form field class whose own ``__init__`` runs first
+    target's, and a bare ``RelatedFilter(None)`` placeholder with no ``queryset=`` derives
+    nothing and refuses in its own ``get_queryset`` instead), a form field class whose own
+    ``__init__`` runs first
     (``_field_needs_a_queryset``), and a set overriding ``__init__``, ``get_form_class`` or
     ``form`` (the caller's ask, ``filters/sets.py::FilterSet._publish_filters``). A set a
     type serves refuses it when the schema builds, an unserved set at its first use, as
@@ -4422,10 +4424,19 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
         When no explicit `queryset=` was supplied at construction time,
         falls back to `target_filterset._meta.model._default_manager.all()`
         - the cookbook's documented auto-derivation contract. An explicit
-        queryset is preserved verbatim.
+        queryset is preserved verbatim. A bare `RelatedFilter(None)` placeholder
+        (or a target naming no model) derives nothing: refuse by name instead of
+        handing django-filter's field build a missing `queryset`.
         """
         if self.queryset is None:
             model = _set_model(self.filterset)
             if model is not None:
                 return base_queryset(require(model, is_model_class))
+            raise ConfigurationError(
+                f"RelatedFilter {self.field_name!r} has no target FilterSet and no "
+                "queryset=, so its form field has no rows to look a value up in and "
+                "every form build would fail. Bind a target FilterSet "
+                "(RelatedFilter(SomeFilterSet)), pass queryset=, or redeclare the "
+                "placeholder in the subclass that binds it.",
+            )
         return super().get_queryset(request)

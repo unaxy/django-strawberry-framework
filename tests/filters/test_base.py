@@ -4158,6 +4158,87 @@ def test_related_filter_get_queryset_mistyped_target_is_typed() -> None:
     assert "is not a FilterSet subclass" in str(exc_info.value)
 
 
+def test_bare_placeholder_related_filter_get_queryset_is_refused() -> None:
+    """A bare ``RelatedFilter(None)`` placeholder derives no queryset and is refused by name.
+
+    The gate passes the placeholder (the branch is skipped), so without a refusal
+    the fallback returns ``None`` and django-filter's field build leaks upstream's
+    missing-``queryset`` ``TypeError`` on every form build. The refusal names the
+    remedy spellings: bind a target, pass ``queryset=``, or redeclare the placeholder
+    in the subclass that binds it.
+    """
+    rel = RelatedFilter(None, field_name="branch")
+    with pytest.raises(ConfigurationError) as exc_info:
+        rel.get_queryset(request=None)
+    msg = str(exc_info.value)
+    assert "'branch'" in msg
+    assert "no target FilterSet and no queryset=" in msg
+
+    with_queryset = RelatedFilter(
+        None,
+        field_name="branch",
+        queryset=models.Branch.objects.all(),
+    )
+    assert with_queryset.get_queryset(request=None) is not None
+
+
+def test_bare_placeholder_filterset_form_build_is_refused() -> None:
+    """A set carrying a bare placeholder refuses its form build with ``ConfigurationError``.
+
+    The published table keeps the placeholder head (publish stays the documented
+    placeholder-then-redeclare pattern); building the set's form -- the raw-form
+    surface the head exists for -- is what refuses, instead of upstream's raw
+    ``TypeError``. A placeholder carrying ``queryset=`` builds its field.
+    """
+
+    class BranchFilter(FilterSet):
+        class Meta:
+            model = models.Branch
+            fields = ["name"]
+
+    class BarePlaceholderFilter(FilterSet):
+        branch = RelatedFilter(None, field_name="branch")
+
+        class Meta:
+            model = models.Shelf
+            fields = ["code"]
+
+    class QuerysetPlaceholderFilter(FilterSet):
+        branch = RelatedFilter(
+            None,
+            field_name="branch",
+            queryset=models.Branch.objects.all(),
+        )
+
+        class Meta:
+            model = models.Shelf
+            fields = ["code"]
+
+    class RedeclaredPlaceholderFilter(BarePlaceholderFilter):
+        branch = RelatedFilter(BranchFilter, field_name="branch")
+
+    assert list(BarePlaceholderFilter.get_filters()) == ["code", "branch"]
+    bare = BarePlaceholderFilter(data={}, queryset=models.Shelf.objects.none())
+    with pytest.raises(ConfigurationError, match=r"no target FilterSet and no queryset="):
+        _ = bare.form
+    assert (
+        type(
+            QuerysetPlaceholderFilter(data={}, queryset=models.Shelf.objects.none()).form.fields[
+                "branch"
+            ],
+        ).__name__
+        == "ModelChoiceField"
+    )
+    assert (
+        type(
+            RedeclaredPlaceholderFilter(data={}, queryset=models.Shelf.objects.none()).form.fields[
+                "branch"
+            ],
+        ).__name__
+        == "ModelChoiceField"
+    )
+
+
 class _PlainClassTarget:
     """A plain class that is not a FilterSet (the mis-typed RelatedFilter target)."""
 
