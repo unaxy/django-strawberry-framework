@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 from graphql import GraphQLError, get_named_type, is_composite_type, print_ast
 from graphql.execution.values import VariableValues, get_argument_values
 from graphql.language.ast import FieldNode, FragmentSpreadNode, InlineFragmentNode
+from graphql.type.definition import GraphQLResolveInfo
 
 # basedpyright: Strawberry annotates both helpers' ``info`` as graphql-core's bare generic
 # ``GraphQLResolveInfo``, so each reads as partially Unknown
@@ -51,8 +52,10 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from graphql.language.ast import Node, SelectionNode, SelectionSetNode
-    from graphql.type.definition import GraphQLField, GraphQLNamedType, GraphQLResolveInfo
+    from graphql.type.definition import GraphQLField, GraphQLNamedType
     from strawberry.types.nodes import SelectedField, Selection
+
+    from django_strawberry_framework.utils.typing import EitherInfo
 
     from ._context import ConvertedMemoKey
 
@@ -426,6 +429,46 @@ def named_children(selection: ConvertedSelection, name: str) -> list[FieldSelect
     """
     members: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
     return [s for s in included_field_selections(members) if selection_python_name(s) == name]
+
+
+def field_node_is_id_only(info: EitherInfo, pk_name: str | None) -> bool:
+    """Return whether ``info``'s field nodes select only the target key below them.
+
+    FK-id elision serves a pk-only stub built from the parent row's FK
+    column, which answers an id-only selection exactly and every other
+    column with a model default. The elision stash key alone cannot prove
+    this node's selection is id-only: resolver keys embed the runtime
+    response path without the object type each segment ran on, so one
+    concrete branch of a union- or interface-typed field that selected
+    only ``id`` publishes the key every sibling branch under the same
+    response path then reads. The generated relation resolver asks here,
+    per execution of its own field node, whether the included selections
+    under it name nothing but the key: the Relay ``id`` declaration, the
+    target key's Python name, or ``__typename``, which the runtime answers
+    for the stub as for a loaded row. Directive-excluded and fragment
+    wrapped members are read through ``included_field_selections``, the
+    same inclusion the walker plans from. A node with no included child
+    selects nothing fuller than the key either - every member was
+    directive-excluded, or a direct caller built an info whose field node
+    carries no selection set - so it reads as id-only and the caller
+    keeps the stub such a caller was already served.
+    """
+    raw_info: GraphQLResolveInfo[object] | None = getattr(info, "_raw_info", None)
+    if raw_info is None and isinstance(info, GraphQLResolveInfo):
+        raw_info = info
+    if raw_info is None:
+        return True
+    field_nodes: Sequence[FieldNode] = getattr(raw_info, "field_nodes", None) or ()
+    if not field_nodes:
+        return True
+    converted = ast_to_converted_selections(raw_info, field_nodes)
+    allowed: set[str] = {"id", "__typename"} | ({pk_name} if pk_name is not None else set())
+    names: set[str] = set()
+    for field_selection in included_field_selections(converted):
+        children: Sequence[ConvertedSelection] = getattr(field_selection, "selections", None) or []
+        for child in included_field_selections(children):
+            names.add(selection_python_name(child) or response_key(child))
+    return names <= allowed
 
 
 #: Runtime-path prefixes carried on converted field clones.

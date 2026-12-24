@@ -835,6 +835,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_mutation_permissions_api.py  # Live HTTP tests for consumer-declared mutation authorization and its configuration boundary.
 ├── test_node_refetch_api.py      # Native HTTP Relay refetch contracts requiring consumer declarations.
 ├── test_optimizer_auto_api.py    # Live ``/graphql/`` coverage for routed nested-fetch strategy selection.
+├── test_optimizer_union_elision_api.py  # Live GraphQL HTTP tests: FK-id elision below a union-typed list root.
 ├── test_order_apply_arguments_api.py  # Unbound consumer ordering uses the queryset model to preserve one row per root.
 ├── test_order_target_scope_api.py  # A declared order hop is scoped by its target set's bound type only where its rows are the reached rows.
 ├── test_placeholder_related_filter_api.py  # A bare ``RelatedFilter(None)`` placeholder refuses its filtered queries by name.
