@@ -1152,7 +1152,7 @@ def _page_requested(info: Info[object, object]) -> bool:
     ``hasNextPage: false``; before strawberry-graphql 0.343.3 it also matches a
     fragment spread named ``edges``. The
     keyset page, the offset page's early empty page in ``_consume_fallback`` and
-    the offset check ``_strawberry_patches.py::apply`` rebinds to this function
+    the offset check ``_strawberry_patches.py::_edges_requested`` stands in for
     therefore ask this alone.
     """
     raw_info = _raw_resolve_info(info)

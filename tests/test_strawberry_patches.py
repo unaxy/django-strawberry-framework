@@ -10,11 +10,13 @@ respells still reads its rows - is earned over real HTTP in
 (``test_snake_case_page_info_only_page_reports_has_next_page``) and
 ``examples/fakeshop/test_query/test_connection_names_api.py``. The rows here pin
 its install lifecycle, the upstream call shape it refuses to run without, the
-``APPLY_UPSTREAM_PATCHES`` opt-out, and the depth the rebound check searches on a
-plain Strawberry ``ListConnection`` a parent field's resolver builds.
+``APPLY_UPSTREAM_PATCHES`` opt-out, the arguments the rebound check accepts, and the
+depth it searches on a plain Strawberry ``ListConnection`` a parent field's resolver
+builds.
 """
 
 from collections.abc import Iterator
+from functools import partial
 
 import pytest
 import pytest_django
@@ -25,7 +27,6 @@ from strawberry.relay import utils as relay_utils
 from strawberry.schema.config import StrawberryConfig
 
 from django_strawberry_framework import _strawberry_patches as patches
-from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
 
 
@@ -35,7 +36,7 @@ def _installed_check() -> object:
 
 def test_ready_rebinds_the_types_global_and_leaves_utils_alone() -> None:
     """By collection, ``AppConfig.ready()`` has rebound ``strawberry.relay.types`` only."""
-    assert _installed_check() is _page_requested
+    assert _installed_check() is patches._edges_requested
     assert relay_utils.should_resolve_list_connection_edges is not _installed_check()
 
 
@@ -43,7 +44,7 @@ def test_apply_is_idempotent_and_rebinds_a_restored_check(monkeypatch: pytest.Mo
     """A repeated ``apply()`` keeps the one rebind; one after a third-party restore rebinds it."""
     patches.apply()
     patches.apply()
-    assert _installed_check() is _page_requested
+    assert _installed_check() is patches._edges_requested
 
     monkeypatch.setattr(
         relay_types,
@@ -52,7 +53,7 @@ def test_apply_is_idempotent_and_rebinds_a_restored_check(monkeypatch: pytest.Mo
     )
     patches.apply()
 
-    assert _installed_check() is _page_requested
+    assert _installed_check() is patches._edges_requested
 
 
 class _InlinedCheckConnection:
@@ -175,6 +176,28 @@ def test_a_page_selected_below_the_resolved_field_is_served(
     assert result.errors is None, result.errors
     assert _PULLED == [0, 1, 2]
     assert result.data == {"basket": {"fruits": fruits}}
+
+
+def test_a_page_is_served_when_upstream_passes_the_field_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release passing the page's wire names beside ``info`` gets the same answer.
+
+    The names passed here are not the ones this schema publishes, so a check that read
+    them would serve the empty page.
+    """
+    monkeypatch.setattr(
+        relay_types,
+        patches._EDGES_CHECK,
+        partial(patches._edges_requested, field_names=("edges", "pageInfo")),
+    )
+    config = StrawberryConfig(auto_camel_case=False)
+    schema = strawberry.Schema(query=_BasketQuery, config=config)
+
+    result = schema.execute_sync("{ basket { fruits { page_info { has_next_page } } } }")
+
+    assert result.errors is None, result.errors
+    assert result.data == {"basket": {"fruits": {"page_info": {"has_next_page": True}}}}
 
 
 @pytest.mark.parametrize(
