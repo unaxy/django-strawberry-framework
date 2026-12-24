@@ -598,8 +598,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
     full disclosure surface).
 
     **Fails closed under ``settings.DEBUG = False``** (spec-048 Decision 5).
-    At operation start the extension checks the setting; when it is false and
-    the deployment has not acknowledged the disclosure, the extension is inert
+    At operation start the extension checks the setting; when it is anything but
+    ``True`` and the deployment has not acknowledged the disclosure, the extension is inert
     - it acquires no debug cursor, snapshots no query log, builds no payload,
     and ``get_results`` returns ``{}`` - and logs one warning naming the
     misconfiguration. The operation itself still runs normally: a diagnostic

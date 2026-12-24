@@ -298,7 +298,7 @@ any hop that honours the declaration.
 Spec: [Decision 10][s65-d10].
 
 **Alternative rejected.** Accept-and-strip via `utf-8-sig` or an explicit
-`lstrip("﻿")`. It is friendlier to one misconfigured client and is what several JSON
+`lstrip("\ufeff")`. It is friendlier to one misconfigured client and is what several JSON
 parsers do — but it reintroduces the parser differential S9 exists to close, adds a lenient
 pre-processing step the contract must then document and test, and buys tolerance for a
 payload no correct GraphQL client emits.
@@ -455,8 +455,9 @@ its result source inside one task and never returns through `handle_subscribe`.
 - **A bespoke package close code** (e.g. `4499`) instead of upstream's `4403`. Rejected: a
   code unique to "your session was revoked" is a disclosure the reason string deliberately
   avoids, and reusing upstream's own `Forbidden` close gives every revocation cause one wire
-  answer, the one `graphql-transport-ws` gives a connection that `on_ws_connect` rejects — the same argument that makes the nine
-  encoding-rejection shapes share one `400` ([Decision 9][s65-d9]).
+  answer, the one `graphql-transport-ws` gives a connection that `on_ws_connect` rejects — the
+  same argument that makes the nine encoding-rejection shapes share one `400`
+  ([Decision 9][s65-d9]).
 - **A package-kept logout record for signed-cookie sessions**, written from Django's
   `user_logged_out` signal and read at each checkpoint. Rejected: it is a second session store
   beside the engine the project chose for having none. A cookie re-signed during the session is

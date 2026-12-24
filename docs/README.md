@@ -759,7 +759,7 @@ Verify these on the deployed endpoint rather than configuring them; the two SDL 
 | Cumulative request-body cap applied before parsing | `0.0.14` | POST `MAX_REQUEST_BODY_BYTES` + 1 junk bytes → `413` |
 | Strict UTF-8 wire contract | `0.0.14` | a UTF-16 body → the controlled `400` |
 | By default, a generated many-side relation between two Relay-Node-shaped types exposes the bounded connection only; any other is a raw list bounded by `max_list_rows` | `0.0.14` | the exported SDL carries no raw list sibling you did not opt into |
-| File/image output carries no filesystem `path` unless `Meta.filesystem_path_fields` names the column | `0.0.14` | grep the exported SDL for `path` |
+| File/image output carries no filesystem `path` unless `Meta.filesystem_path_fields` names the column | `0.0.14` | grep the exported SDL for `DjangoFilePathType` and `DjangoImagePathType` |
 | Generated writes deny by default (`[]` is the explicit opt-out) | `0.0.11` | an unauthorized generated mutation → the `Not authorized to ...` error |
 | WebSocket handshakes validate `Host` **and** `Origin`; established sockets revalidate the session actor | `0.0.14` | a hostile handshake is denied; under a server-side session engine, a socket surviving an external logout closes `4403` at its next protected checkpoint (the next operation, or a `next` / `data` / `error` frame; `ping`, `pong`, keep-alive, and `complete` are not revalidated); `signed_cookies` differs, see [Connection-scoped revocation][glossary-connection-scoped-revocation] |
 

@@ -107,8 +107,9 @@ inverts the goal).
   `break`s at the first row that would exceed the running total.
 - **The two collection degrades are asymmetric.** SQL collection drops only a row that
   fails to serialize and keeps every other row in log order; if draining a connection's query log
-  fails, it keeps the rows serialized so far; exception collection degrades to `[]`, because it builds its own list and leaves
-  nothing to salvage. A degraded exception list hands the whole character budget to SQL.
+  fails, it keeps the rows serialized so far; exception collection degrades to `[]`, because
+  it builds its own list and leaves nothing to salvage. A degraded exception list hands the
+  whole character budget to SQL.
 
 ## Decision 7 — `DjangoSchema` gets a first-class production error policy
 
@@ -200,16 +201,17 @@ in the view (per-transport, and there are four transports).
   masking is active.
 - **An upper `strawberry-graphql` bound instead of wrapping both dispatch names.** The
   stop-aware wrapper forwards no name it does not define, so an upstream dispatch name outside its
-  two raises `AttributeError` and that protocol fails loudly instead of running unstoppable. `graphql-transport-ws` dispatches every operation
-  type through `schema.stream` (from strawberry-graphql `0.319.0`), the legacy `graphql-ws`
-  handler through `subscribe`. Unlike django-filter's audited range, which gates an optional
-  predicate and degrades gracefully, refusing an unaudited Strawberry would refuse the whole
-  WebSocket transport, and Strawberry is the package's engine rather than one of its features.
-  So the wrapper defines `subscribe` and `stream` through one shared wrapping step and nothing
-  else, and `tests/test_routers.py` re-derives the read set from the INSTALLED handler modules
-  and asserts the wrapper covers it, so an unaudited new name fails loudly. That tripwire only protects consumers if
-  some CI node runs the top of the range, which is why `uv.lock` tracks it
-  ([`spec-049`][spec-049] Decision 1).
+  two raises `AttributeError` and that protocol fails loudly instead of running unstoppable.
+  `graphql-transport-ws` dispatches every operation type through `schema.stream` (from
+  strawberry-graphql `0.319.0`), the legacy `graphql-ws` handler through `subscribe`. Unlike
+  django-filter's audited range, which gates an optional predicate and degrades gracefully,
+  refusing an unaudited Strawberry would refuse the whole WebSocket transport, and Strawberry
+  is the package's engine rather than one of its features. So the wrapper defines `subscribe`
+  and `stream` through one shared wrapping step and nothing else, and `tests/test_routers.py`
+  re-derives the read set from the INSTALLED handler modules and asserts the wrapper covers
+  it, so an unaudited new name fails loudly. That tripwire only protects consumers if some CI
+  node runs the top of the range, which is why `uv.lock` tracks it ([`spec-049`][spec-049]
+  Decision 1).
 
 ## Risks and open questions — the fallback positions
 

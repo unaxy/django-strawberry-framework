@@ -27,9 +27,8 @@ the following mechanics directly:
   the walk resolves (live sibling: the argument-less directive rows on
   ``/rp-values/``);
 - the value walker's IDENTITY contracts, which need constructed object graphs a
-  JSON body cannot express: a container referenced twice charged twice, two
-  distinct-but-equal containers both charged, and cycles closing onto a parent
-  and onto a grandparent through both container families (live sibling:
+  JSON body cannot express: a container referenced twice charged twice, and two
+  distinct-but-equal containers both charged (live sibling:
   ``test_one_variable_spliced_into_two_mutation_fields_is_charged_twice``);
 - the connection SHAPE test from both sides, against probe types that borrow the
   ``edges`` name without the edge shape - which the example schema, having only
@@ -2415,7 +2414,7 @@ def test_scalar_list_coercion_charges_each_declared_list_level() -> None:
 
 
 def test_a_container_referenced_twice_is_charged_per_reference() -> None:
-    """A charge fires per REFERENCE; only a cycle back onto an ancestor is skipped.
+    """A charge fires per REFERENCE, however often one container is referenced.
 
     Two references to one list are two lists' worth of work for the coercer, the
     walkers, and the ORM. The shape this pins is the one a request can actually
@@ -2574,7 +2573,7 @@ def test_a_text_leaf_is_measured_by_the_built_in_encoding_not_its_own() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_an_explicit_policy_outranks_the_schemas() -> None:
+def test_an_explicit_policy_applies_when_the_schema_carries_none() -> None:
     extension = DjangoResourcePolicyExtension(policy=ResourcePolicy(max_depth=2))
     extension.execution_context = make_execution_context()
     assert extension._resolved_policy().max_depth == 2

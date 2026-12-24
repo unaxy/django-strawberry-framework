@@ -575,11 +575,11 @@ A factory, not a pre-built instance, so the fresh-per-operation contract
 holds. The validated acknowledgement is the instance's `allow_unsafe_production`
 attribute, set at construction.
 
-At operation start the extension reads `django.conf.settings.DEBUG`. When it is false and
-`allow_unsafe_production` is absent, the extension is **INERT**: it acquires no debug
-cursor, takes no query-log snapshot, builds no payload, and `get_results()` returns `{}`. It
-also logs **one** warning through the package logger, naming the schema misconfiguration, so
-the condition is discoverable in a log rather than only as an absent key.
+At operation start the extension reads `django.conf.settings.DEBUG`. When it is anything but
+the boolean `True` and the disclosure is not acknowledged, the extension is **INERT**: it
+acquires no debug cursor, takes no query-log snapshot, builds no payload, and `get_results()`
+returns `{}`. It also logs **one** warning through the package logger, naming the schema
+misconfiguration, so the condition is discoverable in a log rather than only as an absent key.
 
 Inertness is chosen carefully, and each half matters:
 
@@ -781,13 +781,13 @@ class).*
 
 ### Decision 9 — Masking is gated on `DEBUG`, and the correlation id is what reaches the client
 
-**When `settings.DEBUG` is true the policy is a pass-through.** Development keeps its real
-messages; a masked stack trace in a developer's browser is a worse day for everyone and
-teaches the developer to disable the policy wholesale. Read at operation time, for the same
-reason Decision 5 reads it there.
+**When `settings.DEBUG` is the boolean `True` the policy is a pass-through.** Development
+keeps its real messages; a masked stack trace in a developer's browser is a worse day for
+everyone and teaches the developer to disable the policy wholesale. Read at operation time,
+for the same reason Decision 5 reads it there.
 
-When `DEBUG` is false and `policy.enabled` is true, each unexpected error is **replaced**,
-not mutated, by a fresh error:
+Under any other `DEBUG` value, while `policy.enabled` is true, each unexpected error is
+**replaced**, not mutated, by a fresh error:
 
 ```python
 GraphQLError(
@@ -822,9 +822,9 @@ ambiguous about which of them they hit, which is the exact question the id exist
 
 **The log destination is pinned**: the package logger `django_strawberry_framework` (the
 `logger` declared in `django_strawberry_framework/_logger.py` and re-exported by the package
-`__init__.py`), at `ERROR`, with `exc_info` set to the original exception, and **the correlation id in the message text** so a deployment with
-plain-text logging and no structured `extra` handling still resolves a client's report with
-one `grep`.
+`__init__.py`), at `ERROR`, with `exc_info` set to the original exception, and **the
+correlation id in the message text** so a deployment with plain-text logging and no structured
+`extra` handling still resolves a client's report with one `grep`.
 
 **Message configurability is pinned**: `ErrorPolicy.message`, settable through the schema
 argument or the setting. A single stable string with **no interpolation** of the original
@@ -875,7 +875,7 @@ color-specific branch to keep in step.
 
 The single implementation handles both result shapes it can be handed: graphql-core's
 `ExecutionResult` and Strawberry's `ExecutionResult` — the shared shape gate is
-`is_maskable_result`, which both seams ask so neither can drift on the question. Both
+`is_maskable_result`, which every seam asks so none can drift on the question. Both
 admitted shapes expose an `errors` sequence; the masking reads it, replaces the entries it
 must, and the extension assigns the list back. A result that is `None` (what some
 Strawberry releases leave on a sync parse/validation early return), has no error list, or is not
@@ -1060,7 +1060,6 @@ constants look like they want a setting.
   the returned error list even when the initial errors are all deliberate. Managed schemas
   snapshot after result collection; standalone extensions snapshot at teardown. The same
   error objects and correlation identifiers survive, and debug/disabled policies pass through.
-
 - **A `FileField` on a model but not selected by [`Meta.fields`][glossary-metafields]** and
   named in `filesystem_path_fields` is a `ConfigurationError`, not a silent no-op — a
   declaration that does nothing is a bug the consumer wants to hear about.
@@ -1241,8 +1240,9 @@ holding its original errors. The package tier also pins the chain contract
 order behind the policy, and a supplied masker declaring rather than duplicating the automatic
 one). The direct proof of Decision 10, a debug factory beside a declared masker still capturing
 the original exception, is live:
-`examples/fakeshop/test_query/test_error_policy_api.py::test_a_declared_policy_beside_a_debug_factory_preserves_debug_exception_capture`. The `original_error is None` row runs a real ASYNC
-operation that fails validation, whose `PreExecutionError` reaches the branch.
+`examples/fakeshop/test_query/test_error_policy_api.py::test_a_declared_policy_beside_a_debug_factory_preserves_debug_exception_capture`.
+The `original_error is None` row runs a real ASYNC operation that fails validation, whose
+`PreExecutionError` reaches the branch.
 
 **Package tier — `tests/types/test_base.py` / `tests/types/test_converters.py` additions.** The
 `filesystem_path_fields` `ConfigurationError` rows (unknown, non-selected, consumer-authored,

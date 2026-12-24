@@ -133,11 +133,10 @@ def stash_on_context(context: object, key: str, value: object) -> None:
     ``__setitem__``; ``QueryDict`` is a ``dict`` subclass so the
     dict-first dispatch routes it through the mapping write path).
 
-    A stash that cannot land is not a silent loss of a bound: every
-    resource-policy read of a stashed value falls back to a *bounded* default when the
-    read misses (``resource_policy.py::policy_from_info`` returns the
-    package default policy, not "unbounded"), so a frozen context degrades
-    to the package default rather than to no policy at all.
+    A stash that cannot land is not a silent loss of a bound: the budget an
+    operation arms never depends on the stash, and with no budget armed a read
+    that misses returns the package default policy
+    (``resource_policy.py::policy_from_info``), never "unbounded".
 
     When ``context`` is ``None`` (Strawberry's default when no
     ``context_value`` is provided), the stash is silently skipped.
