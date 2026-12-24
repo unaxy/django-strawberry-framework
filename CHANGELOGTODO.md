@@ -53,7 +53,11 @@ Progress: 0 done, 272 to do.
   back) instead of writing that model's table
 - [ ] 82. CHANGELOG entry for items 38 and 69: a `Meta.name`'d `DjangoType`'s choice enum is named after its published
   name (`<Meta.name><Field>Enum`) on the read side too, two same-named types split by `Meta.name` no longer collide,
-  and an unwired filter set's choice enum is `<SetClass><Field>Enum` instead of `Filter<Field>Enum`
+  and an unwired filter set's choice enum is `<SetClass><Field>Enum` instead of `Filter<Field>Enum`. Breaking: a filter
+  leaf reaching a choice column of another model that no type's read fields select (`door__status`, a `RelatedFilter`
+  branch's flat copy) names the enum after that model's type (`DoorTypeStatusEnum`), else its app label and class name
+  (`ShopDoorStatusEnum`), where it carried the filtering type's name (`RoomTypeStatusEnum`); two such columns of one
+  name in one filter set now build, where the schema raised `DuplicatedTypeName`
 - [ ] 84. CHANGELOG entry for item 40: a write mutation's `Meta.exclude`, and a `SerializerMutation`'s
   `optional_fields` / `injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`), accept a set
   or frozenset, stored in canonical order; `Meta.fields` still requires a list or tuple

@@ -383,7 +383,7 @@ def test_the_crossing_input_keeps_its_token_typed_as_the_crossed_column() -> Non
         "ofType": {
             "kind": "NON_NULL",
             "name": None,
-            "ofType": {"kind": "ENUM", "name": "VisibleBranchTierEnum"},
+            "ofType": {"kind": "ENUM", "name": "VisibleShelfTierEnum"},
         },
     }
     assert crossing == {"tierIn": tiers}
@@ -405,7 +405,7 @@ def test_a_value_the_crossed_column_cannot_hold_is_refused(key: str, lookup: str
 
     answer = _rows(_schema(), "books", "title", {key: {lookup: ["junk"]}}, Client())
 
-    refusal = "Value 'junk' does not exist in 'VisibleBranchTierEnum' enum."
+    refusal = "Value 'junk' does not exist in 'VisibleShelfTierEnum' enum."
     assert answer == {
         "errors": [f"Variable '$where' has invalid value at .{key}.{lookup}[0]: {refusal}"],
     }

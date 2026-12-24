@@ -1093,7 +1093,8 @@ def choice_enum_name(type_name: str, field_name: str) -> str:
     """Return the generated choice-enum name ``<TypeName><FieldName>Enum``.
 
     The caller supplies the prefix: a read type's ``Meta.name`` or recased class
-    name, an unowned filter set's class name, or the owning write input's name.
+    name, a filter leaf's (``filters/inputs.py::_enum_prefix``), or the owning write
+    input's name.
     The field name is converted to Pascal case. Each caller owns enum reuse
     under that name.
     """
@@ -1111,9 +1112,9 @@ def convert_choices_to_enum(field: "ConcreteField", type_name: str) -> type[Enum
     4. Cache via ``registry.register_enum`` and return the enum class.
 
     The first caller for a model field supplies the generated enum's declaration
-    prefix. A read type or bound filter leaf uses its type's declaration name.
-    An unbound filter uses the set's class name. Later callers reuse the cached
-    enum. The schema's converter determines its published name.
+    prefix. A read type uses its declaration name and a filter leaf the prefix
+    ``filters/inputs.py::_enum_prefix`` gives its column. Later callers reuse the
+    cached enum. The schema's converter determines its published name.
     The build rules are single-sited in ``build_enum_from_choices`` so the
     serializer-only ``ChoiceField`` path applies the identical grouped-form /
     sanitization / collision contract.

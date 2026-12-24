@@ -57,7 +57,7 @@ from strawberry import relay
 from django_strawberry_framework.conf import hide_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form_field_scalar
-from django_strawberry_framework.registry import register_subsystem_clear
+from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.relay import _node_id_slot
 from django_strawberry_framework.scalars import BigInt
 from django_strawberry_framework.types.converters import (
@@ -109,7 +109,7 @@ from django_strawberry_framework.utils.querysets import (
     joinless_relation_on,
 )
 from django_strawberry_framework.utils.relations import generated_column_source
-from django_strawberry_framework.utils.strings import flatten_lookup_path
+from django_strawberry_framework.utils.strings import flatten_lookup_path, pascal_case
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.widgets import (
     multi_widget_keys,
@@ -160,7 +160,7 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
     from .sets import ChildProjection, FilterSet, _LeafDeclaration
 
@@ -1439,9 +1439,9 @@ def _model_choice_identity_annotation(
 
 def _choice_enum_from_filter(
     filter_instance: Filter,
-    type_name: str,
     model_field: ModelField | None,
-    filterset_cls: type[FilterSet] | None = None,
+    owner_definition: DjangoTypeDefinition | None,
+    filterset_cls: type[FilterSet],
 ) -> type[enum.Enum]:
     """Derive a Strawberry enum from the ``choices`` of the model field a choice filter reads.
 
@@ -1463,7 +1463,8 @@ def _choice_enum_from_filter(
     # A reverse ``ForeignObjectRel`` declares no ``choices``, so it fails the same guard.
     if not is_concrete_field(model_field) or not getattr(model_field, "choices", None):
         raise _no_choices_refusal(filter_instance, model_field, filterset_cls)
-    choice_enum = convert_choices_to_enum(model_field, type_name)
+    prefix = _enum_prefix(model_field, owner_definition, filterset_cls)
+    choice_enum = convert_choices_to_enum(model_field, prefix)
     _refuse_choices_off_the_column(filter_instance, model_field, choice_enum, filterset_cls)
     return choice_enum
 
@@ -1791,14 +1792,13 @@ def _element_annotation(
     scalar = _element_scalar(filter_instance, model_field, filterset_cls)
     if scalar is not None:
         return scalar
-    type_name = _enum_prefix(owner_definition, filterset_cls)
     column = _array_element_column(
         filter_instance,
         model_field,
         filterset_cls,
         list_operand=False,
     )
-    return _choice_enum_from_filter(filter_instance, type_name, column, filterset_cls)
+    return _choice_enum_from_filter(filter_instance, column, owner_definition, filterset_cls)
 
 
 def _element_scalar(
@@ -2114,9 +2114,9 @@ def convert_filter_to_input_annotation(
     Dispatch walks ``_dispatch_filter_kind`` over the same kind table
     ``normalize_input_value`` uses.
 
-    ``filterset_cls`` (the ``FilterSet`` whose leaf this is) names a choice enum when no
-    type owns the set (``_enum_prefix``); a range is ``RangeInput[<axis scalar>]``, which
-    Strawberry names from the scalar alone.
+    ``filterset_cls`` (the ``FilterSet`` whose leaf this is) names the enum of a choice
+    column of its own model when no type owns the set (``_enum_prefix``); a range is
+    ``RangeInput[<axis scalar>]``, which Strawberry names from the scalar alone.
 
     A ``LookupChoiceFilter`` raises ``ConfigurationError`` before anything reads it:
     it filters by a value and a lookup read from two form-data keys (``<name>`` and
@@ -2226,8 +2226,7 @@ def convert_filter_to_input_annotation(
         # The array's own ``choices`` are ambiguous (the read side refuses them too): a
         # filter running consumer code reads its element's (``_array_element_column``).
         column = _array_element_column(matched, model_field, filterset_cls, list_operand=False)
-        type_name = _enum_prefix(owner_definition, filterset_cls)
-        return _choice_enum_from_filter(matched, type_name, column, filterset_cls)
+        return _choice_enum_from_filter(matched, column, owner_definition, filterset_cls)
 
     def _catchall(matched: Filter) -> object:
         # Catch-all scalar branch (``_catchall_element``).
@@ -2595,18 +2594,28 @@ def _range_widget_keys(
 
 
 def _enum_prefix(
+    column: ConcreteField,
     owner_definition: DjangoTypeDefinition | None,
     filterset_cls: type[FilterSet],
 ) -> str:
     """Return the prefix a choice enum first built for a leaf of ``filterset_cls`` carries.
 
-    The owning type's declaration name when the set is bound to one
+    For a column of the set's own model (an inherited one included), the owning type's
+    declaration name when the set is bound to one
     (``DjangoTypeDefinition.graphql_type_name``, as the read side names the same
-    column's enum), else the set's own class name: two unbound sets over
-    same-named choice columns of different models (``RelatedFilter`` targets no
-    type serves) mint two names, never one literal. An enum already cached for the
-    model field keeps its first name.
+    column's enum), else the set's own class name. A column a leaf reaches on another
+    model (``door__status``, a ``RelatedFilter`` branch's flat copy) is named after that
+    model, whichever set reads it first: its registered type (``registry.get``), else its
+    app label and class name. So same-named choice columns of two models never share a
+    name. An enum already cached for the model field keeps its first name.
     """
+    model = column.model
+    set_model = _set_model(filterset_cls)
+    if set_model is not None and not issubclass(set_model, model):
+        served = registry.get_definition(registry.get(model))
+        if served is not None:
+            return served.graphql_type_name
+        return f"{pascal_case(model._meta.app_label)}{model.__name__}"
     if owner_definition is not None:
         return owner_definition.graphql_type_name
     return filterset_cls.__name__

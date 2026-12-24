@@ -13,6 +13,8 @@ from contextlib import contextmanager
 
 import pytest
 import strawberry
+from apps.kanban.factories import make_actor, make_card, make_card_item, make_card_path_link
+from apps.kanban.models import Actor, Card, CardPathLink
 from apps.library.models import Book, Branch, Issue, Periodical, Shelf
 from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
 from django import forms
@@ -446,6 +448,118 @@ def test_an_unwired_set_names_its_own_choice_enum_over_http(
         )
     assert payload == {
         "data": {"unbound": {"name": unbound}, "inherited": None},
+    }
+
+
+def _hop_choice_schema(*, branches: bool, typed: bool) -> DjangoSchema:
+    """Serve cards through a set reading ``kind`` on two other models, which no type exposes."""
+
+    class PathLinkFilter(FilterSet):
+        class Meta:
+            model = CardPathLink
+            fields = {"kind": ["exact"]}
+
+    class ActorFilter(FilterSet):
+        class Meta:
+            model = Actor
+            fields = {"kind": ["exact"]}
+
+    class BranchedCardFilter(FilterSet):
+        path_links = RelatedFilter(PathLinkFilter, field_name="path_links")
+        items__verified_by = RelatedFilter(ActorFilter, field_name="items__verified_by")
+
+        class Meta:
+            model = Card
+            fields = {"title": ["exact"]}
+
+    class DottedCardFilter(FilterSet):
+        class Meta:
+            model = Card
+            fields = {"path_links__kind": ["exact"], "items__verified_by__kind": ["exact"]}
+
+    class HopCardNode(DjangoType):
+        class Meta:
+            model = Card
+            fields = ("title",)
+            interfaces = (relay.Node,)
+            filterset_class = BranchedCardFilter if branches else DottedCardFilter
+
+    if typed:
+
+        class HopLinkType(DjangoType):
+            class Meta:
+                model = CardPathLink
+                fields = ("id",)
+
+        class HopActorType(DjangoType):
+            class Meta:
+                model = Actor
+                name = "HopVerifier"
+                fields = ("id",)
+
+        assert HopLinkType is not HopActorType
+
+    @strawberry.type
+    class Query:
+        cards: DjangoConnection[HopCardNode] = DjangoConnectionField(HopCardNode)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "branches",
+        "typed",
+        "link_enum",
+        "actor_enum",
+    ),
+    [
+        pytest.param(True, True, "HopLinkTypeKindEnum", "HopVerifierKindEnum", id="branches"),
+        pytest.param(False, True, "HopLinkTypeKindEnum", "HopVerifierKindEnum", id="dotted"),
+        pytest.param(
+            False,
+            False,
+            "KanbanCardPathLinkKindEnum",
+            "KanbanActorKindEnum",
+            id="dotted-no-type",
+        ),
+    ],
+)
+def test_same_named_choice_columns_of_two_models_filter_through_one_set(
+    link_enum: str,
+    actor_enum: str,
+    *,
+    branches: bool,
+    typed: bool,
+) -> None:
+    """A choice column on another model names its enum after that model, never the set's owner.
+
+    Under the owner's name both flat ``kind`` leaves would mint ``HopCardNodeKindEnum`` and
+    no schema would build. The registered type names it, else the app label and class name.
+    """
+    matched = make_card(title="matched")
+    _ = make_card_path_link(card=matched, kind="changed")
+    _ = make_card_item(card=matched, verified_by=make_actor("hop-agent", kind="agent"))
+    person_only = make_card(title="person only")
+    _ = make_card_path_link(card=person_only, kind="changed")
+    _ = make_card_item(card=person_only, verified_by=make_actor("hop-human", kind="human"))
+    predicted_only = make_card(title="predicted only")
+    _ = make_card_path_link(card=predicted_only, kind="predicted")
+    _ = make_card_item(card=predicted_only, verified_by=make_actor("hop-agent"))
+
+    payload = _post(
+        _hop_choice_schema(branches=branches, typed=typed),
+        "query ($link: " + link_enum + "!, $actor: " + actor_enum + "!) {"
+        " cards(filter: {pathLinksKind: {exact: $link}, itemsVerifiedByKind: {exact: $actor}})"
+        " { edges { node { title } } }"
+        ' owner: __type(name: "HopCardNodeKindEnum") { name } }',
+        {"link": "changed", "actor": "agent"},
+    )
+
+    assert payload == {
+        "data": {"cards": {"edges": [{"node": {"title": "matched"}}]}, "owner": None},
     }
 
 
