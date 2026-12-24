@@ -1165,8 +1165,9 @@ answered over the rows each hop's target type lets the request see:
   never a join into the root. Declaring a search path across an unregistered model
   is the author's explicit grant over that table's data — documented as
   such. A declared `RelatedFilter` over an unregistered target is already
-  a finalize-time `ConfigurationError` on the filter side, so this case
-  arises only on undeclared hops.
+  a `ConfigurationError` on the filter side, at finalize where the schema
+  serves the branch and at request time where only a supplied leaf crosses
+  it, so this case arises only on undeclared hops.
 
 Color: related `get_queryset` hooks may be async-only, which is exactly
 why the search step ships as sync/async twins
@@ -1434,8 +1435,8 @@ implement the original per-action policy.
   reads the raw relation, every row of its model, as the filter side
   does (`utils/permissions.py::UndeclaredHop.scope` answers `None`);
   for an unregistered model the declaration is the grant. A declared
-  `RelatedFilter` to an unregistered target is already a finalize-time
-  `ConfigurationError` (Decision 12).
+  `RelatedFilter` to an unregistered target is already a
+  `ConfigurationError` on the filter side (Decision 12).
 - **`pk` segment on a relation-keyed model** — a `pk` that names a
   one-to-one primary key or a multi-table-inheritance parent link is
   that relation, and reads its target's visibility like any other hop
