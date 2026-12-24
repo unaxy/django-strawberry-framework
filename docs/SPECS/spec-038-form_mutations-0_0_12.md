@@ -1706,7 +1706,10 @@ whose own docstring pins it and which every write flavor rides.
      `size` elements and never pads, so the omitted field cleans the list the widget reads
      back for the initial, one element per index padded with `None`
      (`django_strawberry_framework/utils/widgets.py::split_array_reading`), the list it
-     cleans when the same value is sent.
+     cleans when the same value is sent. A field named by a foreign key's `attname` (an extra
+     `category_id`) is typed by that column and optional like one named `category`
+     (`django_strawberry_framework/forms/inputs.py::backing_column`), so an update omitting it
+     cleans the column's stored key.
      - **The omitted set is the form's FULL declared field set** (`get_form_fields()`)
        minus the provided names, not the narrowed input: a `Meta.fields` /
        `Meta.exclude` narrowing drops fields from the GraphQL input, but the bound
@@ -3131,6 +3134,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     sent or, over an M2M, omitted on an update, never the row
     (`examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_scalar_field_over_a_relation_is_handed_the_sent_rows_stored_key`,
     `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_an_omitted_multiple_choice_field_over_an_m2m_keeps_the_stored_rows`),
+    a required field named by the foreign key's `attname` may be omitted on an update
+    (`examples/fakeshop/test_query/test_form_relation_binding_api.py::test_an_omitted_field_named_by_a_foreign_keys_column_cleans_the_stored_key`),
     a custom field with a `FileInput`
     widget builds over a file column, or as an `Upload` with no column, and a text widget
     asking for a multipart form stays a `String`

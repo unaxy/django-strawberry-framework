@@ -445,8 +445,17 @@ def _model_column_for(form_class: FormClass, name: str) -> ConcreteField | None:
         "model",
         None,
     )
-    if model is None:
-        return None
+    return None if model is None else backing_column(model, name)
+
+
+def backing_column(model: type[models.Model], name: str) -> ConcreteField | None:
+    """Return the ``model`` column a form field ``name`` stands for, or ``None``.
+
+    Named as ``get_field`` names it, by field name or by a forward relation's ``attname``:
+    an extra ``category_id = forms.IntegerField()`` takes the ``category`` column's id. The
+    input build and an update's omitted fields (``forms/resolvers.py::_disable_omitted``) both
+    ask here, so a field the input makes optional has a stored value to clean.
+    """
     try:
         column = model._meta.get_field(name)
     except FieldDoesNotExist:

@@ -83,6 +83,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     leading_relation_hops,
     order_column_paths,
+    relation_path_target,
 )
 from django_strawberry_framework.utils.relations import (
     path_traverses_to_many as _path_traverses_to_many,
@@ -525,11 +526,11 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         paths: list[str] = []
         for hop in hops:
             path = _order_join_path(model, hop, continue_to_target=True)
-            joins = leading_relation_hops(model, path)
-            if len(joins) != len(path.split(LOOKUP_SEP)):
+            reached = relation_path_target(model, path)
+            if reached is None:
                 return field_path
             paths.append(path)
-            model = joins[-1].target_model
+            model = reached
         return LOOKUP_SEP.join((*paths, *rest))
 
     @classmethod

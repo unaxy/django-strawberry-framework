@@ -1759,3 +1759,53 @@ def test_an_omitted_multiple_choice_field_over_an_m2m_keeps_the_stored_rows() ->
     assert payload == {"data": {"write": {"result": {"title": "Renamed"}, "errors": []}}}
     assert seen == [(None, ["811"])]
     assert list(models.Book.objects.values_list("title", "genres")) == [("Renamed", 811)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("build_field", "handed"),
+    [
+        pytest.param(forms.IntegerField, "patron_id", id="integer"),
+        pytest.param(
+            lambda: forms.ModelChoiceField(
+                queryset=models.Patron.objects.all(),
+                to_field_name="name",
+            ),
+            "patron",
+            id="name-keyed-choice",
+        ),
+    ],
+)
+def test_an_omitted_field_named_by_a_foreign_keys_column_cleans_the_stored_key(
+    build_field: Callable[[], forms.Field],
+    handed: str,
+) -> None:
+    """An update may omit a required ``patron_id`` field: it cleans the row's stored patron.
+
+    The input types the field by ``Loan.patron`` and makes it optional, so the omitted field
+    takes that column's stored value as one named ``patron`` does.
+    """
+
+    class PatronColumnForm(forms.ModelForm[models.Loan]):
+        patron_id = build_field()
+
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+
+        def clean_patron_id(self) -> object:
+            value = dict_of(self.cleaned_data)["patron_id"]
+            seen.append(value)
+            return value
+
+    seen: list[object] = []
+    _publish_raw_keys(models.Patron)
+    _, loan = _name_keyed_loan("Stored patron")
+
+    payload = _update_row(PatronColumnForm, loan, {"note": "Renamed"})
+
+    assert payload == {"data": {"write": {"result": {"note": "Renamed"}, "errors": []}}}
+    assert seen == [read_attr(loan, handed)]
+    assert list(models.Loan.objects.values_list("note", "patron__name")) == [
+        ("Renamed", "Stored patron"),
+    ]

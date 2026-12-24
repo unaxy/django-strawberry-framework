@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 273 to do.
+Progress: 0 done, 274 to do.
 
 ## From dry-0_0_15_3
 
@@ -63,6 +63,8 @@ Progress: 0 done, 273 to do.
   or frozenset, stored in canonical order; so does the `Meta.fields` of a `DjangoMutation` or form mutation, whose
   input follows the model's column order or the form's field order, while a `SerializerMutation`'s (and a
   `NestedSerializerConfig`'s) `fields` still requires a list or tuple
+- [ ] 104. CHANGELOG entry for item 101: a `ModelForm` field named by a foreign key's column (`category_id`) may be
+  omitted on an update, as its input says: it cleans the row's stored key instead of failing `required`
 - [ ] 85. CHANGELOG entry for items 51 and 52: a dotted `FilterSet` `Meta.fields` key ending on the set model's pk is
   that row's plain column filter (Int, every lookup) instead of a GlobalID own-pk filter, and a dotted relation key
   whose leaf shares a name with another relation on the set's model takes its own relation's target type

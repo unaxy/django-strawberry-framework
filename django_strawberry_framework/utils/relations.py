@@ -483,42 +483,6 @@ def _walk_lookup_expr(terminal: ModelField | Expression, lookup_expr: str) -> _L
     raise LookupValidationError(terminal, lookup_expr, final_part)
 
 
-def _lenient_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
-    """Return whether ``field_path`` reaches a many-side relation (lenient fail-open fallback).
-
-    Walks the ``__``-separated path swallowing any resolution failure into a
-    ``False`` answer, returning ``True`` the instant a many-side relation is
-    reached - even if garbage follows it. ``path_traverses_to_many`` runs this
-    ONLY when strict ``classify_path`` raises ``PathResolutionError``: on a path
-    the classifier REJECTS, a many-then-garbage path (e.g.
-    ``genres__nonexistent``) still answers ``True`` here; plain ``False`` on the
-    raise would be wrong.
-    On paths the classifier RESOLVES the answer comes from ``PathInfo.m2m``
-    instead; see ``path_traverses_to_many`` for the one deliberate divergence
-    from this lenient walk's cardinality rule.
-    """
-    if type(field_path) is not str:
-        return False
-    segments = field_path.split(LOOKUP_SEP)
-    current = model
-    for segment in segments:
-        try:
-            field = _resolve_segment_field(current, segment)
-        except FieldDoesNotExist:
-            return False
-        if not relation_bool(field, "is_relation"):
-            return False
-        if is_many_side_relation_kind(relation_kind(field)):
-            return True
-        # ``Field.related_model`` checks the app registry is ready, so it is a resolved
-        # model class or ``None`` (``GenericForeignKey`` declares ``None``).
-        related: type[models.Model] | None = getattr(field, "related_model", None)
-        if related is None:
-            return False
-        current = related
-    return False
-
-
 @lru_cache(maxsize=2048)
 def _classify_path_cached(model: type[models.Model], field_path: str) -> ClassifiedPath:
     """Bounded ``lru_cache`` over ``classify_path`` for the hot to-many probe and filter reads.
@@ -552,6 +516,19 @@ def leading_relation_hops(
     return ()
 
 
+def relation_path_target(
+    model: type[models.Model],
+    relation_path: str,
+) -> type[models.Model] | None:
+    """Return the model ``relation_path`` reaches from ``model``, ``None`` off the relations.
+
+    Every segment must be a relation Django can join (``leading_relation_hops``): a column,
+    a name the model reached does not carry, or a ``GenericForeignKey`` answers ``None``.
+    """
+    hops = leading_relation_hops(model, relation_path)
+    return hops[-1].target_model if len(hops) == len(relation_path.split(LOOKUP_SEP)) else None
+
+
 def require_relation_path(
     labels: tuple[str, str],
     owner: type[object],
@@ -562,23 +539,22 @@ def require_relation_path(
     """Return the model ``relation`` reaches from ``model``, refusing a path that is not all relations.
 
     A related declaration (``RelatedFilter`` / ``RelatedOrder``) reads its target
-    across every segment of its ``field_name``, so each must be a relation Django
-    can join (``leading_relation_hops``): a column, a name ``model`` does not carry,
-    or a ``GenericForeignKey`` is a declaration error. ``labels`` is the
+    across every segment of its ``field_name``, so a path ``relation_path_target``
+    answers ``None`` for is a declaration error. ``labels`` is the
     ``(set family, declaration)`` pair the message names, such as
     ``("FilterSet", "RelatedFilter")``.
     """
     family, declaration = labels
-    hops = leading_relation_hops(model, relation)
-    segments = relation.split(LOOKUP_SEP)
-    if len(hops) < len(segments):
+    reached = relation_path_target(model, relation)
+    if reached is None:
+        segment = relation.split(LOOKUP_SEP)[len(leading_relation_hops(model, relation))]
         raise ConfigurationError(
             f"{family} {owner.__qualname__}: {declaration} {declared_attr!r} has field_name "
-            f"{relation!r}, but {segments[len(hops)]!r} is not a relation of the model the "
+            f"{relation!r}, but {segment!r} is not a relation of the model the "
             f"path has reached from {model.__qualname__}. A {declaration}'s field_name must "
             "name a path of relations.",
         )
-    return hops[-1].target_model
+    return reached
 
 
 def descendant_relation_path(
@@ -599,10 +575,10 @@ def descendant_relation_path(
     (``related_name="+"``: ``get_field`` reads every hidden relation of a model under
     that one name, so no query names the link alone) leave ``relation_path`` as it is.
     """
-    hops = leading_relation_hops(model, relation_path)
-    if len(hops) != len(relation_path.split(LOOKUP_SEP)):
+    joined = relation_path_target(model, relation_path)
+    if joined is None:
         return relation_path
-    reached = require(hops[-1].target_model._meta.concrete_model, is_model_class)
+    reached = require(joined._meta.concrete_model, is_model_class)
     target = require(target_model._meta.concrete_model, is_model_class)
     if target is reached or not issubclass(target, reached):
         return relation_path
@@ -615,43 +591,24 @@ def descendant_relation_path(
 
 @lru_cache(maxsize=2048)
 def _path_traverses_to_many_cached(model: type[models.Model], field_path: str) -> bool:
-    """Answer ``path_traverses_to_many`` for definition-time model/path pairs (cached).
-
-    The fallback matrix checks the strict answer and the lenient walk on
-    ``PathResolutionError``.
-    """
-    try:
-        return _classify_path_cached(model, field_path).first_many_index is not None
-    except PathResolutionError:
-        return _lenient_traverses_to_many(model, field_path)
+    """Answer ``path_traverses_to_many`` for definition-time model/path pairs (cached)."""
+    return type(field_path) is str and any(
+        hop.many_side for hop in leading_relation_hops(model, field_path)
+    )
 
 
 def path_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
     """Return whether an ORM ``field_path`` traverses a to-many relation.
 
-    Built on ``classify_path``: the strict classifier is the single
-    site of the relation taxonomy, and this helper answers
-    ``classify_path(...).first_many_index is not None``. When strict
-    classification raises ``PathResolutionError`` (an unresolvable head, a
-    garbage tail, a forward ``GenericForeignKey``) it falls back to the
-    lenient walk (``_lenient_traverses_to_many``) rather than a bare ``False``.
+    True when any relation the path crosses (``leading_relation_hops``) multiplies rows,
+    whatever follows it: a column, a transform (``genres__name__icontains``) or a name that
+    resolves to nothing (``genres__nonexistent``). ``False`` for an unresolvable head, a
+    forward ``GenericForeignKey`` and a value that is no ``str``.
 
-    That fallback keeps the resolvable-vs-unresolvable boundary faithful: the
-    lenient walk returns ``True`` the instant it reaches a many-side hop and never
-    sees a garbage tail beyond it, while ``classify_path`` raises on that tail.
-    The fallback matrix (``tests/utils/test_relations.py``) pins its answers on the
-    raise paths, including
-    ``genres__nonexistent`` -> ``True`` and ``genres__name__icontains`` ->
-    ``True`` (many-then-garbage), where a plain ``False`` would diverge.
-
-    One DELIBERATE divergence from ``relation_kind`` holds on the RESOLVED path:
-    ``relation_kind`` reads every ``ManyToOneRel`` as ``reverse_many_to_one``
-    (many-side), whereas the strict classifier reads ``PathInfo.m2m``
-    (``not field.unique``). The reverse side of a ``ForeignKey(unique=True)`` is
-    therefore reported single-valued here (-> ``False``) where a
-    ``relation_kind``-based walk would answer ``True``. That is the correct
-    answer: a unique reverse FK is genuinely single-valued, so it neither fans
-    out nor needs the ``distinct`` stamp / order aggregate a ``True`` would trigger.
+    Each hop answers by ``PathInfo.m2m``, not by ``relation_kind``, which reads every
+    ``ManyToOneRel`` as many-side: the reverse side of a ``ForeignKey(unique=True)`` is
+    single-valued, so it neither fans out nor needs the ``distinct`` stamp / order
+    aggregate a ``True`` would trigger.
 
     Filter generation uses the result to set ``distinct=True`` on plain
     generated leaf filters; order resolution uses it to replace a fan-out

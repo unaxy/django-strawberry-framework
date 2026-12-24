@@ -10,8 +10,6 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
-from django.db.models.constants import LOOKUP_SEP
-
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.finalizer import (
     _bind_orderset_owner,
@@ -25,7 +23,7 @@ from django_strawberry_framework.utils.permissions import declared_relation_text
 from django_strawberry_framework.utils.relations import (
     descendant_relation_path,
     is_model_class,
-    leading_relation_hops,
+    relation_path_target,
     require_relation_path,
 )
 
@@ -56,14 +54,6 @@ def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
             if target is not None and target not in seen:
                 seen.add(target)
                 pending.append(target)
-
-
-def _reached(path: str, model: type[models.Model] | None) -> type[models.Model] | None:
-    """Return the model ``path`` reaches from ``model``, ``None`` without one or off the relations."""
-    if model is None:
-        return None
-    hops = leading_relation_hops(model, path)
-    return hops[-1].target_model if len(hops) == len(path.split(LOOKUP_SEP)) else None
 
 
 def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
@@ -103,7 +93,8 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
                 if descended is not None and is_model_class(target_model)
                 else relation
             )
-            reached, further = _reached(relation, model), _reached(continued, descended)
+            reached = None if model is None else relation_path_target(model, relation)
+            further = None if descended is None else relation_path_target(descended, continued)
             if reached is None and further is None:
                 _ = require_relation_path(
                     ("OrderSet", "RelatedOrder"),

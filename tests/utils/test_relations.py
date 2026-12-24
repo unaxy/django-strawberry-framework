@@ -68,7 +68,6 @@ from django_strawberry_framework.utils.relations import (
     RelationPathHop,
     _classify_path_cached,
     _is_traversable_relation,
-    _lenient_traverses_to_many,
     _walk_lookup_expr,
     carrier_backed_link,
     classify_path,
@@ -1060,7 +1059,7 @@ _TRAVERSES_MATRIX = [
     # forward GenericForeignKey -> False (related_model is None)
     (TaggedItem, "content_object", False),
     (TaggedItem, "content_object__x", False),
-    # many-then-garbage -> True (the segment walk short-circuits at the many hop)
+    # many-then-garbage -> True (the relations before the garbage answer)
     (Book, "genres__nonexistent", True),
     (Book, "loans__nonexistent__x", True),
     (Book, "genres__name__icontains", True),
@@ -1081,27 +1080,16 @@ def test_path_traverses_to_many_matches_the_segment_walk(
     assert path_traverses_to_many(model, path) is _segment_walk_traverses_to_many(model, path)
 
 
-def test_path_traverses_to_many_many_then_garbage_uses_lenient_fallback() -> None:
-    """A many-then-garbage path exercises the ``PathResolutionError`` fallback.
+def test_path_traverses_to_many_past_a_unique_reverse_fk_is_row_preserving() -> None:
+    """A path that stops resolving past a unique reverse foreign key fans nothing out.
 
-    ``classify_path`` raises on the garbage tail; the lenient fallback recovers
-    the segment walk's ``True`` (the first hop is a forward M2M) instead of ``False``.
+    ``classify_path`` refuses the tail, so the relations before it answer, each by
+    ``PathInfo.m2m`` as on a path that resolves. The plain reverse key beside it fans out.
     """
     with pytest.raises(PathResolutionError):
-        classify_path(Book, "genres__nonexistent")
-    assert path_traverses_to_many(Book, "genres__nonexistent") is True
-
-
-def test_lenient_fallback_all_to_one_relation_terminal_returns_false() -> None:
-    """The lenient fallback's fully-walked-to-one exit returns ``False`` directly.
-
-    ``path_traverses_to_many`` reaches the lenient loop's final ``return False``
-    only in isolation: an all-to-one path ending on a relation
-    (``shelf__branch``) is classified successfully by ``classify_path`` (so the
-    public function never falls back), leaving this exit exercised by a direct
-    call on the private helper.
-    """
-    assert _lenient_traverses_to_many(Book, "shelf__branch") is False
+        _ = classify_path(_UrParent, "unique_children__nonexistent")
+    assert path_traverses_to_many(_UrParent, "unique_children__nonexistent") is False
+    assert path_traverses_to_many(_UrParent, "plain_children__nonexistent") is True
 
 
 def test_path_traverses_to_many_is_cached() -> None:

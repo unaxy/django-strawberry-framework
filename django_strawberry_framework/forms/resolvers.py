@@ -284,6 +284,7 @@ from django_strawberry_framework.write_mixins import backing_model_of
 from .converter import form_field_kind
 from .inputs import (
     _MODEL_CHOICE_FIELD,
+    backing_column,
     relation_target_model,
 )
 from .sets import DjangoFormMutation, DjangoModelFormMutation, _is_form_class
@@ -1263,13 +1264,14 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     is the field's ``invalid_choice`` error, returned in the ``form.errors.as_data()`` shape.
     An initial its widget could not present (``utils/widgets.py::widget_entries``: a list
     longer than a ``SplitArrayWidget``'s ``size``) is that error instead, as a sent one is.
-    A field over an editable column ``Meta.fields`` / ``Meta.exclude`` keeps out of the
-    ``model_to_dict`` initial, with no initial of its own or the consumer's, gets the
-    column's stored value as ``model_to_dict`` reads it; over a forward M2M, a field that is
-    no model-choice field gets each related row's stored key, never the row
-    (``_form_key_of``). One field object the form holds
-    under another name too is a ``ConfigurationError``: disabling it would disable that
-    field as well and drop a value sent for it.
+    A field over an editable column (``forms/inputs.py::backing_column``) the
+    ``model_to_dict`` initial has no entry for (``Meta.fields`` / ``Meta.exclude`` keep the
+    column out, or the field is named by a foreign key's ``attname``), with no initial of its
+    own or the consumer's, gets the column's stored value as ``model_to_dict`` reads it;
+    over a forward M2M, a field that is no model-choice field gets each related row's stored
+    key, never the row (``_form_key_of``). One field object the form holds under another
+    name too is a ``ConfigurationError``: disabling it would disable that field as well and
+    drop a value sent for it.
     """
     form_field = form.fields[name]
     aliases = [other for other, field in form.fields.items() if field is form_field]
@@ -1281,12 +1283,8 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
             f"omitted {name!r} would disable {other!r} too. Declare a field object for each.",
         )
     instance = require_instance(read_attr(form, "instance"), models.Model)
-    meta = instance._meta
-    column = next(
-        (field for field in (*meta.concrete_fields, *meta.many_to_many) if field.name == name),
-        None,
-    )
-    # A column ``Meta.fields`` / ``Meta.exclude`` keeps out of ``model_to_dict``.
+    column = backing_column(type(instance), name)
+    # ``model_to_dict`` keys by field name, and only the columns ``Meta`` keeps.
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
     if column is not None and column.editable and no_initial:
         _put_initial(form, name, object_result(column.value_from_object, instance))
@@ -1328,7 +1326,7 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     form_key: object = stored_key
     if not _stored_key_is_form_key(link, form_field):
         try:
-            related = read_attr(instance, name, None)
+            related = read_attr(instance, link.name, None)
         except ObjectDoesNotExist:
             related = None
         form_key = None if related is None else form_field.prepare_value(related)
