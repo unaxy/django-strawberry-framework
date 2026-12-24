@@ -6,9 +6,9 @@ HTTP: a windowed hint under a lateral extension default emits no
 SQLite rows pin the auto fallback's window SQL, a per-field windowed hint
 that wins over a refusing extension default (OVER cannot come from the
 default), a ``.distinct()`` child that refuses the window, a ``Prefetch``
-hint on a connection field refused instead of silently dropped, and an
-unhashable custom-scalar variable that still shares one plan-cache identity
-across requests.
+hint on a connection field refused instead of silently dropped, a default
+manager whose rows change between requests, and an unhashable custom-scalar
+variable that still shares one plan-cache identity across requests.
 """
 
 import logging
@@ -17,12 +17,21 @@ from typing import NewType, TypeAlias
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, Genre, Shelf
+from apps.library.models import (
+    Annotation,
+    AnnotationManager,
+    Book,
+    Branch,
+    Genre,
+    Patron,
+    PatronProfile,
+    Shelf,
+)
 from apps.products import services
 from apps.products.models import Category
 from debug_toolbar.toolbar import debug_toolbar_urls
 from django.db import connection
-from django.db.models import Prefetch, QuerySet
+from django.db.models import Manager, Prefetch, QuerySet
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -295,6 +304,90 @@ _HINT_PAGE_DATA: dict[str, list[dict[str, str | _HintPage]]] = {
         },
     ],
 }
+
+
+@pytest.fixture
+def annotations_optimizer(
+    private_registry: None,
+) -> Iterator[DjangoOptimizerExtension]:
+    """Install a live schema of patron profiles and their annotations."""
+    del private_registry  # The dependency clears before holder declarations.
+    registry.clear()
+    make_django_type("ManagedAnnotationType", Annotation, ("id", "body"))
+    profile_type = make_django_type(
+        "ManagedProfileType",
+        PatronProfile,
+        ("annotations",),
+        meta_extra={"relation_shapes": {"annotations": "both"}},
+    )
+    finalize_django_types()
+    query_type = strawberry.type(
+        type(
+            "ManagedProfileQuery",
+            (),
+            {
+                "__annotations__": {"profiles": list[profile_type]},
+                "profiles": DjangoListField(profile_type),
+            },
+        ),
+    )
+    optimizer = DjangoOptimizerExtension()
+    _MOUNT.schema = DjangoSchema(
+        query=query_type,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+    yield optimizer
+    _MOUNT.schema = None
+
+
+def _listed_annotation(body: str) -> object:
+    return {"annotations": [{"body": body}]}
+
+
+def _paged_annotation(body: str) -> object:
+    return {"annotationsConnection": {"edges": [{"node": {"body": body}}]}}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("selection", "answer"),
+    [
+        ("annotations { body }", _listed_annotation),
+        ("annotationsConnection { edges { node { body } } }", _paged_annotation),
+    ],
+    ids=["list", "connection"],
+)
+def test_a_default_managers_rows_are_read_again_by_each_request(
+    annotations_optimizer: DjangoOptimizerExtension,
+    monkeypatch: pytest.MonkeyPatch,
+    selection: str,
+    answer: Callable[[str], object],
+) -> None:
+    """A nested relation answers the rows its default manager admits now, not at the last plan.
+
+    The manager's ``get_queryset`` stands for one that reads the current tenant or the
+    clock: it admits another annotation on the second request.
+    """
+    profile = PatronProfile.objects.create(patron=Patron.objects.create(name="Ada"))
+    _ = Annotation.objects.create(profile=profile, body="first")
+    _ = Annotation.objects.create(profile=profile, body="second")
+    admitted = ["first"]
+
+    def get_queryset(manager: Manager[Annotation]) -> QuerySet[Annotation]:
+        return Manager[Annotation].get_queryset(manager).filter(body__in=admitted)
+
+    monkeypatch.setattr(AnnotationManager, "get_queryset", get_queryset)
+    document = f"{{ profiles {{ {selection} }} }}"
+
+    before = TestClient().query(document)
+    admitted[:] = ["second"]
+    after = TestClient().query(document)
+
+    assert before.data == {"profiles": [answer("first")]}
+    assert after.data == {"profiles": [answer("second")]}
+    assert annotations_optimizer.cache_info().size == 0
 
 
 def _seed_hint_shelf() -> None:

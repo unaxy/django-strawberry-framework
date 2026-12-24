@@ -39,6 +39,7 @@ from django_strawberry_framework.utils.querysets import (
     _SealPolicy,
     apply_type_visibility_sync,
     base_queryset,
+    manager_overrides_get_queryset,
     related_queryset,
 )
 from django_strawberry_framework.utils.relations import (
@@ -648,7 +649,10 @@ def _plan_prefetch_relation(
     append_unique_many(plan.planned_resolver_keys, resolver_identities)
     lookup_path = f"{lookup_prefix}{instance_accessor(django_field)}"
     has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
-    if has_custom_get_queryset:
+    if has_custom_get_queryset or (
+        django_field.related_model is not None
+        and manager_overrides_get_queryset(django_field.related_model)
+    ):
         plan.cacheable = False
     if django_field.related_model is None:
         record_path_resolver_keys(

@@ -166,6 +166,7 @@ from django_strawberry_framework.utils.querysets import (
     joinless_relation_on,
     linkable_rows,
     lookup_target_fields,
+    manager_overrides_get_queryset,
     manager_queryset_async,
     normalize_query_source,
     pks_present,
@@ -4968,3 +4969,46 @@ def test_an_iterable_that_yields_no_model_rows_is_kept() -> None:
     mark_scoped(queryset, _GenreType)
 
     assert list(queryset) == [{"name": "A"}]
+
+
+class _GenreRows(models.QuerySet[Genre]):
+    """A queryset class whose managers inherit Django's ``get_queryset``."""
+
+
+class _NarrowingManager(models.Manager[Genre]):
+    @override
+    def get_queryset(self) -> models.QuerySet[Genre]:
+        return super().get_queryset().exclude(name="")
+
+
+class _InheritingManager(_NarrowingManager):
+    """A manager whose base class declares the method."""
+
+
+@pytest.mark.parametrize(
+    ("manager", "overrides"),
+    [
+        (models.Manager[Genre](), False),
+        (_GenreRows.as_manager(), False),
+        (models.Manager[Genre].from_queryset(_GenreRows)(), False),
+        (_NarrowingManager(), True),
+        (_InheritingManager(), True),
+    ],
+    ids=[
+        "django",
+        "as-manager",
+        "from-queryset",
+        "override",
+        "inherited-override",
+    ],
+)
+def test_only_a_manager_with_its_own_get_queryset_seeds_per_request_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    manager: models.Manager[Genre],
+    *,
+    overrides: bool,
+) -> None:
+    """A manager built from a ``QuerySet`` class inherits Django's method, so its plans cache."""
+    monkeypatch.setitem(vars(Genre._meta), "default_manager", manager)
+
+    assert manager_overrides_get_queryset(Genre) is overrides

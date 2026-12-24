@@ -351,6 +351,18 @@ def base_queryset(model: type[_ModelT], *, using: str | None = None) -> models.Q
     return manager.using(using).all() if using is not None else manager.all()
 
 
+def manager_overrides_get_queryset(model: type[models.Model]) -> bool:
+    """Whether ``model``'s default manager declares its own ``get_queryset``.
+
+    Django calls that method on every read, so it may answer each one differently (the
+    current tenant, language or time). A queryset it seeded belongs to the request that
+    built it. ``as_manager()`` and ``from_queryset()`` managers inherit Django's method.
+    """
+    return (
+        type(model._default_manager).get_queryset is not models.Manager[models.Model].get_queryset
+    )
+
+
 def _yields_model_rows(
     value: models.QuerySet[models.Model, object],
 ) -> TypeGuard[models.QuerySet[models.Model]]:

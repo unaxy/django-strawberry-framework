@@ -50,7 +50,10 @@ from django_strawberry_framework.utils.connections import (
     relation_connection_to_attr,
     window_range_plan,
 )
-from django_strawberry_framework.utils.querysets import expand_relation_order
+from django_strawberry_framework.utils.querysets import (
+    expand_relation_order,
+    manager_overrides_get_queryset,
+)
 from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
 
 from . import logger
@@ -1181,10 +1184,10 @@ def plan_connection_relation(
     # classify it unconditionally, and feed the same value into child-plan
     # application on the success path.
     base_queryset = build_child_queryset(django_field, info, target_definition=target_definition)
-    # A target ``get_queryset`` built that base for THIS request, and everything decided
-    # below - window or refusal - follows from it, so the plan is request-scoped
-    # whether or not it windows.
-    if has_custom_get_queryset:
+    # A target ``get_queryset``, or a default manager's own, built that base for THIS
+    # request, and everything decided below - window or refusal - follows from it, so
+    # the plan is request-scoped whether or not it windows.
+    if has_custom_get_queryset or manager_overrides_get_queryset(django_field.related_model):
         plan.cacheable = False
     if unwindowable_child_queryset_reason(base_queryset) is not None:
         if keyset_context is not None:
