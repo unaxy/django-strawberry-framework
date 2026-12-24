@@ -72,9 +72,7 @@ def test_settings_user_settings_accepts_mapping_values(settings: pytest_django.S
     assert conf.settings.user_settings == {"X": "y"}
 
 
-def test_settings_user_settings_falsy_falls_back_to_empty_dict(
-    settings: pytest_django.Settings,
-) -> None:
+def test_settings_user_settings_none_is_an_empty_dict(settings: pytest_django.Settings) -> None:
     """``None`` normalizes to ``{}`` on ``Settings.user_settings``.
 
     The request-shaped half (``/graphql/`` still serves under
@@ -251,11 +249,10 @@ def test_upstream_patches_enabled_rejects_non_bool_non_mapping_value(
 
 
 def test_upstream_patches_enabled_rejects_unknown_dependency_argument() -> None:
-    """The gate call sites and ``UPSTREAM_PATCH_DEPENDENCIES`` cannot drift.
+    """A dependency name missing from ``UPSTREAM_PATCH_DEPENDENCIES`` raises ``ValueError``.
 
-    A future patch module whose ``apply()`` passes a name missing from the
-    constant would otherwise be silently un-opt-out-able; the internal-API
-    guard fails loud at the first gate read instead.
+    A patch module whose ``apply()`` passed such a name would otherwise ship
+    with no opt-out of its own: the mapping form refuses the name.
     """
     with pytest.raises(ValueError, match="unknown_dependency"):
         upstream_patches_enabled("unknown_dependency")
@@ -286,13 +283,13 @@ def test_setting_reader_helpers_return_wrong_typed_values_verbatim(
     reader: Callable[[], object],
     value: object,
 ) -> None:
-    """Each thin reader returns the exact wrong-typed setting for its downstream validator."""
+    """Each reader returns a wrong-typed value unchanged: ``conf.py`` validates none of them."""
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {key: value}
     assert reader() is value
 
 
 # ---------------------------------------------------------------------------
-# Reads after django.conf mutates without setting_changed
+# Reads after the configured dict changes or is deleted
 # ---------------------------------------------------------------------------
 
 
@@ -313,7 +310,7 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
         "RELAY_GLOBALID_STRATEGY": "type",
         "MAX_REQUEST_BODY_BYTES": 4096,
         "MAX_FLAT_FILTERS": 25,
-        "RESOURCE_POLICY": {"max_query_depth": 5},
+        "RESOURCE_POLICY": {"max_depth": 5},
         "ERROR_POLICY": {"enabled": False},
     }
     assert conf.settings.FILTER_KEY == "x"
@@ -323,7 +320,7 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
     assert relay_globalid_strategy_setting() == "type"
     assert max_request_body_bytes_setting() == 4096
     assert max_flat_filters_setting() == 25
-    assert resource_policy_setting() == {"max_query_depth": 5}
+    assert resource_policy_setting() == {"max_depth": 5}
     assert error_policy_setting() == {"enabled": False}
 
     del settings.DJANGO_STRAWBERRY_FRAMEWORK

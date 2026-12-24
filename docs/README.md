@@ -717,7 +717,7 @@ location /graphql/ {
 }
 ```
 
-For a `multipart/form-data` POST the view checks only the **declared** `Content-Length`. An over-limit declaration gets a `413` before `MultiPartParser` runs, except for the second check in the two cases described above. Reading the actual bytes would defeat Django's streaming upload handlers. An absent or understated `Content-Length` therefore reaches the parser, so for uploads the proxy cap is the actual body limit, not a backstop. Per-file count, per-file size, and aggregate upload size are **not** bounded by `MAX_REQUEST_BODY_BYTES` either — bound the count with `DATA_UPLOAD_MAX_NUMBER_FILES` and the sizes at the proxy and in your own per-file validation (`FILE_UPLOAD_MAX_MEMORY_SIZE` only decides memory versus a temporary file; it accepts any size).
+For a `multipart/form-data` POST the view checks only the **declared** `Content-Length`. An over-limit declaration gets a `413` before `MultiPartParser` runs, except for the second check in the two cases described above. Reading the actual bytes would defeat Django's streaming upload handlers. An absent or understated `Content-Length` therefore reaches the parser, so for uploads the proxy cap is the actual body limit, not a backstop. `MAX_REQUEST_BODY_BYTES` sets no file count or per-file size of its own either — bound the count with `DATA_UPLOAD_MAX_NUMBER_FILES` and the sizes at the proxy and in your own per-file validation (`FILE_UPLOAD_MAX_MEMORY_SIZE` only decides memory versus a temporary file; it accepts any size).
 
 **One UTF-8 wire.** A package view accepts UTF-8 request bodies and only UTF-8; UTF-16 / UTF-32 and a leading UTF-8 BOM get the same controlled `400` a malformed body gets, and the contract reaches the two multipart control fields (`operations` and `map`) too. Every GET query-string parameter (`operationName` as much as `query`, `variables` and `extensions`) stays outside it, since the package applies no encoding guard on GET: Django decodes the query string, under WSGI with a usable declared `charset` as its codec, and an undecodable percent-escape becomes `U+FFFD`.
 
@@ -807,7 +807,7 @@ A `GlobalID` is an addressing scheme: under the default `model` strategy it deco
 
 ### Uploads: the package bounds bytes, the deployment owns content
 
-With `multipart_uploads_enabled=True` the package bounds the declared multipart request size and the budget's upload count, per-file bytes, and aggregate bytes. The *content* of an accepted file is a deployment responsibility, as for any Django upload:
+With `multipart_uploads_enabled=True` the package bounds the declared multipart request size and the budget's upload count, per-file bytes, and aggregate bytes. The declared-size cap applies first: a request declaring more than `MAX_REQUEST_BODY_BYTES` (1 MiB by default) gets a `413`, although the default budget allows 10 MiB per file. A mount that takes larger uploads needs a larger `max_request_body_bytes=` (or setting) and a proxy cap that admits them. The *content* of an accepted file is a deployment responsibility, as for any Django upload:
 
 - extension / content-type / magic-byte validation, plus malware scanning where the threat model calls for it;
 - storage permissions and a location never served as executable content;

@@ -122,8 +122,9 @@ what a request is allowed to spend.**
 
 The transport's cumulative request-**body** ceiling
 ([Request-body cap][glossary-request-body-cap]) is complementary and deliberately
-narrower: a multipart body is never materialized there, so per-file count, per-file size,
-and aggregate upload size are outside that cap and are budgeted here.
+narrower: for a multipart POST it checks the length the request declares and never
+materializes the body, so file count, per-file size and the upload bytes actually received
+are outside that cap and are budgeted here.
 
 ## Goals
 

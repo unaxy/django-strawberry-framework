@@ -17,25 +17,16 @@ Missing keys raise ``AttributeError``. Every read takes the current value from
 for the caller to narrow. A missing one raises, so ``keyset.py`` reads ``SECRET_KEY``
 and ``SECRET_KEY_FALLBACKS`` itself: an absent ``SECRET_KEY_FALLBACKS`` is no keys.
 
-Defensive ``None`` stance (package-wide). Two top-level
-consumer-input seams coerce ``None`` (and the missing-key case) to an
-empty mapping rather than raising: ``DJANGO_STRAWBERRY_FRAMEWORK =
-None`` (this module, treated as "no settings configured") and
-``Meta.optimizer_hints = None`` in ``types/base.py`` (treated as "no
-hints configured"). Both behave identically to omitting the value
-entirely. Tightening the ``None`` cases to raise is deferred;
-until then the empty-mapping coercion is the
-documented contract for ``None``. *Other* invalid shapes are not
-defensively coerced here: a non-mapping ``DJANGO_STRAWBERRY_FRAMEWORK``
-value raises ``ConfigurationError`` through
-``Settings.user_settings`` before attribute lookup, rather than an
-``or {}`` collapse that would silently absorb every falsy value.
-Reflective shape reads off Strawberry / graphql-core / Django
-descriptors (``getattr(obj, name, None) or {}`` and friends in the
-optimizer subpackage) are a *separate* case - there the upstream
-contract genuinely allows the attribute to be absent or ``None`` on
-legitimate shapes, and coercion is unconditionally correct. Do not
-unify the two.
+``DJANGO_STRAWBERRY_FRAMEWORK = None`` means no settings configured, the same as
+leaving it out. Any other non-mapping value raises ``ConfigurationError`` through
+``Settings.user_settings`` before attribute lookup; an ``or {}`` collapse there would
+silently absorb every falsy value. One key's own ``None`` is a value for that key's
+owner to judge, not an absent key.
+
+Reflective shape reads off Strawberry / graphql-core / Django objects
+(``getattr(obj, name, None) or {}`` and friends) are a *separate* case: there the
+upstream contract genuinely allows the attribute to be absent or ``None`` on
+legitimate shapes, and coercion is correct. Do not unify the two.
 """
 
 from functools import partial
@@ -61,9 +52,8 @@ DJANGO_SETTINGS_KEY = "DJANGO_STRAWBERRY_FRAMEWORK"
 # (see the dependency-owned ``_strawberry_patches`` module).
 # Accepts a ``bool`` (the global toggle) or a ``Mapping[str, bool]`` keyed by
 # ``UPSTREAM_PATCH_DEPENDENCIES`` names (per-dependency opt-out; missing names
-# stay enabled). Opt-out: defaults to ``True`` so consumers get the fixes
-# automatically, matching the "no opt-in boilerplate" stance of the patch
-# modules. See ``upstream_patches_enabled`` for the full shape contract.
+# stay enabled). Defaults to ``True``, so a project gets the fixes without
+# setting anything. See ``upstream_patches_enabled`` for the full shape contract.
 APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 
 # Canonical ``APPLY_UPSTREAM_PATCHES`` mapping keys - one name per patch
@@ -71,8 +61,10 @@ APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 # ``strawberry`` owns the Relay connection-page rebind (``_strawberry_patches.py``); the package
 # views' request-body refusals do not read this setting.
 # ``apps.py::DjangoStrawberryFrameworkConfig.ready`` calls each module's ``apply`` by hand, so
-# adding or retiring a module edits both, and no load-time check catches a missed one. A second
-# module is the point to give both one inventory.
+# adding or retiring a module edits both. An ``apply`` that asks ``upstream_patches_enabled``
+# about a name missing here stops app load, but no load-time check catches a module ``ready``
+# does not call or a retired name left here. A second module is the point to give both one
+# inventory.
 UPSTREAM_PATCH_DEPENDENCIES = frozenset({"strawberry"})
 
 # Default nested-connection fetch strategy for ``DjangoOptimizerExtension``
@@ -81,11 +73,11 @@ UPSTREAM_PATCH_DEPENDENCIES = frozenset({"strawberry"})
 NESTED_CONNECTION_STRATEGY_KEY = "NESTED_CONNECTION_STRATEGY"
 
 # Whether the runtime single-parent degenerate window fast path is enabled
-# (see ``optimizer/single_parent_fetch.py``). When a windowed nested-connection
-# prefetch executes with exactly one parent id and a count-free plain-first-page
-# shape, the fast path runs the plain filtered ``LIMIT`` query instead of the
-# whole-partition ``ROW_NUMBER()`` window. Read at FETCH time, so the flag is
-# plan-cache invisible. Defaults to ``True``.
+# (see ``optimizer/single_parent_fetch.py``). It can serve a windowed nested-connection
+# prefetch over a direct foreign key that executes with exactly one parent id and a
+# count-free plain-first-page shape, running the plain filtered ``LIMIT`` query instead of
+# the whole-partition ``ROW_NUMBER()`` window. Read at FETCH time, so the flag is
+# plan-cache invisible. Judged by truthiness; defaults to ``True``.
 SINGLE_PARENT_FAST_PATH_KEY = "SINGLE_PARENT_FAST_PATH"
 
 # Project-wide GraphQL endpoint for the ``testing/client.py`` test-client
@@ -131,35 +123,36 @@ MAX_FLAT_FILTERS_KEY = "MAX_FLAT_FILTERS"
 RELAY_GLOBALID_STRATEGY_KEY = "RELAY_GLOBALID_STRATEGY"
 
 # Cumulative request-body ceiling, IN BYTES, for the GraphQL HTTP path served
-# by ``views.py``'s two views (spec-046 Decision 7; resolved and validated in
+# by ``views.py``'s two views (spec-046 Decision 7; resolved and validated on every request in
 # ``views.py::_resolved_max_request_body_bytes``, overridable per mount with
-# ``as_view(max_request_body_bytes=...)``). GET skips the cap. The declared-size check runs first.
-# The package then measures Django's stream except for a multipart form POST
-# (``views.py::_is_multipart_form_post``). This multipart exception is POST-scoped. Django owns
-# parsing for those uploads. The package leaves their bodies unread here so Django can stream
-# uploads, and this key imposes no per-file count, per-file size or aggregate upload limit.
-# Defaults to ``1_048_576`` (1 MiB) for GraphQL documents. A project setting of ``None`` disables
-# the package cap. A mount value of ``None`` uses the project setting. Django applies its own
-# upload settings. A deployment-layer cap is required because the server receives the bytes before
-# this application check (spec-046 Decision 8).
+# ``as_view(max_request_body_bytes=...)``). GET skips the cap. On any other method a declared
+# length over the cap is refused first, and the package then measures the received body, except
+# for a multipart form POST (``views.py::_is_multipart_form_post``). This multipart exception is
+# POST-scoped: the package leaves the body unread so Django can stream uploads. An upload is
+# therefore held to the length its request declares, not to the bytes received, and a mount taking
+# larger uploads needs a larger cap. File count, per-file bytes and total file bytes are
+# ``ResourcePolicy``'s ``max_upload_*`` bounds, not this key's.
+# A positive ``int``, by default ``1_048_576`` (1 MiB), a size for GraphQL documents. ``None``
+# here disables the package cap; a mount value of ``None`` uses this setting. Django applies its
+# own upload settings. A deployment-layer cap is required because the server receives the bytes
+# before this application check (spec-046 Decision 8).
 MAX_REQUEST_BODY_BYTES_KEY = "MAX_REQUEST_BODY_BYTES"
 
-# The deployment's execution resource budget, as a mapping of
-# ``ResourcePolicy`` bound names to values (see
-# ``resource_policy.py::ResourcePolicy`` for the full vocabulary and every
-# default). Normalized and validated ONCE at schema construction by
-# ``resource_policy.py::resolve_resource_policy``, which a
-# ``DjangoSchema(resource_policy=...)`` argument outranks. Absent means "the
-# package defaults", which are themselves bounded - there is no spelling of
-# this key that disables a bound.
+# The deployment's execution resource budget: a ``ResourcePolicy``, or a mapping of
+# its bound names to values (see ``resource_policy.py::ResourcePolicy`` for the full
+# vocabulary and every default). Normalized and validated ONCE at schema construction
+# by ``resource_policy.py::resolve_resource_policy``, which a
+# ``DjangoSchema(resource_policy=...)`` argument outranks. Absent or ``None`` means the
+# package defaults. No spelling of this key disables a bound; the one optional bound,
+# ``execution_deadline_seconds``, is off until a deployment sets it.
 RESOURCE_POLICY_KEY = "RESOURCE_POLICY"
 
-# The deployment's production error policy, as a mapping of ``ErrorPolicy``
+# The deployment's production error policy: an ``ErrorPolicy``, or a mapping of its
 # option names to values (see ``error_policy.py::ErrorPolicy``). Normalized and
 # validated ONCE at schema construction by
 # ``error_policy.py::resolve_error_policy``, which a
-# ``DjangoSchema(error_policy=...)`` argument outranks. Absent means the package
-# default, which MASKS unexpected exceptions under ``DEBUG=False`` - opting out
+# ``DjangoSchema(error_policy=...)`` argument outranks. Absent or ``None`` means the
+# package default, which MASKS unexpected exceptions under ``DEBUG=False`` - opting out
 # is spelled ``{"enabled": False}`` and is a recorded decision, never an
 # omission (spec-048 Decision 7).
 ERROR_POLICY_KEY = "ERROR_POLICY"
@@ -288,8 +281,8 @@ def upstream_patches_enabled(dependency: str) -> bool:
 
     Internal API (not exported from the package ``__init__``): the patch
     module's ``apply()`` gates on its own canonical name; a ``dependency``
-    outside ``UPSTREAM_PATCH_DEPENDENCIES`` raises ``ValueError``, so the
-    constant and the gate names cannot drift.
+    outside ``UPSTREAM_PATCH_DEPENDENCIES`` raises ``ValueError``, so no patch
+    applies under a name the mapping form refuses.
 
     Read once per ``apply()`` (i.e. at app load). A *malformed*
     (non-mapping) ``DJANGO_STRAWBERRY_FRAMEWORK`` value still fails loud
@@ -318,9 +311,9 @@ def upstream_patches_enabled(dependency: str) -> bool:
 def django_setting(name: str) -> object:
     """Return the Django setting ``name``, read at call time.
 
-    ``django.conf.settings`` answers every read through ``__getattr__``, which
-    django-stubs types ``Any``; this is the ``object`` the project configured. A
-    missing setting raises ``AttributeError``, as the attribute read does.
+    django-stubs types a setting read from ``django.conf.settings`` ``Any``; this
+    returns the same value typed ``object``. A missing setting raises
+    ``AttributeError``, as the attribute read does.
     """
     return read_attr(django_settings, name)
 
