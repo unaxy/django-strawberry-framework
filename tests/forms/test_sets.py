@@ -42,6 +42,7 @@ registries, and bind/dedupe.
 
 from __future__ import annotations
 
+import copy
 import re
 import sys
 from collections.abc import Callable, Iterator
@@ -79,6 +80,7 @@ from django_strawberry_framework.forms.inputs import (
 from django_strawberry_framework.forms.inputs import (
     _materialized_names as form_materialized_names,
 )
+from django_strawberry_framework.forms.inputs import get_form_fields as declared_form_fields
 from django_strawberry_framework.forms.sets import (
     _cached_build_form_input,
     _form_shape_build_cache,
@@ -94,7 +96,7 @@ from django_strawberry_framework.mutations.permissions import DenyAll
 from django_strawberry_framework.mutations.sets import iter_mutations
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._idioms import (
@@ -621,6 +623,97 @@ def test_cached_build_form_input_runs_required_guard_per_declaration() -> None:
             guard_required=True,
             binds_class_fields=True,
         )
+
+
+class _LoanBookForm(forms.ModelForm[library_models.Loan]):
+    """A ``ModelForm`` whose ``book`` is looked up by primary key."""
+
+    book: forms.ModelChoiceField[library_models.Book] = forms.ModelChoiceField(
+        queryset=library_models.Book.objects.all(),
+    )
+
+    class Meta:
+        model = library_models.Loan
+        fields = ("book", "note")
+
+
+class _PickBookForm(forms.Form):
+    """A plain form whose ``book`` is looked up by primary key."""
+
+    book = forms.ModelChoiceField(queryset=library_models.Book.objects.all())
+
+
+class _PickBooksForm(forms.Form):
+    """A plain form whose multiple-choice ``book`` is looked up by primary key."""
+
+    book = forms.ModelMultipleChoiceField(queryset=library_models.Book.objects.all())
+
+
+#: One mutation shape per flavor and operation: its base, its form and its ``Meta.operation``.
+_KEYED_DECLARATIONS: dict[
+    str,
+    tuple[
+        type[DjangoFormMutation | DjangoModelFormMutation],
+        type[forms.Form | forms.ModelForm[library_models.Loan]],
+        dict[str, object],
+    ],
+] = {
+    "modelform-create": (
+        DjangoModelFormMutation,
+        _LoanBookForm,
+        {"operation": "create", "fields": ("book",)},
+    ),
+    "modelform-update": (
+        DjangoModelFormMutation,
+        _LoanBookForm,
+        {"operation": "update", "fields": ("note",)},
+    ),
+    "plain-single": (DjangoFormMutation, _PickBookForm, {}),
+    "plain-multiple": (DjangoFormMutation, _PickBooksForm, {}),
+}
+
+
+def _declare_keyed_by(shape: str, key: str) -> None:
+    """Declare a mutation of ``shape`` whose ``get_form_fields`` looks ``book`` up by ``key``."""
+    base, form_class, meta = _KEYED_DECLARATIONS[shape]
+
+    def get_form_fields(_cls: type) -> dict[str, forms.Field]:
+        fields = copy.deepcopy(declared_form_fields(form_class))
+        require_instance(fields["book"], forms.ModelChoiceField).to_field_name = key
+        return fields
+
+    _ = type(
+        f"BookBy{key.title()}",
+        (base,),
+        {
+            "Meta": type("Meta", (), {"form_class": form_class, **meta}),
+            "get_form_fields": classmethod(get_form_fields),
+        },
+    )
+
+
+@pytest.mark.parametrize("keys", [("pk", "title"), ("title", "pk")], ids="-then-".join)
+@pytest.mark.parametrize("shape", list(_KEYED_DECLARATIONS))
+def test_each_declarations_relation_key_is_checked_whatever_was_built_first(
+    shape: str,
+    keys: tuple[str, str],
+) -> None:
+    """A sibling over the same form never stands in for a declaration's own key check.
+
+    ``to_field_name`` shapes no input, so both declarations share one cached build. The
+    check runs before that lookup, so the unreadable key is refused in either order.
+    """
+    for model_class in (library_models.Loan, library_models.Book):
+        meta = type("Meta", (), {"model": model_class, "fields": ("id",)})
+        _ = type(f"{model_class.__name__}Type", (DjangoType,), {"Meta": meta})
+    for key in keys:
+        _declare_keyed_by(shape, key)
+
+    with pytest.raises(
+        ConfigurationError,
+        match="field 'book' sets to_field_name='title', which is not a unique concrete field",
+    ):
+        finalize_django_types()
 
 
 @pytest.mark.parametrize(

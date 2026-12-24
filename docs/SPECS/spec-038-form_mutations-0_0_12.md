@@ -1298,7 +1298,10 @@ Django's fields.E311 test for a `ForeignKey.to_field`, extended to the declarati
 target inherits, as E311 reads only the target's own)
 (`django_strawberry_framework/forms/inputs.py::require_readable_choice_keys`, run over
 the fields the operation binds: the full declared field set for an update, whose
-bound form validates every declared field, and the input's own fields for a create).
+bound form validates every declared field, and the input's own fields for a create; and
+run for every declaration before the shape cache is read, because `to_field_name` shapes
+no input and is no part of the shape identity, so a sibling declaration over the same
+form never stands in for the check).
 A lookup path, an annotation, a property, an unknown name or a column two rows may share
 is a schema-build `ConfigurationError`, never a fall back to `obj.pk`: the form's
 `queryset.get(<to_field_name>=key)` would resolve another row or raise

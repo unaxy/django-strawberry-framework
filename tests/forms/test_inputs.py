@@ -3184,19 +3184,25 @@ def test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field() -> Non
     included, through the same ``to_field_name`` read.
     """
     with pytest.raises(ConfigurationError, match="field 'book' sets to_field_name='shelf__code'"):
-        _ = build_form_input_class(
+        _ = _cached_build_form_input(
             _loan_form("shelf__code"),
             operation_kind=PARTIAL,
             fields=("note",),
+            exclude=None,
+            guard_required=False,
+            binds_class_fields=False,
         )
 
 
 def test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field() -> None:
     """A create binds only its input's fields, so a narrowed-out field's key is never read."""
-    _cls, specs = build_form_input_class(
+    _cls, specs = _cached_build_form_input(
         _loan_form("shelf__code"),
         operation_kind=FORM,
         fields=("note",),
+        exclude=None,
+        guard_required=False,
+        binds_class_fields=False,
     )
 
     assert [spec.target_name for spec in specs] == ["note"]
@@ -3205,7 +3211,14 @@ def test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field() -> None
 def test_create_input_refuses_an_unreadable_key_on_an_included_field() -> None:
     """A create that binds the field reads its key, so an unreadable one is refused at build."""
     with pytest.raises(ConfigurationError, match="field 'book' sets to_field_name='shelf__code'"):
-        _ = build_form_input_class(_loan_form("shelf__code"), operation_kind=FORM)
+        _ = _cached_build_form_input(
+            _loan_form("shelf__code"),
+            operation_kind=FORM,
+            fields=None,
+            exclude=None,
+            guard_required=False,
+            binds_class_fields=False,
+        )
 
 
 @pytest.mark.parametrize(

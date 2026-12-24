@@ -1185,10 +1185,11 @@ def build_form_input_class(
     Before any field is built, every field the operation binds (every declared field for
     an update, the input's own for a create) must agree with its backing column's kind, a
     built-in temporal field reading the column's temporal kind
-    (``require_column_kind_agreement``), and read a relation key that names one row
-    (``require_readable_choice_keys``). The build then logs a warning for each field it binds
+    (``require_column_kind_agreement``). The build then logs a warning for each field it binds
     whose input shape disagrees with its column (``_advise_shape_disagreement``); an update's
     also names the initial its omitted field cleans. A plain form has no column to disagree with.
+    Relation keys are the caller's check, run for every declaration rather than every build
+    (``forms/sets.py::_cached_build_form_input``).
     """
     effective = resolve_effective_form_fields(
         form_class,
@@ -1200,7 +1201,6 @@ def build_form_input_class(
     # An update validates every declared field; a create binds only its own.
     bound_fields = form_fields if operation_kind == PARTIAL else effective
     require_column_kind_agreement(form_class, bound_fields)
-    require_readable_choice_keys(form_class, bound_fields)
     _advise_shape_disagreement(form_class, bound_fields, is_update=operation_kind == PARTIAL)
     type_name = form_input_type_name(
         form_class,

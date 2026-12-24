@@ -97,6 +97,7 @@ from .inputs import (
     materialize_form_input_class,
     normalize_form_field_basis,
     require_class_choice_models,
+    require_readable_choice_keys,
     resolve_effective_form_fields,
 )
 from .inputs import (
@@ -249,6 +250,9 @@ def _cached_build_form_input(
     lets a later default-``get_form`` mutation skip the refusal. It reads every declared
     field for an update, whose bound form validates them all, and for a create only the
     input's own fields the input makes required, which every create sends.
+    The relation-key refusal (``require_readable_choice_keys``) runs per declaration too:
+    ``to_field_name`` shapes no input, so the cache key leaves it out, and a sibling that
+    keys the same field readably must not cache a shape that skips the check.
     Choice narrowing in the basis projection also reports a refusal for an emitted
     field before lookup, including when a sibling already built the input shape.
     The first build of each shape uses ``build_form_input_class`` after the guard.
@@ -267,6 +271,11 @@ def _cached_build_form_input(
     )
     effective = tuple(effective_fields)
 
+    # An update validates every declared field; a create binds only its own.
+    require_readable_choice_keys(
+        form_class,
+        form_fields if operation_kind == PARTIAL else effective_fields,
+    )
     # Run the required-field guard before cache lookup for each declaration
     # (spec-038 Decision 7). The key excludes ``guard_required`` so an earlier
     # declaration that waived its guard cannot suppress the next declaration's check.
