@@ -654,8 +654,8 @@ The completion contract, grouped by slice.
 [spec-030]: spec-030-connection_field-0_0_9.md
 [spec-031]: spec-031-globalid_encoding-0_0_9.md
 [spec-032-rationale]: appx/spec-032-full_relay-0_0_9-rationale.md
-[spec-032]: spec-032-full_relay-0_0_9.md
 [spec-032-terms]: appx/spec-032-full_relay-0_0_9-terms.csv
+[spec-032]: spec-032-full_relay-0_0_9.md
 
 <!-- docs/builder/ -->
 
@@ -677,18 +677,18 @@ The completion contract, grouped by slice.
 [types-relay]: ../../django_strawberry_framework/types/relay.py
 
 <!-- tests/ -->
-[test-relay-node-private]: ../../tests/test_relay_node_field.py
 [test-connection]: ../../tests/test_connection.py
+[test-relay-node-private]: ../../tests/test_relay_node_field.py
 [test-types-base]: ../../tests/types/test_base.py
 
 <!-- examples/ -->
-[test-relation-introspection-api]: ../../examples/fakeshop/test_query/test_relation_connection_introspection_api.py
-[test-globalid-naming-api]: ../../examples/fakeshop/test_query/test_globalid_naming_api.py
-[test-node-refetch-api]: ../../examples/fakeshop/test_query/test_node_refetch_api.py
 [fakeshop-library-schema]: ../../examples/fakeshop/apps/library/schema.py
 [fakeshop-products-schema]: ../../examples/fakeshop/apps/products/schema.py
 [fakeshop-test-library]: ../../examples/fakeshop/test_query/test_library_api.py
 [fakeshop-test-query-readme]: ../../examples/fakeshop/test_query/README.md
+[test-globalid-naming-api]: ../../examples/fakeshop/test_query/test_globalid_naming_api.py
+[test-node-refetch-api]: ../../examples/fakeshop/test_query/test_node_refetch_api.py
+[test-relation-introspection-api]: ../../examples/fakeshop/test_query/test_relation_connection_introspection_api.py
 
 <!-- scripts/ -->
 [check-spec-glossary]: ../../scripts/check_spec_glossary.py

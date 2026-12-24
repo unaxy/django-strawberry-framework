@@ -732,15 +732,15 @@ The completion contract, grouped by slice.
 [rationale-d7]: appx/spec-030-connection_field-0_0_9-rationale.md#decision-7--composition-pipeline-visibilityfilterorderdefault-orderoptimizer
 [rationale-d8]: appx/spec-030-connection_field-0_0_9-rationale.md#decision-8--metaconnection-opt-in-key-stored-on-the-definition
 [rationale-d9]: appx/spec-030-connection_field-0_0_9-rationale.md#decision-9--cursor-encoding-delegated-to-strawberry-keyset-cursors-are-a-separate-opt-in
-[spec-030-rationale]: appx/spec-030-connection_field-0_0_9-rationale.md
 [spec-010]: spec-010-foundation-0_0_4.md
 [spec-015]: spec-015-relay_interfaces-0_0_5.md
 [spec-020]: spec-020-list_field-0_0_7.md
 [spec-027]: spec-027-filters-0_0_8.md
 [spec-028]: spec-028-orders-0_0_8.md
 [spec-029]: spec-029-consumer_dx_cleanup-0_0_9.md
-[spec-030]: spec-030-connection_field-0_0_9.md
+[spec-030-rationale]: appx/spec-030-connection_field-0_0_9-rationale.md
 [spec-030-terms]: appx/spec-030-connection_field-0_0_9-terms.csv
+[spec-030]: spec-030-connection_field-0_0_9.md
 
 <!-- docs/builder/ -->
 

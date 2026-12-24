@@ -4234,7 +4234,6 @@ re-keying / opt-in-gating branches are package-tested.
 [mutations-inputs]: ../../django_strawberry_framework/mutations/inputs.py
 [mutations-resolvers]: ../../django_strawberry_framework/mutations/resolvers.py
 [mutations-sets]: ../../django_strawberry_framework/mutations/sets.py
-[write-mixins]: ../../django_strawberry_framework/write_mixins.py
 [registry]: ../../django_strawberry_framework/registry.py
 [rf-converter]: ../../django_strawberry_framework/rest_framework/serializer_converter.py
 [rf-hook-context]: ../../django_strawberry_framework/rest_framework/hook_context.py
@@ -4253,6 +4252,7 @@ re-keying / opt-in-gating branches are package-tested.
 [utils-querysets]: ../../django_strawberry_framework/utils/querysets.py
 [utils-relations]: ../../django_strawberry_framework/utils/relations.py
 [utils-write-transaction]: ../../django_strawberry_framework/utils/write_transaction.py
+[write-mixins]: ../../django_strawberry_framework/write_mixins.py
 
 <!-- tests/ -->
 [test-dry-ratchet]: ../../tests/rest_framework/test_dry_import_ratchet.py

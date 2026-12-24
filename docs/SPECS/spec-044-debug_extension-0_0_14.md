@@ -2398,8 +2398,6 @@ through these gets its own targeted unit — named owner, never a blanket claim.
 
 <!-- docs/ -->
 [docs-readme]: ../README.md
-[glossary-safe-wrap-connection-method]: ../GLOSSARY.md#safe_wrap_connection_method
-[glossary]: ../GLOSSARY.md
 [glossary-async-sql-capture-boundary]: ../GLOSSARY.md#async-sql-capture-boundary
 [glossary-bounded-query-log-rollover]: ../GLOSSARY.md#bounded-query-log-rollover
 [glossary-channels-request-adapter]: ../GLOSSARY.md#channels-request-adapter
@@ -2435,6 +2433,7 @@ through these gets its own targeted unit — named owner, never a blanket claim.
 [glossary-require-optional-module]: ../GLOSSARY.md#require_optional_module
 [glossary-response-extension-merge-semantics]: ../GLOSSARY.md#response-extension-merge-semantics
 [glossary-response-extensions-debug-middleware]: ../GLOSSARY.md#response-extensions-debug-middleware
+[glossary-safe-wrap-connection-method]: ../GLOSSARY.md#safe_wrap_connection_method
 [glossary-schema-reload-discipline]: ../GLOSSARY.md#schema-reload-discipline
 [glossary-seed-data]: ../GLOSSARY.md#seed_data
 [glossary-single-upstream-parity]: ../GLOSSARY.md#single-upstream-parity
@@ -2443,6 +2442,7 @@ through these gets its own targeted unit — named owner, never a blanket claim.
 [glossary-strawberry-extension-lifecycle]: ../GLOSSARY.md#strawberry-extension-lifecycle
 [glossary-strictness-mode]: ../GLOSSARY.md#strictness-mode
 [glossary-testclient]: ../GLOSSARY.md#testclient
+[glossary]: ../GLOSSARY.md
 [tree]: ../TREE.md
 
 <!-- docs/SPECS/ -->

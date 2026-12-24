@@ -127,8 +127,8 @@ The Decision restates [`spec-020`][spec-020]'s [Decision 10][spec-020-decision-1
 [spec-020]: ../spec-020-list_field-0_0_7.md
 [spec-021-decision-3--no-public-export]: ../spec-021-apps-0_0_7.md#decision-3--no-public-export
 [spec-021]: ../spec-021-apps-0_0_7.md
-[spec-022-d1]: ../spec-022-export_schema-0_0_7.md#decision-1--module-location--no-public-export
 [spec-022-d10]: ../spec-022-export_schema-0_0_7.md#decision-10--live-coverage-belongs-in-examplesfakeshoptests-not-test_query
+[spec-022-d1]: ../spec-022-export_schema-0_0_7.md#decision-1--module-location--no-public-export
 [spec-022-d2]: ../spec-022-export_schema-0_0_7.md#decision-2--command-class-shape
 [spec-022-d3]: ../spec-022-export_schema-0_0_7.md#decision-3--symbol-resolution-through-the-shared-_imports-command-helper
 [spec-022-d4]: ../spec-022-export_schema-0_0_7.md#decision-4--sdl-output-via-strawberryprinterprint_schema

@@ -588,21 +588,20 @@ The completion contract the card is built against. Items map onto the card's own
 
 <!-- docs/ -->
 [docs-readme]: ../README.md
-[glossary]: ../GLOSSARY.md
 [glossary-apply_cascade_permissions]: ../GLOSSARY.md#apply_cascade_permissions
 [glossary-auth-mutations]: ../GLOSSARY.md#auth-mutations
+[glossary-auto-typed-annotations]: ../GLOSSARY.md#auto-typed-annotations
 [glossary-choice-enum-generation]: ../GLOSSARY.md#choice-enum-generation
 [glossary-configurationerror]: ../GLOSSARY.md#configurationerror
 [glossary-cross-subsystem-invariants]: ../GLOSSARY.md#cross-subsystem-invariants
-[glossary-auto-typed-annotations]: ../GLOSSARY.md#auto-typed-annotations
 [glossary-definition-order-independence]: ../GLOSSARY.md#definition-order-independence
 [glossary-djangoconnectionfield]: ../GLOSSARY.md#djangoconnectionfield
 [glossary-djangofiletype]: ../GLOSSARY.md#djangofiletype
 [glossary-djangoformmutation]: ../GLOSSARY.md#djangoformmutation
 [glossary-djangoimagetype]: ../GLOSSARY.md#djangoimagetype
-[glossary-djangomodelpermission]: ../GLOSSARY.md#djangomodelpermission
 [glossary-djangolistfield]: ../GLOSSARY.md#djangolistfield
 [glossary-djangomodelformmutation]: ../GLOSSARY.md#djangomodelformmutation
+[glossary-djangomodelpermission]: ../GLOSSARY.md#djangomodelpermission
 [glossary-djangomutation]: ../GLOSSARY.md#djangomutation
 [glossary-djangomutationfield]: ../GLOSSARY.md#djangomutationfield
 [glossary-djangonodefield]: ../GLOSSARY.md#djangonodefield
@@ -630,6 +629,7 @@ The completion contract the card is built against. Items map onto the card's own
 [glossary-specialized-scalar-conversions]: ../GLOSSARY.md#specialized-scalar-conversions
 [glossary-syncmisuseerror]: ../GLOSSARY.md#syncmisuseerror
 [glossary-upload-scalar]: ../GLOSSARY.md#upload-scalar
+[glossary]: ../GLOSSARY.md
 [tree]: ../TREE.md
 
 <!-- docs/SPECS/ -->
@@ -663,9 +663,8 @@ The completion contract the card is built against. Items map onto the card's own
 
 <!-- django_strawberry_framework/ -->
 [execution-mode]: ../../django_strawberry_framework/utils/execution_mode.py
-[querysets]: ../../django_strawberry_framework/utils/querysets.py
-[finalizer]: ../../django_strawberry_framework/types/finalizer.py
 [filters-sets]: ../../django_strawberry_framework/filters/sets.py
+[finalizer]: ../../django_strawberry_framework/types/finalizer.py
 [init]: ../../django_strawberry_framework/__init__.py
 [mutations-fields]: ../../django_strawberry_framework/mutations/fields.py
 [mutations-init]: ../../django_strawberry_framework/mutations/__init__.py
@@ -676,6 +675,7 @@ The completion contract the card is built against. Items map onto the card's own
 [mutations-sets]: ../../django_strawberry_framework/mutations/sets.py
 [orders-sets]: ../../django_strawberry_framework/orders/sets.py
 [permissions]: ../../django_strawberry_framework/permissions.py
+[querysets]: ../../django_strawberry_framework/utils/querysets.py
 [registry]: ../../django_strawberry_framework/registry.py
 [sets-mixins]: ../../django_strawberry_framework/sets_mixins.py
 [types-base]: ../../django_strawberry_framework/types/base.py

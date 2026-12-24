@@ -241,7 +241,8 @@ consumer need appear, are these:
 
 <!-- docs/SPECS/ -->
 [spec-047]: ../spec-047-resource_policy-0_0_14.md
-[spec-048]: ../spec-048-secure_output_defaults-0_0_14.md
+[spec-048-d10]: ../spec-048-secure_output_defaults-0_0_14.md#decision-10--extension-order-is-load-bearing-and-the-error-policy-is-first
+[spec-048-d11]: ../spec-048-secure_output_defaults-0_0_14.md#decision-11--syncasync-parity-comes-from-the-hook-a-streamed-operation-and-a-hook-failure-need-their-own-seams
 [spec-048-d1]: ../spec-048-secure_output_defaults-0_0_14.md#decision-1--path-leaves-the-safe-default-for-two-composed-opt-in-types
 [spec-048-d2]: ../spec-048-secure_output_defaults-0_0_14.md#decision-2--the-opt-in-is-a-per-field-meta-key-validated-exactly-like-the-override-sets
 [spec-048-d4]: ../spec-048-secure_output_defaults-0_0_14.md#decision-4--the-break-is-justified-and-carries-a-one-line-migration
@@ -250,8 +251,7 @@ consumer need appear, are these:
 [spec-048-d7]: ../spec-048-secure_output_defaults-0_0_14.md#decision-7--djangoschema-gets-a-first-class-production-error-policy-shaped-like-the-resource-policy
 [spec-048-d8]: ../spec-048-secure_output_defaults-0_0_14.md#decision-8--the-classification-rule-is-structural-not-an-allowlist
 [spec-048-d9]: ../spec-048-secure_output_defaults-0_0_14.md#decision-9--masking-is-gated-on-debug-and-the-correlation-id-is-what-reaches-the-client
-[spec-048-d10]: ../spec-048-secure_output_defaults-0_0_14.md#decision-10--extension-order-is-load-bearing-and-the-error-policy-is-first
-[spec-048-d11]: ../spec-048-secure_output_defaults-0_0_14.md#decision-11--syncasync-parity-comes-from-the-hook-a-streamed-operation-and-a-hook-failure-need-their-own-seams
+[spec-048]: ../spec-048-secure_output_defaults-0_0_14.md
 [spec-049]: ../spec-049-dependency_ci_hardening-0_0_14.md
 
 <!-- docs/builder/ -->

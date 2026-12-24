@@ -698,8 +698,8 @@ The completion contract, grouped by slice. The card's own four DoD bullets map o
 [products-schema]: ../../examples/fakeshop/apps/products/schema.py
 [test-library]: ../../examples/fakeshop/test_query/test_library_api.py
 [test-products]: ../../examples/fakeshop/test_query/test_products_api.py
-[test-required-filter-omission]: ../../examples/fakeshop/test_query/test_required_filter_omission_api.py
 [test-query-readme]: ../../examples/fakeshop/test_query/README.md
+[test-required-filter-omission]: ../../examples/fakeshop/test_query/test_required_filter_omission_api.py
 
 <!-- scripts/ -->
 
