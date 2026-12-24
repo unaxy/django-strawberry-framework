@@ -49,6 +49,7 @@ input-object shape (``data.attachment`` / ``data.image``) combined with a named
 operation is exactly the envelope the engine base's map builder cannot produce.
 """
 
+from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
 from typing import ClassVar, NoReturn
@@ -1627,7 +1628,7 @@ class _RecordingStorage(FileSystemStorage):
             "optional_attachment",
             forms.FileField(disabled=True, required=False),
             "optionalAttachment",
-            b"stored",
+            lambda: b"stored",
             ["size scalar_media/files/optional.txt"],
             id="file",
         ),
@@ -1635,7 +1636,7 @@ class _RecordingStorage(FileSystemStorage):
             "spare_image",
             forms.ImageField(disabled=True, required=False),
             "spareImage",
-            _png_bytes(),
+            _png_bytes,
             ["size scalar_media/images/spare.png", "open scalar_media/images/spare.png"],
             id="image",
         ),
@@ -1647,7 +1648,7 @@ def test_form_update_sending_null_for_a_disabled_file_keeps_it_over_http(
     column: str,
     form_field: forms.Field,
     input_name: str,
-    content: bytes,
+    content: Callable[[], bytes],
     reads: list[str],
 ) -> None:
     """A ``disabled`` file field ignores the ``null`` sent and reads its stored file once.
@@ -1659,7 +1660,7 @@ def test_form_update_sending_null_for_a_disabled_file_keeps_it_over_http(
     """
     stored = tmp_path / _STORED_FILES[column]
     stored.parent.mkdir(parents=True)
-    _ = stored.write_bytes(content)
+    _ = stored.write_bytes(content())
     monkeypatch.setattr(_RecordingStorage, "reads", [])
     monkeypatch.setattr(_RecordingStorage, "opened", [])
     storages = {
