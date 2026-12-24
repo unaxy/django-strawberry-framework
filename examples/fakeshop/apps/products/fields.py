@@ -12,8 +12,8 @@ from . import models
 
 
 def _user(info: strawberry.Info[object, object]) -> AbstractUser | AnonymousUser | None:
-    """Extract the user from info.context, or None."""
-    return getattr(info.context, "user", None)
+    """Return the request's user, or None when the context carries no request."""
+    return getattr(getattr(info.context, "request", None), "user", None)
 
 
 def _resolve_date(dt: datetime, info: strawberry.Info[object, object], perm: str) -> datetime:
@@ -45,7 +45,7 @@ class CategoryFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny
     """Field-level visibility and computed fields for ``Category``."""
 
     # basedpyright: strawberry.field's no-resolver overload (the field factory) returns Any
-    display_name: str = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
+    display_name: str | None = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
 
     class Meta:
         model = models.Category
@@ -91,10 +91,9 @@ class CategoryFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny
         root: models.Category,
         info: strawberry.Info[object, object],
     ) -> datetime:
-        """Return the tiered updated_date.
+        """Return updated_date truncated to the viewer's visibility tier.
 
-        If the gate denied (anonymous), this still runs as the fallback for
-        non-nullable fields and returns year precision.
+        The gate runs first and raises for anonymous users, so this never sees one.
         """
         return _resolve_date(root.updated_date, info, "products.view_category")
 
@@ -110,7 +109,7 @@ class ItemFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny]
     """Field-level visibility and computed fields for ``Item``."""
 
     # basedpyright: strawberry.field's no-resolver overload (the field factory) returns Any
-    display_name: str = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
+    display_name: str | None = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
 
     class Meta:
         model = models.Item
@@ -167,7 +166,7 @@ class PropertyFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny
     """Field-level visibility and computed fields for ``Property``."""
 
     # basedpyright: strawberry.field's no-resolver overload (the field factory) returns Any
-    display_name: str = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
+    display_name: str | None = strawberry.field(description="Computed: {id} - {name}")  # pyright: ignore[reportAny]
 
     class Meta:
         model = models.Property
@@ -217,7 +216,7 @@ class EntryFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny]
     """Field-level visibility and computed fields for ``Entry``."""
 
     # basedpyright: strawberry.field's no-resolver overload (the field factory) returns Any
-    display_name: str = strawberry.field(description="Computed: {id} - {value}")  # pyright: ignore[reportAny]
+    display_name: str | None = strawberry.field(description="Computed: {id} - {value}")  # pyright: ignore[reportAny]
 
     class Meta:
         model = models.Entry
@@ -254,12 +253,10 @@ class EntryFieldSet(fieldsets.AdvancedFieldSet):  # pyright: ignore[reportAny]
         root: models.Entry,
         info: strawberry.Info[object, object],
     ) -> datetime:
-        """Permission + content in one method (no check_ gate).
+        """Permission and content in one method (no check_ gate).
 
-        Demonstrates that resolve_ can handle denial directly:
-        anonymous -> None (nullable) or raise (non-nullable).
-        Since updatedDate is non-nullable DateTime!, we use
-        _resolve_date which returns year-precision for anonymous.
+        Demonstrates that resolve_ can deny on its own: updatedDate is a
+        non-null DateTime!, so anonymous users get an error, not a null.
         """
         user = _user(info)
         if not user or not user.is_authenticated:
