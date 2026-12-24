@@ -28866,33 +28866,48 @@ def _reread_loans_schema(
 
 
 @pytest.mark.django_db
-def test_library_combined_hint_serves_the_list_and_the_ordered_connection() -> None:
-    """The connection starts from the hint's ``union()``, which Django filters for no patron."""
+def test_library_combined_hint_serves_the_list() -> None:
+    """The hint's ``union()``, which Django filters for no patron, serves each patron's list."""
     _seed_back_to_parent()
-    ada = models.Patron.objects.get(name="Ada")
-    third_book = models.Book.objects.create(title="b2", shelf=models.Shelf.objects.get())
-    _ = models.Loan.objects.create(book=third_book, patron=ada, note="n2")
 
     payload, sql = _post_owned(
-        "{ allPatrons { name loans { note } "
+        "{ allPatrons { name loans { note } } }",
+        lambda: _reread_loans_schema(combined_hint=True, strictness="off"),
+    )
+
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "loans": [{"note": "n0"}]},
+                {"name": "Bob", "loans": [{"note": "n1"}]},
+            ],
+        },
+    }
+    assert table_reads(sql, "library_loan") == {"library_loan": 1}, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("listed", ["", "loans { note } "], ids=["alone", "beside-the-list"])
+def test_library_combined_hint_refuses_the_ordered_connection(
+    caplog: pytest.LogCaptureFixture,
+    listed: str,
+) -> None:
+    """A connection over a relation hinted with a ``Prefetch`` is refused, its list selected or not.
+
+    The wire carries the masked message; the server log names the field.
+    """
+    _seed_back_to_parent()
+
+    payload, sql = _post_owned(
+        f"{{ allPatrons {{ name {listed}"
         "loansConnection(orderBy: [{ note: DESC }]) { edges { node { note } } } } }",
         lambda: _reread_loans_schema(combined_hint=True, strictness="off"),
     )
 
-    assert payload.get("errors") is None, payload
-    patrons = {
-        json_str(patron, "name"): (
-            [json_str(loan, "note") for loan in json_list(patron, "loans")],
-            [
-                json_str(edge, "node", "note")
-                for edge in json_list(patron, "loansConnection", "edges")
-            ],
-        )
-        for patron in json_list(payload, "data", "allPatrons")
-    }
-    assert patrons == {"Ada": (["n0", "n2"], ["n2", "n0"]), "Bob": (["n1"], ["n1"])}
-    # The hinted batch, and the ordered read of each of the two patrons.
-    assert table_reads(sql, "library_loan") == {"library_loan": 3}, sql
+    assert payload["data"] is None, payload
+    assert json_str(payload, "errors", 0, "message") == "An unexpected error occurred."
+    assert "OptimizerHint.prefetch(obj) on RereadPatronType.loans" in caplog.text
+    assert table_reads(sql, "library_loan") == {"library_loan": 0}, sql
 
 
 @pytest.mark.django_db
