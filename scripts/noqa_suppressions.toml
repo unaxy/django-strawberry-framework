@@ -175,7 +175,6 @@
 "tests/_idioms.py::pickle_roundtrip" = { S301 = 1 }
 "tests/_idioms.py::run_capturing" = { BLE001 = 1 }
 "tests/_postgres_fields.py::real_array_of" = { PLC0415 = 1 }
-"tests/_postgresql_stand_in.py::numeric_refusing_postgresql.refuse" = { FBT001 = 1 }
 "tests/auth/test_sessions.py::test_classify_channels_scope_without_channels_raises_the_install_hint" = { PLC0415 = 1 }
 "tests/base/test_init.py::test_dynamic_drf_soft_exports_via_getattr" = { PLC0415 = 1 }
 "tests/base/test_init.py::test_star_import_preserves_namespace_hygiene" = { S102 = 1 }

@@ -42,11 +42,6 @@ branch is earned LIVE; this file holds the genuinely-unreachable internals:
   DRF's ``overflow`` error keyed at its depth, and a ``to_internal_value`` override that
   answers the overflow itself left to it. The example serializer writes its datetime at
   the top level only (live in ``examples/fakeshop/test_query/test_scalars_mutation_api.py``).
-- a ``DecimalField(max_digits=None, decimal_places=None)`` over a column with no
-  ``max_digits`` (which fakeshop cannot declare on the Django floor) and over a bounded
-  one: a decimal past PostgreSQL ``numeric``'s format its column's own validators
-  accept refused as the field's ``invalid`` error, written through an alias that reads
-  as PostgreSQL.
 
 **No create/update happy path, envelope, reverse-map, partial-update, visibility,
 write-auth, authorize-before-decode, Upload, request-context, or re-fetch BEHAVIORAL test
@@ -57,7 +52,8 @@ fields and many-to-many ids spelled another way live in
 ``examples/fakeshop/test_query/test_serializer_runtime_api.py``. The values DRF's uniqueness
 validators bind, root and nested, and the date, time and duration values a hook leaves that
 the backend cannot hold live in
-``examples/fakeshop/test_query/test_serializer_validator_bind_api.py``. The direct
+``examples/fakeshop/test_query/test_serializer_validator_bind_api.py``, and a decimal it
+cannot hold in ``examples/fakeshop/test_query/test_decimal_writes_api.py``. The direct
 savepoint rollback timing, private exception classes and raw decoded mappings remain package
 observations.
 """
@@ -66,7 +62,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import decimal
 import inspect
 import sys
 import threading
@@ -76,7 +71,6 @@ from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, Protocol, cast, runtime_checkable
 
-import django
 import pytest
 import pytest_django
 import strawberry
@@ -87,7 +81,7 @@ from apps.products.services import seed_data
 from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError, connections, models, transaction
+from django.db import IntegrityError, connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import Model, QuerySet
 from django.db.models.signals import post_save, pre_save
@@ -170,7 +164,6 @@ from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
-    PAST_NUMERIC,
     AllowAll,
     ModelSerializerBase,
     PingQuery,
@@ -180,7 +173,6 @@ from tests._idioms import (
     saved_pk,
 )
 from tests._info import make_info, unread_info
-from tests._postgresql_stand_in import numeric_refusing_postgresql
 
 if TYPE_CHECKING:
     from typing import TypeAlias, TypeVar
@@ -3191,255 +3183,6 @@ def test_datetime_overflow_a_field_override_handles_itself_is_left_to_it(
         assert serializer.is_valid(), serializer_errors(serializer)
 
     assert validated_data_of(serializer) == {"at": _TOLERATED}
-
-
-class SerializerCentsDecimalField(models.DecimalField[object, object]):
-    """A project ``DecimalField`` whose ``to_python`` rounds to cents: the value its save binds."""
-
-    @override
-    def to_python(self, value: object) -> object:
-        number = object_result(super().to_python, value)
-        return (
-            number.quantize(decimal.Decimal("0.01"))
-            if isinstance(number, decimal.Decimal)
-            else number
-        )
-
-
-class SerializerUnboundedAmount(Model):
-    """Decimal columns a serializer can carry past PostgreSQL ``numeric``'s format.
-
-    ``amount`` and the nullable ``spare`` have no ``max_digits`` (Django's unconstrained
-    ``numeric``, from 6.1), which DRF's ``ModelSerializer`` cannot build a field for, so
-    the serializer declares ``DecimalField(max_digits=None, decimal_places=None)``, which
-    holds no digits; ``priced`` is bounded, and its validator counts no digit for a
-    zero's positive exponent; ``rounded`` is a field subclass whose ``to_python`` rounds
-    to cents.
-    """
-
-    amount: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
-        models.DecimalField(max_digits=None, decimal_places=None)
-    )
-    spare: models.DecimalField[
-        str | float | decimal.Decimal | None,
-        decimal.Decimal | None,
-    ] = models.DecimalField(max_digits=None, decimal_places=None, null=True, blank=True)
-    priced: models.DecimalField[
-        str | float | decimal.Decimal | None,
-        decimal.Decimal | None,
-    ] = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    rounded: SerializerCentsDecimalField = SerializerCentsDecimalField(
-        max_digits=None,
-        decimal_places=None,
-        null=True,
-        blank=True,
-    )
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "serializer_unbounded_amount"
-
-
-class UnboundedAmountSerializer(ModelSerializerBase[SerializerUnboundedAmount]):
-    """A serializer declaring a ``DecimalField`` without ``max_digits`` for each column."""
-
-    amount = serializers.DecimalField(max_digits=None, decimal_places=None)
-    spare = serializers.DecimalField(
-        max_digits=None,
-        decimal_places=None,
-        required=False,
-        allow_null=True,
-    )
-    priced = serializers.DecimalField(
-        max_digits=None,
-        decimal_places=None,
-        required=False,
-        allow_null=True,
-    )
-    rounded = serializers.DecimalField(
-        max_digits=None,
-        decimal_places=None,
-        required=False,
-        allow_null=True,
-    )
-
-    class Meta:
-        model = SerializerUnboundedAmount
-        fields = (
-            "amount",
-            "spare",
-            "priced",
-            "rounded",
-        )
-
-
-_REQUIRES_UNBOUNDED_DECIMAL = pytest.mark.skipif(
-    django.VERSION < (6, 1),
-    reason="a DecimalField without max_digits is read back from Django 6.1",
-)
-
-
-def _write_amount_via_serializer(
-    operation: str,
-    data: dict[str, object],
-    pk: object = None,
-) -> object:
-    """Run the serializer flavor's ``operation`` with ``data``; its payload."""
-
-    class SerializerUnboundedAmountT(DjangoType):
-        class Meta:
-            model = SerializerUnboundedAmount
-            fields = (
-                "id",
-                "amount",
-                "spare",
-                "priced",
-            )
-            primary = True
-
-    class CreateAmount(SerializerMutation):
-        class Meta:
-            serializer_class = UnboundedAmountSerializer
-            operation = "create"
-            permission_classes = [AllowAll]
-
-    class UpdateAmount(SerializerMutation):
-        class Meta:
-            serializer_class = UnboundedAmountSerializer
-            operation = "update"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_amount = DjangoMutationField(CreateAmount)
-        update_amount = DjangoMutationField(UpdateAmount)
-
-    finalize_django_types()
-    del SerializerUnboundedAmountT
-    selection = "{ result { amount } errors { field messages codes } }"
-    if operation == "create":
-        document = (
-            "mutation($d: UnboundedAmountSerializerInput!) "
-            f"{{ createAmount(data: $d) {selection} }}"
-        )
-        variables: dict[str, object] = {"d": data}
-    else:
-        document = (
-            "mutation($id: ID!, $d: UnboundedAmountSerializerPartialInput!) "
-            f"{{ updateAmount(id: $id, data: $d) {selection} }}"
-        )
-        variables = {"id": str(pk), "d": data}
-    request = HttpRequest()
-    request.user = User(username="u")
-    result = DjangoSchema(query=PingQuery, mutation=Mutation).execute_sync(
-        document,
-        variable_values=variables,
-        context_value=SimpleNamespace(request=request),
-    )
-    assert result.errors is None, result.errors
-    assert is_object_dict(result.data), result.data
-    return result.data[f"{operation}Amount"]
-
-
-def _stored_serializer_amounts() -> list[tuple[object, ...]]:
-    """Every ``SerializerUnboundedAmount`` row's three decimals."""
-    return list(
-        SerializerUnboundedAmount.objects.order_by("pk").values_list("amount", "spare", "priced"),
-    )
-
-
-@_REQUIRES_UNBOUNDED_DECIMAL
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(("column", "wire"), PAST_NUMERIC)
-def test_serializer_write_refuses_a_decimal_past_postgresql_numeric(
-    operation: str,
-    column: str,
-    wire: str,
-) -> None:
-    """A decimal the serializer validates but PostgreSQL cannot bind is the field's error.
-
-    ``is_valid()`` passes it (a declared ``DecimalField`` without ``max_digits`` holds no
-    digits and runs no model validator) and PostgreSQL's ``numeric_in`` refuses it at the
-    save, a ``DataError`` no save mapper owns. The serializer flavor answers the field's
-    ``invalid`` error before any write instead, with nothing written.
-    """
-    with numeric_refusing_postgresql(SerializerUnboundedAmount):
-        pk = (
-            saved_pk(SerializerUnboundedAmount.objects.create(amount=decimal.Decimal(7)))
-            if operation == "update"
-            else None
-        )
-        before = _stored_serializer_amounts()
-        payload = _write_amount_via_serializer(operation, {"amount": "7", column: wire}, pk)
-
-        assert payload == {
-            "result": None,
-            "errors": [
-                {
-                    "field": column,
-                    "messages": ["Enter a value the database can represent."],
-                    "codes": ["invalid"],
-                },
-            ],
-        }
-        assert _stored_serializer_amounts() == before
-
-
-@_REQUIRES_UNBOUNDED_DECIMAL
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize("column", ["amount", "spare", "priced"])
-def test_serializer_write_stores_a_decimal_within_postgresql_numeric(
-    operation: str,
-    column: str,
-) -> None:
-    """A decimal PostgreSQL's ``numeric`` holds is written through the same stand-in."""
-    with numeric_refusing_postgresql(SerializerUnboundedAmount):
-        pk = (
-            saved_pk(SerializerUnboundedAmount.objects.create(amount=decimal.Decimal(7)))
-            if operation == "update"
-            else None
-        )
-        payload = _write_amount_via_serializer(operation, {"amount": "7", column: "12.5"}, pk)
-
-        assert is_object_dict(payload), payload
-        assert payload["errors"] == []
-        stored = read_attr(SerializerUnboundedAmount.objects.get(), column)
-        assert stored == decimal.Decimal("12.5")
-
-
-_ROUNDED_TO_ZERO = [
-    pytest.param("1e-1000000", id="tiny-exponent"),
-    pytest.param("0." + "0" * 16383 + "5", id="16384-fraction-digits"),
-]
-
-
-@_REQUIRES_UNBOUNDED_DECIMAL
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize("wire", _ROUNDED_TO_ZERO)
-def test_serializer_write_holds_the_decimal_its_column_to_python_gives(
-    operation: str,
-    wire: str,
-) -> None:
-    """A validated decimal the column's ``to_python`` rounds to a cent ``numeric`` holds is stored.
-
-    DRF hands the spelling as sent to the save, which binds the value ``to_python`` gives
-    (``0.00``), so the write stores it rather than refusing the spelling.
-    """
-    with numeric_refusing_postgresql(SerializerUnboundedAmount):
-        pk = (
-            saved_pk(SerializerUnboundedAmount.objects.create(amount=decimal.Decimal(7)))
-            if operation == "update"
-            else None
-        )
-        payload = _write_amount_via_serializer(operation, {"amount": "7", "rounded": wire}, pk)
-
-        assert is_object_dict(payload), payload
-        assert payload["errors"] == []
-        assert SerializerUnboundedAmount.objects.get().rounded == decimal.Decimal(0)
 
 
 @pytest.mark.parametrize(

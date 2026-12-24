@@ -680,19 +680,6 @@ def model_tables(*models: type[Model]) -> Generator[None]:
                 editor.delete_model(model)
 
 
-#: A column of an unbounded-amount model and a spelling its form, serializer and validator pass
-#: that ``numeric`` refuses: past the integer digits, the fraction digits, or a zero's written
-#: exponent.
-PAST_NUMERIC = [
-    pytest.param("amount", "1e1000000", id="huge-exponent"),
-    pytest.param("amount", "-1e1000000", id="negative-huge-exponent"),
-    pytest.param("amount", "1e-1000000", id="tiny-exponent"),
-    pytest.param("amount", "1E+131072", id="131073-integer-digits"),
-    pytest.param("amount", "0E-16384", id="zero-16384-fraction-digits"),
-    pytest.param("spare", "1e1000000", id="nullable-huge-exponent"),
-    pytest.param("priced", "0E+1073741824", id="bounded-zero-past-exponent-limit"),
-]
-
 #: The JSON value an update omitting ``payload`` starts from, and keeps.
 STORED_JSON = [
     pytest.param({"k": "v"}, id="object"),

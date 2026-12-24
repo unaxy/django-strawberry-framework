@@ -21,14 +21,12 @@ The shipped form surfaces are exercised by ``test_products_api.py``,
 ``test_uploads_api.py`` under ``examples/fakeshop/test_query/``.
 
 Also kept here because fakeshop has no column or form for them: a field that is no
-model-choice field over a relation column, handed the row's key sent or omitted; and a
-decimal past PostgreSQL ``numeric``'s format in a column with no ``max_digits`` (which
-fakeshop cannot declare on the Django floor), written through an alias that reads as
-PostgreSQL. A value the write alias cannot store is refused before model validation inside
-``is_valid()`` converts or binds it: a ``clean_<field>``'s value beside a form error
-collected before it, and a bounded decimal past ``numeric``'s format under a two-field and a
-conditional ``UniqueConstraint`` and ``unique_together`` (fakeshop's live row runs on
-SQLite). What a consumer's validation overrides and form hooks do to a write lives in
+model-choice field over a relation column, handed the row's key sent or omitted. A value the
+write alias cannot store is refused before model validation inside ``is_valid()`` converts
+or binds it: a ``clean_<field>``'s value beside a form error collected before it. A decimal
+the database cannot hold lives in
+``examples/fakeshop/test_query/test_decimal_writes_api.py``. What a consumer's validation
+overrides and form hooks do to a write lives in
 ``examples/fakeshop/test_query/test_form_update_hooks_api.py``. An exception ``is_valid()``
 raises propagates: a form ``clean()``'s own ``OverflowError``, any other exception and a
 plain form's.
@@ -38,7 +36,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import decimal
 import itertools
 from collections.abc import Callable, Generator, Iterator
 from enum import Enum
@@ -47,7 +44,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, TypeAlias
 from urllib.parse import urlencode
 
-import django
 import pytest
 import strawberry
 from apps.glossary import models as glossary_models
@@ -108,36 +104,25 @@ from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
     NULL_IS_PRIVATE_ERROR,
-    PAST_NUMERIC,
     TEST_ASYNC_RECOURSE,
     AllowAll,
     PingQuery,
     async_identity_hook,
-    is_object_dict,
     json_at,
     model_tables,
     png_bytes,
     saved_pk,
 )
 from tests._info import make_info, unread_info
-from tests._postgresql_stand_in import numeric_refusing_postgresql
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
-    from typing import TypeVar
 
     from django.forms.utils import _FilesT
 
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Bool: TypeAlias = models.BooleanField[bool, bool]
-    _Int: TypeAlias = models.IntegerField[float | int | str, int]
     _Text: TypeAlias = models.TextField[str, str]
-    _Amount: TypeAlias = models.DecimalField[
-        str | float | decimal.Decimal,
-        decimal.Decimal,
-    ]
-    _M = TypeVar("_M", bound=models.Model)
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -4128,195 +4113,6 @@ def test_update_sending_a_disabled_text_field_keeps_its_stored_value(stored: str
     ) == [(stored, True)]
 
 
-class FormUnboundedAmount(models.Model):
-    """Decimal columns a ``ModelForm`` can carry past PostgreSQL ``numeric``'s format.
-
-    ``amount`` and the nullable ``spare`` have no ``max_digits`` (Django's unconstrained
-    ``numeric``, from 6.1), so neither their ``forms.DecimalField`` nor their
-    ``DecimalValidator`` holds any digits; ``priced`` is bounded, and its validator counts
-    no digit for a zero's positive exponent.
-    """
-
-    amount: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
-        models.DecimalField(max_digits=None, decimal_places=None)
-    )
-    spare: models.DecimalField[
-        str | float | decimal.Decimal | None,
-        decimal.Decimal | None,
-    ] = models.DecimalField(max_digits=None, decimal_places=None, null=True, blank=True)
-    priced: models.DecimalField[
-        str | float | decimal.Decimal | None,
-        decimal.Decimal | None,
-    ] = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "forms_unbounded_amount"
-
-
-class UnboundedAmountForm(forms.ModelForm[FormUnboundedAmount]):
-    """The ``ModelForm`` Django builds for every column."""
-
-    class Meta:
-        model = FormUnboundedAmount
-        fields = ("amount", "spare", "priced")
-
-
-class DeclaredUnboundedAmountForm(forms.ModelForm[FormUnboundedAmount]):
-    """A ``ModelForm`` declaring a ``forms.DecimalField`` without ``max_digits`` for each column."""
-
-    amount = forms.DecimalField(max_digits=None, decimal_places=None)
-    spare = forms.DecimalField(max_digits=None, decimal_places=None, required=False)
-    priced = forms.DecimalField(max_digits=None, decimal_places=None, required=False)
-
-    class Meta:
-        model = FormUnboundedAmount
-        fields = ("amount", "spare", "priced")
-
-
-_AMOUNT_FORMS = [
-    pytest.param(UnboundedAmountForm, id="auto"),
-    pytest.param(DeclaredUnboundedAmountForm, id="declared"),
-]
-
-_REQUIRES_UNBOUNDED_DECIMAL = pytest.mark.skipif(
-    django.VERSION < (6, 1),
-    reason="a DecimalField without max_digits is read back from Django 6.1",
-)
-
-
-def _write_amount_via_form(
-    amount_form: type[forms.ModelForm[FormUnboundedAmount]],
-    operation: str,
-    data: dict[str, object],
-    pk: object = None,
-) -> object:
-    """Run ``amount_form``'s ``operation`` with ``data``; its payload."""
-
-    class FormUnboundedAmountT(DjangoType):
-        class Meta:
-            model = FormUnboundedAmount
-            fields = (
-                "id",
-                "amount",
-                "spare",
-                "priced",
-            )
-            primary = True
-
-    class CreateAmount(DjangoModelFormMutation):
-        class Meta:
-            form_class = amount_form
-            operation = "create"
-            permission_classes = [AllowAll]
-
-    class UpdateAmount(DjangoModelFormMutation):
-        class Meta:
-            form_class = amount_form
-            operation = "update"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_amount = DjangoMutationField(CreateAmount)
-        update_amount = DjangoMutationField(UpdateAmount)
-
-    finalize_django_types()
-    del FormUnboundedAmountT
-    selection = "{ result { amount } errors { field messages codes } }"
-    if operation == "create":
-        document = (
-            f"mutation($d: {amount_form.__name__}Input!) {{ createAmount(data: $d) {selection} }}"
-        )
-        variables: dict[str, object] = {"d": data}
-    else:
-        document = (
-            f"mutation($id: ID!, $d: {amount_form.__name__}PartialInput!) "
-            f"{{ updateAmount(id: $id, data: $d) {selection} }}"
-        )
-        variables = {"id": str(pk), "d": data}
-    result = _schema(Mutation).execute_sync(document, variable_values=variables)
-    assert result.errors is None, result.errors
-    assert is_object_dict(result.data), result.data
-    return result.data[f"{operation}Amount"]
-
-
-def _stored_form_amounts() -> list[tuple[object, ...]]:
-    """Every ``FormUnboundedAmount`` row's three decimals."""
-    return list(
-        FormUnboundedAmount.objects.order_by("pk").values_list("amount", "spare", "priced"),
-    )
-
-
-@_REQUIRES_UNBOUNDED_DECIMAL
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize("form_class", _AMOUNT_FORMS)
-@pytest.mark.parametrize(("column", "wire"), PAST_NUMERIC)
-def test_modelform_write_refuses_a_decimal_past_postgresql_numeric(
-    operation: str,
-    form_class: type[forms.ModelForm[FormUnboundedAmount]],
-    column: str,
-    wire: str,
-) -> None:
-    """A decimal the valid form holds but PostgreSQL cannot bind is the field's error.
-
-    ``is_valid()`` passes it and PostgreSQL's ``numeric_in`` refuses it at the save, a
-    ``DataError`` no save mapper owns. The form flavor answers the field's ``invalid``
-    error before the save instead, with nothing written.
-    """
-    with numeric_refusing_postgresql(FormUnboundedAmount):
-        pk = (
-            saved_pk(FormUnboundedAmount.objects.create(amount=decimal.Decimal(7)))
-            if operation == "update"
-            else None
-        )
-        before = _stored_form_amounts()
-        payload = _write_amount_via_form(form_class, operation, {"amount": "7", column: wire}, pk)
-
-        assert payload == {
-            "result": None,
-            "errors": [
-                {
-                    "field": column,
-                    "messages": ["Enter a value the database can represent."],
-                    "codes": ["invalid"],
-                },
-            ],
-        }
-        assert _stored_form_amounts() == before
-
-
-@_REQUIRES_UNBOUNDED_DECIMAL
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize("form_class", _AMOUNT_FORMS)
-@pytest.mark.parametrize("column", ["amount", "spare", "priced"])
-def test_modelform_write_stores_a_decimal_within_postgresql_numeric(
-    operation: str,
-    form_class: type[forms.ModelForm[FormUnboundedAmount]],
-    column: str,
-) -> None:
-    """A decimal PostgreSQL's ``numeric`` holds is written through the same stand-in."""
-    with numeric_refusing_postgresql(FormUnboundedAmount):
-        pk = (
-            saved_pk(FormUnboundedAmount.objects.create(amount=decimal.Decimal(7)))
-            if operation == "update"
-            else None
-        )
-        payload = _write_amount_via_form(
-            form_class,
-            operation,
-            {"amount": "7", column: "12.5"},
-            pk,
-        )
-
-        assert is_object_dict(payload), payload
-        assert payload["errors"] == []
-        assert read_attr(FormUnboundedAmount.objects.get(), column) == decimal.Decimal("12.5")
-
-
 # ---------------------------------------------------------------------------
 # A value refused before model validation inside ``is_valid()`` converts or binds it
 # (``_unstorable_values_kept_from_checks``), and exceptions ``is_valid()`` raises
@@ -4497,212 +4293,6 @@ def test_an_overflow_inside_a_plain_form_s_is_valid_propagates() -> None:
             instance=None,
             specs=Submit._input_field_specs,
         )
-
-
-class _UniqueAmountColumns(models.Model):
-    """A bounded ``amount`` beside the ``other`` and ``flag`` a uniqueness rule reads."""
-
-    amount: _Amount = models.DecimalField(max_digits=20, decimal_places=4)
-    other: _Int = models.IntegerField(default=0)
-    flag: _Bool = models.BooleanField(default=True)
-
-    class Meta:
-        abstract = True
-
-
-class _PairUniqueAmount(_UniqueAmountColumns):
-    """``amount`` unique together with ``other`` through a two-field ``UniqueConstraint``."""
-
-    class Meta(_UniqueAmountColumns.Meta):
-        app_label = "products"
-        managed = False
-        db_table = "forms_pair_unique_amount"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("amount", "other"),
-                name="forms_pair_unique_amount_key",
-            ),
-        )
-
-
-class _ConditionalUniqueAmount(_UniqueAmountColumns):
-    """``amount`` unique among the ``flag`` rows through a conditional ``UniqueConstraint``."""
-
-    class Meta(_UniqueAmountColumns.Meta):
-        app_label = "products"
-        managed = False
-        db_table = "forms_conditional_unique_amount"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("amount",),
-                condition=models.Q(flag=True),
-                name="forms_conditional_unique_amount_key",
-            ),
-        )
-
-
-class _TogetherUniqueAmount(_UniqueAmountColumns):
-    """``amount`` unique together with ``other`` through ``unique_together``."""
-
-    class Meta(_UniqueAmountColumns.Meta):
-        app_label = "products"
-        managed = False
-        db_table = "forms_together_unique_amount"
-        unique_together = (("amount", "other"),)
-
-
-class _PairUniqueAmountForm(forms.ModelForm[_PairUniqueAmount]):
-    class Meta:
-        model = _PairUniqueAmount
-        fields = ("amount", "other", "flag")
-
-
-class _ConditionalUniqueAmountForm(forms.ModelForm[_ConditionalUniqueAmount]):
-    class Meta:
-        model = _ConditionalUniqueAmount
-        fields = ("amount", "other", "flag")
-
-
-class _TogetherUniqueAmountForm(forms.ModelForm[_TogetherUniqueAmount]):
-    class Meta:
-        model = _TogetherUniqueAmount
-        fields = ("amount", "other", "flag")
-
-
-#: Each uniqueness shape over ``amount``: its model and the ``ModelForm`` writing it.
-_UNIQUE_AMOUNT_SHAPES = [
-    pytest.param(_PairUniqueAmount, _PairUniqueAmountForm, id="two-field-constraint"),
-    pytest.param(
-        _ConditionalUniqueAmount,
-        _ConditionalUniqueAmountForm,
-        id="conditional-constraint",
-    ),
-    pytest.param(_TogetherUniqueAmount, _TogetherUniqueAmountForm, id="unique-together"),
-]
-
-
-def _write_via_form(
-    model_class: type[_M],
-    writing_form: type[forms.ModelForm[_M]],
-    data: dict[str, object],
-    pk: object = None,
-) -> object:
-    """Run ``writing_form``'s create (``pk`` ``None``) or update of ``pk``; its payload."""
-
-    class RowT(DjangoType):
-        class Meta:
-            model = model_class
-            fields = ("id",)
-            primary = True
-
-    class WriteRow(DjangoModelFormMutation):
-        class Meta:
-            form_class = writing_form
-            operation = "create" if pk is None else "update"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        write_row = DjangoMutationField(WriteRow)
-
-    finalize_django_types()
-    del RowT
-    selection = "{ result { id } errors { field messages codes } }"
-    if pk is None:
-        document = (
-            f"mutation($d: {writing_form.__name__}Input!) {{ writeRow(data: $d) {selection} }}"
-        )
-        variables: dict[str, object] = {"d": data}
-    else:
-        document = (
-            f"mutation($id: ID!, $d: {writing_form.__name__}PartialInput!) "
-            f"{{ writeRow(id: $id, data: $d) {selection} }}"
-        )
-        variables = {"id": str(pk), "d": data}
-    result = _schema(Mutation).execute_sync(document, variable_values=variables)
-    assert result.errors is None, result.errors
-    return json_at(result.data, "writeRow")
-
-
-def _unstorable_payload(field: str) -> dict[str, object]:
-    """The payload refusing ``field`` with its ``invalid`` storability error."""
-    return {
-        "result": None,
-        "errors": [
-            {
-                "field": field,
-                "messages": ["Enter a value the database can represent."],
-                "codes": ["invalid"],
-            },
-        ],
-    }
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(("model_class", "form_class"), _UNIQUE_AMOUNT_SHAPES)
-def test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check(
-    operation: str,
-    model_class: type[models.Model],
-    form_class: type[forms.ModelForm[models.Model]],
-) -> None:
-    """A decimal ``numeric`` refuses is ``amount``'s error before a uniqueness check binds it.
-
-    ``amount``'s bounded ``DecimalValidator`` counts no digit for a zero's positive exponent,
-    so the form is valid while PostgreSQL refuses the bind: the uniqueness check inside
-    ``is_valid()`` would raise its ``DataError`` (a two-field ``UniqueConstraint``,
-    ``unique_together``) or read it as a violation, the ``"__all__"`` answer (a conditional
-    ``UniqueConstraint``). The form answers ``amount``'s ``invalid`` error instead, with
-    nothing written. Two guards in ``_unstorable_values_kept_from_checks`` hold it in series:
-    the refused column is added as the form's error, which Django's own validation
-    exclusions then leave out of the check, and it joins the ``exclude`` each check is
-    handed. A decimal ``numeric`` holds is written
-    (``test_decimal_postgresql_numeric_holds_is_written_through_its_uniqueness_check``).
-    """
-    with numeric_refusing_postgresql(model_class):
-        pk = (
-            saved_pk(model_class._default_manager.create(amount=decimal.Decimal(7), other=1))
-            if operation == "update"
-            else None
-        )
-        before = list(model_class._default_manager.values_list("amount", flat=True))
-        payload = _write_via_form(
-            model_class,
-            form_class,
-            {"amount": "0E+1073741824", "other": 1, "flag": True},
-            pk,
-        )
-        amounts = list(model_class._default_manager.values_list("amount", flat=True))
-
-    assert payload == _unstorable_payload("amount")
-    assert amounts == before
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(("model_class", "form_class"), _UNIQUE_AMOUNT_SHAPES)
-def test_decimal_postgresql_numeric_holds_is_written_through_its_uniqueness_check(
-    operation: str,
-    model_class: type[models.Model],
-    form_class: type[forms.ModelForm[models.Model]],
-) -> None:
-    """A decimal PostgreSQL's ``numeric`` holds passes the uniqueness check and is written."""
-    with numeric_refusing_postgresql(model_class):
-        pk = (
-            saved_pk(model_class._default_manager.create(amount=decimal.Decimal(7), other=1))
-            if operation == "update"
-            else None
-        )
-        payload = _write_via_form(
-            model_class,
-            form_class,
-            {"amount": "12.5", "other": 1, "flag": True},
-            pk,
-        )
-        amounts = list(model_class._default_manager.values_list("amount", flat=True))
-
-    assert json_at(payload, "errors") == []
-    assert amounts == [decimal.Decimal("12.5")]
 
 
 # ---------------------------------------------------------------------------

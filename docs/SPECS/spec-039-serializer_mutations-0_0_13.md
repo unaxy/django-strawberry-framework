@@ -3325,16 +3325,18 @@ same transport, different app.
     variants through live HTTP. Its sharded sibling
     `examples/fakeshop/test_query/test_serializer_validator_bind_sharded_api.py`
     proves conditional create, update and nested validation use the pinned alias.
+    A serializer declaring `DecimalField(max_digits=None, decimal_places=None)` answers a
+    decimal past `numeric`'s format over a column with no `max_digits`, non-null and
+    nullable, on PostgreSQL
+    (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_digitless_decimal_past_postgresql_numeric_is_the_field_error`),
+    and one a bounded column cannot hold, on either database
+    (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_bounded_decimal_a_digitless_field_passes_is_the_field_error`),
+    with the field's `invalid` error and nothing written, on create and update; a decimal
+    the database holds is written
+    (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_digitless_decimal_the_database_holds_is_written`),
+    and so is one the column's `to_python` makes storable
+    (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_write_stores_the_decimal_the_columns_to_python_gives`).
 - **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
-  - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`
-    — on an alias that reads as PostgreSQL and refuses what `numeric` refuses
-    (`tests/_postgresql_stand_in.py::numeric_refusing_postgresql`), a serializer
-    declaring `DecimalField(max_digits=None, decimal_places=None)` answers a decimal past
-    `numeric`'s format over a column with no `max_digits`, non-null and nullable, and a
-    zero past the exponent limit over a bounded column, with the field's `invalid` error
-    and nothing written, on create and update;
-    `tests/rest_framework/test_resolvers.py::test_serializer_write_stores_a_decimal_within_postgresql_numeric`
-    writes a decimal `numeric` holds through the same alias.
   - `tests/utils/test_query_bind.py` holds the PostgreSQL integer rules on a
     stand-in alias: a server-bound typed integer to its wrapper's signed width, an
     integer array's explicit cast to its element's signed cast type, and a list parameter

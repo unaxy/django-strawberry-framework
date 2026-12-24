@@ -3026,16 +3026,16 @@ behavior reachable through `/graphql/`, package tests own internals.
   `createItemViaForm` / `updateItemViaForm` (`Item.description` is a `blank=True,
   null=False` text column) returns the `description` / `null` envelope `createItem` /
   `updateItem` return, with no row written and the stored description unchanged.
+  **A decimal the database cannot hold** — on PostgreSQL the auto-built `ModelForm` and
+  one declaring `forms.DecimalField(max_digits=None)` answer a decimal past `numeric`'s
+  format in a column with no `max_digits`, non-null and nullable, with the field's
+  `invalid` error and nothing written, on create and update
+  (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_digitless_decimal_past_postgresql_numeric_is_the_field_error`),
+  as the declared field answers one a bounded column cannot hold on either database
+  (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_bounded_decimal_a_digitless_field_passes_is_the_field_error`);
+  a decimal the database holds is written
+  (`examples/fakeshop/test_query/test_decimal_writes_api.py::test_digitless_decimal_the_database_holds_is_written`).
 - **Package-internal** ([`tests/forms/`][test-forms]):
-  - `tests/forms/test_resolvers.py::test_modelform_write_refuses_a_decimal_past_postgresql_numeric`
-    — on an alias that reads as PostgreSQL and refuses what `numeric` refuses
-    (`tests/_postgresql_stand_in.py::numeric_refusing_postgresql`), the auto-built
-    `ModelForm` and one declaring `forms.DecimalField(max_digits=None)` answer a decimal
-    past `numeric`'s format in a column with no `max_digits`, non-null and nullable, and
-    a zero past the exponent limit in a bounded column, with the field's `invalid` error
-    and nothing written, on create and update;
-    `tests/forms/test_resolvers.py::test_modelform_write_stores_a_decimal_within_postgresql_numeric`
-    writes a decimal `numeric` holds through the same alias.
   - `test_converter.py` — each supported scalar form-field class → annotation +
     required-ness; the relation `kind` of a `ModelChoiceField` /
     `ModelMultipleChoiceField` and the `file` kind of a `forms.FileField` and of a field
@@ -3503,17 +3503,16 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_on_an_in_range_datetime_writes_it`);
     a value refused before model validation inside `is_valid()` converts or binds it: a
-    `clean_<field>`'s beside a form error, a bounded decimal past `numeric` under a
-    two-field and a conditional `UniqueConstraint` and `unique_together` through the
-    PostgreSQL stand-in, a model's own `clean_fields` / `validate_unique` /
-    `validate_constraints` each run once with the refused column excluded, a
-    `validate_unique` a `get_form` hook sets on the instance run and kept, a form
+    `clean_<field>`'s beside a form error, a bounded decimal the database cannot hold
+    under a two-field `UniqueConstraint` and `unique_together`, a model's own
+    `clean_fields` / `validate_unique` / `validate_constraints` each run once with the
+    refused column excluded, a `validate_unique` a `get_form` hook sets on the instance run and kept, a form
     `clean()` skipping `super().clean()`, a disabled field's kept column sent or omitted
     and a refused column the form declares no field for answered after `is_valid()`
     (`tests/forms/test_resolvers.py::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
     `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
-    `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
+    `examples/fakeshop/test_query/test_decimal_writes_api.py::test_form_decimal_the_database_cannot_hold_is_refused_before_its_uniqueness_check`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_over_a_unique_column_is_stored_as_null`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_beside_a_row_holding_null_fails_the_uniqueness_null_fails`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_fails_the_check_constraint_null_fails`,

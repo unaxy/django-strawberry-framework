@@ -774,6 +774,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_debug_extension_api.py   # Live GraphQL HTTP tests for the ``DjangoDebugExtension`` request-visible contract.
 ├── test_debug_toolbar_api.py     # Live HTTP tests for ``DebugToolbarMiddleware`` across GraphQL, panel, and pass-through routes.
 ├── test_decimal_column_name_readback_api.py  # Live model, ModelForm and serializer writes through SQLite column-name conversion.
+├── test_decimal_writes_api.py    # Live HTTP tests for a decimal the database cannot hold, sent through every write flavor.
 ├── test_declared_key_forms_api.py  # Native key filters publish their stored-column scalar and validate raw key bounds over HTTP.
 ├── test_declared_key_primitives_api.py  # Declared key primitives compare the real column stored by scalar and relation-valued keys.
 ├── test_declared_temporal_bindability_api.py  # Declared temporal filters and resolver annotations use the real database's bind boundary.

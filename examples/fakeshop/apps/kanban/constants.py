@@ -170,6 +170,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_debug_extension_api.py",
     "examples/fakeshop/test_query/test_debug_toolbar_api.py",
     "examples/fakeshop/test_query/test_decimal_column_name_readback_api.py",
+    "examples/fakeshop/test_query/test_decimal_writes_api.py",
     "examples/fakeshop/test_query/test_declared_key_forms_api.py",
     "examples/fakeshop/test_query/test_declared_key_primitives_api.py",
     "examples/fakeshop/test_query/test_declared_temporal_bindability_api.py",
