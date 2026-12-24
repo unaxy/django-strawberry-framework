@@ -119,7 +119,7 @@ package lines together. The only migration left is Slice 3's.
         `uv.lock`.
   - [ ] Live and package tests, and the doc sentences.
 - [ ] **Slice 5 — Verification, card amendments, docs fold-in, card wrap (no version cut)**
-  - [ ] Verify the rows on cards `073` and `055`, amend the five card rows and
+  - [ ] Verify the rows on cards `073` and `055`, amend the seven card rows and
         add card `055`'s row
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
   - [ ] Verify the version reads `0.0.15` and move nothing.
@@ -616,7 +616,7 @@ Slice 5 edits the board in the kanban DB, never in the rendered files.
 **Add to card `055`** one row: its `CHANGELOG.md` entry names the new SDL
 descriptions, `help_text` on every generated output and input field.
 
-**Amend these five `CardItem` rows** of this card, whose words are false for
+**Amend these seven `CardItem` rows** of this card, whose words are false for
 what ships. The other rows stay.
 
 - **1475** (scope). Everything before "Fail-loud is package doctrine" becomes:
@@ -641,6 +641,13 @@ what ships. The other rows stay.
   > when either the field or its `output_field` declares `null`, and exclude
   > the column from generated write inputs since it is database-computed.
 
+- **1477** (scope) becomes:
+
+  > Model `help_text` as the SDL field description: always on, with no
+  > setting, on every generated output and input field. An explicit
+  > consumer-declared description wins, and an annotation-only override
+  > publishes none.
+
 - **1481** (DoD) becomes:
 
   > A `through=` M2M with required extra columns fails before any request, on
@@ -662,6 +669,10 @@ what ships. The other rows stay.
   > `examples/fakeshop/test_query/test_mutation_error_keys_api.py` pins a
   > multi-word snake_case field live on the model, `ModelForm`, plain form,
   > serializer and `register` flavors.
+
+- **1504** (note) becomes:
+
+  > `docs/spec-052-parity_gap_closure-0_0_15.md` is the card's spec of record.
 
 ## Implementation plan
 
@@ -752,14 +763,21 @@ the live schema cannot show, such as a refusal that stops it from loading.
 - **Slice 5**, in this order, since `import_spec_terms` reads only Done cards:
   1. add the glossary DB rows, one each for the through guard,
      `GeneratedField`, `help_text` descriptions and `choices_enum` reuse, and
-     append each new anchor to this spec's `-terms.csv` with a link here;
+     append each new anchor to this spec's `-terms.csv` with a link here; in
+     the "Choice enum generation" row's body, say that a declared
+     `choices_enum` is reused, that a blank text column that reads `""` back as
+     `None` gets no `BLANK`, and that a serializer's `""` over a nullable such
+     column is accepted and stored as null;
   2. link one term from that CSV to the card (one `CardGlossaryTerm`), since
      a card with no linked term cannot be saved as Done
      (`docs/builder/worker-0.md` "Procedure" has the mechanics);
   3. flip the card to Done;
   4. run `manage.py import_spec_terms`, which writes the full set of links;
   5. regenerate `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` and
-     `KANBAN.html`.
+     `KANBAN.html`;
+  6. in `TODAY.md` row 7, remove the "three small parity gaps open" clause and
+     the parity-gap closure link, with its link definition if unused, and drop
+     "parity-gap closure" from the "Release and acceptance work" paragraph.
 
 ## Risks and open questions
 
@@ -787,7 +805,7 @@ the live schema cannot show, such as a refusal that stops it from loading.
 - [ ] Slice 4: a declared `choices_enum` is the one enum published, and the
       absence of `django-choices-field` changes nothing.
 - [ ] Items 5 and 6: their tests are green in CI.
-- [ ] Slice 5: the five card rows are amended, card `055`'s row is added, and
+- [ ] Slice 5: the seven card rows are amended, card `055`'s row is added, and
       the rows on cards `073` and `055` are confirmed.
 - [ ] Docs folded in, the card flipped Done, `import_spec_terms --check` green,
       and the glossary and board regenerated.
