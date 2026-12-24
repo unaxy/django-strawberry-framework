@@ -657,7 +657,8 @@ def _declare_relation_shapes_type(
             ("id", "name", "items"),
             {"name": "both"},
             True,
-            "names non-relation field 'name'",
+            "names non-relation field 'name'; only many-side relations (reverse FK, "
+            "forward/reverse M2M, GenericRelation) can take a connection shape.",
             id="non-relation-field",
         ),
         pytest.param(
@@ -665,7 +666,9 @@ def _declare_relation_shapes_type(
             ("id", "name", "category"),
             {"category": "both"},
             True,
-            "names single-valued relation 'category' (forward FK / OneToOne)",
+            "names single-valued relation 'category' (forward FK / OneToOne); there is nothing "
+            "to paginate. Only many-side relations (reverse FK, forward/reverse M2M, "
+            "GenericRelation) can take a connection shape.",
             id="single-valued-relation",
         ),
         pytest.param(

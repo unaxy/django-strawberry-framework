@@ -1776,8 +1776,8 @@ def _validate_relation_shape_targets(
         if not selected_by_name[name].is_relation:
             raise ConfigurationError(
                 f"{model.__name__}.Meta.relation_shapes names non-relation field {name!r}; "
-                "only many-side relations (reverse FK, forward/reverse M2M) can take a "
-                "connection shape.",
+                "only many-side relations (reverse FK, forward/reverse M2M, GenericRelation) "
+                "can take a connection shape.",
             )
         if not field_map[name].is_many_side:
             kind = field_map[name].relation_kind
@@ -1791,8 +1791,8 @@ def _validate_relation_shape_targets(
                 shape = "forward ForeignObject"
             raise ConfigurationError(
                 f"{model.__name__}.Meta.relation_shapes names single-valued relation {name!r} "
-                f"({shape}); there is nothing to paginate. Only many-side "
-                "relations (reverse FK, forward/reverse M2M) can take a connection shape.",
+                f"({shape}); there is nothing to paginate. Only many-side relations "
+                "(reverse FK, forward/reverse M2M, GenericRelation) can take a connection shape.",
             )
         if name in consumer_authored_fields:
             raise ConfigurationError(

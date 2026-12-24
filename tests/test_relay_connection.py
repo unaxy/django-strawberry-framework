@@ -311,6 +311,22 @@ def test_registry_clear_preserves_replacement_for_synthesized_connection() -> No
     assert vars(category_type)["items_connection"] is replacement
 
 
+def test_registry_clear_keeps_annotations_changed_after_finalization() -> None:
+    """Teardown touches the two entries the synthesis owns, on a class Phase 3 decorated.
+
+    The generated entry goes and the suppressed list entry returns, while an annotation
+    the consumer changed after finalization keeps the consumer's value.
+    """
+    item_type = _make_type("ItemType", Item, ("id", "name", "category"))
+    category_type = _make_type("CategoryType", Category, ("id", "name", "items"))
+    finalize_django_types()
+    consumer_name = object()
+    category_type.__annotations__["name"] = consumer_name
+    registry.clear()
+
+    assert category_type.__annotations__ == {"name": consumer_name, "items": list[item_type]}
+
+
 def test_relation_connection_teardown_restores_owned_annotations_in_place() -> None:
     """Teardown preserves the annotation-dict identity held by consumer tooling."""
     annotations: dict[str, object] = {"items": list[Item]}
@@ -335,8 +351,7 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
         field_obj=field_obj,
         relation_name="items",
         shape="both",
-        annotations=annotations,
-        annotations_snapshot={"items": list[Item]},
+        list_annotation=list[Item],
         list_resolver=object(),
     )
 
@@ -348,16 +363,11 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
 
 
 def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> None:
-    """Teardown applies the per-field inverse when the annotations dict was replaced.
+    """Teardown drops and restores its entries in the dict the class carries now.
 
-    On Python <= 3.13 Phase 3 (``strawberry.type`` processing,
-    ``strawberry.types.object_type._check_field_annotations``) REPLACES the
-    class's own ``__annotations__`` dict, so the synthesis-time identity no
-    longer matches even though no consumer touched the class. The teardown
-    must still drop the synthesized annotation and restore the suppressed
-    relation annotation into whatever dict is current.
+    That dict need not be the one the synthesis read: the synthesized annotation goes
+    and the suppressed relation annotation returns, in place.
     """
-    synthesis_time_annotations: dict[str, object] = {"items": list[Item]}
     replaced = {"name": str, "items_connection": object}
 
     field_obj = _synthesized_field()
@@ -380,8 +390,7 @@ def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> N
         field_obj=field_obj,
         relation_name="items",
         shape="connection",
-        annotations=synthesis_time_annotations,
-        annotations_snapshot={"name": str, "items": list[Item]},
+        list_annotation=list[Item],
         list_resolver=object(),
     )
 
@@ -394,8 +403,7 @@ def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> N
 
 
 def test_relation_connection_teardown_keeps_a_present_relation_annotation() -> None:
-    """The replaced-dict inverse never overwrites an already-present relation slot."""
-    synthesis_time_annotations: dict[str, object] = {"items": list[Item]}
+    """Teardown never overwrites an already-present relation annotation."""
     consumer_items = object()
     replaced = {"items": consumer_items, "items_connection": object}
 
@@ -419,8 +427,7 @@ def test_relation_connection_teardown_keeps_a_present_relation_annotation() -> N
         field_obj=field_obj,
         relation_name="items",
         shape="connection",
-        annotations=synthesis_time_annotations,
-        annotations_snapshot={"items": list[Item]},
+        list_annotation=list[Item],
         list_resolver=object(),
     )
 
@@ -454,8 +461,7 @@ def test_relation_connection_teardown_refuses_a_non_dict_annotations_entry() -> 
         field_obj=field_obj,
         relation_name="items",
         shape="both",
-        annotations={},
-        annotations_snapshot={},
+        list_annotation=list[Item],
         list_resolver=object(),
     )
 
