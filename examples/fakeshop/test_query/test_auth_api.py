@@ -13,7 +13,8 @@ Async colour of login/register uses a ``/graphql-async/`` mount in this module,
 and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
 request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount
 reports, as response headers, the actor ``request.user`` and ``request.auser()``
-answer once the operation is over.
+answer once the operation is over. ``SESSION_ENGINE`` naming this module serves its
+``SessionStore``, whose ``delete`` raises.
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
 ``login { node }`` is the ``OptimizerError`` on the wire; shipped ``UserType``
@@ -29,9 +30,10 @@ the fresh-account path; no test hand-rolls a ``User``.
 
 import json
 import logging
-from collections.abc import Callable, Mapping
-from functools import wraps
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Generator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial, wraps
+from typing import TYPE_CHECKING, NoReturn
 
 import pytest
 import strawberry
@@ -42,6 +44,7 @@ from config import schema as config_schema
 from django.contrib.auth import BACKEND_SESSION_KEY, SESSION_KEY
 from django.contrib.auth import signals as auth_signals
 from django.contrib.auth.models import Group, User
+from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import QuerySet
@@ -1612,6 +1615,78 @@ async def test_async_auth_signal_failure_leaves_both_actor_accessors_anonymous(
         (json_at(error, "message"), json_at(error, "path"))
         for error in json_list(payload, "errors")
     ] == [("auth-signal boom", [root])], payload
+    assert (user, async_user) == ("", "")
+
+
+class SessionStore(DBSessionStore):
+    """The database store with its ``delete`` failing: ``SESSION_ENGINE`` names this module."""
+
+    @override
+    def delete(self, session_key: str | None = None) -> NoReturn:
+        raise OSError("session delete failed")
+
+
+@contextmanager
+def _raising_receiver(signal: Signal) -> Generator[None]:
+    """Connect a receiver of ``signal`` that raises."""
+
+    def _boom(**_kwargs: object) -> None:
+        raise RuntimeError("auth-signal boom")
+
+    signal.connect(_boom)
+    try:
+        yield
+    finally:
+        signal.disconnect(_boom)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "query",
+        "root",
+        "receiver",
+        "message",
+    ),
+    [
+        pytest.param(
+            _LOGIN,
+            "login",
+            partial(_raising_receiver, auth_signals.user_logged_in),
+            "auth-signal boom",
+            id="login-cleanup",
+        ),
+        pytest.param(_LOGOUT, "logout", nullcontext, "session delete failed", id="logout"),
+    ],
+)
+async def test_async_session_delete_failure_leaves_both_actor_accessors_anonymous(
+    query: str,
+    root: str,
+    receiver: Callable[[], AbstractContextManager[object]],
+    message: str,
+) -> None:
+    """A store that cannot delete the session fails the operation, and no actor stays signed in.
+
+    The logout answers the store's own error. The login's cleanup after a raising receiver
+    deletes the session too, and that failure never replaces the receiver's.
+    """
+    await sync_to_async(create_users)(1)
+    client = AsyncClient()
+    await client.aforce_login(await User.objects.aget(username="staff_1"))
+
+    with override_settings(**_ERROR_POLICY_PASS_THROUGH, SESSION_ENGINE=__name__), receiver():
+        payload, user, async_user = await _actors_after(query, client)
+
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": message,
+                "locations": [{"line": 1, "column": query.index(root) + 1}],
+                "path": [root],
+            },
+        ],
+    }
     assert (user, async_user) == ("", "")
 
 

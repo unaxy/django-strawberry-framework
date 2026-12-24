@@ -1,7 +1,9 @@
 """Finalizer malformed-state boundaries and the sidecar family bind order.
 
-Live schema composition is ``examples/fakeshop/test_query/test_schema_composition_api.py``.
-This file keeps finalize-time diagnostics that never become a GraphQL response.
+This file keeps finalize-time diagnostics that never become a GraphQL response. The
+declarations its guard rows accept are served live in
+``examples/fakeshop/test_query/test_library_shapes_api.py``; live schema composition is
+``examples/fakeshop/test_query/test_schema_composition_api.py``.
 """
 
 from __future__ import annotations
@@ -11,14 +13,14 @@ from types import new_class
 
 import pytest
 import strawberry
-from apps.library.models import Book, Edition, Genre, Shelf
+from apps.library.models import Book, Genre, Shelf
 from apps.scalars.models import MediaSpecimen
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.exceptions import MissingReturnAnnotationError
 from strawberry.extensions import FieldExtension
 from strawberry.permission import BasePermission
-from strawberry.types.base import get_object_definition, has_object_definition
+from strawberry.types.base import has_object_definition
 from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
@@ -88,11 +90,6 @@ def _guarded_method() -> object:
     return strawberry.field(method, permission_classes=[_Denied])
 
 
-def _no_names() -> list[str]:
-    """Resolve to nothing."""
-    return []
-
-
 def _base(
     field: object,
     *bases: type[object],
@@ -119,14 +116,6 @@ def _book_type(
         (*bases, DjangoType),
         exec_body=lambda body: body.update({"Meta": meta, **namespace}),
     )
-
-
-def _published(type_cls: type[object]) -> dict[str, StrawberryField]:
-    """Finalize, and return the fields ``type_cls`` publishes by Python name."""
-    finalize_django_types()
-    return {
-        field.python_name: field for field in get_object_definition(type_cls, strict=True).fields
-    }
 
 
 @pytest.mark.parametrize(
@@ -203,43 +192,6 @@ def test_a_type_annotation_alone_does_not_take_over_a_guarded_relation() -> None
         finalize_django_types()
 
 
-@pytest.mark.parametrize(
-    "nearer",
-    [lambda: object_result(strawberry.field), lambda: None],
-    ids=["field", "none"],
-)
-def test_a_nearer_base_replaces_a_farther_guarded_field(nearer: Callable[[], object]) -> None:
-    """The nearest base decides: an unguarded field or a plain value leaves the generated one."""
-    book_type = _book_type(_base(nearer(), _base(_guarded()), called="Nearer"))
-
-    assert not _published(book_type)["genres"].extensions
-
-
-def test_a_field_assigned_on_the_type_replaces_a_guarded_base_class_field() -> None:
-    """The type's own assignment is the override, whatever the base declares."""
-    own = _guarded_method()
-
-    assert _published(_book_type(_base(_guarded()), genres=own))["genres"] is own
-
-
-@pytest.mark.parametrize(
-    "unguarded",
-    [
-        lambda: strawberry.field(resolver=_no_names),
-        lambda: object_result(relay.connection, relay.ListConnection[relay.Node]),
-        relay.node,
-    ],
-    ids=["resolver", "relay_connection", "relay_node"],
-)
-def test_an_unguarded_base_class_field_leaves_the_generated_relation(
-    unguarded: Callable[[], object],
-) -> None:
-    """A base's field without permission classes or extensions of its own refuses nothing."""
-    field = unguarded()
-
-    assert _published(_book_type(_base(field)))["genres"] is not field
-
-
 def test_an_unguarded_base_class_column_without_a_default_raises() -> None:
     """The column cannot be published over it, which the error says before ``dataclasses`` fails."""
     _ = _book_type(
@@ -249,14 +201,6 @@ def test_an_unguarded_base_class_column_without_a_default_raises() -> None:
 
     with pytest.raises(ConfigurationError, match="'title', which Guarded declares"):
         finalize_django_types()
-
-
-def test_a_base_class_column_with_a_default_is_published_as_the_base_declares_it() -> None:
-    """The generated annotation takes the base's field over, permission classes included."""
-    declared = object_result(strawberry.field, default="", permission_classes=[_Denied])
-    book_type = _book_type(_base(declared, name="title"), fields=("title",))
-
-    assert _published(book_type)["title"] is declared
 
 
 def _child_of(parent: type[object], name: str) -> type[object]:
@@ -297,38 +241,6 @@ def test_a_relation_never_replaces_the_guarded_field_of_a_concrete_parent() -> N
         finalize_django_types()
 
 
-def test_a_child_selects_again_what_a_concrete_parent_generated() -> None:
-    """A parent's generated relation, connection and file column carry no guard to lose."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-            interfaces = (relay.Node,)
-
-    book_types: list[type[object]] = []
-    media_types: list[type[object]] = []
-    for primary in (True, False):
-        for types, model, name in (
-            (book_types, Book, "genres"),
-            (media_types, MediaSpecimen, "attachment"),
-        ):
-            meta = {
-                "model": model,
-                "fields": ("id", name),
-                "interfaces": (relay.Node,),
-                "relation_shapes": {name: "both"} if model is Book else None,
-                "primary": primary,
-            }
-            namespace = {"Meta": type("Meta", (), meta)}
-            parent = types[0] if types else DjangoType
-            types.append(type(f"{model.__name__}{primary}", (parent,), namespace))
-
-    assert registry.get(Genre) is GenreType
-    assert set(_published(book_types[1])) == {"_id", "genres", "genres_connection"}
-    assert set(_published(media_types[1])) == {"_id", "attachment"}
-
-
 def test_a_guarded_base_class_field_over_a_file_column_raises() -> None:
     """A file column has a generated resolver, which replaces even a field with a default."""
     declared = object_result(strawberry.field, default="", permission_classes=[_Denied])
@@ -355,14 +267,6 @@ def test_a_synthesized_connection_never_replaces_a_guarded_base_class_field() ->
         finalize_django_types()
 
 
-def test_a_synthesized_connection_replaces_an_unguarded_base_class_field() -> None:
-    """An unguarded field of the connection's name on a plain base refuses nothing."""
-    unguarded = object_result(relay.connection, relay.ListConnection[relay.Node])
-    book_type = _book_type(_base(unguarded, name="genres_connection"), node=True)
-
-    assert _published(book_type)["genres_connection"] is not unguarded
-
-
 @pytest.mark.parametrize("fields", [("id", "title"), ("title",)], ids=["selected", "unselected"])
 def test_a_relay_id_never_replaces_a_guarded_base_class_id(fields: tuple[str, ...]) -> None:
     """``relay.Node`` supplies the id whatever ``Meta.fields`` selects, so a guarded one raises."""
@@ -371,29 +275,6 @@ def test_a_relay_id_never_replaces_a_guarded_base_class_id(fields: tuple[str, ..
         match=r"BookType: Guarded declares id with permission classes or extensions.*\(id: ID!\)",
     ):
         _ = _book_type(_base(_guarded(), name="id"), fields=fields, node=True)
-
-
-def test_an_unguarded_base_class_id_leaves_the_relay_id() -> None:
-    """A plain base's unguarded ``id`` is not published, and refuses nothing."""
-    book_type = _book_type(
-        _base(object_result(strawberry.field), name="id"),
-        fields=("id",),
-        node=True,
-    )
-
-    assert list(_published(book_type)) == ["_id"]
-
-
-def test_a_guarded_name_of_an_unpublished_relay_key_refuses_nothing() -> None:
-    """A Relay type drops its key column, so nothing is generated over the base's field."""
-
-    class EditionType(_base(_guarded(), DjangoType, name="isbn_13")):
-        class Meta:
-            model = Edition
-            fields = ("isbn_13", "imprint")
-            interfaces = (relay.Node,)
-
-    assert list(_published(EditionType)) == ["_id", "imprint"]
 
 
 def _types_with_a_refused_secondary() -> list[type[DjangoType]]:

@@ -94,18 +94,23 @@ One shape per planner rule, each read off the wire and off the SQL the request e
   class, not the base's, a base's guarded column with a default answers staff
   alone, and a type selecting neither serves its own relation.
   A column a concrete parent type declares without a guard is served on a child
-  selecting it again, on a grandchild and on a proxy model's type.
+  selecting it again, on a grandchild and on a proxy model's type, and so are the
+  relation, connection and file column the parent generated. A base's unguarded field
+  (or a plain value nearer than a guarded one) leaves the type its generated relation,
+  connection and Relay id, and a guard on a Relay type's unpublished key refuses nothing.
 """
 
 import enum
 import re
 from collections.abc import Callable
+from types import new_class
 
 import pytest
 import strawberry
 from apps.library import models
 from apps.library import schema as library_schema
 from apps.products.services import create_users
+from apps.scalars.models import MediaSpecimen
 from config import schema as config_schema
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -150,6 +155,7 @@ from graphql_client import (
     table_reads,
 )
 from strategy_schemas import make_django_type
+from strawberry import relay
 from strawberry.permission import BasePermission
 from strawberry.relay.utils import to_base64
 from strawberry.schema.name_converter import NameConverter
@@ -2547,14 +2553,18 @@ def _books_payload(
     selection: str,
     *,
     client: Client | None = None,
+    node: bool = False,
 ) -> JSONObject:
-    """Post ``selection`` over a ``books`` list of ``book_type`` holding one shelved, genred book."""
+    """Post ``selection`` over a ``books`` list of ``book_type`` holding one shelved, genred book.
+
+    ``node`` makes the genre and shelf types Relay nodes.
+    """
     branch = models.Branch.objects.create(name="North")
     shelf = models.Shelf.objects.create(code="A1", branch=branch)
     book = models.Book.objects.create(title="Dune", shelf=shelf)
     book.genres.add(models.Genre.objects.create(name="Fiction"))
-    make_django_type("GenreType", models.Genre, ("id", "name"), node=False)
-    make_django_type("ShelfType", models.Shelf, ("id", "code"), node=False)
+    make_django_type("GenreType", models.Genre, ("id", "name"), node=node)
+    make_django_type("ShelfType", models.Shelf, ("id", "code"), node=node)
     finalize_django_types()
 
     @strawberry.type
@@ -2720,4 +2730,172 @@ def test_a_column_a_concrete_parent_declares_unguarded_is_served_on_a_proxy_chil
     schema = DjangoSchema(query=Query, config=strawberry_config())
     assert _post("{ branches { name } }", schema=schema) == {
         "data": {"branches": [{"name": "North"}]},
+    }
+
+
+def _book_on(base: type[object], name: str, *, node: bool = False) -> type[DjangoType]:
+    """A ``BookType`` on ``base``, selecting ``name``."""
+    interfaces = (relay.Node,) if node else ()
+    meta = {"model": models.Book, "fields": ("id", name), "interfaces": interfaces}
+    book_type = new_class(
+        "BookType",
+        (base, DjangoType),
+        exec_body=lambda body: body.update({"Meta": type("Meta", (), meta)}),
+    )
+    return require_class(book_type, DjangoType)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "base",
+    [
+        lambda: type("Base", (_GuardedBook,), {"genres": object_result(strawberry.field)}),
+        lambda: type("Base", (_GuardedBook,), {"genres": None}),
+        lambda: type("Base", (), {"genres": strawberry.field(resolver=_no_names)}),
+        lambda: type(
+            "Base",
+            (),
+            {"genres": object_result(relay.connection, relay.ListConnection[relay.Node])},
+        ),
+        lambda: type("Base", (), {"genres": relay.node()}),
+    ],
+    ids=[
+        "field-nearer-than-a-guarded-one",
+        "none-nearer-than-a-guarded-one",
+        "resolver",
+        "relay-connection",
+        "relay-node",
+    ],
+)
+def test_an_unguarded_name_on_the_nearest_base_leaves_the_types_generated_relation(
+    base: Callable[[], type[object]],
+) -> None:
+    """The nearest base decides, and one with no guard of its own drops out of the type's way."""
+    payload = _books_payload(_book_on(base(), "genres"), "genres { name }")
+
+    assert payload == {"data": {"books": [{"genres": [{"name": "Fiction"}]}]}}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_an_unguarded_base_field_leaves_the_types_generated_connection() -> None:
+    """A plain base's field of the connection's name is replaced by the relation's connection."""
+    unguarded = object_result(relay.connection, relay.ListConnection[relay.Node])
+    base = type("Base", (), {"genres_connection": unguarded})
+
+    payload = _books_payload(
+        _book_on(base, "genres", node=True),
+        "genresConnection { edges { node { name } } }",
+        node=True,
+    )
+
+    assert payload == {
+        "data": {"books": [{"genresConnection": {"edges": [{"node": {"name": "Fiction"}}]}}]},
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_an_unguarded_base_id_leaves_the_types_relay_id() -> None:
+    """A plain base's unguarded ``id`` is not published: the book answers its global id."""
+    base = type("Base", (), {"id": object_result(strawberry.field)})
+    book_type = _book_on(base, "title", node=True)
+
+    payload = _books_payload(book_type, "id", node=True)
+
+    book_id = global_id_for(book_type, models.Book.objects.get().pk)
+    assert payload == {"data": {"books": [{"id": book_id}]}}
+
+
+def _selected_again(model: type[Model], name: str, **meta_extra: object) -> type[DjangoType]:
+    """A second Relay type of ``model`` on its concrete primary type, both selecting ``name``."""
+    meta = {
+        "model": model,
+        "fields": ("id", name),
+        "interfaces": (relay.Node,),
+        **meta_extra,
+    }
+    parent = type("Parent", (DjangoType,), {"Meta": type("Meta", (), {**meta, "primary": True})})
+    return require_class(type("Child", (parent,), {"Meta": type("Meta", (), meta)}), DjangoType)
+
+
+def _rows_payload(row_type: type[DjangoType], model: type[Model], document: str) -> JSONObject:
+    """Post ``document`` to a schema whose ``rows`` lists every ``model`` row as ``row_type``."""
+    finalize_django_types()
+
+    def all_rows() -> QuerySet[Model]:
+        return model._default_manager.all()
+
+    @strawberry.type
+    class Query:
+        rows: object = strawberry.field(resolver=all_rows, graphql_type=list[row_type])
+
+    return _post(document, schema=DjangoSchema(query=Query, config=strawberry_config()))
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_relation_a_concrete_parent_generated_is_served_on_its_child() -> None:
+    """The parent's generated list and connection carry no guard, so the child has its own."""
+    payload = _books_payload(
+        _selected_again(models.Book, "genres", relation_shapes={"genres": "both"}),
+        "genres { name } genresConnection { edges { node { name } } }",
+        node=True,
+    )
+
+    assert payload == {
+        "data": {
+            "books": [
+                {
+                    "genres": [{"name": "Fiction"}],
+                    "genresConnection": {"edges": [{"node": {"name": "Fiction"}}]},
+                },
+            ],
+        },
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_file_column_a_concrete_parent_generated_is_served_on_its_child() -> None:
+    """The parent's generated file column carries no guard, so the child has its own."""
+    _ = MediaSpecimen.objects.create(label="A", attachment="files/a.txt", image="images/a.png")
+
+    payload = _rows_payload(
+        _selected_again(MediaSpecimen, "attachment"),
+        MediaSpecimen,
+        "{ rows { attachment { name } } }",
+    )
+
+    assert payload == {"data": {"rows": [{"attachment": {"name": "files/a.txt"}}]}}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_guard_on_the_key_a_relay_type_leaves_unpublished_refuses_nothing() -> None:
+    """A Relay type drops its key column, so neither it nor the base's field is published."""
+    publisher = models.Publisher.objects.create(name="House", house_code="H1")
+    _ = models.Edition.objects.create(isbn_13="978", imprint="Ace", publisher=publisher)
+
+    class Guarded(DjangoType):
+        isbn_13 = strawberry.field(resolver=_no_names, permission_classes=[_Closed])
+
+    class EditionType(Guarded):
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13", "imprint")
+            interfaces = (relay.Node,)
+
+    payload = _rows_payload(
+        EditionType,
+        models.Edition,
+        '{ rows { id imprint } __type(name: "EditionType") { fields { name } } }',
+    )
+
+    assert payload == {
+        "data": {
+            "rows": [{"id": global_id_for(EditionType, "978"), "imprint": "Ace"}],
+            "__type": {"fields": [{"name": "id"}, {"name": "imprint"}]},
+        },
     }

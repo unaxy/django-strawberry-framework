@@ -16,7 +16,7 @@ import re
 import string
 import sys
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import replace
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias, TypeVar
@@ -36,6 +36,7 @@ from config import schema as config_schema
 from django import forms
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
+from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection, transaction
@@ -57,6 +58,7 @@ from django.db.models.signals import post_init, pre_save
 from django.http import HttpRequest
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import path
 from django.utils.functional import SimpleLazyObject
 from django_filters import (
     AllValuesMultipleFilter,
@@ -78,8 +80,10 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     app_tables,
+    async_schema_view,
     batched_pk_lookup,
     captured_sql,
+    drain_sse_stream,
     is_json_list,
     is_json_object,
     json_at,
@@ -94,6 +98,7 @@ from graphql_client import (
     response_json,
     saved_pk,
     select_tables_after_last_delete,
+    sse_next_payloads,
     statement_counts,
     statement_shapes,
     statement_shapes_after_last_delete,
@@ -109,6 +114,7 @@ from rest_framework import serializers
 from strawberry import relay
 from strawberry.extensions import SchemaExtension
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
+from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL
 from strawberry.types import Info
 from strawberry.types.arguments import StrawberryArgument
 from typing_extensions import override
@@ -143,6 +149,7 @@ from django_strawberry_framework.rest_framework.accessors import base_fields, bo
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     class_namespace,
     is_list_or_tuple,
     pk_of,
@@ -11780,7 +11787,23 @@ def _nodes_query(ids: tuple[str, ...]) -> str:
 #: ``request.user``), and the shipped schema on the async view.
 _MOUNT = SchemaMount(__name__, "graphql-test/", async_route="graphql-async-test/")
 _SHIPPED = SchemaMount(__name__, async_route="graphql-async/")
-urlpatterns = [*_MOUNT.urlpatterns, *_SHIPPED.urlpatterns]
+#: The holder schema on an async view streaming its subscriptions as ``text/event-stream``.
+_SSE_ROUTE = "graphql-sse-test/"
+
+
+def _held_schema() -> strawberry.Schema:
+    assert _MOUNT.schema is not None
+    return _MOUNT.schema
+
+
+urlpatterns = [
+    *_MOUNT.urlpatterns,
+    *_SHIPPED.urlpatterns,
+    path(
+        _SSE_ROUTE,
+        async_schema_view(_held_schema, subscription_protocols=(GRAPHQL_SSE_PROTOCOL,)),
+    ),
+]
 
 
 async def _async_genres_resolver(
@@ -33754,6 +33777,190 @@ def test_a_required_child_leaf_is_required_on_the_nested_form(
         "errors": {
             "shelves__code_required": [
                 {"message": "This field is required.", "code": "required"},
+            ],
+        },
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+async def test_a_subscription_events_lookup_back_to_its_rows_meets_the_targets_hook() -> None:
+    """``card__patron__loans`` loads the loans of the event's own patrons before the plan does.
+
+    An event resolves after its execution frame closes, where no relation counts as already
+    scoped, so Ada's loan the lookup loaded and the loan type hides stays out of the answer.
+    """
+    await sync_to_async(_seed_back_to_parent)()
+
+    class LoanType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Loan],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Loan]:
+            return queryset.exclude(note="hidden")
+
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+
+    assert registry.get(models.Loan) is LoanType
+
+    class PatronType(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("name", "loans")
+
+    @strawberry.type
+    class Query:
+        ping: int = 1
+
+    async def listed_patrons() -> AsyncGenerator[QuerySet[models.Patron], None]:
+        yield models.Patron.objects.order_by("name").prefetch_related("card__patron__loans")
+
+    @strawberry.type
+    class Subscription:
+        patrons: AsyncGenerator[QuerySet[models.Patron], None] = strawberry.subscription(
+            resolver=listed_patrons,
+            graphql_type=list[PatronType],
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=Query,
+        subscription=Subscription,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+    received = bytearray()
+    with _MOUNT.serving(schema):
+        await drain_sse_stream(
+            f"/{_SSE_ROUTE}",
+            "subscription { patrons { name loans { note } } }",
+            received,
+        )
+
+    assert sse_next_payloads(received.decode()) == [
+        {
+            "data": {
+                "patrons": [
+                    {"name": "Ada", "loans": [{"note": "n0"}]},
+                    {"name": "Bob", "loans": [{"note": "n1"}]},
+                ],
+            },
+        },
+    ]
+
+
+@pytest.mark.django_db
+def test_equal_aliases_beside_a_divergent_one_share_its_genres_book_window() -> None:
+    """Aliases of one payload read one window; the alias of another page reads its own.
+
+    ``a`` and ``b`` take the first two books and ``c`` the first three, so the genres' books
+    are two statements, not three.
+    """
+    _seed_page_argument_genres()
+    page = "{ edges { node { title } } }"
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _graphql_payload(
+            "{ allLibraryGenres(orderBy: [{ name: ASC }]) { name "
+            f"a: booksConnection(first: 2) {page} "
+            f"b: booksConnection(first: 2) {page} "
+            f"c: booksConnection(first: 3) {page} }} }}",
+        )
+
+    def served(*titles: str) -> dict[str, object]:
+        return {"edges": [{"node": {"title": title}} for title in titles]}
+
+    assert payload == {
+        "data": {
+            "allLibraryGenres": [
+                {
+                    "name": name,
+                    "a": served(f"{prefix}1", f"{prefix}2"),
+                    "b": served(f"{prefix}1", f"{prefix}2"),
+                    "c": served(f"{prefix}1", f"{prefix}2", f"{prefix}3"),
+                }
+                for name, prefix in (("Alpha", "a"), ("Beta", "b"))
+            ],
+        },
+    }
+    sql = captured_sql(captured)
+    assert table_reads(sql, "library_genre", "library_book") == {
+        "library_genre": 1,
+        "library_book": 2,
+    }, sql
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_row_its_types_hook_loaded_can_be_cached_with_its_loaded_relation() -> None:
+    """A book and its genres pickle without the types whose hooks loaded them.
+
+    Both types are local to the test, so pickle could not find them by name.
+    """
+    book = models.Book.objects.create(title="Dune", shelf=_seed_shelf())
+    for name in ("Fiction", "Hidden"):
+        book.genres.add(models.Genre.objects.create(name=name))
+
+    class GenreType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Genre],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Genre]:
+            return queryset.exclude(name="Hidden")
+
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+
+    assert registry.get(models.Genre) is GenreType
+
+    class BookType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Book],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Book]:
+            return queryset.exclude(title="Hidden")
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "genres")
+
+        @strawberry.field
+        def kept(self) -> list[str]:
+            cache = LocMemCache("kept-books", {})
+            cache.set("book", self)
+            row = require_instance(call_method(cache, "get", "book"), models.Book)
+            return [row.title, *(genre.name for genre in row.genres.all())]
+
+    @strawberry.type
+    class Query:
+        books: list[BookType] = DjangoListField(BookType)
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+    payload = response_json(_post_holder(schema, "{ books { title genres { name } kept } }"))
+
+    assert payload == {
+        "data": {
+            "books": [
+                {"title": "Dune", "genres": [{"name": "Fiction"}], "kept": ["Dune", "Fiction"]},
             ],
         },
     }

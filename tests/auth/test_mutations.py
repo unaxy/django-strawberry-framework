@@ -11,7 +11,7 @@ register rider internals (``derive_register_fields``, the exclusion seam's
 provided-marker contract, decode/write defense-in-depth), permission-gate
 variants (gated fixed-payload fields cannot coexist with the aggregate
 fakeshop AllowAny default under the one-declaration-per-process rule),
-session-store failure injection a ``django.test.Client`` cannot carry,
+session-store failures read off the exception object or the request itself,
 ``request.session.modified`` (the cookie consequence is live), and the
 Channels/WebSocket transport (fakeshop has no ``config/asgi.py``).
 """
@@ -1734,13 +1734,12 @@ def test_register_full_clean_errors_key_to_the_input_fields_sent(
 # ===========================================================================
 #
 # These package tests own the login rows a live fakeshop `/graphql/` request
-# cannot drive: session-store failure injection (a ``django.test.Client`` binds
-# ``SESSION_ENGINE`` for its own cookie handling), the one justified payload-
-# construction mock, ``user.backend`` stripping, the WebSocket login rejection,
-# and the real Channels HTTP round trip + rotation branches. Backend order,
-# inactive-via-custom-backend, crash-propagates, weird credentials, password
-# leak, Django-HTTP signal compensation, and the four Django HTTP rotation
-# branches live in ``examples/fakeshop/test_query/test_auth_api.py``.
+# cannot show: the exception object, chained cause and request state a session-store
+# failure leaves, the one justified payload-construction mock, ``user.backend``
+# stripping, the WebSocket login rejection, and the real Channels HTTP round trip +
+# rotation branches. Backend order, inactive-via-custom-backend, crash-propagates,
+# weird credentials, password leak, Django-HTTP signal compensation, and the four
+# Django HTTP rotation branches live in ``examples/fakeshop/test_query/test_auth_api.py``.
 
 _BACKEND_MODULE = "tests.auth.test_mutations"
 _MODEL_BACKEND = "django.contrib.auth.backends.ModelBackend"
@@ -2016,29 +2015,18 @@ def _signed_in_request(store: SessionBase) -> HttpRequest:
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_login_cleanup_failure_leaves_both_accessors_on_one_anonymous_actor() -> None:
-    """The actor is replaced before the session cleanup, so a failing cleanup keeps it so."""
+async def test_a_failed_login_leaves_both_accessors_on_one_actor_object() -> None:
+    """``request.user`` and ``request.auser()`` answer one object, which no response shows.
+
+    That both are anonymous once a login or logout fails is live in
+    ``test_auth_api.py::test_async_session_delete_failure_leaves_both_actor_accessors_anonymous``.
+    """
     await _acreate_users(1)
     schema = await database_sync_to_async(_login_logout_schema)()
-    request = await database_sync_to_async(_signed_in_request)(_DeleteRaises())
-    assert (await request.auser()).is_authenticated
+    request = await database_sync_to_async(_signed_in_request)(DBSessionStore())
     with _raising_login_receiver():
         res = await database_sync_to_async(_login_exec)(schema, request)
     assert res.errors is not None
-    assert isinstance(request.user, AnonymousUser)
-    assert await request.auser() is request.user
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_logout_flush_failure_leaves_both_accessors_on_one_anonymous_actor() -> None:
-    """A store outage during the teardown answers one anonymous actor from both accessors."""
-    await _acreate_users(1)
-    schema = await database_sync_to_async(_login_logout_schema)()
-    request = await database_sync_to_async(_signed_in_request)(_DeleteRaises())
-    assert (await request.auser()).is_authenticated
-    res = await database_sync_to_async(schema.execute_sync)(_LOGOUT_Q, context_value=request)
-    assert res.errors is not None
-    assert isinstance(request.user, AnonymousUser)
     assert await request.auser() is request.user
 
 
@@ -2520,13 +2508,12 @@ def test_sync_django_http_login_leaves_session_modified_for_the_cookie() -> None
 # ===========================================================================
 #
 # These package tests own the logout rows a live fakeshop `/graphql/` request
-# cannot drive: the Channels HTTP round trip + anonymous residue flush (real
+# cannot drive or show: the Channels HTTP round trip + anonymous residue flush (real
 # HttpCommunicator), the real WebSocket server-side logout + reconnect-with-old-cookie
-# invalidation, the signed-cookie WebSocket rejection before mutation,
-# SessionStore ``delete`` failure injection a ``django.test.Client`` cannot
-# carry, and the raising-receiver in-process verdicts (local-actor anonymization
-# beside the surviving row). The Django HTTP authenticated/anonymous round trip
-# and the raising-receiver wire verdicts live in
+# invalidation, the signed-cookie WebSocket rejection before mutation, the exception
+# object a failing ``SessionStore.delete`` raises, and the raising-receiver in-process
+# verdicts (local-actor anonymization beside the surviving row). The Django HTTP
+# authenticated/anonymous round trip and the raising-receiver wire verdicts live in
 # ``examples/fakeshop/test_query/test_auth_api.py``.
 #
 # The logout document these rows send is `_LOGOUT_Q`, the same one the Django HTTP
