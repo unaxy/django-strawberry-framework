@@ -126,8 +126,9 @@ class UnwindowableConnection(Exception):  # noqa: N818 - control-flow signal, no
 
     Raised by ``derive_connection_window_bounds`` when Strawberry's Python-slice
     metadata cannot be represented by the SQL row-number window without changing
-    results or page flags. This includes offset-bearing backward windows
-    (``after`` + ``last``) and inverted ``after`` + ``before`` intervals. Per
+    results or page flags, and by ``derive_keyset_window_bounds`` for a keyset page
+    its forward-only window cannot serve. The first includes offset-bearing backward
+    windows (``after`` + ``last``) and inverted ``after`` + ``before`` intervals. Per
     spec-033 Decision 5 these valid shapes fall back per parent rather than being
     approximated. An invalid pagination argument (``guard_first_and_last``,
     ``offset_engine_arguments``) raises ``PaginationArgumentError`` instead,
@@ -929,7 +930,7 @@ def offset_engine_arguments(
 
 
 def resolve_relay_max_results(info: EitherInfo | None, max_results: int | None) -> int:
-    """Resolve the effective ``relay_max_results`` cap for a keyset window.
+    """Resolve the effective ``relay_max_results`` cap of one connection page.
 
     Precedence mirrors ``SliceMetadata.from_arguments``: an explicit
     ``max_results`` wins; otherwise the schema config's ``relay_max_results``

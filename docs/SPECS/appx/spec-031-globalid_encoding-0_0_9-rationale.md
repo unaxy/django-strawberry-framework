@@ -71,7 +71,7 @@ Spec: [Decision 5 — Precedence: `Meta.globalid_strategy` → `RELAY_GLOBALID_S
 ### Alternatives considered (and rejected)
 
 - **Resolve per request.** Rejected: the `GlobalID` format is a durable client contract; varying it per request would mint inconsistent IDs and defeat caching. (The `type` slot's spelling is fixed per schema - the name that schema published - never per request.)
-- **Setting-only (no per-type override).** Rejected: the card wants per-type `Meta.globalid_strategy` so a consumer can keep one type type-scoped while the rest go model-anchored (disjoint auth/cache scopes).
+- **Setting-only (no per-type override).** Rejected: the card wants per-type `Meta.globalid_strategy` so a consumer can keep a single type on type-scoped IDs while the rest go model-anchored (disjoint auth/cache scopes).
 
 ## Decision 6 — `Meta.globalid_strategy` is a net-new `ALLOWED_META_KEYS` key, stored on the definition
 
@@ -188,7 +188,7 @@ Spec: [Decision 13 — `GlobalID` filter validation is strategy-aware][spec-031-
 
 - For the three framework strategies the `type_name` check is a defense-in-depth sanity guard, so making it strategy-aware keeps the guard where the label can be computed and never blocks a legitimate emitted ID. For `callable` / `custom` the framework cannot compute the expected label AND has no decode path, so the correct posture is to fail closed rather than degrade to node-id-only matching: an encode-only target's IDs are not framework-consumable, and accepting them on `node_id` alone would silently admit arbitrary payloads.
 - Reading the recorded `effective_globalid_strategy` keeps the filter layer on the single durable contract decode already uses — no second source of truth, no per-request settings read. The accepted type name is the one the executing schema published, read through the same per-schema table the decoder's forward half uses, so a filter and a `node(id:)` refetch accept the same `type` ids.
-- Rejecting at schema build (the [`_audit_globalid_filter_strategies`][filters-finalizer] Phase-2.5 audit) surfaces the misconfiguration at the earliest fail-loud point. It asks where a request decodes each leaf (the request's own routing, every set a wired filter set reaches, a consumer decoder skipped), so the build and the request read one definition; the runtime `GLOBALID_UNVALIDATABLE` `GraphQLError` in [`_decode_and_validate_global_id`][filters-base] answers for a filter set no wired type serves.
+- Rejecting at schema build (the [`_audit_globalid_filter_strategies`][filters-finalizer] Phase-2.5 audit) surfaces the misconfiguration at the earliest fail-loud point. It asks where a request decodes each leaf (the request's own routing, every set a wired filter set reaches, a consumer decoder skipped), so the build and the request read one definition; the runtime `GLOBALID_UNVALIDATABLE` `GraphQLError` in [`_decode_and_validate_global_id`][filters-base] answers for a filter set no wired type serves, a leaf whose path starts at a `FilteredRelation` alias, and a target with no recorded strategy.
 
 ### Alternatives considered (and rejected)
 

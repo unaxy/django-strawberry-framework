@@ -2501,7 +2501,7 @@ def test_products_optimizer_merges_duplicate_root_field_nodes_over_http() -> Non
     `Meta.connection`). Under the activated cascade hooks (spec-034) the
     forward FK `item.category` plans no `select_related` - `CategoryType`
     defines a custom `get_queryset`, so the optimizer downgrades it to a
-    windowed `Prefetch` (the shipped `get_queryset` -> `Prefetch` rule). The
+    `Prefetch` (the shipped `get_queryset` -> `Prefetch` rule). The
     merged shape is therefore a deterministic 2 products queries - one `allItems`
     slice + one `category` prefetch, no inter-products JOIN - and an unmerged
     shape would issue two item slices instead of one. Run anonymously (no auth
@@ -2655,12 +2655,12 @@ def test_products_optimizer_selects_nested_forward_fk_depth_2_over_http() -> Non
 
     With the cascade hooks active, `ItemType` and
     `CategoryType` both define a custom `get_queryset`, so the optimizer
-    downgrades each forward FK in the `item -> category` chain to a windowed
+    downgrades each forward FK in the `item -> category` chain to a
     `Prefetch` (the shipped `get_queryset` -> `Prefetch` rule). The traversal is
     therefore a deterministic 3 products queries - one `allEntries` slice + one
     `item` prefetch + one `category` prefetch - with NO inter-products JOIN, and
     the cascade adds zero round-trips (its `__in` subqueries compile inline,
-    Decision 7). Run anonymously (no auth queries pollute the count); the cascade
+    spec-034 Decision 7). Run anonymously (no auth queries pollute the count); the cascade
     narrows the visible entries to those passing the full
     Entry -> Item -> Category / Entry -> Property -> Category chain, well under the
     `relay_max_results` cap, so the expected page is the entire visible set in pk
@@ -4048,8 +4048,8 @@ def test_products_items_connection_negative_cursor_is_a_cursor_error(
 # =============================================================================
 # Live cascade-permission HTTP coverage (spec-034). The four products
 # get_queryset hooks are active in apps/products/schema.py. Real permission
-# users only - every test's FIRST line is `create_users(1)` (per AGENTS.md:
-# never mock info.context.user). Exercises the 2-deep
+# users only - every test's FIRST line is `create_users(1)`, never a mocked
+# `info.context.request.user`. Exercises the 2-deep
 # Entry -> Item -> Category / Entry -> Property -> Category chain.
 #
 # Each test seeds the private/public split it needs as a dedicated ORM chain
@@ -4315,10 +4315,10 @@ def test_cascade_query_count_fixed() -> None:
     """``allEntries { value item { name category { name } } }`` runs in a FIXED query count.
 
     The cascade adds zero round-trips - the ``__in`` subqueries compile inline as
-    nested ``SELECT``s (Decision 7). Because ``EntryType`` cascades through
+    nested ``SELECT``s (spec-034 Decision 7). Because ``EntryType`` cascades through
     ``item`` to the custom-hooked ``ItemType`` / ``CategoryType``, the optimizer
-    downgrades the forward-FK ``select_related`` to a windowed ``Prefetch`` chain
-    (the shipped ``get_queryset`` -> ``Prefetch`` rule; spec-034). The
+    downgrades the forward-FK ``select_related`` to a ``Prefetch`` chain
+    (the shipped ``get_queryset`` -> ``Prefetch`` rule). The
     anonymous request issues no auth queries, so each products table is read
     once (entry slice, item prefetch, category prefetch), independent of how
     ``seed_data`` assigned row privacy. The cascade's nested ``IN (SELECT``

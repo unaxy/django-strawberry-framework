@@ -696,10 +696,9 @@ def _synthesize_relation_connections() -> None:
                     name,
                     # The DECLARING type - the ``parent_type`` the walker keyed
                     # the planned connection's ``resolver_key`` under
-                    # (spec-033 Decision 8). Passing the iterated ``type_cls``
-                    # (not ``registry.get(model)``) keeps a divergent secondary
-                    # type's strictness key honest: its connection is never
-                    # window-planned (Decision 3) and stays correctly flagged.
+                    # (spec-033 Decision 8): the iterated ``type_cls``, not
+                    # ``registry.get(model)``, since the walker plans a secondary
+                    # type's connection under that type (spec-033 Decision 3).
                     type_cls,
                     # The target's ONE definition, resolved above - the
                     # resolver never re-reads it off the class.

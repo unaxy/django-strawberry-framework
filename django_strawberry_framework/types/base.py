@@ -372,8 +372,8 @@ def _validate_globalid_strategy(
     must NOT be ``async def`` (an opaque ``TypeError`` / coroutine per request is
     promoted to a build-time ``ConfigurationError``); any other type raises.
 
-    ``model`` selects the error framing: a model names the offending type by
-    its class name; ``None`` names ``RELAY_GLOBALID_STRATEGY``. The setting path
+    ``model`` selects the error framing: a model names
+    ``<Model>.Meta.globalid_strategy``; ``None`` names ``RELAY_GLOBALID_STRATEGY``. The setting path
     passes ``relay_shaped=True`` (the per-type Relay-Node-shape gate already ran
     at type creation), so only the ``Meta`` path can trip the gate.
     """
