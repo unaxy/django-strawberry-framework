@@ -211,8 +211,9 @@ class MemberLever:
     ``Meta.fields`` entry: ``Meta.fields`` / ``Meta.exclude`` drops it; ``via`` names a flat
     copy's child set), ``LISTED_LOOKUP`` (an operator-bag lookup: the ``Meta.fields`` lookup
     list ``via`` names drops it), ``EXPANDED_MEMBER`` (a ``RelatedFilter`` expansion's flat
-    copy: ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a filter the set's
-    ``get_filters()`` override publishes: ``via`` names the set) or ``RESERVED_KEY`` (a filter
+    copy: ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a member the set's
+    ``get_filters()`` / ``get_fields()`` override publishes: ``via`` names the set and its
+    publish method) or ``RESERVED_KEY`` (a filter
     logic key, which no declaration changes). ``member`` names what the change names when the
     input field's own member does not (the key an override returns, a lookup under a declared
     head); ``also`` holds the levers of the other sources one input field is emitted from,
@@ -1533,7 +1534,7 @@ _MEMBER_LEVER_CLAUSES: dict[str, str] = {
         "rename the RelatedFilter {via!r} that {member!r} is the flat copy of, or hide "
         "flat copies with the HIDE_FLAT_FILTERS setting"
     ),
-    CONSTRUCTED_MEMBER: "rename or remove {member!r} in what {via}.get_filters() returns",
+    CONSTRUCTED_MEMBER: "rename or remove {member!r} in what {via} returns",
 }
 
 # The remedy two members of one kind share (``_set_member_remedy``).

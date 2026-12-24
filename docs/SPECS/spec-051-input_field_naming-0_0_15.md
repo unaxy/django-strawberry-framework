@@ -222,7 +222,11 @@ re-keys is renamed or removed in what that override returns: the published table
 override's result, and an entry is the override's when the object it returned under a key is
 not the expansion's under that key, compared as the set publishes, before a lazily named filter
 is copied, so a set with no override, or one returning `super().get_filters()` unchanged, names
-none (`django_strawberry_framework/filters/sets.py::ExpansionSnapshot`).
+none (`django_strawberry_framework/filters/sets.py::ExpansionSnapshot`). An order member a
+`get_fields()` override adds or replaces is renamed or removed in what that override returns
+under the same object test, with the declaration or `Meta.fields` entry it stands over named
+too; a set with no override, or one returning `super().get_fields()` unchanged, names none
+(`django_strawberry_framework/orders/factories.py::OrderArgumentsFactory._member_lever`).
 A flat copy's operator-bag lookup names the lookup it copies on the child set, followed through
 the child key its expansion recorded (`ChildProjection.name`) however the parent keys it and
 however many sets deep. A generated lookup under a declared head is dropped from that head's

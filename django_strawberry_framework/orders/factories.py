@@ -23,7 +23,9 @@ from typing import TYPE_CHECKING, ClassVar
 
 from typing_extensions import override
 
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils.inputs import (
+    CONSTRUCTED_MEMBER,
     DECLARED_MEMBER,
     LISTED_MEMBER,
     GeneratedInputArgumentsFactory,
@@ -34,6 +36,8 @@ from .inputs import _build_input_fields
 from .sets import OrderSet
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from django_strawberry_framework.sets_mixins import ActiveInputPermissionAttrs
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
@@ -79,13 +83,70 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
 
     @override
     def _member_lever(self, set_cls: type[OrderSet], member: str) -> MemberLever:
-        """Name each source of ``member``: a declared ``RelatedOrder``, a ``Meta.fields`` entry.
+        """Name each source of ``member``: an override, a declaration, a ``Meta.fields`` entry.
 
         A declaration overrides the ``Meta.fields`` entry of its name (``OrderSet.get_fields``),
-        so removing a member both emit takes both changes (``MemberLever.also``).
+        so removing a member both emit takes both changes (``MemberLever.also``). A member a
+        consumer ``get_fields()`` override adds or replaces -- the object it returns under the
+        member's key is not the expansion's -- names that override first, for the same reason:
+        removing the declaration or the entry alone leaves the override publishing it. An
+        override returning ``super().get_fields()`` unchanged replaces nothing and names none.
         """
         listed = MemberLever(LISTED_MEMBER)
-        if member not in set_cls.related_orders:
+        declared = member in set_cls.related_orders
+        if not declared and not self._get_fields_overridden(set_cls):
             return listed
-        also = (listed,) if member in set_cls._expand_meta_fields() else ()
-        return MemberLever(DECLARED_MEMBER, also=also)
+        base_sources: list[MemberLever] = []
+        if declared:
+            base_sources.append(MemberLever(DECLARED_MEMBER))
+        expanded: Mapping[str, object]
+        try:
+            expanded = set_cls._expand_meta_fields()
+        except ConfigurationError:
+            # An override that never expands ``Meta`` can publish over a ``Meta`` the
+            # expansion refuses; its member then has no listed source to name.
+            expanded = {}
+        if member in expanded:
+            base_sources.append(listed)
+        if self._override_publishes(set_cls, member, expanded):
+            return MemberLever(
+                CONSTRUCTED_MEMBER,
+                via=f"{set_cls.__qualname__}.get_fields()",
+                member=member,
+                also=tuple(base_sources),
+            )
+        if not base_sources:
+            return listed
+        first, *rest = base_sources
+        return MemberLever(first.kind, first.via, first.member, also=tuple(rest))
+
+    @staticmethod
+    def _get_fields_overridden(set_cls: type[OrderSet]) -> bool:
+        """Whether a consumer class in ``set_cls``'s MRO overrides ``OrderSet.get_fields``."""
+        return any(
+            "get_fields" in klass.__dict__
+            for klass in set_cls.__mro__[: set_cls.__mro__.index(OrderSet)]
+        )
+
+    def _override_publishes(
+        self,
+        set_cls: type[OrderSet],
+        member: str,
+        expanded: Mapping[str, object],
+    ) -> bool:
+        """Whether ``set_cls``'s ``get_fields()`` override publishes ``member`` over the expansion.
+
+        The entry is the override's when the object it returns under ``member`` is not the
+        expansion's under that key (the filter twin's test, spec-051 Decision 4): a member the
+        expansion does not publish at all is the override's alone.
+        """
+        if not self._get_fields_overridden(set_cls):
+            return False
+        published = set_cls.get_fields()
+        if member not in published:
+            return False
+        if member in set_cls.related_orders:
+            return published[member] is not set_cls.related_orders[member]
+        if member in expanded:
+            return published[member] is not expanded[member]
+        return True

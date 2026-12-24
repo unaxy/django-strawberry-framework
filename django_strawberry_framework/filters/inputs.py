@@ -2999,7 +2999,11 @@ def _own_filter_lever(
     since removing the declaration alone publishes the generated filter in its place.
     """
     if filterset_cls._override_published(form_key):
-        return MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
+        return MemberLever(
+            CONSTRUCTED_MEMBER,
+            f"{filterset_cls.__qualname__}.get_filters()",
+            form_key,
+        )
     if form_key not in filterset_cls.declared_filters:
         return None
     options = filterset_cls._meta

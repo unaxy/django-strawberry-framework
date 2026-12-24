@@ -25,6 +25,7 @@ import strawberry
 from apps.library.models import Book, Branch, Edition, Publisher, Shelf
 from django.db.models import F
 from django.db.models.expressions import OrderBy
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoListField,
@@ -1337,3 +1338,230 @@ def test_a_declaration_overriding_a_listed_member_names_both_changes(fields: obj
         _ = _overriding_order_schema(fields, declare=False)
     schema = _overriding_order_schema(fields, declare=False, exclude=["publisher_2"])
     assert "publisher2: OverridePublisherOrderInputType" in str(schema)
+
+
+def _override_leaf_branch_order(*, declare: bool, override_adds: bool) -> type[OrderSet]:
+    """A branch order set whose ``get_fields()`` override adds the ``shelves__code`` leaf."""
+
+    class OverrideLeafShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class OverrideLeafBaseOrder(OrderSet):
+        class Meta:
+            model = Branch
+            fields = ["name"]
+
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            fields = OrderedDict(super().get_fields())
+            if override_adds:
+                fields["shelves__code"] = None
+            return fields
+
+    attrs: dict[str, object] = {"__module__": __name__}
+    if declare:
+        attrs["shelvesCode"] = RelatedOrder(OverrideLeafShelfOrder, field_name="alt_shelves")
+    return type("OverrideLeafBranchOrder", (OverrideLeafBaseOrder,), attrs)
+
+
+def _branch_order_schema(order: type[OrderSet]) -> DjangoSchema:
+    """The schema serving ``order`` on branches, finalized as a schema build finalizes it."""
+    registry.clear()
+
+    class OverrideBranchType(DjangoType):
+        class Meta:
+            model = Branch
+            fields = ("id", "name")
+            orderset_class = order
+            name = "OverrideBranchType"
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=_list_query("branches", OverrideBranchType),
+        config=strawberry_config(),
+    )
+
+
+def test_an_order_member_an_override_adds_names_the_override() -> None:
+    """A leaf only a consumer ``get_fields()`` override publishes names that override.
+
+    The member is in neither ``Meta.fields`` nor the declarations, so a ``Meta.fields`` /
+    ``Meta.exclude`` remedy cannot remove it (``Meta.exclude`` refuses it as unknown); the
+    remedy names what the override returns the member in, and not making the override add it
+    builds the schema. The refusal is raised by ``DjangoSchema(...)``, before any view can
+    serve a request, so no request expresses it.
+    """
+    order = _override_leaf_branch_order(declare=True, override_adds=True)
+
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _branch_order_schema(order)
+
+    assert str(exc.value).endswith(
+        "generates them from members 'shelvesCode' and 'shelves__code'. Rename or remove the "
+        "declaration 'shelvesCode' (disable an inherited one with `shelvesCode = None`), or "
+        f"rename or remove 'shelves__code' in what {order.__qualname__}.get_fields() returns.",
+    )
+    schema = _branch_order_schema(_override_leaf_branch_order(declare=True, override_adds=False))
+    assert "shelvesCode: OverrideLeafShelfOrderInputType" in str(schema)
+    schema = _branch_order_schema(_override_leaf_branch_order(declare=False, override_adds=True))
+    assert "shelvesCode: Ordering" in str(schema)
+
+
+def test_an_order_override_returning_super_unchanged_names_no_override() -> None:
+    """An override that returns ``super().get_fields()`` publishes no member of its own.
+
+    Its members keep their declaration / ``Meta.fields`` levers and no ``get_fields()``
+    remedy is named for them. The refusal is raised by ``DjangoSchema(...)``, before any
+    view can serve a request, so no request expresses it.
+    """
+
+    class ListedShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class SuperUnchangedBaseOrder(OrderSet):
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            return super().get_fields()
+
+    listed_order = type(
+        "SuperUnchangedBranchOrder",
+        (SuperUnchangedBaseOrder,),
+        {
+            "__module__": __name__,
+            "shelvesCode": RelatedOrder(ListedShelfOrder, field_name="alt_shelves"),
+            "Meta": type("Meta", (), {"model": Branch, "fields": ["name", "shelves__code"]}),
+        },
+    )
+
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _branch_order_schema(listed_order)
+
+    assert str(exc.value).endswith(
+        "generates them from members 'shelves__code' and 'shelvesCode'. Drop "
+        "'shelves__code' via Meta.fields / Meta.exclude, or rename or remove the "
+        "declaration 'shelvesCode' (disable an inherited one with `shelvesCode = None`).",
+    )
+    assert ".get_fields() returns" not in str(exc.value)
+
+
+def _replacing_branch_order(*, declare_replaced: bool, override_replaces: bool) -> type[OrderSet]:
+    """A branch set whose override replaces its ``shelves_code`` declaration's branch object."""
+
+    class ReplacingShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    replacement = RelatedOrder(ReplacingShelfOrder, field_name="shelves")
+
+    class ReplacingBaseOrder(OrderSet):
+        class Meta:
+            model = Branch
+            fields = ["name"]
+
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            fields = OrderedDict(super().get_fields())
+            if override_replaces:
+                fields["shelves_code"] = replacement
+            return fields
+
+    attrs: dict[str, object] = {
+        "__module__": __name__,
+        "shelvesCode": RelatedOrder(ReplacingShelfOrder, field_name="alt_shelves"),
+    }
+    if declare_replaced:
+        attrs["shelves_code"] = RelatedOrder(ReplacingShelfOrder, field_name="shelves")
+    return type("ReplacingBranchOrder", (ReplacingBaseOrder,), attrs)
+
+
+def test_an_order_member_an_override_replaces_names_both_changes() -> None:
+    """A branch an override replaces names the override and the declaration it stands over.
+
+    Removing the declaration alone leaves the override publishing its replacement branch,
+    and removing the replacement alone republishes the declaration, so the remedy names
+    both changes; making both builds the schema. The refusal is raised by
+    ``DjangoSchema(...)``, before any view can serve a request, so no request expresses it.
+    """
+    order = _replacing_branch_order(declare_replaced=True, override_replaces=True)
+
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _branch_order_schema(order)
+
+    message = str(exc.value)
+    assert "generates them from members 'shelvesCode' and 'shelves_code'." in message
+    assert (
+        f"rename or remove 'shelves_code' in what {order.__qualname__}.get_fields() returns"
+        in message
+    )
+    assert (
+        "rename or remove the declaration 'shelves_code' "
+        "(disable an inherited one with `shelves_code = None`)" in message
+    )
+    with pytest.raises(ConfigurationError, match="generates them from members 'shelvesCode'"):
+        _ = _branch_order_schema(
+            _replacing_branch_order(declare_replaced=True, override_replaces=False),
+        )
+    with pytest.raises(ConfigurationError, match="generates them from members 'shelvesCode'"):
+        _ = _branch_order_schema(
+            _replacing_branch_order(declare_replaced=False, override_replaces=True),
+        )
+    schema = _branch_order_schema(
+        _replacing_branch_order(declare_replaced=False, override_replaces=False),
+    )
+    assert "shelvesCode: ReplacingShelfOrderInputType" in str(schema)
+
+
+def test_an_order_override_over_refused_meta_names_the_override() -> None:
+    """An override publishing over a ``Meta`` the expansion refuses still names itself.
+
+    The override never calls ``super().get_fields()``, so its members have no listed source
+    to name alongside it; the declaration it does not replace keeps its own lever. The
+    refusal is raised by ``DjangoSchema(...)``, before any view can serve a request, so no
+    request expresses it.
+    """
+
+    class RefusedMetaShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    def get_fields(cls: type[OrderSet]) -> OrderedDict[str, RelatedOrder | None]:
+        return OrderedDict(
+            [
+                ("name", None),
+                ("shelvesCode", cls.related_orders["shelvesCode"]),
+                ("shelves__code", None),
+            ],
+        )
+
+    refused_meta_branch_order = type(
+        "RefusedMetaBranchOrder",
+        (OrderSet,),
+        {
+            "__module__": __name__,
+            "get_fields": classmethod(get_fields),
+            "shelvesCode": RelatedOrder(RefusedMetaShelfOrder, field_name="alt_shelves"),
+            "Meta": type("Meta", (), {"model": Branch, "fields": ["no_such_path"]}),
+        },
+    )
+
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _branch_order_schema(refused_meta_branch_order)
+
+    message = str(exc.value)
+    assert (
+        f"rename or remove 'shelves__code' in what {refused_meta_branch_order.__qualname__}"
+        ".get_fields() returns" in message
+    )
+    assert (
+        "Rename or remove the declaration 'shelvesCode' "
+        "(disable an inherited one with `shelvesCode = None`)" in message
+    )

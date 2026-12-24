@@ -8,12 +8,14 @@ from the expanded set. The fakeshop list introspection test checks the published
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import get_args
 
 import pytest
 from apps.library import models as library_models
 from strawberry.types.base import get_object_definition
 from strawberry.types.lazy_type import StrawberryLazyReference
+from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.orders import (
@@ -474,3 +476,41 @@ def test_factory_handles_related_order_targeting_callable_factory() -> None:
     _ = factory.arguments
     assert "RootOrderInputType" in OrderArgumentsFactory.input_object_types
     assert "TargetOrderInputType" in OrderArgumentsFactory.input_object_types
+
+
+def test_member_lever_for_a_member_the_override_removes_falls_back_to_the_expansion() -> None:
+    """A member the ``get_fields()`` override does not publish keeps its expansion lever.
+
+    The override removes ``title`` and publishes ``shelf`` itself over its listed leaf:
+    ``title``'s lever stays the listed one, an unpublished name falls back to the listed
+    lever, and ``shelf`` names the override with the listed entry it stands over.
+    """
+
+    class ShelfOrderLever(OrderSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = ["code"]
+
+    class RemovingOverrideOrder(OrderSet):
+        class Meta:
+            model = library_models.Book
+            fields = ["title", "shelf"]
+
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            fields = OrderedDict(super().get_fields())
+            del fields["title"]
+            fields["shelf"] = RelatedOrder(ShelfOrderLever, field_name="shelf")
+            return fields
+
+    factory = OrderArgumentsFactory(RemovingOverrideOrder)
+    title_lever = factory._member_lever(RemovingOverrideOrder, "title")
+    assert (title_lever.kind, title_lever.also) == ("listed", ())
+    unknown_lever = factory._member_lever(RemovingOverrideOrder, "no_such_member")
+    assert (unknown_lever.kind, unknown_lever.also) == ("listed", ())
+    shelf_lever = factory._member_lever(RemovingOverrideOrder, "shelf")
+    assert shelf_lever.kind == "constructed"
+    assert shelf_lever.via == f"{RemovingOverrideOrder.__qualname__}.get_fields()"
+    assert shelf_lever.member == "shelf"
+    assert [(lever.kind, lever.also) for lever in shelf_lever.also] == [("listed", ())]
