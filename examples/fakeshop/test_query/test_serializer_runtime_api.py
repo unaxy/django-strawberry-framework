@@ -1,18 +1,28 @@
-"""Live HTTP serializer tests for save errors, runtime-only fields and post-save conflicts."""
+"""Live HTTP serializer tests for save errors, runtime-only fields and post-save conflicts.
+
+The save errors include the database's ``NOT NULL`` refusal of a ``blank=True, null=False``
+column: named as its input field where the refused save wrote the column, the ``"__all__"``
+envelope otherwise. A many-to-many id names its row by the key's value, however it is spelled.
+"""
 
 from __future__ import annotations
 
+import datetime
+import decimal
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NewType, NoReturn
 
+import django
 import pytest
 import strawberry
 from apps.library.models import Genre
 from apps.products import models as product_models
 from apps.products.services import seed_data
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import connection
+from django.db import IntegrityError, connection, models
 from django.db.models import Model
+from django.db.models.signals import pre_save
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -48,8 +58,18 @@ from django_strawberry_framework.rest_framework.serializer_converter import (
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of
+from django_strawberry_framework.utils.typing import call_forwarded
 from tests._catalog_data import categories_from_seed, items_from_seed
-from tests._idioms import ModelSerializerBase, PingQuery, is_object_dict, is_object_list
+from tests._idioms import (
+    ModelSerializerBase,
+    PingQuery,
+    declare_django_type,
+    is_object_dict,
+    is_object_list,
+    model_tables,
+    run_capturing,
+    saved_pk,
+)
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -788,3 +808,441 @@ def test_a_serializer_hook_reuses_the_first_input_only_for_the_same_annotation_o
         shared,
         not narrowed,
     ), inputs
+
+
+class _BlankColumns(Model):
+    """Two ``blank=True, null=False`` columns with no default: DRF requires neither field."""
+
+    amount: models.IntegerField[float | int | str, int] = models.IntegerField(blank=True)
+    pick: models.IntegerField[float | int | str, int] = models.IntegerField(
+        choices=[(1, "One"), (2, "Two")],
+        blank=True,
+    )
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return "Blank columns"
+
+
+class _FilledAmount(Model):
+    """A row whose ``save()`` stores ``5`` for a missing ``amount``."""
+
+    amount: models.IntegerField[float | int | str, int] = models.IntegerField(blank=True)
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return "Filled amount"
+
+    @override
+    def save(self, *args: object, **kwargs: object) -> None:
+        if vars(self)["amount"] is None:
+            self.amount = 5
+        call_forwarded(super().save, args, kwargs)
+
+
+class _NarrowedSave(Model):
+    """A row whose ``save()`` narrows every update to ``update_fields=["label"]``."""
+
+    amount: models.IntegerField[float | int | str, int] = models.IntegerField(blank=True)
+    label: models.TextField[str, str] = models.TextField(unique=True)
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return self.label
+
+    @override
+    def save(self, *args: object, **kwargs: object) -> None:
+        if not self._state.adding:
+            kwargs["update_fields"] = ["label"]
+        call_forwarded(super().save, args, kwargs)
+
+
+def _row_serializer(
+    row_model: type[Model],
+    fields: tuple[str, ...],
+    **attrs: object,
+) -> type[DRFSerializer]:
+    """A ``ModelSerializer`` named ``RowSerializer`` over ``row_model``, declaring ``attrs``."""
+    meta = type("Meta", (), {"model": row_model, "fields": fields})
+    return type("RowSerializer", (serializers.ModelSerializer,), {**attrs, "Meta": meta})
+
+
+def _write_row(
+    row_model: type[Model],
+    serializer: type[DRFSerializer],
+    shown: str,
+    data: Mapping[str, object],
+    row: Model | None = None,
+) -> JSONObject:
+    """Create a ``row_model`` row from ``data``, or update ``row``, answering its ``shown`` column."""
+    selected_operation = "create" if row is None else "update"
+
+    class RowType(DjangoType):
+        class Meta:
+            model = row_model
+            fields = (shown,)
+
+    class Write(SerializerMutation):
+        class Meta:
+            serializer_class = serializer
+            operation = selected_operation
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        write = DjangoMutationField(Write)
+
+    del RowType
+    finalize_django_types()
+    selection = f"{{ result {{ {shown} }} errors {{ field messages codes path }} }}"
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation)
+    if row is None:
+        return _post(
+            schema,
+            f"mutation($d: RowSerializerInput!) {{ write(data: $d) {selection} }}",
+            {"d": data},
+        )
+    return _post(
+        schema,
+        "mutation($id: ID!, $d: RowSerializerPartialInput!) "
+        f"{{ write(id: $id, data: $d) {selection} }}",
+        {"id": str(saved_pk(row)), "d": data},
+    )
+
+
+def _row_refused(*errors: JSONObject) -> JSONObject:
+    """The payload of a refused ``_write_row``."""
+    return {"data": {"write": {"result": None, "errors": list(errors)}}}
+
+
+def _null_error(field: str) -> JSONObject:
+    """The ``null`` error of a column the database refused ``NULL`` in."""
+    return {
+        "field": field,
+        "messages": ["This field cannot be null."],
+        "codes": ["null"],
+        "path": [field],
+    }
+
+
+#: A database refusal no input field is named for.
+_ENVELOPE: JSONObject = {
+    "field": "__all__",
+    "messages": ["A database constraint was violated."],
+    "codes": ["constraint"],
+    "path": [],
+}
+
+
+def _nullable_amount() -> serializers.IntegerField:
+    """A declared ``amount`` field sending an explicit ``null`` through to the row."""
+    return serializers.IntegerField(required=False, allow_null=True)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("serializer", "data", "refused"),
+    [
+        pytest.param(
+            lambda: _row_serializer(_BlankColumns, ("amount", "pick")),
+            {},
+            ["amount", "pick"],
+            id="omitted",
+        ),
+        pytest.param(
+            lambda: _row_serializer(_BlankColumns, ("amount", "pick")),
+            {"amount": 3},
+            ["pick"],
+            id="omitted-choice",
+        ),
+        pytest.param(
+            lambda: _row_serializer(_BlankColumns, ("amount",), amount=_nullable_amount()),
+            {"amount": None},
+            ["amount"],
+            id="explicit-null",
+        ),
+    ],
+)
+def test_a_create_leaving_a_not_null_column_empty_is_its_null_error(
+    serializer: Callable[[], type[DRFSerializer]],
+    data: dict[str, object],
+    refused: list[str],
+) -> None:
+    """Each input column a refused INSERT held ``None`` in answers its own ``null`` error.
+
+    DRF generates ``required=False`` over a ``blank=True`` column, so an omitted value leaves
+    ``None`` on the row, and a declared ``allow_null=True`` field sends ``null`` through;
+    ``Model.clean_fields`` skips both. The database's ``NOT NULL`` is the first refusal, and
+    the diagnosis reads the row whose save it refused. Nothing is written.
+    """
+    with model_tables(_BlankColumns):
+        payload = _write_row(_BlankColumns, serializer(), "amount", data)
+        rows = _BlankColumns._default_manager.count()
+
+    assert payload == _row_refused(*map(_null_error, refused))
+    assert rows == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_update_nulling_a_not_null_column_is_its_null_error() -> None:
+    """An explicit ``null`` the UPDATE is refused for is ``amount``'s ``null`` error, the row kept."""
+    serializer = _row_serializer(_BlankColumns, ("amount",), amount=_nullable_amount())
+    with model_tables(_BlankColumns):
+        row = _BlankColumns._default_manager.create(amount=7, pick=1)
+        payload = _write_row(_BlankColumns, serializer, "amount", {"amount": None}, row)
+        rows = list(_BlankColumns._default_manager.values_list("amount", "pick"))
+
+    assert payload == _row_refused(_null_error("amount"))
+    assert rows == [(7, 1)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_not_null_column_the_models_save_fills_is_written() -> None:
+    """An omitted column the model's own ``save()`` fills is written, never refused beforehand.
+
+    The diagnosis reads the row only after its save failed (django-trac 13776).
+    """
+    with model_tables(_FilledAmount):
+        payload = _write_row(
+            _FilledAmount,
+            _row_serializer(_FilledAmount, ("amount",)),
+            "amount",
+            {},
+        )
+        rows = list(_FilledAmount._default_manager.values_list("amount", flat=True))
+
+    assert payload == {"data": {"write": {"result": {"amount": 5}, "errors": []}}}
+    assert rows == [5]
+
+
+def _refuse(_serializer: object, _validated_data: object) -> NoReturn:
+    """A ``create()`` raising ``IntegrityError`` with no row of the model saved."""
+    raise IntegrityError("refused before any row was saved")
+
+
+def _refuse_while_another_thread_saves(serializer: object, validated_data: object) -> NoReturn:
+    """``_refuse`` after another thread started saving a row holding ``None`` in ``amount``."""
+
+    def _other_request_save() -> None:
+        pre_save.send(
+            sender=_BlankColumns,
+            instance=_BlankColumns(pick=1),
+            raw=False,
+            using="default",
+            update_fields=None,
+        )
+
+    errors: list[BaseException] = []
+    thread = threading.Thread(target=run_capturing, args=(errors, _other_request_save))
+    thread.start()
+    thread.join()
+    assert errors == []
+    _refuse(serializer, validated_data)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "create",
+    [
+        pytest.param(_refuse, id="no-row-saved"),
+        pytest.param(_refuse_while_another_thread_saves, id="another-threads-row"),
+    ],
+)
+def test_an_integrity_error_with_no_row_of_this_write_saved_is_the_envelope(
+    create: Callable[[object, object], NoReturn],
+) -> None:
+    """A failure no save of this write raised names no column, whatever the input left out.
+
+    The omitted ``amount`` would be ``None`` on a row built from the input, and is on the row
+    another thread saves at the same time; the write records its own thread's saves alone.
+    """
+    serializer = _row_serializer(_BlankColumns, ("amount", "pick"), create=create)
+    with model_tables(_BlankColumns):
+        payload = _write_row(_BlankColumns, serializer, "amount", {})
+        rows = _BlankColumns._default_manager.count()
+
+    assert payload == _row_refused(_ENVELOPE)
+    assert rows == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_null_column_outside_the_refused_saves_update_fields_is_never_named() -> None:
+    """A ``None`` column the refused UPDATE leaves out is not what the database refused.
+
+    The model's ``save()`` writes ``label`` alone, whose duplicate the database refuses (the
+    declared field carries no ``UniqueValidator``), so the ``null`` sent for ``amount`` is
+    not named: the ``"__all__"`` envelope, both rows kept.
+    """
+    serializer = _row_serializer(
+        _NarrowedSave,
+        ("amount", "label"),
+        amount=_nullable_amount(),
+        label=serializers.CharField(),
+    )
+    with model_tables(_NarrowedSave):
+        _ = _NarrowedSave._default_manager.create(amount=7, label="taken")
+        row = _NarrowedSave._default_manager.create(amount=8, label="mine")
+        payload = _write_row(
+            _NarrowedSave,
+            serializer,
+            "label",
+            {"amount": None, "label": "taken"},
+            row,
+        )
+        rows = list(_NarrowedSave._default_manager.order_by("pk").values_list("amount", "label"))
+
+    assert payload == _row_refused(_ENVELOPE)
+    assert rows == [(7, "taken"), (8, "mine")]
+
+
+class SpelledDecimalKey(Model):
+    """A many-to-many target keyed by a ``DecimalField`` without ``max_digits``."""
+
+    code: models.DecimalField[str | float | decimal.Decimal, decimal.Decimal] = (
+        models.DecimalField(primary_key=True, max_digits=None, decimal_places=None)
+    )
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return str(self.code)
+
+
+class SpelledStampKey(Model):
+    """A many-to-many target keyed by an aware ``DateTimeField``."""
+
+    stamp: models.DateTimeField[
+        str | datetime.datetime | datetime.date,
+        datetime.datetime,
+    ] = models.DateTimeField(primary_key=True)
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return str(self.stamp)
+
+
+class SpelledDecimalOwner(Model):
+    """A row relating to the decimal-keyed target."""
+
+    name: models.TextField[str, str] = models.TextField()
+    targets: models.ManyToManyField[SpelledDecimalKey, Model] = models.ManyToManyField(
+        SpelledDecimalKey,
+        related_name="+",
+        blank=True,
+    )
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class SpelledStampOwner(Model):
+    """A row relating to the datetime-keyed target.
+
+    Django reads a ``DecimalField`` without ``decimal_places`` only from 6.1; a model of its
+    own keeps the datetime row running on every supported Django.
+    """
+
+    name: models.TextField[str, str] = models.TextField()
+    targets: models.ManyToManyField[SpelledStampKey, Model] = models.ManyToManyField(
+        SpelledStampKey,
+        related_name="+",
+        blank=True,
+    )
+
+    class Meta:
+        app_label = "products"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+_READS_A_BARE_DECIMAL = pytest.mark.skipif(
+    connection.vendor != "sqlite" or django.VERSION < (6, 1),
+    reason="SQLite stores the value it is bound, read back from Django 6.1",
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "target",
+        "owner",
+        "stored",
+        "spelled",
+    ),
+    [
+        *(
+            pytest.param(
+                SpelledDecimalKey,
+                SpelledDecimalOwner,
+                decimal.Decimal(stored),
+                spelled,
+                id=case_id,
+                marks=_READS_A_BARE_DECIMAL,
+            )
+            for stored, spelled, case_id in (
+                ("2.5", "2.50", "trailing-zero"),
+                ("7", "7.0", "one-fractional-zero"),
+                ("7", "7.00", "two-fractional-zeros"),
+                ("70", "7E+1", "exponent"),
+                ("0", "0.00", "zero"),
+            )
+        ),
+        pytest.param(
+            SpelledStampKey,
+            SpelledStampOwner,
+            datetime.datetime(2024, 1, 1, 8, tzinfo=datetime.timezone.utc),
+            "2024-01-01T10:00:00+02:00",
+            id="aware-datetime-in-another-offset",
+        ),
+    ],
+)
+def test_a_many_to_many_id_spelled_another_way_links_the_row_its_value_names(
+    target: type[Model],
+    owner: type[Model],
+    stored: object,
+    spelled: str,
+) -> None:
+    """The membership check keys ids and rows by the key's value, as ``pk__in`` finds them.
+
+    ``2.50`` names the stored ``2.5`` and an instant written at ``+02:00`` the row stored in
+    UTC: the write links that row, never the "Invalid id" error.
+    """
+    declare_django_type(
+        "TargetType",
+        {"Meta": type("Meta", (), {"model": target, "fields": "__all__"})},
+    )
+    serializer = _row_serializer(owner, ("name", "targets"))
+    with model_tables(target, owner):
+        _ = target._default_manager.create(pk=stored)
+        payload = _write_row(owner, serializer, "name", {"name": "owner", "targets": [spelled]})
+        linked = list(owner._default_manager.values_list("name", "targets"))
+
+    assert payload == {"data": {"write": {"result": {"name": "owner"}, "errors": []}}}
+    assert linked == [("owner", stored)]

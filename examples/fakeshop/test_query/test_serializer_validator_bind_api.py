@@ -1,10 +1,17 @@
-"""Live HTTP coverage for the values DRF uniqueness validators actually bind."""
+"""Live HTTP coverage for the values DRF uniqueness validators actually bind.
+
+A value no validator binds is held where the row's own save would write it: a duration past
+64 bits of microseconds, a datetime a ``validate_<field>`` hook leaves for a ``DateField``
+and an aware time ``validate()`` sets after the validators ran. A nested value no validator
+binds is the consumer's ``create()``'s to write.
+"""
 
 from __future__ import annotations
 
 import datetime
 import inspect
-from collections.abc import Generator, Iterator, Mapping
+import itertools
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from importlib import import_module
@@ -39,7 +46,14 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework.validator_guard import _GuardInstaller
-from django_strawberry_framework.utils._narrowing import is_dict, read_attr, require
+from django_strawberry_framework.types.converters import SCALAR_MAP
+from django_strawberry_framework.utils._narrowing import (
+    is_dict,
+    is_list,
+    read_attr,
+    require,
+    require_instance,
+)
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import ModelSerializerBase, model_tables, saved_pk
 
@@ -124,18 +138,18 @@ def _schema(
     operation: str = "create",
     nested_fields: Mapping[str, NestedSerializerConfig] | None = None,
     optional_fields: tuple[str, ...] | None = None,
+    written_model: type[models.Model] = _Parent,
 ) -> DjangoSchema:
     registry.clear()
 
     class ParentType(DjangoType):
         class Meta:
-            model = _Parent
+            model = written_model
             fields = (
                 "id",
                 "label",
                 "amount",
                 "rank",
-                "occurred_at",
             )
 
     selected_serializer = serializer_class
@@ -1430,6 +1444,20 @@ def _drf_queries_other(schema: DjangoSchema, data: str, *, row_id: int) -> bool:
 _DRF_DECISIONS = [
     pytest.param(_Condition, {"amount": 1}, 'span: "{}"', {}, id="condition-only-change"),
     pytest.param(
+        _Condition,
+        {"amount": 1},
+        'amount: 1, span: "{}"',
+        {},
+        id="constraint-value-sent-as-stored",
+    ),
+    pytest.param(
+        _Condition,
+        {"amount": 1},
+        'amount: 2, span: "{}"',
+        {"amount": 2},
+        id="constraint-value-changed",
+    ),
+    pytest.param(
         _NullableCondition,
         {"amount": None, "rank": 1},
         'rank: 2, span: "{}"',
@@ -1469,11 +1497,12 @@ def test_an_update_drf_checks_holds_a_duration_sqlite_cannot_bind_as_its_field_e
 ) -> None:
     """Where the installed DRF queries for the update, the guard holds the duration it binds.
 
-    The installed DRF decides whether a changed ``condition_fields`` value counts as a change
-    and whether a null constraint value skips the check; the update sent with a fitting
-    duration on a twin row asks it. Where it queries, the same update with a duration past
-    64 bits of microseconds is ``span``'s ``invalid`` error on SQLite, the row kept. Where
-    it does not, ``test_an_update_drf_skips_writes_a_duration_sqlite_cannot_bind`` runs.
+    The installed DRF decides whether a changed ``condition_fields`` value or a constraint
+    value sent as stored counts as a change, and whether a null one skips the check; the
+    update sent with a fitting duration on a twin row asks it. Where it queries, the same
+    update with a duration past 64 bits of microseconds is ``span``'s ``invalid`` error on
+    SQLite, the row kept. Where it does not,
+    ``test_an_update_drf_skips_writes_a_duration_sqlite_cannot_bind`` runs.
     """
     queried, payload, row = _update_past_64_bits(serializer_class, stored, data)
     if not queried:
@@ -1539,13 +1568,15 @@ def test_an_update_over_a_uniqueness_condition_writes_the_huge_duration_on_postg
     assert _Parent.objects.filter(pk=row, **(stored | written)).exists()
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.usefixtures("_tables")
-def test_nulls_distinct_false_binds_the_nullable_constraint_only_when_supported() -> None:
-    if "nulls_distinct" not in inspect.signature(UniqueTogetherValidator).parameters:
-        pytest.skip("this DRF release has no nulls_distinct constructor argument")
-    if connection.vendor != "sqlite":
-        pytest.skip("the signed-64 duration bind refusal uses SQLite")
+#: DRF 3.18 gives ``UniqueTogetherValidator`` a ``nulls_distinct`` argument 3.17 does not take.
+_NULLS_DISTINCT = pytest.mark.skipif(
+    "nulls_distinct" not in inspect.signature(UniqueTogetherValidator).parameters,
+    reason="this DRF release has no nulls_distinct constructor argument",
+)
+
+
+def _null_bound_schema() -> DjangoSchema:
+    """A create whose together validator queries beside a ``null`` ``amount`` too."""
 
     class NullBound(_BaseSerializer):
         span = serializers.DurationField(write_only=True)
@@ -1562,12 +1593,32 @@ def test_nulls_distinct_false_binds_the_nullable_constraint_only_when_supported(
                 ),
             ]
 
-    schema = _schema(NullBound)
+    return _schema(NullBound)
+
+
+@_NULLS_DISTINCT
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_nulls_distinct_false_binds_the_nullable_constraint_only_when_supported() -> None:
+    schema = _null_bound_schema()
     refused = _post(schema, f'label: "refused-null", span: "{_HUGE}", amount: null')
     fitting = _post(schema, f'label: "fitting-null", span: "{_FIT}", amount: null')
     _assert_invalid(refused, "span")
     assert json_at(fitting, "data", "write", "errors") == [], fitting
     assert list(_Parent.objects.values_list("label", flat=True)) == ["fitting-null"]
+
+
+@_NULLS_DISTINCT
+@_POSTGRESQL
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_nulls_distinct_false_binds_the_huge_span_on_postgresql() -> None:
+    """PostgreSQL binds the duration DRF queries beside a ``null`` ``amount``: the row is written."""
+    payload = _post(_null_bound_schema(), f'label: "null", span: "{_HUGE}", amount: null')
+
+    assert payload == _written("null"), payload
+    assert list(_Parent.objects.values_list("label", flat=True)) == ["null"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1896,3 +1947,943 @@ def test_nested_input_uses_its_own_model_and_optional_field_context(
     assert json_at(payload, "data", "write", "errors") == [], payload
     assert json_at(payload, "data", "write", "result", "amount") == 7, payload
     assert list(_Parent.objects.values_list("label", "amount")) == [("written", 7)]
+
+
+def _condition_create(sent: str) -> tuple[bool, JSONObject]:
+    """Create a ``_Parent`` whose condition reads ``sent``; whether DRF queried, and the payload."""
+    table = connection.ops.quote_name(_Other._meta.db_table)
+    with CaptureQueriesContext(connection) as queries:
+        payload = _post(_schema(_Condition), f'label: "made", amount: 1, span: "{sent}"')
+    return any(table in query["sql"] for query in queries.captured_queries), payload
+
+
+#: The payload of a written ``_condition_create``.
+_CONDITION_WRITTEN: JSONObject = {
+    "data": {"write": {"result": {"label": "made", "amount": 1, "rank": None}, "errors": []}},
+}
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_a_create_holds_the_condition_duration_sqlite_cannot_bind() -> None:
+    """A create always runs the conditional check: the duration it cannot bind is ``span``'s error."""
+    _queried, payload = _condition_create(_HUGE)
+
+    _assert_invalid(payload, "span")
+    assert not _Parent.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(
+    "sent",
+    [pytest.param(_FIT, id="fits"), pytest.param(_HUGE, id="past-64-bits", marks=_POSTGRESQL)],
+)
+def test_a_create_writes_the_condition_duration_the_backend_binds(sent: str) -> None:
+    """A create's conditional check queries with a duration the backend binds, then writes the row."""
+    queried, payload = _condition_create(sent)
+
+    assert queried is True
+    assert payload == _CONDITION_WRITTEN, payload
+    assert list(_Parent.objects.values_list("label", "amount")) == [("made", 1)]
+
+
+class _SpanRow(models.Model):
+    """A row holding a ``span`` beside the columns a uniqueness rule can read with it."""
+
+    label: models.TextField[str, str] = models.TextField(default="")
+    span: models.DurationField[
+        str | datetime.timedelta,
+        datetime.timedelta,
+    ] = models.DurationField()
+    amount: models.IntegerField[float | int | str, int] = models.IntegerField(default=1)
+    rank: models.IntegerField[float | int | str, int] = models.IntegerField(default=1)
+    day: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
+        null=True,
+    )
+
+    class Meta:
+        abstract = True
+        app_label = "scalars"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return self.label
+
+
+class _PlainSpan(_SpanRow):
+    """A ``span`` no uniqueness rule reads."""
+
+    class Meta(_SpanRow.Meta):
+        pass
+
+
+class _UniqueSpan(_SpanRow):
+    """A ``span`` unique on its own."""
+
+    span: models.DurationField[
+        str | datetime.timedelta,
+        datetime.timedelta,
+    ] = models.DurationField(unique=True)
+
+    class Meta(_SpanRow.Meta):
+        verbose_name = "span row"
+
+
+class _TogetherSpan(_SpanRow):
+    """A ``span`` unique together with ``amount``."""
+
+    class Meta(_SpanRow.Meta):
+        unique_together = (("span", "amount"),)
+
+
+class _ConditionalSpan(_SpanRow):
+    """A ``span`` unique among the rows of positive ``amount``."""
+
+    class Meta(_SpanRow.Meta):
+        constraints = (
+            models.UniqueConstraint(
+                fields=("span",),
+                condition=Q(amount__gt=0),
+                name="bind_conditional_span_key",
+            ),
+        )
+
+
+class _SpanCondition(_SpanRow):
+    """``amount`` and ``rank`` unique among the rows of positive ``span``."""
+
+    class Meta(_SpanRow.Meta):
+        constraints = (
+            models.UniqueConstraint(
+                fields=("amount", "rank"),
+                condition=Q(span__gt=datetime.timedelta(0)),
+                name="bind_span_condition_key",
+            ),
+        )
+
+
+class _SpanPerDay(_SpanRow):
+    """A ``span`` unique for its ``day``."""
+
+    span: models.DurationField[
+        str | datetime.timedelta,
+        datetime.timedelta,
+    ] = models.DurationField(unique_for_date="day")
+
+    class Meta(_SpanRow.Meta):
+        pass
+
+
+class _UniqueStamp(models.Model):
+    """A row holding a unique time."""
+
+    label: models.TextField[str, str] = models.TextField(default="")
+    stamp: models.TimeField[
+        str | datetime.time | datetime.datetime,
+        datetime.time,
+    ] = models.TimeField(unique=True)
+    amount: models.IntegerField[float | int | str, int] = models.IntegerField(default=1)
+    rank: models.IntegerField[float | int | str, int] = models.IntegerField(default=1)
+
+    class Meta:
+        app_label = "scalars"
+        managed = False
+
+    @override
+    def __str__(self) -> str:
+        return self.label
+
+
+@pytest.fixture
+def _duration_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish a ``DurationField`` column as its text, a consumer's ``SCALAR_MAP`` entry."""
+    monkeypatch.setitem(SCALAR_MAP, models.DurationField, str)
+
+
+def _serializer_over(
+    row_model: type[models.Model],
+    fields: tuple[str, ...],
+    attrs: Mapping[str, object] | None = None,
+    *,
+    validators: list[object] | None = None,
+) -> type[DRFSerializer]:
+    """A ``ModelSerializer`` over ``row_model`` declaring ``attrs``.
+
+    ``validators`` replaces the serializer-level validators DRF builds from the model.
+    """
+    meta: dict[str, object] = {"model": row_model, "fields": fields}
+    if validators is not None:
+        meta["validators"] = validators
+    return type(
+        "RowSerializer",
+        (serializers.ModelSerializer,),
+        {**(attrs or {}), "Meta": type("Meta", (), meta)},
+    )
+
+
+def _row_written(label: str) -> JSONObject:
+    """The payload of a written row whose ``amount`` and ``rank`` are ``1``."""
+    return {
+        "data": {"write": {"result": {"label": label, "amount": 1, "rank": 1}, "errors": []}},
+    }
+
+
+def _stored_spans(row_model: type[models.Model]) -> list[object]:
+    """Every stored ``span`` of ``row_model``, oldest first."""
+    return list(row_model._default_manager.order_by("pk").values_list("span", flat=True))
+
+
+#: What each uniqueness rule makes DRF bind ``span`` in; ``plain`` binds it in no query.
+_ROOT_RULES = [
+    pytest.param(_PlainSpan, id="plain"),
+    pytest.param(_UniqueSpan, id="unique"),
+    pytest.param(_TogetherSpan, id="together"),
+    pytest.param(_ConditionalSpan, id="conditional"),
+]
+#: Durations one day past 64 bits of microseconds, at either end.
+_PAST_64_BITS = [
+    pytest.param("106751992 00:00:00", 106_751_992, id="past-64-bits"),
+    pytest.param("-106751992 00:00:00", -106_751_992, id="past-64-bits-negative"),
+]
+#: The span a row holds before an update.
+_STORED_SPAN = datetime.timedelta(days=2)
+
+
+def _write_span(row_model: type[models.Model], operation: str, sent: str) -> JSONObject:
+    """Create a ``row_model`` row of ``span`` ``sent``, or update one holding ``_STORED_SPAN``."""
+    row_id = (
+        saved_pk(row_model._default_manager.create(label="stored", span=_STORED_SPAN))
+        if operation == "update"
+        else None
+    )
+    schema = _schema(
+        _serializer_over(row_model, ("label", "span", "amount")),
+        operation=operation,
+        written_model=row_model,
+    )
+    return _post(schema, f'label: "sent", span: "{sent}", amount: 1', row_id=row_id)
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_duration_text")
+@pytest.mark.parametrize(
+    ("operation", "kept"),
+    [("create", []), ("update", [("stored", _STORED_SPAN)])],
+    ids=["create", "update"],
+)
+@pytest.mark.parametrize("row_model", _ROOT_RULES)
+@pytest.mark.parametrize(("sent", "_days"), _PAST_64_BITS)
+def test_a_span_column_sqlite_cannot_bind_is_its_field_error_under_every_rule(
+    operation: str,
+    kept: list[tuple[str, datetime.timedelta]],
+    row_model: type[models.Model],
+    sent: str,
+    _days: int,
+) -> None:
+    """A duration past 64 bits of microseconds is ``span``'s ``invalid`` error, nothing written.
+
+    SQLite binds a duration as its microsecond count and raises ``OverflowError`` past 64
+    bits, at the save or in the query DRF's ``UniqueValidator`` (``unique=True``, a
+    conditional ``UniqueConstraint``) or ``UniqueTogetherValidator`` runs inside
+    ``is_valid()``, where DRF does not catch it. Three holds refuse it in series, each
+    enough alone: the conversion hold
+    (django_strawberry_framework/rest_framework/resolvers.py::_storability_failing), the
+    validator query's bind guard
+    (django_strawberry_framework/utils/query_bind.py::guard_query) and the check after
+    ``is_valid()``
+    (django_strawberry_framework/rest_framework/resolvers.py::_unstorable_value_errors).
+    """
+    with model_tables(row_model):
+        payload = _write_span(row_model, operation, sent)
+        rows = list(row_model._default_manager.values_list("label", "span"))
+
+    _assert_invalid(payload, "span")
+    assert rows == kept
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_duration_text")
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize("row_model", _ROOT_RULES)
+@pytest.mark.parametrize(
+    ("sent", "days"),
+    [
+        pytest.param("106751991 00:00:00", 106_751_991, id="fits-64-bits"),
+        *(pytest.param(*case.values, id=case.id, marks=_POSTGRESQL) for case in _PAST_64_BITS),
+    ],
+)
+def test_a_span_column_the_backend_binds_is_written_under_every_rule(
+    operation: str,
+    row_model: type[models.Model],
+    sent: str,
+    days: int,
+) -> None:
+    """A duration the backend binds passes its uniqueness check and is stored as sent.
+
+    One fitting 64 bits of microseconds is written on every backend; PostgreSQL binds an
+    ``interval``, so the durations SQLite refuses are written there too.
+    """
+    with model_tables(row_model):
+        payload = _write_span(row_model, operation, sent)
+        rows = list(row_model._default_manager.values_list("label", "span"))
+
+    assert payload == _row_written("sent"), payload
+    assert rows == [("sent", datetime.timedelta(days=days))]
+
+
+def _evening_utc(_serializer: object, value: datetime.date) -> datetime.datetime:
+    """A ``validate_day`` hook answering the validated date's 20:00 UTC instant."""
+    return datetime.datetime.combine(value, datetime.time(20), tzinfo=datetime.timezone.utc)
+
+
+def _write_hooked_day(day: str) -> tuple[JSONObject, list[object]]:
+    """Create an ``_Other`` whose ``validate_day`` leaves an instant, with Tokyo the default zone.
+
+    Returns the payload and every stored ``day``.
+    """
+    serializer_class = _serializer_over(_Other, ("label", "day"), {"validate_day": _evening_utc})
+    with override_settings(TIME_ZONE="Asia/Tokyo"):
+        payload = _post(
+            _schema(serializer_class, written_model=_Other),
+            f'label: "hooked", day: "{day}"',
+        )
+        return payload, list(_Other.objects.values_list("day", flat=True))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_a_hooks_instant_whose_default_zone_date_overflows_is_the_date_fields_error() -> None:
+    """An aware datetime a hook leaves for a ``DateField`` is refused where Django cannot cast it.
+
+    Django casts it to a date in the default time zone at the save; 9999-12-31 20:00 UTC is
+    in year 10000 in ``Asia/Tokyo``: ``day``'s ``invalid`` error, nothing written.
+    """
+    payload, stored = _write_hooked_day("9999-12-31")
+
+    _assert_invalid(payload, "day")
+    assert stored == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_a_hooks_instant_for_a_date_field_is_stored_as_its_default_zone_date() -> None:
+    """The hook's 2021-06-15 20:00 UTC instant is stored as 2021-06-16, its ``Asia/Tokyo`` date."""
+    payload, stored = _write_hooked_day("2021-06-15")
+
+    assert payload == _written("hooked"), payload
+    assert stored == [datetime.date(2021, 6, 16)]
+
+
+def _aware_stamp(_serializer: object, attrs: dict[str, object]) -> dict[str, object]:
+    """A ``validate()`` hook setting ``stamp`` to an aware time."""
+    return {**attrs, "stamp": datetime.time(9, 30, tzinfo=datetime.timezone.utc)}
+
+
+def _write_stamp(hooks: Mapping[str, object]) -> tuple[JSONObject, list[object]]:
+    """Create a ``_UniqueStamp`` sending ``08:00:00`` through a serializer declaring ``hooks``.
+
+    Returns the payload and every stored ``stamp``.
+    """
+    serializer_class = _serializer_over(_UniqueStamp, ("label", "stamp"), hooks)
+    with model_tables(_UniqueStamp):
+        payload = _post(
+            _schema(serializer_class, written_model=_UniqueStamp),
+            'label: "stamped", stamp: "08:00:00"',
+        )
+        return payload, list(_UniqueStamp._default_manager.values_list("stamp", flat=True))
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+def test_an_aware_time_validate_sets_after_the_unique_check_is_refused() -> None:
+    """A value ``validate()`` sets, after every uniqueness validator ran, is still refused.
+
+    The ``UniqueValidator`` on ``stamp`` bound the naive time sent; SQLite cannot store the
+    aware time the hook sets, which is ``stamp``'s ``invalid`` error, nothing written.
+    """
+    payload, stored = _write_stamp({"validate": _aware_stamp})
+
+    _assert_invalid(payload, "stamp")
+    assert stored == []
+
+
+@_POSTGRESQL
+@pytest.mark.django_db(transaction=True)
+def test_an_aware_time_validate_sets_after_the_unique_check_is_written_on_postgresql() -> None:
+    """PostgreSQL stores the aware time the hook sets, as the wall clock it carries."""
+    payload, stored = _write_stamp({"validate": _aware_stamp})
+
+    assert payload == _row_written("stamped"), payload
+    assert stored == [datetime.time(9, 30)]
+
+
+def _keys_only(_serializer: object, data: object) -> object:
+    """A ``to_internal_value`` override answering the list of the keys sent, no mapping."""
+    return list(data) if is_dict(data) else data
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_to_internal_value_answering_no_mapping_meets_drfs_own_refusal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The storability hold reads no column from a non-mapping value and passes it on to DRF.
+
+    DRF's ``save()`` refuses a ``validated_data`` that is a list with a ``TypeError``, so the
+    request is the masked error and that ``TypeError`` is logged, never one the hold raises
+    indexing the list by a field name. Nothing is written.
+    """
+    payload, stored = _write_stamp({"to_internal_value": _keys_only})
+
+    # The correlation id is minted per request; every other key is pinned.
+    correlation = json_at(payload, "errors", 0, "extensions", "correlationId")
+    assert payload == {
+        "data": None,
+        "errors": [
+            {
+                "message": "An unexpected error occurred.",
+                "locations": [{"line": 1, "column": 12}],
+                "path": ["write"],
+                "extensions": {"correlationId": correlation},
+            },
+        ],
+    }, payload
+    logged = {str(record.exc_info[1]) for record in caplog.records if record.exc_info}
+    assert logged == {"'list' object is not a mapping"}
+    assert stored == []
+
+
+#: The field nesting the items at each level, and the error path of the checked item's ``span``.
+_LEVELS = {
+    "single": ("child", ["child", "span"]),
+    "many": ("children", ["children", "1", "span"]),
+    "deep": ("mid", ["mid", "child", "span"]),
+}
+
+
+def _nested_data(level: str, item: str) -> str:
+    """The input nesting ``item`` at ``level``, a fitting one-day item before it in a list."""
+    if level == "many":
+        first = 'span: "1 00:00:00", amount: 1, rank: 1, day: "2021-06-15"'
+        return f"children: [{{ {first} }}, {{ {item} }}]"
+    child = f"child: {{ {item} }}"
+    return child if level == "single" else f"mid: {{ {child} }}"
+
+
+class _NestingSerializer(_BaseSerializer):
+    """A ``_Parent`` serializer storing each item nested at ``level`` as a ``stored_in`` row.
+
+    ``clamp`` caps each ``span`` at one day before writing it.
+    """
+
+    level: str
+    stored_in: type[models.Model]
+    clamp: bool
+
+    def _write_items(self, items: object) -> None:
+        nested = items if self.level == "many" else [items]
+        for item in require(nested, is_list):
+            sent = require(item, is_dict)
+            if self.level == "deep":
+                sent = require(sent["child"], is_dict)
+            row = {str(name): value for name, value in sent.items()}
+            if self.clamp:
+                span = require_instance(row["span"], datetime.timedelta)
+                row["span"] = min(span, datetime.timedelta(days=1))
+            _ = self.stored_in._default_manager.create(**row)
+
+    @override
+    def create(self, validated_data: dict[str, object]) -> _Parent:
+        items = validated_data.pop(_LEVELS[self.level][0])
+        parent = super().create(validated_data)
+        self._write_items(items)
+        return parent
+
+    @override
+    def update(self, instance: _Parent, validated_data: dict[str, object]) -> _Parent:
+        items = validated_data.pop(_LEVELS[self.level][0])
+        parent = super().update(instance, validated_data)
+        self._write_items(items)
+        return parent
+
+
+def _nesting_schema(
+    child: type[DRFSerializer],
+    stored_in: type[models.Model],
+    *,
+    level: str = "single",
+    operation: str = "create",
+    clamp: bool = False,
+) -> DjangoSchema:
+    """A ``_Parent`` write nesting ``child`` at ``level``, whose items it stores in ``stored_in``."""
+    field, _path = _LEVELS[level]
+    nested = {field: NestedSerializerConfig()}
+    declared: object = child(many=True) if level == "many" else child()
+    if level == "deep":
+        declared = type("MidSerializer", (serializers.Serializer,), {"child": declared})()
+        nested = {field: NestedSerializerConfig(nested_fields={"child": NestedSerializerConfig()})}
+    nesting: type[DRFSerializer] = type(
+        "ParentSerializer",
+        (_NestingSerializer,),
+        {
+            field: declared,
+            "level": level,
+            "stored_in": stored_in,
+            "clamp": clamp,
+            "Meta": type("Meta", (), {"model": _Parent, "fields": ("label", field)}),
+        },
+    )
+    return _schema(nesting, operation=operation, nested_fields=nested)
+
+
+def _refused_at(path: list[str], message: str, code: str) -> JSONObject:
+    """The payload of a write refused as one error at ``path``, its path selected."""
+    return {
+        "data": {
+            "write": {
+                "result": None,
+                "errors": [
+                    {
+                        "field": ".".join(path),
+                        "path": path,
+                        "messages": [message],
+                        "codes": [code],
+                    },
+                ],
+            },
+        },
+    }
+
+
+_UNREPRESENTABLE = "Enter a value the database can represent."
+
+#: ``(child model, level, operation)``: the rule DRF binds the nested ``span`` under, and where.
+_NESTED_WRITES = [
+    *(
+        pytest.param(
+            row_model,
+            level,
+            operation,
+            id=f"{rule}-{level}-{operation}",
+        )
+        for rule, row_model in {
+            "unique": _UniqueSpan,
+            "together": _TogetherSpan,
+            "conditional": _ConditionalSpan,
+        }.items()
+        for level in _LEVELS
+        for operation in ("create", "update")
+    ),
+    pytest.param(_SpanCondition, "single", "create", id="in-the-condition"),
+    pytest.param(_SpanPerDay, "single", "create", id="for-date"),
+]
+
+
+def _write_nested_span(
+    row_model: type[models.Model],
+    level: str,
+    operation: str,
+    sent: str,
+) -> JSONObject:
+    """Nest an item of ``span`` ``sent`` at ``level`` in a ``_Parent`` create or update."""
+    row_id = saved_pk(_Parent.objects.create(label="stored")) if operation == "update" else None
+    child = _serializer_over(
+        row_model,
+        (
+            "id",
+            "span",
+            "amount",
+            "rank",
+            "day",
+        ),
+    )
+    item = f'span: "{sent}", amount: 1, rank: 1, day: "2021-06-15"'
+    return _post(
+        _nesting_schema(child, row_model, level=level, operation=operation),
+        f'label: "sent", {_nested_data(level, item)}',
+        row_id=row_id,
+        include_path=True,
+    )
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+@pytest.mark.parametrize(("row_model", "level", "operation"), _NESTED_WRITES)
+def test_a_nested_span_sqlite_cannot_bind_is_the_items_error_under_every_rule(
+    row_model: type[models.Model],
+    level: str,
+    operation: str,
+) -> None:
+    """A nested duration its own validator cannot bind is the item's ``invalid`` error at its path.
+
+    The child ``ModelSerializer``'s validator binds ``span`` in a query inside ``is_valid()``
+    at the item's own level: as the checked column (``unique=True``, ``unique_together``, a
+    conditional ``UniqueConstraint``, ``unique_for_date``) or in a constraint's
+    ``condition``; in a single item, the second item of a list, or an item under a plain
+    nested ``Serializer``. Nothing is written, on a create and on a partial update.
+    """
+    with model_tables(row_model):
+        payload = _write_nested_span(row_model, level, operation, _HUGE)
+        spans = _stored_spans(row_model)
+
+    assert payload == _refused_at(_LEVELS[level][1], _UNREPRESENTABLE, "invalid"), payload
+    assert spans == []
+    assert not _Parent.objects.filter(label="sent").exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+@pytest.mark.parametrize(("row_model", "level", "operation"), _NESTED_WRITES)
+@pytest.mark.parametrize(
+    ("sent", "days"),
+    [
+        pytest.param("5 00:00:00", 5, id="fits"),
+        pytest.param(_HUGE, 999_999_999, id="past-64-bits", marks=_POSTGRESQL),
+    ],
+)
+def test_a_nested_span_the_backend_binds_is_written_under_every_rule(
+    row_model: type[models.Model],
+    level: str,
+    operation: str,
+    sent: str,
+    days: int,
+) -> None:
+    """A nested duration its validator binds reaches the consumer's write, which stores it.
+
+    One fitting 64 bits of microseconds is written on every backend; PostgreSQL binds an
+    ``interval``, so every duration is written there.
+    """
+    first = [datetime.timedelta(days=1)] if level == "many" else []
+    with model_tables(row_model):
+        payload = _write_nested_span(row_model, level, operation, sent)
+        spans = _stored_spans(row_model)
+
+    assert payload == _written("sent"), payload
+    assert spans == [*first, datetime.timedelta(days=days)]
+    assert list(_Parent.objects.values_list("label", flat=True)) == ["sent"]
+
+
+def _accept_every_item(_attrs: object) -> None:
+    """A serializer-level validator of the consumer's own, binding nothing."""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [
+        pytest.param("12:00:00", datetime.timedelta(hours=12), id="fits"),
+        pytest.param(_HUGE, datetime.timedelta(days=1), id="past-64-bits"),
+    ],
+)
+def test_a_nested_span_no_validator_binds_is_the_consumers_to_write(
+    sent: str,
+    stored: datetime.timedelta,
+) -> None:
+    """A nested duration only a consumer's own validator reads is the consumer's to write.
+
+    The consumer's ``create()`` caps it at one day, so a duration past 64 bits of
+    microseconds is stored capped, with no error, on every backend.
+    """
+    child = _serializer_over(_Other, ("span", "day"), validators=[_accept_every_item])
+    payload = _post(
+        _nesting_schema(child, _Other, clamp=True),
+        f'label: "sent", child: {{ span: "{sent}", day: "2021-06-15" }}',
+    )
+
+    assert payload == _written("sent"), payload
+    assert _stored_spans(_Other) == [stored]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_nested_span_sent_without_its_unique_for_date_day_keeps_drfs_required_error() -> None:
+    """DRF refuses the omitted ``day`` before any query, so the unbindable ``span`` is not held.
+
+    ``unique_for_date`` needs both columns: the one error is DRF's own ``required`` on
+    ``child.day``, nothing written.
+    """
+    child = _serializer_over(
+        _SpanPerDay,
+        ("span", "day"),
+        {"day": serializers.DateField(required=False)},
+    )
+    with model_tables(_SpanPerDay):
+        payload = _post(
+            _nesting_schema(child, _SpanPerDay),
+            f'label: "sent", child: {{ span: "{_HUGE}" }}',
+            include_path=True,
+        )
+        spans = _stored_spans(_SpanPerDay)
+
+    assert payload == _refused_at(["child", "day"], "This field is required.", "required"), payload
+    assert spans == []
+    assert not _Parent.objects.exists()
+
+
+def _together_child(amount: serializers.IntegerField) -> type[DRFSerializer]:
+    """An ``_Other`` item declaring ``amount``, its ``span`` unique together with it."""
+    return _serializer_over(
+        _Other,
+        ("span", "amount"),
+        {"amount": amount},
+        validators=[
+            UniqueTogetherValidator(queryset=_Other.objects.all(), fields=("span", "amount")),
+        ],
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_nested_span_sent_without_its_together_partner_keeps_drfs_required_error() -> None:
+    """DRF refuses the omitted ``amount`` before any query, so the unbindable ``span`` is not held.
+
+    The one error is DRF's own ``required`` on ``child.amount``, nothing written.
+    """
+    schema = _nesting_schema(_together_child(serializers.IntegerField(required=False)), _Other)
+    payload = _post(schema, f'label: "sent", child: {{ span: "{_HUGE}" }}', include_path=True)
+
+    assert payload == _refused_at(["child", "amount"], "This field is required.", "required"), (
+        payload
+    )
+    assert not _Other.objects.exists()
+    assert not _Parent.objects.exists()
+
+
+def _counted_default_write(sent: str, taken: int) -> tuple[JSONObject, list[object]]:
+    """Nest ``sent`` beside a read-only ``amount`` defaulting to 1, then 2, ... per evaluation.
+
+    An ``_Other`` of five days holds ``amount`` ``taken``. Returns the payload, its error path
+    selected, and the spans stored.
+    """
+    _ = _Other.objects.create(span=datetime.timedelta(days=5), amount=taken)
+    evaluations = itertools.count(1)
+    amount = serializers.IntegerField(read_only=True, default=lambda: next(evaluations))
+    schema = _nesting_schema(_together_child(amount), _Other)
+    # Building the schema may read the default too: the request starts the count again.
+    evaluations = itertools.count(1)
+    payload = _post(schema, f'label: "sent", child: {{ span: "{sent}" }}', include_path=True)
+    return payload, _stored_spans(_Other)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_together_validator_reads_the_first_value_of_a_read_only_default() -> None:
+    """The validator queries the default's first value, so the row holding it is a duplicate.
+
+    A second evaluation before the query would answer ``2``, which no row holds.
+    """
+    payload, spans = _counted_default_write("5 00:00:00", taken=1)
+
+    assert payload == _refused_at(
+        ["child", "__all__"],
+        "The fields span, amount must make a unique set.",
+        "unique",
+    ), payload
+    assert spans == [datetime.timedelta(days=5)]
+    assert not _Parent.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_together_validator_never_reads_a_read_only_default_twice() -> None:
+    """A row holding the default's second value is no duplicate: the item is written.
+
+    A second evaluation before the query would answer ``2`` and refuse the item.
+    """
+    payload, spans = _counted_default_write("5 00:00:00", taken=2)
+
+    assert payload == _written("sent"), payload
+    assert spans == [datetime.timedelta(days=5), datetime.timedelta(days=5)]
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_span_bound_beside_a_read_only_default_is_the_items_error() -> None:
+    """The duration SQLite cannot bind beside the default is ``child.span``'s ``invalid`` error."""
+    payload, spans = _counted_default_write(_HUGE, taken=1)
+
+    assert payload == _refused_at(["child", "span"], _UNREPRESENTABLE, "invalid"), payload
+    assert spans == [datetime.timedelta(days=5)]
+    assert not _Parent.objects.exists()
+
+
+@_POSTGRESQL
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables", "_duration_text")
+def test_a_huge_span_beside_a_read_only_default_is_written_on_postgresql() -> None:
+    """PostgreSQL binds the duration beside the default as an ``interval``: the item is written."""
+    payload, spans = _counted_default_write(_HUGE, taken=1)
+
+    assert payload == _written("sent"), payload
+    assert spans == [datetime.timedelta(days=5), datetime.timedelta(days=999_999_999)]
+
+
+class _UniqueOtherSpan(serializers.Serializer[object]):
+    """A plain nested item whose declared ``UniqueValidator`` reads ``_Other``'s spans."""
+
+    span = serializers.DurationField(validators=[UniqueValidator(queryset=_Other.objects.all())])
+
+
+class _StoresOtherSpan(_BaseSerializer):
+    """A ``_Parent`` whose serializer-only ``span`` is stored as an ``_Other``."""
+
+    span = serializers.DurationField(
+        write_only=True,
+        validators=[UniqueValidator(queryset=_Other.objects.all())],
+    )
+
+    class Meta:
+        model = _Parent
+        fields = ("label", "span")
+
+    @override
+    def create(self, validated_data: dict[str, object]) -> _Parent:
+        span = require_instance(validated_data["span"], datetime.timedelta)
+        _ = _Other.objects.create(span=span)
+        return super().create(validated_data)
+
+
+#: ``(schema of the write, its input over a duration, the error path of the duration)``.
+_DECLARED_VALIDATORS = [
+    pytest.param(
+        lambda: _schema(_StoresOtherSpan),
+        'label: "sent", span: "{}"',
+        ["span"],
+        id="root",
+    ),
+    pytest.param(
+        lambda: _nesting_schema(_UniqueOtherSpan, _Other),
+        'label: "sent", child: {{ span: "{}" }}',
+        ["child", "span"],
+        id="nested",
+    ),
+]
+
+
+@_SQLITE
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(("schema", "data", "path"), _DECLARED_VALIDATORS)
+def test_a_declared_unique_validator_over_another_model_holds_what_it_binds(
+    schema: Callable[[], DjangoSchema],
+    data: str,
+    path: list[str],
+) -> None:
+    """A ``UniqueValidator`` over another model's rows holds a duration SQLite cannot bind.
+
+    The ``span`` writes no column of the mutation's model: a serializer-only field at the
+    root, a field of a plain nested ``Serializer``. The column is read from the validator's
+    own queryset, so the duration is ``span``'s ``invalid`` error at its path, nothing written.
+    """
+    payload = _post(schema(), data.format(_HUGE), include_path=True)
+
+    assert payload == _refused_at(path, _UNREPRESENTABLE, "invalid"), payload
+    assert not _Other.objects.exists()
+    assert not _Parent.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(("schema", "data", "_path"), _DECLARED_VALIDATORS)
+@pytest.mark.parametrize(
+    ("sent", "days"),
+    [
+        pytest.param("5 00:00:00", 5, id="fits"),
+        pytest.param(_HUGE, 999_999_999, id="past-64-bits", marks=_POSTGRESQL),
+    ],
+)
+def test_a_declared_unique_validator_over_another_model_passes_on_what_it_binds(
+    schema: Callable[[], DjangoSchema],
+    data: str,
+    _path: list[str],
+    sent: str,
+    days: int,
+) -> None:
+    """A duration the declared validator binds reaches ``create()``, which stores it."""
+    payload = _post(schema(), data.format(sent))
+
+    assert payload == _written("sent"), payload
+    assert _stored_spans(_Other) == [datetime.timedelta(days=days)]
+
+
+def _unpatched_write(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    days: int,
+) -> tuple[JSONObject, list[object]]:
+    """Write a ``span`` of ``days`` beside rows of one and two days, ``Field`` unsubscriptable.
+
+    An update rewrites the one-day row. Fakeshop enables django-stubs' runtime patch, which
+    gives ``Field`` a ``__class_getitem__``; an ordinary project has none. Returns the
+    payload and the spans stored.
+    """
+    schema = _schema(
+        _serializer_over(_UniqueSpan, ("label", "span")),
+        operation=operation,
+        written_model=_UniqueSpan,
+    )
+    with model_tables(_UniqueSpan):
+        row = _UniqueSpan._default_manager.create(span=datetime.timedelta(days=1))
+        _ = _UniqueSpan._default_manager.create(span=datetime.timedelta(days=2))
+        monkeypatch.delattr(models.Field, "__class_getitem__")
+        payload = _post(
+            schema,
+            f'label: "sent", span: "{days} 00:00:00"',
+            row_id=saved_pk(row) if operation == "update" else None,
+        )
+        return payload, _stored_spans(_UniqueSpan)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_duration_text")
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_a_duplicate_is_drfs_unique_error_without_django_stubs_runtime_patch(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    """With ``Field`` unsubscriptable, as in an ordinary project, a duplicate is DRF's ``unique``."""
+    payload, spans = _unpatched_write(monkeypatch, operation, 2)
+
+    assert payload == {
+        "data": {
+            "write": {
+                "result": None,
+                "errors": [
+                    {
+                        "field": "span",
+                        "messages": ["span row with this span already exists."],
+                        "codes": ["unique"],
+                    },
+                ],
+            },
+        },
+    }, payload
+    assert spans == [datetime.timedelta(days=1), datetime.timedelta(days=2)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_duration_text")
+@pytest.mark.parametrize(
+    ("operation", "days", "stored"),
+    [
+        pytest.param("create", 3, [1, 2, 3], id="create"),
+        pytest.param("update", 1, [1, 2], id="update-to-its-own"),
+    ],
+)
+def test_an_available_value_is_written_without_django_stubs_runtime_patch(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    days: int,
+    stored: list[int],
+) -> None:
+    """With ``Field`` unsubscriptable, a free ``span`` or the row's own is written."""
+    payload, spans = _unpatched_write(monkeypatch, operation, days)
+
+    assert payload == _row_written("sent"), payload
+    assert spans == [datetime.timedelta(days=count) for count in stored]

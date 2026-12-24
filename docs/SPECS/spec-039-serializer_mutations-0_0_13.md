@@ -3251,26 +3251,21 @@ same transport, different app.
   `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`,
   `test_save_time_refused_row_api.py::test_a_cyclic_exception_chain_is_read_once`)
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]).
-- **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
-  - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`
-    — on an alias that reads as PostgreSQL and refuses what `numeric` refuses
-    (`tests/_postgresql_stand_in.py::numeric_refusing_postgresql`), a serializer
-    declaring `DecimalField(max_digits=None, decimal_places=None)` answers a decimal past
-    `numeric`'s format over a column with no `max_digits`, non-null and nullable, and a
-    zero past the exponent limit over a bounded column, with the field's `invalid` error
-    and nothing written, on create and update;
-    `tests/rest_framework/test_resolvers.py::test_serializer_write_stores_a_decimal_within_postgresql_numeric`
-    writes a decimal `numeric` holds through the same alias.
-  - `tests/rest_framework/test_resolvers.py::test_serializer_duration_past_the_backend_integer_is_refused_before_its_uniqueness_query`
-    — a duration past 64 bits of microseconds under `unique=True`, `unique_together` and a
-    conditional `UniqueConstraint` is the field's `invalid` error before DRF's uniqueness
-    validator binds it, on create and update, and
-    `tests/rest_framework/test_resolvers.py::test_serializer_duration_a_uniqueness_query_binds_is_written`
-    writes one that fits;
-    `tests/rest_framework/test_resolvers.py::test_serializer_validate_setting_an_aware_unique_time_is_refused_after_is_valid`
+- **Live, the values a save or a uniqueness validator binds** (module-local mounts over
+  test-made tables, and `UniqueScalarSpecimen` over `/graphql/`):
+  - `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_span_column_sqlite_cannot_bind_is_its_field_error_under_every_rule`
+    — a duration past 64 bits of microseconds under no uniqueness rule, `unique=True`,
+    `unique_together` and a conditional `UniqueConstraint` is the field's `invalid` error
+    before DRF's uniqueness validator binds it, on create and update, and
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_span_column_the_backend_binds_is_written_under_every_rule`
+    writes one the backend binds;
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_hooks_instant_whose_default_zone_date_overflows_is_the_date_fields_error`
+    refuses an aware datetime a `validate_<field>` hook leaves for a `DateField` whose
+    default-zone date leaves years 1..9999;
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_an_aware_time_validate_sets_after_the_unique_check_is_refused`
     refuses an aware time `validate()` sets after every validator ran, and
-    `tests/rest_framework/test_resolvers.py::test_serializer_hold_passes_a_non_mapping_value_on_to_drf`
-    passes a `to_internal_value` override's non-mapping value through untouched. Live, over
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_to_internal_value_answering_no_mapping_meets_drfs_own_refusal`
+    passes a `to_internal_value` override's non-mapping value through untouched. Over
     `UniqueScalarSpecimen`, a `validate_opened_at` instant past year 9999 in UTC under
     `unique_together`, an aware unique time and an `amount` SQLite would store past its
     digits
@@ -3280,37 +3275,36 @@ same transport, different app.
     queries it
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_serializer_decimal_postgresql_numeric_endpoint_with_a_digitless_field`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_serializer_decimal_field_hook_operand_is_checked_at_uniqueness_query`).
-  - `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_uniqueness_validator_cannot_bind_is_the_item_error`
+  - `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_nested_span_sqlite_cannot_bind_is_the_items_error_under_every_rule`
     — a duration past 64 bits of microseconds in a single, `many=True` and two-deep nested
     item under `unique=True`, `unique_together` and a conditional `UniqueConstraint` is
     the item field's `invalid` error at its dotted path before the bind, on create and
-    partial update, and
-    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_uniqueness_validator_binds_is_written`
-    passes one that fits to the consumer's `create()` / `update()`;
-    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_constraint_condition_binds_is_the_item_error`
-    refuses it in a conditional constraint's `condition` (a `condition_fields` entry);
-    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_unique_for_date_validator_cannot_bind_is_the_item_error`
-    refuses it under `unique_for_date`, and
-    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_no_validator_binds_is_the_consumers_to_write`
+    partial update, and so is one in a conditional constraint's `condition` (a
+    `condition_fields` entry) or under `unique_for_date`;
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_nested_span_the_backend_binds_is_written_under_every_rule`
+    passes one the backend binds to the consumer's `create()` / `update()`, and
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_nested_span_no_validator_binds_is_the_consumers_to_write`
     leaves a nested duration no validator binds to the consumer's `create()`;
-    `tests/rest_framework/test_resolvers.py::test_serializer_declared_unique_validator_over_another_model_holds_its_bind`
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_declared_unique_validator_over_another_model_holds_what_it_binds`
     holds a declared `UniqueValidator` over another model on a root serializer-only field
     and a plain nested `Serializer`;
-    `tests/rest_framework/test_resolvers.py::test_serializer_together_value_drf_binds_in_no_query_is_not_held`
-    writes a nested duration beside a `null` partner unheld,
-    `tests/rest_framework/test_resolvers.py::test_serializer_together_value_drf_binds_beside_a_null_partner_is_held`
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_eager_date_prep_fails_even_when_null_skips_later_exists`
+    writes a duration beside a `null` partner unheld,
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_nulls_distinct_false_binds_the_nullable_constraint_only_when_supported`
     refuses it under `nulls_distinct=False` where the backend binds a duration as a 64-bit
     integer, and
-    `tests/rest_framework/test_resolvers.py::test_serializer_together_omitted_partner_keeps_drfs_required_error`
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_nested_span_sent_without_its_together_partner_keeps_drfs_required_error`
     keeps DRF's `required` error for an omitted partner;
-    `tests/rest_framework/test_resolvers.py::test_serializer_together_condition_value_is_held_only_where_drf_queries`
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_together_validator_never_reads_a_read_only_default_twice`
+    evaluates a read-only default once;
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_an_update_drf_checks_holds_a_duration_sqlite_cannot_bind_as_its_field_error`
     follows the installed DRF's changed-field decision, asked by the same write with a
     fitting duration: an update whose constraint fields are unchanged is held only where
     that DRF queries for a changed condition-only field;
-    `tests/rest_framework/test_resolvers.py::test_serializer_unique_for_date_value_is_held_only_with_its_date`
+    `examples/fakeshop/test_query/test_serializer_validator_bind_api.py::test_a_nested_span_sent_without_its_unique_for_date_day_keeps_drfs_required_error`
     keeps DRF's `required` error for a missing `date_field`;
     `django_strawberry_framework/utils/query_bind.py::guard_query` holds only
-    parameters that survive the validator's actual ORM compilation. Live, a nested
+    parameters that survive the validator's actual ORM compilation. A nested
     `UniqueScalarSpecimen`
     item's `validate_opened_at` instant past year 9999 in UTC
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_nested_value_a_uniqueness_validator_cannot_bind_is_the_item_field_error`).
@@ -3326,7 +3320,17 @@ same transport, different app.
     variants through live HTTP. Its sharded sibling
     `examples/fakeshop/test_query/test_serializer_validator_bind_sharded_api.py`
     proves conditional create, update and nested validation use the pinned alias.
-    `tests/utils/test_query_bind.py` holds the PostgreSQL integer rules on a
+- **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
+  - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`
+    — on an alias that reads as PostgreSQL and refuses what `numeric` refuses
+    (`tests/_postgresql_stand_in.py::numeric_refusing_postgresql`), a serializer
+    declaring `DecimalField(max_digits=None, decimal_places=None)` answers a decimal past
+    `numeric`'s format over a column with no `max_digits`, non-null and nullable, and a
+    zero past the exponent limit over a bounded column, with the field's `invalid` error
+    and nothing written, on create and update;
+    `tests/rest_framework/test_resolvers.py::test_serializer_write_stores_a_decimal_within_postgresql_numeric`
+    writes a decimal `numeric` holds through the same alias.
+  - `tests/utils/test_query_bind.py` holds the PostgreSQL integer rules on a
     stand-in alias: a server-bound typed integer to its wrapper's signed width, an
     integer array's explicit cast to its element's signed cast type, and a list parameter
     to the array type psycopg's dumper selects.
@@ -3465,11 +3469,16 @@ same transport, different app.
     `null` error (an omitted integer and integer-choice column, a declared `allow_null`
     field's `null` on create and update, a cleared foreign key a custom `update()` saves
     under `update_fields` by field name or `attname`; a model `save()` filling the value in
-    writes, and a `create()` raising before any row save, another thread's attempted row,
+    writes, and a `create()` raising before any row save, another thread's attempted row
+    (all live but the cleared foreign key:
+    `test_serializer_runtime_api.py::test_a_create_leaving_a_not_null_column_empty_is_its_null_error`,
+    `test_serializer_runtime_api.py::test_a_not_null_column_the_models_save_fills_is_written`,
+    `test_serializer_runtime_api.py::test_an_integrity_error_with_no_row_of_this_write_saved_is_the_envelope`),
     a refused save of a class outside the model's family (live:
     [`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]),
-    or a `None` column outside the refused save's `update_fields` stays the `"__all__"`
-    envelope, and a column whose preparation fills its `None` (a
+    or a `None` column outside the refused save's `update_fields` (live:
+    `test_serializer_runtime_api.py::test_a_null_column_outside_the_refused_saves_update_fields_is_never_named`)
+    stays the `"__all__"` envelope, and a column whose preparation fills its `None` (a
     `get_db_prep_save` filler, django-extensions' `JSONField`'s `"null"`) is never named when
     another column refuses the row: the answer is the refusing column's own `null` error
     where the row holds its `None`, else the `"__all__"` envelope, live
