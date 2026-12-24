@@ -2,9 +2,9 @@
 
 Every [`CHANGELOG.md`][changelog] entry still to write, moved here from the trackers that filed them:
 [`docs/dry/dry-0_0_15_3.md`][dry-0_0_15_3], [`docs/bug_hunt/bug_hunt-0_0_15_2.md`][bug-hunt-0_0_15_2] and
-[`docs/dry/dry-upstream-0_0_15.md`][dry-upstream-0_0_15]. Each item keeps its number from its source tracker, so "item
+[`docs/dry/dry-0_0_15.md`][dry-0_0_15]. Each item keeps its number from its source tracker, so "item
 N" inside an entry, and a "CHANGELOG: item N" note left in the source, mean that tracker's item N. The
-dry-upstream-0_0_15 tracker files no entries of its own, so its entries are numbered from 101, clear of its items.
+dry-0_0_15 tracker files no entries of its own, so its entries are numbered from 101, clear of its items.
 The test-compliance-review entries have no tracker in the repository; they continue from 106, clear of every other
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
@@ -1326,7 +1326,7 @@ Progress: 0 done, 271 to do.
   `ValidationError` or `DataError` raised inside the save propagates or maps as raised instead of naming an empty
   column. A `ValidationError` your `save()` raises over the row's own `IntegrityError` keeps that column's error.
 
-## From dry-upstream-0_0_15
+## From dry-0_0_15
 
 - [ ] 101. CHANGELOG entry for item 22: the debug-toolbar middleware and its GraphiQL bridge template are adapted from
   strawberry-graphql-django, itself based on django-graphiql-debug-toolbar; both projects' MIT license texts now ship
@@ -1426,7 +1426,7 @@ Progress: 0 done, 271 to do.
 <!-- docs/ -->
 [bug-hunt-0_0_15_2]: docs/bug_hunt/bug_hunt-0_0_15_2.md
 [dry-0_0_15_3]: docs/dry/dry-0_0_15_3.md
-[dry-upstream-0_0_15]: docs/dry/dry-upstream-0_0_15.md
+[dry-0_0_15]: docs/dry/dry-0_0_15.md
 
 <!-- docs/SPECS/ -->
 

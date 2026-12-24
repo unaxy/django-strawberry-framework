@@ -2025,7 +2025,7 @@ Shipped cards, newest first. Each retains its spec link, parity claims, and comp
 
 #### Planning note
 
-Under `StrawberryConfig(auto_camel_case=False)` or a custom `NameConverter`, output fields and list arguments followed the config while every package-generated filter, order and mutation input field was pinned camelCase (`createdDate`, `iContains`, `categoryId`), so one schema mixed both. Upstream strawberry-graphql-django leaves input fields unpinned (`fields/filter_types.py::BaseFilterLookup`, `ordering.py::OrderSequence.get_graphql_name`) and follows the config. Surfaced by the 0.0.15 REVIEW run (utils/strings.py, Mechanics); shipped as upstream-seam item 28 of `docs/dry/dry-upstream-0_0_15.md`.
+Under `StrawberryConfig(auto_camel_case=False)` or a custom `NameConverter`, output fields and list arguments followed the config while every package-generated filter, order and mutation input field was pinned camelCase (`createdDate`, `iContains`, `categoryId`), so one schema mixed both. Upstream strawberry-graphql-django leaves input fields unpinned (`fields/filter_types.py::BaseFilterLookup`, `ordering.py::OrderSequence.get_graphql_name`) and follows the config. Surfaced by the 0.0.15 REVIEW run (utils/strings.py, Mechanics); shipped as upstream-seam item 28 of `docs/dry/dry-0_0_15.md`.
 
 #### Dependencies
 
