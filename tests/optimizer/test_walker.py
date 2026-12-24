@@ -96,7 +96,6 @@ from django_strawberry_framework.optimizer.selections import (
     RESPONSE_KEY_ARGUMENTS_ATTR,
     RESPONSE_KEYS_ATTR,
     is_fragment,
-    should_include,
 )
 from django_strawberry_framework.optimizer.walker import (
     _RELAY_ID_PYTHON_NAME,
@@ -857,66 +856,6 @@ def test_plan_empty_selections_produces_empty_plan() -> None:
     """An empty selection list produces an empty plan."""
     plan = plan_optimizations([], Category)
     assert plan.is_empty
-
-
-# ---------------------------------------------------------------------------
-# should_include - @skip / @include directives
-# ---------------------------------------------------------------------------
-
-
-def test_should_include_returns_true_by_default() -> None:
-    """No directives -> included."""
-    assert should_include(_sel("name")) is True
-
-
-def test_should_include_skips_when_skip_true() -> None:
-    """``@skip(if: true)`` -> excluded."""
-    sel = _sel("name", directives={"skip": {"if": True}})
-    assert should_include(sel) is False
-
-
-def test_should_include_includes_when_skip_false() -> None:
-    """``@skip(if: false)`` -> included."""
-    sel = _sel("name", directives={"skip": {"if": False}})
-    assert should_include(sel) is True
-
-
-def test_should_include_skips_when_include_false() -> None:
-    """``@include(if: false)`` -> excluded."""
-    sel = _sel("name", directives={"include": {"if": False}})
-    assert should_include(sel) is False
-
-
-def test_should_include_includes_when_include_true() -> None:
-    """``@include(if: true)`` -> included."""
-    sel = _sel("name", directives={"include": {"if": True}})
-    assert should_include(sel) is True
-
-
-def test_should_include_treats_unresolved_variable_as_selected() -> None:
-    """A non-boolean directive value (e.g. unresolved variable) -> included."""
-    # Strawberry normally resolves variables, but if one slips through
-    # as None the walker treats it as "selected" defensively.
-    sel = _sel("name", directives={"skip": {"if": None}})
-    assert should_include(sel) is True
-
-
-def test_should_include_skip_true_beats_include_true() -> None:
-    """``@skip(if: true) @include(if: true)`` -> excluded (skip wins)."""
-    sel = _sel(
-        "name",
-        directives={"skip": {"if": True}, "include": {"if": True}},
-    )
-    assert should_include(sel) is False
-
-
-def test_should_include_works_on_fragment_nodes() -> None:
-    """Directives on fragment nodes are evaluated the same way."""
-    frag = _inline_fragment(
-        "CategoryType",
-        directives={"skip": {"if": True}},
-    )
-    assert should_include(frag) is False
 
 
 def test_plan_excludes_skip_true_relation() -> None:

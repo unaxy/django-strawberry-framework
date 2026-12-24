@@ -511,6 +511,7 @@ def test_walker_plan_never_projects_non_column_relation_names() -> None:
     def sel(name: str, children: Iterable[SimpleNamespace] = ()) -> SimpleNamespace:
         return SimpleNamespace(
             name=name,
+            directives={},
             selections=list(children),
             arguments=None,
             alias=None,

@@ -11,8 +11,8 @@ The connection-class surface (spec-030 Decision 3 / Decision 4):
 - ``_connection_type_for(target_type, definition)`` - resolves and caches the connection
   class for a node type: always a generated concrete ``<TypeName>Connection``
   subclass of ``DjangoConnection[target_type]``; the ``totalCount`` opt-in only
-  controls whether the ``total_count`` members are added (spec-032 -
-  Strawberry specializes a generic ALIAS into a ``DjangoConnection`` subclass
+  controls whether the ``total_count`` members are added (Strawberry
+  specializes a generic ALIAS into a ``DjangoConnection`` subclass
   that mints offset cursors, so the bare path is concrete too and mints the
   node type's declared keyset cursors). The opt-in is read
   from ``definition.connection`` (the ``Meta.connection`` value stored on
@@ -58,7 +58,6 @@ from typing import (
     Any,
     ClassVar,
     Generic,
-    Protocol,
     TypeVar,
     cast,
 )
@@ -111,11 +110,8 @@ from .optimizer.plans import (
     runtime_path_from_info,
 )
 from .optimizer.selections import (
-    ast_to_converted_selections,
-    connection_has_next_page_selected,
-    connection_page_selected,
-    connection_total_count_selected,
-    included_field_selections,
+    connection_page_requested,
+    connection_total_count_requested,
 )
 from .registry import register_subsystem_clear, registry
 from .resource_policy import check_deadline
@@ -135,6 +131,7 @@ from .utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
     NEXT_PAGE_PROBE_ROWS,
+    FetchMode,
     UnwindowableConnection,
     assert_relay_pagination_bound,
     connection_sidecar_inputs_from_kwargs,
@@ -186,7 +183,6 @@ if TYPE_CHECKING:
 
     from .filters.sets import FilterSet
     from .optimizer.plans import PlannedWindow
-    from .optimizer.selections import ConvertedSelection
     from .orders.sets import OrderSet
     from .types.base import DjangoType
     from .types.definition import DjangoTypeDefinition
@@ -195,11 +191,6 @@ if TYPE_CHECKING:
 
     #: One sidecar step: the set class and the input its ``apply_*`` receives.
     _SidecarStep: TypeAlias = tuple[type[FilterSet | OrderSet], object]
-
-    class _SelectionPredicate(Protocol):
-        """A per-selection observer: ``connection_total_count_selected`` and its sibling."""
-
-        def __call__(self, selection: ConvertedSelection) -> bool: ...
 
 
 NodeType = TypeVar("NodeType")
@@ -249,9 +240,9 @@ class _WindowedConnectionRows:
 
     The synthesized relation-connection resolver (spec-033 Decision 5) returns this in
     place of the per-parent node iterable when the walker's windowed prefetch
-    fired: ``rows`` is the ``_dst_<field>_connection`` ``to_attr`` list of
-    annotated model instances (each carrying ``_dst_row_number`` /
-    conditionally ``_dst_total_count``), and ``fallback`` re-runs the shipped
+    fired: ``rows`` is the list the parent holds under one of the window's
+    ``to_attrs`` (``optimizer/plans.py::PlannedWindow``), each instance carrying
+    ``_dst_row_number`` / conditionally ``_dst_total_count``, and ``fallback`` re-runs the
     per-parent pipeline only when the wrapper cannot be served safely. Planned
     ``first: 0``, overshot offset ``after:``, and exhausted counted keyset
     pages retain marker rows, an exhausted count-free keyset page has no rows,
@@ -265,9 +256,8 @@ class _WindowedConnectionRows:
     ``last`` / ``before`` / ``after`` and forwards them only to
     ``resolve_connection``), so all window classification happens there.
 
-    NOT a connection instance and NOT exported (no public symbol - spec
-    "adds no public symbol"); the ``resolve_connection`` paths
-    ``isinstance``-detect it after the ``first`` + ``last`` guard.
+    NOT a connection instance and NOT exported; ``_consume_window``
+    ``isinstance``-detects it after the ``first`` + ``last`` guard.
     """
 
     rows: Sequence[object]
@@ -275,10 +265,10 @@ class _WindowedConnectionRows:
     #: The bounds the window was fetched under and, for a keyset window, the
     #: cursor vocabulary it was ordered and sought under
     #: (``optimizer/plans.py::PlannedWindow``), published with the plan under the
-    #: window's resolver key and read back by the resolver; ``None`` when the key
-    #: has no published window, which ``_consume_window`` refuses to serve (the
-    #: per-parent pipeline runs), as it refuses planned bounds that differ from
-    #: its own arguments' and a keyset window planned without a vocabulary.
+    #: window's resolver key and read back by the resolver, which hands off published
+    #: windows only: ``None`` is a wrapper built by hand. ``_consume_window`` refuses
+    #: that (the per-parent pipeline runs), as it refuses planned bounds that differ
+    #: from its own arguments' and a keyset window planned without a vocabulary.
     planned: PlannedWindow | None = None
 
 
@@ -362,8 +352,8 @@ def _build_windowed_fallback(
     ``_relation_pipeline`` with empty sidecars.
 
     The relation is planned, so its resolver key sits in the published planned
-    keys. The fallback reports the failed handoff with ``force_unplanned``, the
-    same report the resolver's own per-parent branch makes.
+    keys, which would silence strictness: ``force_unplanned`` reports the failed
+    handoff all the same.
     """
     return functools.partial(
         _relation_pipeline,
@@ -457,209 +447,86 @@ def _resolve_from_window(
 ) -> _ConnectionT | None:
     """Build the Relay connection straight from the windowed prefetch rows.
 
-    The single edge / cursor / ``pageInfo`` / ``totalCount`` derivation shared
-    by the offset and keyset window branches (spec-033 Decision 5).
+    The one edge / cursor / ``pageInfo`` / ``totalCount`` derivation of the offset
+    and keyset windows (spec-033 Decision 5). Returns ``None``, before any edge is
+    built, when the window lacks a count this page needs; the caller then runs the
+    per-parent pipeline.
 
-    Offset windows keep marker rows for otherwise ambiguous empty shapes
-    (spec-033 Decision 5). A marked offset window keeps row 1 for an overshot
-    ``after:`` or zero limit, so no rows means the parent has no children in
-    those shapes. A marker-only list supplies the count annotation when present
-    and can answer page flags without constructing edges. Offset flags match
-    Strawberry's ``ListConnection`` arithmetic: ``has_previous_page = offset > 0``
-    even for a childless parent, and ``has_next_page = total > offset`` when the
-    count is available. A counted keyset seek keeps the absolute first row
-    separately to carry the pre-seek count when no rows survive the seek.
+    How the window was fetched is read off its rows, or off its plan where it has
+    none, never off this response key's selection: aliases with equal arguments share
+    one window planned from their merged selection (spec-033 Decision 6), so an
+    edges-only alias asking its own selection would keep the sentinel row fetched for
+    its sibling.
 
-    A page selecting ``pageInfo.hasNextPage`` but NOT ``totalCount`` is served
-    count-free by the n+1 probe (``next_page_probe``) on the plain ``first: N``
-    page AND the bounded forward offset page: the walker overfetched ONE sentinel
-    row past the page instead of a per-partition ``COUNT(1) OVER`` scan, so
-    ``hasNextPage`` is the sentinel's presence (``probe_row_seen`` from
-    ``split_window_rows``) rather than ``row_number < total``. On the offset page
-    the probe COMPOSES with the marker row, so the sentinel and the marker are
-    both dropped from the page. This resolver reads the probe off the window's
-    PHYSICAL shape - a probe-eligible window carrying no ``_dst_total_count``
-    annotation was overfetched (or needs no count) - NOT off this response key's
-    ``info``: same-argument aliases merge into one shared window whose shape was
-    fixed at plan time from the merged selection, so a per-alias re-derivation
-    would drift (an edges-only alias would keep the sentinel). The output is
-    byte-identical (same edges, cursors, ``hasNextPage``; ``totalCount`` not
-    selected); only the SQL cost changes. Unbounded forward pages and reversed
-    ``last``-only pages serve ``hasNextPage=False`` as a CONSTANT (they end at the
-    partition tail), count-free with no probe. ``split_window_rows``
-    + the ``hasNextPage`` derivation here also serve the keyset-cursor
-    (``Meta.cursor_field``) windows: a counted keyset seek makes
-    ``_dst_row_number`` page-relative (so ``row_number < total`` does not hold)
-    and takes ``hasNextPage`` from the per-partition post-seek count, a count-free
-    keyset seek takes it from this same overfetch, and ``hasPreviousPage`` is
-    "a cursor was supplied". A keyset window's edge cursors are minted under
-    ``keyset_state``, the vocabulary the window was planned, ordered and sought
-    under (``optimizer/plans.py::PlannedWindow.cursor_state``: the effective
-    order's columns and fingerprint, ``optimizer/plans.py::effective_cursor_state``), so
-    they are byte-identical to the root's and the per-parent pipeline's cursors
-    for the same row.
+    - ``hasNextPage`` is the sentinel's presence on a bounded forward page fetched
+      without a count, ``False`` on an unbounded forward or ``last``-only page
+      (both end at the partition's last row), and otherwise the last row number
+      against the count: the post-seek count for a keyset seek, whose rows are
+      numbered from the cursor, and ``_dst_total_count`` for every other page.
+    - ``hasPreviousPage`` is a supplied keyset cursor, a first row past row 1, or a
+      positive offset on an empty page.
+    - An empty page is answered from the partition's row 1, which the window keeps
+      as a marker where no rows would be ambiguous.
 
-    Returns ``None`` to tell the caller the window cannot be served and must
-    fall back to the per-parent pipeline: a count-less window whose selection
-    requests a count-derived field (the conditional-count drift guard - see the
-    ``total`` read below).
-
-    Offset windows encode the forward row number minus one, including reversed
-    last-only pages. The plan uses ``_dst_row_number_reversed`` to select the tail
-    and retains ``_dst_row_number`` so the absolute offset matches the per-parent
-    ``ListConnection`` cursor. The edge class owns the prefix and encoding.
-    Keyset windows encode values using the planned cursor state.
+    Offset cursors are the forward row number minus one, ``last``-only pages
+    included, so they match the per-parent ``ListConnection`` cursors. Keyset
+    cursors are minted under ``keyset_state``, the vocabulary the window was
+    ordered and sought under, so one row's cursor is the same bytes on every path.
     """
     rows = window.rows
-    # Derive the count-free ``hasNextPage`` probe from the window's PHYSICAL
-    # shape, NOT this response key's selection. Same-argument aliases merge into
-    # ONE shared window (spec-033 Decision 6) whose overfetch/count shape is
-    # fixed at PLAN time from the MERGED (union) selection - so re-deriving the
-    # probe per alias from ``info`` would drift from that shared shape: an
-    # edges-only alias would keep the overfetched sentinel row, and a
-    # ``hasNextPage``-only alias beside a ``totalCount`` alias would read a stale
-    # flag off an un-overfetched, counted window. The ``_dst_total_count``
-    # annotation's presence on the rows IS the materialized plan decision. On a
-    # probe-eligible shape (the plain first page OR the bounded forward offset
-    # page) its ABSENCE means the window was overfetched by the probe - or needs
-    # no count at all - so ``hasNextPage`` is the sentinel's presence; a counted
-    # window keeps ``row_number < total``. Reading ground truth, every alias
-    # sharing the window resolves identically. ``window_range_plan`` is a pure
-    # construction; the empty-``rows`` early return below never consults the probe
-    # flag, so requiring ``rows`` here just avoids an inert probe request.
-    #
-    # LOAD-BEARING plan-time invariant: this "count-absent -> overfetched"
-    # inference is sound only because the planner keeps ``FetchMode.PROBED`` and
-    # ``FetchMode.COUNTED`` mutually exclusive - a count-free probe-eligible window
-    # whose ``hasNextPage`` is OBSERVABLE is ALWAYS overfetched (``fetch_mode``
-    # returns ``PROBED`` -> ``with_total_count=False``,
-    # ``nested_planner.py::plan_connection_relation``). So count-absent here can
-    # only mean overfetched OR no observer at all, never
-    # observable-but-not-overfetched. A future optimization that produced a
-    # count-free non-overfetched page while ``hasNextPage`` is selected would
-    # under-report it - keep that invariant if the count/overfetch decision ever
-    # changes. Only the physical overfetch signal (``count_absent``) is inferred
-    # here. Passing it as ``next_page_probe`` lets ``window_range_plan`` honor it
-    # only on a probe shape (``_is_probe_shape``, the planner's own test), so
-    # ``add_marker_rows`` and the probe COMPOSE on the bounded offset page and
-    # ``split_window_rows`` drops the marker (rn 1) and the sentinel together.
-    count_absent = bool(rows) and getattr(rows[-1], WINDOW_TOTAL_COUNT, None) is None
-    # A COUNTED keyset-seek window (a ``cursor_field`` page resolving
-    # ``after:`` whose count is annotated) numbers rows PAGE-RELATIVELY (the
-    # filtered running count; pre-seek rows carry 0) and keeps the abs-first
-    # marker row - the plan takes the keyset semantics so the split below drops
-    # the rn-0 rows and classifies markers. The count-FREE keyset seek needs
-    # nothing here: its seek lives in the base WHERE, its rows number 1..N
-    # natively, and ``next_page_probe=count_absent`` already covers it
-    # (``window_range_plan`` drops a probe request off a non-probe shape).
-    # Probe and counted-keyset cannot both fire: ``count_absent`` means the
-    # annotation is missing, ``keyset_counted`` means it is present.
     keyset_seek_supplied = keyset_state is not None and is_supplied(keyset_after)
     previous = keyset_seek_supplied or offset > 0
+    if not rows:
+        # No children, or an uncounted keyset seek past the parent's last row, which
+        # keeps no marker: only the plan says whether the window was counted.
+        planned = window.planned
+        if (
+            want_count
+            and keyset_seek_supplied
+            and (planned is None or planned.page.mode is not FetchMode.COUNTED)
+        ):
+            return None
+        return _page_connection(cls, [], has_previous_page=previous, want_count=want_count)
+    total: int | None = getattr(rows[-1], WINDOW_TOTAL_COUNT, None)
+    # A counted keyset seek numbers its rows from the cursor (rows before it carry 0),
+    # keeps the partition's first row as the marker, and ends at the post-seek count. An
+    # uncounted one seeks in the ``WHERE``, so its rows number from 1 like any first page's.
+    counted_seek = keyset_seek_supplied and total is not None
+    last_number: int | None = (
+        getattr(rows[-1], WINDOW_KEYSET_SEEK_COUNT, None) if counted_seek else total
+    )
+    # The plan counts a window whose selection holds ``totalCount`` (spec-033
+    # Decision 4) and gives a counted seek both counts, so rows without the one this
+    # page needs mean the plan and this read disagree: run the per-parent pipeline
+    # rather than answer wrong.
+    if (total is None and want_count) or (counted_seek and last_number is None):
+        return None
+    # On a bounded forward page, no count means the sentinel was fetched or no alias
+    # observes ``hasNextPage``: ``utils/connections.py::WindowRangePlan.fetch_mode``
+    # answers ``PROBED`` for every uncounted probe shape that observes it. Nothing here
+    # checks that, so a planner that fetched neither would under-report the flag.
+    # ``window_range_plan`` drops the request on any other shape.
     range_plan = window_range_plan(
         offset=offset,
         limit=limit,
         reverse=reverse,
-        next_page_probe=count_absent,
-        keyset_counted=bool(rows) and keyset_seek_supplied and not count_absent,
+        next_page_probe=total is None,
+        keyset_counted=counted_seek,
     )
-    if not rows:
-        # A count-free keyset seek can have an empty tail even when the
-        # parent has earlier rows. The empty page has no next page. A supplied
-        # keyset cursor sets the previous-page flag, just as a positive offset
-        # does on an offset page.
-        return _page_connection(cls, [], has_previous_page=previous, want_count=want_count)
-
-    # Sentinel exclusion via the shared ``split_window_rows``: the window may
-    # carry marker rows (ambiguous ``after:`` / ``first: 0`` / unbounded offset
-    # shapes), one probe sentinel (the count-free ``hasNextPage`` overfetch), OR
-    # BOTH composed on the bounded forward offset page - all dropped from the page
-    # here, so cursors are untouched. ``probe_row_seen`` IS ``hasNextPage`` on the
-    # probe shape (a row existed past the page); it is ``False`` for every other
-    # shape. The splitter reads the range plan, so what the window PLANNED and
-    # what this path CLASSIFIES cannot drift.
+    # A bounded offset page can hold both a marker and a sentinel; both go here.
     page_rows, probe_row_seen = split_window_rows(rows, range_plan, row_number=WINDOW_ROW_NUMBER)
     if not page_rows:
-        # Marker-only window: children exist (the marker is one) but the page
-        # is empty. When the count IS annotated (``first: 0``, counted keyset,
-        # or any counted overshoot), serve the true count and the pipeline's
-        # flag arithmetic: ``has_next_page = total > offset`` (the overfetch
-        # probe - for ``first: 0`` a row exists past the offset; for an overshot
-        # ``after:`` ``total <= offset`` by construction, so it is False). A
-        # keyset seek page's flags live in the value domain instead:
-        # ``has_next_page`` is "any post-seek row exists" (the annotated seek
-        # count - zero here by construction, since one such row would BE the
-        # page), and a supplied cursor is the previous-page signal.
-        total: int | None = getattr(rows[-1], WINDOW_TOTAL_COUNT, None)
-        if total is None:
-            # Count-free marker-only FORWARD shape (the probed offset overshoot
-            # and the edges-only offset overshoot): the marker proves children
-            # exist, but every one sits at or before the offset - any row with
-            # ``rn > offset`` would have survived as a page row - so
-            # ``total <= offset`` and ``hasNextPage`` is False by construction.
-            # Serve the empty page directly (NO per-parent fallback). Only a
-            # genuinely-observed ``totalCount`` with no annotation is real plan
-            # drift, which cannot be answered count-free.
-            if want_count:
-                return None
-            return _page_connection(cls, [], has_previous_page=previous)
-        if keyset_seek_supplied:
-            has_next_page = bool(getattr(rows[-1], WINDOW_KEYSET_SEEK_COUNT, 0))
-        else:
-            has_next_page = total > offset
+        # Marker only: the parent has children and the page is empty. A next page exists
+        # when rows lie past the offset, 0 for a keyset seek (``first: 0`` leaves them off
+        # the page). Uncounted, a row past it would be on the page, so there is none.
         return _page_connection(
             cls,
             [],
             has_previous_page=previous,
-            has_next_page=has_next_page,
+            has_next_page=last_number is not None and last_number > offset,
             want_count=want_count,
             total=total,
         )
-    # The count is annotated CONDITIONALLY (spec-033 Decision 4) - and NOT AT
-    # ALL for the count-free ``hasNextPage`` probe. A count-less row with a count
-    # observer requested that the probe does NOT serve means the plan-time
-    # predicate and this resolve-time read have DRIFTED (they share the
-    # selection walk in ``optimizer/selections.py``, so by construction this is
-    # unreachable until they diverge) - fall back per-parent rather than serve a
-    # wrong flag/count, checked BEFORE any edge is built so the fallback
-    # discards no work. On the probe path the missing count is EXPECTED
-    # (``hasNextPage`` comes from ``probe_row_seen``, ``totalCount`` is not
-    # selected); without any observer the missing count is inert (the
-    # ``has_next_page`` below is never serialized).
-    last_row = page_rows[-1]
-    total = getattr(last_row, WINDOW_TOTAL_COUNT, None)
-    # Drift guard: a count-less page whose selection needs a count-derived answer
-    # the window does not carry has DRIFTED and falls back per-parent. The
-    # ``want_count`` clause is NEVER exempt (count-absent + ``totalCount`` is
-    # always genuine drift). The ``hasNextPage`` clause is exempt for the probe
-    # (``probe_row_seen`` answers it) AND for the constant-False shapes (an
-    # unbounded forward page ends at the partition tail; a reversed ``last``-only
-    # page is the partition tail) - those serve ``hasNextPage=False`` soundly with
-    # no count, which the non-empty ``has_next_page`` below yields for free. The
-    # shape half of that exemption DELEGATES to the shared
-    # ``range_plan.constant_false_shape`` predicate (the SHAPE half of
-    # ``FetchMode.CONSTANT_FALSE``) rather than re-spelling ``limit is None or
-    # reverse``; only the physical ``total is None`` signal is read here.
-    if total is None and (
-        want_count
-        or (
-            not range_plan.next_page_probe
-            and not range_plan.constant_false_shape
-            and _connection_field_requested(info, connection_has_next_page_selected)
-        )
-    ):
-        return None
-    if (
-        keyset_seek_supplied
-        and total is not None
-        and getattr(last_row, WINDOW_KEYSET_SEEK_COUNT, None) is None
-        and _connection_field_requested(info, connection_has_next_page_selected)
-    ):
-        # The counted keyset drift guard, mirroring the count guard above: a
-        # counted seek page whose ``hasNextPage`` is observable must carry the
-        # post-seek count its flag reads from - fall back per-parent rather
-        # than serve a page-relative-vs-pre-seek comparison.
-        return None
     if keyset_state is not None:
         edges = _keyset_edges(
             cls,
@@ -679,29 +546,16 @@ def _resolve_from_window(
             )
             for node in page_rows
         ]
-    # Row numbers are forward and the rows are forward-ordered, so the page
-    # flags are the upstream forward-window comparisons against the partition's
-    # total count (``resolve_optimized_connection_by_prefetch``): a previous page
-    # exists when the first row is past row 1; a next page exists when the last
-    # row is short of the total, OR - on the count-free probe path - when the
-    # overfetch sentinel was present. These hold for the reversed ``last``-only
-    # window too because its row numbers stay forward (``last: 2`` of 5 -> rows
-    # 4, 5 -> hasPrevious True, hasNext False - matching the pipeline).
-    #
-    # Keyset seek pages fork BOTH flags into the value domain: the row numbers
-    # are page-relative (1..N), so ``first_rn > 1`` can never fire - a supplied
-    # cursor IS the previous-page signal - and ``rn < total`` compares
-    # page-relative to pre-seek, so the counted shape reads the annotated
-    # POST-SEEK count instead (missing annotation = plan drift: fall back
-    # rather than serve a wrong flag).
+    # Row numbers stay forward on a ``last``-only window: ``last: 2`` of 5 is rows 4
+    # and 5, so it has a previous page and no next one.
     first_rn = require_instance(read_attr(page_rows[0], WINDOW_ROW_NUMBER), int)
     if range_plan.next_page_probe:
         has_next_page = probe_row_seen
     else:
-        # With no probe or count, the guard above permits an unobserved flag
-        # or a window that reaches the partition tail and can answer false.
-        seek = getattr(last_row, WINDOW_KEYSET_SEEK_COUNT, None) if keyset_seek_supplied else total
-        has_next_page = seek is not None and getattr(last_row, WINDOW_ROW_NUMBER) < seek
+        # With neither a sentinel nor a count, the page ends at the partition's last row.
+        has_next_page = (
+            last_number is not None and getattr(page_rows[-1], WINDOW_ROW_NUMBER) < last_number
+        )
     return _page_connection(
         cls,
         edges,
@@ -750,11 +604,12 @@ def _consume_window(
     A usable window builds the page from ``_resolve_from_window``, including
     marker-only empty pages.
 
-    An unwindowable offset wrapper propagates the bounds error. An unwindowable
-    keyset wrapper recovers the per-parent source. Missing or mismatched planned
-    bounds, a missing keyset cursor state, and missing required annotations also
-    use that source. Non-wrapper sources and recovered per-parent sources enter
-    the same ``_consume_fallback`` path with the pagination arguments.
+    An unwindowable offset wrapper raises ``UnwindowableConnection``, an internal
+    error and not the client's. An unwindowable keyset wrapper recovers the
+    per-parent source. Missing or mismatched planned bounds, a missing keyset cursor
+    state, and missing required annotations also use that source. Non-wrapper sources
+    and recovered per-parent sources enter the same ``_consume_fallback`` path with
+    the pagination arguments.
     """
     fallback = functools.partial(
         _consume_fallback,
@@ -808,16 +663,15 @@ def _consume_window(
                     max_results=max_results,
                 )
             except UnwindowableConnection:
-                # Offset: the walker never plans this shape, so a leaked wrapper
-                # is a real pagination error - let it propagate. Keyset: a
-                # backward shape over a windowed wrapper is defensive-only -
-                # recover the per-parent queryset and let the keyset slicer
-                # resolve it.
+                # A valid page the walker leaves per parent, so neither mode hands
+                # off a wrapper for it. Offset: a wrapper here is a planner fault, so
+                # the signal propagates as an internal error. Keyset: recover the
+                # per-parent queryset and let the keyset slicer serve the page.
                 if not keyset_mode:
                     raise
-        # The window serves only the page it was fetched for: bounds derived
-        # here that differ from the planned ones (or no published plan at all)
-        # mean its rows belong to another page, so the per-parent pipeline runs.
+        # The window serves only the page it was fetched for: where the bounds
+        # derived here differ from the planned ones (a hand-built wrapper has none),
+        # its rows are another page's, so the per-parent pipeline runs.
         built = (
             None
             if bounds is None or planned is None or bounds != planned.bounds
@@ -936,8 +790,9 @@ def _consume_fallback(
     page size is the same ``PaginationArgumentError``, a negative or
     non-canonical cursor is never a slice position, and a page reaching past the
     largest index is the same past-the-end page the window serves.
-    A page selecting neither ``edges`` nor ``pageInfo`` (``_page_requested``) is
-    served empty before ``ListConnection`` slices, on both transports.
+    A page selecting neither ``edges`` nor ``pageInfo``
+    (``optimizer/selections.py::connection_page_requested``) is served empty before
+    ``ListConnection`` slices, under both executors.
     A ``QuerySet`` page asking ``last`` with no ``before`` is counted first
     (``_resolve_last_page``), so it fetches the page's rows, not every row.
     ``ListConnection`` is then called with no ``try`` around it: once the
@@ -945,8 +800,8 @@ def _consume_fallback(
     source or from row hydration, and travels as that exception for the error
     policy to classify, never re-raised as client-facing text.
     ``super(DjangoConnection, cls)`` reaches ``ListConnection`` even for a
-    generated ``<TypeName>Connection`` subclass (the spec-032 concrete-class
-    pin): the package override already ran the guard and window probe.
+    generated ``<TypeName>Connection`` subclass: the package override already ran
+    the guard and the window check.
     """
     # Read before ``page_arguments`` fills a default ``first``: a ``before`` cursor answers a
     # keyset page's ``hasNextPage`` only where no client ``first`` bounds it.
@@ -985,7 +840,7 @@ def _consume_fallback(
         prefix=prefix,
         info=info,
     )
-    if not _page_requested(info):
+    if not connection_page_requested(_raw_resolve_info(info)):
         # ``ListConnection``'s own empty page, served before it slices: its async branch never
         # asks the page check, so it would fetch rows a count-only or typename-only page skips.
         empty = _page_connection(cls, [])
@@ -1146,12 +1001,12 @@ def _resolve_keyset_connection(
     # flag: next page for forward iteration, previous page for backward.
     fetch_limit = page_size + NEXT_PAGE_PROBE_ROWS
 
-    if not _page_requested(info):
+    if not connection_page_requested(_raw_resolve_info(info)):
         # ``ListConnection`` parity: nothing under ``edges`` / ``pageInfo``
         # is selected, so no row is fetched and the placeholder flags are
         # inert. ``totalCount`` is its own sibling selection and still
         # counts when requested. Upstream's wire-name check is not asked: it
-        # misses renamed fields (see ``_page_requested``).
+        # misses renamed fields (see ``connection_page_requested``).
         empty = _page_connection(cls, [])
         # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
         # async arm is decided by the execution mode alone.
@@ -1186,66 +1041,6 @@ def _resolve_keyset_connection(
         return _resolve_async()
 
     return _build(list(fetch_queryset[:fetch_limit]), count_source.count() if want_count else None)
-
-
-def _connection_field_requested(info: Info[object, object], selected: _SelectionPredicate) -> bool:
-    """Whether any direct connection selection matches ``selected``.
-
-    One ``any(...)`` walk so ``totalCount`` and ``hasNextPage`` resolve-time
-    observers cannot drift in how they iterate the selections. They read
-    ``optimizer/selections.py::ast_to_converted_selections`` over the resolver's
-    own field nodes, the converted selections that carry each field's Python
-    name, so the observers match the connection's fields by the names they were
-    declared under whatever wire names the schema publishes (``totalCount`` by
-    default, ``total_count`` under ``auto_camel_case=False``, anything a
-    ``NameConverter`` answers).
-
-    The predicates are the per-selection primitives
-    ``optimizer/selections.py::connection_total_count_selected`` and
-    ``optimizer/selections.py::connection_has_next_page_selected``, the SAME
-    implementations the plan-time ``nested_planner.py::plan_connection_relation``
-    uses, so resolve-time detection cannot drift from the plan. They recurse only
-    THROUGH fragment wrappers and never into a regular field's selections (unlike
-    strawberry-django's ``_should_optimize_total_count``): a node-level
-    ``totalCount`` inside ``edges { node { ... } }`` must not make the OUTER
-    connection count (a spurious ``COUNT`` and, on a non-queryset source, a spurious
-    spec-030 Decision 7 guard raise).
-    """
-    raw_info = _raw_resolve_info(info)
-    selections = ast_to_converted_selections(raw_info, raw_info.field_nodes)
-    return any(selected(field) for field in selections)
-
-
-def _page_requested(info: Info[object, object]) -> bool:
-    """Return whether the query selects the connection's ``edges`` or ``pageInfo``.
-
-    Searched at any depth below the field ``info`` resolves, as Strawberry's
-    ``strawberry/relay/utils.py::should_resolve_list_connection_edges`` searches,
-    so a ``ListConnection.resolve_connection`` a parent field's resolver calls
-    with its own ``info`` still finds the page selected a level or more down.
-    Each level is matched by Python name through the shared per-selection
-    primitive ``optimizer/selections.py::connection_page_selected``, so the
-    answer holds under any wire names the schema publishes. Strawberry's check
-    matches the wire names ``edges`` / ``pageInfo`` and answers ``False`` when a
-    ``NameConverter`` respells each one the query selects (``page_info`` alone
-    under ``auto_camel_case=False``), which serves an empty page with
-    ``hasNextPage: false``; before strawberry-graphql 0.343.3 it also matches a
-    fragment spread named ``edges``. The
-    keyset page, the offset page's early empty page in ``_consume_fallback`` and
-    the offset check ``_strawberry_patches.py::_edges_requested`` stands in for
-    therefore ask this alone.
-    """
-    raw_info = _raw_resolve_info(info)
-    pending: list[ConvertedSelection] = [
-        *ast_to_converted_selections(raw_info, raw_info.field_nodes),
-    ]
-    while pending:
-        selection = pending.pop()
-        if connection_page_selected(selection):
-            return True
-        children: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
-        pending.extend(included_field_selections(children))
-    return False
 
 
 #: ``ListConnection``'s own definition, whose name and description ``DjangoConnection``
@@ -1387,7 +1182,7 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
             # walk at all, and the opted shape only reaches it here, past the
             # guard.
             want_count=cls._resolves_total_count
-            and _connection_field_requested(info, connection_total_count_selected),
+            and connection_total_count_requested(_raw_resolve_info(info)),
             **kwargs,
         )
 
@@ -1475,8 +1270,10 @@ def _build_total_count_connection(
     ``resolve_connection`` attaches the post-filter pre-slice count ONLY when
     ``totalCount`` is in the selection set. Optimized windows read the count
     annotation, keyset pages count through the framework slicer, and ordinary
-    non-window offset querysets use sync ``.count()`` / async ``.acount()`` before
-    or after delegating slicing to the base (spec-030 Decision 4).
+    non-window offset querysets use sync ``.count()`` / async ``.acount()``: once the
+    base has sliced, on the empty page of a selection with no page, or before a
+    ``last`` page with no ``before``, which is cut at that count
+    (``_resolve_last_page``, spec-030 Decision 4).
     """
 
     def _total_count(self: object) -> int:
@@ -1514,11 +1311,10 @@ def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model,
 
     spec-030 Decision 7: ``totalCount`` renders ``Int!``, and a
     non-queryset iterable cannot be ``.count()``-ed. Rather than skip the count
-    and let the ``Int!`` field return ``None`` (which surfaces as the engine's
-    opaque ``Cannot return null for non-nullable field ...totalCount`` violation),
-    raise a clear package error - symmetric with the sidecar-input rule in
-    ``_guard_sidecar_input_against_non_queryset``. Single-sited so the sync and
-    async count helpers share one rule.
+    and leave the field no attribute to read (an ``AttributeError`` the error
+    policy masks), raise a clear package error - symmetric with the sidecar-input
+    rule in ``_guard_sidecar_input_against_non_queryset``. Single-sited so the sync
+    and async count helpers share one rule.
     """
     if not is_queryset(nodes):
         raise GraphQLError(
@@ -1552,8 +1348,9 @@ async def _attach_count_async(
     # queued connection coroutine BEFORE the guard can raise, so a guard-raise
     # never leaves ``conn_awaitable`` unawaited (which would emit a
     # ``RuntimeWarning`` - a hard failure under ``-W error``). The guard's
-    # decision depends only on ``nodes`` / ``want_count``, never on ``conn``,
-    # so awaiting first is side-effect-safe.
+    # decision depends only on ``nodes`` / ``want_count``, never on ``conn``, so
+    # awaiting first changes no answer; over an async iterable it reads the page's
+    # rows before the refusal.
     conn = await await_maybe(conn_awaitable)
     if want_count:
         setattr(conn, _TOTAL_COUNT_ATTR, await _guard_total_count_countable(nodes).acount())
@@ -1569,10 +1366,9 @@ def _connection_type_for(
     Always returns a generated concrete ``<TypeName>Connection`` subclass of
     ``DjangoConnection[target_type]``. ``target_type``'s ``definition.connection``
     slot (the validated ``Meta.connection`` value) only controls the shape:
-    opting into ``total_count`` adds the ``totalCount`` members; otherwise the
-    subclass adds nothing over the base. Cached on ``target_type`` identity -
-    one connection shape per node type, no per-field override (spec-030 Decision 5), so
-    the generated name is unique and regeneration is avoided.
+    opting into ``total_count`` adds the ``totalCount`` members to the cursor
+    vocabulary every generated class carries. Cached on ``target_type`` identity -
+    one connection class per node type, no per-field override (spec-030 Decision 5).
 
     ``definition`` is the caller's captured read - the connection field factory's
     own (validated against the registry by
@@ -1883,10 +1679,10 @@ def _sidecar_steps(
     (``_filter_step_runs``: supplied, or a set with a ``required`` own filter),
     a declared order set given ``orderBy:`` - and the ORDER is contractual
     (filter narrows, then orderBy sorts). Both are written once here for both
-    colored pipelines, so the halves cannot drift. The colored ``apply_sync`` /
-    ``apply_async`` dispatch deliberately stays at each caller: the ``await`` is written where it
-    happens, never hidden behind a maybe-await. Each caller hands every step
-    to the one post-sidecar seal
+    colored pipelines and the relation resolver's window test, so they cannot
+    drift. The colored ``apply_sync`` / ``apply_async`` dispatch deliberately stays
+    in each pipeline: the ``await`` is written where it happens, never hidden behind a
+    maybe-await. Each pipeline hands every step to the one post-sidecar seal
     (``django_strawberry_framework/utils/querysets.py::apply_sidecar_sync`` /
     ``django_strawberry_framework/utils/querysets.py::apply_sidecar_async``).
     """
@@ -2106,11 +1902,11 @@ def _connection_arguments(definition: DjangoTypeDefinition) -> list[StrawberryAr
     wanted. The ``search:`` argument is NOT generated (search is the planned
     spec-062 surface).
     """
-    # Imported at call time (schema build), not module scope: a module-level
-    # import would make bare ``import django_strawberry_framework`` (which pulls
-    # in ``connection`` via ``__init__``) eagerly import the ``filters`` /
-    # ``orders`` subpackages, breaking the lazy-subpackage contract pinned by
-    # ``tests/filters/test_finalizer.py`` and ``tests/orders/test_inputs.py``.
+    # Imported when a field is built, not at module scope: ``import
+    # django_strawberry_framework`` pulls in ``connection`` via ``__init__``, so it would
+    # import ``filters`` too, breaking the lazy-subpackage contract pinned by
+    # ``tests/filters/test_finalizer.py::test_registry_clear_works_without_filters_imported``.
+    # ``list_field.py::_order_by_annotation`` defers ``orders`` the same way.
     from .filters import filter_input_type  # noqa: PLC0415 - keeps orders/filters out of the root graph
 
     arguments: dict[str, object] = {}
@@ -2165,8 +1961,8 @@ def _sync_connection_resolver(
     sync-shaped wrapper is intentional, letting the native async executor consume
     it while the shared
     ``utils/querysets.py::reject_async_iterable_in_sync_context`` guard turns
-    execute_sync misuse into a typed package error. The guard is a no-op for the
-    default branch (a QuerySet is synchronously iterable).
+    execute_sync misuse into a typed package error. The default branch seeds a
+    queryset and does not ask it.
     """
 
     def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
@@ -2278,8 +2074,7 @@ def _build_relation_connection_resolver(
     wrapper, or required-annotation drift), and the window the plan published
     under this field's resolver key, so ``resolve_connection`` serves the rows
     only for the bounds they were fetched under, empty ``first: 0`` and
-    overshot ``after:`` pages included. The resolver never
-    sees the pagination arguments - ``ConnectionExtension`` consumes them.
+    overshot ``after:`` pages included.
 
     A sync resolver whose per-parent pipeline is colored per call
     (``_relation_pipeline``): under ``await execute`` it comes back as a coroutine
@@ -2333,16 +2128,10 @@ def _build_relation_connection_resolver(
             filter_input=filter_input,
             order_by_input=order_by_input,
         )
-        # A target set with a ``required`` own filter applies its filter step with
-        # ``filter:`` omitted too, so its rows never come from the window.
-        filterset_class = definition.filterset_class
-        bound_filter = (
-            not sidecar_input
-            and filterset_class is not None
-            and _filter_step_runs(filterset_class, filter_input)
-        )
-        no_sidecar = not sidecar_input and not bound_filter
-        if is_list(window_rows) and no_sidecar:
+        # A window holds the rows no filter or order step narrows or sorts. A target set
+        # with a ``required`` own filter runs its filter step with ``filter:`` omitted too.
+        steps = _sidecar_steps(definition, filter_input, order_by_input)
+        if is_list(window_rows) and not steps:
             # Hand off the windowed page. The marker carries a fallback factory
             # (NOT a prebuilt connection - that would be fed back through
             # ``resolve_connection`` as the node iterable) so ``resolve_connection``
@@ -2367,7 +2156,7 @@ def _build_relation_connection_resolver(
         # and a required own filter each get a distinct fallback reason.
         if sidecar_input:
             reason = "not window-planned: selection carries filter/orderBy; resolving per-parent"
-        elif bound_filter:
+        elif steps:
             reason = (
                 "not window-planned: target filter set has a required filter; resolving per-parent"
             )

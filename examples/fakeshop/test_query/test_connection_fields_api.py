@@ -323,11 +323,9 @@ async def test_async_consumer_resolver_iterable_with_total_count_selected_raises
     """End-to-end on the async path: a clear package error, NOT the engine non-null violation.
 
     An ``async def`` consumer ``resolver=`` returning a non-queryset iterable while
-    ``totalCount`` is selected drives ``_attach_count_async`` through the real
-    ``resolve_connection`` async path. The guard's ``GraphQLError`` surfaces (NOT the
-    engine ``Cannot return null for non-nullable field ...totalCount`` violation). The
-    deterministic no-leak assertion lives in
-    ``test_attach_count_async_awaits_before_guard_raises``.
+    ``totalCount`` is selected is refused by ``_attach_count_sync``: a list is sliced
+    without a coroutine under either executor. The guard's ``GraphQLError`` surfaces.
+    The coroutine arm is ``test_attach_count_async_awaits_before_guard_raises``.
     """
     await sync_to_async(services.seed_data)(1)
     rows = await sync_to_async(lambda: list(Category.objects.all()))()

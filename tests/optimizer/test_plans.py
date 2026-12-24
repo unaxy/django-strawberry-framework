@@ -1218,7 +1218,7 @@ class TestOrderEntryHasExplicitNulls:
 
 
 class TestDeterministicOrder:
-    """The deterministic order rule has one source, which ``connection.py`` re-exports."""
+    """The deterministic order rule has one source, which the planner and ``connection.py`` share."""
 
     def test_ends_in_unique_column_string_refs(self) -> None:
         """String order refs: pk / attname / unique field are unique; non-unique are not."""

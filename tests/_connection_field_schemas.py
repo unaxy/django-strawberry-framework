@@ -39,7 +39,6 @@ from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
 from tests._idioms import declare_django_type, json_at, json_list, json_object
-from tests._info import make_info
 
 
 def _edge_names(connection: object) -> list[str]:
@@ -86,11 +85,6 @@ def _schema_for(node_type: type[DjangoType]) -> strawberry.Schema:
     query_cls = strawberry.type(type("Query", (), query_namespace))
     finalize_django_types()
     return strawberry.Schema(query=query_cls, config=strawberry_config())
-
-
-def _info_with_selection(*field_names: str) -> Info[object, object]:
-    """An ``info`` whose connection selection set carries ``field_names``."""
-    return make_info(field_name="connectionField", selections=f"{{ {' '.join(field_names)} }}")
 
 
 class _CategoryFilter(FilterSet):

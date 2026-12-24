@@ -1087,9 +1087,10 @@ def test_window_range_plan_mode_table(
 
 #: The canonical fetch-mode contract: each ``FetchMode`` maps to exactly one
 #: ``(with_total_count, next_page_probe, serves_constant_false_has_next_page)``
-#: triple. The planner reads the first two off the mode; the resolver reads the
-#: constant-False shape at resolve time. Pinned here so a future edit to the
-#: single source cannot silently re-point a mode at a different triple.
+#: triple. The planner reads the first two off the mode; the third is the page's
+#: constant ``False``, which the resolver answers when it finds neither a count nor
+#: a sentinel. Pinned here so a future edit to the single source cannot silently
+#: re-point a mode at a different triple.
 _FETCH_MODE_TRIPLE = {
     FetchMode.COUNTED: (True, False, False),
     FetchMode.PROBED: (False, True, False),
@@ -1165,11 +1166,11 @@ def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     total_selected: bool,
     expected_mode: FetchMode,
 ) -> None:
-    """Each mode determines the planner's two flags and the resolver's shape expectation.
+    """Each mode determines the planner's two flags and implies its window shape.
 
     The planner derives ``with_total_count`` from ``COUNTED`` and ``next_page_probe``
-    from ``PROBED``. Both flags may be off. The third expectation covers the
-    resolver's ``constant_false_shape`` for ``CONSTANT_FALSE``.
+    from ``PROBED``. Both flags may be off. ``PROBED`` implies ``probe_shape`` and
+    ``CONSTANT_FALSE`` implies ``constant_false_shape``.
     """
     mode = plan.fetch_mode(has_next_selected=has_next_selected, total_selected=total_selected)
     assert mode is expected_mode

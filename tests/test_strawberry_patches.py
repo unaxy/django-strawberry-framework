@@ -10,9 +10,9 @@ respells still reads its rows - is earned over real HTTP in
 (``test_snake_case_page_info_only_page_reports_has_next_page``) and
 ``examples/fakeshop/test_query/test_connection_names_api.py``. The rows here pin
 its install lifecycle, the upstream call shape it refuses to run without, the
-``APPLY_UPSTREAM_PATCHES`` opt-out, the arguments the rebound check accepts, and the
-depth it searches on a plain Strawberry ``ListConnection`` a parent field's resolver
-builds.
+``APPLY_UPSTREAM_PATCHES`` opt-out, the arguments the rebound check accepts, and, on a
+plain Strawberry ``ListConnection`` a parent field's resolver builds, the depth it
+searches and the directives it honors.
 """
 
 from collections.abc import Iterator
@@ -210,6 +210,39 @@ def test_a_page_is_served_when_upstream_passes_the_field_names(
 )
 def test_a_page_unselected_below_the_resolved_field_pulls_no_row(document: str) -> None:
     """Nothing under ``edges`` / ``pageInfo`` at any depth: the source is never pulled."""
+    _PULLED.clear()
+    schema = strawberry.Schema(query=_BasketQuery)
+
+    result = schema.execute_sync(document)
+
+    assert result.errors is None, result.errors
+    assert result.data == {"basket": {"fruits": {"__typename": "FruitConnection"}}}
+    assert _PULLED == []
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "{ basket { fruits { __typename edges @skip(if: true) { cursor } } } }",
+        (
+            "query($page: Boolean = false) {"
+            " basket { fruits { __typename edges @include(if: $page) { cursor } } } }"
+        ),
+        (
+            "{ basket { fruits { __typename ...Page @skip(if: true) } } }"
+            " fragment Page on FruitConnection { edges { cursor } }"
+        ),
+        "{ basket { fruits { __typename ... @skip(if: true) { edges { cursor } } } } }",
+    ],
+    ids=[
+        "field",
+        "variable",
+        "spread",
+        "inline-fragment",
+    ],
+)
+def test_a_page_left_out_by_a_directive_pulls_no_row(document: str) -> None:
+    """A page ``@skip`` / ``@include`` leaves out is not selected: the source is never pulled."""
     _PULLED.clear()
     schema = strawberry.Schema(query=_BasketQuery)
 

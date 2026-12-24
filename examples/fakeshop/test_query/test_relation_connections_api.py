@@ -1760,10 +1760,10 @@ def test_fast_path_fires_for_reverse_fk_without_related_name() -> None:
     """The fast path fires for a reverse FK without ``related_name``.
 
     spec-033 Decision 5: the resolver receives the relation FIELD NAME
-    (``repairticket``), not the accessor (``repairticket_set``), so its
-    ``_dst_<field>_connection`` probe matches the ``to_attr`` the walker keyed
-    on the field name. The fixed query count (parent + one window) proves the
-    fast path fired rather than silently falling back because the probe missed.
+    (``repairticket``), not the accessor (``repairticket_set``), so its resolver
+    key finds the window the walker published under the field name. The fixed query
+    count (parent + one window) proves the fast path fired rather than silently
+    falling back because the key missed.
     The shipped ``VenueType`` publishes no ``repairticketConnection``, so the
     window is planned here over test-local types on ``Venue`` / ``RepairTicket``.
     """
@@ -1999,6 +1999,82 @@ def test_fast_path_total_count_from_annotation_no_query() -> None:
         ]
         * 2,
     }
+
+
+_COUNT_FRAGMENT = "fragment Count on BookTypeConnection { totalCount }"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "operation",
+        "page",
+        "fragments",
+        "counted",
+    ),
+    [
+        pytest.param("query", "totalCount", "", {"totalCount": 3}, id="direct"),
+        pytest.param("query", "n: totalCount", "", {"n": 3}, id="aliased"),
+        pytest.param(
+            "query",
+            "... on BookTypeConnection { totalCount }",
+            "",
+            {"totalCount": 3},
+            id="inline-fragment",
+        ),
+        pytest.param("query", "...Count", _COUNT_FRAGMENT, {"totalCount": 3}, id="spread"),
+        pytest.param(
+            "query",
+            "...Outer ...Count",
+            f"fragment Outer on BookTypeConnection {{ ...Count }} {_COUNT_FRAGMENT}",
+            {"totalCount": 3},
+            id="spread-twice",
+        ),
+        pytest.param(
+            "query($on: Boolean = true)",
+            "totalCount @include(if: $on)",
+            "",
+            {"totalCount": 3},
+            id="included",
+        ),
+        pytest.param(
+            "query($on: Boolean = true)",
+            "totalCount @skip(if: $on)",
+            "",
+            {},
+            id="skipped",
+        ),
+        pytest.param(
+            "query($on: Boolean = false)",
+            "...Count @include(if: $on)",
+            _COUNT_FRAGMENT,
+            {},
+            id="spread-left-out",
+        ),
+    ],
+)
+def test_the_plan_and_the_page_agree_on_a_selected_total_count(
+    operation: str,
+    page: str,
+    fragments: str,
+    counted: dict[str, int],
+) -> None:
+    """The page asks for ``totalCount`` where the query selects it, and its window was counted.
+
+    The plan reads the merged converted selection and the page its own field nodes. A page
+    that asks where the plan did not count refuses the window, and ``strictness="raise"``
+    reports the per-parent query that follows. A page that does not ask for a selected
+    count has none to answer with, and the field errors. A count the page does not ask
+    for would show only in the SQL, which this test does not read.
+    """
+    _seed_window_books(["a", "b", "c"])
+    schema = _genres_list_schema(optimizer=True, book_total_count=True, strictness="raise")
+    connection_document = f"booksConnection(first: 2) {{ {page} edges {{ node {{ title }} }} }}"
+    with _capture_relations():
+        result = _exec(schema, f"{operation} {{ objs {{ {connection_document} }} }} {fragments}")
+    assert result.data is not None
+    edges = [{"node": {"title": "a"}}, {"node": {"title": "b"}}]
+    assert result.data["objs"] == [{"booksConnection": {**counted, "edges": edges}}] * 2
 
 
 @pytest.mark.django_db
@@ -3213,9 +3289,8 @@ def test_strictness_warn_nested_fallback_keeps_its_list_sibling_planned(
 def test_strictness_silent_when_window_served(caplog: pytest.LogCaptureFixture) -> None:
     """``"raise"`` + a WINDOW-PLANNED nested connection -> no raise, no warn.
 
-    The fast path served the rows under ``_dst_books_connection`` (the ``to_attr``
-    is present on each parent), so ``_check_n1``'s connection lazy probe returns
-    "not lazy" and the contract is silent. Wire result correct.
+    The fast path serves the rows under ``_dst_books_connection``, and the resolver
+    calls ``_check_n1`` only where it does not. Wire result correct.
     """
     _seed_window_books(["apple", "banana", "avocado"])
     caplog.set_level("WARNING", logger="django_strawberry_framework")

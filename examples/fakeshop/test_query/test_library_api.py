@@ -41,7 +41,6 @@ from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection, transaction
 from django.db.models import (
-    F,
     Manager,
     Model,
     Prefetch,
@@ -49,10 +48,9 @@ from django.db.models import (
     TextChoices,
     TextField,
     Value,
-    Window,
     prefetch_related_objects,
 )
-from django.db.models.functions import RowNumber, Upper
+from django.db.models.functions import Upper
 from django.db.models.query import ModelIterable
 from django.db.models.signals import post_init, pre_save
 from django.http import HttpRequest
@@ -11200,11 +11198,10 @@ def test_genre_connection_total_count_skip_include_no_count() -> None:
     """A directive-excluded ``totalCount`` fires no COUNT (selection-gating + directives).
 
     Selection-gating (Decision 4) must honor live ``@skip`` / ``@include`` on the
-    direct ``totalCount`` child, not just its absence. ``info.selected_fields``
-    (Strawberry ``convert_selections``) carries the field with its already-resolved
-    directive args (``{"skip": {"if": True}}`` / variable-resolved ``include``) -
-    it does NOT pre-drop the node - so ``direct_child_selected`` must apply the same
-    ``should_include`` gate its sibling converted-selection walks do. Three excluded
+    direct ``totalCount`` child, not just its absence. The document a resolving
+    connection reads still holds an excluded node, so
+    ``optimizer/selections.py::connection_total_count_requested`` applies the
+    ``should_include`` gate the converted-selection walks do. Three excluded
     shapes (direct ``@skip(if: true)``, variable-driven ``@include(if: $show=false)``,
     named-fragment-wrapped ``@skip(if: true)``) must each issue zero ``COUNT(`` SQL
     and omit the field; the ``@skip(if: false)`` control proves the count still
@@ -11296,11 +11293,11 @@ def test_anonymous_inline_fragment_under_connection_field_resolves() -> None:
     """An anonymous inline fragment under a connection field resolves cleanly.
 
     ``... { f }`` converts to an ``InlineFragment`` with ``type_condition=None``, the
-    one shell that names no type. The package's conversion
-    (``ast_to_converted_selections``, which the connection resolver walks) carries
-    that shell through the fragment-aware substrate, so both shapes - the anonymous
-    fragment directly under the connection field and one nested down at the
-    ``node`` level - resolve and return the seeded genre names.
+    one shell that names no type. The plan's conversion
+    (``ast_to_converted_selections``) and the connection's own page check
+    (``connection_page_requested``) both read its members on the type around it, so
+    both shapes - the anonymous fragment directly under the connection field and one
+    nested down at the ``node`` level - resolve and return the seeded genre names.
     """
     _seed_genres("Alpha", "Beta", "Gamma")
     expected = ["Alpha", "Beta", "Gamma"]
@@ -14410,13 +14407,12 @@ def _plain_books_under_window_attr(queryset: QuerySet[models.Genre]) -> QuerySet
     )
 
 
-#: How a ``GenreType`` hook can put a value under the reserved shared window
-#: attribute that the ``booksConnection`` page refuses to serve: the hook,
-#: the ``booksConnection`` arguments, and whether ``BookType.get_queryset``
-#: adds ``.distinct()`` so the walker leaves the relation unplanned (the
-#: sidecar ``filter:`` or ``orderBy:`` leaves it unplanned by itself). A list
-#: with no published plan is refused by ``connection.py::_consume_window``; a
-#: value that is no list, or a sidecar argument, by the resolver itself.
+#: Values a ``GenreType`` hook puts under the reserved shared window attribute
+#: beside a ``booksConnection`` the walker leaves unplanned: the hook, the
+#: ``booksConnection`` arguments, and whether ``BookType.get_queryset`` adds
+#: ``.distinct()`` to leave the relation unplanned (a sidecar ``filter:`` or
+#: ``orderBy:`` does so by itself). With no published window the resolver never
+#: reads the attribute, so none of the values is served.
 _REFUSED_WINDOW_SHAPES: dict[str, tuple[_GenreQuerysetHook, str, bool]] = {
     "rows-without-row-number": (_plain_books_under_window_attr, "first: 2", True),
     "not-a-list": (
@@ -14507,13 +14503,12 @@ def test_strictness_raise_reports_a_refused_window_attribute_as_unplanned(
     monkeypatch: pytest.MonkeyPatch,
     shape: str,
 ) -> None:
-    """A value under the window attribute that the resolver does not serve is a per-parent query.
+    """A value under the window attribute with no published window is a per-parent query.
 
-    The walker leaves the relation unplanned, and the hook's value under
-    ``_dst_books_connection`` is not a window the page serves (a list with no
-    published plan, not a list, or a ``filter:`` / ``orderBy:`` the window cannot carry),
-    so the per-parent pipeline runs and ``strictness="raise"`` reports it: the
-    attribute's presence alone does not make the access served.
+    The walker leaves the relation unplanned, so the resolver never reads what the hook
+    put under ``_dst_books_connection``, whatever its shape. The per-parent pipeline runs
+    and ``strictness="raise"`` reports it: the attribute's presence alone does not make
+    the access served.
     """
     _seed_genre_books("a", "b", "c")
     hook, arguments, distinct_target = _REFUSED_WINDOW_SHAPES[shape]
@@ -14568,11 +14563,10 @@ def test_genre_books_connection_refuses_unnumbered_rows_under_the_window_attribu
     """Rows a hook prefetched under the window attribute without a row number are not a page.
 
     The hook plants only ``c`` under ``_dst_books_connection``, so a resolver that
-    served the reserved attribute would answer ``c``. ``BookType`` returns
+    served the reserved attribute could not answer ``a`` and ``b``. ``BookType`` returns
     ``.distinct()`` so the walker leaves the relation unplanned instead of planning
-    its own window under the same attribute; with no published plan the page refuses
-    the handed-off list (``connection.py::_consume_window``), and a fresh per-parent
-    query serves ``a`` and ``b``.
+    its own window under the same attribute; with no published plan the resolver never
+    reads the attribute, and a fresh per-parent query serves ``a`` and ``b``.
     """
     _seed_genre_books("a", "b", "c")
     _patch_genre_books_hooks(
@@ -14588,38 +14582,6 @@ def test_genre_books_connection_refuses_unnumbered_rows_under_the_window_attribu
     # The upstream offset connection fetches one probe row beyond ``first: 2``.
     assert [sql for sql in book_sql if "LIMIT 3" in sql.upper()] == book_sql[1:], book_sql
     assert not any("ROW_NUMBER()" in sql.upper() for sql in book_sql), book_sql
-
-
-@pytest.mark.django_db
-def test_genre_books_connection_filter_refuses_a_numbered_window_under_the_window_attribute(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A ``filter:`` page is never served from the window attribute, numbered rows or not.
-
-    The hook plants ``apple`` and ``avocado`` with a window row number under
-    ``_dst_books_connection``, exactly the shape the fast path serves; the
-    sidecar ``filter:`` cannot be carried by a window, so the resolver refuses
-    it and the per-parent query answers ``banana``.
-    """
-    _seed_genre_books("apple", "banana", "avocado")
-    _patch_genre_books_hooks(
-        monkeypatch,
-        hook=_plant_books_under_window_attr(
-            models.Book.objects.filter(title__in=["apple", "avocado"]).annotate(
-                _dst_row_number=Window(RowNumber(), order_by=F("pk").asc()),
-            ),
-        ),
-        distinct_target=False,
-    )
-
-    titles, book_sql = _genre_books_page_under_hooks('filter: { title: { exact: "banana" } }')
-
-    assert titles == ["banana"]
-    assert len(book_sql) == 2, book_sql
-    planted, fallback = book_sql
-    assert "ROW_NUMBER()" in planted.upper(), planted
-    assert "banana" in fallback, fallback
-    assert "ROW_NUMBER()" not in fallback.upper(), fallback
 
 
 @pytest.mark.django_db
@@ -16929,11 +16891,8 @@ def test_nested_empty_parent_serves_zero_total_count_no_fallback_live() -> None:
     related rows`` edge case). Rides ``genresConnection`` (target ``GenreType``,
     ``total_count`` on) so ``totalCount`` exists.
 
-    This earns LIVE the behavior the package-level
-    ``test_fast_path_genuinely_empty_parent_serves_zero`` pins in-process
-    (``tests/test_relay_connection.py``): the README's live-HTTP-first rule
-    requires a fakeshop-expressible coverage line to be earned here, and a book
-    with zero genres expresses it. The no-fallback claim is held the same way
+    ``examples/fakeshop/test_query/test_relation_connections_api.py::test_fast_path_genuinely_empty_parent_serves_zero``
+    holds the same page at one parent count. The no-fallback claim is held the same way
     the sibling fixed-query-count pins hold theirs - the captured per-table
     statements are INDEPENDENT of the number of empty parents (a per-parent
     fallback would scale with them).
@@ -23390,8 +23349,8 @@ def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(
         data = _assert_graphql_success(query)
 
     edges = json_list(data, "allLibraryGenresConnection", "edges")
-    # Pipeline-parity flags (pinned against ListConnection in
-    # tests/test_relay_connection.py): first: 0 -> a next page exists (3 books past
+    # Pipeline-parity flags (``test_relation_connections_api.py`` compares them with
+    # the pipeline's): first: 0 -> a next page exists (3 books past
     # position 0); overshot after -> a previous page exists (start > 0) and nothing
     # follows.
     assert [json_object(edge, "node", "booksConnection") for edge in edges] == [

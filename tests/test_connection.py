@@ -2,7 +2,8 @@
 
 Request-shaped source, count, sidecar, cursor and root-planning behavior lives in
 ``examples/fakeshop/test_query/test_connection_fields_api.py``. These rows keep
-construction-time type identity, window state, original exception classes and
+construction-time type identity, window state, original exception classes, what a
+connection's page and ``totalCount`` checks read of the selection and how often, and
 the cooperation point's no-optimizer short-circuits, none of which a response
 exposes. Shared consumer declarations live in ``tests/_connection_field_schemas.py``.
 """
@@ -11,24 +12,29 @@ import asyncio
 import functools
 import gc
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Iterable
-from typing import NoReturn, get_origin
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING, NoReturn, get_origin
 
 import pytest
 import strawberry
 from apps.kanban.models import Status
+from apps.library.models import Genre
 from apps.products import services
 from apps.products.models import Category, Item
-from django.db import models
+from asgiref.sync import async_to_sync
+from django.db import connection, models
+from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLError
 from strawberry import relay
 from strawberry.exceptions import DuplicatedTypeName
+from strawberry.extensions import ParserCache
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types import get_object_definition
 from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
@@ -38,7 +44,6 @@ from django_strawberry_framework.connection import (
     DjangoConnection,
     DjangoConnectionField,
     _attach_count_async,
-    _connection_field_requested,
     _connection_type_cache,
     _connection_type_for,
     _finalize_queryset,
@@ -49,11 +54,11 @@ from django_strawberry_framework.connection import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import _helper_referenced_filtersets
+from django_strawberry_framework.optimizer import selections
 from django_strawberry_framework.optimizer.extension import apply_connection_optimization
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
 )
-from django_strawberry_framework.optimizer.selections import connection_total_count_selected
 from django_strawberry_framework.orders import _helper_referenced_ordersets
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import read_attr
@@ -67,7 +72,6 @@ from tests._connection_field_schemas import (
     _CategoryFilter,
     _CategoryOrder,
     _field_schema,
-    _info_with_selection,
     _make_node_type,
     _make_sidecar_node_type,
     _node_over,
@@ -75,8 +79,14 @@ from tests._connection_field_schemas import (
     _planned_relation_schema,
     _schema_for,
 )
-from tests._idioms import declare_django_type
+from tests._idioms import declare_django_type, json_list
 from tests._info import make_info
+from tests._relation_connection_schemas import _genres_list_schema
+
+if TYPE_CHECKING:
+    from graphql.language.ast import SelectionNode
+    from graphql.type.definition import GraphQLNamedType, GraphQLResolveInfo
+    from strawberry.types import ExecutionResult
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -311,7 +321,7 @@ def test_generated_connection_name_keeps_an_underscore_in_meta_name(
 
     Strawberry names a type given no ``name=`` ``to_camel_case(__name__)``, which
     re-cases ``Cat_NodeConnection`` to ``CatNodeconnection``; the generator pins
-    ``name=`` so the SDL carries the spec-030 ``<TypeName>Connection`` beside the
+    ``name=`` so the SDL carries ``<TypeName>Connection`` beside the
     ``<TypeName>Edge`` Strawberry already names from the node's GraphQL name.
     """
     node_type = _make_node_type("Cat_Node", total_count=total_count)
@@ -348,7 +358,7 @@ def test_connection_type_for_returns_concrete_subclass_without_opt_in() -> None:
 
     Never the ``DjangoConnection[T]`` generic alias: Strawberry specializes an
     alias into a subclass that mints offset cursors whatever the node type's
-    ``cursor_field`` (spec-032). The non-opted path is a concrete
+    ``cursor_field``. The non-opted path is a concrete
     class too, just with no ``total_count`` members.
     """
     node_type = _make_node_type("BareNode", total_count=None)
@@ -371,84 +381,143 @@ def test_connection_type_for_returns_concrete_subclass_when_total_count_false() 
     assert get_object_definition(connection_type, strict=True).get_field("total_count") is None
 
 
-# =============================================================================
-# totalCount selection-gating (unit)
-# Live COUNT SQL / skip / fragment gating is ``test_library_api.py``
-# (``test_genre_connection_total_count_omitted_no_count``,
-# ``test_genre_connection_total_count_skip_include_no_count``,
-# ``test_anonymous_inline_fragment_with_total_count_resolves``). These rows pin
-# the helper's AST walk: a nested ``totalCount`` under ``edges.node`` must not
-# fire, and fragment wrappers at the connection's own level must.
-# =============================================================================
+@pytest.mark.django_db
+@pytest.mark.parametrize("parents", [1, 5, 20])
+def test_a_connection_check_converts_no_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    parents: int,
+) -> None:
+    """A connection resolved per parent reads its own selection without converting it.
 
-
-def test_total_count_requested_true_when_selected() -> None:
-    """The ``totalCount`` observer is True when ``totalCount`` is in the selection set."""
-    assert (
-        _connection_field_requested(
-            _info_with_selection("edges", "totalCount"),
-            connection_total_count_selected,
-        )
-        is True
-    )
-
-
-def test_total_count_requested_false_when_absent() -> None:
-    """The ``totalCount`` observer is False when ``totalCount`` is not selected."""
-    assert (
-        _connection_field_requested(
-            _info_with_selection("edges", "pageInfo"),
-            connection_total_count_selected,
-        )
-        is False
-    )
-
-
-def test_total_count_requested_scoped_to_direct_children() -> None:
-    """A ``totalCount`` nested in ``edges { node { ... } }`` does NOT fire the predicate.
-
-    The ``totalCount`` observer checks only the connection's DIRECT children, so a
-    (future) node-level ``totalCount`` deep in the subtree must not make the OUTER
-    connection count spuriously. A direct-child ``totalCount`` still counts.
+    No optimizer runs, so no answer is kept and the page and ``totalCount`` checks run for
+    each parent's connection. Converting the selection would cost each of them everything
+    selected below the connection.
     """
-    # Direct-child ``totalCount`` still counts.
-    assert (
-        _connection_field_requested(
-            _info_with_selection("edges", "totalCount"),
-            connection_total_count_selected,
+    for index in range(parents):
+        Genre.objects.create(name=f"genre {index}")
+
+    def _refuse(*_args: object) -> NoReturn:
+        raise AssertionError("a connection's check converted its selection")
+
+    monkeypatch.setattr(selections, "convert_selections", _refuse)
+    schema = _genres_list_schema(book_total_count=True)
+
+    with CaptureQueriesContext(connection) as queries:
+        result = schema.execute_sync(
+            "{ objs { booksConnection(first: 2) { edges { node { title } } } } }",
         )
-        is True
-    )
-    # ``totalCount`` ONLY nested inside ``edges { node { ... } }`` must NOT count:
-    # the predicate does not descend into a regular field's selections.
-    nested = make_info(
-        field_name="connectionField",
-        selections="{ edges { node { totalCount } } pageInfo }",
-    )
-    assert _connection_field_requested(nested, connection_total_count_selected) is False
+
+    assert result.errors is None, result.errors
+    assert result.data == {"objs": [{"booksConnection": {"edges": []}}] * parents}
+    assert len(queries) == parents + 1
 
 
-def test_total_count_requested_recurses_through_fragments() -> None:
-    """The ``totalCount`` observer recurses THROUGH fragment wrappers to find ``totalCount``.
+def _run_sync(schema: strawberry.Schema, document: str) -> "ExecutionResult":
+    return schema.execute_sync(document)
 
-    A ``totalCount`` reached only via a ``FragmentSpread`` / ``InlineFragment`` on
-    the connection's direct selection set still counts -- the predicate descends
-    into fragment ``.selections`` (but not into regular fields).
+
+def _run_async(schema: strawberry.Schema, document: str) -> "ExecutionResult":
+    return async_to_sync(schema.execute)(document)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("execute", [_run_sync, _run_async], ids=["sync", "async"])
+@pytest.mark.parametrize("count", ["", "totalCount"], ids=["uncounted", "counted"])
+def test_a_windowed_connection_reads_its_selection_once(
+    monkeypatch: pytest.MonkeyPatch,
+    count: str,
+    execute: "Callable[[strawberry.Schema, str], ExecutionResult]",
+) -> None:
+    """The checks of a planned connection read its selection once, for one parent or for 20.
+
+    The optimizer keeps their answers for the operation. ``BookType`` opts into
+    ``totalCount``, so each parent's connection asks for it whether or not it is selected.
     """
-    # ``totalCount`` reached only via a FragmentSpread on the connection's selections.
-    info = make_info(
-        field_name="connectionField",
-        selections="{ edges ...ConnFields }",
-        fragments="fragment ConnFields on XConnection { totalCount }",
+    schema = _genres_list_schema(optimizer=True, book_total_count=True)
+    document = (
+        f"{{ objs {{ booksConnection(first: 2) {{ {count} edges {{ node {{ title }} }} }} }} }}"
     )
-    assert _connection_field_requested(info, connection_total_count_selected) is True
+    read_scope = selections._fragment_scope
+    read: list[SelectionNode] = []
 
-    # An InlineFragment WITHOUT totalCount stays False (recursion returns nothing).
-    info_no_count = make_info(
-        field_name="connectionField",
-        selections="{ ... on XConnection { pageInfo } }",
+    def _scope(
+        info: "GraphQLResolveInfo[object]",
+        node: "SelectionNode",
+        read_on: "GraphQLNamedType | None",
+    ) -> "tuple[GraphQLNamedType | None, tuple[SelectionNode, ...]] | None":
+        read.append(node)
+        return read_scope(info, node, read_on)
+
+    def _reads_and_queries(parents: int) -> tuple[int, int]:
+        Genre.objects.bulk_create(
+            Genre(name=f"genre {index}") for index in range(Genre.objects.count(), parents)
+        )
+        read.clear()
+        with CaptureQueriesContext(connection) as queries:
+            result = execute(schema, document)
+        assert result.errors is None, result.errors
+        assert len(json_list(result.data, "objs")) == parents
+        return len(read), len(queries)
+
+    monkeypatch.setattr(selections, "_fragment_scope", _scope)
+    # Plans the document, so the runs below read the same cached plan.
+    assert execute(schema, document).errors is None
+
+    reads, queries = _reads_and_queries(1)
+    assert reads > 0
+    assert queries == 2
+    assert _reads_and_queries(20) == (reads, 2)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("outer_schema", [strawberry.Schema, DjangoSchema])
+def test_a_plain_operation_inside_an_optimized_one_reads_its_own_selection(
+    outer_schema: type[strawberry.Schema],
+) -> None:
+    """One cached document run twice inside an optimized operation follows each run's variables.
+
+    The inner schema has no optimizer, and its parser cache gives both runs the same field
+    nodes. The first leaves the page and ``totalCount`` out, the second selects both.
+    """
+    services.seed_data(1)
+    node_type = _make_node_type("InnerNode", total_count=True)
+
+    @strawberry.type
+    class InnerQuery:
+        items = DjangoConnectionField(node_type)
+
+    finalize_django_types()
+    parsed = ParserCache()
+    inner = strawberry.Schema(
+        query=InnerQuery,
+        config=strawberry_config(),
+        extensions=[lambda: parsed],
     )
-    assert _connection_field_requested(info_no_count, connection_total_count_selected) is False
+    document = (
+        "query ($on: Boolean!) { items(first: 1) { __typename "
+        "edges @include(if: $on) { node { __typename } } totalCount @include(if: $on) } }"
+    )
+    answers: list[object] = []
+
+    @strawberry.type
+    class OuterQuery:
+        @strawberry.field
+        def run(self) -> bool:
+            answers.append(inner.execute_sync(document, {"on": False}).data)
+            answers.append(inner.execute_sync(document, {"on": True}).data)
+            return True
+
+    optimizer = DjangoOptimizerExtension()
+    outer = outer_schema(query=OuterQuery, extensions=[lambda: optimizer])
+    result = outer.execute_sync("{ run }")
+
+    assert result.errors is None, result.errors
+    left_out = {"__typename": "InnerNodeConnection"}
+    selected = {
+        "edges": [{"node": {"__typename": "InnerNode"}}],
+        "totalCount": Category.objects.count(),
+    }
+    assert answers == [{"items": left_out}, {"items": {**left_out, **selected}}]
 
 
 # =============================================================================
@@ -564,7 +633,7 @@ def test_connection_field_registers_sidecars_against_orphan_ledgers() -> None:
     assert _CategoryOrder in _helper_referenced_ordersets
 
 
-# --- Four consumer-resolver cases --------------------------------------------
+# --- totalCount over an awaited page -----------------------------------------
 
 
 async def test_attach_count_async_awaits_before_guard_raises() -> None:
@@ -637,12 +706,9 @@ def test_default_ordering_applied_when_unordered() -> None:
 @pytest.mark.parametrize(
     ("node_name", "order"),
     [
-        # A pre-ordered source stands in for a supplied ``orderBy`` / model
-        # ``Meta.ordering`` - both mark ``qs.ordered`` True before the default step.
+        # ``Category.name`` is unique, so either order is already total and gets no pk
+        # tiebreaker.
         pytest.param("PreservedOrderNode", "name", id="supplied_orderby"),
-        # ``qs.ordered`` is the property the default-ordering step branches on; a
-        # descending pre-order stands in for a model ``Meta.ordering`` - the pk default
-        # must not fire because ``qs.ordered`` is already True.
         pytest.param("MetaOrderNode", "-name", id="meta_ordering"),
     ],
 )
@@ -662,9 +728,6 @@ def test_default_ordering_preserves_existing_ordering(node_name: str, order: str
     )
     assert isinstance(qs, models.QuerySet)
     assert qs.query.order_by == (order,)
-
-
-# --- Composition order -------------------------------------------------------
 
 
 # --- Sync + async dispatch + SyncMisuseError ---------------------------------
@@ -840,7 +903,7 @@ async def test_connection_residual_awaitable_refusal_is_a_configuration_error() 
 
 
 # =============================================================================
-# Deterministic-total-order tiebreaker (``spec-030-connection_field-0_0_9``)
+# Deterministic-total-order tiebreaker
 # =============================================================================
 
 
@@ -889,8 +952,7 @@ def test_finalize_queryset_preserves_meta_ordering_and_appends_pk() -> None:
     ``qs.query.order_by`` is empty when the order comes from ``Meta.ordering``
     even though ``qs.ordered`` is True; ``_finalize_queryset`` resolves the
     effective ordering from ``_meta.ordering`` so ``ORDER BY order`` becomes
-    ``ORDER BY order, pk`` rather than dropping to ``ORDER BY pk``
-    (``spec-030-connection_field-0_0_9``). ``Status`` (kanban)
+    ``ORDER BY order, pk`` rather than dropping to ``ORDER BY pk``. ``Status`` (kanban)
     declares ``Meta.ordering = ["order"]`` over a non-unique ``PositiveIntegerField``.
     """
     node = _node_over(Status, "P1StatusNode", fields=("id",))
@@ -1005,13 +1067,6 @@ def test_generated_connections_decode_under_the_stock_edge_prefix(
     assert _window_edge_class(connection_type).CURSOR_PREFIX == relay.Edge.CURSOR_PREFIX
 
 
-# The spec-033 root-connection fence. The root-connection planning pins here
-# (edges { node } extraction -> select_related / Prefetch on the pre-slice
-# queryset) hold the ROOT half; the shared helper (Decision 9) and the fast path
-# (Decision 5) touch only the NESTED half (spec-033 keeps root-connection
-# planning's coverage green).
-
-
 # =============================================================================
 # Exception containment and directive validation
 # =============================================================================
@@ -1078,10 +1133,6 @@ def test_consume_window_malformed_pagination_is_graphql_error() -> None:
 # =============================================================================
 # The captured definition: one read at construction, none at runtime
 # =============================================================================
-
-
-#: One relation, two vocabularies. Planning them from separate documents keeps a
-#: regression in one from hiding behind the other's rows in the same response.
 
 
 @pytest.mark.django_db
@@ -1172,12 +1223,3 @@ def test_the_optimizer_plans_a_relation_without_reading_the_target_class(
     # The hook has to have RUN for its request to say anything about the model
     # the runner was handed; a hook-less target records nothing.
     assert hook_calls == expected_hook_calls, hook_calls
-
-
-# --- Post-FilterSet seal at the connection field -----------------------------
-
-
-#: The post-``FilterSet`` seal at the connection field, one row per defect shape.
-#: ``(id, override, expected message start, required substrings)``. The filter
-#: step runs BEFORE ordering and the Relay window, so an unsealed return would
-#: hand every later step a widened, re-routed or already-evaluated queryset.

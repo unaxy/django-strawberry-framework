@@ -42,11 +42,12 @@ from django_strawberry_framework.utils.context import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Mapping
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
     from django.db import models
+    from graphql import FieldNode, GraphQLResolveInfo, GraphQLType
     from strawberry.types.nodes import Selection
 
     from django_strawberry_framework.types.base import DjangoType
@@ -76,6 +77,13 @@ if TYPE_CHECKING:
     ]
     #: A converted-selection memo key: one field node's id, or a group's ids.
     ConvertedMemoKey: TypeAlias = int | tuple[int, ...]
+    #: What a resolving connection asks of its own selection.
+    SelectionQuestion: TypeAlias = Callable[[GraphQLResolveInfo[object]], bool]
+    #: A kept answer's key: the question, the resolved field's return type, the id of
+    #: the operation's variable values and the ids of the field nodes.
+    SelectionAnswerKey: TypeAlias = tuple[SelectionQuestion, GraphQLType, int, tuple[int, ...]]
+    #: A kept answer, with the variable values and field nodes whose ids its key holds.
+    SelectionAnswer: TypeAlias = tuple[bool, object, Sequence[FieldNode]]
 
 __all__ = (
     "DST_OPTIMIZER_FK_ID_ELISIONS",
@@ -103,6 +111,7 @@ __all__ = (
     "publish_scoped_relations",
     "relation_is_optimizer_scoped",
     "resolver_read_scope",
+    "selection_answers_memo",
     "stash_for_optimizer",
     "stash_on_context",
     "stashed_strictness",
@@ -159,10 +168,17 @@ _NO_KEYS: frozenset[object] = frozenset()
 #:   rendered document key and the resolved variable frozenset - keyed by
 #:   ``id(operation)``. Reusing one frozenset also means its hash is computed
 #:   once, which keeps the per-row plan-cache key cheap.
-#: - ``converted`` memoizes the converted-selection tree by field-node ids, so
-#:   the per-parent-row selection checks of a fallback connection
-#:   convert once. AST node ids are stable for the frame's whole lifetime
-#:   because the document belongs to the execution the frame belongs to.
+#: - ``converted`` memoizes the converted-selection tree by field-node ids, for
+#:   two readers: the plans built at several paths (one fragment spread under two
+#:   aliases), and ``walker.py::field_node_is_key_only``, asked up to once per
+#:   row. The ids are good for the document of the operation that opened the frame.
+#: - ``selection_answers`` keeps the answer to each question a resolving connection
+#:   asks of its own selection (``selections.py::connection_page_requested``,
+#:   ``selections.py::connection_total_count_requested``), so one field's
+#:   connections walk the document once, however many parents they hang off. The
+#:   key is the question, the field's return type, the operation's variable values
+#:   and the field nodes, the last two by id. The value holds both, so no id is
+#:   reused while the entry lives.
 #: - ``stashes`` is the operation's own optimizer stash store, and the one
 #:   member the frame borrows rather than owns: it belongs to the extension's
 #:   operation state, which the runner owns and which dies with the request.
@@ -211,13 +227,15 @@ class _ExecutionFrame:
     plans: dict[PlanCacheKey, OptimizationPlan] = field(default_factory=dict)
     key_parts: dict[int, CacheKeyParts] = field(default_factory=dict)
     converted: dict[ConvertedMemoKey, list[Selection]] = field(default_factory=dict)
+    selection_answers: dict[SelectionAnswerKey, SelectionAnswer] = field(default_factory=dict)
 
     def clear(self) -> None:
         """Empty every store this frame owns, at the end of the execution.
 
         A memo handed to a caller that kept it - the walker's converted
         selections, a built plan - is emptied rather than left holding a
-        request's querysets for as long as that caller lives.
+        request's querysets for as long as that caller lives. The kept selection
+        answers release the variable values and field nodes they hold.
 
         Preserve the supplied ``stashes`` mapping for its owning operation.
         """
@@ -226,6 +244,7 @@ class _ExecutionFrame:
         self.plans.clear()
         self.key_parts.clear()
         self.converted.clear()
+        self.selection_answers.clear()
 
 
 class _FrameScope(NamedTuple):
@@ -382,6 +401,12 @@ def converted_selections_memo() -> dict[ConvertedMemoKey, list[Selection]] | Non
     """Return the execution's converted-selection memo, or ``None`` outside a managed execution."""
     frame = _active_frame()
     return None if frame is None else frame.converted
+
+
+def selection_answers_memo() -> dict[SelectionAnswerKey, SelectionAnswer] | None:
+    """Return the execution's kept selection answers, or ``None`` outside a managed execution."""
+    frame = _active_frame()
+    return None if frame is None else frame.selection_answers
 
 
 def publish_scoped_relations(keys: Iterable[object]) -> None:

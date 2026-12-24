@@ -1,20 +1,23 @@
 """Selection-tree traversal substrate - the AST and converted-selection adapters.
 
 The AST child accessor exposes a node's own selection set to the cache-key
-walk and the stamping pass. The cache walk in ``optimizer/extension.py``
-follows spread definitions and collects cache-relevant variables, including
-those referenced by directives at the spread site.
+walk, the stamping pass and the document walk. The cache walk in
+``optimizer/extension.py`` follows spread definitions and collects
+cache-relevant variables, including those referenced by directives at the
+spread site. The document walk answers the two questions a resolving connection
+asks of its own selection. It converts directive arguments and no selection.
 
 The converted adapter calls Strawberry's converter and stamps names and
 arguments from the executing schema. It filters directives, inlines fragments
-and preserves response paths for plan construction and Relay selection
-observers. It also reads and clones the selection shapes the walker builds.
-The converted-selection memo belongs to the active optimizer execution
-frame.
+and preserves response paths for plan construction and for the walker's key-only
+check of a forward relation. It also reads and clones the selection shapes the
+walker builds. The active optimizer execution frame holds the conversions and
+the kept answers.
 """
 
 from __future__ import annotations
 
+from functools import wraps
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeGuard, cast
 
@@ -41,20 +44,21 @@ from django_strawberry_framework.utils.connections import (
 from django_strawberry_framework.utils.typing import (
     graphql_type_of,
     published_python_name,
+    return_type_of,
     variable_names,
 )
 
-from ._context import converted_selections_memo
+from ._context import converted_selections_memo, selection_answers_memo
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
     from typing import TypeAlias
 
-    from graphql.language.ast import Node, SelectionNode, SelectionSetNode
+    from graphql.language.ast import DirectiveNode, Node, SelectionNode, SelectionSetNode
     from graphql.type.definition import GraphQLField, GraphQLNamedType, GraphQLResolveInfo
     from strawberry.types.nodes import SelectedField, Selection
 
-    from ._context import ConvertedMemoKey
+    from ._context import ConvertedMemoKey, SelectionQuestion
 
     #: One converted selection as this adapter reads it: a Strawberry
     #: ``SelectedField`` / ``FragmentSpread`` / ``InlineFragment`` or a
@@ -63,6 +67,24 @@ if TYPE_CHECKING:
     #: A converted FIELD selection (never a fragment): Strawberry's
     #: ``SelectedField`` or the walker's field-shaped ``SimpleNamespace`` clone.
     FieldSelection: TypeAlias = SelectedField | SimpleNamespace
+    #: One field read off the document: its Python name (``None`` for one Strawberry did
+    #: not declare), its node, and the named type its own selections are read on.
+    DocumentField: TypeAlias = tuple[str | None, FieldNode, GraphQLNamedType | None]
+
+    def _convert_directives(
+        _info: GraphQLResolveInfo[object],
+        _nodes: Iterable[DirectiveNode],
+        /,
+    ) -> Mapping[str, Mapping[str, object]]:
+        """Return each directive's converted arguments by name: Strawberry's ``convert_directives``.
+
+        ``convert_selections`` puts the same mapping on each selection. Typed for this
+        module because upstream annotates ``info`` with graphql-core's bare generic.
+        """
+        ...
+
+else:
+    from strawberry.types.nodes import convert_directives as _convert_directives
 
 # ---------------------------------------------------------------------------
 # AST -> converted-selection adapter - Strawberry's ``convert_selections``, stamped
@@ -160,13 +182,13 @@ def _coerced_python_arguments(
     return by_python_name
 
 
-# A connection observer calls the conversion entry point when its field
-# resolves. Fallback connections can invoke it once per parent row, and
-# graphql-core can build a fresh wrapper list around the same field nodes.
-# The package memo keys the ordered node identities, which stay alive for
-# the execution. Fragment definitions and variable values also belong to
-# that execution. The ``on_execute`` frame owns the memo, so each group
-# converts once while the frame is active. An unmanaged call converts fresh.
+# Two readers bring one field-node group here more than once in an execution. A
+# fragment spread under two aliases reaches the same nodes at two paths, each
+# with a plan of its own, and ``walker.py::field_node_is_key_only`` is asked up to
+# once per row. graphql-core can build a fresh wrapper list around the same nodes,
+# so the memo keys the ordered node ids, which are good for the document of the
+# operation that opened the frame. The ``on_execute`` frame owns the memo, so each
+# group converts once while the frame is active. An unmanaged call converts fresh.
 # Readers share the result as read-only data, and the walker clones before
 # mutating it.
 
@@ -192,9 +214,9 @@ def ast_to_converted_selections(
 
     Memoized per execution on the execution frame (see the comment above):
     within one ``on_execute`` lifecycle the same field-node group converts once,
-    so the per-parent-row ``connection.py::_connection_field_requested`` calls
-    of a fallback connection pipeline reuse the first row's list instead of
-    re-running the conversion for every parent.
+    for every plan built from it and every row ``walker.py::field_node_is_key_only``
+    is asked for. A connection's own checks convert no selection
+    (``connection_page_requested``, ``connection_total_count_requested``).
     """
     memo = converted_selections_memo()
     memo_key: ConvertedMemoKey | None = None
@@ -210,6 +232,35 @@ def ast_to_converted_selections(
     if memo is not None and memo_key is not None:
         memo[memo_key] = converted
     return converted
+
+
+def _published_field(
+    info: GraphQLResolveInfo[object],
+    node: FieldNode,
+    read_on: GraphQLNamedType | None,
+) -> GraphQLField | None:
+    """Return the field ``node`` selects on ``read_on``, ``None`` where the schema publishes none."""
+    return info.schema.get_field(read_on, node.name.value) if is_composite_type(read_on) else None
+
+
+def _fragment_scope(
+    info: GraphQLResolveInfo[object],
+    node: SelectionNode,
+    read_on: GraphQLNamedType | None,
+) -> tuple[GraphQLNamedType | None, tuple[SelectionNode, ...]] | None:
+    """Return the type a fragment's members are read on, and the members; ``None`` for a field.
+
+    That type is the fragment's condition, or ``read_on`` for a typeless ``... { f }``.
+    """
+    if isinstance(node, InlineFragmentNode):
+        condition = node.type_condition
+        below = read_on if condition is None else info.schema.get_type(condition.name.value)
+        return below, ast_child_selections(node)
+    if isinstance(node, FragmentSpreadNode):
+        fragment = info.fragments[node.name.value]
+        below = info.schema.get_type(fragment.type_condition.name.value)
+        return below, ast_child_selections(fragment)
+    return None
 
 
 def _stamp(
@@ -229,21 +280,13 @@ def _stamp(
     ``TypeError``.
     """
     for selection, node in zip(selections, nodes, strict=True):
-        if isinstance(node, InlineFragmentNode):
-            condition = node.type_condition
-            below = read_on if condition is None else info.schema.get_type(condition.name.value)
-            _stamp(info, selection.selections, ast_child_selections(node), below)
-        elif isinstance(node, FragmentSpreadNode):
-            fragment = info.fragments[node.name.value]
-            below = info.schema.get_type(fragment.type_condition.name.value)
-            _stamp(info, selection.selections, ast_child_selections(fragment), below)
+        fragment = _fragment_scope(info, node, read_on)
+        if fragment is not None:
+            below, members = fragment
+            _stamp(info, selection.selections, members, below)
         else:
             field_node = require_instance(node, FieldNode)
-            field_def = (
-                info.schema.get_field(read_on, field_node.name.value)
-                if is_composite_type(read_on)
-                else None
-            )
+            field_def = _published_field(info, field_node, read_on)
             below = None
             if field_def is not None:
                 python_name = published_python_name(field_def)
@@ -274,6 +317,47 @@ def _stamp(
             _stamp(info, selection.selections, ast_child_selections(field_node), below)
 
 
+def _document_fields(
+    info: GraphQLResolveInfo[object],
+    nodes: Iterable[SelectionNode],
+    read_on: GraphQLNamedType | None,
+    entered: set[str],
+) -> Iterator[DocumentField]:
+    """Yield each included field ``nodes`` select on ``read_on``, through fragments.
+
+    One level of the document, read without converting the selection
+    (``ast_to_converted_selections`` converts every field below it): a field is yielded with
+    the type its own selections are read on, and the caller decides whether to go deeper.
+    It shares ``_published_field`` and ``_fragment_scope`` with ``_stamp``, and
+    ``should_include`` with the readers of converted selections, so both forms agree on
+    which fields a selection holds and on their names.
+
+    ``entered`` names the fragments already walked: following every spread would double the
+    walk at each level of fragments that spread twice. A second spread of one adds no field
+    to the same level. A caller shares ``entered`` between levels only when a field's level
+    does not matter, as for the page.
+    """
+    for node in nodes:
+        if node.directives and not should_include(_convert_directives(info, node.directives)):
+            continue
+        fragment = _fragment_scope(info, node, read_on)
+        if fragment is None:
+            field_node = require_instance(node, FieldNode)
+            field_def = _published_field(info, field_node, read_on)
+            if field_def is None:
+                yield None, field_node, None
+            else:
+                below = get_named_type(graphql_type_of(field_def))
+                yield published_python_name(field_def), field_node, below
+            continue
+        if isinstance(node, FragmentSpreadNode):
+            if node.name.value in entered:
+                continue
+            entered.add(node.name.value)
+        below, members = fragment
+        yield from _document_fields(info, members, below, entered)
+
+
 # ---------------------------------------------------------------------------
 # AST adapter - graphql-core nodes (``optimizer/extension.py``)
 # ---------------------------------------------------------------------------
@@ -282,9 +366,10 @@ def _stamp(
 def ast_child_selections(node: Node) -> tuple[SelectionNode, ...]:
     """Return the AST node's selection-set children as a tuple, or ``()``.
 
-    The cache-key walk and ``_stamp`` use this accessor. A fragment spread
-    occurrence has no selection set of its own. The caller follows the
-    fragment definition to visit its children.
+    The optimizer's one reader of a node's selection set, for the cache-key walk in
+    ``optimizer/extension.py`` and the walks here. A fragment spread occurrence has no
+    selection set of its own. The caller follows the fragment definition to visit its
+    children.
     """
     # Every graphql-core node that has a ``selection_set`` types it as a
     # ``SelectionSetNode`` (optional on ``FieldNode``).
@@ -323,11 +408,12 @@ def is_field_selection(selection: ConvertedSelection) -> TypeGuard[FieldSelectio
     return not is_fragment(selection)
 
 
-def should_include(selection: object) -> bool:
-    """Evaluate ``@skip`` / ``@include`` directives on a converted selection."""
-    # Strawberry's converted selections (and the walker clones copying them) carry
-    # ``Directives``: directive name -> converted argument payload.
-    directives: Mapping[str, Mapping[str, object]] | None = getattr(selection, "directives", None)
+def should_include(directives: Mapping[str, Mapping[str, object]] | None) -> bool:
+    """Return whether a node carrying ``directives`` is selected, by ``@skip`` / ``@include``.
+
+    ``directives`` is Strawberry's mapping of directive name to converted arguments, which
+    a converted selection carries and ``_document_fields`` converts from the node.
+    """
     # Directive-free selections are the overwhelmingly common shape, and this
     # predicate runs once per selection per walk level; skip the two dict
     # probes when there is nothing to evaluate.
@@ -398,14 +484,14 @@ def included_field_selections(
     sharing it is safe.
     """
     for selection in selections:
-        if is_fragment(selection) or not should_include(selection):
+        if is_fragment(selection) or not should_include(selection.directives):
             break
     else:
         # The probe loop found no fragment, so every member is a field selection.
         return cast("Sequence[FieldSelection]", selections)
     result: list[FieldSelection] = []
     for selection in selections:
-        if not should_include(selection):
+        if not should_include(selection.directives):
             continue
         if is_field_selection(selection):
             result.append(selection)
@@ -475,7 +561,9 @@ def node_children_with_runtime_prefix(
     """Clone node children with a connection-aware runtime prefix."""
     members: Sequence[ConvertedSelection] = getattr(node_selection, "selections", None) or []
     return [
-        with_runtime_prefix(child, runtime_prefixes) for child in members if should_include(child)
+        with_runtime_prefix(child, runtime_prefixes)
+        for child in members
+        if should_include(child.directives)
     ]
 
 
@@ -540,29 +628,105 @@ def connection_total_count_selected(selection: ConvertedSelection) -> bool:
     """Return whether ``selection`` (a connection field) selects ``totalCount``.
 
     The count field as a DIRECT child of the connection, through fragment
-    wrappers only (``direct_child_selected``). The single implementation of
-    the count-observability walk, so the plan-time and resolve-time halves of
-    the conditional ``_dst_total_count`` contract share one walk by
-    construction - and match the field by its Python name ``total_count``,
-    so neither depends on the wire name the schema publishes it under.
+    wrappers only (``direct_child_selected``), matched by its Python name
+    ``total_count``, so the answer never depends on the wire name the schema
+    publishes it under. The plan asks this of the selection merged across
+    aliases; ``connection_total_count_requested`` asks it of one resolving field.
     """
     children: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
     return direct_child_selected(children, _TOTAL_COUNT)
 
 
-def connection_page_selected(selection: ConvertedSelection) -> bool:
-    """Return whether ``selection`` (a connection field) selects ``edges`` or ``pageInfo``.
+def _kept_for_the_operation(question: SelectionQuestion) -> SelectionQuestion:
+    """Answer ``question`` from the execution frame, walking the document once per key.
 
-    A direct edges or page-info child, through fragment wrappers
-    (``named_children``), matched by Python name. Both read the page's rows, so a
-    connection resolves its rows when either is selected and skips them when
-    neither is. ``strawberry/relay/utils.py::should_resolve_list_connection_edges``
-    asks the same question of the wire names ``edges`` / ``pageInfo`` and answers
-    ``False`` under a ``NameConverter`` that spells them otherwise (``page_info``
-    under ``auto_camel_case=False``), so ``connection.py::_page_requested`` asks
-    this one instead.
+    The connections one field resolves for many parents ask the same thing of the same
+    field nodes. The key is the question, the field's return type, the operation's variable
+    values and the nodes. The walk also reads the schema and the document's fragments, which
+    come with the return type and the nodes. The variable values and the nodes are keyed by
+    id and kept beside the answer, so no id is reused while the entry lives. With no frame
+    active nothing is kept, and each call walks the document.
     """
-    return bool(named_children(selection, _EDGES) or named_children(selection, _PAGE_INFO))
+
+    @wraps(question)
+    def ask(info: GraphQLResolveInfo[object]) -> bool:
+        answers = selection_answers_memo()
+        if answers is None:
+            return question(info)
+        nodes, variables = info.field_nodes, info.variable_values
+        key = (
+            question,
+            return_type_of(info),
+            id(variables),
+            tuple(map(id, nodes)),
+        )
+        kept = answers.get(key)
+        if kept is None:
+            kept = answers[key] = (question(info), variables, nodes)
+        return kept[0]
+
+    return ask
+
+
+def _connection_fields(
+    info: GraphQLResolveInfo[object],
+    entered: set[str],
+) -> Iterator[DocumentField]:
+    """Yield the fields selected directly on the connection ``info`` resolves.
+
+    Read from the resolved field's children, on its return type: the executor has already
+    looked the field up and applied its directives.
+    """
+    read_on = get_named_type(return_type_of(info))
+    for node in info.field_nodes:
+        yield from _document_fields(info, ast_child_selections(node), read_on, entered)
+
+
+@_kept_for_the_operation
+def connection_total_count_requested(info: GraphQLResolveInfo[object]) -> bool:
+    """Return whether the connection field ``info`` resolves selects ``totalCount``.
+
+    The resolve-time half of the conditional ``_dst_total_count`` contract, whose plan-time
+    half is ``connection_total_count_selected``: a direct child, through fragments only, so
+    a ``totalCount`` inside ``edges { node { ... } }`` never makes the outer connection
+    count. This half starts at the resolved field's children, read on its return type, and
+    its answer is kept while an execution frame is active; without one each call walks again.
+
+    The two are separate walks under the same rules (``_document_fields``). Asked for where
+    the plan did not count, ``connection.py::_resolve_from_window`` refuses the window and
+    the per-parent pipeline runs, so each parent refused costs queries of its own. Not asked
+    for although selected, the field has no value and errors. Neither answers a wrong count.
+    """
+    return any(name == _TOTAL_COUNT for name, _, _ in _connection_fields(info, set()))
+
+
+@_kept_for_the_operation
+def connection_page_requested(info: GraphQLResolveInfo[object]) -> bool:
+    """Return whether the field ``info`` resolves selects a connection's ``edges`` or ``pageInfo``.
+
+    Both read the page's rows, so a connection reads its rows when either is selected and
+    none when neither is. Searched at any depth below the resolved field, as Strawberry's
+    ``strawberry/relay/utils.py::should_resolve_list_connection_edges`` searches, so a
+    ``ListConnection.resolve_connection`` a parent field's resolver calls with its own
+    ``info`` still finds the page selected a level or more down. The fields are matched by
+    the Python names they were declared under. Strawberry's check matches the wire names
+    ``edges`` / ``pageInfo`` and answers ``False`` when a ``NameConverter`` respells each
+    one the query selects (``page_info`` alone under ``auto_camel_case=False``), which
+    serves an empty page with ``hasNextPage: false``; before strawberry-graphql 0.343.3 it
+    also matches a fragment spread named ``edges``. The keyset page, the offset page's
+    empty page and the rebound ``_strawberry_patches.py::_edges_requested`` therefore ask
+    this alone. The search starts at the resolved field's children, read on its return type,
+    and its answer is kept while an execution frame is active; without one each call walks
+    again.
+    """
+    entered: set[str] = set()
+    pending = [_connection_fields(info, entered)]
+    while pending:
+        for name, node, below in pending.pop():
+            if name in (_EDGES, _PAGE_INFO):
+                return True
+            pending.append(_document_fields(info, ast_child_selections(node), below, entered))
+    return False
 
 
 def connection_has_next_page_selected(selection: ConvertedSelection) -> bool:
@@ -570,8 +734,9 @@ def connection_has_next_page_selected(selection: ConvertedSelection) -> bool:
 
     The ``hasNextPage`` sibling of ``connection_total_count_selected``: a
     direct page-info child (through fragment wrappers, alias-merged via
-    ``named_children``), then a direct has-next-page child under it. The one
-    has-next-page walk, so plan time and resolve time cannot disagree on it.
+    ``named_children``), then a direct has-next-page child under it. Only the plan
+    asks it: a page answers the flag from how its window was fetched
+    (``connection.py::_resolve_from_window``).
     """
     return any(
         direct_child_selected(getattr(page_info, "selections", None) or [], _HAS_NEXT_PAGE)

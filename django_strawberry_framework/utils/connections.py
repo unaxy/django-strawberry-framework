@@ -272,9 +272,9 @@ class FetchMode(Enum):
     (``optimizer/nested_planner.py::plan_connection_relation``) derives
     ``with_total_count`` / ``next_page_probe`` from the mode. The resolver
     (``connection.py::_resolve_from_window``) never recomputes it. It asks
-    ``window_range_plan`` for a probe when the returned rows carry no count, and
-    reads ``constant_false_shape``. Both sides test probe eligibility with
-    ``_is_probe_shape``. Four disjoint modes, computed by
+    ``window_range_plan`` for a probe when the returned rows carry no count, which
+    honors it on the planner's own test, ``_is_probe_shape``, and reads the planned
+    mode where a window returned no rows. Four disjoint modes, computed by
     ``WindowRangePlan.fetch_mode`` from ``(shape, total_selected,
     has_next_selected)``:
 
@@ -419,12 +419,8 @@ class WindowRangePlan:
 
         True for the unbounded forward page (no ``first`` -> the served page ends
         at the partition's last row) and the reversed ``last``-only page (which
-        IS the tail). The SHAPE half of ``FetchMode.CONSTANT_FALSE``; both
-        ``fetch_mode`` and the resolver's count-absent ``hasNextPage`` drift-guard
-        exemption read it here. ``first: 0`` (``limit == 0``) is NOT constant-false
-        - it is counted - and a keyset-counted marker shape carries its count, so
-        both are excluded where this is consumed (``fetch_mode`` checks it only
-        after ``COUNTED``; the resolver gates it on ``total is None``).
+        IS the tail). The SHAPE half of ``FetchMode.CONSTANT_FALSE``, which
+        ``fetch_mode`` checks only after ``COUNTED``.
         """
         return self.limit is None or self.reverse
 

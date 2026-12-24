@@ -19,9 +19,9 @@ The private contracts in this module include:
 - ``declared_cursor_state_for_definition`` lookup, including a ``None``
   definition.
 - Defensive ``_WindowedConnectionRows`` arms the walker never plans: ``last``
-  over a window wrapper, and a counted keyset window missing the seek-count
-  annotation. Nested ``last:`` / ``before:`` over HTTP fall back before a
-  wrapper is built
+  over a window wrapper, a counted keyset window missing the seek-count
+  annotation, and an empty uncounted one under an observed ``totalCount``.
+  Nested ``last:`` / ``before:`` over HTTP fall back before a wrapper is built
   (``test_nested_keyset_backward_falls_back_per_parent_with_same_cursors``).
 - ``_keyset_order_state`` derivation (``plans.py::effective_cursor_state``)
   with hand-built states: column-object reuse. The expression, NULLS-positioned,
@@ -69,6 +69,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.connection import (
+    _TOTAL_COUNT_ATTR,
     DjangoConnection,
     _connection_type_for,
     _keyset_order_state,
@@ -89,12 +90,12 @@ from django_strawberry_framework.optimizer.nested_planner import (
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     WINDOW_TOTAL_COUNT,
+    PlannedWindow,
     _resolve_order_path_field,
 )
 from django_strawberry_framework.orders import Ordering, OrderSet, RelatedOrder
-from django_strawberry_framework.utils.connections import (
-    UnwindowableConnection,
-)
+from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils.connections import FetchMode, UnwindowableConnection
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._info import make_info, raw_info_of
 from tests._windows import make_window
@@ -259,7 +260,7 @@ def test_backward_args_over_a_window_wrapper_fall_back_to_the_keyset_slicer() ->
         planned=make_window(limit=2, cursor_state=connection_type._dst_keyset_state),
     )
     # ``edges`` is selected so the slicer's page check
-    # (``connection.py::_page_requested``) lets it slice.
+    # (``optimizer/selections.py::connection_page_requested``) lets it slice.
     info = _issue_connection_info(issue_type, "{ edges { node { title } } }")
     connection_payload = connection_type.resolve_connection(wrapper, info=info, last=2)
     # ``last`` over a window wrapper cannot be served by the (forward-only)
@@ -348,6 +349,36 @@ def test_counted_keyset_window_without_seek_count_falls_back() -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ("planned", "total"),
+    [(make_window(limit=2, mode=FetchMode.PROBED), None), (None, None), (make_window(limit=2), 0)],
+    ids=["planned-uncounted", "unpublished", "planned-counted"],
+)
+def test_an_empty_keyset_window_under_an_observed_count(
+    planned: PlannedWindow | None,
+    total: int | None,
+) -> None:
+    """An empty page past a cursor answers ``totalCount`` only where its window was counted.
+
+    A counted window keeps the partition's first row, so having no rows means the parent
+    has no children. An uncounted one drops the rows before the cursor, so having none
+    says nothing of the count and the page is refused.
+    """
+    issue_type = _make_issue_type("KeysetEmptyWindowNode")
+    state = _issue_state(issue_type)
+    connection = _resolve_from_window(
+        _issue_connection_of(issue_type),
+        _WindowedConnectionRows(rows=[], fallback=Issue.objects.none, planned=planned),
+        info=make_info(),
+        offset=0,
+        limit=2,
+        want_count=True,
+        keyset_state=state,
+        keyset_after="cursor",
+    )
+    assert (connection and read_attr(connection, _TOTAL_COUNT_ATTR)) == total
 
 
 # =============================================================================

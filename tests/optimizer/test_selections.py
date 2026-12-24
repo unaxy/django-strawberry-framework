@@ -5,9 +5,9 @@ selections are not request-observable. Cache-key and window behavior through a r
 ``examples/fakeshop/test_query/test_library_api.py``.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from types import SimpleNamespace
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
 import strawberry
@@ -32,11 +32,14 @@ from django_strawberry_framework.optimizer._context import (
 from django_strawberry_framework.optimizer.selections import (
     PYTHON_NAME_ATTR,
     RESPONSE_KEYS_ATTR,
+    _fragment_scope,
     _stamp,
     ast_child_selections,
     ast_to_converted_selections,
     connection_has_next_page_selected,
     connection_node_children,
+    connection_page_requested,
+    connection_total_count_requested,
     connection_total_count_selected,
     direct_child_selected,
     included_field_selections,
@@ -52,6 +55,9 @@ from django_strawberry_framework.optimizer.selections import (
 from django_strawberry_framework.utils._narrowing import is_list, read_attr, require
 from tests._idioms import instances_of
 from tests._info import make_info, raw_info_of
+
+if TYPE_CHECKING:
+    from graphql.type.definition import GraphQLNamedType, GraphQLResolveInfo
 
 
 def _operation(doc: DocumentNode) -> OperationDefinitionNode:
@@ -146,13 +152,26 @@ def test_is_fragment_discriminates_on_type_condition() -> None:
     assert is_fragment(_field("a")) is False
 
 
-def test_should_include_honors_skip_and_include() -> None:
-    """``@skip(if: true)`` and ``@include(if: false)`` both exclude."""
-    assert should_include(_field("a")) is True
-    assert should_include(_field("a", directives={"skip": {"if": True}})) is False
-    assert should_include(_field("a", directives={"skip": {"if": False}})) is True
-    assert should_include(_field("a", directives={"include": {"if": False}})) is False
-    assert should_include(_field("a", directives={"include": {"if": True}})) is True
+@pytest.mark.parametrize(
+    ("directives", "included"),
+    [
+        (None, True),
+        ({}, True),
+        ({"skip": {"if": True}}, False),
+        ({"skip": {"if": False}}, True),
+        ({"include": {"if": False}}, False),
+        ({"include": {"if": True}}, True),
+        ({"skip": {"if": True}, "include": {"if": True}}, False),
+        ({"skip": {"if": None}}, True),
+    ],
+)
+def test_should_include_honors_skip_and_include(
+    directives: dict[str, dict[str, object]] | None,
+    *,
+    included: bool,
+) -> None:
+    """``@skip(if: true)`` and ``@include(if: false)`` each exclude; a non-boolean decides nothing."""
+    assert should_include(directives) is included
 
 
 def test_response_key_prefers_alias() -> None:
@@ -333,10 +352,10 @@ def test_direct_child_selected_ignores_nested_field_selections() -> None:
 def test_ast_to_converted_selections_memoized_per_execution() -> None:
     """The converted-selection tree is reused within one installed memo lifecycle.
 
-    Nested fallback observers can supply a rebuilt wrapper around the
-    same ordered field nodes. The execution memo keys the node identities,
-    returning the same converted list for that group. Without a frame,
-    each call converts fresh.
+    A plan built at a second path and ``walker.py::field_node_is_key_only`` asked
+    for another row can each bring a rebuilt wrapper around the same ordered field
+    nodes. The execution memo keys the node identities, returning the same converted
+    list for that group. Without a frame, each call converts fresh.
     """
     doc = parse("{ items { name } books { title } }")
     field_nodes = instances_of(FieldNode, _operation(doc).selection_set.selections)
@@ -574,6 +593,122 @@ def test_connection_total_count_and_has_next_page_selected_direct() -> None:
     )
     assert connection_total_count_selected(prev_only) is False
     assert connection_has_next_page_selected(prev_only) is False
+
+
+def _counts_the_connection(selections: str, fragments: str = "") -> bool:
+    """What ``connection_total_count_requested`` answers for a connection's own selection."""
+    info = make_info(field_name="connectionField", selections=selections, fragments=fragments)
+    return connection_total_count_requested(raw_info_of(info))
+
+
+def test_total_count_requested_true_when_selected() -> None:
+    """A connection selecting ``totalCount`` counts."""
+    assert _counts_the_connection("{ edges totalCount }") is True
+
+
+def test_total_count_requested_false_when_absent() -> None:
+    """A connection selecting its page alone does not count."""
+    assert _counts_the_connection("{ edges pageInfo }") is False
+
+
+def test_total_count_requested_scoped_to_direct_children() -> None:
+    """A ``totalCount`` nested in ``edges { node { ... } }`` does not count the connection.
+
+    The node publishes a ``total_count`` of its own, so the name alone does not decide.
+    """
+    assert _counts_the_connection("{ edges { node { totalCount } } pageInfo }") is False
+
+
+def test_total_count_requested_recurses_through_fragments() -> None:
+    """A ``totalCount`` reached through a fragment on the connection counts it."""
+    fields = "fragment ConnFields on XConnection { totalCount }"
+    assert _counts_the_connection("{ edges ...ConnFields }", fields) is True
+    assert _counts_the_connection("{ ... on XConnection { pageInfo } }") is False
+
+
+@pytest.mark.parametrize("levels", [2, 8])
+@pytest.mark.parametrize("ask", [connection_page_requested, connection_total_count_requested])
+def test_a_fragment_spread_twice_is_walked_once(
+    monkeypatch: pytest.MonkeyPatch,
+    ask: Callable[["GraphQLResolveInfo[object]"], bool],
+    levels: int,
+) -> None:
+    """The nodes a check reads grow with the document, not with the paths through its fragments.
+
+    Each fragment spreads the next one twice, so following every spread would double the
+    walk at each level.
+    """
+    chain = "".join(
+        f"fragment F{level} on XConnection {{ ...F{level + 1} ...F{level + 1} }} "
+        for level in range(levels)
+    )
+    info = make_info(
+        field_name="connectionField",
+        selections="{ ...F0 }",
+        fragments=f"{chain} fragment F{levels} on XConnection {{ __typename }}",
+    )
+    read: list[SelectionNode] = []
+
+    def _scope(
+        raw_info: "GraphQLResolveInfo[object]",
+        node: SelectionNode,
+        read_on: "GraphQLNamedType | None",
+    ) -> "tuple[GraphQLNamedType | None, tuple[SelectionNode, ...]] | None":
+        read.append(node)
+        return _fragment_scope(raw_info, node, read_on)
+
+    monkeypatch.setattr(f"{_fragment_scope.__module__}._fragment_scope", _scope)
+
+    assert ask(raw_info_of(info)) is False
+    # Its spread, two spreads in each fragment of the chain, the last one's member.
+    assert len(read) == 2 * levels + 2
+
+
+def test_kept_answers_are_apart_by_question_and_field_nodes() -> None:
+    """Each question keeps its own answer for each group of field nodes, a merged field's included."""
+    page = raw_info_of(make_info(field_name="connectionField", selections="{ edges }"))
+    count = raw_info_of(make_info(field_name="connectionField", selections="{ totalCount }"))
+    # The nodes alone differ, so nothing else in a key can keep the answers apart.
+    count = page._replace(field_nodes=count.field_nodes)
+    merged = page._replace(field_nodes=[*page.field_nodes, *count.field_nodes])
+
+    scope = begin_execution_frame({}, nested=False)
+    try:
+        assert [
+            (connection_page_requested(info), connection_total_count_requested(info))
+            for info in (page, count, merged)
+        ] == [(True, False), (False, True), (True, True)]
+    finally:
+        end_execution_frame(scope)
+
+
+@strawberry.type
+class _Linked:
+    """Publishes ``links`` under the wire name a connection publishes its ``edges`` under."""
+
+    links: list[str] = strawberry.field(name="edges", default_factory=list)
+
+
+def test_one_field_node_on_two_return_types_is_read_on_each() -> None:
+    """An answer kept for one return type is not given for another the same node resolves on.
+
+    ``edges`` is the connection's page on ``XConnection`` and another field on ``_Linked``.
+    The answers last as long as the frame.
+    """
+    linked = strawberry.Schema(query=_Linked)._schema.query_type
+    assert linked is not None
+    on_connection = raw_info_of(make_info(field_name="connectionField", selections="{ edges }"))
+    on_linked = on_connection._replace(return_type=linked)
+
+    scope = begin_execution_frame({}, nested=False)
+    try:
+        assert connection_page_requested(on_connection) is True
+        assert connection_page_requested(on_linked) is False
+        assert connection_page_requested(on_connection) is True
+        assert len(scope.frame.selection_answers) == 2
+    finally:
+        end_execution_frame(scope)
+    assert scope.frame.selection_answers == {}
 
 
 @strawberry.type

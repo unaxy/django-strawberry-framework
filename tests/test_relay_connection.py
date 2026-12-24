@@ -54,6 +54,7 @@ from django_strawberry_framework.optimizer.plans import (
     resolver_key,
     runtime_path_from_info,
 )
+from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.finalizer import (
     _register_relation_connection_teardown,
@@ -100,16 +101,6 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 # The shared declaration core (``examples/fakeshop/strategy_schemas.py``)
 # matches the signature this module calls ``_make_type`` with exactly.
 _make_type = make_django_type
-
-
-# =============================================================================
-# Default "connection" on M2M: fakeshop ships ``"both"`` for genres/books
-# =============================================================================
-
-
-# =============================================================================
-# Explicit shapes: "list" narrowing (``"connection"`` is live on PeriodicalType)
-# =============================================================================
 
 
 # =============================================================================
@@ -292,7 +283,7 @@ def test_connection_only_relation_stays_list_suppressed_on_refinalize() -> None:
 
 
 # =============================================================================
-# Target-driven sidecar arguments + totalCount; visibility; pagination
+# Registry teardown of synthesized connections
 # =============================================================================
 
 
@@ -660,6 +651,80 @@ def test_a_connection_reads_only_the_attributes_its_window_names() -> None:
     assert titles == ["b"]  # its own window, not the other ["a", "c"]
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        pytest.param("first: 2", ["a"], id="no-sidecar"),
+        pytest.param('filter: { title: { exact: "b" } }', ["b"], id="filter"),
+        pytest.param("orderBy: [{ title: DESC }]", ["c", "b", "a"], id="order-by"),
+    ],
+)
+def test_a_published_window_serves_only_a_page_without_a_sidecar(
+    arguments: str,
+    expected: list[str],
+) -> None:
+    """A page with a filter or order step is read per parent, whatever window is published.
+
+    The planner publishes no window for such a page, so no request can show the resolver
+    refusing one. The test publishes it: rows ``["a"]``, which only the page without a
+    sidecar serves.
+    """
+    _seed_library_books(["a", "b", "c"])
+
+    class _BookFilter(FilterSet):
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class _BookOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ("title",)
+
+    _make_type(
+        "BookType",
+        Book,
+        ("id", "title"),
+        meta_extra={"filterset_class": _BookFilter, "orderset_class": _BookOrder},
+    )
+    genre_type = _make_type("GenreType", Genre, ("id", "name", "books"))
+    finalize_django_types()
+
+    def _resolver() -> list[djmodels.Model]:
+        genre = Genre.objects.get()
+        row = genre.books.get(title="a")
+        setattr(row, WINDOW_ROW_NUMBER, 1)
+        vars(genre)["_dst_books_connection"] = [row]
+        return [genre]
+
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"objs": list[genre_type]},
+                "objs": strawberry.field(resolver=_resolver),
+            },
+        ),
+    )
+    schema = strawberry.Schema(query=query_cls, config=strawberry_config())
+    scope = begin_execution_frame({}, nested=False)
+    try:
+        publish_planned_windows(
+            {resolver_key(genre_type, "books", ("objs", "booksConnection")): make_window(limit=2)},
+        )
+        result = schema.execute_sync(
+            f"{{ objs {{ booksConnection({arguments}) {{ edges {{ node {{ title }} }} }} }} }}",
+            context_value=HttpRequest(),
+        )
+    finally:
+        end_execution_frame(scope)
+    assert result.errors is None, result.errors
+    edges = json_list(result.data, "objs", 0, "booksConnection", "edges")
+    assert [json_at(edge, "node", "title") for edge in edges] == expected
+
+
 def _page_info(
     connection_cls: type[object],
     selections: str,
@@ -668,8 +733,8 @@ def _page_info(
 ) -> strawberry.Info[object, object]:
     """An ``Info`` for a ``books`` field a real schema publishes as ``connection_cls``.
 
-    The page observers (``connection.py::_page_requested``) match ``edges`` /
-    ``pageInfo`` by the Python names the schema's field definitions carry, so the
+    The page check (``optimizer/selections.py::connection_page_requested``) matches
+    ``edges`` / ``pageInfo`` by the Python names the schema's field definitions carry, so the
     selection is read against the published connection type, not a stand-in.
     """
     query = strawberry.type(
@@ -863,16 +928,17 @@ def test_strictness_warn_nested_fallback_keeps_the_list_siblings_key_in_the_plan
 
 
 def test_strictness_silent_when_planned() -> None:
-    """A planned connection key short-circuits BEFORE the ``to_attr`` probe.
+    """``_check_n1`` is silent for a connection whose key is planned.
+
+    Only a refused handoff is reported all the same (``force_unplanned``).
 
     The load-bearing resolver-key parity: the resolver-side ``_check_n1`` builds
     ``resolver_key(declaring_type, relation_field_name, runtime_path)`` - the
     IDENTICAL shape the walker emits for a nested connection
     (``nested_planner.py::_resolver_identities_for #"resolver_key(type_cls, field_name"``,
     called with the relation field name). When that exact key is in
-    ``DST_OPTIMIZER_PLANNED`` the resolver is silent even with the ``to_attr``
-    ABSENT on ``root`` (the planned short-circuit beats the connection probe), so
-    a window-planned connection never false-flags. A divergent key
+    ``DST_OPTIMIZER_PLANNED`` the check is silent whatever ``root`` holds (it probes
+    no instance for a connection). A divergent key
     (generated ``books_connection`` name, or the target type) would miss the
     planned set and spuriously fire - this asserts the match directly.
     """
@@ -937,8 +1003,8 @@ def test_count_less_window_with_count_observer_falls_back_defensively(
 ) -> None:
     """An observed count missing from a manually drifted window requires recovery.
 
-    The planner and resolver share count selection, so these contradictory
-    wrappers are private defense checks. Populated and marker-only pages each
+    The plan counts every window whose selection holds ``totalCount``, so these
+    contradictory wrappers are private defense checks. Populated and marker-only pages each
     get an independent verdict rather than hiding the second assertion.
     """
     window = _WindowedConnectionRows(
@@ -959,7 +1025,7 @@ def test_count_less_window_with_count_observer_falls_back_defensively(
 
 
 # ---------------------------------------------------------------------------
-# Consumer-assigned relation gate under strictness (strawberry-django #697).
+# ``_consume_window`` over hand-built windows.
 # ---------------------------------------------------------------------------
 
 
@@ -991,8 +1057,8 @@ _FIRST_TWO_WINDOW = make_window(limit=2)
 def test_consume_window_unservable_window_runs_the_sync_fallback() -> None:
     """The unservable-window tail of ``_consume_window`` is a defensive layer.
 
-    No live path produces it (the planner and the resolver share the count
-    selection walk, and the ambiguous-empty shapes serve from markers), but the
+    No live path produces it (the plan counts every window whose selection holds
+    ``totalCount``, and the ambiguous-empty shapes serve from markers), but the
     resolve side must not ASSUME walker behavior: a window the resolver refuses
     (here: a count-less window under an observed ``totalCount``) recovers the
     carried per-parent queryset and runs the shipped sync pipeline.
@@ -1012,8 +1078,7 @@ def test_consume_window_unservable_window_runs_the_sync_fallback() -> None:
     conn = _consume_window(
         connection_cls,
         window,
-        # The shipped pipeline walks the converted selections off
-        # ``field_nodes`` for the edges-resolution shortcut; an empty selection is enough.
+        # The page check reads the selection off ``field_nodes``; an empty one is enough.
         info=make_info(),
         before=None,
         after=None,
@@ -1032,7 +1097,7 @@ def test_consume_window_unservable_window_runs_the_sync_fallback() -> None:
 async def test_consume_window_unservable_window_runs_the_async_fallback() -> None:
     """The async sibling: an async-iterable fallback routes through ``_attach_count_async``.
 
-    That is the awaitable arm of ``_consume_fallback``.
+    The selection holds no page, so the count joins the empty page.
     """
     connection_cls = _windowed_book_connection_class(total_count=True)
     calls: list[str] = []
@@ -1128,10 +1193,9 @@ def test_consume_window_offset_unwindowable_shape_propagates() -> None:
 
     The two bounds derivations share one ``try``, but not one outcome. A keyset
     connection treats the refusal as the defensive backward-shape handoff and
-    recovers the per-parent queryset; an offset connection has no such shape --
-    the walker never plans one -- so a wrapper that reaches here alongside a
-    refused window is real pagination drift and must surface, not silently
-    degrade to the fallback and serve a differently-paginated page.
+    recovers the per-parent queryset. On an offset connection the walker leaves the
+    shape (here ``after`` + ``last``, a valid page) per parent, so a wrapper that
+    reaches here with it is a planner fault and surfaces.
     """
     connection_cls = _windowed_book_connection_class()
     window = _WindowedConnectionRows(rows=[], fallback=Book.objects.none)

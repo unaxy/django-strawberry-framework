@@ -11,13 +11,14 @@ page gets an empty one from that branch. Before 0.343.3 the same check also answ
 ``True`` for a fragment spread merely named ``edges``.
 
 :func:`apply` rebinds the ``strawberry.relay.types`` global that branch reads to
-:func:`_edges_requested`, which answers through ``connection.py::_page_requested``:
+:func:`_edges_requested`, which answers through
+``optimizer/selections.py::connection_page_requested``:
 the two fields matched by the Python names they were declared under, searched at
 any depth below the resolved field as upstream's check searches.
 ``strawberry.relay.utils`` keeps its own binding. The ``DjangoConnection`` offset
 page reaches the check through ``connection.py::_consume_fallback``; the keyset
-page in ``connection.py::_resolve_keyset_connection`` asks ``_page_requested``
-itself.
+page in ``connection.py::_resolve_keyset_connection`` asks
+``connection_page_requested`` itself.
 
 :func:`apply` runs once from
 :meth:`django_strawberry_framework.apps.DjangoStrawberryFrameworkConfig.ready`.
@@ -42,7 +43,8 @@ from typing import TYPE_CHECKING
 from strawberry.relay import types as _relay_types
 
 from .conf import upstream_patches_enabled
-from .connection import _page_requested
+from .optimizer.extension import _raw_resolve_info
+from .optimizer.selections import connection_page_requested
 from .utils._narrowing import class_namespace, read_attr
 
 if TYPE_CHECKING:
@@ -52,12 +54,12 @@ _EDGES_CHECK = "should_resolve_list_connection_edges"
 
 
 def _edges_requested(info: "Info[object, object]", *_args: object, **_options: object) -> bool:
-    """Answer upstream's check through ``_page_requested``, whatever else the call passes.
+    """Answer upstream's check through ``connection_page_requested``, whatever else is passed.
 
     The answer reads the declared Python names, so wire names a release passes beside
     ``info`` change nothing, and an argument this refused would fail every offset page.
     """
-    return _page_requested(info)
+    return connection_page_requested(_raw_resolve_info(info))
 
 
 def apply() -> None:

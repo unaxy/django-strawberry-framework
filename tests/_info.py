@@ -14,7 +14,8 @@ small schema needs no mutation or subscription root. Every built info's ``parent
 that schema's query root, which publishes the default field ``field`` and a
 ``connectionField`` returning an ``XConnection`` (``edges { node }``, ``pageInfo``,
 ``totalCount``), so a selection under either carries the Python names its fields were
-published from.
+published from. Its ``return_type`` is the named field's, or ``field``'s for a name the
+schema does not publish.
 
 ``unread_info`` is a real ``Info`` that refuses every attribute read. A test whose claim is
 that the path under test never reads ``info`` passes it: any read fails the test with the
@@ -197,7 +198,8 @@ def make_info(
     fragment spread), whose name is the ``field_name`` unless one is given. ``path``
     defaults to the root field's own path. ``variables`` are the operation's variable
     values. ``config`` builds a schema of its own, so ``info.schema.config`` carries it (for
-    example ``relay_max_results``).
+    example ``relay_max_results``). The info's ``return_type`` is the one the schema
+    publishes ``field_name`` with, or ``field``'s where the schema has no such field.
     """
     schema = _DEFAULT_SCHEMA if config is None else strawberry.Schema(query=_Query, config=config)
     if document is None:
@@ -225,7 +227,8 @@ def make_info(
     graphql_schema = schema._schema
     query_type = graphql_schema.query_type
     assert query_type is not None
-    return_type = graphql_type_of(graphql_fields(query_type)["field"])
+    published = graphql_fields(query_type)
+    return_type = graphql_type_of(published.get(resolved_name, published["field"]))
     assert _is_output_type(return_type), return_type
     raw_info = GraphQLResolveInfo(
         resolved_name,

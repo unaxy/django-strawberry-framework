@@ -1361,13 +1361,12 @@ def plan_connection_relation(
     # ``sel`` is the merged (union) selection when aliases share this relation,
     # so the resolver must not re-derive the mode per response key - it reads it
     # back off the window's physical shape (count annotation absent on a
-    # probe-eligible page), which stays truthful only while ``FetchMode``'s
-    # ``PROBED`` and ``COUNTED`` stay mutually exclusive (``_resolve_from_window``
-    # documents that invariant; ``assert_window_fetch_mode`` enforces it where a
-    # window is applied). Under the divergent scheme the observers stay
-    # UNION-conservative on purpose: a sibling alias selecting ``totalCount``
-    # keeps every per-key window on the count (no probe) - correct for each
-    # window, one shared decision input.
+    # probe-eligible page), or off the published plan where the window has no rows.
+    # The shape stays truthful only while ``FetchMode``'s ``PROBED`` and ``COUNTED``
+    # stay mutually exclusive (``assert_window_fetch_mode`` enforces it where a window
+    # is applied). Under the divergent scheme the observers stay UNION-conservative on
+    # purpose: a sibling alias selecting ``totalCount`` keeps every per-key window on
+    # the count (no probe) - correct for each window, one shared decision input.
     total_selected = connection_total_count_selected(sel)
     has_next_selected = connection_has_next_page_selected(sel)
     # The active strategy receives one shared request for the common window
