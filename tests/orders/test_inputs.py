@@ -22,8 +22,9 @@ from types import MappingProxyType
 
 import pytest
 import strawberry
+from apps.glossary.models import TimeStampedModel
 from apps.library.models import Book, Branch, Edition, Publisher, Shelf
-from django.db.models import F
+from django.db.models import F, Model
 from django.db.models.expressions import OrderBy
 from typing_extensions import override
 
@@ -1083,6 +1084,38 @@ def test_get_concrete_field_names_for_order_direct() -> None:
 
     with pytest.raises(ConfigurationError, match="Expected a Django Model class"):
         _get_concrete_field_names_for_order(None)
+
+
+def test_get_concrete_field_names_for_order_rejects_the_model_root() -> None:
+    """The abstract Django root is a model class carrying no ``_meta`` to sweep.
+
+    Refused with the same typed wording as every other non-sweepable model
+    shape, instead of an ``AttributeError`` reading the missing ``_meta``.
+    An abstract subclass does carry ``_meta`` and still sweeps.
+    """
+    with pytest.raises(ConfigurationError) as excinfo:
+        _get_concrete_field_names_for_order(Model)
+    assert str(excinfo.value).startswith(
+        "Expected a Django Model class with '_meta.fields'; got Model (",
+    )
+    assert str(excinfo.value).endswith(").")
+
+    assert _get_concrete_field_names_for_order(TimeStampedModel) == [
+        "created_date",
+        "updated_date",
+    ]
+
+
+def test_orderset_all_sweep_over_the_model_root_refuses_typed() -> None:
+    """``Meta.model = Model`` with ``"__all__"`` refuses at expansion, naming the guard."""
+
+    class RootSweepH59Order(OrderSet):
+        class Meta:
+            model = Model
+            fields = "__all__"
+
+    with pytest.raises(ConfigurationError, match="Expected a Django Model class"):
+        RootSweepH59Order.get_fields()
 
 
 @pytest.mark.parametrize("name", ["genres", "archive_genres", "loans"])

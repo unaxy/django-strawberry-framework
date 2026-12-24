@@ -150,7 +150,9 @@ def _get_concrete_field_names_for_order(model: object) -> list[str]:
     ``ForeignObject`` links, in model field order; it excludes reverse
     relations, M2M managers, ``GenericRelation`` and ``GenericForeignKey``.
     """
-    if not is_model_class(model):
+    # ``models.Model`` itself is a model class carrying no ``_meta`` (no fields
+    # to sweep), so the guard asks for the metadata itself, not only the class.
+    if not is_model_class(model) or introspection.mro_attr(model, "_meta", None) is None:
         raise ConfigurationError(
             f"Expected a Django Model class with '_meta.fields'; "
             f"got {introspection.kind(model)} ({model!r}).",
