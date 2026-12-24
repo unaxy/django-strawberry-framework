@@ -10,6 +10,7 @@ naming the base instead of producing a consumer whose overrides delegate nowhere
 from __future__ import annotations
 
 import pytest
+from strawberry.channels import GraphQLWSConsumer
 
 from django_strawberry_framework import consumers as cmod
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -53,6 +54,9 @@ class _BaseConsumer:
     def as_asgi(cls, **_initkwargs: object) -> object:
         return cls
 
+    def decode_json(self, data: str) -> object:
+        return data
+
     async def disconnect(self, _code: int) -> None:
         return None
 
@@ -75,3 +79,12 @@ def test_base_whose_adapter_lacks_close_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
         # basedpyright: a plain stand-in whose adapter lacks a hook the factory checks
         cmod.build_revalidating_consumer_class(_Base)  # pyright: ignore[reportArgumentType]
+
+
+def test_base_consumer_without_decode_json_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Strawberry's consumer is derived from, and refused once it has no ``decode_json``."""
+    assert issubclass(cmod.build_revalidating_consumer_class(GraphQLWSConsumer), GraphQLWSConsumer)
+    monkeypatch.setattr(GraphQLWSConsumer, "decode_json", None)
+
+    with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
+        cmod.build_revalidating_consumer_class(GraphQLWSConsumer)

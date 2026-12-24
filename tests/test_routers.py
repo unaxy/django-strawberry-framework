@@ -2875,11 +2875,10 @@ async def test_schema_object_passes_through_unchanged_with_extensions_intact() -
 # ---------------------------------------------------------------------------
 # Channels-present: the WebSocket Host boundary (spec-046 Decision 19).
 # Channels'
-# ``OriginValidator.__call__`` reads the ``Origin`` header and nothing else, so a
-# handshake with an allowed ``Origin`` and a hostile ``Host`` connected - while
-# ``routers.py`` promised an injected consumer "cannot escape Host/Origin
-# validation". These rows own the Host half of that promise, and they prove it by
-# DELEGATION to Django rather than by re-asserting a matching algorithm.
+# ``OriginValidator.__call__`` reads the ``Origin`` header and nothing else, so it
+# admits an allowed ``Origin`` with a hostile ``Host``. An injected consumer cannot
+# escape either check. These rows own the Host half of that promise, and they prove it
+# by DELEGATION to Django rather than by re-asserting a matching algorithm.
 # ---------------------------------------------------------------------------
 
 #: Channels' ``WebsocketDenier`` closes with the default ``1000``, and BOTH
@@ -4010,7 +4009,7 @@ def test_consumers_module_imports_with_channels_absent() -> None:
 
     Load-bearing rather than incidental: ``routers.py`` imports ``consumers.py``
     at MODULE level, above its own ``require_channels()`` guard, and that is only
-    safe while the new module reaches for ``channels`` exclusively inside a
+    safe while ``consumers.py`` reaches for ``channels`` exclusively inside a
     coroutine body. If a module-level ``channels`` import ever appeared there,
     every consumer's ``import django_strawberry_framework.routers`` would raise
     the raw ``ImportError`` instead of the install hint, and the absence rows
@@ -4779,10 +4778,10 @@ async def test_a_running_subscription_cannot_emit_a_result_after_revocation(
     result 2. Result 2 is produced by the resolver and never reaches the wire;
     the whole socket closes with ``4403`` instead.
 
-    Before the outbound checkpoint existed this row's ``frames`` would carry
-    result 2 - upstream's ``run_operation`` / ``handle_async_results`` loop sends
-    every later result without returning through the admission method, which is
-    why ``Subscription.tick`` (one yield, then completion) could not detect it.
+    Without the outbound checkpoint this row's ``frames`` would carry result 2 -
+    upstream's ``run_operation`` / ``handle_async_results`` loop sends every later
+    result without returning through the admission method, which is why
+    ``Subscription.tick`` (one yield, then completion) could not detect it.
 
     The three tail assertions are the rest of the contract. ``emitted`` proves the
     payload existed and was suppressed rather than never generated. ``finalized``
@@ -5561,6 +5560,9 @@ async def test_control_frame_send_serializes_with_a_concurrent_revocation() -> N
         def as_asgi(cls, **_initkwargs: object) -> object:
             return cls
 
+        def decode_json(self, data: str) -> object:
+            return data
+
         async def disconnect(self, _code: int) -> None:
             return None
 
@@ -6082,12 +6084,10 @@ async def test_a_prestart_cancelled_close_task_becomes_abandoned() -> None:
 async def test_close_observes_an_already_cancelled_attempt_as_abandoned() -> None:
     """A later close finds the cancelled attempt ABANDONED and starts no replacement.
 
-    ABANDONED is a terminal reading of the ONE attempt this connection is
-    permitted, not a reset: the state exists so a checkpoint arriving after the
-    starting one was cancelled stops waiting on a task that will never finish,
-    without silently retrying a close on a socket whose first attempt already
-    reached the transport. The attempt count and the attempt's identity are what
-    say so - a second attempt would show up as either.
+    The attempt is cancelled before its body starts, so it recorded nothing and the
+    state still reads CLOSING. The next ``close`` records ABANDONED for it, which is
+    terminal: only a raised close is retried. The attempt count and the attempt's
+    identity show that no second one started.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -7236,15 +7236,14 @@ async def test_the_default_zero_window_never_writes_a_revalidation_timestamp(
 # Frame hostility: the message-loop containment.
 #
 # The exception-containment invariant has a THIRD half beside the two
-# revalidation checkpoints: no client-supplied FRAME may kill the connection
-# task. Both handlers' dispatch loops are upstream's own and carry no
-# containment, so without ``_contain_message_loop_failure`` a frame the
+# revalidation checkpoints: no client-supplied FRAME may end the message loop and
+# leave the connection open. Both handlers' dispatch loops are upstream's own and
+# carry no containment, so without ``_contain_message_loop_failure`` a frame the
 # dispatcher cannot shape - a JSON scalar or array instead of an object, an
 # unhashable operation id, a missing or non-mapping payload, a document nested
 # past the parser's stack budget - would raise a raw TypeError/KeyError/RecursionError
-# out of the loop, kill the message-loop task, and leave the socket OPEN with
-# nothing reading it: a client-controlled dead connection, never closed, never
-# reclaimed.
+# out of the loop and end the message-loop task. The socket would then stay OPEN with
+# nothing reading it until the client leaves or a server timeout ends it.
 #
 # The rows below drive the LIVE router on BOTH subprotocols, and every one
 # asserts both halves of the containment: the hostile frame is REFUSED with
@@ -7798,9 +7797,8 @@ async def test_a_cancellation_delivered_mid_loop_propagates_untouched(handler_cl
     """The containment is not a cancellation trap: teardown still unwinds.
 
     A ``CancelledError`` raised from inside the message loop must reach the
-    caller untouched, and must NOT spend the refusal close - swallowing it here
-    would hang the connection's own teardown, which is why the guard re-raises
-    the cancellation trio explicitly.
+    caller untouched, and must NOT spend the refusal close: the guard catches
+    ``Exception``, which ``CancelledError`` is not.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.

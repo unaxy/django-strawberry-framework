@@ -467,21 +467,22 @@ its result source inside one task and never returns through `handle_subscribe`.
 **Why the revoked operation ends by termination rather than cancellation.** Rejected:
 cancelling the running operation task. `Task.cancel()` on the *running* task sets a
 pending-cancellation request that is consumed only when the task is next rescheduled, which
-requires an await that actually yields to the loop — and the suppressed-frame path has none: an
-uncontended lock acquire returns without suspending, the revoked short-circuit takes no session
-read, an already-decided close returns immediately, and an async generator whose next value is
-already available hands it over without yielding. For an immediate-yield subscription the
-request is never delivered, so the operation keeps producing values the gate keeps suppressing:
-nothing disclosed, but the loop monopolized and the teardown starved — and on the legacy
-protocol `cleanup_operation` *awaits* the operation task, so the disconnect deadlocks. With
-termination, both protocols' result loops end normally and each sends its own `complete`.
+requires an await that actually yields to the loop — and once the close is done the
+suppressed-frame path has none: an uncontended lock acquire returns without suspending, the
+revoked short-circuit takes no session read, a completed close returns immediately, and an async
+generator whose next value is already available hands it over without yielding. For an
+immediate-yield subscription the request is never delivered, so the operation keeps producing
+values the gate keeps suppressing: nothing disclosed, but nothing else on the loop runs, so on
+either protocol no teardown can begin until the values run out. With termination, both
+protocols' result loops end normally and each sends its own `complete`.
 
 - **`await asyncio.sleep(0)` after `task.cancel()`,** to force the request to be delivered.
-  Rejected because it delivers the error in the wrong place: the suspension it creates is in
-  the `async for` **body**, so the `CancelledError` unwinds the body and leaves the generator
-  *suspended* — the opposite of closing it. It also converts the outbound checkpoint into a
+  It does stop the values. Rejected because it delivers the error in the wrong place: the
+  suspension it creates is in the `async for` **body**, so only `graphql-transport-ws`, which
+  wraps its loop in `aclosing`, closes the generator; legacy `graphql-ws` leaves it *suspended*
+  until the interpreter's finalizer. It also converts the outbound checkpoint into a
   coroutine that yields to the loop while holding the connection's actor lease, on the hot
-  path, to buy nothing.
+  path, for what termination gives without it.
 - **Repeating `task.cancel()`** — once more, or in a loop. Rejected on mechanics: a repeated
   request cannot make a task yield. `cancel()` is a request, not a preemption.
 - **Closing the inner source from the checkpoint instead of from the wrapper.** Rejected: the

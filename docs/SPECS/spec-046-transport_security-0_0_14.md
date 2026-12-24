@@ -1335,8 +1335,8 @@ wrappers, three named checks — the Host half is
 own boundary rather than a property of Channels' Origin validator. That structural
 guarantee is the whole reason the seam is safe to offer — and it is a guarantee about the
 *wrappers* only: the outbound-frame gate rides on the package's own consumer, so an injected
-consumer opts out of it exactly as it opts out of the admission hooks. Upstream's consumer
-runs an Origin check of its own inside the handshake, after all three wrappers
+consumer opts out of it exactly as it opts out of the admission hooks. Later supported
+Strawberry releases run an Origin check of their own in the consumer, after all three wrappers
 (`AsyncBaseHTTPView._check_websocket_origin`: a missing `Origin`, one matching the raw
 `Host` header, or a handshake carrying `Sec-Fetch-Site: same-origin` is admitted, anything else is
 put to the `is_websocket_origin_allowed` hook).
@@ -1762,18 +1762,17 @@ then refuses under the lease like any other frame — whereas taking the lease t
 serialize a connection's result *production* behind its own sends.
 
 **Why cancellation cannot do this job**, stated because it is the plausible alternative.
-`asyncio.Task.cancel()` on the *running* task only **requests**
-cancellation; the request is consumed when the task is next rescheduled, which needs an await
-that actually yields to the event loop. The suppressed-frame path has none: an uncontended
+`asyncio.Task.cancel()` on the *running* task only **requests** cancellation; the request is
+consumed when the task is next rescheduled, which needs an await that actually yields to the
+event loop. Once the close is done the suppressed-frame path has none: an uncontended
 `asyncio.Lock.acquire()` returns without suspending, the revoked short-circuit takes no
-session read, an already-decided close returns immediately, and an immediate-yield generator
-hands over its next value without suspending either. A cancellation requested from there is
-never delivered, so the operation keeps producing values the gate keeps suppressing, and it
-monopolizes the loop at exactly the moment revocation should be unwinding it. Nothing is
-disclosed — the frames stay suppressed — but the socket's teardown is starved, and on the
-legacy protocol `cleanup_operation` *awaits* the operation task, so the teardown deadlocks
-outright rather than merely lagging. Termination is therefore the mechanism, and the
-outbound checkpoint adds **no suspension point of its own** on the way out.
+session read, a completed close returns immediately, and an immediate-yield generator hands
+over its next value without suspending either. A cancellation requested from there is never
+delivered, so the operation keeps producing values the gate keeps suppressing. Nothing is
+disclosed — the frames stay suppressed — but nothing else on the loop runs, so on either
+protocol the socket's teardown cannot begin until the values run out. Termination is
+therefore the mechanism, and beyond the wait for the close the outbound checkpoint adds **no
+suspension point of its own**.
 
 **The substitution is narrow, and transparent by the only measure that matters.** Only the
 two handler subclasses' `self.schema` is replaced, never the consumer's: upstream's
@@ -1920,7 +1919,7 @@ and an idle socket never takes it at all (an anonymous socket takes it, then ref
 proceeds without a read). What the lease scopes is not the whole blocking story, though, and the difference is
 measured rather than reasoned about in the budget immediately below.
 
-**The measured budget, and the one lever that moves it.** Measured on one machine against
+**The measured budget, and what moves it.** Measured on one machine against
 local SQLite with `db` sessions, driving
 `consumers.py::send_revalidated_operation_frame` directly. Treat the *shape* as the finding
 and the absolute numbers as one deployment's price, not a portable guarantee:
@@ -1953,18 +1952,36 @@ and the absolute numbers as one deployment's price, not a portable guarantee:
 - **Changing the session backend is not the lever.** `cached_db` and a pure in-memory
   `cache` backend land in the same order of magnitude as `db` at the ceiling, because the
   revalidation still resolves the actor row across the same single thread.
+- **Opening the database connection is part of every read.** `get_user` runs Django's
+  `close_old_connections` before and after its body, so under the default `CONN_MAX_AGE` of
+  `0` each read opens a connection and closes it again. A second harness, on another machine
+  and over raw ASGI, measured one protected frame at about 1.23 ms that way and 0.43 ms with
+  the connection kept and health-checked on SQLite, and at about 18.8 ms and 5.6 ms against
+  Postgres in a local container. Every read is still made.
 
-**The lever that does move it is `websocket_revalidation_window`.** A positive window serves
-the frame from the cached validation, which removes the sync boundary altogether — and with
-it both the process-wide ceiling and the cross-connection stall coupling — for two to three
-orders of magnitude. The `0.0` default is therefore a **correctness** default, not a
-throughput one: a deployment whose authenticated subscription fan-out exceeds a few hundred
-protected frames/s per process must price a positive window deliberately, and
-`consumers.py`'s module docstring states the per-process ceiling and names the window as the
-lever. Lifting the ceiling *without* a window — by taking the actor
-read off the thread-sensitive executor — is a change to a security boundary's concurrency
-model and is **not** attempted here
-([Risks and open questions](#risks-and-open-questions)).
+**The lever that removes reads is `websocket_revalidation_window`.** A positive window
+serves the frame from the cached validation, with no sync boundary, at the sub-microsecond
+cost above. Each connection still makes at most one read per window, and only that read
+meets the process-wide ceiling and the cross-connection stall coupling. The `0.0` default is
+therefore a **correctness** default, not a throughput one: a deployment whose authenticated
+subscription fan-out exceeds a few hundred protected frames/s per process must price a kept
+connection or a positive window deliberately, and `consumers.py`'s module docstring states
+the per-process ceiling and names both.
+
+**A kept database connection makes each read cheaper and removes none.** A positive
+`CONN_MAX_AGE` raises the ceiling without delaying a revocation, but the ceiling stays per
+process and a stalled read still stalls every connection. It needs `CONN_HEALTH_CHECKS`:
+without it, the first read after the database drops the connection raises, and the checkpoint
+fails closed on a valid session. It suits a process that serves only WebSockets. Django's ASGI
+handler runs each HTTP request on a thread of its own, so in a process that serves HTTP too, a
+connection kept there is never reused and can stay open after the request. Django's `pool`
+option for PostgreSQL, not measured here, is the alternative for that process, and it needs
+`CONN_HEALTH_CHECKS` for the same reason: with it on, Django has the pool check a connection
+before handing it out; without it, the pool by default checks none.
+
+Taking the actor read off the thread-sensitive executor, which would end the one-thread
+ceiling itself, is a change to a security boundary's concurrency model and is **not**
+attempted here ([Risks and open questions](#risks-and-open-questions)).
 
 **No package-level timeout on the read**, deliberately. The *behavior* on a failed or slow
 read is already specified — `consumers.py::_actor_is_current` fails closed, so a driver-level
@@ -2426,9 +2443,11 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   Each protocol handler subclass's admission hook awaits
   `consumers.py::revalidate_operation_actor` and delegates with `super()`; the derived
   adapter's `send_json` routes every information-bearing frame through
-  `consumers.py::send_revalidated_operation_frame`. Both reach the one decision function,
-  `consumers.py::_actor_is_current` (window expiry, session reload, actor write-back), and the
-  revoke-and-close response is the shared `consumers.py::_revoke_connection`
+  `consumers.py::send_revalidated_operation_frame`. Both await
+  `consumers.py::_authorized_or_revoked` under the lease they hold. It refuses an
+  already-revoked connection without a read, asks `consumers.py::_actor_is_current` (window
+  expiry, session reload, actor write-back) otherwise, and answers every refusal through
+  `consumers.py::_revoke_connection`
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
   The two handler subclasses carry two further hooks each: a `handle` that contains a
   message-loop escape through one shared guard
@@ -2699,15 +2718,15 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "Delegation is not unconditional").
 - **A revoked operation ends itself, and the ending is bounded.** The outbound checkpoint
-  suppresses and revokes; it does not unwind the operation, and it adds no suspension point of
-  its own. The operation's own result loop ends at its next iteration through the stop-aware
-  result source, the package closes the inner generator so the subscription's `finally` runs
-  at the revocation, and the resolver is asked for no value after the suppressed one
+  suppresses and revokes; it does not unwind the operation, and beyond the wait for the
+  close it adds no suspension point of its own. The operation's own result loop ends at its
+  next iteration through the stop-aware result source, the package closes the inner
+  generator so the subscription's `finally` runs at the revocation, and the resolver is
+  asked for no value after the suppressed one
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "How a revoked operation stops"). Cancellation is deliberately not the mechanism: a
   cancellation requested from a path that never yields to the event loop is never delivered,
-  and on the legacy protocol `cleanup_operation` awaits the operation task, so an operation
-  that never ends deadlocks the disconnect rather than merely lagging it.
+  and while the operation runs on, no disconnect can begin on either protocol.
 - **A close that the transport refuses must not be recorded as a close that happened.** The
   revocation state machine keeps "decided", "in flight" and "completed" separate, and the
   outcome is written by the attempt itself after its own `await` returned. A raised attempt
@@ -3025,10 +3044,10 @@ package, communicator-driven, **once per protocol**):
     at interpreter finalization, the operation's result loop ends **normally** — reaching
     upstream's own end-of-operation `complete`, which the adapter then drops rather than
     committing after the `4403`, and which no worker-task error accompanies — and the
-    connection's disconnect completes rather than hanging, which is the assertion that catches
-    the legacy protocol's `cleanup_operation` awaiting an operation task that never ends. Both
-    protocols. The `complete` a valid session receives is asserted on both protocols by
-    `tests/test_routers.py::_ws_operation`, over single-result operations rather than this fixture.
+    connection's disconnect completes rather than hanging. Both protocols. The `complete` a
+    valid session receives is asserted on both protocols by
+    `tests/test_routers.py::_ws_operation`, over single-result operations rather than this
+    fixture.
 40. The substitution is structural and narrow: the set of `self.schema.<name>` reads in the
     **installed** upstream handler modules is derived from their source and must be contained in
     the names the wrapper defines; every name the wrapper defines really intercepts; every other
@@ -3205,12 +3224,12 @@ Every generated doc is regenerated from its source, never hand-edited.
   the single `thread_sensitive` executor thread every connection's actor read shares, not the
   connection-local lease; a faster session store does not lift it
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
-  The default stays `0.0` because a stale-actor default is the hazard being closed, and the
-  window is the throughput lever. **Open for the maintainer:** lifting the ceiling *without* a
-  positive window means taking the actor read off the thread-sensitive executor, which trades
-  a shared thread for per-revalidation database connections and changes the concurrency model
-  of an authorization boundary — a design change for a card that can carry the
-  connection-pool and transaction-context analysis, not a tuning knob.
+  The default stays `0.0` because a stale-actor default is the hazard being closed. The
+  window removes reads, and a kept database connection makes each one cheaper. **Open for
+  the maintainer:** ending the one-thread ceiling itself means taking the actor read off the
+  thread-sensitive executor, which trades a shared thread for concurrent database connections
+  and changes the concurrency model of an authorization boundary — a design change for a card
+  that can carry the connection-pool and transaction-context analysis, not a tuning knob.
 - **The multipart contract's one deliberate false positive.** A control document containing a
   literal `U+FFFD` is refused, because Django's replacement-decoding makes it
   indistinguishable from a decode failure
