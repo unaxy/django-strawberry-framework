@@ -947,7 +947,9 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
     ):
         return errors
     if isinstance(files, MultiValueDict):
-        rekeyed_files = form.files.copy()
+        # Shallow, as ``_merged_bindings``: ``QueryDict.copy()`` deep-copies every
+        # value, which a ``TemporaryUploadedFile`` refuses.
+        rekeyed_files = copy.copy(form.files)
         rekeyed_files.clear()
         for name in form.files:
             rekeyed_files.setlist(renamed.get(name, name), form.files.getlist(name))

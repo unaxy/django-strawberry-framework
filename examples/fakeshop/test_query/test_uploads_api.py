@@ -1423,6 +1423,94 @@ def test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http(
     assert specimen.optional_attachment.name == ""
 
 
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_prefixed_form_update_keeps_a_temporary_upload_in_a_bound_querydict_over_http(
+    tmp_path: Path,
+) -> None:
+    """A prefixed form re-keys a ``QueryDict`` of temporary uploads under its prefix.
+
+    The form declares ``prefix = "m"``, so the package re-keys the bound files under
+    ``m-`` (spec-038 Decision 8: a ``MultiValueDict``, a ``QueryDict`` included, as a
+    copy of its own type). The multipart upload of ``image``
+    (``FILE_UPLOAD_MAX_MEMORY_SIZE = 0``) arrives as a ``TemporaryUploadedFile``,
+    which ``QueryDict.copy()`` refuses to deep-copy; the re-key copies shallowly, so
+    the upload is written under the prefixed form and the label rename lands beside it.
+    """
+
+    class PrefixedMediaForm(forms.ModelForm[models.MediaSpecimen]):
+        prefix = "m"
+
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("label", "image")
+
+    class MediaNode(DjangoType):
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("id", "label")
+
+    class UpdateMedia(DjangoModelFormMutation):
+        class Meta:
+            form_class = PrefixedMediaForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            bound = QueryDict(mutable=True)
+            for key, value in files.items():
+                # A ``QueryDict`` types its values as text; these are the package's uploads.
+                call_forwarded(bound.setlist, (key, [value]), {})
+            kwargs["files"] = bound
+            return kwargs
+
+    @strawberry.type
+    class Mutation:
+        update_media = DjangoMutationField(UpdateMedia)
+
+    del MediaNode
+    finalize_django_types()
+    with override_settings(MEDIA_ROOT=str(tmp_path), FILE_UPLOAD_MAX_MEMORY_SIZE=0):
+        specimen = models.MediaSpecimen.objects.create(
+            label="stored",
+            attachment="scalar_media/files/stored.txt",
+            image="scalar_media/images/stored.png",
+            optional_attachment="scalar_media/files/optional.txt",
+        )
+        _HOLDER["schema"] = DjangoSchema(query=PingQuery, mutation=Mutation)
+        try:
+            with override_settings(ROOT_URLCONF=__name__):
+                res = TestClient().query(
+                    "mutation($id: ID!, $d: PrefixedMediaFormPartialInput!){ updateMedia(id:$id, "
+                    "data:$d){ result{ label } errors{ field messages codes } } }",
+                    variables={"id": str(specimen.pk), "d": {"label": "renamed", "image": None}},
+                    files={
+                        "d.image": SimpleUploadedFile(
+                            "up.png",
+                            _png_bytes(),
+                            content_type="image/png",
+                        ),
+                    },
+                    url="/graphql-media-form/",
+                )
+        finally:
+            _HOLDER["schema"] = None
+    assert res.response.status_code == 200
+    assert res.data == {"updateMedia": _SAVED}
+    specimen.refresh_from_db()
+    assert specimen.label == "renamed"
+    assert str(specimen.image.name).endswith("up.png")
+
+
 #: The stored file names the updates over all four file columns start from.
 _STORED_FILES = {
     "attachment": "scalar_media/files/stored.txt",
