@@ -552,11 +552,13 @@ field has already loaded the module, and absence is the plain generated path.
 library:
 
 - `django_strawberry_framework/types/converters.py::_column_admits_empty_string`
-  also requires that `column.to_python("")` is not `None`. The write side reads
-  the same function, through `choice_column_pairs` and `choice_column_values`,
-  so a required form `ChoiceField` over the column does not get a second enum.
-  A blank field declared with plain `choices=` loses its unreadable `BLANK`
-  member too.
+  also requires that `column.to_python("")` is not `None`, checked last, after
+  `blank` and `empty_strings_allowed`, because an integer column's
+  `to_python("")` raises. The write side reads the same function, through
+  `choice_column_pairs` and `choice_column_values`, so a required form
+  `ChoiceField` over the column does not get a second enum. A blank
+  `TextChoicesField` declared with plain `choices=` loses its unreadable
+  `BLANK` member too; a plain Django text column keeps its own.
 - `django_strawberry_framework/rest_framework/serializer_converter.py::_reject_choice_values_the_column_does_not_list`
   accepts an admitted value that the column reads back (`_stored_choice_value`)
   as `None` when the column is `null=True`, since it stores null. DRF builds a
