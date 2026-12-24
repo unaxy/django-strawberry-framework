@@ -3224,6 +3224,26 @@ def test_an_undeclared_nested_argument_is_ignored_without_validation() -> None:
 
 
 @pytest.mark.django_db
+def test_an_undeclared_connection_field_is_ignored_without_validation() -> None:
+    """With ``DisableValidation`` a field the connection does not declare selects nothing.
+
+    GraphQL leaves it out of the response. An ordered connection fetches its own page, and
+    reads past the field to the page selected after it.
+    """
+    _seed_two_shelves()
+    _, schema = _aliased_shelf_schema("off", DisableValidation)
+    result = _aliased_shelf_answer(
+        schema,
+        "{ objs { shelf { booksConnection(first: 1, orderBy: [{ title: ASC }]) "
+        "{ bogus { title } edges { node { title } } } } } }",
+        {},
+    )
+    page = {"booksConnection": {"edges": [{"node": {"title": "apple"}}]}}
+    other = {"booksConnection": {"edges": [{"node": {"title": "avocado"}}]}}
+    assert result[0] == {"objs": [{"shelf": page}] * 2 + [{"shelf": other}] * 2}
+
+
+@pytest.mark.django_db
 def test_strictness_raise_malformed_nested_cursor_reports_the_pagination_error() -> None:
     """A malformed nested ``after:`` reports the cursor error, not an unplanned-N+1 flag.
 
