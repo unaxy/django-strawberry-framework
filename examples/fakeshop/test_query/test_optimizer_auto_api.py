@@ -16,7 +16,7 @@ from typing import NewType, TypeAlias
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, Shelf
+from apps.library.models import Book, Branch, Genre, Shelf
 from apps.products import services
 from apps.products.models import Category
 from debug_toolbar.toolbar import debug_toolbar_urls
@@ -505,7 +505,7 @@ def test_distinct_child_queryset_never_windows_over_http() -> None:
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
 class TestAdvisoryDeferredUntilWindowAccepted:
-    """Only a strategy that accepts the window emits its composite-index advisory."""
+    """A composite-index advisory needs an accepted window that one child-table index can serve."""
 
     _QUERY = "{ shelves { code booksConnection(first: 2) { edges { node { title } } } } }"
 
@@ -565,10 +565,45 @@ class TestAdvisoryDeferredUntilWindowAccepted:
             extensions=[lambda: extension],
         )
 
-    def _post(self, strategy: StrategySelection) -> JSONObject:
-        _MOUNT.schema = self._shelf_books_schema(strategy)
+    @staticmethod
+    def _subtitle_ordered_books_schema() -> strawberry.Schema:
+        """Shelves and genres page the same books, which ``get_queryset`` orders by subtitle."""
+
+        def _by_subtitle(
+            _cls: type[DjangoType],
+            queryset: QuerySet[Book],
+            _info: strawberry.Info[object, object],
+            **_kwargs: object,
+        ) -> QuerySet[Book]:
+            return queryset.order_by("subtitle")
+
+        make_django_type(
+            "OrderedBookNode",
+            Book,
+            ("id", "title"),
+            namespace_extra={"get_queryset": classmethod(_by_subtitle)},
+        )
+        shelf_type = make_django_type("OrderedShelfNode", Shelf, ("id", "books"))
+        genre_type = make_django_type("OrderedGenreNode", Genre, ("id", "books"))
+        finalize_django_types()
+        query_type = strawberry.type(
+            type(
+                "OrderedBooksQuery",
+                (),
+                {
+                    "__annotations__": {"shelves": list[shelf_type], "genres": list[genre_type]},
+                    "shelves": DjangoListField(shelf_type),
+                    "genres": DjangoListField(genre_type),
+                },
+            ),
+        )
+        return build_strategy_schema(query_type, "windowed", schema_class=DjangoSchema)
+
+    @staticmethod
+    def _post(schema: strawberry.Schema, query: str) -> JSONObject:
+        _MOUNT.schema = schema
         try:
-            return assert_graphql_success(self._QUERY)
+            return assert_graphql_success(query)
         finally:
             _MOUNT.schema = None
 
@@ -594,11 +629,68 @@ class TestAdvisoryDeferredUntilWindowAccepted:
         }
 
         self._reset_type_caches()
-        assert self._post(self._RefuseEveryWindow()) == expected
+        assert (
+            self._post(self._shelf_books_schema(self._RefuseEveryWindow()), self._QUERY)
+            == expected
+        )
         assert not self._warnings(caplog)
 
         caplog.clear()
         self._reset_type_caches()
-        assert self._post("windowed") == expected
+        assert self._post(self._shelf_books_schema("windowed"), self._QUERY) == expected
         (warning,) = self._warnings(caplog)
         assert "composite index" in warning.getMessage()
+
+    @pytest.mark.parametrize(
+        ("parents", "partition", "advised"),
+        [
+            pytest.param(
+                "genres",
+                '"library_book_genres"."genre_id"',
+                [],
+                id="m2m-through-table-partition",
+            ),
+            pytest.param(
+                "shelves",
+                '"library_book"."shelf_id"',
+                ["shelf_id, subtitle, id"],
+                id="reverse-fk-child-table-partition",
+            ),
+        ],
+    )
+    @override_settings(DEBUG=True, MIDDLEWARE=middleware_without_debug_toolbar())
+    def test_window_advises_only_an_index_the_child_table_can_hold(
+        self,
+        parents: str,
+        partition: str,
+        advised: list[str],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """An M2M page partitions on its through table, so no index on the books can serve it."""
+        branch = Branch.objects.create(name="c")
+        shelves = [Shelf.objects.create(code=code, branch=branch) for code in ("A", "B")]
+        genres = [Genre.objects.create(name=name) for name in ("G", "H")]
+        for shelf, genre in zip(shelves, genres, strict=True):
+            for title, subtitle in (("t0", "z"), ("t1", "y"), ("t2", "x")):
+                book = Book.objects.create(title=title, subtitle=subtitle, shelf=shelf)
+                book.genres.add(genre)
+        schema = self._subtitle_ordered_books_schema()
+        caplog.set_level("WARNING", logger=optimizer_logger.name)
+
+        with CaptureQueriesContext(connection) as captured:
+            data = self._post(
+                schema,
+                "{ %s { booksConnection(first: 2) { edges { node { title } } } } }" % parents,
+            )
+
+        page = {"edges": [{"node": {"title": "t2"}}, {"node": {"title": "t1"}}]}
+        assert data == {parents: [{"booksConnection": page}, {"booksConnection": page}]}
+        _parent_sql, window_sql = [entry["sql"] for entry in captured.captured_queries]
+        assert (
+            f'OVER (PARTITION BY {partition} ORDER BY "library_book"."subtitle"' in window_sql
+        ), window_sql
+        messages = [record.getMessage() for record in self._warnings(caplog)]
+        assert [
+            message.partition("a composite index on (")[2].partition(")")[0]
+            for message in messages
+        ] == advised, messages
