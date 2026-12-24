@@ -8,7 +8,7 @@ binds nothing. The shared subpass order is ``types/finalizer.py::_bind_sidecar_s
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.types.finalizer import (
@@ -18,11 +18,13 @@ from django_strawberry_framework.types.finalizer import (
     _SidecarBindingSpec,
 )
 from django_strawberry_framework.utils._narrowing import is_class, read_attr
+from django_strawberry_framework.utils.permissions import DeclaredHop
 
 from .base import (
     ENCODE_ONLY_GLOBALID_STRATEGIES,
     GlobalIDFilter,
     GlobalIDMultipleChoiceFilter,
+    RelatedFilter,
     _globalid_target,
     copied_declared_filter,
 )
@@ -32,6 +34,7 @@ from .sets import (
     ProjectedChildFilter,
     _decodes_before_binding,
     _expansion_record,
+    _filter_declaration,
     _leaf_declaration,
 )
 
@@ -46,8 +49,32 @@ def _expand_filterset(filterset_cls: type[FilterSet]) -> None:
     _ = filterset_cls._filter_table()
 
 
+def _refuse_unregistered_related_target(
+    owner: type[FilterSet],
+    field_name: str,
+    child_filterset: type[FilterSet] | None,
+) -> NoReturn:
+    """Raise the registration refusal naming ``owner``'s ``field_name`` branch.
+
+    Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
+    for the same misconfiguration, so the two surfaces read as one contract.
+    """
+    child_model = read_attr(read_attr(child_filterset, "_meta", None), "model", None)
+    target = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
+    raise ConfigurationError(
+        f"Cannot finalize Django types: FilterSet "
+        f"{owner.__qualname__} declares RelatedFilter "
+        f"{field_name!r} targeting {target}, but no "
+        f"DjangoType is registered for that model. The related branch's visibility "
+        f"scoping runs the target type's get_queryset (spec-027 Decision 8); "
+        f"without a registered target the branch would silently return unfiltered "
+        f"rows at request time. Register a DjangoType for {target} or remove "
+        f"the RelatedFilter.",
+    )
+
+
 def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> None:
-    """Filter-only subpass 2.5: every reachable ``RelatedFilter`` target must be registered.
+    """Filter-only subpass 2.5: every served ``RelatedFilter`` target must be registered.
 
     A related branch's visibility scoping runs the target type's
     ``get_queryset`` (spec-027 Decision 8); an unregistered target would
@@ -55,33 +82,67 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
     into the schema, so the misconfiguration surfaces here -- at finalize,
     naming the filterset -- instead of on the first request that activates the
     branch (where ``FilterSet._branch_visibility_seed`` raises the runtime
-    sibling of this error). The walk is transitive with a visited set; cyclic
-    cross-references (``BookFilter`` <-> ``ShelfFilter``) are legal.
+    sibling of this error). The walk is the one reach every subpass-2.5 audit
+    shares (``filters/inputs.py::_served_reach``; cyclic cross-references
+    (``BookFilter`` <-> ``ShelfFilter``) are legal), so it asks exactly the
+    branches the published tables serve: a head the table holds (declared, or
+    published by a ``get_filters`` override) and a branch only a flat copy
+    still walks when an override dropped its head. A published leaf that is
+    neither a head nor a flat copy asks every declared hop its walk crosses
+    (``FilterSet._flat_leaf_walk``, the runtime's own walk: a ``method=``
+    leaf it does not walk owns its scoping and asks nothing). A
+    ``RelatedFilter(None)`` placeholder reaches no set and asks nothing here
+    -- a supplied leaf walking its hop refuses at request time instead
+    (``FilterSet._branch_visibility_seed``), and at finalize when a published
+    leaf crosses it -- and a branch an override drops entirely, head and flat
+    copies alike, serves no request and asks nothing.
     """
-    seen_filtersets: set[type[FilterSet]] = set(wired)
-    pending_filtersets: list[type[FilterSet]] = list(wired)
-    while pending_filtersets:
-        filterset_cls = pending_filtersets.pop()
-        for field_name, related_filter in filterset_cls.related_filters.items():
-            child_filterset = related_filter.filterset
-            if child_filterset is not None and child_filterset not in seen_filtersets:
-                seen_filtersets.add(child_filterset)
-                pending_filtersets.append(child_filterset)
-            if filterset_cls._target_type_for_related_filter(related_filter) is None:
-                # Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
-                # for the same misconfiguration, so the two surfaces read as one contract.
-                child_model = read_attr(read_attr(child_filterset, "_meta", None), "model", None)
-                target = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
-                raise ConfigurationError(
-                    f"Cannot finalize Django types: FilterSet "
-                    f"{filterset_cls.__qualname__} declares RelatedFilter "
-                    f"{field_name!r} targeting {target}, but no "
-                    f"DjangoType is registered for that model. The related branch's visibility "
-                    f"scoping runs the target type's get_queryset (spec-027 Decision 8); "
-                    f"without a registered target the branch would silently return unfiltered "
-                    f"rows at request time. Register a DjangoType for {target} or remove "
-                    f"the RelatedFilter.",
-                )
+    reached = list(_served_reach(wired))
+    by_through = {(root, through): filterset_cls for root, filterset_cls, through in reached}
+    for root, filterset_cls, through in reached:
+        for field_name, head in filterset_cls._filter_table().items():
+            if (
+                not isinstance(head, RelatedFilter)
+                or _expansion_record(head) is not None
+                or head.filterset is None
+            ):
+                continue
+            if filterset_cls._target_type_for_related_filter(head) is None:
+                _refuse_unregistered_related_target(filterset_cls, field_name, head.filterset)
+        # A published leaf crossing a declared hop activates it exactly as a
+        # flat copy does, although no head or copy publishes the branch: ask
+        # every declared hop the runtime walk crosses. Heads and expansion
+        # copies are asked above; a leaf the walk does not walk (``method=``)
+        # owns its scoping.
+        for leaf in filterset_cls._filter_table().values():
+            if isinstance(leaf, RelatedFilter) or _expansion_record(leaf) is not None:
+                continue
+            walked = filterset_cls._flat_leaf_walk(leaf)
+            if walked is None:
+                continue
+            for hop in walked[0]:
+                if not isinstance(hop, DeclaredHop):
+                    continue
+                owner, declaration = _filter_declaration(hop)
+                if owner._target_type_for_related_filter(declaration) is None:
+                    _refuse_unregistered_related_target(
+                        owner,
+                        hop.declared_attr,
+                        declaration.filterset,
+                    )
+        if not through:
+            continue
+        # A flat copy still walks this hop although no head publishes it: the
+        # declaration is the only filter left to ask.
+        parent = by_through[root, through[:-1]]
+        branch = through[-1].rpartition(".")[2]
+        if isinstance(parent._filter_table().get(branch), RelatedFilter):
+            continue
+        hop = parent.related_filters.get(branch)
+        if hop is None or hop.filterset is None:
+            continue
+        if parent._target_type_for_related_filter(hop) is None:
+            _refuse_unregistered_related_target(parent, branch, hop.filterset)
 
 
 def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
@@ -199,8 +260,9 @@ def _audit_filterset_subpass_2_5(wired: list[type[FilterSet]]) -> None:
 
     1. ``_audit_filter_copies`` -- every filter of every published table a wired set
        serves survives the deep copy each request makes of it.
-    2. ``_audit_unregistered_related_filter_targets`` -- every reachable
-       ``RelatedFilter`` target must be registered.
+    2. ``_audit_unregistered_related_filter_targets`` -- every served
+       ``RelatedFilter`` target (published heads, flat copies and hops a
+       published leaf walks) must be registered.
     3. ``_audit_globalid_filter_strategies`` -- no ``GlobalIDFilter`` /
        ``GlobalIDMultipleChoiceFilter`` a wired set serves, its own or a reached set's,
        may decode against an encode-only (``callable`` / ``custom``) strategy.

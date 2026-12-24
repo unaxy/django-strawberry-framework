@@ -1311,11 +1311,14 @@ def _served_reach(
     """Yield ``(root, set, through)`` for each set ``served`` reaches through a ``RelatedFilter``.
 
     Every set a served set reaches is served too, as its nested branch, through a branch
-    the set's published filter table still holds (the declared ``RelatedFilter`` itself or
-    one held under its declared name, never an expansion copy) or a flat copy the schema
-    publishes (each copy's child set, ``ChildProjection.filterset``, unless
+    the set's published filter table still holds (the declared ``RelatedFilter`` itself, one
+    held under another name, or a head a ``get_filters`` override adds or substitutes -
+    each followed to the target set the published instance names, never an expansion copy)
+    or a flat copy the schema publishes (each copy's child set,
+    ``ChildProjection.filterset``, unless
     ``HIDE_FLAT_FILTERS`` hides the copy: ``_is_flat_copy``, the input builder's own
-    rule); a ``get_filters`` override that drops both serves no request through the branch.
+    rule); a ``get_filters`` override that drops the head and its copies alike serves no
+    request through the branch.
     Breadth first, each set once, the served sets first, each yielded before its branches
     are read, so a caller refusing a set's leaf stops before a later set builds: ``root``
     is the served set it was first reached from and ``through`` the ``RelatedFilter``
@@ -1344,10 +1347,19 @@ def _served_reach(
             and (not hide_flat or not _is_flat_copy(filterset_cls, leaf))
         ]
         related_filters = filterset_cls.related_filters
+        # A published head serves the target set its own instance names, under
+        # its declaration's name where it stands for one: an override's added
+        # or substituted head is followed as published, never as declared.
+        covered: set[int] = set()
+        for name, related_filter in related_filters.items():
+            head = heads.get(name)
+            if head is None:
+                head = next((h for h in heads.values() if h is related_filter), None)
+            if head is not None:
+                branches.append((head.filterset, name))
+                covered.add(id(head))
         branches.extend(
-            (related_filter.filterset, name)
-            for name, related_filter in related_filters.items()
-            if name in heads or any(head is related_filter for head in heads.values())
+            (leaf.filterset, name) for name, leaf in heads.items() if id(leaf) not in covered
         )
         for child, branch in branches:
             if child is not None and child not in seen:
