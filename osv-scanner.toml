@@ -5,8 +5,16 @@
 
 [[IgnoredVulns]]
 id = "GHSA-hxp9-w8x3-p566"
-ignoreUntil = 2026-12-31
+ignoreUntil = 2027-01-15
 reason = """autobahn reaches the lock only through the dev group's `daphne` extra, never \
 through the package's own dependencies. The Python >= 3.11 resolution carries the fix \
 (26.7.1); the Python 3.10 resolution stays on 24.4.2 because 26.7.1 requires Python \
 >= 3.11, so no fixed release exists for that marker while 3.10 is the supported floor."""
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-15
+reason = """No Pillow release carries the fix: 13.0.0, the newest, is the last affected. Pillow \
+reaches the lock only through the dev group, never through the package's own dependencies, and \
+the crash needs an `ImageMath` integer division or modulo, which neither this repository nor \
+Django runs."""

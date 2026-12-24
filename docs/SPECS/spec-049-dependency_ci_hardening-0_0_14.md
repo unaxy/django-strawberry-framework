@@ -63,9 +63,9 @@ Each top-level item maps to one commit / PR.
       ([Decision 2](#decision-2--the-exact-floor-cell-is-a-compatibility-contract-not-a-deployment-target)).
 - [ ] **Slice 3 — audit and update automation**
       `.github/workflows/dependency-audit.yml`: `osv-scanner` against `uv.lock` on pull
-      requests, on a daily schedule, and on dispatch, with `osv-scanner.toml` holding only
-      expiring, reasoned exemptions. `.github/dependabot.yml`: the `uv` and
-      `github-actions` ecosystems.
+      requests, on pushes to `main`, on a daily schedule, and on dispatch, with
+      `osv-scanner.toml` holding only expiring, reasoned exemptions.
+      `.github/dependabot.yml`: the `uv` and `github-actions` ecosystems.
 - [ ] **Slice 4 — the governance test**
       `tests/test_ci_governance.py` asserts the Slice 2 and Slice 3 posture structurally;
       `pyproject.toml` carries the `pyyaml` dev-group row it needs.
@@ -287,8 +287,9 @@ update" warning inapplicable to the definition.
 ### Decision 5 — `osv-scanner` against `uv.lock`, on a clock and on every resolution diff
 
 The audit step is `osv-scanner`, invoked as `--lockfile=uv.lock`, in `dependency-audit.yml`,
-triggered on `pull_request` (paths-filtered to the workflow itself, `osv-scanner.toml`,
-`pyproject.toml`, and `uv.lock`), on a daily `schedule`, and on `workflow_dispatch`.
+triggered on `pull_request` and on `push` to `main` (both paths-filtered to the workflow
+itself, `osv-scanner.toml`, `pyproject.toml`, and `uv.lock`), on a daily `schedule`, and on
+`workflow_dispatch`.
 
 **Why `osv-scanner` over `pip-audit` and `safety`.** `osv-scanner` reads `uv.lock`
 **natively**, so the audited artifact is the exact resolution this project builds, tests,
@@ -312,13 +313,13 @@ fix (for example, no fixed release exists for a supported Python marker), and an
 `ignoreUntil` date after which the audit fails on it again so the exemption is re-decided.
 An open-ended suppression is never written.
 
-**Why both triggers.** They fail in opposite directions and neither is sufficient. A PR-only
-audit cannot see a vulnerability published against a dependency that is already locked,
-where no diff is pending and no one learns anything. A schedule-only audit lets a vulnerable
-resolution merge first and reports it the next morning. The pull-request trigger is
-paths-filtered because a PR that touches none of those files cannot change the resolution or
-the exemptions, and an audit that runs on every documentation PR is one people learn to
-scroll past.
+**Why a diff and a clock.** They fail in opposite directions and neither is sufficient. A
+diff-only audit cannot see a vulnerability published against a dependency that is already
+locked, where no diff is pending and no one learns anything. A schedule-only audit lets a
+vulnerable resolution merge first and reports it the next morning. The push trigger covers a
+change that reaches `main` with no pull request. Both diff triggers are paths-filtered because
+a diff that touches none of those files cannot change the resolution or the exemptions, and an
+audit that runs on every documentation change is one people learn to scroll past.
 
 **No SARIF upload, and therefore no `security-events: write`.** Upstream's recommended
 reusable workflows report through the code-scanning API, which requires that scope. The
@@ -413,10 +414,10 @@ job; each declares exactly `permissions: {contents: read}` at the top level; no 
 every external `uses:` is pinned to a full 40-character SHA and carries a version comment;
 every `actions/checkout` sets `persist-credentials: false`; at least one container image
 reference exists and every one is digest-pinned; Dependabot covers both ecosystems; and the
-audit workflow keeps both its `pull_request` and `schedule` triggers. The same module hosts
-repo-tooling rows this card does not own, among them the install-floor constant pins and the
-planted controls for `scripts/check_source_rules.py`, the script that sweeps for the forbidden
-`DjangoOptimizerExtension` forms; this card owns the workflow and Dependabot rows listed above.
+audit workflow keeps its `pull_request`, `push` and `schedule` triggers, the first two over the
+same paths. The same module hosts repo-tooling rows this card does not own, among them the
+install-floor constant pins and the planted controls for `scripts/check_source_rules.py`, the
+script that sweeps for the forbidden `DjangoOptimizerExtension` forms; this card owns the workflow and Dependabot rows listed above.
 
 The Slice 2 posture is otherwise **structurally invisible to the test suite**; the lint job's
 zizmor audit reads the same files, against zizmor's general rules rather than this card's. Nothing
@@ -465,7 +466,7 @@ state, so they land on their own.
 | 2 | `.github/workflows/django.yml` | Top-level `permissions: contents: read`; `timeout-minutes` 10 / 45; every checkout SHA-pinned with `persist-credentials: false`; `compatibility_only` on the exact-floor rows plus the job-name suffix and the contract comment. |
 | 2 | `.github/workflows/postgres.yml` | Top-level `permissions: contents: read`; `timeout-minutes: 45`; checkout SHA-pinned with `persist-credentials: false`; `postgres@sha256:…` with the refresh-procedure comment. |
 | 2 | `.github/workflows/kanban-pages.yml` | `checkout`, `configure-pages`, `upload-pages-artifact`, `deploy-pages` SHA-pinned with version comments; `persist-credentials: false` on the checkout; the `deploy` job's job-level `id-token` / `pages` grant. |
-| 3 | `.github/workflows/dependency-audit.yml` | `pull_request` (paths-filtered) + daily `schedule` + `workflow_dispatch`; `permissions: contents: read`; `concurrency` group; `timeout-minutes: 15`; SHA-pinned checkout and `osv-scanner-action` with `--lockfile=uv.lock`. |
+| 3 | `.github/workflows/dependency-audit.yml` | `pull_request` and `push` to `main` (paths-filtered) + daily `schedule` + `workflow_dispatch`; `permissions: contents: read`; `concurrency` group; `timeout-minutes: 15`; SHA-pinned checkout and `osv-scanner-action` with `--lockfile=uv.lock`. |
 | 3 | `osv-scanner.toml` | Expiring, reasoned `[[IgnoredVulns]]` entries only. |
 | 3 | `.github/dependabot.yml` | `uv` and `github-actions` ecosystems, weekly, `open-pull-requests-limit: 5`, a seven-day `cooldown`, commit-message prefixes, and the `dev-tooling` group. |
 | 4 | `tests/test_ci_governance.py` | The workflow and Dependabot assertions in [Decision 8](#decision-8--the-governance-posture-is-asserted-by-a-test-not-by-review), parametrized per workflow file. |
@@ -518,7 +519,7 @@ state, so they land on their own.
 - **The digest pin does not float across Postgres minor versions.** `postgres@sha256:…` is
   one image, so a `16.x` upstream patch requires a deliberate digest refresh, resolved from
   the registry manifest API. That is the intent.
-- **The audit's `pull_request` paths filter means most PRs never run it.** A PR that cannot
+- **The audit's paths filter means most PRs and pushes never run it.** A diff that cannot
   change the resolution or the exemptions has nothing to audit; the daily schedule covers the
   resolution itself.
 - **The audit fails closed on a new advisory.** A non-zero scanner exit fails the job by
@@ -541,7 +542,7 @@ state, so they land on their own.
 | `tests/` | `test_workflow_container_images_are_present` | At least one image reference exists in executable workflow text. |
 | `tests/` | `test_container_images_are_pinned_by_digest` (per workflow) | Every image reference in executable (comment-stripped) workflow text uses `@sha256:`. |
 | `tests/` | `test_dependabot_covers_python_and_github_actions` | `dependabot.yml` covers both the `uv` and `github-actions` ecosystems. |
-| `tests/` | `test_dependency_audit_workflow_runs_on_pull_request_and_a_schedule` | Both triggers are present. |
+| `tests/` | `test_dependency_audit_workflow_runs_on_every_resolution_change_and_a_schedule` | `pull_request`, `push` to `main` and `schedule` are present; both diff triggers name the four audited files. |
 | Command | `uv lock --check` | The lock is a valid resolution of the declared floors. |
 | Command | `osv-scanner --lockfile=uv.lock` | Exits 0 against the lock, with `osv-scanner.toml`'s unexpired exemptions applied. |
 | Command | `uv run pytest` | The full suite passes at `fail_under = 100` against the locked resolution. |
@@ -639,9 +640,9 @@ never by hand.
 - [ ] The exact-floor matrix cell runs `Django==5.2.20` with `strawberry-graphql` at its
       declared floor, carries the `[compatibility floor]` job-name label and contract
       comment, and is not an input to the audit.
-- [ ] `.github/workflows/dependency-audit.yml` runs on `pull_request`, on a `schedule`, and
-      on `workflow_dispatch`, at `contents: read`, with no SARIF upload and no
-      `security-events` scope.
+- [ ] `.github/workflows/dependency-audit.yml` runs on `pull_request`, on `push` to
+      `main`, on a `schedule`, and on `workflow_dispatch`, at `contents: read`, with no SARIF
+      upload and no `security-events` scope.
 - [ ] `.github/dependabot.yml` covers the `uv` and `github-actions` ecosystems.
 - [ ] `tests/test_ci_governance.py` asserts the whole posture and adds no package coverage
       surface.

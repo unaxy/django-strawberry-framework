@@ -1,9 +1,11 @@
 name: Dependency Audit
 
-# Vulnerability audit of the resolved dependency graph. Three triggers, one job:
+# Vulnerability audit of the resolved dependency graph. Four triggers, one job:
 #
 # - pull_request: a PR that changes the resolution (or the audit config itself)
 #   is told before merge, not after release.
+# - push: the same change pushed straight to `main`, with no PR, is audited then
+#   and not at the next scheduled run.
 # - schedule: a vulnerability is published against a dependency we already ship,
 #   without anyone touching the repository. A lock file that was clean on Monday
 #   is not clean on Friday by construction, so the audit must run on a clock and
@@ -11,6 +13,13 @@ name: Dependency Audit
 # - workflow_dispatch: manual re-check after a lock refresh.
 on:
   pull_request:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/dependency-audit.yml"
+      - "osv-scanner.toml"
+      - "pyproject.toml"
+      - "uv.lock"
+  push:
     branches: ["main"]
     paths:
       - ".github/workflows/dependency-audit.yml"

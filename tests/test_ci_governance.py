@@ -294,15 +294,26 @@ def test_dependabot_covers_python_and_github_actions() -> None:
     )
 
 
-def test_dependency_audit_workflow_runs_on_pull_request_and_a_schedule() -> None:
+def test_dependency_audit_workflow_runs_on_every_resolution_change_and_a_schedule() -> None:
     """The audit is both diff-triggered and clock-triggered.
 
-    A PR-only audit cannot see a vulnerability published against a dependency
-    that is already locked; a schedule-only audit lets one merge first.
+    A diff-only audit cannot see a vulnerability published against a dependency
+    that is already locked; a schedule-only audit lets one merge first. A change
+    reaches ``main`` by pull request or by a direct push, so both audit it.
     """
     workflow = load_workflow(WORKFLOW_DIR / "dependency-audit.yml")
     triggers = yaml_mapping(workflow[True] if True in workflow else workflow["on"])
-    assert "pull_request" in triggers, "dependency audit must run on pull requests"
+    resolution_change = {
+        "branches": ["main"],
+        "paths": [
+            ".github/workflows/dependency-audit.yml",
+            "osv-scanner.toml",
+            "pyproject.toml",
+            "uv.lock",
+        ],
+    }
+    assert triggers["pull_request"] == resolution_change
+    assert triggers["push"] == resolution_change
     assert triggers.get("schedule"), "dependency audit must run on a schedule"
 
 
