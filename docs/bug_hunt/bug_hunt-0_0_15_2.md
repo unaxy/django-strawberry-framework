@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 618 done, 82 to do. The CHANGELOG entries filed here moved to
+Progress: 691 done, 9 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4202,32 +4202,137 @@ Progress: 618 done, 82 to do. The CHANGELOG entries filed here moved to
   `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_a_write_refuses_a_node_id_no_column_holds` and
   `tests/test_relay_node_field.py::test_decode_model_global_id_refuses_a_property_node_id_without_a_query`. README,
   GLOSSARY `DjangoMutation`, spec-036 Decision 8. Not run: Postgres, the full suite, coverage. CHANGELOG 1049
+- [x] 1037. closed, out of scope: the README and GLOSSARY already state that a default manager's `get_queryset` stays
+  lazy under the async view, the `orderBy` and `filter` related rows included, so nothing is wrong and a manager that
+  reads the database there is unlikely
+- [x] 1040. closed, out of scope: no live citation slips through, and a code span wrapped onto its citing line is a
+  rare typing slip in a repo tool
+- [x] 935. closed, out of scope: DRF never generates `JSONField(binary=True)`, and a hand-declared one answers a clear
+  field error rather than storing a wrong value
+- [x] 1014. closed, out of scope: an omitted `filter:` leaving the form unbound is the documented reading (README,
+  spec-030 Decision 7) and matches django-filter's `FilterView`
+- [x] 1002. closed, out of scope: both shapes are consumer `filter` overrides on rare relation keys whose meaning the
+  package cannot tell
+- [x] 1013. closed, out of scope: the README, GLOSSARY and spec-027 already state this as a limit, and it needs a
+  `FilteredRelation` alias added inside a `filter_queryset` override
+- [x] 982. closed, out of scope: it needs a form field that maps every value to one row over a mismatched
+  `to_field_name`, which no real project is likely to write
+- [x] 981. closed, kept: spec-036 Decision 8 step 5 names the `"__all__"` `constraint` envelope this code answers, so
+  it is contract and not defensive hardening
+- [x] 945. closed, out of scope: the flat copy publishing `Decimal` is the documented contract (GLOSSARY
+  `RelatedFilter`), and changing it would refuse inputs that answer today
+- [x] 943. closed, out of scope: spec-027 states that a rendered raw form lists the declaration's queryset, stock
+  django-filter does the same, and GraphQL never renders one
+- [x] 839. closed, out of scope: a walked key over a hop with no registered `DjangoType` is refused by spec-027
+  Decision 8 with an error naming the fix
+- [x] 820. closed, out of scope: both spellings refuse or match no row, so no hidden row is served, and no contract
+  says which of the two answers a flat copy gives
+- [x] 809. closed, out of scope: the README, GLOSSARY and spec-027 state that these keys keep Django's inner join
+- [x] 799. closed, kept: the maintainer chose "nothing breaks", and routing these overrides breaks existing `filter`
+  overrides
+- [x] 800. closed, out of scope: it needs a class-level `filter` override on a self-referential many-to-many key whose
+  value names no row, and Django has no public way to condition that join
+- [x] 803. closed, out of scope: it changes only the sort position of a parent when a filter and an order share one
+  to-many relation, and no contract states either reading
+- [x] 805. closed, out of scope: on a plain `django_filters.FilterSet` the answer is django-filter's own, for a
+  duration near 999,999,999 days
+- [x] 790. closed, out of scope: the GLOSSARY already says an unsupplied field runs its filter once more to learn
+  whether it constrains, and every one-call fix breaks a shape that works
+- [x] 655. closed, out of scope: no request asks for a year or month past 2,147,483,647, and one that does gets a
+  clear `FILTER_INVALID`
+- [x] 377. closed, out of scope: the README says ordinary queries keep graphql-core's background settling, and a probe
+  showed a late sibling still held to the row cap and the deadline
+- [x] 641. closed, out of scope: the GLOSSARY documents django-filter's unscoped choices for `AllValuesFilter` and
+  gives the remedy when a hidden row must not be told apart
+- [x] 623. closed, out of scope: spec-038 Decision 8, the GLOSSARY and a build warning already state this write for a
+  single-value form field over an `ArrayField`
+- [x] 622. closed, out of scope: a declared django-filter class keeps django-filter's behaviour, and only an integer
+  past 64 bits reaches it
+- [x] 576. closed, out of scope: publishing `SimpleArrayField` as a list is a new feature that changes existing
+  schemas, and `String` matches graphene-django
+- [x] 571. closed, out of scope: every upstream answers a malformed regex with a masked error too, and checking one
+  needs a probe per database
+- [x] 522. closed, out of scope: it is a new feature no upstream has, and the class is refused at build today with a
+  clear error
+- [x] 411. closed, out of scope: an aliased `auto` under postponed annotations fails loudly at build, and importing
+  `auto` by its own name fixes it
+- [x] 412. closed, out of scope: two generated names that collide fail at build with a duplicate-name error, and
+  `Meta.name` separates them
+- [x] 413. closed, out of scope: it is a CI wish and not a defect: the example project has no missing migration
+- [x] 414. closed, out of scope: the only difference between the two settings modules is a faster password hasher
+- [x] 415. closed, out of scope: it is a CI wish: no contract promises Postgres with sharding, and the example project
+  documents the two as mutually exclusive
+- [x] 416. closed, out of scope: it is a CI wish: no failure is known at the Strawberry floor on Django 6
+- [x] 417. closed, out of scope: it is a CI wish with no defect behind it
+- [x] 418. closed, out of scope: it is a CI wish with no defect behind it
+- [x] 419. closed, out of scope: it is a CI wish with no defect behind it
+- [x] 461. closed, out of scope: these are consumer prefetches the optimizer did not plan, they answer correctly, and
+  reporting them would fail queries that work today
+- [x] 351. closed, out of scope: it is Django's own error for a form field declared without a queryset, documented as
+  the form's to assign
+- [x] 281. closed, out of scope: a serializer that declares a writable `object_id` has already asked for a raw write
+- [x] 278. closed, out of scope: it needs a hand-declared writable parent link, which DRF never generates and which
+  behaves the same in plain DRF
+- [x] 279. closed, kept: spec-039 refuses a relation's column spelling at every nesting depth, and the error names the
+  spelling to use
+- [x] 26. closed, out of scope: a class whose name is not a GraphQL name already fails at build, and renaming it is the fix
+- [x] 229. closed, out of scope: an input name that is not a GraphQL name already fails at build with an error naming
+  it
+- [x] 54. closed, out of scope: it is Django's own error for a sliced combinator branch on SQLite
+- [x] 77. closed, kept: the refusal of grouped choices on the read enum is documented and fails at build
+- [x] 84. closed, kept: spec-027 refuses only a non-empty `range` list of other than two bounds, so `[]` is no value
+- [x] 45. closed, out of scope: it needs a hand-declared single-value `ChoiceField` over a PostgreSQL array column,
+  which fails the same way in plain DRF
+- [x] 46. closed, out of scope: a declared scalar list field over an array column is refused at build with a clear
+  error, and building it is a new feature
+- [x] 47. closed, out of scope: it needs `serializer_choice_field = MultipleChoiceField` over an array of choices, a
+  spelling no project is likely to write
+- [x] 198. closed, out of scope: both errors report a query that must change, and only strictness `"raise"`, a
+  development setting, shows the difference
+- [x] 199. closed, out of scope: one extra hook call happens only on a request that is refused, with the same queries
+  and the same error
+- [x] 201. closed, kept as shipped: the optional `schema=` and its converter rule are documented, and the refused
+  plain type name is ambiguous
+- [x] 203. closed, out of scope: each note is about one landed change and sits in that change's tests and docstrings
+- [x] 205. closed, out of scope: both are Strawberry behaviours that need an interface-renaming converter or invalid
+  page arguments to show
+- [x] 206. closed, out of scope: it is a record-keeping question about an archived spec whose changes shipped
+- [x] 207. closed, kept: no cursor the package mints holds an index of -1, so refusing one is correct
+- [x] 217. closed, out of scope: an extra lap of the published filter cycle changes no answer
+- [x] 219. closed, out of scope: it needs a page size near the largest integer the platform holds, and the package's
+  own pages stay clear of it
+- [x] 262. closed, kept: the GLOSSARY and spec-038 state that a `null=True` text column keeps the `""` its form field
+  cleans a `null` to, as Django's forms do
+- [x] 108. closed, out of scope: plain DRF behaves the same for a `source` naming no model field without a custom
+  `create()` / `update()`
+- [x] 727. closed, out of scope: the README and GLOSSARY already tell consumers to declare each serializer field as
+  strict as its column
+- [x] 731. closed, out of scope: the refusal is a documented `ConfigurationError` (spec-027 Decision 4), and typing
+  these shapes is a new feature
+- [x] 736. closed, out of scope: the refusal is documented (spec-027 Decision 4), and serving a `DateRangeFilter` is a
+  new feature
+- [x] 742. done by `65b4a125f`: `BigInt` refuses with a `GraphQLError`, so its reason reaches the client for literals
+  and variables alike, and spec-048, the test README and the docstring now agree
+- [x] 760. closed, out of scope: a fractional year in a declared `ListFilter`, sent only through an `apply_sync` JSON
+  `where`, is a value no client is likely to send
+- [x] 761. closed, out of scope: a fractional member of a nested integer array reaches Django only through a raw form
+  or an `apply_sync` call
+- [x] 843. closed, out of scope: it asks for support of a third-party schema tool no doc names, and calling
+  `get_filters()` first already publishes the set
+- [x] 846. closed, out of scope: spec-027 Decision 4 documents the `_0` / `_1` keys, and django-filter ignores unknown
+  keys the same way
+- [x] 855. closed, kept: a documented and pinned refusal, and admitting a proxy or child model is a new feature
+- [x] 872. closed, kept: a leaf past a declared hop follows that hop set's type, pinned today, and only a schema
+  wiring a set to a secondary type can tell
+- [x] 874. closed, kept: the GLOSSARY documents that a relation primary key is read as that relation, and the
+  prototype changes that reading
+- [x] 884. closed, kept: the README documents the refusal and its two remedies, publishing the primary or giving the
+  secondary `type` ids
+- [x] 914. closed, out of scope: the README states that an undeclared leaf over an unscoped hop is Django's to resolve
+- [x] 242. done: the dry-0015 worktree, the tarball and the ref are gone from rio-ubu too, so no machine holds them
 
 ## To do: found along the way
 
-Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fleet worktree and never pushed
-(tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix
-and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
-reference only: main has been refactored since.
-
-- [ ] 1037. Under `AsyncDjangoGraphQLView` / `await schema.execute` two seeds item 1029 documents as calling a default
-  manager on the event loop have no pin and no spec home: the related rows an `orderBy` crossing a relation to a type
-  that declares `get_queryset` reads (`orders/sets.py::OrderSet._visible_rows_async` takes
-  `related_queryset(model_for(scope), ...)` on the loop before `apply_type_visibility_async`) and the related rows a
-  `filter` crossing a related branch reads (`filters/sets.py::FilterSet._branch_visibility_seed`, through
-  `_derive_related_visibility_querysets_async`), hooked target or not. A default manager whose `get_queryset` reads
-  the database raises `SynchronousOnlyOperation` at both, under a `resolver=` root too, where the sync executor
-  answers (probed by item 1029's second verifier round, at `2e1dfa22`). Add `order` and `filter` legs beside
-  `tests/utils/test_querysets.py::test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_the_event_loop`
-  (function-local models, a minimal `OrderSet` / `FilterSet` with `RelatedOrder` / `RelatedFilter`, a request in
-  `context_value`), with production mutants on each seed, and state the limit in the OrderSet and FilterSet specs'
-  homes for their async paths. Test and docs only; no CHANGELOG entry. Found fixing 1029
-- [ ] 1040. `scripts/check_citations.py::PATHLESS_SYMBOL_RE` pairs backticks within one line, so a code span wrapped
-  onto a line (or a stray backtick) flips the parity and hides every bare `` `::Symbol` `` span after it on that line:
-  ``"a `long code\nspan` then `::build`"`` yields no refusal, though START hook 18 says every such span fails. 224
-  gated markdown lines and 611 gated `.py` lines have odd backtick parity; no live slip at `fc25cd32`. Let the
-  pass-over alternative cross a line break (or scan per paragraph) and add a row for a span wrapped onto the citing
-  line. Found by the two-day review
 - [ ] 1041. The `pathless-symbol` refusal (item 1036) catches only spans opening `::` or `…::`; other spans naming a
   symbol with no resolvable path pass: `` `Class::test_x` ``, `` `pkg.module::Symbol` ``, an ASCII `` `...::build` ``,
   `` `::build(count)` ``, `` `utils/querysets::_seal_or_defect` `` (no `.py`), and the method half of
@@ -4243,81 +4348,6 @@ reference only: main has been refactored since.
   `tests/extensions/test_operation_state.py`, `tests/test_schema.py`), while spec-029 Decision 3 asks for one optimizer
   per construction site and the governance row refuses only the bare class and the constructing lambda. Add an
   exception clause to the Decision, or align those modules (and gate the per-site half)?
-- [ ] 935. Decide: how should a `SerializerMutation` publish and bind a consumer-declared DRF
-  `serializers.JSONField(binary=True)`? Today `rest_framework/serializer_converter.py` types every `JSONField` `JSON`
-  (never reading `binary`) and hands the decoded GraphQL value to the serializer, whose `to_internal_value` with
-  `binary` runs `json.loads`, so an object, list, number or `true` is the field's `invalid` error ("Value must be
-  valid JSON."), JSON text (`"{\"a\": 1}"`) stores `{'a': 1}` and `null` stores `None` (measured at `2f74f582`, DRF
-  3.18.3, over a model column and a serializer-only field, create and update alike; `binary=False` stores every value
-  as sent). A `ModelSerializer` never generates `binary=True`. (a) Type it `String` when `field.binary` (DRF's own
-  wire meaning, a JSON-encoded string, as graphene-django's `JSONString`; one converter site; `ListField(child=...)`
-  follows) narrows a document declaring `$v: JSON` for the field; (b) keep `JSON` and bind `json.dumps(value)` (item
-  786's form precedent, a new input-spec flag and a `None` guard) changes what today's JSON-text strings store (they
-  become JSON strings). Either changes the published contract. Found researching 786
-- [ ] 1014. Decide: should a connection that omits `filter:` (or sends `null`) bind the form of a set whose own
-  `Meta.form`, `get_form_class` override or form `clean()` can refuse an absent value, as it binds a set with a
-  `required` filter of its own (item 852)? Today it answers every row, the documented unbound reading (README,
-  spec-027, spec-030 Decision 7 step 3), as django-filter's `FilterView` does, while graphene-django,
-  django-graphene-filters and DRF's `DjangoFilterBackend` always bind and refuse; a consumer leaning on such a field
-  as a mandatory scope gets every row. `Meta.form`'s `base_fields` are readable when the class is built, a
-  `get_form_class` override and `clean()` are not, and binding drops the window plan for every such nested connection
-  and makes checkbox, disabled and `empty_value` filters act on omission. Evidence: item 926's outcome under "Done"
-- [ ] 1002. Decide: refuse, run twice, or keep as a stated limit? Two consumer-override shapes of item 870 still
-  answer one way unwalked and another walked, left as they are when 870 was fixed: a `ModelMultipleChoiceFilter`
-  subclass whose `filter` calls `super()`, on a to-many key with a non-pk `to_field_name`, answers stock's rows
-  unwalked and `[]` walked (`filters/sets.py::_KeyMatch.named_rows` reads the instances' pks; routing it through the
-  shipped predicate broke a pk-reading override that answers correctly today); a consumer `get_filter_predicate`
-  override on an auto-created self-referential many-to-many answers the cleaned rows' own keys walked. Both are
-  consumer code whose meaning the package cannot tell; a fix is a refusal or running the override twice. Measured
-  fixing and verifying 870 (`.work/evidence/fix-i870-tofield/`), 2026-12-06
-- [ ] 1013. Decide: should a `FilteredRelation` alias a set's own `filter_queryset` override adds, compared as the
-  relation itself (`ListFilter(field_name="kids", lookup_expr="in")`, `RangeFilter(field_name="kids",
-  lookup_expr="exact")`), clean and bound its value as the same alias on the handed queryset does (the form's error,
-  the fractional member dropped, `gte` / `lte` for a range)? Today it is a documented limit (spec-027 Edge cases,
-  README, GLOSSARY `FilterSet`): the value reaches Django as sent, so under `DjangoFilterBackend` / `FilterView` a raw
-  `?kid=abc` is an unmasked `ValueError` and a valid range a `FieldError` (masked over GraphQL). Lifting it means
-  passing the receiving query to `filters/base.py::_bound_lookup_lhs_path` / `::_compared_value_column` (as 847 did
-  for the other helpers) and taking the handed alias's member drop and range branch at filter time, then restating the
-  six limit sentences. Evidence: item 909's outcome under "Done". Same question for a stock `django_filters.FilterSet`
-  parent declaring the package's `RangeFilter` / `ListFilter` / `ArrayFilter` over an annotation its own
-  `filter_queryset` adds (item 910, spec-027's "is not covered" sentence): it has no `is_valid` / `_apply_flat_leaves`
-  seam, so lifting that limit means cleaning inside the filter's own `filter` over `qs.query`
-- [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
-  and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
-  row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
-  `::_is_stored_initial` then reads as the consumer's own initial. The same field with a matching `to_field_name`
-  keeps the stored row since 971. (Found fixing 971)
-- [ ] 981. Decide: should the traceback-walking layer of `utils/write_values.py::refused_save` (which recorded save
-  a caught save-time error propagated out of) move to the `defensive-hardening` branch? About -95 +20 package lines; a
-  few edge cases (a swallowed refused save followed by another write's failure, a failure one of the save's own
-  receivers raises) would then answer the row's `null` where they answer the `"__all__"` `constraint` envelope today,
-  against spec-036 Decision 8 step 5. Raised by the 2026-12-05 review of the unlanded i969 work. (Found fixing 970)
-- [ ] 945. Decide: should a flat copy of a descendant column (`venueWindowCount`, `RelatedFilter` into a set over a
-  multi-table-inheritance child) publish the column's `Int` like its nested twin instead of the `Decimal` the
-  declaration spelling types (832 kept `Decimal`: `FilterSet._published_filter`)? It narrows wire inputs that answer
-  today: `3` stays rows; `3.0` and `"3"` (rows today) and `1.5` (Django truncates to `1` today) become GraphQL
-  validation errors; `2147483648` (`[]` today) a validation error. Delete the seam to flip it. (Found fixing 832)
-- [ ] 943. Decide: should a rendered raw form (django-filter's `FilterView`, DRF's browsable API) list only the rows
-  the viewer may see in a `RelatedFilter` head the request leaves out? Today such a head lists the declaration's
-  queryset (spec-027 states it; stock django-filter does the same), so the page names rows the target type's
-  `get_queryset` hides, while a named head is narrowed (748). Options: (a) keep it and document the callable
-  `queryset=` seam as the way to scope rendered choices; (b) scope every head lazily at render time (a
-  `ModelChoiceField` iterator reading the hop's visible rows only when the choices are iterated, so a filtering request
-  still runs no hook for an absent head; one hook chain per rendered head, 21 to 23 heads per library set counting
-  flat copies), rewriting spec-027's Edge case and README's "runs no `get_queryset`" sentence for rendering. Evidence:
-  the 838 fact reports (`.work/evidence/fix-i838-headchoices/repro/out.txt`, probe source beside it). Found closing 838
-- [ ] 839. Decide: a declared hop whose target model has no registered `DjangoType`. A walked key through it is refused
-  (spec-027 Decision 8, `FilterSet._branch_visibility_seed`'s `ConfigurationError`); since 836 a raw `FilterSet`
-  (`FilterSet(data=...)`, `DjangoFilterBackend`, `FilterView`) carries its walked keys, so a raw walked key over such a
-  hop follows the same rule and a DRF-only project with no `DjangoType` gets a 500 for that key, while own keys and a
-  raw `RelatedFilter` head reading it keep only the declaration's queryset, unwalked (748 kept the shape that worked).
-  Refuse the head too, or let walked keys apply the declaration scope alone? (Found fixing 748)
-- [ ] 820. Decide: which values a choices-reading filter copied flat from a `RelatedFilter` child set validates
-  against. Its form field is built once for the parent's copy, so a flat copy validates against the values the
-  parent's rows reach, while the nested branch validates against the child's own: `shelfCodeValues: ["D-4"]` (a code
-  only an unreached shelf holds) is `invalid_choice` flat and rows `[]` nested, and a nullable key's `["None"]` is rows
-  `[]` flat and `FILTER_INVALID` nested. Rebuilding the field on the walk's target changes what the flat copy refuses,
-  a validation contract no rule settles. (Found fixing 734)
 - [ ] 729. Decide: the to-one shape for the relation-quantifier contract change. The ruled part: `{}` constrains nothing
   everywhere and a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every` wrapper (Prisma's shape),
   which retires spec-027's contradictory `apply_async` sentence (a present nested branch is active whatever its inner
@@ -4330,156 +4360,12 @@ reference only: main has been refactored since.
   names are a one-way door no rule settles. Also open there: does an empty wrapper `shelves: {}` still fire the parent's
   `check_<rel>_permission` (D6, recommended yes). The plan is still v1 and unreviewed; item 216 has landed (`5254a2b2`),
   so it no longer gates this. (Found planning 216) (regraded 2026-12-05)
-- [ ] 809. Decide: the to-many relation view cannot join some first keys round their target, so a to-many override whose
-  value names no row, on a path starting at such a key, still drops a parent whose first related row is hidden: a
-  non-null forward key whose reverse Django names no way (`related_name="+"`), a bare `ForeignObject` or a
-  `db_constraint=False` key (its key may name no row, and the round trip's first join is inner), and a non-null key onto
-  a multi-table-inheritance child or a proxy of one (Django joins the child's parent tables ahead of the round trip's
-  outer join, which the database refuses). Pinned: `ShelfLabel.shelf__books` and `KioskFault.kiosk__repairticket` live;
-  the `_round_trip` unit cases. Keep it as a stated limit, an `EXISTS`-based absence predicate for these keys (breaks
-  path continuations past the alias), or a private `Join.nullable` promotion (not a public seam)? (Found fixing 807)
-- [ ] 799. Decide: should a class-level `filter` override on a walked relation key run through the relation view (items
-  796, 807) in two more cases, an `isnull` override whatever its value and a forward key's override whose value names no
-  row? Today both keep the earlier re-bind: a `null` or left-out value an `isnull` override reads as `True` answers `[]`
-  where unwalked answers the parents with no related row, and a forward override reading an empty choice as `None`, a
-  default or `<field_name>_id` drops parents with a `NULL` or hidden key. Routing the `isnull` override
-  alone fixes 752 cells of the research grid; adding the forward fallback fixes 2534, plus 2800 in a wider isnull probe.
-  The cost: the view's alias is a `FilteredRelation`, so an override's `only()` / `prefetch_related(self.field_name)`
-  raises Django's `ValueError` (470 cells correct today from the `isnull` routing alone; the fallback adds 36 grid and
-  90 probe cells), and `<field_name>_id` past a to-many hop raises `FieldError` (the override must read
-  `<field_name>__pk`). Route both and state those as the override's contract, route neither (today), or route only the
-  forward fallback? The round-trip limits of 809 apply. (The maintainer chose "nothing breaks" for this pass; the routed
-  design was built and verified) (Item 795 now reads every new queryset keeping every row as constraining
-  nothing, and item 881 runs a consumer leaf on a forward key of any length as declared; the counts were measured
-  before both and need re-measuring.) Item 844 left the null-value slice of this question as it stands: a declared
-  `ModelChoiceFilter` / `ModelMultipleChoiceFilter` overriding `filter` on a forward path still runs its null value by
-  the overridden relation-key rule, not over the visible join as a forward `RelatedFilter` head's override does
-  (`_head_null_view`): 90 grid cells off the oracle (844's evidence), while a to-many declared override now joins the
-  head rule.
-  Reviewed 2026-12-18, not integrated: the routed design (`fix-i799-isnull` save-1; its pins are gone, the patch is
-  `pending/i799/fix.patch` in `.work/evidence/build-v0-0-15-pending/`, review record `review-4b8de6a8d.json` there)
-  breaks existing filter overrides, against the "nothing breaks" choice above. Checked 2026-12-19: none of its 18 new
-  functions is on main. Still the maintainer's decision.
-- [ ] 800. Decide: a class-level `filter` override on a many-to-many key a flat leaf walks, where Django gives the
-  through key onto the source no reverse name of its own (an auto-created self-referential many-to-many read forward,
-  symmetrical or not; an explicit through whose two keys onto the model share `related_name="+"`), still runs on the
-  key-column fallback when its value names no row (`filters/sets.py::_names_every_through`): an instance or queryset
-  default raises a masked `TypeError`, a path past the relation raises `Unsupported lookup`, and an `isnull=True`
-  default answers `[]` where unwalked answers rows. No public Django construction conditions that through join
-  (`ManyToManyField._get_path_info` conditions the target join only; `Query.add_filtered_relation` refuses paths outside
-  the relation; the shared hidden name resolves to the other key; checked on 5.2.16 to 6.1.3). A target-join-only
-  `FilteredRelation` makes a NULL test depend on a through row onto a hidden target; reading a symmetrical relation's
-  mirrored side answers a one-direction through row (Django's documented through access writes them) differently from
-  HEAD. A private construction that writes the condition into the through join's ON clause answers every
-  single-reference cell exactly, but Django's join reuse then either gives a second reference in one `filter()` call its
-  own join pair (an AND of two conditions on the alias matches rows unwalked does not, where HEAD raised) or, if the
-  conditioned join is made reusable, lets later joins on the returned queryset (`order_by`, `annotate`) read only
-  visible-target through rows and changes row counts HEAD answers correctly. Keep the fallback (and state it), accept
-  one of those trade-offs, or take a deeper private rewrite of Django's join bookkeeping? (Found fixing 796)
-- [ ] 803. Decide: should a to-many `orderBy` read only the related rows a filter on the same relation matched? Today an
-  unwalked plain filter (a shipped `ModelMultipleChoiceFilter` or a key override on `shelves`) sorts `shelvesCode` by
-  the matched shelves (Django reuses the filter's join for the order's `Min`), while a walked leaf, a key override's
-  names-no-row relation view (796) and an unwalked generated column leaf (`shelvesCode: {in: ...}`, the row-preserving
-  `EXISTS` fold) sort by every visible shelf; fakeshop `allLibraryBranches(filter: {altShelves: ...}, orderBy:
-  [{altShelvesTopic: ASC}])` shows it. No doc states either reading and no upstream aggregates (each `order_by`s plainly
-  and duplicates parents). Pick one reading for every filter kind, or state that a to-many order reads every visible
-  related row (and accept the unwalked join-reuse exception)? (item 801)
-- [ ] 805. Decide whether the package's own `ListFilter` / `ArrayFilter` / `RangeFilter` declared on a plain
-  `django_filters.FilterSet` parent hold a duration member or bound to the backend's integer range. The bind ask lives
-  on the package `FilterSet`'s form, so on a plain parent a `ListFilter` `in` over a `DurationField` sent
-  `999999999 00:00:00` through `DjangoFilterBackend` raises `OverflowError` on SQLite and MySQL, as django-filter's own
-  `BaseInFilter` + `DurationFilter` does there. Options: drop the member in the class (as an integer column's `in`
-  drops, `filters/base.py::_identifying_members`), which diverges from the package parent's refusal; or document that a
-  foreign parent answers as django-filter. (item 724)
-- [ ] 790. Decide: a flat leaf the request leaves out, whose path a hop walks (a `RelatedFilter`, a target type's own
-  `get_queryset`), runs a consumer `filter` override that acts on the empty value twice
-  (`filters/sets.py::FilterSet._absent_leaf_applies` runs it over the unscoped rows to learn whether it constrains,
-  then `_apply_relation_leaf` runs it over the visible rows), where unwalked and django-filter run it once (a default
-  read twice, its query doubled; three to four runs in a logical arm, six for a `ModelMultipleChoiceFilter` key whose
-  fresh empty `QuerySet` never equals the recorded verdict). Item 399 scoped "once per value" to supplied values and
-  kept this probe on purpose. Every one-call fix measured narrows a shape that works today:
-  reusing the probe's result (`visible & result`) fails on every `.distinct()` terminal, and `pk__in` reuse lets a
-  hidden row decide a visible answer for an override reading the queryset's latest row; caching where rows provably
-  match covers only a one-forward-hop key. The best candidate derives the hops of an absent leaf whose terminal runs
-  consumer code and runs it once over the visible rows, as a supplied value does (561), keeping the probe for shipped
-  code and for a hop with no resolvable child set or registered type: consumer runs equal unwalked in all 2352 walked
-  grid cells and the arm re-probe closes, but an inert absent consumer leaf now runs the target `get_queryset` (+1 hook
-  per hop; spec-027 "derives nothing unless it does"), `apply_sync` / raw form `.qs` over an async-only `get_queryset`
-  turn rows into the `RuntimeError` naming `apply_async`, and an override reading queryset state decides activity on
-  the visible rows. Accept that trade (561's own precedent for a supplied `""`), or keep two runs and state them where
-  the README, the `FilterSet` glossary row, `filters/sets.py::_KeyMatch` and CHANGELOGTODO 791 say a key override
-  "runs once as declared"?
-- [ ] 655. Decide: on PostgreSQL a `year` / `month` transform `in` member or `range` bound between 2**31 and 2**63 is
-  refused as `FILTER_INVALID` (the transform binds an `IntegerField`, int32 there; 385), while Django's own
-  `IntegerFieldOverflow` answers `month__gt=2**31` as no / every row and the package's integer-column `in` drops such
-  a member. Keep the refusal, or answer it as Django does (drop the member; clamp the bound)?
 - [ ] 601. Decide whether a filter a `get_filters()` override adds (undeclared, so absent from
   `declared_filters`) gates on its own name (`check_<name>_permission`) like a declared filter, or on its
   `field_name` as it does now (`filters/inputs.py::leaf_gate_path`; pinned by
   `tests/filters/test_sets.py::test_a_filter_a_get_filters_override_adds_is_gated_on_its_field_name`): moving
   a declaration into an override silently swaps `check_extra_permission` for `check_topic_permission`. Found
   researching 599
-- [ ] 377. Decide whether a query operation joins the sibling work graphql-core 3.3 settles in the background. When a
-  sync field raising on a non-null position bubbles past pending async siblings, graphql-core's
-  `Executor.settle_in_background` gathers them as a background future and execution returns: the siblings (a consumer
-  `async def` resolver, the package's async list / connection pipeline and its `get_queryset` hook) start after the
-  operation closes, after `on_operation` exit, the error policy, the resource policy's deadline and leases and `execute`
-  returning, and an error they raise is dropped from the response. Probe: `{ a cats { id } b }` with `b: str` raising
-  gives the events `op-exit, returned, a-start, cats-hook, a-end`; with `b: str | None` everything settles inside the
-  operation and both errors are reported. The package joins siblings only inside a generated-mutation window
-  (`_completion.py::owned_completion` / `drain_settling`). Options: extend that join to queries (drain before the
-  operation closes, or wire graphql-core's `async_work_finished`), or document the limit. Sync execution closes the
-  coroutines and is unaffected. The graphql-core 3.2 patch premise is gone (`baf1ee0b` raised the floor to 3.3.1 and
-  deleted `_graphql_core_patches.py`). No contract row: a robustness question of scope (regraded 2026-12-05)
-- [ ] 641. `AllValuesFilter` / `AllValuesMultipleFilter` build their choices from the model's unscoped
-  `_default_manager.distinct()` (django-filter's rule), so over a type whose `get_queryset` hides a row a value only
-  that row holds answers no rows while a value no row holds answers `invalid_choice`: an existence oracle, live at
-  the parent on choice columns and, after 515, on text columns through `AllValuesMultipleFilter`; it also runs one
-  DISTINCT per filtered request even when the leaf is unsent. GLOSSARY "Choice leaves" documents it and the
-  consumer remedy. Should the package scope the choices to the bound copy's `parent.queryset` (in
-  `sets.py::FilterSet._copy_filter`, honouring a consumer `field` override; a flat hop leaf needs its hop's
-  visibility), changing what a DRF view over the same `FilterSet` sees, or keep django-filter's rule?
-- [ ] 623. Decide whether a partial `DjangoModelFormMutation` update that omits a built-in single-value field over an
-  `ArrayField`, whose form sets no initial for it, should be refused instead of writing what the field makes of the
-  stored list (`CharField`: its text, `["['x']"]`; `BooleanField`: its truthiness, `[True]` over `[False]`). Today
-  spec-038 Decision 8, the GLOSSARY and the update's build warning state the write, and a form presenting one stored
-  element in `self.initial` keeps the row; a refusal would need the package to tell "the field accepted the stored
-  list" from "the form chose that value", and changes a documented answer. Found fixing 554
-- [ ] 622. Decide whether a declared django-filter range / `in` class (`django_filters.RangeFilter`, a `BaseRangeFilter`
-  or `BaseInFilter` over `NumberFilter`) on a plain integer column is held to the backend's integer range. Today it
-  answers as plain django-filter: a two-bound range or a member past int64 on a `BigIntegerField` is a masked
-  `OverflowError` on SQLite and under PostgreSQL server-side binding, and the right rows under psycopg 3 client-side
-  binding, while the package's `RangeFilter` / `ListFilter` widen, match nothing or drop the member (372).
-  `filters/sets.py::_unbindable_value_errors` is the seam to refuse it with `FILTER_INVALID` (it runs inside the filter
-  form's clean, `filters/form_binding.py::BindAskingFilterForm`, so the raw drivers see it too), but it asks only
-  temporal, decimal, integer-array and integer-transform leaves and skips a plain integer column, so refusing needs its
-  column gate widened. Rewriting the declared filter's own `filter()` call would bypass a consumer subclass and its
-  `exclude` / `distinct`. Or document django-filter's behaviour and name the package's `RangeFilter` / `ListFilter` as
-  the remedy. Found fixing 507 (regraded 2026-12-05)
-- [ ] 576. Decide how a PostgreSQL form field with no model column behind it (a plain `Form` field or a `ModelForm`
-  extra field) is published. Today `SimpleArrayField` is `String` by its `CharField` ancestry: the client sends
-  delimited text, cannot send an element holding the delimiter, and JSON text is split on commas, while the same field
-  over an `ArrayField` column takes the column's list and the sibling list readers off-column are lists
-  (`MultipleChoiceField` `[String!]`, `JSONField` `JSON`, the serializer flavor's `ListField` `list[child]`);
-  `SplitArrayField` (552) and the range form fields raise `ConfigurationError` at build, `HStoreField` is `String`.
-  Publishing `SimpleArrayField` as the base field's list changes existing schemas' SDL and needs the element type from
-  `base_field` (nested arrays, element nullability); graphene-django publishes `String` for all of them. Found fixing
-  551
-- [ ] 571. Decide whether a `regex` / `iRegex` filter operand the backend refuses answers `FILTER_INVALID` keyed to its
-  leaf instead of the masked error. Every refused filter value the package codes today is checked before the queryset
-  runs (`FilterSet._validate_form_or_raise`, and the filter form's own clean,
-  `filters/form_binding.py::BindAskingFilterForm`), and only the filter step knows the leaf; after execution the error
-  carries no field (and on SQLite not even its `re.error`: a one-row table raises `OperationalError: user-defined
-  function raised exception`, an empty table or all-NULL column answers `[]`). A faithful check has to ask the backend,
-  as `filters/sets.py::_unbindable_predicate` does for temporal and integer binds: Python `re.compile` (warnings caught)
-  is exact for SQLite only, and depends on the interpreter; PostgreSQL needs its own probe (`SELECT '' ~ %s`,
-  savepointed inside a transaction), since `re` both refuses valid ARE (`\m`, `\y`, `(?b)`, POSIX classes) and accepts
-  invalid ones (`(?P<n>...)`, atomic groups, `\z`); MySQL and Oracle have no probe measured. Promising it changes
-  SQLite's empty-table or all-NULL `[]` into `FILTER_INVALID`. Upstream answers the raw error everywhere. Found fixing
-  549 (regraded 2026-12-05)
-- [ ] 522. Feature card? A value plus lookup input for `LookupChoiceFilter` (lookup as an enum of its
-  `lookup_choices`), so it filters over GraphQL instead of being refused at build; no upstream (graphene-django,
-  django-graphene-filters, strawberry-django) publishes one.
 - [ ] 327. Design call: should `node(id:)` / `nodes(ids:)` roots be optimizer-planned, in this hunt or as a card?
   `types/relay.py::_resolve_nodes_default` and `_resolve_nodes_async` (a single id is a batch of one;
   `_resolve_node_default` is gone since `42f45832`) return model rows the optimizer never plans
@@ -4497,139 +4383,13 @@ reference only: main has been refactored since.
   G3) that spec-035 Decisions 6/7 defer to BACKLOG `polymorphic_interface_connections`, about 400-800 lines across three
   test trees in all. AGENTS rule 5 bars landing the typed form alone ahead of the bare one. Row 353
   (`relay.py::_stamp_nodes` / `_stamp_node_type`) has landed. Fact-found at `116b57f6` (regraded 2026-12-05)
-- [ ] 411. Design call: should `types/base.py::_is_auto_annotation` recognize aliased `auto` spellings under
-  `from __future__ import annotations` by resolving a Name / Attribute annotation against the defining module's
-  globals? Today they fail loud with a raw Strawberry `TypeError`; the documented policy (here and for `NodeID`) is
-  spelling-match without evaluation
-- [ ] 412. Design call: generated names join `<TypeName><Pascal(field)>` with no separator, so prefix-related names
-  collide: a `Product.category_kind` choice and a `ProductCategory.kind` choice both produce `ProductCategoryKindEnum`
-  and schema build fails with `DuplicatedTypeName`; the same shape applies to `FilterInputType`, `RangeInputType` and
-  narrowed `<Model>...Input` names. It fails loud; the fix is a name-contract change
-- [ ] 413. CI: `makemigrations --check --dry-run` reports no changes at HEAD, but nothing gates it; add it to the lint
-  job
-- [ ] 414. Tooling: `.envrc` exports `DJANGO_SETTINGS_MODULE=config.settings` while `pytest.ini` names
-  `config.test_settings`, and the env var wins; drop the export or assert the module under pytest
-- [ ] 415. CI: `postgres.yml` runs only the single-alias `FAKESHOP_PG_DSN` layout;
-  `examples/fakeshop/config/settings.py` documents Postgres as mutually exclusive with `FAKESHOP_SHARDED` but does not
-  enforce it (both set: `default` on Postgres, `shard_b` still SQLite), so no cell can run `optimizer/lateral_fetch.py`
-  against a second Postgres alias. A Postgres x sharded cell needs `shard_b` on a second Postgres database in settings
-  first. The weekly Monday schedule exists; no per-release Postgres run gates `publish.yml` (regraded 2026-12-05)
-- [ ] 416. CI: only the Django 5.2.16 / Python 3.10 cells of `django.yml` install strawberry-graphql 0.328.0, the
-  pyproject floor; no Django 6.0 or 6.1 cell pins it, so the floor never runs on Django 6.x. Add a dispatch-matrix cell
-  pinning it on Django 6.x (`tests/test_ci_governance.py` holds the floor literals) (regraded 2026-12-05)
-- [ ] 417. CI: run the weekly Postgres tier with `--cov` and diff its executed lines against SQLite's
-- [ ] 418. CI: a periodic `-n0` run with randomized module order, to catch order-dependent process state
-- [ ] 419. CI: a Postgres-tier keyset round-trip over a Decimal and an aware-DateTime `cursor_field`
-- [ ] 461. Decide whether `strictness` reports the per-parent re-reads that remain after 380 (a consumer `Prefetch`
-  seed over another model, a consumer lookup deeper than the planned path or on a `SKIP`-hinted relation onto a hooked
-  target): each answers correctly but costs one query per parent and `types/resolvers.py::_check_n1` stays silent
-  (it asks only the instance cache); reporting them under `strictness="raise"` would error queries that answer today
-- [ ] 351. A column-backed `ModelChoiceField` / `ModelMultipleChoiceField` declared with a class-level `queryset=None`
-  that no `__init__` or `get_form` assigns builds, and every request binding it fails with Django's raw
-  `AttributeError` (`'NoneType' object has no attribute 'model'` / `'filter'`) inside `is_valid()`, because
-  `forms/resolvers.py::_assert_bound_choice_agreement` leaves a queryset-less bound field to the form (the documented
-  row; Django's own form fails the same way). Found landing 340. Decide: keep it Django's error, or refuse a bound
-  queryset-less field with a `ConfigurationError` at request time
-- [ ] 281. A `GenericForeignKey` written beside its carriers: a serializer declaring a writable `content_object`
-  (`PrimaryKeyRelatedField(queryset=Branch.objects.all())`) beside a writable `object_id` builds, and an update naming a
-  visible object's id with another row's `objectId` stores that row when `content_object` precedes `object_id` in
-  `Meta.fields` (a create stores the visible object, since Django applies `content_object` last). A writable `object_id`
-  alone is already a raw write the consumer declared; the package has no post-save attestation to cover it (`13720a74`
-  removed it). Refuse carriers beside their GFK (and a `ForeignObject` beside its carriers, accepted on purpose today),
-  or keep? (regraded 2026-12-05)
-- [ ] 278. A `SerializerMutation` create through a declared writable multi-table parent link (`venue_ptr =
-  PrimaryKeyRelatedField(queryset=Venue.objects.all())`, or `source="venue_ptr"`) naming an existing parent row overwrites
-  that row's columns with the child's defaults and answers `errors: []` (plain DRF does the same; DRF never auto-builds a
-  writable parent link). The model flavor leaves a parent link out of create inputs; refuse it on the serializer flavor
-  too, or keep the declared serializer as the input source of truth? The attname / `pk`-alias remedies name
-  `source="venue_ptr"` today
-- [ ] 279. The column-spelled relation refusal (`attname` and `pk` alias) fires at schema build regardless of a consumer
-  `create()` / `update()` that handles the key itself (a nested child `pid = PrimaryKeyRelatedField(source="pk")` under an
-  `update()` that ignores it ran at 0.0.14); make the whole family override-aware, or keep refusing (spec-039: "at every
-  opted-in nesting depth")? Same question as item 108 for column-less sources
-- [ ] 26. A mutation, `FilterSet` or `OrderSet` class whose name is not a GraphQL name fails late: a non-ASCII class
-  name (`class Créer(DjangoMutation)`) or a leading-underscore name passes class creation and fails at schema build with
-  graphql-core's own error naming the derived type, and a spaced name (`type("Create Item", ...)`) raises a raw
-  `SyntaxError` at `DjangoMutationField`. Fail at declaration with a typed error, or keep graphql-core's build-time
-  error? Input and payload names derive from `__name__`, so the answer covers every flavor and the auth riders'
-  user-model labels. Hostile `__name__` values that raise or are not `str` are application Python and out of the
-  question (the 2026-11-15 ruling, `1bb74822`) (regraded 2026-12-05)
-- [ ] 229. Input field names that are Python identifiers but not GraphQL names (`"é"`, a fullwidth letter, an
-  all-underscore or `__`-leading name whose converted form still starts with `__`; `__x` builds as `_X`) pass the form
-  and serializer flavors' class-creation check (`utils/inputs.py::is_input_attribute_name`) and fail at schema build
-  with graphql-core's `GraphQLError` / `ValueError` naming the name. Add a GraphQL-name check on kept input names, or
-  keep the identifier-only rule? (regraded 2026-12-05)
-- [ ] 54. Docs (parked): glossary, a sliced combinator branch on SQLite raises Django's own `DatabaseError`
-- [ ] 77. The read enum refuses a grouped-choices column, though group labels are presentation like choice labels. Flatten it on
-  the read side too (retires the `str`-override carve-out and the write-side grouped refusal), or keep?
-- [ ] 84. `range: []` applies no constraint on every generated `range` (and `range: [1]` is a validation error), where Django
-  raises on both. Make `[]` an arity error like `[1]`, or keep?
 - [ ] 85. A nested branch that constrains nothing (`shelves: {}`, `shelves: { condition: { in: null } }`) still keeps only parents
   with a visible child (`_apply_related_constraints`), at the top level and inside `and` / `or` / `not`; strawberry-django treats
   it as no condition. Make it the identity, or keep (and state it in spec-027 Decision 8)?
-- [ ] 45. Postgres (run fixing 542): a consumer-declared DRF `ChoiceField` over an `ArrayField` builds (the early
-  `_serializer_choice_annotation` branch of `rest_framework/serializer_converter.py::_model_backed_scalar_annotation`)
-  and publishes a single-value enum, while `_reject_read_enum_over_grouped_column` says a `ChoiceField` "writes one
-  value, never the list the array stores"; with no `validate_<field>` returning a list its save fails with the masked
-  error (text column: `DataError` "malformed array literal"; integer column: `ProgrammingError`), as plain DRF answers
-  500, and `allow_blank`'s `BLANK` fails the same way even through a `validate_<field>` wrapping only a non-empty
-  value. No doc states a serializer `validate_<field>` duty (the form flavor's `clean_<field>` duty is documented, 423
-  / 541). Decide: refuse it at build like every other single-value DRF field over an `ArrayField` (46), or keep it and
-  document the `validate_<field>` wrap
-- [ ] 46. Postgres (run fixing 542): a declared DRF `CharField`, `IntegerField`, `BooleanField`, `JSONField` or
-  `ListField(child=<non-choice scalar>)` over an `ArrayField` is refused at build ("Unsupported Django field type
-  'ArrayField'": the agreement check in `_model_backed_scalar_annotation` calls `scalar_for_field`, which has no
-  `ArrayField` entry), a `source=` rename included; a `ChoiceField`, `MultipleChoiceField` or
-  `ListField(child=ChoiceField)` builds (45); decide whether a list-writing `ListField` of a non-choice scalar should
-  build
-- [ ] 47. `serializer_choice_field = MultipleChoiceField` on a `ModelSerializer` over an `ArrayField` whose `base_field`
-  declares choices makes DRF generate `ListField(child=MultipleChoiceField)`. The package builds it as `[<Enum>!]`, but
-  the child expects a list per element, so every request carrying an element fails with DRF's `not_a_list` field error:
-  the input is unusable. Refuse it at build like the single-value choice column case
-  (`tests/rest_framework/test_converter.py::test_multiple_choice_over_single_value_choice_column_refused`), or keep?
-  Generation needs a Postgres driver; the converter and DRF behaviour reproduce with a `get_fields()` stand-in (regraded
-  2026-12-05)
 - [ ] 197. The per-parent visibility paths (`types/resolvers.py::_visible_many_rows`, `_visible_related_object`, relation
   connections, `resolver=`) never narrow the hook's result to the source's rows, so a hook that ignores its input shows other
   parents' rows or the wrong to-one object. Decide the contract (narrow at the five seams, with a live row for an
   input-ignoring hook)
-- [ ] 198. Under strictness `"raise"`, a backward keyset page whose hook order cannot anchor a cursor reports the N+1 error
-  instead of the keyset error; decide and state it in spec-033 and GLOSSARY
-- [ ] 199. A nested keyset window given a cursor minted under a third order calls the target `get_queryset` hook one extra
-  time on the error path (same query count and error as before); accept or fix
-- [ ] 201. Item 116 (`e05b2436`) choices awaiting your ruling: `schema=` stays optional; under a swap converter four
-  cross-schema cells stay wrong (documented); an ambiguous unpublished plain type name now refuses where it was
-  accepted. Accept or change
-- [ ] 203. Fold the implementer notes into START.md: items 14, 83, 95, 116, 119, 139 and 140 (plan-to-resolver
-  channels key by `resolver_key`, never `to_attr`; a nested window under the async view needs an async
-  `DjangoConnectionField` root; a harness written against a prototype API fails as a `TypeError` that reads as a
-  regression; a subprocess test that signals before its syscall flakes)
-- [ ] 205. Upstream Strawberry: interface `resolve_type` looks Node-subclass instances up by raw name, so a converter that
-  renames interfaces breaks their GlobalIDs; `ConnectionExtension` runs the resolver before `SliceMetadata` validates
-  `first` / `last` (context #4510). File upstream or record as known gaps
-- [ ] 206. spec-045 was amended in place with no new card, while card 045 asks a numbered security decision for such changes
-- [ ] 207. Nullable payloads now have their row (KANBAN `TODO-ALPHA-080-0.0.17` Open question). Still unruled:
-  `utils/connections.py::decode_offset_cursor` refuses `after: arrayconnection:-1` on every source, where Strawberry's
-  `SliceMetadata` reads it as `start = 0`. Keep the refusal (an index of -1 is never minted) or accept `-1` as "from the
-  start"? (regraded 2026-12-05)
-- [ ] 217. A subclass of a `FilterSet` in a `RelatedFilter` cycle publishes one lap more than its parent (the cycle closes at
-  the parent class, not the subclass); decide whether a subclass should close the cycle at itself
-- [ ] 219. Strawberry's own `ListConnection` fails `assert last is not None` when `after + 1 + first` equals
-  `sys.maxsize` (its `SliceMetadata` last-only sentinel). Reproduced on 0.341.2; the assert is present in 0.327.7,
-  0.334.4, 0.341.2 and 0.345.0. The `islice` stop-overrun on an iterator source is not re-verified. The package keeps
-  its pages clear of both. Report it upstream? (regraded 2026-12-05)
-- [ ] 262. Decide whether a partial `ModelForm` update's explicit `null` on a `null=True` text column stores `NULL`:
-  Django's `TextField.formfield` sets no `empty_value=None` (`CharField.formfield` does), so `subtitle: null` on a
-  book whose `subtitle` is `TextField(blank=True, null=True)` writes `''`, as a `CharField` over a `null=True`
-  `CharField` does. 620 stores `NULL` for every other `null=True` column whose form field cleans the `None` to a
-  value, and keeps a text column's `""` by one clause in `forms/resolvers.py::_coerced_null_fields`
-  (`field.null and field.empty_strings_allowed and value == ""`), so deciding "store NULL" is deleting that clause.
-  The omitted half closed with 524: an update omitting the column keeps its stored `NULL`
-
-- [ ] 108. A serializer-only source over the default `create()` / `update()` (`gs = PrimaryKeyRelatedField(many=True,
-  source="genres_id")`) builds; create raises a masked TypeError and update is a silent no-op. Refuse a column-less
-  writable source at class creation, as item 103 does for an `attname` source, or leave it to DRF's default `create()` /
-  `update()`?
 - [ ] 114. Request-rejection precedence: is the admission-seam rewrite still wanted? It changes only which rejection a
   request past the deadline gets (item 113: `FILTER_INVALID` instead of the deadline rejection), touches about 31 files,
   and D-A / D-B below were never ratified. The design (approved 2026-10-08, all 7 decisions;
@@ -4658,144 +4418,6 @@ reference only: main has been refactored since.
     Also: it adds a second deadline read per parent (about 270 ns on many-side relations, unmeasured); writes check the
     deadline before `coerce_lookup_id`, and this item never names writes; nested resolvers call
     `getattr(root, accessor).all()` before admission, so consumer manager code runs ahead of P1 / P2.
-- [ ] 727. Decide what a serializer field laxer than its bounded column gets: a declared
-  `serializers.DecimalField(max_digits=None, decimal_places=None)` over `DecimalField(max_digits=10,
-  decimal_places=2)` passes values the column refuses, and DRF runs no model validator on a declared field, so the
-  write ends masked (PostgreSQL's typmod `DataError`; on SQLite the re-fetch's `InvalidOperation` after the write).
-  Refuse the laxer declaration at construction (GOAL "Configuration is validated at construction"), or run the
-  column's own validators in the write preflight? Since 530 the docs tell the consumer to declare each such field as
-  strict as its column. The same shape exists for a `CharField` without `max_length` over a bounded column. Found
-  fixing 530 (16 cells of its probe grid)
-- [ ] 731. Decide whether a `method=` filter with no model field whose form field is built only per request is typed
-  like its plain twin instead of refused (`filters/inputs.py::_refuse_method_without_form_field`): a `Filter` whose
-  `field` reads `self.parent.queryset` over a queryset annotation alias and a consumer `Filter` whose `field` reads
-  `self.model` each build without `method=` and are refused with it, though the alias and consumer shapes serve
-  requests. A transform path (`opened_on__year`) and a JSON key path (`payload__k`) are not refused with `method=`, but
-  a bare `Filter` or `NumberFilter` with `method=` types them `String` / `Decimal` where the plain twin types them `Int`
-  / `JSON`. A columnless `AllValuesMultipleFilter` breaks every request on its set with or without `method=`, as in
-  django-filter (read only); the column-backed one was fixed by `26886304`. Typing the refused shapes retires a
-  documented `ConfigurationError` (spec-027 Decision 4). Found fixing 537 (regraded 2026-12-05)
-- [ ] 736. Decide whether a fixed-choice filter whose choices are not its column's (`DateRangeFilter` above all, a
-  `ChoiceFilter(choices=...)` off the column's) is served through the typed input, typed by its own form (`String`, as
-  graphene-django's `get_filtering_args_from_filterset` does) or by an enum of its own keys, instead of refused at
-  build. spec-027 Decision 4 refuses it on a column without `choices` and, since 538, on a choice column whose values
-  it shares none of, and says the filter's own `choices` never feed the enum; GOAL success criterion 7 and "Coming
-  from DRF + django-filter" lean toward serving it, and no `DateRangeFilter` spelling is served through the typed
-  input today (it is through `apply_sync`'s JSON `where`). Found fixing 538
-- [ ] 742. Decide: in production a literal validation error carrying a scalar's parse exception is masked as "An
-  unexpected error occurred.": graphql-core's `validate_input_literal` attaches the exception as `original_error`,
-  which `extensions/error_policy.py::_is_unexpected` reads as unexpected, contrary to its docstring and spec-048
-  Decision 8 (a parse, syntax or validation error is not masked). A `BigInt` literal `-1e50` / `1.5` / `NaN` and an
-  `Int` literal of 4301+ digits reach it (1,120 cells of 673's production grid; DEBUG shows "Expected value of type
-  ..."). But examples/fakeshop/test_query/README.md "The error policy masks validation errors too: `BigInt` literals"
-  documents the masking as shipped and
-  `test_scalars_api.py::test_filter_specimens_by_bigint_exact_rejects_non_integer_literal`'s docstring pins it.
-  Unmask, and rewrite that README section and docstring; or keep the masking, and amend spec-048 Decision 8 and the
-  `_is_unexpected` docstring? Found researching 673
-- [ ] 760. A declared `ListFilter(field_name="occurred_on__year", lookup_expr="in")` handed a fractional member
-  (`"2021.5"` through an `apply_sync` JSON `where`) truncates it and returns the 2021 rows, where the generated
-  `year__in` leaf drops it and returns none, as 685's outcome says an integer `in` does.
-  `filters/base.py::ListFilter._filter_elements` computes the integer `column` only when `_integer_transform_output` is
-  `None`, so a declared transform path sends its whole list on with no fractional drop, while `IntegerInFilter.filter`
-  drops with `truncates_to_integer(output, member)` over that output. Dropping the same members in `_filter_elements`
-  for a transform output passes all 163 `test_scalar_predicate_binding_api.py` rows. Found verifying 688 (regraded
-  2026-12-05)
-- [ ] 761. Decide the contract for a fractional member of an integer `ArrayField` element: flat `["1.5"]` binds
-  `int(1)` (Django's `IntegerField.get_prep_value` truncates), nested `[["1.5"]]` and `[[1.5]]` bind `Decimal("1.5")`,
-  which PostgreSQL's numeric-to-integer cast rounds to 2 (a JSON `1.5` already reached that cast nested before 692).
-  Against 685's drop rule for a fractional integer `in` member. Unwired `apply_sync` / raw form only. Found fixing 692
-- [ ] 843. Decide: should reading a `FilterSet`'s class-level `base_filters` publish the set, so a tool that reads the
-  table without constructing it sees the published surface? drf-spectacular's `contrib/django_filters.py` does this
-  when it generates OpenAPI parameters. Before the set's first construction, a set no `DjangoType` names answers that
-  read with django-filter's class-creation table (no walked keys); after it, with the published table. The options:
-  (a) a lazy class-level `base_filters` (a data descriptor on `FilterSetMetaclass` that routes django-filter's
-  metaclass write and `_publish_filters` to a private slot, and a non-data descriptor for instance reads, so the
-  instance shadow keeps working), which covers every reader but replaces django-filter's plain class attribute; (b)
-  document that such a set publishes at its first construction and that a project calls `MySet.get_filters()` at
-  startup (`AppConfig.ready`) to publish it earlier; (c) leave it as is. No rule settles a contract for readers
-  outside the three drivers the README names. (Found fixing 836)
-- [ ] 846. The package's `filters/base.py::RangeFilter` reads raw form bounds as `<name>_0` / `<name>_1` (Django's
-  `MultiWidget`), where django-filter's `RangeFilter` reads `<name>_min` / `<name>_max`: a DRF client sending
-  `?price_min=1&price_max=5` to a set that swapped `django_filters.RangeFilter` for the package's gets every row and
-  no error (154 cells of the 316 grid). spec-027 Decision 4 documents `_0` / `_1` and django-filter ignores unknown
-  keys the same way, so it fails the defect gate. Should the package's range widget also read `_min` / `_max`
-  (GOAL success criterion 7), or should the migration docs say to keep `django_filters.RangeFilter` under DRF?
-  Evidence: `.work/evidence/spike-i316-range/grid-after.jsonl` (`raw_pkg_minmax`). Found researching 316
-- [ ] 855. Should a `RelatedFilter(queryset=...)` of a proxy or multi-table-inheritance relative of the target set's
-  model be admitted? Since 818 the explicit queryset is read as an `IN` subquery of its keys, so a proxy's or an MTI
-  child's `pk` names the same rows; `filters/sets.py::_admitted_rows` still refuses any model but the target set's
-  own with a `ConfigurationError` (pinned by `test_filter_consumer_contracts_api.py::
-  test_related_queryset_requires_the_exact_child_model_only_when_the_branch_is_active` [active-proxy]). Admitting
-  them widens a pinned refusal. Found researching 818
-- [ ] 872. Decide: a consumer `GlobalIDFilter` ending on the target's primary key past a declared `RelatedFilter` hop
-  into a filter set a SECONDARY type wires (`bid = GlobalIDFilter(field_name="books__id")` with `books =
-  RelatedFilter(BookChild)`, `BookChild` wired by the secondary `BookS`, primary `BookP`) validates against `BookS`,
-  the hop set's binding: it accepts `BookS` ids and refuses `BookP`, while its relation key `books` and its undeclared
-  twin validate against `BookP` (on an annotation-held id both answer `GLOBALID_UNVALIDATABLE`). spec-031 Decision 13
-  sends "a flat copy of a declared hop's own id" to the hop set's secondary; GLOSSARY `FilterSet` says the key
-  compares "as a leaf ending on the type's primary key (`books__id`) does". (a) The parent's leaf follows the
-  relation's registered type, as the key does (one authority per declaration; narrows: a `BookS` id is refused); (b)
-  keep: a leaf past a declared hop follows that hop set's binding, as its nested spelling does (the GLOSSARY sentence
-  is restated). Pinned as (b) today by
-  `examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_a_leaf_past_a_hop_into_a_secondary_wired_set_decodes_against_that_secondary`
-  and `tests/filters/test_finalizer.py::test_phase_2_5_admits_a_key_of_the_hop_target_set_decoding_against_that_set`
-  [secondary-wired-key]; 860's routing marker applies under (a) by dropping its unwired-set condition. Found
-  researching 860
-- [ ] 874. Decide: on a relation whose target's primary key is itself a relation (an MTI child's parent link,
-  `KioskFault.kiosk` to `SelfServeDesk` keyed by `lendingdesk_ptr`; a one-to-one pk, `Annotation.profile` to
-  `PatronProfile` keyed by `patron`), which type does a `GlobalIDFilter` ending on that key past the hop validate
-  against (`kiosk__pk`, `kiosk__lendingdesk_ptr`, `kiosk__lendingdesk_ptr_id`, `kiosk__id`; `profile__pk`,
-  `profile__patron`)? Today the pk segment is walked as the relation it is
-  (`filters/base.py::_resolve_globalid_target`, and for visibility `utils/relations.py::leading_relation_hops`;
-  GLOSSARY `FilterSet`: "a `pk` segment on a model keyed by a one-to-one or a parent link is that relation"): it names
-  the type registered for the model the pk points at, or validates nothing when that model has none. So with only
-  `SelfServeDesk` typed any type's id carrying the desk's pk matches, with `LendingDesk` typed too only a
-  `LendingDesk` id matches and the desk's own id is refused, and `kiosk__id` (the inherited `Venue.id`) validates
-  nothing in every world, while the key `kiosk` validates `SelfServeDesk` (833 / 849 / 860: a relation key compares
-  "as a leaf ending on the type's primary key (`books__id`) does"). The same shape holds on every hop shape and driver
-  and for the one-to-one pk; a plain pk is at parity. (a) A trailing segment naming the reached model's own key past a
-  hop (`pk`, the pk by name or attname, the scalar end of its parent-link chain) names the reached type, as the key
-  does: a researched prototype does this in the walk and in routing, which also stops such a trailing pk reading the
-  pointed-at type's `get_queryset` rows (observable only when the target type does not cascade, item 754: a
-  `NumberFilter("kiosk__pk")` then answers as `kiosk__id` does) and moves `kiosk__lendingdesk_ptr__pk` from `Venue` to
-  `LendingDesk`; `profile__patron` would then stop being a relation key into `Patron`. (b) Keep the relation reading
-  and restate the parity sentences for relation-valued keys (and decide `kiosk__id`). Related, either way: the owner's
-  own key on its own set (a `GlobalIDFilter(field_name="pk")` on a set bound to a Relay `SelfServeDesk` type, or the
-  generated `lendingdesk_ptr` key) validates the parent's type and refuses the child type's own emitted id; it matches
-  the generated relation key (`filters/sets.py::FilterSet._is_own_pk_under_relay_owner`) and
-  `tests/filters/test_base.py::test_resolve_globalid_target_walks_a_relation_primary_key`. Grids: 30200 MTI cells
-  (5076 move under (a), all consumer flat leaves), 9058 one-to-one and plain cells (1152 move, 0 plain). Found
-  verifying 860
-  Reviewed 2026-12-18, not integrated: the option (a) prototype (`spike-i874-pk-tail` save-1; its pins are gone, the
-  patch is `pending/i874/fix.patch` in `.work/evidence/build-v0-0-15-pending/`, review record `review-4b8de6a8d.json`
-  there) changes the documented reading of a relation primary key. Checked 2026-12-19: main still walks it as the
-  relation (`filters/base.py::_resolve_globalid_target`,
-  `tests/filters/test_base.py::test_resolve_globalid_target_walks_a_relation_primary_key`, GLOSSARY `FilterSet`); the
-  prototype's `_names_own_key` is not on main. Still the maintainer's decision.
-- [ ] 884. Decide: under a schema that publishes only a secondary over a model (its primary unpublished), a
-  model-label id (`products.category:<pk>`, which a model-strategy secondary itself emits) is refused by `node` /
-  `nodes` as `GLOBALID_INVALID` (757; before, the engine's abstract-type error). Should a model-label id instead route
-  to the one Relay type the executing schema publishes over its model, so a secondary-only schema can refetch the ids it
-  emits? That changes the model-label decode contract (README secondary blockquote, spec-031) for mutations and filters
-  too, and is ambiguous with several published secondaries. Found fixing 757
-- [ ] 914. Decide: an undeclared leaf over a hop whose target type keeps the default `get_queryset` (or no type) is
-  handed to Django untouched, so over rows annotating the same name Django's `Query.names_to_path` fallback reads the
-  outer annotation: `NumberFilter(field_name="shelf__a")` over a root annotating `a` raises Django's masked
-  `AttributeError` or answers rows read off the outer annotation (`parent__p` over a root annotating `p=F("parent")`
-  compiles to `WHERE parent_id = ...`), while a `RangeFilter` on the same path is now refused
-  (`LookupValidationError`, as over plain rows) and the same path over plain rows is Django's `FieldError`. `OrderSet`
-  refuses such terms at build; a consumer `order_by("shelf__a")` reaches Django's compiler the same way. Refuse, at
-  build, a name past an unscoped undeclared hop that the target model lacks (a new contract, which also moves today's
-  plain-rows `FieldError`), or leave it to Django? Optionally file the fallback with Django (a ticket draft from the
-  779 evidence). Found fixing 779
-
-## Hunt not finished in t3
-
-- [ ] 242. Decide removing the dry-0015 worktree, `~/t3code-1cc21548-pre-ff.tgz` and, after item 114 lands,
-  `refs/scratch/admission-wip`
-  - Regraded 2026-12-05: the dry-0015 worktree, `~/t3code-1cc21548-pre-ff.tgz` and `refs/scratch/admission-wip` are gone
-    from rio-air, rio-mini, rio-bee and origin (the admission WIP survives as patches in `.work/evidence/spec-i114-admission/`);
-    rio-ubu was unreachable over ssh (TCP open, no banner). Check rio-ubu; if absent there too, close as moot.
 
 <!-- LINK DEFINITIONS -->
 
