@@ -114,11 +114,16 @@ def _refused(message: str) -> JSONObject:
 
 
 def _stored_tables() -> dict[str, list[dict[str, object]]]:
-    """Every row of every library and glossary table, through tables included."""
+    """Every row of every library and glossary table, through tables included.
+
+    Only the models the two apps declare are read: another test module may register a model
+    with no table under the same app label.
+    """
+    declaring = {library_models.__name__, glossary_models.__name__}
     return {
         model_class._meta.db_table: list(model_class._base_manager.order_by("pk").values())
-        for label in ("library", "glossary")
-        for model_class in apps.get_app_config(label).get_models(include_auto_created=True)
+        for model_class in apps.get_models(include_auto_created=True)
+        if model_class.__module__ in declaring
     }
 
 
