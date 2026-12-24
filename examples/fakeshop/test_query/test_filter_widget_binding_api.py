@@ -9,7 +9,8 @@ field's ``FILTER_INVALID`` refusal, an empty-permitted form cleaning itself in `
 included. A consumer form cleaned again over new data is asked about that data alone.
 A form class a typed request generated, reused as ``Meta.form``, reads a later raw
 construction's data under its own widget keys alone. A model-choice field a ``Meta.form``
-declares for its own ``clean`` is that form's, typed or raw.
+declares for its own ``clean`` is that form's, typed or raw. A typed date filters through a
+``SelectDateWidget``, which falls back to the key the date binds under.
 The native holder orders its branch rows by primary key.
 """
 
@@ -43,12 +44,15 @@ from graphql_client import (
     json_object,
     tables_named,
 )
+from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.types import Info
 from strawberry.types.base import StrawberryList
 from typing_extensions import Self, override
 
 from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -1415,4 +1419,48 @@ def test_a_meta_forms_own_model_choice_field_refuses_through_the_forms_clean() -
     refusal = {"message": "Name the limiting branch.", "code": "outside_limit"}
     assert payload == {
         "data": {"errors": {"__all__": [refusal]}, "rows": [{"name": "Beta"}]},
+    }, payload
+
+
+@pytest.mark.django_db
+def test_a_date_filter_on_a_select_date_widget_filters_by_the_date_sent() -> None:
+    """A typed date binds whole under the key a ``SelectDateWidget`` falls back to.
+
+    The widget reads its year, month and day keys first; the request sends none of them.
+    """
+    for name, opened in (
+        ("early", datetime.date(2024, 1, 1)),
+        ("late", datetime.date(2024, 2, 2)),
+        ("undated", None),
+    ):
+        models.Venue.objects.create(name=name, opened_on=opened)
+
+    class SelectVenueFilter(FilterSet):
+        opened = django_filters.DateFilter(field_name="opened_on", widget=forms.SelectDateWidget)
+
+        class Meta:
+            model = models.Venue
+            fields = []
+
+    class SelectVenueNode(DjangoType):
+        class Meta:
+            model = models.Venue
+            fields = ("name",)
+            interfaces = (relay.Node,)
+            filterset_class = SelectVenueFilter
+
+    @strawberry.type
+    class Query:
+        venues: DjangoConnection[SelectVenueNode] = DjangoConnectionField(SelectVenueNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+
+    payload = _MOUNT.payload(
+        schema,
+        '{ venues(filter: {opened: {exact: "2024-01-01"}}) { edges { node { name } } } }',
+    )
+
+    assert payload == {
+        "data": {"venues": {"edges": [{"node": {"name": "early"}}]}},
     }, payload

@@ -2018,14 +2018,15 @@ def _refuse_widget_reading_other_keys(
     filter_instance: Filter,
     filterset_cls: type[FilterSet] | None,
 ) -> None:
-    """Refuse a one-value filter whose form field's widget reads keys other than its own name.
+    """Refuse a one-value filter whose form field's widget reads its value in parts.
 
     Every arm but the range arm publishes one value and writes it under the filter's one
-    form-data key (``filters/sets.py::FilterSet._normalize_input``); a widget reading other
-    keys (``utils/widgets.py::widget_keys``: a ``MultiWidget`` such as django-filter's
-    ``RangeWidget`` on a ``NumericRangeFilter``'s ``RangeField``, a consumer
-    ``MultiValueField``'s, a ``SplitArrayWidget``) never reads that value, so the filter
-    would answer every request with every row. The refusal names the filter as declared
+    form-data key (``filters/sets.py::FilterSet._normalize_input``); a widget reading its
+    parts under other keys (``utils/widgets.py::widget_keys``: a ``MultiWidget`` such as
+    django-filter's ``RangeWidget`` on a ``NumericRangeFilter``'s ``RangeField``, a consumer
+    ``MultiValueField``'s, a ``SplitArrayWidget``) does not read that key. A
+    ``SelectDateWidget`` falls back to that key when its year, month and day are not all sent,
+    so the value binds whole and the filter is accepted. The refusal names the filter as declared
     (``_declaration_of``). A filter whose form field builds nothing unbound
     (``_declared_form_field``) is not read here, nor a model-choice filter (django-filter's
     ``QuerySetRequestMixin``) whose ``queryset`` is callable or unset, as
@@ -2042,8 +2043,9 @@ def _refuse_widget_reading_other_keys(
     form_field = _declared_form_field(filter_instance)
     if form_field is None:
         return
-    keys = widget_keys(read_attr(form_field, "widget"), _FORM_KEY)
-    if keys == [_FORM_KEY]:
+    widget = read_attr(form_field, "widget")
+    keys = widget_keys(widget, _FORM_KEY)
+    if keys == [_FORM_KEY] or isinstance(widget, forms.SelectDateWidget):
         return
     declaration = _declaration_of(filter_instance, filterset_cls)
     numeric_range = (
@@ -2055,7 +2057,7 @@ def _refuse_widget_reading_other_keys(
     raise ConfigurationError(
         f"{_declaration_subject(declaration, filterset_cls)} publishes one "
         f"value under its form-data key {_FORM_KEY}, but its form field's widget reads "
-        f"{', '.join(keys)}, so the value would never be read. Declare a RangeFilter (the "
+        f"{', '.join(keys)}, not that key. Declare a RangeFilter (the "
         "package's or django-filter's) for a two-bound range, or give the filter a form field "
         f"whose widget reads one key.{numeric_range}",
     )
