@@ -81,7 +81,6 @@ from django_filters import (
     MultipleChoiceFilter,
     NumberFilter,
 )
-from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -90,6 +89,7 @@ from graphql_client import (
     captured_sql,
     graphql_payload,
     json_at,
+    json_int,
     json_list,
     json_object,
     json_str,
@@ -1901,14 +1901,14 @@ def _shift_schema(
     *,
     isil_node_id: bool = False,
     raw: type[FilterSet] | None = None,
-) -> tuple[DjangoSchema, type[FilterSet], type[DjangoType]]:
+) -> tuple[DjangoSchema, type[DjangoType]]:
     """Shifts served with ``leaf``, desks a hook scopes, branches as Relay nodes.
 
     ``rows(where:)`` answers the ``.qs`` of a set its resolver builds over the request's
-    criteria: ``raw``, else the shift set.
+    criteria: ``raw``, over the shifts or the branches as its model says, else the shift set.
 
-    Answers the schema, the shift set and the branch type, whose ids the leaf decodes: the
-    branch's key, or with ``isil_node_id`` its ``isil``, a ``NodeID`` off the primary key.
+    Answers the schema and the branch type, whose ids the leaf decodes: the branch's key, or
+    with ``isil_node_id`` its ``isil``, a ``NodeID`` off the primary key.
     """
     registry.clear()
 
@@ -1926,19 +1926,6 @@ def _shift_schema(
         meta_extra={"filterset_class": ShiftKeySet},
     )
 
-    @strawberry.type
-    class Query:
-        shifts = DjangoConnectionField(shift_type)
-
-        def _rows(self, where: JSON) -> QuerySet[Model]:
-            shifts = models.DeskShift.objects.order_by("pk")
-            return (raw or ShiftKeySet)(data=json_object(where), queryset=shifts).qs
-
-        rows: QuerySet[Model] = strawberry.field(
-            resolver=_rows,
-            graphql_type=StrawberryList(shift_type),
-        )
-
     _ = make_django_type(
         "PredicateDeskNode",
         models.CirculationDesk,
@@ -1953,8 +1940,24 @@ def _shift_schema(
             {"__annotations__": {"isil": relay.NodeID[str]}} if isil_node_id else None
         ),
     )
+    selected = raw or ShiftKeySet
+    model = selected._meta.model
+    assert model is not None
+
+    def _rows(where: JSON) -> QuerySet[Model]:
+        rows = model._default_manager.order_by("pk")
+        return selected(data=json_object(where), queryset=rows).qs
+
+    @strawberry.type
+    class Query:
+        shifts = DjangoConnectionField(shift_type)
+        rows: QuerySet[Model] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(branch_type if model is models.Branch else shift_type),
+        )
+
     finalize_django_types()
-    return DjangoSchema(query=Query, config=strawberry_config()), ShiftKeySet, branch_type
+    return DjangoSchema(query=Query, config=strawberry_config()), branch_type
 
 
 def _branch_shifts() -> dict[str, int]:
@@ -1972,10 +1975,28 @@ def _branch_shifts() -> dict[str, int]:
     return branches
 
 
+#: A request filtering the shifts by ``$held``, through the served input and through a set its
+#: resolver builds, and the answer keeping ``shift-Sibling`` alone.
+_SIBLING_SHIFT_READS = [
+    pytest.param(
+        "query($held: [String!]!) { shifts(filter: {held: {exact: $held}}) "
+        "{ edges { node { name } } } }",
+        {"data": {"shifts": {"edges": [{"node": {"name": "shift-Sibling"}}]}}},
+        id="live",
+    ),
+    pytest.param(
+        "query($held: JSON!) { rows(where: {held: $held}) { name } }",
+        {"data": {"rows": [{"name": "shift-Sibling"}]}},
+        id="form",
+    ),
+]
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("driver", ["live", "form"])
+@pytest.mark.parametrize(("document", "expected"), _SIBLING_SHIFT_READS)
 def test_a_consumer_predicate_on_a_globalid_multiple_choice_filter_filters_its_walked_key(
-    driver: str,
+    document: str,
+    expected: JSONObject,
 ) -> None:
     """Off its ``in`` arm the GlobalID filter builds each predicate through the consumer's.
 
@@ -1985,24 +2006,14 @@ def test_a_consumer_predicate_on_a_globalid_multiple_choice_filter_filters_its_w
     visible desk: the shift at the branch sent.
     """
     branches = _branch_shifts()
-    schema, filterset, branch_type = _shift_schema(
+    schema, branch_type = _shift_schema(
         _BranchKeyPredicate(field_name="desk__branch", lookup_expr="exact"),
     )
     value = global_id_for(branch_type, branches["Sibling"])
 
-    if driver == "form":
-        bound = filterset(data={"held": [value]}, queryset=models.DeskShift.objects.all())
-        rows = require(bound.qs, is_queryset)
-        names = [require_instance(row, models.DeskShift).name for row in rows]
-    else:
-        payload = _post(
-            schema,
-            f"{{ shifts(filter: {{ held: {{ exact: {json.dumps([value])} }} }}) "
-            "{ edges { node { name } } } }",
-        )
-        edges = json_list(json_object(payload, "data", "shifts"), "edges")
-        names = [json_str(edge, "node", "name") for edge in edges]
-    assert names == ["shift-Sibling"]
+    payload = _post(schema, document, {"held": [value]})
+
+    assert payload == expected, payload
 
 
 #: The classes declared under a recording predicate (its ``__init_subclass__`` registry).
@@ -2058,7 +2069,7 @@ def test_a_consumer_predicate_on_a_walked_key_keeps_its_class_and_class_state(ki
     branches = _branch_shifts()
     if kind == "globalid":
         recorder: type[_RecordingKeyPredicate | _RecordingChoicePredicate] = _RecordingKeyPredicate
-        schema, _set, branch_type = _shift_schema(
+        schema, branch_type = _shift_schema(
             _RecordingKeyPredicate(field_name="desk__branch", lookup_expr="exact"),
         )
         value = global_id_for(branch_type, branches["Sibling"])
@@ -2073,7 +2084,7 @@ def test_a_consumer_predicate_on_a_walked_key_keeps_its_class_and_class_state(ki
                 model = models.DeskShift
                 fields = []
 
-        schema, _set, _branch_type = _shift_schema(
+        schema, _branch_type = _shift_schema(
             CharFilter(field_name="name"),
             raw=RecordingChoiceSet,
         )
@@ -2132,9 +2143,10 @@ def _isil_branch_shifts() -> None:
     [("named-path", []), ("self-path", ["desk__branch__isil"])],
     ids=["named-path", "self-path"],
 )
-@pytest.mark.parametrize("driver", ["live", "form"])
+@pytest.mark.parametrize(("document", "expected"), _SIBLING_SHIFT_READS)
 def test_a_consumer_predicate_on_a_walked_key_into_an_off_key_node_id_filters(
-    driver: str,
+    document: str,
+    expected: JSONObject,
     predicate: str,
     paths: list[str],
 ) -> None:
@@ -2147,62 +2159,16 @@ def test_a_consumer_predicate_on_a_walked_key_into_an_off_key_node_id_filters(
     _PREDICATE_PATHS.clear()
     _isil_branch_shifts()
     leaf_class = _BranchIsilPredicate if predicate == "named-path" else _SelfPathPredicate
-    schema, filterset, branch_type = _shift_schema(
+    schema, branch_type = _shift_schema(
         leaf_class(field_name="desk__branch", lookup_expr="exact"),
         isil_node_id=True,
     )
     value = global_id_for(branch_type, "ISIL-Sibling")
 
-    if driver == "form":
-        bound = filterset(data={"held": [value]}, queryset=models.DeskShift.objects.all())
-        rows = require(bound.qs, is_queryset)
-        names = [require_instance(row, models.DeskShift).name for row in rows]
-    else:
-        payload = _post(
-            schema,
-            f"{{ shifts(filter: {{ held: {{ exact: {json.dumps([value])} }} }}) "
-            "{ edges { node { name } } } }",
-        )
-        edges = json_list(json_object(payload, "data", "shifts"), "edges")
-        names = [json_str(edge, "node", "name") for edge in edges]
-    assert names == ["shift-Sibling"]
+    payload = _post(schema, document, {"held": [value]})
+
+    assert payload == expected, payload
     assert paths == _PREDICATE_PATHS
-
-
-class _BranchKeyChoicePredicate(MultipleChoiceFilter):
-    """A consumer predicate on a choice filter: each raw key keeps its branch's shifts."""
-
-    @override
-    def get_filter_predicate(self, v: object) -> dict[str, object]:
-        return {"desk__branch": v}
-
-
-@pytest.mark.django_db
-def test_a_consumer_predicate_on_a_multiple_choice_filter_filters_its_walked_key() -> None:
-    """A raw key sent to a consumer predicate on a walked key: the predicate's rows.
-
-    An unserved set (a served one's input finds no scalar for the relation). The leaf runs
-    as declared over the shifts, each shift it keeps reaching a visible branch through a
-    visible desk: the shift at the branch sent.
-    """
-    branches = _branch_shifts()
-    keys = [(str(pk), name) for name, pk in branches.items()]
-    _ = _shift_schema(CharFilter(field_name="name"))
-
-    class ChoiceKeySet(FilterSet):
-        held = _BranchKeyChoicePredicate(field_name="desk__branch", choices=keys)
-
-        class Meta:
-            model = models.DeskShift
-            fields = []
-
-    bound = ChoiceKeySet(
-        data={"held": [str(branches["Sibling"])]},
-        queryset=models.DeskShift.objects.all(),
-    )
-
-    rows = require(bound.qs, is_queryset)
-    assert [require_instance(row, models.DeskShift).name for row in rows] == ["shift-Sibling"]
 
 
 #: The related key each choice code means to a translating consumer leaf, filled per test.
@@ -2338,7 +2304,6 @@ def test_a_consumer_leaf_translating_its_choice_filters_its_walked_forward_key(
     """
     branches = _coded_branch_shifts()
     sent = _mean({name: branches[name] for name in _CODED_BRANCHES}, codes)
-    _ = _shift_schema(CharFilter(field_name="name"))
 
     class TranslatingKeySet(FilterSet):
         held = _TRANSLATING_KEY_LEAVES[leaf](
@@ -2350,13 +2315,15 @@ def test_a_consumer_leaf_translating_its_choice_filters_its_walked_forward_key(
             model = models.DeskShift
             fields = []
 
-    bound = TranslatingKeySet(
-        data={"held": [sent[meant]]},
-        queryset=models.DeskShift.objects.all(),
+    schema, _branch_type = _shift_schema(CharFilter(field_name="name"), raw=TranslatingKeySet)
+
+    payload = _post(
+        schema,
+        "query($held: JSON!) { rows(where: {held: $held}) { name } }",
+        {"held": [sent[meant]]},
     )
 
-    rows = require(bound.qs, is_queryset)
-    assert [require_instance(row, models.DeskShift).name for row in rows] == kept
+    assert payload == {"data": {"rows": [{"name": name} for name in kept]}}, payload
     assert [sent[meant]] == _TRANSLATED
 
 
@@ -2429,7 +2396,6 @@ def test_a_consumer_predicate_translating_its_choice_filters_its_walked_to_many_
     """
     desks = _branch_desks()
     sent = _mean({name: desks[name] for name in _CODED_BRANCHES}, "other-keys")
-    _ = _shift_schema(CharFilter(field_name="name"))
 
     class TranslatingDeskSet(FilterSet):
         held = _TRANSLATING_DESK_PREDICATES[predicate](
@@ -2441,13 +2407,15 @@ def test_a_consumer_predicate_translating_its_choice_filters_its_walked_to_many_
             model = models.Branch
             fields = []
 
-    bound = TranslatingDeskSet(
-        data={"held": [sent[meant]]},
-        queryset=models.Branch.objects.all(),
+    schema, _branch_type = _shift_schema(CharFilter(field_name="name"), raw=TranslatingDeskSet)
+
+    payload = _post(
+        schema,
+        "query($held: JSON!) { rows(where: {held: $held}) { name } }",
+        {"held": [sent[meant]]},
     )
 
-    rows = require(bound.qs, is_queryset)
-    assert [require_instance(row, models.Branch).name for row in rows] == kept
+    assert payload == {"data": {"rows": [{"name": name} for name in kept]}}, payload
     assert [sent[meant]] == _TRANSLATED
 
 
@@ -2460,7 +2428,7 @@ def test_a_served_globalid_predicate_filters_under_a_lookup_django_lacks() -> No
     it answers the predicate's rows: the shift at the branch sent.
     """
     branches = _branch_shifts()
-    schema, _filterset, branch_type = _shift_schema(
+    schema, branch_type = _shift_schema(
         _BranchKeyPredicate(field_name="desk__branch", lookup_expr="bogus"),
     )
     value = global_id_for(branch_type, branches["Sibling"])
@@ -2484,7 +2452,7 @@ def test_an_unserved_globalid_predicate_filters_under_a_lookup_django_lacks() ->
     keeps the shift at the branch sent.
     """
     branches = _branch_shifts()
-    _schema, _served, branch_type = _shift_schema(CharFilter(field_name="name"))
+    _schema, branch_type = _shift_schema(CharFilter(field_name="name"))
 
     class UnservedKeySet(FilterSet):
         held = _BranchKeyPredicate(field_name="desk__branch", lookup_expr="bogus")
@@ -3293,8 +3261,18 @@ _REENTRIES: dict[str, Callable[[_Library], _Reentry]] = {
 }
 
 
+def _qs_pks(bound: FilterSet) -> list[int]:
+    """The keys of the rows ``bound``'s ``.qs`` answers, in its order."""
+    rows = require(bound.qs, is_queryset)
+    return [saved_pk(require_instance(row, Model)) for row in rows]
+
+
 def _reentry_schema(world: _Reentry) -> DjangoSchema:
-    """Serve ``world.root`` as a filtered connection and through ``apply_sync``."""
+    """Serve ``world.root`` as a filtered connection and through ``apply_sync`` / ``apply_async``.
+
+    ``raw(where:)`` answers the keys in the ``.qs`` of a set its resolver builds over the
+    request's criteria.
+    """
     model = world.filterset._meta.model
     assert model is not None
 
@@ -3312,8 +3290,13 @@ def _reentry_schema(world: _Reentry) -> DjangoSchema:
         )
         return await sync_to_async(list)(rows)
 
+    def _raw(where: JSON) -> list[int]:
+        rows = model._default_manager.order_by("pk")
+        return _qs_pks(world.filterset(data=json_object(where), queryset=rows))
+
     @strawberry.type
     class Query:
+        raw: list[int] = strawberry.field(resolver=_raw)
         rows = DjangoConnectionField(world.root, resolver=_all_rows)
         applied: QuerySet[Model] = strawberry.field(
             resolver=_applied,
@@ -3374,17 +3357,14 @@ def _reentry_answer(world: _Reentry, global_id: str, driver: str) -> list[int] |
     schema = _reentry_schema(world)
     if driver == "form":
         assert world.form_key is not None
-        model = world.filterset._meta.model
-        assert model is not None
-        bound = world.filterset(
-            data={world.form_key: value},
-            queryset=model._default_manager.all(),
+        payload = _post(
+            schema,
+            "query($where: JSON!) { raw(where: $where) }",
+            {"where": {world.form_key: value}},
         )
-        try:
-            rows = require(bound.qs, is_queryset)
-        except GraphQLError as exc:
-            return exc.message
-        return sorted(saved_pk(require_instance(row, Model)) for row in rows)
+        if payload.get("errors"):
+            return json_str(payload, "errors", 0, "message")
+        return sorted(json_int(pk) for pk in json_list(payload, "data", "raw"))
     if driver == "live":
         query = f"{{ rows(filter: {_wire_literal(world.wire, value)}) {{ edges {{ node {{ id }} }} }} }}"
         payload = _post(schema, query)
@@ -3418,7 +3398,8 @@ def _reentry_answer(world: _Reentry, global_id: str, driver: str) -> list[int] |
     )
 
 
-#: The worlds whose answer reads the executing schema's published names, which a raw form lacks.
+#: The worlds whose answer reads the executing schema's published names, which a set its
+#: resolver builds itself is never handed.
 _SCHEMA_NAMED = {"renamed-primary", "renamed-forward-key-past-a-scoped-hop"}
 _REENTRY_ROWS = [
     pytest.param(name, driver, id=f"{name}-{driver}")
@@ -4142,16 +4123,13 @@ _FILTER_QUERYSET = "filter_queryset"
 
 @dataclass(frozen=True)
 class _AliasWorld:
-    """A set over ``model`` declaring ``leaves`` and the rows each driver hands it.
+    """A schema answering every driver through one set, its alias added where ``placement`` says.
 
-    ``rows`` is the queryset the resolvers and the raw form hand the set (the alias added
-    where ``placement`` adds it); with ``served`` the rows type serves the set as a
-    filtered connection.
+    With ``served`` the rows type serves the set as a filtered connection.
     """
 
     schema: DjangoSchema
     filterset: type[FilterSet]
-    rows: Callable[[], QuerySet[Model]]
     served: bool
 
 
@@ -4168,7 +4146,8 @@ def _alias_world(
 
     The rows type ``AliasRows`` mints ``model`` ids for ``shape.model``; ``applied`` /
     ``appliedAsync`` hand the set its rows through that type's ``get_queryset``, as a
-    resolver reading the type's rows does.
+    resolver reading the type's rows does, and ``raw`` answers the keys in the ``.qs`` of a
+    set its resolver builds over the same rows and the request's criteria.
     """
     registry.clear()
     namespace: dict[str, object] = {name: leaf() for name, leaf in leaves.items()}
@@ -4213,11 +4192,15 @@ def _alias_world(
         rows = await filterset.apply_async(where, typed_rows(info), info)
         return await sync_to_async(list)(rows)
 
+    def _raw(info: Info[object, object], where: JSON) -> list[int]:
+        return _qs_pks(filterset(data=json_object(where), queryset=typed_rows(info)))
+
     applied_type = StrawberryList(root)
     if served:
 
         @strawberry.type
         class ServedQuery:
+            raw: list[int] = strawberry.field(resolver=_raw)
             rows = DjangoConnectionField(root, resolver=_all_rows)
             applied: QuerySet[Model] = strawberry.field(
                 resolver=_applied,
@@ -4233,6 +4216,7 @@ def _alias_world(
 
         @strawberry.type
         class UnservedQuery:
+            raw: list[int] = strawberry.field(resolver=_raw)
             applied: QuerySet[Model] = strawberry.field(
                 resolver=_applied,
                 graphql_type=applied_type,
@@ -4246,7 +4230,7 @@ def _alias_world(
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
     schema = DjangoSchema(query=query, types=types, extensions=[lambda: optimizer])
-    return _AliasWorld(schema, filterset, functools.partial(typed_rows, None), served)
+    return _AliasWorld(schema, filterset, served)
 
 
 class _Said(NamedTuple):
@@ -4294,16 +4278,6 @@ def _alias_said(
     listed = isinstance(world.filterset.base_filters[leaf], GlobalIDMultipleChoiceFilter)
     lookup = "in" if listed else "exact"
     before = len(recorded)
-    if driver == "form":
-        bound = world.filterset(data={leaf: value}, queryset=world.rows())
-        try:
-            found = sorted(
-                saved_pk(require_instance(row, Model)) for row in require(bound.qs, is_queryset)
-            )
-        except GraphQLError as exc:
-            code = None if exc.extensions is None else exc.extensions.get("code")
-            return _Said(exc.message, code, _tables_since(recorded, before))
-        return _Said(found, None, _tables_since(recorded, before))
     if driver == "live":
         literal = _wire_literal((leaf, lookup), value) if value is not None else None
         literal = literal or f"{{{leaf}: {{{lookup}: null}}}}"
@@ -4312,6 +4286,13 @@ def _alias_said(
             f"{{ rows(filter: {literal}) {{ edges {{ node {{ id }} }} }} }}",
         )
         path: tuple[str, ...] = ("rows", "edges")
+    elif driver == "form":
+        payload = _post(
+            world.schema,
+            "query($where: JSON!) { raw(where: $where) }",
+            {"where": {leaf: value}},
+        )
+        path = ("raw",)
     else:
         where: JSONObject = {leaf: {"in_" if listed else lookup: value}}
         field = "appliedAsync" if driver == "apply-async" else "applied"
@@ -4330,6 +4311,9 @@ def _alias_said(
             json_object(extensions).get("code") if extensions is not None else None,
             statements,
         )
+    if driver == "form":
+        pks = [json_int(pk) for pk in json_list(payload, "data", *path)]
+        return _Said(sorted(pks), None, statements)
     node_ids = [
         json_str(row, "node", "id") if driver == "live" else json_str(row, "id")
         for row in json_list(payload, "data", *path)

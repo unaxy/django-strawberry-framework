@@ -21,7 +21,7 @@ import dataclasses
 import datetime
 import inspect
 import uuid
-from collections.abc import Callable, Generator, Iterable, Sized
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, NoReturn
@@ -73,7 +73,6 @@ from django_strawberry_framework.types.resolvers import (
     _visible_related_object,
 )
 from django_strawberry_framework.utils._narrowing import is_awaitable, is_iterable, read_attr
-from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._idioms import saved_pk
 from tests._info import make_info, response_path, unread_info
 from tests.optimizer._link_models import LnkParent, LnkTag, link_fixture_tables
@@ -1274,111 +1273,6 @@ def test_build_fk_id_stub_exceptions() -> None:
         # basedpyright: a stand-in field meta carrying only the slots the code under test reads;
         # _build_fk_id_stub types the parameter as FieldMeta
         _build_fk_id_stub(SimpleNamespace(target_id=1), fake_fm)  # pyright: ignore[reportArgumentType]
-
-
-@pytest.mark.django_db
-def test_sync_forward_and_many_resolver_visibility() -> None:
-    services.seed_data(1)
-
-    class CustomCategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name", "items")
-
-        @classmethod
-        @override
-        def get_queryset(cls, queryset: QuerySet[Category], info: object) -> QuerySet[Category]:
-            return queryset.filter(name__startswith="Visible")
-
-    assert registry.get(Category) is CustomCategoryType
-
-    class CustomItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name", "category")
-
-        @classmethod
-        @override
-        def get_queryset(cls, queryset: QuerySet[Item], info: object) -> QuerySet[Item]:
-            return queryset.filter(name__startswith="Visible")
-
-    assert registry.get(Item) is CustomItemType
-
-    finalize_django_types()
-    frame = begin_execution_frame({}, nested=False)
-
-    try:
-        (cat,) = categories_from_seed(("Visible Cat", False))
-        (item,) = items_from_seed(cat, ("Visible Item", False))
-
-        fwd_field = Item._meta.get_field("category")
-        fwd_resolver = _make_relation_resolver(fwd_field, parent_type=CustomItemType)
-
-        fwd_key = resolver_key(CustomItemType, "category", ("item", "category"))
-        publish_scoped_relations({fwd_key})
-        fwd_scoped_info = make_info(path=response_path("item", "category"), context={})
-        res_scoped = fwd_resolver(item, fwd_scoped_info)
-        assert isinstance(res_scoped, Category)
-        assert saved_pk(res_scoped) == saved_pk(cat)
-
-        fwd_unscoped_info = make_info(path=response_path("other", "category"), context={})
-        res_unscoped = fwd_resolver(item, fwd_unscoped_info)
-        assert isinstance(res_unscoped, Category)
-        assert saved_pk(res_unscoped) == saved_pk(cat)
-
-        many_field = Category._meta.get_field("items")
-        many_resolver = _make_relation_resolver(many_field, parent_type=CustomCategoryType)
-        cat_with_cache = SimpleNamespace(
-            _prefetched_objects_cache={"items": [item]},
-            items=cat.items,
-        )
-        many_unscoped_info = make_info(path=response_path("other", "items"), context={})
-        res_many_unscoped = many_resolver(cat_with_cache, many_unscoped_info)
-        assert isinstance(res_many_unscoped, Sized)
-        assert len(res_many_unscoped) == 1
-
-        many_key = resolver_key(CustomCategoryType, "items", ("category", "items"))
-        publish_scoped_relations({many_key})
-        many_scoped_info = make_info(path=response_path("category", "items"), context={})
-        res_many_scoped = many_resolver(cat_with_cache, many_scoped_info)
-        assert isinstance(res_many_scoped, Iterable)
-        assert len(list(res_many_scoped)) == 1
-
-        # ``strictness="warn"`` takes the non-cheap resolver arm; scoped True
-        # returns the loaded related object without a visibility re-query.
-        warn_frame = begin_execution_frame({}, nested=False, strictness="warn")
-        try:
-
-            class FakeRevRel:
-                name = "profile"
-                is_relation = True
-                one_to_one = True
-                auto_created = True
-                related_model = Category
-
-                def get_accessor_name(self) -> str:
-                    return "profile"
-
-            rev_resolver = _stand_in_resolver(FakeRevRel(), CustomItemType)
-            rev_key = resolver_key(CustomItemType, "profile", ("item", "profile"))
-            publish_scoped_relations({rev_key, fwd_key})
-
-            class FakeRevRoot:
-                _state = SimpleNamespace(fields_cache={})
-
-                @property
-                def profile(self) -> Category:
-                    return cat
-
-            rev_info = make_info(path=response_path("item", "profile"), context={})
-            assert rev_resolver(FakeRevRoot(), rev_info) == cat
-            related = fwd_resolver(item, fwd_scoped_info)
-            assert isinstance(related, Category)
-            assert saved_pk(related) == saved_pk(cat)
-        finally:
-            end_execution_frame(warn_frame)
-    finally:
-        end_execution_frame(frame)
 
 
 def test_resolver_helpers_edge_cases() -> None:

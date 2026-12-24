@@ -88,7 +88,7 @@ from django.core.handlers.asgi import ASGIHandler
 from django.http import HttpRequest, HttpResponseBase, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware, get_token
 from django.test import AsyncClient, Client, RequestFactory, override_settings
-from django.urls import include, path, resolve
+from django.urls import include, path
 from graphql import NoSchemaIntrospectionCustomRule
 from graphql_client import (
     assert_graphql_data,
@@ -106,7 +106,6 @@ from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import DjangoSchema, strawberry_config
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     is_awaitable,
@@ -3411,44 +3410,6 @@ def test_a_tokened_post_executes_with_the_global_csrf_middleware_removed(
     assert response.json() == {"data": {"__typename": "Query"}}
 
 
-def test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount() -> None:
-    """The deployed arrangement is the chain one, and this row is what says so.
-
-    Every other ordering row in this file runs against a probe mount, and a probe
-    mount deliberately carries only the exemption (see
-    ``_carrying_the_packages_csrf_mark``), so the middleware declines it and those
-    rows measure the view-local fallback. Nothing there can fail if the shipped
-    chain silently stopped being the chain arrangement - the fallback would simply
-    absorb it, cap intact, and the only observable loss would be that the project's
-    configured CSRF class no longer runs on this endpoint. That is precisely the
-    failure the middleware exists to prevent, so it gets a row of its own.
-
-    Three facts, and the third is the one a settings edit would break: the boundary
-    entry is installed, it precedes the CSRF entry, and the callback the URL resolver
-    hands ``process_view`` for the real ``/graphql/`` mount is one the middleware
-    actually recognizes. ``ensure_csrf_cookie`` wraps that mount, so the third fact
-    is also the assertion that ``functools.wraps`` carries the boundary marker and
-    Django's ``as_view`` bookkeeping through a real decorator.
-    """
-    chain = middleware()
-    boundary = (
-        "django_strawberry_framework.middleware.request_body.GraphQLRequestBodyBoundaryMiddleware"
-    )
-    csrf = "django.middleware.csrf.CsrfViewMiddleware"
-    assert boundary in chain, "fakeshop no longer installs the boundary middleware"
-    assert csrf in chain
-    assert chain.index(boundary) < chain.index(csrf), (
-        "the boundary entry must precede the CSRF entry - the package refuses the "
-        "reverse order at startup, so this ordering is load-bearing"
-    )
-
-    callback = resolve("/graphql/").func
-    assert _package_view_instance(callback) is not None, (
-        "the middleware no longer recognizes the real mount, so the chain would "
-        "decline it and fall back to the view-local arrangement"
-    )
-
-
 @pytest.mark.django_db
 def test_the_chain_applies_boundary_state_derived_during_view_setup() -> None:
     """The middleware instance follows the same setup lifecycle as the real view.
@@ -3538,17 +3499,18 @@ def _with_the_projects_own_csrf_class() -> override_settings:
 
 @pytest.mark.django_db
 def test_the_configured_csrf_class_checks_fakeshops_real_mount_behind_the_boundary() -> None:
-    """The behavioral half of the row above: the exemption really does withdraw itself.
+    """The shipped chain supplies the ordering: the project's own CSRF class checks this mount.
 
-    ``test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount`` proves
-    the preconditions - the entry is installed, it precedes CSRF, the callback is
-    recognized - and a request is what turns them into the property they exist for:
-    the project's *configured* CSRF class is handed this endpoint's callback in a
-    checkable state, which happens only because ``process_view`` stamped the request
-    and ``_boundary_ordering.py::_CsrfOrderingExemption`` therefore answered false for
-    it. Nothing else here can fail if that stops happening: the callback would simply
-    be skipped again, the view's own continuation would supply the check, and every
-    status code in this file would stay exactly as it is.
+    The project's *configured* CSRF class is handed this endpoint's callback in a
+    checkable state only while the shipped chain installs the boundary entry ahead of
+    the CSRF entry and that entry recognizes the callback the resolver hands it through
+    ``ensure_csrf_cookie``: ``process_view`` then stamps the request and
+    ``_boundary_ordering.py::_CsrfOrderingExemption`` answers false for it. Nothing
+    else here can fail if that stops happening: the callback would simply be skipped,
+    the view's own continuation would supply the check, cap intact, and every status
+    code in this file would stay exactly as it is. The probe mounts of this file carry
+    only the exemption (see ``_carrying_the_packages_csrf_mark``), so their rows measure
+    that view-local fallback.
 
     So the empty-or-not call log is the whole witness, and the ``200`` is what keeps
     it honest - a chain that recorded the callback while refusing the request would

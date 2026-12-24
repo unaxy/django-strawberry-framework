@@ -118,6 +118,7 @@ from graphql_client import (
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
+from strawberry.scalars import JSON
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -1033,8 +1034,12 @@ def _ticket_filterset(child: type[FilterSet]) -> type[FilterSet]:
     )
 
 
-def _desk_ticket_schema(child: type[FilterSet]) -> tuple[DjangoSchema, type[FilterSet]]:
-    """A ``RepairTicket`` connection (``rows``) filtered by ``_ticket_filterset(child)``."""
+def _desk_ticket_schema(child: type[FilterSet]) -> DjangoSchema:
+    """A ``RepairTicket`` connection (``rows``) filtered by ``_ticket_filterset(child)``.
+
+    ``raw(where:)`` answers the ``.qs`` of that set, which its resolver builds over the
+    request's criteria.
+    """
     model_strategy = {"globalid_strategy": "model"}
     make_django_type(
         "TicketFaultNode",
@@ -1063,6 +1068,10 @@ def _desk_ticket_schema(child: type[FilterSet]) -> tuple[DjangoSchema, type[Filt
         meta_extra={**model_strategy, "filterset_class": tickets},
     )
     finalize_django_types()
+
+    def _raw(where: JSON) -> QuerySet[models.RepairTicket]:
+        return tickets(json_object(where), models.RepairTicket.objects.order_by("code")).qs
+
     query = strawberry.type(
         type(
             "Query",
@@ -1072,10 +1081,11 @@ def _desk_ticket_schema(child: type[FilterSet]) -> tuple[DjangoSchema, type[Filt
                     "rows": _connection_type_for(ticket, ticket.__django_strawberry_definition__),
                 },
                 "rows": DjangoConnectionField(ticket),
+                "raw": strawberry.field(resolver=_raw, graphql_type=list[ticket]),
             },
         ),
     )
-    return DjangoSchema(query=query, error_policy={"enabled": False}), tickets
+    return DjangoSchema(query=query, error_policy={"enabled": False})
 
 
 def _ticket_rows(*codes: str) -> JSONObject:
@@ -1152,7 +1162,7 @@ def test_ticket_keys_into_a_desk_set_read_the_desk_rows(
     the filter as generated and overridden at class level alike.
     """
     gids = _seed_desk_tickets()
-    schema, _tickets = _desk_ticket_schema(
+    schema = _desk_ticket_schema(
         _desk_child_filterset(child_model, overridden=overridden),
     )
     sent = value.format(fault=f'"{gids["fault"]}"', kiosk=f'"{gids["kiosk"]}"')
@@ -1199,7 +1209,7 @@ def test_a_flat_copy_of_a_descendant_column_keeps_the_input_its_declaration_type
     windows. The nested spelling is typed from the column itself (``Int``).
     """
     _seed_desk_tickets()
-    schema, _tickets = _desk_ticket_schema(
+    schema = _desk_ticket_schema(
         _desk_child_filterset(models.SelfServeDesk, overridden=False),
     )
     bag = "{ inputFields { name type { name } } }"
@@ -1224,10 +1234,10 @@ def test_a_flat_copy_of_a_descendant_column_keeps_the_input_its_declaration_type
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("data", "codes"),
+    ("where", "codes"),
     [
         (
-            {},
+            "{}",
             [
                 "t-ld",
                 "t-pv",
@@ -1235,12 +1245,12 @@ def test_a_flat_copy_of_a_descendant_column_keeps_the_input_its_declaration_type
                 "t-ss2",
             ],
         ),
-        ({"code": "t-ss"}, ["t-ss"]),
+        ('{code: "t-ss"}', ["t-ss"]),
     ],
     ids=["empty", "own-key"],
 )
 def test_a_set_over_an_overridden_descendant_branch_filters_as_a_plain_filterset(
-    data: dict[str, str],
+    where: str,
     codes: list[str],
 ) -> None:
     """django-filter's ``FilterSet(data, queryset).qs`` builds over a descendant branch.
@@ -1250,13 +1260,11 @@ def test_a_set_over_an_overridden_descendant_branch_filters_as_a_plain_filterset
     rows for every request, one sending no key included.
     """
     _seed_desk_tickets()
-    _schema, tickets = _desk_ticket_schema(
-        _desk_child_filterset(models.SelfServeDesk, overridden=True),
-    )
+    schema = _desk_ticket_schema(_desk_child_filterset(models.SelfServeDesk, overridden=True))
 
-    rows = tickets(data, models.RepairTicket.objects.all()).qs
+    payload = _branch_reads(schema, f"{{ raw(where: {where}) {{ code }} }}", "sync")
 
-    assert sorted(rows.values_list("code", flat=True)) == codes
+    assert payload == {"data": {"raw": [{"code": code} for code in codes]}}, payload
 
 
 @pytest.mark.django_db

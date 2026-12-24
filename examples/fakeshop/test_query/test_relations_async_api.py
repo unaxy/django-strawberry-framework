@@ -58,7 +58,7 @@ supplies its own ``AsyncDjangoGraphQLView`` mount over the app's registered
 types rather than inventing throwaway ones.
 
 The hooked single-valued cases read a forward key and a reverse one-to-one whose local
-target types hide a row, planned and unplanned: an unplanned row is loaded and then
+target types hide a row, planned and unplanned, on both executors: an unplanned row is loaded and then
 re-read through the hook, a planned one is served from its ``Prefetch`` with no second
 read, and ``strictness="warn"`` reports the unplanned loads alone.
 
@@ -737,11 +737,23 @@ def _seed_hooked_venues() -> None:
     _ = models.Venue.objects.create(name="Bare")
 
 
-def _hooked_venue_schema(strictness: str | None, *, planned: bool) -> DjangoSchema:
+def _listed_venues(_root: object, _info: object) -> list[models.Venue]:
+    return list(models.Venue.objects.order_by("pk"))
+
+
+async def _listed_venues_async(_root: object, _info: object) -> list[models.Venue]:
+    return await sync_to_async(list)(models.Venue.objects.order_by("pk"))
+
+
+def _planned_venues(_root: object, _info: object) -> QuerySet[models.Venue]:
+    return models.Venue.objects.order_by("pk")
+
+
+def _hooked_venue_schema(strictness: str | None, resolver: Callable[..., object]) -> DjangoSchema:
     """Venues whose ``lead_ticket`` and ``venuebadge`` types each hide the ``Hidden`` code.
 
-    ``planned`` hands the venues back as a queryset the optimizer plans, else as a list it
-    cannot; ``strictness=None`` installs no optimizer.
+    The optimizer plans the queryset ``_planned_venues`` hands back and cannot plan a list;
+    ``strictness=None`` installs no optimizer.
     """
     ticket_type = _local_type("HookedTicketType", models.RepairTicket, "code", "sync-hook")
     assert registry.get(models.RepairTicket) is ticket_type
@@ -753,18 +765,9 @@ def _hooked_venue_schema(strictness: str | None, *, planned: bool) -> DjangoSche
             model = models.Venue
             fields = ("name", "lead_ticket", "venuebadge")
 
-    def queryset_root(_root: object, _info: object) -> QuerySet[models.Venue]:
-        return models.Venue.objects.order_by("pk")
-
-    async def list_root(_root: object, _info: object) -> list[models.Venue]:
-        return await sync_to_async(list)(models.Venue.objects.order_by("pk"))
-
     @strawberry.type
     class Query:
-        venues: list[HookedVenueType] = DjangoListField(
-            HookedVenueType,
-            resolver=queryset_root if planned else list_root,
-        )
+        venues: list[HookedVenueType] = DjangoListField(HookedVenueType, resolver=resolver)
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension(strictness=strictness or "off")
@@ -777,13 +780,14 @@ def _hooked_venue_schema(strictness: str | None, *, planned: bool) -> DjangoSche
 
 
 def _post_hooked_venues(
+    post: Callable[[strawberry.Schema, str], JSONObject],
     schema: DjangoSchema,
     field: str,
     caplog: pytest.LogCaptureFixture,
 ) -> tuple[JSONObject, list[str]]:
-    """Read ``field`` of every venue on the async view: the payload and the N+1 warnings."""
+    """Read ``field`` of every venue through ``post``: the payload and the N+1 warnings."""
     with caplog.at_level("WARNING", logger="django_strawberry_framework"):
-        payload = async_to_sync(_post_async)(schema, f"{{ venues {{ name {field} {{ code }} }} }}")
+        payload = post(schema, f"{{ venues {{ name {field} {{ code }} }} }}")
     return payload, [message for message in caplog.messages if message.startswith("Potential N+1")]
 
 
@@ -800,6 +804,13 @@ def _hooked_venues_data(field: str) -> JSONObject:
     }
 
 
+#: How each executor posts, and its list root the optimizer cannot plan.
+_UNPLANNED_EXECUTORS = [
+    pytest.param(_MOUNT.payload, _listed_venues, id="sync"),
+    pytest.param(async_to_sync(_post_async), _listed_venues_async, id="async"),
+]
+
+
 @pytest.mark.parametrize(
     ("field", "table", "reads"),
     [
@@ -810,9 +821,12 @@ def _hooked_venues_data(field: str) -> JSONObject:
     ],
 )
 @pytest.mark.parametrize("strictness", [None, "off", "warn"], ids=["unoptimized", "off", "warn"])
+@pytest.mark.parametrize(("post", "resolver"), _UNPLANNED_EXECUTORS)
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
-def test_async_unplanned_single_relation_is_loaded_then_rechecked_through_its_hook_over_http(
+def test_unplanned_single_relation_is_loaded_then_rechecked_through_its_hook_over_http(
+    post: Callable[[strawberry.Schema, str], JSONObject],
+    resolver: Callable[..., object],
     field: str,
     table: str,
     reads: int,
@@ -820,15 +834,16 @@ def test_async_unplanned_single_relation_is_loaded_then_rechecked_through_its_ho
     record_compiled_sql: RecordCompiledSql,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """With no plan, a row loads off the event loop and is re-read through its target's hook.
+    """With no plan, a row loads and is re-read through its target's hook.
 
-    ``"warn"`` changes neither the rows nor the reads.
+    The async executor loads it off the event loop, at the same reads. ``"warn"`` changes
+    neither the rows nor the reads.
     """
     _seed_hooked_venues()
-    schema = _hooked_venue_schema(strictness, planned=False)
+    schema = _hooked_venue_schema(strictness, resolver)
     recorded = record_compiled_sql()
 
-    payload, _warnings = _post_hooked_venues(schema, field, caplog)
+    payload, _warnings = _post_hooked_venues(post, schema, field, caplog)
 
     assert payload == _hooked_venues_data(field)
     assert table_reads(recorded, table) == {table: reads}, recorded
@@ -841,9 +856,12 @@ def test_async_unplanned_single_relation_is_loaded_then_rechecked_through_its_ho
         pytest.param("venuebadge", ["Potential N+1 on venuebadge"] * 3, id="reverse-one-to-one"),
     ],
 )
+@pytest.mark.parametrize(("post", "resolver"), _UNPLANNED_EXECUTORS)
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
-def test_async_strictness_warn_reports_each_unplanned_single_relation_load_over_http(
+def test_strictness_warn_reports_each_unplanned_single_relation_load_over_http(
+    post: Callable[[strawberry.Schema, str], JSONObject],
+    resolver: Callable[..., object],
     field: str,
     warnings: list[str],
     caplog: pytest.LogCaptureFixture,
@@ -852,7 +870,8 @@ def test_async_strictness_warn_reports_each_unplanned_single_relation_load_over_
     _seed_hooked_venues()
 
     payload, reported = _post_hooked_venues(
-        _hooked_venue_schema("warn", planned=False),
+        post,
+        _hooked_venue_schema("warn", resolver),
         field,
         caplog,
     )
@@ -869,9 +888,17 @@ def test_async_strictness_warn_reports_each_unplanned_single_relation_load_over_
     ],
 )
 @pytest.mark.parametrize("strictness", ["off", "warn"])
+@pytest.mark.parametrize(
+    "post",
+    [
+        pytest.param(_MOUNT.payload, id="sync"),
+        pytest.param(async_to_sync(_post_async), id="async"),
+    ],
+)
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db(transaction=True)
-def test_async_planned_single_relation_is_served_from_its_hooked_prefetch_over_http(
+def test_planned_single_relation_is_served_from_its_hooked_prefetch_over_http(
+    post: Callable[[strawberry.Schema, str], JSONObject],
     field: str,
     table: str,
     strictness: str,
@@ -880,10 +907,10 @@ def test_async_planned_single_relation_is_served_from_its_hooked_prefetch_over_h
 ) -> None:
     """A planned relation is one statement through the hook, never re-read and never reported."""
     _seed_hooked_venues()
-    schema = _hooked_venue_schema(strictness, planned=True)
+    schema = _hooked_venue_schema(strictness, _planned_venues)
     recorded = record_compiled_sql()
 
-    payload, warnings = _post_hooked_venues(schema, field, caplog)
+    payload, warnings = _post_hooked_venues(post, schema, field, caplog)
 
     assert payload == _hooked_venues_data(field)
     assert table_reads(recorded, table) == {table: 1}, recorded

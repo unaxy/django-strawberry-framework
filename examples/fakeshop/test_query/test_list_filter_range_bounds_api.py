@@ -844,7 +844,10 @@ def _raw_keys(kind: str, bounds: dict[str, str]) -> dict[str, str]:
 
 
 def _unserved_answer(selected: type[FilterSet], data: dict[str, str]) -> JSONObject:
-    """Construct ``selected`` (no type serves it) on ``data`` over HTTP: its labels or refusal."""
+    """Construct ``selected`` (no type serves it) on ``data`` over HTTP.
+
+    Answers its labels, the refusal of its construction, or the error Django raises for its rows.
+    """
     source = selected._meta.model
     assert source is not None
 
@@ -854,7 +857,10 @@ def _unserved_answer(selected: type[FilterSet], data: dict[str, str]) -> JSONObj
             filterset = selected(data=data, queryset=source._default_manager.all())
         except ConfigurationError as error:
             return {"refused": str(error)}
-        return {"rows": _comparison_labels(filterset.qs)}
+        try:
+            return {"rows": _comparison_labels(filterset.qs)}
+        except FieldError as error:
+            return {"raised": str(error)}
 
     @strawberry.type
     class Query:
@@ -1077,8 +1083,8 @@ def _override_aliased_parent_set() -> type[FilterSet]:
     )
 
 
-def _override_aliased_range(shape: str) -> FilterSet:
-    """Bind ``shape``'s raw bounds, as parent keys, to the override-aliased ``par`` range set."""
+def _override_aliased_answer(shape: str) -> JSONObject:
+    """Post ``shape``'s raw bounds, as parent keys, to the override-aliased ``par`` range set."""
     _seed_parented()
     keys = [
         saved_pk(row.pk)
@@ -1088,10 +1094,7 @@ def _override_aliased_range(shape: str) -> FilterSet:
     data = {
         key: str(keys[int(bound) // 10 - 1]) for key, bound in _raw_keys("package", raw).items()
     }
-    return _override_aliased_parent_set()(
-        data=data,
-        queryset=scalars.ScalarSpecimen.objects.all(),
-    )
+    return _unserved_answer(_override_aliased_parent_set(), data)
 
 
 @pytest.mark.django_db
@@ -1104,8 +1107,7 @@ def test_range_filter_over_an_override_aliased_relation_compares_the_relation(sh
     the relation itself. Two bounds are
     ``test_range_filter_over_an_override_aliased_relation_refuses_two_bounds_as_a_relation_range``.
     """
-    filterset = _override_aliased_range(shape)
-    assert _comparison_labels(filterset.qs) == _RANGE_SHAPES[shape][2]
+    assert _override_aliased_answer(shape) == {"rows": _RANGE_SHAPES[shape][2]}
 
 
 @pytest.mark.django_db
@@ -1116,9 +1118,9 @@ def test_range_filter_over_an_override_aliased_relation_refuses_two_bounds_as_a_
 
     This is the documented limit of a path only that override holds.
     """
-    filterset = _override_aliased_range("two-bounds")
-    with pytest.raises(FieldError, match="Unsupported lookup 'range'"):
-        _ = list(filterset.qs)
+    assert _override_aliased_answer("two-bounds") == {
+        "raised": "Unsupported lookup 'range' for ForeignKey or join on the field not permitted.",
+    }
 
 
 @pytest.mark.django_db

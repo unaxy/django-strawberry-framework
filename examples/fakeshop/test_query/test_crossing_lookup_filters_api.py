@@ -321,11 +321,13 @@ def _post(
 
 def _filter_type(schema: DjangoSchema, root: str) -> str:
     """Return the name of the ``filter`` argument's input type on the ``root`` connection."""
-    result = schema.execute_sync(
+    payload = _post(
+        schema,
         "{ __schema { queryType { fields { name args { name type { name } } } } } }",
+        {},
+        Client(),
     )
-    assert result.errors is None, result.errors
-    fields = json_list({"data": result.data}, "data", "__schema", "queryType", "fields")
+    fields = json_list(payload, "data", "__schema", "queryType", "fields")
     field = next(item for item in fields if json_str(item, "name") == root)
     argument = next(
         item for item in json_list(field, "args") if json_str(item, "name") == "filter"
@@ -335,13 +337,14 @@ def _filter_type(schema: DjangoSchema, root: str) -> str:
 
 def _input_fields(schema: DjangoSchema, type_name: str) -> dict[str, JSONObject]:
     """Return each field of input type ``type_name`` by name, its type unwrapped two levels."""
-    result = schema.execute_sync(
+    payload = _post(
+        schema,
         "query($name: String!) { __type(name: $name) { inputFields { name type { kind name "
         "ofType { kind name ofType { kind name } } } } } }",
-        variable_values={"name": type_name},
+        {"name": type_name},
+        Client(),
     )
-    assert result.errors is None, result.errors
-    fields = json_list({"data": result.data}, "data", "__type", "inputFields")
+    fields = json_list(payload, "data", "__type", "inputFields")
     return {json_str(item, "name"): json_object(item, "type") for item in fields}
 
 
@@ -374,14 +377,17 @@ def test_the_crossing_input_keeps_its_token_typed_as_the_crossed_column() -> Non
     crossing = _input_fields(schema, json_str(fields["shelfTiers"], "name"))
     control = _input_fields(schema, json_str(fields["controlTiers"], "name"))
 
-    assert list(crossing) == ["tierIn"]
-    assert crossing["tierIn"] == control["in"]
-    assert json_str(crossing["tierIn"], "ofType", "ofType", "name") == json_str(
-        control["in"],
-        "ofType",
-        "ofType",
-        "name",
-    )
+    tiers = {
+        "kind": "LIST",
+        "name": None,
+        "ofType": {
+            "kind": "NON_NULL",
+            "name": None,
+            "ofType": {"kind": "ENUM", "name": "VisibleBranchTierEnum"},
+        },
+    }
+    assert crossing == {"tierIn": tiers}
+    assert control == {"in": tiers}
 
 
 # The crossing ``shelfTiers`` key spells its membership ``tierIn``; the control ``in``.

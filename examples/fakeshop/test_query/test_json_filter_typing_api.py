@@ -21,7 +21,7 @@ from django import forms
 from django.db.models import QuerySet
 from django.utils import timezone
 from django_filters import BaseInFilter, Filter, NumberFilter, TypedMultipleChoiceFilter
-from graphql_client import JSONObject, SchemaMount, graphql_payload
+from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
 from strawberry import relay
 from strawberry.types import Info
 from typing_extensions import override
@@ -239,22 +239,32 @@ def _expected(
     return {"data": {"rows": {"edges": edges}}}
 
 
+def _scalar(name: str) -> JSONObject:
+    return {"kind": "SCALAR", "name": name, "ofType": None}
+
+
+def _list_of(name: str) -> JSONObject:
+    member = {"kind": "SCALAR", "name": name}
+    return {"kind": "LIST", "name": None, "ofType": {"kind": "NON_NULL", "ofType": member}}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("python_path", "type_name"),
+    ("key", "lookup", "published"),
     [
-        pytest.param(("int_n", "exact"), "Int", id="consumer-integer-on-a-key"),
-        pytest.param(("ints_n", "in_"), "Int", id="consumer-integer-csv-member"),
-        pytest.param(("own_number", "exact"), "Decimal", id="decimal-method"),
-        pytest.param(("own_json", "exact"), "JSON", id="json-document-method"),
-        pytest.param(("iso_day", "exact"), "Date", id="date-validated-iso-text"),
-        pytest.param(("iso_days", "in_"), "Date", id="date-validated-iso-text-csv-member"),
-        pytest.param(("letters", "exact"), "String", id="tuple-coerced-choice"),
+        pytest.param("intN", "exact", _scalar("Int"), id="consumer-integer-on-a-key"),
+        pytest.param("intsN", "in", _list_of("Int"), id="consumer-integer-csv-member"),
+        pytest.param("ownNumber", "exact", _scalar("Decimal"), id="decimal-method"),
+        pytest.param("ownJson", "exact", _scalar("JSON"), id="json-document-method"),
+        pytest.param("isoDay", "exact", _scalar("Date"), id="date-validated-iso-text"),
+        pytest.param("isoDays", "in", _list_of("Date"), id="date-validated-iso-text-csv-member"),
+        pytest.param("letters", "exact", _list_of("String"), id="tuple-coerced-choice"),
     ],
 )
 def test_a_consumer_json_filter_publishes_the_scalar_its_own_form_cleans(
-    python_path: tuple[str, str],
-    type_name: str,
+    key: str,
+    lookup: str,
+    published: JSONObject,
 ) -> None:
     """The JSON column converts nothing, so a consumer form's kind is the published one.
 
@@ -266,7 +276,18 @@ def test_a_consumer_json_filter_publishes_the_scalar_its_own_form_cleans(
     ISO text and the other a ``tuple``, both kinds ``json.dumps`` encodes.
     """
     schema, _row_type = _holder()
-    assert leaf_type_name(schema, python_path) == type_name
+
+    payload = _MOUNT.payload(
+        schema,
+        "query($name: String!) { __type(name: $name) { inputFields { name type { inputFields { "
+        "name type { kind name ofType { kind ofType { kind name } } } } } } } }",
+        {"name": rows_filter_input(schema).name},
+    )
+
+    fields = json_list(payload, "data", "__type", "inputFields")
+    assert [field for field in fields if json_str(field, "name") == key] == [
+        {"name": key, "type": {"inputFields": [{"name": lookup, "type": published}]}},
+    ], payload
 
 
 @pytest.mark.django_db

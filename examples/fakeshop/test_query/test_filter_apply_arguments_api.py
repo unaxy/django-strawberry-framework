@@ -10285,7 +10285,7 @@ def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
         ),
     ],
 )
-def test_a_raw_postclean_form_error_leaves_the_rows_django_filter_leaves(
+def test_a_raw_postclean_form_error_omits_the_created_leaf_and_keeps_safe_siblings(
     insertion: str,
     scenario: str,
     expected: JSONObject,
@@ -10294,7 +10294,11 @@ def test_a_raw_postclean_form_error_leaves_the_rows_django_filter_leaves(
     owner_events: list[str],
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """A raw set's ``.qs`` filters by the valid fields alone once its one form holds an error."""
+    """Under a form error a raw ``.qs`` drops the leaf ``clean`` created and keeps ``code``.
+
+    A created value the database cannot bind is the error. An ordinary error on ``code``
+    leaves the created value unasked, its hook unrun, so neither leaf narrows the rows.
+    """
     payload, recorded, world = _postclean_owner(
         "raw",
         insertion,
