@@ -494,7 +494,7 @@ async def test_async_login_bracket_logs_out_when_the_block_raises(
 
 
 @pytest.fixture
-def upload_superuser() -> User:
+def upload_staff_user() -> User:
     """Grant the seeded staff user the explicit media creation permission for the async upload."""
     create_users(1)
     user = User.objects.get(username="staff_1")
@@ -506,7 +506,7 @@ def upload_superuser() -> User:
 
 @pytest.mark.django_db(transaction=True)
 async def test_async_multipart_upload_creates_media_specimen(
-    upload_superuser: User,
+    upload_staff_user: User,
     tmp_path: Path,
 ) -> None:
     """Nested file placeholders and operation selection create and return both saved uploads."""
@@ -521,7 +521,7 @@ async def test_async_multipart_upload_creates_media_specimen(
     }
     client = AsyncTestClient()
     with override_settings(MEDIA_ROOT=str(tmp_path)):
-        async with client.login(upload_superuser):
+        async with client.login(upload_staff_user):
             res = await client.query(
                 _CREATE_MEDIA,
                 variables=variables,

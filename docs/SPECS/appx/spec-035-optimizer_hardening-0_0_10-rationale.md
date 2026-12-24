@@ -27,7 +27,7 @@ The audit produced a 36-capability inventory; the card scopes three guards and p
 
 ### Alternatives considered (and rejected)
 
-**fold the cheap deferred findings (e.g. the `disabled()` contextvar) into this card.** Rejected: grafting "while I'm here" extras is the scope-creep [`START.md`][start] warns against, and each deferred finding has its own design surface — the same reasoning that, in reverse, takes G3 out of the card: it needs a whole abstract-entry design surface of its own.
+- **Fold the cheap deferred findings (e.g. the `disabled()` contextvar) into this card.** Rejected: grafting "while I'm here" extras is the scope-creep [`START.md`][start] warns against, and each deferred finding has its own design surface — the same reasoning that, in reverse, takes G3 out of the card: it needs a whole abstract-entry design surface of its own.
 
 ## Decision 3 — G1 — evaluated-queryset guard: `_result_cache` early-return in `_optimize`
 
@@ -68,7 +68,8 @@ Elision's correctness precondition is "the FK column is loaded on the parent row
 
 ### Alternatives considered (and rejected)
 
-**disable elision entirely under non-`QUERY` ops.** Rejected: it does not address the real hazard (a row the plan did not project, which the operation type does not decide) and trades a correct single-query elision for an unnecessary join on every fully-loaded mutation row. **Drop all elisions after diffing whenever the consumer applied `.only()`.** Rejected as insufficient on its own: the elision branch recorded no `select_related` fallback, so merely dropping the elision still leaves the relation needing a resolve path — the resolver-time loaded-check is what makes the fallback honest.
+- **Disable elision entirely under non-`QUERY` operations.** Rejected: it does not address the real hazard (a row the plan did not project, which the operation type does not decide) and trades a correct single-query elision for an unnecessary join on every fully-loaded mutation row.
+- **Drop all elisions after diffing whenever the consumer applied `.only()`.** Rejected as insufficient on its own: the elision branch recorded no `select_related` fallback, so merely dropping the elision still leaves the relation needing a resolve path — the resolver-time loaded-check is what makes the fallback honest.
 
 ## Decision 6 — G3 — registry-only fragment type-condition narrowing
 
@@ -97,7 +98,7 @@ The package's plan cache stores one plan per key, which holds `(document, target
 
 ### Alternatives considered (and rejected)
 
-**adopt upstream's per-concrete-type re-walk for completeness.** Rejected: it fights the package's cache contract and B7 advantage for a correctness outcome the narrowing already achieves; the card is explicit ("we narrow, we do not multi-plan").
+- **Adopt upstream's per-concrete-type re-walk for completeness.** Rejected: it fights the package's cache contract and B7 advantage for a correctness outcome the narrowing already achieves; the card is explicit ("we narrow, we do not multi-plan").
 
 ## Decision 8 — Module and test locations: no new module; G1 + G2 in `tests/optimizer/`, G3 tests deferred
 
@@ -122,7 +123,7 @@ The same shape as [`spec-034`][spec-034] Decision 13 and [`spec-033`][spec-033] 
 
 ### Alternatives considered (and rejected)
 
-**bump in Slice 4 since this card may land last of the two.** Rejected: landing order between `034` and `035` is a maintainer scheduling fact, not a spec fact; the cut is a maintainer release act with its own checklist regardless of which card's PR merges last.
+- **Bump in Slice 4, since this card may land last of the two.** Rejected: landing order between `034` and `035` is a maintainer scheduling fact, not a spec fact; the cut is a maintainer release act with its own checklist regardless of which card's PR merges last.
 
 ## Risks and open questions
 
@@ -167,11 +168,8 @@ Each item names the shipped (or, for G3, designed) answer and the fallback if it
 [build-md]: ../../builder/BUILD.md
 
 <!-- django_strawberry_framework/ -->
-[nested-planner]: ../../../django_strawberry_framework/optimizer/nested_planner.py
-[plans]: ../../../django_strawberry_framework/optimizer/plans.py
 [selections]: ../../../django_strawberry_framework/optimizer/selections.py
 [types-base]: ../../../django_strawberry_framework/types/base.py
-[walker]: ../../../django_strawberry_framework/optimizer/walker.py
 
 <!-- tests/ -->
 

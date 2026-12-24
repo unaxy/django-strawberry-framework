@@ -1,8 +1,8 @@
 """Shared soft-dependency absence simulation for the optional-import guards.
 
 One home for the ``sys.modules`` eviction + two-sided restore + ``None``-sentinel
-discipline that the DRF, channels, and debug-toolbar soft-dependency suites each
-hand-rolled. All three guards reach their optional dependency through
+discipline that the DRF, channels, debug-toolbar and cryptography soft-dependency
+suites share. All four guards reach their optional dependency through
 ``django_strawberry_framework/utils/imports.py::require_optional_module`` (an
 ``importlib.import_module`` call), so a ``sys.modules[name] = None`` entry raises
 ``ImportError`` for each, which the guard re-raises as its install hint.

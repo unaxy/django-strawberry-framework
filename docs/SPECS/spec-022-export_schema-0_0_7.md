@@ -653,9 +653,8 @@ The card is complete when all of the following are true:
 [tree]: ../TREE.md
 
 <!-- docs/SPECS/ -->
-[rationale]: appx/spec-022-export_schema-0_0_7-rationale.md
-[rationale-d1]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-1--module-location--no-public-export
 [rationale-d10]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-10--live-coverage-belongs-in-examplesfakeshoptests-not-test_query
+[rationale-d1]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-1--module-location--no-public-export
 [rationale-d2]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-2--command-class-shape
 [rationale-d3]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-3--symbol-resolution-through-the-shared-_imports-command-helper
 [rationale-d4]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-4--sdl-output-via-strawberryprinterprint_schema
@@ -665,6 +664,7 @@ The card is complete when all of the following are true:
 [rationale-d8]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-8--tests-go-through-call_command-not-direct-handle
 [rationale-d9]: appx/spec-022-export_schema-0_0_7-rationale.md#decision-9--joint-007-cut
 [rationale-test-plan]: appx/spec-022-export_schema-0_0_7-rationale.md#the--test-plan-section
+[rationale]: appx/spec-022-export_schema-0_0_7-rationale.md
 [spec-020-decision-10--joint-007-cut]: spec-020-list_field-0_0_7.md#decision-10--joint-007-cut
 [spec-020]: spec-020-list_field-0_0_7.md
 [spec-021-decision-3--no-public-export]: spec-021-apps-0_0_7.md#decision-3--no-public-export

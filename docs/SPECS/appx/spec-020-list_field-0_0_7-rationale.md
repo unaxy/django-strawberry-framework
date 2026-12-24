@@ -134,8 +134,8 @@ Generated relation many-side resolvers are shipped and tested, so rebuilding the
 [glossary-djangolistfield]: ../../GLOSSARY.md#djangolistfield
 
 <!-- docs/SPECS/ -->
-[spec-020-d1]: ../spec-020-list_field-0_0_7.md#decision-1--module-location-mechanism--public-export
 [spec-020-d10]: ../spec-020-list_field-0_0_7.md#decision-10--joint-007-cut
+[spec-020-d1]: ../spec-020-list_field-0_0_7.md#decision-1--module-location-mechanism--public-export
 [spec-020-d2]: ../spec-020-list_field-0_0_7.md#decision-2--default-resolver-shape
 [spec-020-d3]: ../spec-020-list_field-0_0_7.md#decision-3--get_queryset-and-async-symmetry
 [spec-020-d4]: ../spec-020-list_field-0_0_7.md#decision-4--optimizer-cooperation

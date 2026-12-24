@@ -267,12 +267,12 @@ framework sets `data`, and on update `instance` and `partial=True`, over whateve
 `get_serializer_kwargs` returned; a create hook returning `instance` or `partial` is outside
 the hook's contract.
 
-- **The alias guard performs no read/write classification.** A lexical test is bypassable
-  (leading SQL comments, `EXPLAIN ANALYZE`, write-capable functions called through
-  `SELECT`), so `utils/write_transaction.py::pipeline_alias_guard` rejects every statement
-  on a non-pinned connection before it executes, and the authorization phase's exception
-  is contained by a **database-enforced** read-only transaction rather than by inspecting
-  SQL. Post-hoc detection cannot roll back a write that already escaped.
+**The alias guard performs no read/write classification.** A lexical test is bypassable
+(leading SQL comments, `EXPLAIN ANALYZE`, write-capable functions called through
+`SELECT`), so `utils/write_transaction.py::pipeline_alias_guard` rejects every statement
+on a non-pinned connection before it executes, and the authorization phase's exception
+is contained by a **database-enforced** read-only transaction rather than by inspecting
+SQL. Post-hoc detection cannot roll back a write that already escaped.
 
 The save runs in its own savepoint and maps `DRFValidationError`, Django
 `ValidationError` and `IntegrityError` to the envelope outside that atomic block: the

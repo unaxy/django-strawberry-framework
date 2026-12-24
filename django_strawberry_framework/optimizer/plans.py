@@ -4,7 +4,7 @@ The plan is a simple data class carrying optimization directives and metadata:
 
 - ``select_related``: forward FK / OneToOne joins that collapse into the
   parent query via ``QuerySet.select_related(*names)``.
-- ``prefetch_related``: many-side relations (reverse FK, M2M) and
+- ``prefetch_related``: many-side relations (reverse FK, M2M, GenericRelation) and
   visibility-downgraded forward rels, usually expressed as
   ``django.db.models.Prefetch`` objects. Consumed by
   ``QuerySet.prefetch_related(*lookups)``.
@@ -24,6 +24,10 @@ The plan is a simple data class carrying optimization directives and metadata:
 - ``prefetch_path_seals``: for each planned prefetch whose target type declares
   ``get_queryset``, how a consumer queryset seeded on that path is scoped by the
   hook (``PrefetchSeal``).
+- ``hinted_below``: the planned prefetch paths a consumer hint continues below its
+  relation, which run after the plan's own.
+- ``planned_windows`` / ``window_fetches``: for each planned connection window, the
+  bounds and cursor vocabulary it was fetched under, and the fetches planned for it.
 - ``finalized_*`` metadata: immutable membership sets computed during
   ``finalize()`` so context publishing can reuse cache-hit metadata without
   rebuilding sets or lookup paths.

@@ -40,11 +40,11 @@ that may widen a package default - and a per-field value may widen it only under
 an explicit ``trusted=True`` opt-in at the call site.
 
 Fail-closed defaults. Every bound is a positive integer with a package default;
-there is no "disable this bound" spelling, and a context with no stashed policy
-reads back the package's own baseline rather than "unbounded". The one optional
-bound is ``execution_deadline_seconds``, which defaults to ``None`` because a
-wall-clock deadline that a deployment did not choose is a correctness hazard, not
-a safety one.
+there is no "disable this bound" spelling, and where no budget is armed a context
+with no stashed policy reads back the package's own baseline rather than
+"unbounded". The one optional bound is ``execution_deadline_seconds``, which
+defaults to ``None`` because a wall-clock deadline that a deployment did not choose
+is a correctness hazard, not a safety one.
 """
 
 from __future__ import annotations
@@ -98,8 +98,8 @@ __all__ = (
 #: one code is what makes them recognizable as the same failure rather than
 #: four: the admission stage publishes its verdict as the operation's
 #: pre-execution error, and the streaming path yields that as its one frame.
-#: The exception is the pre-parse token and structural-depth scan, which has to
-#: refuse before a document exists and therefore raises; a streaming caller sees
+#: The exception is the pre-parse scan (tokens, name length, structural depth), which
+#: has to refuse before a document exists and therefore raises; a streaming caller sees
 #: that as an exception out of the operation rather than as this code.
 RESOURCE_LIMIT_ERROR_CODE = "RESOURCE_LIMIT_EXCEEDED"
 
@@ -232,9 +232,8 @@ class ResourcePolicy:
     The document bounds:
 
     ``max_document_tokens``
-        Lexical tokens in the raw document, counted before it is parsed. The
-        first bound a request meets, and the only one that can protect
-        graphql-core's own recursive parser.
+        Lexical tokens in the raw document, counted before it is parsed, so with
+        ``max_depth`` it protects graphql-core's own recursive parser.
     ``max_depth``
         Maximum structural nesting - ``{``, ``(``, ``[`` - again counted before
         the parse. Input-object and argument nesting therefore count toward

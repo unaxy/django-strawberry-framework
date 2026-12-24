@@ -354,12 +354,11 @@ jobs:
         # lose: the WebSocket transport wraps whichever schema attribute upstream's
         # protocol handlers dispatch an operation's results through, and upstream
         # has renamed that attribute before (0.319.0 moved graphql-transport-ws
-        # from `subscribe` + `execute` to `stream`). An
-        # unwrapped rename is silent -- the delegating wrapper forwards it to the
-        # real schema and the protocol keeps working, minus the masking and the
-        # revocation stop. `tests/test_routers.py` re-derives the read set from the
-        # INSTALLED handler modules and fails on a name the wrapper does not cover,
-        # so what protects consumers is that some node runs the top of the range:
+        # from `subscribe` + `execute` to `stream`). The wrapper forwards nothing it
+        # does not name, so an attribute it has not wrapped raises AttributeError in
+        # the consumer's socket. `tests/test_routers.py` re-derives the read set from
+        # the INSTALLED handler modules and fails on a name the wrapper does not
+        # cover, so what protects consumers is that some node runs the top of the range:
         # a stale `uv.lock` makes every unpinned node another floor run and the
         # tripwire silent. Dependabot's weekly `uv` PR is what keeps the lock at the
         # top (.github/dependabot.yml), and that PR going red IS the intended

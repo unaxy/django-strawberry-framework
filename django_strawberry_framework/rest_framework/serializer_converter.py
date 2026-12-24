@@ -568,10 +568,12 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     ``is_input`` flag has no counterpart here.
 
     Dispatch rides the shared ``utils/converters.py::convert_with_mro`` skeleton:
-    the relation / file / list / multi-choice prechecks run first, then the scalar
+    the nested / relation / file / list / multi-choice prechecks run first, then the scalar
     registry MRO walk. A field with no precheck or registry match raises.
 
-    - relation kinds first: ``ManyRelatedField`` (a ``many=True`` relation) ->
+    - a nested ``Serializer`` / ``ListSerializer`` field raises first (a nested write is
+      opted in through ``Meta.nested_fields``);
+    - relation kinds: ``ManyRelatedField`` (a ``many=True`` relation) ->
       ``relation_multi``; a plain ``PrimaryKeyRelatedField`` -> ``relation_single``
       (annotation finalized at the build site over the related primary
       ``DjangoType``);
@@ -584,8 +586,6 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
       ``list[list[str]]``);
     - ``MultipleChoiceField`` -> ``list[str]`` (it subclasses ``ChoiceField`` so
       it must precede the scalar ``ChoiceField`` -> ``str``);
-    - a nested ``Serializer`` / ``ListSerializer`` field raises (a nested write is
-      opted in through ``Meta.nested_fields``);
     - then the scalar registry MRO walk;
     - else the fallthrough RAISES ``ConfigurationError`` naming the field + class.
 

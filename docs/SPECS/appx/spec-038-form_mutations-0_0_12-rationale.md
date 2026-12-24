@@ -85,8 +85,8 @@ model-driven `mutations/` while sharing its public contracts, and
   form-field converter is a distinct concern from the model-column generator, and the
   serializer flavor has its own `rest_framework/` subpackage too — one subpackage per
   flavor keeps each extension point separable.
-- **A flat `forms.py` module.** Rejected: the surface is a converter + a metaclass +
-  a resolver pipeline + input generation — a subpackage matches it.
+- **A flat `forms.py` module.** Rejected: the surface is a converter + input
+  generation + two bases + a resolver pipeline — a subpackage matches it.
 
 ## Decision 5 — Public surface: `DjangoFormMutation` / `DjangoModelFormMutation` exported from the root
 
@@ -179,6 +179,7 @@ duplicating the scalar table.
   Rejected: it would let a `choices` form field resolve to an enum whose members are not
   the read side's, breaking the symmetric wire contract (a field admitting fewer of the
   column's values publishes a subset of the column's own members, never members of its own).
+
 ## Decision 8 — Resolver pipeline: instantiate → `is_valid()` → `form.errors` → `save()` → optimizer re-fetch → payload
 
 Spec: [Decision 8 — Resolver pipeline: instantiate → `is_valid()` → `form.errors` → `save()` → optimizer re-fetch → payload][spec-038-d8].
@@ -216,10 +217,10 @@ composition `036` proves.
   instance's `save` with `force_update=True` for the call). Rejected: not Django API,
   it breaks an override that passes its own `force_insert` / `update_fields`, and it
   forces every save of the instance in the window, an override's second save included.
-- **One `form.save()` for every create.** Kept for a key Django assigns or defaults:
-  `form.save()` (commit=True) already runs `save_m2m()` internally, so it is complete
-  inside the one `transaction.atomic()`. Only a create over a client-assigned key splits,
-  whose INSERT must be forced (Decision 8 step 5).
+- **One `form.save()` for every create.** Rejected for a create over a client-assigned
+  key, whose INSERT must be forced (Decision 8 step 5). A create whose key Django assigns
+  or defaults keeps it: `form.save()` (commit=True) already runs `save_m2m()` internally,
+  so it is complete inside the one `transaction.atomic()`.
 
 ## Decision 9 — Optimizer composition: the `ModelForm` payload re-fetch rides the `spec-036` G2 path
 

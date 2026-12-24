@@ -540,8 +540,6 @@ carries the reasons.
 <!-- scripts/ -->
 
 <!-- .venv/ -->
-[django-compiler]: ../../../.venv/lib/python3.14/site-packages/django/db/models/sql/compiler.py
-[django-query]: ../../../.venv/lib/python3.14/site-packages/django/db/models/sql/query.py
 [strawberry-relay-fields]: ../../../.venv/lib/python3.14/site-packages/strawberry/relay/fields.py
 
 <!-- External -->

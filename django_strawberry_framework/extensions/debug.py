@@ -4,15 +4,15 @@ A Strawberry :class:`~strawberry.extensions.SchemaExtension` that captures the
 Django-recorded query-log SQL and the execution exceptions for the in-flight
 GraphQL operation and attaches them to the response's ``extensions`` map under
 the ``debug`` key - the in-response counterpart to the server-side
-debug-toolbar middleware (``middleware/debug_toolbar.py``), with the
-capability of graphene-django's ``DjangoDebug`` subsystem into the engine's
+debug-toolbar middleware (``middleware/debug_toolbar.py``), carrying the
+capability of graphene-django's ``DjangoDebug`` subsystem through the engine's
 native response-extensions seam.
 
 Off by default, and **fails closed under ``settings.DEBUG = False``**: an
 instance constructed without the ``allow_unsafe_production=True``
 acknowledgement withholds the whole payload on a non-debug deployment and logs
-the misconfiguration, so a single production schema-list entry withholds the payload unless the
-deployment acknowledged the disclosure. The payload is also capped - bounded row
+the misconfiguration, so an unacknowledged entry left in a production schema's
+list discloses nothing. The payload is also capped - bounded row
 counts and a bounded total of row string characters, with deterministic marked
 truncation - so the diagnostic cannot amplify a large operation into an enormous response.
 
@@ -598,8 +598,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
     full disclosure surface).
 
     **Fails closed under ``settings.DEBUG = False``** (spec-048 Decision 5).
-    At operation start the extension checks the setting; when it is false and
-    the deployment has not acknowledged the disclosure, the extension is inert
+    At operation start the extension checks the setting; when it is anything but
+    ``True`` and the deployment has not acknowledged the disclosure, the extension is inert
     - it acquires no debug cursor, snapshots no query log, builds no payload,
     and ``get_results`` returns ``{}`` - and logs one warning naming the
     misconfiguration. The operation itself still runs normally: a diagnostic
@@ -658,9 +658,9 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
     engine reads the extension results INSIDE the still-open operation
     context, BEFORE ``on_operation`` teardown runs - so without an
     ``on_execute`` stash the streaming seam could never carry
-    ``extensions["debug"]`` at all. ``on_operation`` teardown then
-    REBUILDS the stash from the completed log; on the non-streaming paths the
-    engine reads the results after that rebuild, so the masking-extension
+    ``extensions["debug"]`` at all. On the non-streaming paths ``on_operation``
+    teardown then REBUILDS the stash from the completed log, and the engine
+    reads the results after that rebuild, so the masking-extension
     list-order contract above keeps governing what execute/execute_sync
     publish, while streaming transports receive the pre-masking payload the
     executing hook saw (each frame's ``errors`` are masked after it was read; the

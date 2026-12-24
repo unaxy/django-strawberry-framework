@@ -428,8 +428,8 @@ def _make_auth_field(
     ``asgiref`` ``sync_to_async`` callable built at field declaration (``current_user``),
     whose returned awaitable Strawberry awaits - so no native async work is hidden behind
     a nested ``async_to_sync`` inside a sync body. ``sync_body`` and ``async_body``
-    are the per-surface injection points later stages specialize per transport; the
-    dispatch seam itself does not change. The injected ``__signature__``
+    are the per-surface injection points ``login`` / ``logout`` specialize per transport;
+    the dispatch seam itself does not change. The injected ``__signature__``
     (the keyword-only GraphQL args + the ``strawberry.lazy``
     return forward-ref, unresolved at class-body time) ride the shared
     ``mutations/fields.py`` machinery - ``build_lazy_field_signature`` over
@@ -857,7 +857,7 @@ async def _channels_logout(
     state the teardown did not achieve.
 
     The teardown ALSO runs inside ``utils/sessions.py::actor_transition``, which is
-    the exclusion the WebSocket revalidation shares (spec-046 Decision 11): the
+    the exclusion the WebSocket revalidation shares (spec-046 Decision 16): the
     scope lock serializes this teardown against other same-scope session
     mutations, and it is the only lock the auth layer owns, so on its own it gives
     NO ordering at all against the transport layer's revalidation checkpoints.

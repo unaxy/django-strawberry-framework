@@ -127,8 +127,9 @@ Each top-level item maps to one commit / PR.
         and pinning the Django-range contract that measurement depends on
         ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)).
   - [ ] `_request_body.py::_measured_remaining` answers a measurement or `None`: a stream
-        that declares itself unseekable, a `tell()` raising `io.UnsupportedOperation`, or a
-        probed count of zero or less sends the request to the bounded read
+        that declares itself unseekable, a `tell()` raising `OSError`
+        (`io.UnsupportedOperation` included), or a probed count of zero or less sends the
+        request to the bounded read
         ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
         "An unmeasurable stream goes to the bounded read").
   - [ ] `_request_body.py::body_exceeds_limit`'s bounded read: reading the request stream,
@@ -805,7 +806,8 @@ route; it still *supports* one. `auth/sessions.py::Transport.CHANNELS_HTTP`,
 simply does not come from this package, and the
 [`ConfigurationError`][glossary-configurationerror] of
 [Decision 3](#decision-3--django_application-is-required-omission-fails-at-construction-with-no-compatibility-fallback)
-names the URLconf entry that serves GraphQL HTTP instead. `tests/auth/test_mutations.py::_channels_router` is that consumer-mounted composition
+names the URLconf entry that serves GraphQL HTTP instead.
+`tests/auth/test_mutations.py::_channels_router` is that consumer-mounted composition
 ([Decision 13](#decision-13--test-strategy-which-existing-tests-change-and-why)).
 
 *Rejected alternatives: [rationale companion, Decision 2][rationale-d2].*
@@ -1230,9 +1232,10 @@ translated error as unparsable JSON. HTTP uses its own `400` and literal.
 It is answered in the decode seam rather than in `parse_json` for two reasons: the
 package's resource policy names this limit as what bounds an integer a request carries and
 says such a request is refused as malformed input (spec-047 Decision 13), on every transport;
-and the WebSocket never enters `parse_json`, so only the decode seam reaches both transports. A consumer who mounts Strawberry's own view or injects its own
-WebSocket consumer keeps upstream's answer. The `RecursionError` translation stays in
-`parse_json`: the WebSocket's loop containment already answers it on that transport.
+and the WebSocket never enters `parse_json`, so only the decode seam reaches both transports.
+A consumer who mounts Strawberry's own view or injects its own WebSocket consumer keeps
+upstream's answer. The `RecursionError` translation stays in `parse_json`: the WebSocket's
+loop containment already answers it on that transport.
 
 **Measured behavior** (verified, not assumed — the full shape set for an
 `application/json` **request body**, so no reader has to infer a sibling's behavior from a
@@ -1274,7 +1277,7 @@ does **not** strip it, and does not decode with `utf-8-sig`.
 **Why reject.** RFC 8259 §8.1 says implementations MUST NOT add a BOM and **MAY** ignore
 one — permission, not obligation — so both directions are conformant and the choice is
 ours to justify. Three reasons decide it. (a) It is the direct consequence of the strict
-decode: a BOM'd body decodes to a `str` beginning `﻿`, which `json.loads` rejects,
+decode: a BOM'd body decodes to a `str` beginning `\ufeff`, which `json.loads` rejects,
 so rejection needs zero extra code and no lenient branch whose behavior could drift from
 the declared contract. (b) Accepting-and-stripping re-creates precisely the parser
 differential the wire contract exists to close: a proxy, WAF, access log, or body scanner
@@ -1311,12 +1314,11 @@ the right events — is observable only by running a real connection through the
 router construction must not do, and an arity check on the result would falsely reject
 legitimate `*args` middleware, `functools.partial` mounts, and callable instances whose
 `__call__` is a C slot. So the validation converts every shape that *cannot* be an ASGI
-application (`None`, a scalar, a mapping, a coroutine, a value whose `__class__` cannot be
-read) into an actionable `ConfigurationError` naming the contract, the factory, and the
-received value, and deliberately leaves a callable that merely misbehaves to fail at the
-handshake, where its own traceback is the useful signal. A `TypeError` raised from inside a
-correct factory's body is never normalized — that is why the convention is pre-bound rather
-than caught around the call.
+application (`None`, a scalar, a mapping, a coroutine) into an actionable
+`ConfigurationError` naming the contract, the factory, and the received value, and
+deliberately leaves a callable that merely misbehaves to fail at the handshake, where its own
+traceback is the useful signal. A `TypeError` raised from inside a correct factory's body is
+never normalized — that is why the convention is pre-bound rather than caught around the call.
 
 `None` selects the package's own `GraphQLWebSocketConsumer`, a thin `GraphQLWSConsumer`
 subclass that revalidates the session actor at both of
@@ -1590,16 +1592,17 @@ the entire body-cap matrix live in `examples/fakeshop/test_query/` over the real
 [live-first coverage mandate][glossary-live-first-coverage-mandate] applies with no
 exemption. The router's composition assertions and the WebSocket revalidation matrix stay
 in `tests/test_routers.py` (communicator-driven), the documented
-genuinely-unreachable-live case: fakeshop has no `asgi.py`. `tests/test_views.py` covers the
-import boundary and public surface (the
-`channels`-free import proof, the `as_view()` kwarg-binding matrix, the async-twin
-coroutine marking, and the exact `__all__` / stays-off-the-package-root assertion), the
-cap's argument validation, the settings-precedence matrix, the stream-shape rows whose whole
-point is a negative witness a real server cannot provide (a body file whose `read` raises if
-the cap ever calls it, a stream that records every requested size, the Python 3.10 spool
-shape reproduced from any interpreter), the nine-shape wire matrix — status and message are
-identical across all nine by design and `__cause__`, the only discriminator, is exposed by no
-HTTP response — and the two adapter-installation rows, whose subject is a class attribute
+genuinely-unreachable-live case: fakeshop has no `asgi.py`. `tests/test_consumers.py` covers
+what the consumer module answers without a socket: the resolved revalidation window and the
+Host check's defaults for absent headers. `tests/test_views.py` covers the import boundary and
+public surface (the `channels`-free import proof, the `as_view()` kwarg-binding matrix, the
+async-twin coroutine marking, and the exact `__all__` / stays-off-the-package-root assertion),
+the cap's argument validation, the settings-precedence matrix, the stream-shape rows whose
+whole point is a negative witness a real server cannot provide (a body file whose `read`
+raises if the cap ever calls it, a stream that records every requested size, the Python 3.10
+spool shape reproduced from any interpreter), the nine-shape wire matrix — status and message
+are identical across all nine by design and `__cause__`, the only discriminator, is exposed by
+no HTTP response — and the two adapter-installation rows, whose subject is a class attribute
 (`request_adapter_class` on each view) rather than a response. Error masking on HTTP
 subscription frames over both `multipart-subscription` and `graphql-sse` is live, on a
 subscription mount beside fakeshop
@@ -1638,11 +1641,12 @@ and a reader who followed a stale copy would wire the insecure shape.
 
 **Decision.** The version surfaces — `__version__` in
 `django_strawberry_framework/__init__.py` (which `[tool.hatch.version]` derives the packaging
-metadata from) and the [`docs/GLOSSARY.md`][glossary] package-version line — are owned by the `0.0.14` [joint version cut][glossary-joint-version-cut],
-whose bump covers cards 041-044 and is carried by 044. This card shares the `0.0.14` release
-with cards 041-045 and 047-049; no slice here moves the version surfaces and no
-slice edits `CHANGELOG.md`. The card adds no dependency: `channels` is already in the dev
-group, and the view rides the existing hard `strawberry-graphql` requirement.
+metadata from) and the [`docs/GLOSSARY.md`][glossary] package-version line — are owned by the
+`0.0.14` [joint version cut][glossary-joint-version-cut], whose bump covers cards 041-044 and
+is carried by 044. This card shares the `0.0.14` release with cards 041-045 and 047-049; no
+slice here moves the version surfaces and no slice edits `CHANGELOG.md`. The card adds no
+dependency: `channels` is already in the dev group, and the view rides the existing hard
+`strawberry-graphql` requirement.
 
 *Rationale: [rationale companion, Decision 15][rationale-d15].*
 
@@ -1679,15 +1683,16 @@ the `4403`: a control frame arriving on a socket this package says it terminated
 connection contract the revocation close exists to provide. It is also not merely untidy on a
 real server — an ASGI send past the protocol's open state raises, and the raise surfaces inside
 upstream's own operation task, which on `graphql-transport-ws` logs it and re-raises and on legacy
-`graphql-ws` lets it escape uncaught, so every revoked subscription would end in a failed task. The cut-off is keyed on the **decision**, deliberately, and not on
-the committed close: between the two the socket is still physically open, so a frame written in
-that window is a frame written to a connection the package has already refused — and the close
-is not guaranteed to commit at all, since an attempt may raise and a connection whose attempt
-bound is spent stays abandoned, so keying on the commit would leave exactly the connections
-that *could not* be closed still emitting. The close itself is unaffected: the state machine
-reaches the transport through the adapter's `close`, never through `send_json`. Closes are
-not gated by revocation: a close the connection's message handling issues afterwards still
-passes the adapter's `close`, and what the client observes then depends on the server.
+`graphql-ws` lets it escape uncaught, so every revoked subscription would end in a failed
+task. The cut-off is keyed on the **decision**, deliberately, and not on the committed close:
+between the two the socket is still physically open, so a frame written in that window is a
+frame written to a connection the package has already refused — and the close is not
+guaranteed to commit at all, since an attempt may raise and a connection whose attempt bound
+is spent stays abandoned, so keying on the commit would leave exactly the connections that
+*could not* be closed still emitting. The close itself is unaffected: the state machine
+reaches the transport through the adapter's `close`, never through `send_json`. Closes are not
+gated by revocation: a close the connection's message handling issues afterwards still passes
+the adapter's `close`, and what the client observes then depends on the server.
 
 **The delegated arm shares the lease, not the validation.** The revoked read and the
 delegated `send_json` run as one critical section under the connection's actor lease: without
@@ -1781,9 +1786,10 @@ forwards nothing (`__slots__`, no `__getattr__`), so a third name upstream start
 an `AttributeError` rather than an unstoppable bypass. `stream` also carries queries
 and mutations, so those operations pass through the same seam; the real schema still builds
 every execution context, which is why `info.schema` and every extension see the real object.
-One path arrives at the outbound gate with no operation of the package's to end at all — the protocols' subscription-limit `error` frame, which both handlers emit from the
-connection's own message-loop task — and it needs no carve-out, because nothing is cancelled:
-the close alone is the whole rejection there.
+One path arrives at the outbound gate with no operation of the package's to end at all — the
+protocols' subscription-limit `error` frame, which both handlers emit from the connection's
+own message-loop task — and it needs no carve-out, because nothing is cancelled: the close
+alone is the whole rejection there.
 
 **The close is a state machine, not a flag** (`consumers.py::_ConnectionRevocation`, one
 instance per connection on `consumer._revocation`). Three facts have to stay separable — that
@@ -3126,9 +3132,9 @@ package, communicator-driven):
 
 52. Over an async mount, a plain sync resolver that reads `request.user` on the event loop
     answers per actor: anonymous reads as anonymous, a non-staff and a staff session each read
-    their own user, and none raises `SynchronousOnlyOperation` (`test_transport_api.py`). At the package tier (`tests/test_views.py`) the lazy actor is
-    evaluated exactly once, in a worker thread rather than on the event loop, and
-    `request.auser` is never awaited.
+    their own user, and none raises `SynchronousOnlyOperation` (`test_transport_api.py`). At
+    the package tier (`tests/test_views.py`) the lazy actor is evaluated exactly once, in a
+    worker thread rather than on the event loop, and `request.auser` is never awaited.
 
 **The GET query string** (live, `test_transport_encoding_api.py`, [Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)):
 

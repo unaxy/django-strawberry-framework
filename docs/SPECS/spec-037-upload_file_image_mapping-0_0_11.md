@@ -119,9 +119,9 @@ Project conventions to follow:
   [`tests/mutations/`][test-mutations] keep what a live request cannot express —
   [Decision 9](#decision-9--test-placement-the-live-tier-owns-the-fileimage-wire-contract));
   the settings-keys-only-when-needed rule (the file/image conversion reads no setting).
-- [`START.md`][start] — "behavior from `strawberry-graphql-django`, surface from
-  `django-graphene-filters` + DRF" (the file/image output shapes and `Upload` mapping
-  are borrowed at the *outcome* level); the "do both libraries provide it? →
+- [`START.md`][start] — behavior from `strawberry-graphql-django`, surface from
+  the `django-graphene-filters` `Meta` API (the file/image output shapes and `Upload` mapping
+  are borrowed at the *outcome* level); the "Both provide it =
   foundational" test; the reference-style markdown link convention.
 - [`CONTRIBUTING.md`][contributing] — the 100% coverage gate on
   `django_strawberry_framework`; every converter branch, the read resolver, the
@@ -212,10 +212,10 @@ Each top-level item maps to one commit / PR. **Four slices: read output objects
     `django_strawberry_framework/mutations/inputs.py::model_column_write_kind` classifies
     a `FileField` / `ImageField` as `FILE`, and
     `django_strawberry_framework/mutations/inputs.py::model_column_write_annotation` returns
-    `Upload` for it. Requiredness follows the per-field rule (a `blank=False` /
-    `null=False` / no-default file column is required in the create `<Model>Input`,
-    optional with `UNSET` otherwise and in `<Model>PartialInput`), and a non-required
-    field widens to `Upload | None`. The Python attribute is the model field name
+    `Upload` for it. Requiredness follows the per-field rule (a `blank=False`,
+    `null=False` file column with no `default` or `db_default` is required in the create
+    `<Model>Input`, optional with `UNSET` otherwise and in `<Model>PartialInput`), and a
+    non-required field widens to `Upload | None`. The Python attribute is the model field name
     (`attachment`, not `attachment_id`). File columns take the
     [`Meta.input_class`][glossary-input-type-generation] /
     `Meta.partial_input_class` merge override like any scalar.
@@ -274,7 +274,7 @@ output object fields and its mutation input scalars:
   beside [`BigInt`][glossary-bigint-scalar].
 
 This is a Required `strawberry-graphql-django` parity item, foundational by the
-[`START.md`][start] "do both libraries provide it?" test — both upstreams map
+[`START.md`][start] "Both provide it = foundational" test — both upstreams map
 file/image fields, but only `strawberry-graphql-django` ships the structured output
 object; `graphene-django` maps `FileField` to a bare `String`, the weaker form this
 card does not copy.
@@ -536,18 +536,19 @@ input AssetPartialInput {
 ```
 
 The per-field requiredness rule applies (a create-input field is required only when
-the model field has no `default`, is not `null=True`, and is not `blank=True`);
-partial inputs are all-optional `UNSET`. A provided upload is assigned through
+the model field has no `default` or `db_default`, is not `null=True`, and is not
+`blank=True`); partial inputs are all-optional `UNSET`. A provided upload is assigned through
 Django's normal model-field path before `full_clean()` / `save()`; an omitted upload on
 update leaves the current file untouched. An explicit `null` on a `null=False` file
 column is a field-keyed `FieldError` (the column's `error_messages["null"]`), **not** a silent
 clear ([Decision 6](#decision-6--write-side-input-mapping-the-mutation-seam-becomes-upload)).
-The schema uses the package's standard `strawberry_config()` (required by `BigInt`);
-`Upload` itself needs no binding — Strawberry resolves it from its built-in default
-scalar registry:
+The schema is a [`DjangoSchema`][glossary-djangoschema], which every generated mutation
+requires ([`spec-036`][spec-036] Decision 8), and uses the package's standard
+`strawberry_config()` (required by `BigInt`); `Upload` itself needs no binding —
+Strawberry resolves it from its built-in default scalar registry:
 
 ```python
-schema = strawberry.Schema(query=Query, mutation=Mutation, config=strawberry_config())
+schema = DjangoSchema(query=Query, mutation=Mutation, config=strawberry_config())
 ```
 
 A real upload reaches the resolver only through a view that accepts GraphQL multipart
@@ -744,9 +745,9 @@ Rationale companion: [Decision 5][rationale-d5].
 `FileField` / `ImageField` as `FILE`, and
 `django_strawberry_framework/mutations/inputs.py::model_column_write_annotation` returns
 `Upload` for that kind. The column then rides `build_mutation_input`'s scalar tail:
-required per the per-field rule (a `blank=False` / `null=False` / no-default file column
-is required in the create `<Model>Input`, optional with `strawberry.UNSET` otherwise and
-in `<Model>PartialInput`), widened to `Upload | None` when not required. File/image
+required per the per-field rule (a `blank=False`, `null=False` file column with no
+`default` or `db_default` is required in the create `<Model>Input`, optional with
+`strawberry.UNSET` otherwise and in `<Model>PartialInput`), widened to `Upload | None` when not required. File/image
 fields are **scalar** input fields for naming: the Python attribute is the model field
 name (`attachment`, not `attachment_id`), and the GraphQL name follows the normal
 camel-case converter. The generator owns requiredness, `UNSET`, partial-update
@@ -1127,6 +1128,7 @@ batching) are recorded in the rationale companion under
 [glossary-djangomutation]: ../GLOSSARY.md#djangomutation
 [glossary-djangomutationfield]: ../GLOSSARY.md#djangomutationfield
 [glossary-djangooptimizerextension]: ../GLOSSARY.md#djangooptimizerextension
+[glossary-djangoschema]: ../GLOSSARY.md#djangoschema
 [glossary-djangotype]: ../GLOSSARY.md#djangotype
 [glossary-fielderror-envelope]: ../GLOSSARY.md#fielderror-envelope
 [glossary-filterset]: ../GLOSSARY.md#filterset

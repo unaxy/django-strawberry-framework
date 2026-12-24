@@ -198,6 +198,7 @@ Not a Decision, but its reasons hold:
 - Fakeshop seeds `Book(subtitle=None)`, so an SDL-only test could pass while a `subtitle` query violated the declared `String!` contract. The acceptance resolver excludes null-subtitle rows, a data-query test asserts no `errors`, and `.order_by("id")` keeps that assertion independent of response order.
 
 <!-- LINK DEFINITIONS -->
+
 <!-- Root -->
 [kanban]: ../../../KANBAN.md
 
@@ -239,6 +240,7 @@ Not a Decision, but its reasons hold:
 [spec-029]: ../spec-029-consumer_dx_cleanup-0_0_9.md
 
 <!-- docs/builder/ -->
+
 <!-- django_strawberry_framework/ -->
 [base]: ../../../django_strawberry_framework/types/base.py
 [commands-imports]: ../../../django_strawberry_framework/management/commands/_imports.py
@@ -254,4 +256,5 @@ Not a Decision, but its reasons hold:
 [check-source-rules]: ../../../scripts/check_source_rules.py
 
 <!-- .venv/ -->
+
 <!-- External -->

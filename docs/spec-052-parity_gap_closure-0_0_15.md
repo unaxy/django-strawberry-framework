@@ -98,8 +98,7 @@ The cross-card rows the DoD owes are also already on the board: card
 row and its write-surface row carries the `through_defaults` refusal, and card
 `055`'s Slice 5 sentence, GLOSSARY-flip DoD and dependency edge on this card
 are in place (placed at the 2026-08-29 board review, the date this card's own
-DoD row records), though the edge's note repeats a false file-overlap claim
-Slice 5 amends. Item 5's card row is current: its Scope row already describes
+DoD row records). Item 5's card row is current: its Scope row already describes
 the shipped key map. Outstanding (absent from the tree): items 1, 3 and 4,
 each a slice below, and the card-row amendments Slice 5 owes
 ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
@@ -252,8 +251,8 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         and name (an `ArrayField` output binds its `base_field` with it),
         carrying the generated field's `choices`, `blank` and `help_text`,
         with `null = GeneratedField.null or output_field.null`; one column is
-        filed per field (`dict.setdefault`), so two reads are one object. It
-        answers classification reads only: it never builds a query and no
+        filed per field, on the field itself under a lock, so two reads are one
+        object. It answers classification reads only: it never builds a query and no
         lookup is read off it, since a clone carries none of the lookups a
         project registers on the `output_field` instance; every lookup is read
         off that instance's registry
@@ -294,7 +293,7 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         column (upstream's `try_dbfield` walk has no `GeneratedField` row and
         `BaseFilterSet.filter_for_lookup` answers `(None, {})`, after which
         `handle_unrecognized_field` raises). `FilterSet._upstream_filter_for_lookup`
-        (which `django_strawberry_framework/filters/base.py::_column_form_field`
+        (which `django_strawberry_framework/filters/base.py::comparison_form_field`
         also calls) asks upstream about it, and the ownership oracle
         (`FilterSet._generation_origin_for_field`, the per-field `"__all__"`
         origin read) classifies it; `filter_for_field` runs it through
@@ -435,14 +434,9 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
   - [ ] Amend in the kanban DB, then re-render, each card row
         [Risks](#risks-and-open-questions) names: `CardItem` 1475, 1476,
-        1477, 1481, 1482, 1483, 1484, 1491, 1492, 1496, 1501, 1502 and
-        1504 on this card, and the `CardReference` note on each side of the
-        `052` / `055` dependency edge (129 on this card, 146 on card `055`);
+        1477, 1481, 1482, 1483, 1484, 1491, 1492 and 1496 on this card;
         append to card `055` the row flagging the SDL-visible `help_text`
-        change for its `CHANGELOG.md` bullet; correct [`spec-055`][spec-055]
-        Decision 11's "`052` touches every file in this card's WP list except
-        `types/converters.py`" clause and its "so it cannot precede them"
-        scope (its own Risks entry gates only Slice 5 on this card).
+        change for its `CHANGELOG.md` bullet.
   - [ ] Verify the version triplet reads `0.0.15` and move nothing
         ([Decision 9](#decision-9--joint-0015-cut--this-card-bumps-nothing)).
   - [ ] `docs/GLOSSARY.md` rows via the glossary DB + re-render (new rows
@@ -575,7 +569,7 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   `Shelf.tier` (`IntegerChoices`) are the stock choice columns.
 - **`FieldError` keying** — built. `django_strawberry_framework/utils/errors.py::build_error_key_map`
   is the one key map; `django_strawberry_framework/utils/errors.py::validation_error_to_field_errors`
-  takes it (no longer an identity pass-through);
+  takes it;
   `django_strawberry_framework/utils/errors.py::relation_field_error` keys
   decode errors; `django_strawberry_framework/rest_framework/resolvers.py::serializer_errors_to_field_errors`
   re-keys recursively through the same map; the model flavor's map comes
@@ -600,8 +594,7 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   `through_defaults` refusal, whose migration is "a consumer-authored
   mutation over the through model itself"; card `055`'s Slice 5 sentence
   counts the line ("shared with the other five `0.0.15` cards"), its
-  GLOSSARY-flip DoD covers them, and its dependency list carries this card
-  (the edge's note repeats the false file-overlap claim; Slice 5 amends it).
+  GLOSSARY-flip DoD covers them, and its dependency list carries this card.
 
 ## Goals
 
@@ -740,7 +733,7 @@ class Shelf(models.Model):
 class ShelfType(DjangoType):
     class Meta:
         model = Shelf
-        fields = "__all__"   # no longer raises on code_length
+        fields = "__all__"   # code_length included, read-only
 ```
 
 - The SDL for `ShelfType.code` (and the create input's `code`) carries
@@ -1415,21 +1408,17 @@ disposition row and card `055`'s amended Slice 5 sentence, GLOSSARY-flip DoD
 and dependency edge. Both are already on the board (placed at the
 2026-08-29 board review, the date this card's own DoD row records). Slice 5
 re-reads them against the final shape of this card and edits only on a
-mismatch; the dependency edge's note is one (its file-overlap claim is
-false; [Risks](#risks-and-open-questions)).
+mismatch.
 
 This spec also departs from the card's own text in named places (the guard's
 raise point and its live proof, the `GeneratedField` seam and nullability
 rule, the `help_text` scope, the `choices_enum` refusals, the files-touched
-rows, the sequencing notes, the spec path). Each departure is a scheduled
-amendment of a named `CardItem` or `CardReference`, listed with its reason
-in [Risks](#risks-and-open-questions) and owed by Slice 5 and the DoD; none
-is left for the spec to reinterpret silently. Card `055` gains one row
-flagging the SDL-visible `help_text` change for its `CHANGELOG.md` bullet,
-and `spec-055` Decision 11's file-overlap clause and "cannot precede them"
-scope are corrected. Every card-body
-edit is made in the kanban DB and re-rendered, never in the generated
-exports.
+rows). Each departure is a scheduled amendment of a named `CardItem`, listed
+with its reason in [Risks](#risks-and-open-questions) and owed by Slice 5 and
+the DoD; none is left for the spec to reinterpret silently. Card `055` gains
+one row flagging the SDL-visible `help_text` change for its `CHANGELOG.md`
+bullet. Every card-body edit is made in the kanban DB and re-rendered, never
+in the generated exports.
 
 ## Implementation plan
 
@@ -1439,7 +1428,7 @@ exports.
 | 2 | `utils/relations.py`, `types/converters.py`, `filters/sets.py`, `filters/base.py`, `utils/_array_field.py`, `keyset.py`, `optimizer/plans.py`, `utils/querysets.py`, `management/commands/inspect_django_type.py`, library models + migration | one computed column per generated field, a conversion unwrap with three refusals, the filter column selected off upstream's merged `try_dbfield` map and output-class reads, the request-time and keyset reads, a label row, two fixture columns | MEDIUM — the filter side has its own field-class dispatch that the scalar route does not reach |
 | 3 | `types/base.py`, `types/finalizer.py`, `types/resolvers.py`, `mutations/inputs.py`, `forms/inputs.py`, `rest_framework/serializer_converter.py`, library models + migration | one accessor, a type-creation check, `description=` threaded into the Phase-2 attachers, the Phase-2.5 sibling and three input builders | MEDIUM — the scalar `strawberry.field(description=…)` assignment is the one new shape, and live SDL changes ([Risks](#risks-and-open-questions)) |
 | 4 | `types/converters.py`, `pyproject.toml` / `uv.lock`, library models + migration | a detection branch, two refusals, a registry teardown, a dev pin, a fixture column | LOW — dead branch when the package is absent |
-| 5 | docs, DB, board, `spec-055` | verification, card amendments, fold-in | mechanical |
+| 5 | docs, DB, board | verification, card amendments, fold-in | mechanical |
 
 Parameterize-don't-average obligations:
 
@@ -1514,9 +1503,8 @@ validator. Existing owners that must not be duplicated:
 - **A consumer field whose own `pre_save` fills it** — not recognized (only
   the `auto_now` family is); the guard lists it, and a `default=` clears it.
 - **Symmetrical self-referential through** (Django does not restrict
-  symmetrical intermediate models)
-  — a required extra on it is
-  refused like any other; `.set()` would insert both directions without it.
+  symmetrical intermediate models) — a required extra on it is refused like
+  any other; `.set()` would insert both directions without it.
 - **`through_fields` with a third foreign key to the same model** —
   `m2m_through_link_fields` resolves the two named link fields, so the third
   foreign key is an extra column and is counted when required.
@@ -1604,11 +1592,9 @@ validator. Existing owners that must not be duplicated:
 - **A card row the build falsifies** — amended in the kanban DB in Slice 5
   (Decision 11), never reinterpreted in the spec.
 - **Concurrent sessions and card `055`**: `spec-055`'s Risks entry gates
-  only its Slice 5 on this card (its Decision 11's "cannot precede them"
-  reads as whole-card; Slice 5 corrects that scope), and its Status already
-  shows C13, B3, C11 and D1–D3 landed
-  on shared seams, so each slice re-verifies its target files against `HEAD`
-  and rebases onto what `055` has landed (collisions in
+  only its Slice 5 on this card, and its Status already shows C10, C13, B3,
+  C11 and D1–D3 landed on shared seams, so each slice re-verifies its target
+  files against `HEAD` and rebases onto what `055` has landed (collisions in
   [Risks](#risks-and-open-questions)).
 - **ASCII-only in `.py`**; trailing-comma layout; ruff format + check after
   every edit; symbol-qualified doc references
@@ -1751,28 +1737,21 @@ schema cannot express or an import-time refusal the live schema cannot load.
   observation-only variant (`loaded_attr`, no `require_*` guard, no install
   hint, no extra); GLOSSARY row under Choice enum generation.
 - Slice 5: `docs/TREE.md` regenerated (module docstrings change);
-  `KANBAN.md` / `KANBAN.html` from the DB after the card amendments;
-  [`spec-055`][spec-055] Decision 11's file-overlap clause and "cannot
-  precede them" scope corrected. **Not touched**: `CHANGELOG.md`, the version
-  triplet, GLOSSARY statuses,
+  `KANBAN.md` / `KANBAN.html` from the DB after the card amendments.
+  **Not touched**: `CHANGELOG.md`, the version triplet, GLOSSARY statuses,
   `README.md` / `GOAL.md` / `TODAY.md` release-status prose (all ride
   `spec-055` Slice 5).
 
 ## Risks and open questions
 
 - **Card rows the spec departs from — scheduled amendments.** Slice 5 amends
-  each of these rows in the kanban DB (on card `052` unless marked), then
-  re-renders, and corrects the `spec-055` sentence listed last. Preferred
-  answer: amend all thirteen `CardItem` rows and both `CardReference` notes
-  at wrap, each to the wording this spec ships. Fallback: if a row's text moved concurrently,
-  amend the current text to the same facts and record the re-read in the
-  wrap commit; the fallback is never "leave the prose and let the spec carry
-  the truth".
+  each of these rows in the kanban DB, then re-renders. Preferred answer:
+  amend all ten `CardItem` rows at wrap, each to the wording this spec ships.
+  Fallback: if a row's text moved concurrently, amend the current text to the
+  same facts and record the re-read in the wrap commit; the fallback is never
+  "leave the prose and let the spec carry the truth".
   - 1475 (scope): "reject at type creation" → reject on the mutation class
-    (model flavor at class creation, form / serializer at bind); "outside
-    the `FieldError` envelope" is false (the failure is the generic
-    `"__all__"` constraint leaf); "makes the `through_defaults` refusal …
-    safe" overstates (the guard does not cover unique-set collisions).
+    (model flavor at class creation, form / serializer at bind).
   - 1476 (scope): "resolve type and nullability from the field's
     `output_field` in `convert_field_output`" → type from the
     `output_field` through `scalar_route` (seam relocated so filters agree),
@@ -1794,7 +1773,7 @@ schema cannot express or an import-time refusal the live schema cannot load.
     unpublishable member names) — accepted widening against 🍓.
   - 1491 and 1492 (files_touched): 1492 names `mutations/resolvers.py`,
     which no slice changes (the guard fires before `_assign_m2m` is ever
-    reached), and omit most of what Slices 1 to 4 change. Amend to
+    reached), and both omit most of what Slices 1 to 4 change. Amend to
     `utils/relations.py`, `mutations/sets.py`, `forms/inputs.py`,
     `rest_framework/inputs.py` (Slice 1); `utils/relations.py`,
     `types/converters.py`, `filters/sets.py`, `filters/base.py`,
@@ -1809,36 +1788,6 @@ schema cannot express or an import-time refusal the live schema cannot load.
     `output_field`" is right for 🍓 (its `field_to_check` hands
     `is_optional` the `output_field`) but not for this package, which also
     honors the `GeneratedField`'s own `null` (the either-flag rule).
-  - 1501 (dependencies_note): "card `055`'s four-DRY-axes file list covers …
-    every file this card touches except `types/converters.py`" is false:
-    beyond `types/converters.py`, this card touches
-    `management/commands/inspect_django_type.py`, `pyproject.toml` and
-    `uv.lock`, and its own files-touched rows name `auth/mutations.py` and
-    `error_policy.py`, none of them on that list (`CardItem` 1090).
-    `pyproject.toml` is in card `055`'s files (`CardItem` 1088 names it for
-    the import-linter config and extras), but not in the four-axes list the
-    row quotes. "must be sequenced behind this one" overstates:
-    `spec-055`'s Risks entry gates only its Slice 5 on this card.
-  - 1502 (dependencies_note): "This card lands first" overstates for the
-    same reason; only card `055`'s Slice 5 waits for this card.
-  - `CardReference` 129 (this card → `055`) and 146 (`055` → this card),
-    the dependency edge's notes: both say card `055` shares every file in
-    this card's files-likely-touched list except `types/converters.py`,
-    false for the files named under 1501; restate the edge as "card `055`'s
-    Slice 5 cut waits for this card", with no overlap claim.
-  - `spec-055` Decision 11 (not a board row, corrected in the same pass):
-    "`052` touches every file in this card's WP list except
-    `types/converters.py`" is quantified over card `055`'s list and false
-    both ways (`types/converters.py` is not on that list and is the file
-    this card changes most; much of the list, such as `orders/sets.py`,
-    `sets_mixins.py` and `types/relay.py`, this
-    card never touches), and its "so it cannot precede them" reads as
-    whole-card where its own Risks entry gates only Slice 5 on this card
-    (card `053` alone holds all of card `055`'s slices, per `CardItem`
-    1111).
-  - 1504 (note): names `docs/SPECS/spec-051-parity_gaps-0_0_15.md`; the spec
-    is `docs/spec-052-parity_gap_closure-0_0_15.md` (until the next spec's
-    archive step moves it).
 - **Accepted widenings beyond the card's text.** The `help_text` on input
   fields (⚛️ does it on both sides; the card names only "the generated
   field") and the blank-admission / member-name refusals of a consumer enum
@@ -1847,21 +1796,20 @@ schema cannot express or an import-time refusal the live schema cannot load.
   description (one kwargs line per builder) and keep the refusals, which
   guard a wire contract rather than add surface.
 - **Sequencing and collisions with card `055`.** `spec-055`'s Risks entry
-  gates only its Slice 5 on this card, and its Status shows C13, B3, C11
-  and D1–D3 already landed on shared seams. Preferred answer: each slice of this card rebases
-  onto whatever `055` has landed when it starts; the later of two colliding
-  items carries the other's change: B5's one attacher,
-  `types/resolvers.py::_attach_generated_resolvers` (055 Slice 2), is in the
-  tree, so this card's Slice 3 adds the `description=` parameter to it; C10's
-  column-conversion sharing (055 Slice 3) and the description kwargs in
-  `build_mutation_input` / `forms/inputs.py` (this card's Slice 3) collide,
-  so whichever lands second carries the other; C8's `iter_relation_path` in
-  `utils/relations.py` (055 Slice 3) shares a module with
-  `required_through_columns` (this card's Slice 1) but no function;
-  `spec-055` Decision 11's file-overlap clause is corrected in Slice 5
-  (first bullet). Fallback: if the maintainer re-orders so `055` wraps
-  first, the joint-cut ownership follows whichever card lands last and this card's Slice 5 takes the version
-  verification `055` would have done.
+  gates only its Slice 5 on this card, and its Status shows C10, C13, B3, C11
+  and D1–D3 already landed on shared seams. Preferred answer: each slice of
+  this card rebases onto whatever `055` has landed when it starts; the later
+  of two colliding items carries the other's change: B5's one attacher,
+  `types/resolvers.py::_attach_generated_resolvers` (055 Slice 2), and C10's
+  column-conversion sharing, `mutations/inputs.py::model_column_write_annotation`
+  (055 Slice 3), are in the tree, so this card's Slice 3 adds the
+  `description=` parameter to the attacher and the description kwargs beside
+  the shared conversion in `build_mutation_input` and `forms/inputs.py`; C8's
+  `iter_relation_path` in `utils/relations.py` (055 Slice 3) shares a module
+  with `required_through_columns` (this card's Slice 1) but no function.
+  Fallback: if the maintainer re-orders so `055` wraps first, the joint-cut
+  ownership follows whichever card lands last and this card's Slice 5 takes
+  the version verification `055` would have done.
 - **The fifth soft dependency against card `055`'s "four extras" DoD.**
   Preferred answer: no extra for `django-choices-field` (Decision 6), so
   `055`'s count stands and no cross-card row is owed for it. Fallback: if the
@@ -1968,12 +1916,9 @@ schema cannot express or an import-time refusal the live schema cannot load.
       packaging extra.
 - [ ] Items 5 and 6 verified against the tree: the key-map matrix, its three
       live rows and the `PAGINATION_INVALID` pin all pass.
-- [ ] `CardItem` 1475, 1476, 1477, 1481, 1482, 1483, 1484, 1491, 1492,
-      1496, 1501, 1502 and 1504 and `CardReference` 129 and 146
-      amended in the kanban DB to the shipped wording and re-rendered; card
-      `055` carries the row flagging the SDL-visible `help_text` change;
-      `spec-055` Decision 11's file-overlap clause and "cannot precede them"
-      scope corrected.
+- [ ] `CardItem` 1475, 1476, 1477, 1481, 1482, 1483, 1484, 1491, 1492 and
+      1496 amended in the kanban DB to the shipped wording and re-rendered;
+      card `055` carries the row flagging the SDL-visible `help_text` change.
 - [ ] Card `073`'s `CAMELCASE_ERRORS` row and card `055`'s amended Slice 5
       sentence, GLOSSARY-flip DoD and dependency edge re-read and confirmed
       at wrap.

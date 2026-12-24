@@ -647,8 +647,8 @@ class _ValueBudget:
           inside a **mutation** operation is a
           **relation id set** (the fallback for an id list the package did not
           generate, e.g. a plain ``strawberry.Schema`` input);
-        - a list of a node-id scalar under an argument declared ``ids`` in a **query** is a
-          **node-refetch id set** (a variable default charged at its definition
+        - a list of a node-id scalar under an argument declared ``ids`` in any other
+          operation is a **node-refetch id set** (a variable default charged at its definition
           counts when the operation passes that variable to such an argument);
         - every other list is a **membership list** (an ``in`` lookup and its
           relatives).
@@ -726,8 +726,8 @@ class _ValueBudget:
         an upload whose ``size`` is absent, ``None``, non-integral, or negative is
         unmeasurable, and an unmeasurable file is rejected rather than charged as
         zero bytes, which keeps a stream the framework cannot measure out of the
-        permit path. "Integral" is the built-in type, not ``isinstance``
-        (``resource_policy.py::_is_builtin_number``): an ``int`` SUBCLASS reports
+        permit path. "Integral" is the built-in type (``type(size) is int``), not
+        ``isinstance``: an ``int`` SUBCLASS reports
         a size whose comparisons and arithmetic are the file object's own code,
         and its reflected ``__radd__`` takes priority over ``int``'s in the
         aggregate - which is how a per-file size that passes every per-file bound
@@ -870,7 +870,7 @@ def _collection_rows(
     # narrows the bound; anything else - absent, non-integral, out of range, or supplied
     # through a variable that is not an integer - falls back to the policy's own page ceiling,
     # the conservative answer. "Integral" is the built-in type
-    # (``resource_policy.py::_is_builtin_number``): an ``int`` SUBCLASS reaching the
+    # (``type(value) is int``): an ``int`` SUBCLASS reaching the
     # ``max_collection_cost`` counter would answer the ``min`` that clamps it and the reflected
     # ``__radd__`` the running total is accumulated through.
     for argument in node.arguments or ():

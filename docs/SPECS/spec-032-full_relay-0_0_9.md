@@ -126,7 +126,7 @@ Where the surface lives (Strawberry behavior checked against the `uv.lock`-resol
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test, the root Node field and relation connections are **foundational** — both upstreams ship them, and the card tags both parities Required. The package's additions on top (the model-label-aware dispatch, `Meta.relation_shapes`, the named diagnostics) are consequences of decisions already shipped, not new differentiation.
+Per the [`START.md`][start] "Both provide it = foundational" test, the root Node field and relation connections are **foundational** — both upstreams ship them, and the card tags both parities Required. The package's additions on top (the model-label-aware dispatch, `Meta.relation_shapes`, the named diagnostics) are consequences of decisions already shipped, not new differentiation.
 
 ### Reference-package parity checkpoint
 
@@ -197,8 +197,8 @@ class GenreType(DjangoType):
         interfaces = (relay.Node,)
         connection = {"total_count": True}
         # "connection" is the default for every eligible relation; "both" is the
-        # explicit opt-in that keeps the raw list beside it:
-        # or "connection" (the default) or "list" (drop the connection)
+        # explicit opt-in that keeps the raw list beside the connection, and
+        # "list" drops the connection.
         relation_shapes = {"books": "both"}
 ```
 
@@ -313,7 +313,7 @@ The synthesized field is `relay.connection(_connection_type_for(target_type, tar
 
 - Every synthesized field object carries a package-private marker attribute. A rerun recognizes its own prior attachment through it and skips rather than misreading the field as a name collision — and, for a `"connection"` shape, re-removes the list form that the rerun's Phase 2 re-attached, since leaving a re-attached, now-unannotated relation resolver in place breaks Phase 3.
 - The `generated -> relation field name` mapping is recorded on the declaring [`DjangoTypeDefinition`][definition] (a `relation_connections` slot) so the [`DONE-033-0.0.9`][kanban] walker can recognize and window-plan the nested connection. It is written on first attach **and re-written on the re-entrant path**, because a fresh partial-finalize pass may have lost the slot; suppressed shapes (`"list"`, non-Node target, consumer-authored) record nothing, which is what makes the slot's presence meaningful.
-- Each attachment registers an **identity-safe teardown** with the registry, so `registry.clear()` removes the synthesized field and restores the pre-synthesis annotations and the suppressed list resolver. Identity-safe means it recognizes only the two framework-owned objects it created (the `StrawberryField` and the resolver function `strawberry.type` replaces it with) and restores a suppressed value only into a slot still vacant — a consumer replacement made after finalization is never clobbered. This is class hygiene for the fresh-registry lifecycle, not a general unfinalizer.
+- Each attachment registers an **identity-safe teardown** with the registry, so `registry.clear()` removes the synthesized field and restores the suppressed list annotation and list resolver. Identity-safe means it recognizes only the two framework-owned objects it created (the `StrawberryField` and the resolver function `strawberry.type` replaces it with) and restores a suppressed value only into a slot still vacant — a consumer replacement made after finalization is never clobbered. This is class hygiene for the fresh-registry lifecycle, not a general unfinalizer.
 
 Rationale companion — this Decision's justification and its four rejected alternatives: [Decision 6][rationale-d6].
 
@@ -324,7 +324,7 @@ Rationale companion — this Decision's justification and its four rejected alte
 - `None` (absent) → `None` (every eligible relation defaults to `"connection"` at synthesis time);
 - a non-`dict`, non-`str` keys, or values outside `{"list", "connection", "both"}` → [`ConfigurationError`][glossary-configurationerror] naming the offending entry and listing the valid shapes (typo guard);
 - the key on a non-Relay-Node type (the precomputed `relay_shaped` bool, the same predicate `Meta.connection` uses) → [`ConfigurationError`][glossary-configurationerror] ("`Meta.relation_shapes` requires a Relay-Node-shaped type; add `relay.Node` to `Meta.interfaces` or remove the key");
-- key names referencing unknown model fields, non-relation fields, single-valued relations (forward FK / OneToOne, forward `ForeignObject`, reverse OneToOne — there is nothing to paginate; the message names which), or fields excluded from the selected set → [`ConfigurationError`][glossary-configurationerror] naming the field and the reason. Name-existence checks run at type creation (mirroring the [`Meta.optimizer_hints`][glossary-metaoptimizer_hints] typo guard); the target-is-Node-shaped check runs at finalization (targets resolve there — [Decision 6](#decision-6--relation-as-connection-synthesis-at-finalization-phase-25));
+- key names referencing unknown model fields, non-relation fields, single-valued relations (forward FK / OneToOne, forward `ForeignObject`, reverse OneToOne, the reverse side of a `GenericRelation` — there is nothing to paginate; the message names which), or fields excluded from the selected set → [`ConfigurationError`][glossary-configurationerror] naming the field and the reason. Name-existence checks run at type creation (mirroring the [`Meta.optimizer_hints`][glossary-metaoptimizer_hints] typo guard); the target-is-Node-shaped check runs at finalization (targets resolve there — [Decision 6](#decision-6--relation-as-connection-synthesis-at-finalization-phase-25));
 - a key naming a **consumer-authored** relation (an annotation or `strawberry.field` override in the `consumer_authored_fields` set, computed in the same `__init_subclass__` pass) → [`ConfigurationError`][glossary-configurationerror] at type creation explaining that consumer overrides own the field's shape. Without this rule an explicit `relation_shapes = {"books": "connection"}` over a consumer-authored `books` would be accepted and then silently skipped by the synthesis — neither adding `booksConnection` nor suppressing the list — violating the explicit-request fail-loud posture the non-Node-target and collision rules already follow. The **implicit** default continues to silently skip consumer-authored relations, whatever that default is (the shipped override contract outranks the upgrade; only an explicit request fails loud).
 
 The normalized dict is stored on [`DjangoTypeDefinition`][definition] (the `relation_shapes` slot, populated in `__init_subclass__` like the `connection` / `filterset_class` / `orderset_class` / `globalid_strategy` slots), so the Phase-2.5 synthesis reads the per-type declaration from the canonical definition record.
@@ -433,6 +433,7 @@ Tests live across the package-internal `tests/` tree and the `examples/fakeshop/
 
 - **Live-first (Slices 4 and 6).** The cursor-conformance matrix runs live against `allLibraryGenresConnection`, and Slice 6's activation suite is the mandated coverage home for every live-reachable root-field and relation-connection path: bare + typed `node`, `nodes` batch (order / `null` holes / duplicates / empty list), the malformed-id `GLOBALID_INVALID` error, hidden-row `null`, and the synthesized relation connections including sidecar arguments and `totalCount`.
 - **Package-only where live is genuinely unreachable**, with the reason pinned per family: type-creation / finalization [`ConfigurationError`][glossary-configurationerror]s (an invalid config cannot appear in the example schema — [Cross-subsystem invariants][glossary-cross-subsystem-invariants]); registry lifecycle / ledger resets via `registry.clear()`; public-export import assertions; the exception class behind a wire error ([`SyncMisuseError`][glossary-syncmisuseerror], whose message rows run live); and synthesis and resolver internals with no wire shape (partial-finalize re-entry, the identity-safe teardown, planted window records, the window-consumption fallbacks).
+
 Every live HTTP test rides the module-scoped autouse fixture `examples/fakeshop/test_query/conftest.py::_reload_project_schema_for_acceptance_tests` (clear the global registry, reload `apps.<app>.schema`, reload `config.schema`, reload `config.urls` and clear URL caches), per the [`test_query/README.md`][fakeshop-test-query-readme] requirement. File placement per [Decision 11](#decision-11--module-and-test-file-locations).
 
 **Strategy is finalize-frozen, so strategy-varying tests must reload.** Each type's `GlobalID` strategy is stamped **once** at finalization onto `definition.effective_globalid_strategy` (`install_globalid_typename_resolver`, over the setting snapshot `_validated_globalid_setting` takes once per finalization — the one `RELAY_GLOBALID_STRATEGY` read site) — it is not re-read per query, so the root fields add no per-request settings access or shared mutable state (the checks they make per request, the execution deadline, the typed-form identity comparison and the published- and returned-type refusals, never read the strategy setting). The observable consequence: an `@override_settings(RELAY_GLOBALID_STRATEGY=...)` applied *after* a type finalizes changes nothing for that type — a test exercising a non-default strategy must clear the registry and reload the schema (exactly what `_reload_project_schema_for_acceptance_tests` already does) so the type re-finalizes under the override. Corollary worth stating as a feature: [`testing.relay.global_id_for`](#decision-10--public-testingrelaypy-helpers-and-the-export-gate) reads the **stamped** strategy, so the helper is consistent-by-construction with live emission and can never disagree with the schema the way a fresh settings read could.
@@ -654,8 +655,8 @@ The completion contract, grouped by slice.
 [spec-030]: spec-030-connection_field-0_0_9.md
 [spec-031]: spec-031-globalid_encoding-0_0_9.md
 [spec-032-rationale]: appx/spec-032-full_relay-0_0_9-rationale.md
-[spec-032]: spec-032-full_relay-0_0_9.md
 [spec-032-terms]: appx/spec-032-full_relay-0_0_9-terms.csv
+[spec-032]: spec-032-full_relay-0_0_9.md
 
 <!-- docs/builder/ -->
 
@@ -677,18 +678,18 @@ The completion contract, grouped by slice.
 [types-relay]: ../../django_strawberry_framework/types/relay.py
 
 <!-- tests/ -->
-[test-relay-node-private]: ../../tests/test_relay_node_field.py
 [test-connection]: ../../tests/test_connection.py
+[test-relay-node-private]: ../../tests/test_relay_node_field.py
 [test-types-base]: ../../tests/types/test_base.py
 
 <!-- examples/ -->
-[test-relation-introspection-api]: ../../examples/fakeshop/test_query/test_relation_connection_introspection_api.py
-[test-globalid-naming-api]: ../../examples/fakeshop/test_query/test_globalid_naming_api.py
-[test-node-refetch-api]: ../../examples/fakeshop/test_query/test_node_refetch_api.py
 [fakeshop-library-schema]: ../../examples/fakeshop/apps/library/schema.py
 [fakeshop-products-schema]: ../../examples/fakeshop/apps/products/schema.py
 [fakeshop-test-library]: ../../examples/fakeshop/test_query/test_library_api.py
 [fakeshop-test-query-readme]: ../../examples/fakeshop/test_query/README.md
+[test-globalid-naming-api]: ../../examples/fakeshop/test_query/test_globalid_naming_api.py
+[test-node-refetch-api]: ../../examples/fakeshop/test_query/test_node_refetch_api.py
+[test-relation-introspection-api]: ../../examples/fakeshop/test_query/test_relation_connection_introspection_api.py
 
 <!-- scripts/ -->
 [check-spec-glossary]: ../../scripts/check_spec_glossary.py

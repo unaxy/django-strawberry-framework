@@ -56,7 +56,9 @@ plain-form flavor rides the skeleton through
 applies; its live-coverage obligation remains to verify), C3 (the filter
 convert/normalize pair walks one kind table through
 `filters/inputs.py::_dispatch_filter_kind`), C5 (`bind_write_declarations`), C6
-(`_consume_fallback`), C11 (the orphan formatter's family words passed per
+(`_consume_fallback`), C10 (`mutations/inputs.py::model_column_write_annotation` and
+`model_column_write_kind`, read by the model and form generators and, for relation and file
+columns, by the serializer converter), C11 (the orphan formatter's family words passed per
 `types/finalizer.py::_SidecarBindingSpec`), C13 (`editable_input_fields` on
 `resolve_effective_fields`), C12 (no underscore alias re-exports in
 `optimizer/`), B1 (as `ActiveInputPermissionMixin` +
@@ -77,8 +79,8 @@ Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
 extras block), `PermissionClassesMixin`, `coerce_pks`,
 `validate_relay_page_bound`,
 `keyset_context_for`, `slot_child_selections`, `iter_relation_path`,
-`install_input_namespace`, and `_graphql_surface_names`. Slice 1 A0's re-baseline covers the
-checklist itself, not only the line totals.
+`install_input_namespace`, `_graphql_surface_names`, and C9's budgeted-walk primitive.
+Slice 1 A0's re-baseline covers the checklist itself, not only the line totals.
 Five slices: Slice 1 (**boundary hardening**: optimizer surface promotion,
 `import-linter` contracts wired into CI/pre-commit, packaging extras),
 Slice 2 (**mechanical DRY batch** — ~450–550 lines, all
@@ -353,7 +355,7 @@ duplication that makes every cross-cutting change cost more than it should.
   `APIView.check_permissions` shape; the one genuinely DRF-shaped remaining
   move is the dispatch-table style (`@convert.register`, already in-house as
   `utils/converters.py::convert_with_mro` for the write converters and as
-  `filters/inputs.py::_dispatch_filter_kind` for the filter ladders, C3/C8).
+  `filters/inputs.py::_dispatch_filter_kind` for the filter ladders, C3).
 
 ## User-facing API
 
@@ -443,12 +445,11 @@ Contracts (initial set):
    `rest_framework`, `middleware`, `extensions`, or `testing` (matching the
    existing `require_optional_module` discipline; `testing` is a leaf by
    design; `extensions.debug` is a soft-dep member by the time this
-   contract is
-   authored — card `053`'s extraction reduced it to the guarded
-   `django-strawberry-debug` re-export, while `extensions.error_policy` /
-   `extensions.resource_policy` stay hard imports of the package root and
-   `schema.py`, so the contract names `extensions.debug`, not the whole
-   subpackage).
+   contract is authored — card `053`'s extraction, which lands first, reduces
+   it to the guarded `django-strawberry-debug` re-export, while
+   `extensions.error_policy` / `extensions.resource_policy` stay hard imports of
+   the package root and `schema.py`, so the contract names `extensions.debug`,
+   not the whole subpackage).
 4. **`utils` independence** (`forbidden`): `django_strawberry_framework.utils`
    imports no feature subpackage (`exceptions`, the root `resource_policy`
    module — `utils/connections.py` imports `effective_bound` /
@@ -519,13 +520,12 @@ for no gain; the re-export achieves the same seam without relocation.
 
 **Decision**: `[project.optional-dependencies]` gains `drf`, `channels`,
 `keyset-encryption`, `debug-toolbar`, each pinning the floor the dev group
-already installs. The block itself already exists by this card: card `053`'s
-extraction established it with the `debug` extra
-(`django-strawberry-debug`); this card adds the remaining four members to
-the same pattern. `[project].dependencies` is untouched; the runtime guards
-are untouched; absence tests (the `sys.modules[name] = None` sentinel shape
-in `tests/_soft_dependency.py`) are untouched. This is metadata, not
-behavior.
+already installs. Card `053`'s extraction, which lands first, creates the block
+with the `debug` extra (`django-strawberry-debug`); this card adds the
+remaining four members to the same pattern. `[project].dependencies` is
+untouched; the runtime guards are untouched; absence tests (the
+`sys.modules[name] = None` sentinel shape in `tests/_soft_dependency.py`) are
+untouched. This is metadata, not behavior.
 
 ### Decision 6 — Close the plain-form alias-guard gap
 
@@ -601,8 +601,9 @@ sweeps (and future maintainer-agents) do not re-flag them:
   `types/relay.py` / `utils/querysets.py::related_visibility_queryset`; `FilterSet`'s own seed runs through
   `apply_type_visibility_sync/_async` — the owner model may be a
   subclass).
-- The `meta.__dict__` vs MRO-`getattr` asymmetry in `_validate_meta`
-  (docstring: do not unify).
+- The own-namespace `vars(meta)` typo guard vs the MRO-walking `read_attr`
+  reads in `types/base.py::_validate_meta` (its comment calls the pair
+  intentional).
 - `sets_mixins.py::collect_related_declarations`'s bespoke diamond-tombstone
   logic (stronger than upstream; replacement would regress).
 - The two choice-enum caches (registry `(model, field)`-keyed vs
@@ -656,10 +657,10 @@ relation-info card `TODO-ALPHA-054-0.0.15`, so the line is a
 owns the bump. That is this card, and not by accident: it declares
 dependencies on `050`, `052`, `053` and `054` (the `053` edge because it writes its
 `extensions.debug` contract against the post-extraction tree; the `052`
-edge because `052` touches every file in this card's WP list except
-`types/converters.py`; the `054` edge because `054` rewrites
-`optimizer/walker.py` and `optimizer/nested_planner.py`, which this card's
-`optimizer/*` axis covers), so it cannot precede them. The version triplet
+edge because the joint cut ships `052`'s work; the `054` edge because `054`
+rewrites `optimizer/walker.py` and `optimizer/nested_planner.py`, which this
+card's `optimizer/*` axis covers), so its Slice 5 cannot precede them
+([Risks](#risks-and-open-questions)). The version triplet
 (`django_strawberry_framework/__init__.py::__version__`,
 the GLOSSARY package-version row, and `tests/base/test_init.py::test_version`,
 which compares the installed metadata with `__version__`) already stands at
@@ -696,11 +697,13 @@ referenced symbols. Key parameterize-don't-average obligations, restated:
 
 - C5: the bind-drain docstrings encode load-bearing ledger-reset ordering
   (retry idempotence); cache clears must not move.
-- C8/C10: the filter side's `str` catch-all vs the form side's no-catch-all
-  raise is a GOAL-level contract — share the MRO walk, never the table, and
-  do not import `forms/converter.py` into `filters/`.
-- C10: the serializer conversion spine stays separate (spec-039 Decision 1);
-  the model-less relation core parameterizes the raw-pk-fallback vs
+- C3/C10: the filter side's `str` fallback vs the form side's no-catch-all
+  raise is a GOAL-level contract — both read the one
+  `forms/converter.py::FORM_FIELD_SCALARS` table, and each keeps its own
+  answer for a form field no row covers.
+- C10: the serializer's scalar conversion stays separate (spec-039
+  Decision 7); its relation and file columns read the shared column
+  annotation. The model-less relation core parameterizes the raw-pk-fallback vs
   require-primary divergence.
 - D1: Decision-4/5/8 strictness accounting (malformed keys record
   identities; fallbacks must not), per-shape log *reasons*, and the
@@ -718,13 +721,13 @@ referenced symbols. Key parameterize-don't-average obligations, restated:
   `extra(spec)` (`relation_field.null`) and `_model_decode_step`'s FK reversal.
   Exclusion is a bind-time `EXCLUDED` kind + capture handler, not a request-time
   `excluded_input_fields` flag. Scalar handler is `decoded_into` composed as
-  null-reject → `decode_scalar_leaf` → `_make_aware_if_naive`. The handler map
-  is composed directly from the `*_into` primitives (`decode_field_handlers`
-  stays form + serializer: the model replaces every default but
-  `RELATION_SINGLE`, so the factory adds nothing). `mutation_input_field_specs`
-  maps each input attr back to the shape's selected columns through
-  `model_column_input_attr`, the generator's own naming. An attr no selected
-  column generates fails loud at spec synthesis.
+  null-reject → `decode_scalar_leaf` → `_duration_overflow_error` →
+  `_make_aware_if_naive` → `unstorable_value`. The handler map is composed directly
+  from the `*_into` primitives (`decode_field_handlers` stays form + serializer: the
+  model replaces every default but `RELATION_SINGLE`, so the factory adds nothing).
+  `mutation_input_field_specs` maps each input attr back to the shape's selected
+  columns through `model_column_input_attr`, the generator's own naming. An attr no
+  selected column generates fails loud at spec synthesis.
 
 ## Helper-reuse obligations (DRY)
 
@@ -762,7 +765,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   `nested_planner.plan_connection_relation`'s raw-field re-fetch re-verified.
 - **D1 sidecar + SKIP log behavior**: the single-window arm runs through
   `_divergent_key_windows`, so the sidecar gate runs after `hint_is_skip` /
-  `resolver_identities_for` / `related_model is None`. Sidecar + SKIP on
+  `_resolver_identities_for` / `related_model is None`. Sidecar + SKIP on
   the shared-window path returns silently at SKIP rather than logging
   "sidecar arguments". Plan output is identical (fully unplanned); the
   order matches the divergent scheme.

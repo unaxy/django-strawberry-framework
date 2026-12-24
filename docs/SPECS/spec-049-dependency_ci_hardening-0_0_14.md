@@ -194,9 +194,13 @@ one. Each carries a
 `compatibility_only: "1"` matrix key, which renders a `[compatibility floor]` suffix into the
 job name, and the matrix comment states what the cell does and does not assert.
 
-The cell earns its place: an advertised floor with no test is a guess. It is also the only
-node that runs the Strawberry floor, so it is simultaneously the evidence for that floor,
-which [Per-operation extension isolation][glossary-per-operation-extension-isolation] is one
+The cell also installs every other package and soft dependency at its declared floor, so the
+whole suite runs at all of them together.
+
+The cell earns its place: an advertised floor with no test is a guess. It is the only node
+that installs the declared floors, so it is the evidence for each of them, the Strawberry
+floor included, which
+[Per-operation extension isolation][glossary-per-operation-extension-isolation] is one
 reason for.
 
 A green tick on the floor cell sits next to a version that the next Django security release
@@ -335,7 +339,10 @@ and makes the daily schedule impossible without also running the matrix.
 
 Updates are delivered by `.github/dependabot.yml` covering two ecosystems: `uv` for Python
 dependencies and `github-actions` for the workflow pins, both weekly with
-`open-pull-requests-limit: 5` and per-ecosystem commit-message prefixes.
+`open-pull-requests-limit: 5` and per-ecosystem commit-message prefixes. Both set
+`cooldown: default-days: 7`: a version update waits seven days after its release, so a
+compromised release pulled within the week never reaches a PR, while a security update skips
+the wait.
 
 Dependabot's `uv` ecosystem resolves and rewrites `uv.lock` itself, so an update PR lands
 the same artifact
@@ -438,9 +445,9 @@ than failing a build, and needs its own token scope.
 ### Decision 9 — Workflow comments point at decisions
 
 The workflow comments this card owns state their reason briefly and use a
-`spec-049 Decision N` pointer for the full rationale, matching the `spec-044 Decision 6` reference in `django.yml`'s
-matrix comment. A workflow file is the wrong place to relitigate a decision and the right
-place to name it.
+`spec-049 Decision N` pointer for the full rationale, matching the `spec-044 Decision 6`
+reference in `django.yml`'s matrix comment. A workflow file is the wrong place to relitigate
+a decision and the right place to name it.
 
 ### Decision 10 — The version bump belongs to the joint cut
 
@@ -460,7 +467,7 @@ state, so they land on their own.
 | 2 | `.github/workflows/kanban-pages.yml` | `checkout`, `configure-pages`, `upload-pages-artifact`, `deploy-pages` SHA-pinned with version comments; `persist-credentials: false` on the checkout; the `deploy` job's job-level `id-token` / `pages` grant. |
 | 3 | `.github/workflows/dependency-audit.yml` | `pull_request` (paths-filtered) + daily `schedule` + `workflow_dispatch`; `permissions: contents: read`; `concurrency` group; `timeout-minutes: 15`; SHA-pinned checkout and `osv-scanner-action` with `--lockfile=uv.lock`. |
 | 3 | `osv-scanner.toml` | Expiring, reasoned `[[IgnoredVulns]]` entries only. |
-| 3 | `.github/dependabot.yml` | `uv` and `github-actions` ecosystems, weekly, `open-pull-requests-limit: 5`, commit-message prefixes, and the `dev-tooling` group. |
+| 3 | `.github/dependabot.yml` | `uv` and `github-actions` ecosystems, weekly, `open-pull-requests-limit: 5`, a seven-day `cooldown`, commit-message prefixes, and the `dev-tooling` group. |
 | 4 | `tests/test_ci_governance.py` | The workflow and Dependabot assertions in [Decision 8](#decision-8--the-governance-posture-is-asserted-by-a-test-not-by-review), parametrized per workflow file. |
 | 4 | `pyproject.toml` | The `pyyaml>=6.0.2` dev-group row and its rationale comment. |
 | 5 | `docs/GLOSSARY.md` (DB), `docs/README.md`, `SECURITY.md`, `docs/TREE.md`, `KANBAN.md` (DB) | Fold-in and the secure-version statement. |

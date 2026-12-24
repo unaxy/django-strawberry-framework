@@ -1739,7 +1739,7 @@ _CITY_WRITE_ADVICE = (
     "into the column's value (e.g. joined in clean_city)."
 )
 _CITY_INITIAL_ADVICE = (
-    " An update omitting the field binds the field's initial value, so the form must present "
+    " An update omitting the field cleans the field's initial value, so the form must present "
     "the stored value as a list (e.g. split into self.initial['city'] in __init__), or that "
     "update fails validation."
 )
@@ -1860,7 +1860,7 @@ def test_create_and_update_builds_warn_of_a_single_value_field_over_an_array_col
         f"column's value (e.g. wrapped into a list in clean_{name})."
     )
     initial_advice = (
-        " An update omitting the field binds the field's initial value, so the form must "
+        " An update omitting the field cleans the field's initial value, so the form must "
         "present the stored value as a single value (e.g. picked from the stored list into "
         f"self.initial['{name}'] in __init__), or that update fails validation or writes a "
         "value made from the stored list."

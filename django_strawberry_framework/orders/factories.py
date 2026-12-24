@@ -14,7 +14,7 @@ finalize time; this module owns build-only.
 ``connection.py::DjangoConnectionField`` resolves ordering from the
 already-resolved ``Meta.orderset_class`` sidecar; auto-generation of an
 ``OrderSet`` from ``Meta.fields`` without an explicit class remains a
-standing deferred Non-goal (spec-028 Decision 12).
+standing non-goal (spec-028 Decision 12).
 """
 
 from __future__ import annotations

@@ -43,7 +43,7 @@ The card says "`django_strawberry_framework/permissions.py` or a `permissions/` 
 
 ### Alternatives considered (and rejected)
 
-**`permissions/` package now, anticipating growth.** Rejected: the same speculative structure [`AGENTS.md`][agents] forbids for settings keys ("add a settings key only when the feature that needs it lands" generalizes); renames later are cheap (`git mv` + import sweep) and may never be needed.
+- **`permissions/` package now, anticipating growth.** Rejected: the same speculative structure [`AGENTS.md`][agents] forbids for settings keys ("add a settings key only when the feature that needs it lands" generalizes); renames later are cheap (`git mv` + import sweep) and may never be needed.
 
 ## Decision 4 — Public surface and naming: `apply_cascade_permissions` + `aapply_cascade_permissions`, exported from the package root
 
@@ -99,7 +99,8 @@ Spec: [Decision 6 — Hidden-FK semantics: row exclusion is the cascade contract
 
 ### Alternatives considered (and rejected)
 
-**null-the-FK** and **sentinel** — above. **Making the behavior configurable (`mode="exclude" | "null"`)** — rejected: two security semantics behind a flag doubles the test matrix and invites mode-mismatch bugs between types in one graph; one honest behavior, documented, is the alpha-correct call.
+- **Null the FK** and **sentinel**. Rejected above.
+- **Making the behavior configurable (`mode="exclude" | "null"`).** Rejected: two security semantics behind a flag doubles the test matrix and invites mode-mismatch bugs between types in one graph; one honest behavior, documented, is the alpha-correct call.
 
 ## Decision 7 — Cascade performance: lazy subquery composition — zero added round-trips
 
@@ -124,7 +125,8 @@ The upstream uses `queryset.db` (its docstring: "pinned to the caller queryset's
 
 ### Alternatives considered (and rejected)
 
-**`.using(queryset.db)` (upstream)** — rejected: it pins an unrouted caller's subqueries to the walk-time router answer, which Django refuses to compose once the outer query is routed elsewhere (a prefetch child following its parent onto a shard). **Routing each subquery independently through the router** — rejected: a subquery routed apart from its outer query is a cross-database `__in`; an unrouted subquery is not routed independently, it compiles on the outer query's connection.
+- **`.using(queryset.db)` (upstream).** Rejected: it pins an unrouted caller's subqueries to the walk-time router answer, which Django refuses to compose once the outer query is routed elsewhere (a prefetch child following its parent onto a shard).
+- **Routing each subquery independently through the router.** Rejected: a subquery routed apart from its outer query is a cross-database `__in`; an unrouted subquery is not routed independently, it compiles on the outer query's connection.
 
 ## Decision 9 — `fields=` scoping validates loudly with `ConfigurationError`
 
@@ -136,7 +138,9 @@ Upstream silently skips non-matching names — on a security surface, a typo'd `
 
 ### Alternatives considered (and rejected)
 
-**upstream's silent skip** — above. **Warning instead of raising** — rejected: warnings on security-narrowing misconfiguration get lost in request logs; this is exactly the "fail early and loudly rather than silently mutating the schema" rule, applied at the call site. **Validating only under `DEBUG`** — rejected: behavior forks between environments; the cost doesn't justify the fork.
+- **Upstream's silent skip.** Rejected above.
+- **Warning instead of raising.** Rejected: warnings on security-narrowing misconfiguration get lost in request logs; this is exactly the "fail early and loudly rather than silently mutating the schema" rule, applied at the call site.
+- **Validating only under `DEBUG`.** Rejected: behavior forks between environments; the cost doesn't justify the fork.
 
 ## Decision 10 — Sync/async contract: `SyncMisuseError` on async hooks from the sync walk; the async variant wraps the walk in `sync_to_async`
 
@@ -163,7 +167,8 @@ Spec: [Decision 11 — The existing `check_<field>_permission` filter/order gate
 
 ### Alternatives considered (and rejected)
 
-**rename the filter/order gates** (e.g. `check_<field>_filter_permission`) — breaks `0.0.8` consumers and the migration story for a purely cosmetic disambiguation. **Deprecate toward one `check_<field>_permission(self, context)`** — collapses the input/read distinction both upstreams keep separate, and forces every gate to defend against both call shapes during a deprecation window.
+- **Rename the filter/order gates** (e.g. `check_<field>_filter_permission`). Rejected: it breaks `0.0.8` consumers and the migration story for a purely cosmetic disambiguation.
+- **Deprecate toward one `check_<field>_permission(self, context)`.** Rejected: it collapses the input/read distinction both upstreams keep separate, and forces every gate to defend against both call shapes during a deprecation window.
 
 ## Decision 12 — Connection / node / list composition is contract-pinning, not new code
 
@@ -175,7 +180,7 @@ The cascade is designed into the `get_queryset` seam precisely so every pipeline
 
 ### Alternatives considered (and rejected)
 
-**a `cascade=True` option on `DjangoConnectionField` / field factories.** Rejected: relocates a type-level row rule to per-field call sites (inconsistency across fields on the same type becomes expressible — and wrong); the type's `get_queryset` is the single home the whole architecture enforces.
+- **A `cascade=True` option on `DjangoConnectionField` / field factories.** Rejected: relocates a type-level row rule to per-field call sites (inconsistency across fields on the same type becomes expressible — and wrong); the type's `get_queryset` is the single home the whole architecture enforces.
 
 ## Decision 13 — Version bumps are owned by the joint `0.0.10` cut
 
@@ -187,7 +192,7 @@ The [`docs/SPECS/NEXT.md`][next] Step 6 mandate for multi-card patch versions, t
 
 ### Alternatives considered (and rejected)
 
-**bump in Slice 5 since this card might land last.** Rejected: landing order between `034` and `035` is a maintainer scheduling fact, not a spec fact; the cut is a maintainer release act with its own checklist either way.
+- **Bump in Slice 5 since this card might land last.** Rejected: landing order between `034` and `035` is a maintainer scheduling fact, not a spec fact; the cut is a maintainer release act with its own checklist either way.
 
 ## Risks and open questions
 

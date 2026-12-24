@@ -607,7 +607,6 @@ The HTTP test files' reload pattern (clear the global registry, reload app schem
 
 <!-- docs/ -->
 [docs-readme]: ../README.md
-[spec-050]: spec-050-list_field_arguments-0_0_15.md
 [glossary-apply-cascade-permissions]: ../GLOSSARY.md#apply_cascade_permissions
 [glossary-configurationerror]: ../GLOSSARY.md#configurationerror
 [glossary-connection-aware-optimizer-planning]: ../GLOSSARY.md#connection-aware-optimizer-planning
@@ -639,6 +638,7 @@ The HTTP test files' reload pattern (clear the global registry, reload app schem
 [spec-015]: spec-015-relay_interfaces-0_0_5.md
 [spec-018]: spec-018-meta_primary-0_0_6.md
 [spec-020-rationale]: appx/spec-020-list_field-0_0_7-rationale.md
+[spec-050]: spec-050-list_field_arguments-0_0_15.md
 
 <!-- docs/builder/ -->
 

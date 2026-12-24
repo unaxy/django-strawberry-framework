@@ -11,8 +11,9 @@ Rejected alternatives and derivations live in the companion
 
 **[Decision 5](#decision-5--default_relation_shape-becomes-connection-a-clean-alpha-break)
 is an intentional alpha break:** the package default for a many-side relation on a
-Relay-Node-shaped type whose target is also Relay-Node-shaped is `"connection"`, so a schema that wants the generated raw list
-sibling asks for it. The documented API freeze begins at `1.0.0`.
+Relay-Node-shaped type whose target is also Relay-Node-shaped is `"connection"`, so a schema
+that wants the generated raw list sibling asks for it. The documented API freeze begins at
+`1.0.0`.
 
 Status: **SHIPPED — all five slices are built and released.**
 
@@ -141,8 +142,8 @@ are outside that cap and are budgeted here.
    deliberately does not reach into
    ([Non-goals](#non-goals), spec-046's body cap).
 3. **Fail-closed defaults.** Every bound has a package default; there is no spelling that
-   disables one; a context with no published policy reads back the package defaults rather
-   than "unbounded".
+   disables one; with no budget armed, a context with no published policy reads back the
+   package defaults rather than "unbounded".
 4. **One typed rejection**, identical on sync HTTP, async HTTP, and both WebSocket
    protocols, except that a streamed operation (any WebSocket operation, or an HTTP one
    answered as a stream) refused by the pre-parse text scan ends with no error entry
@@ -250,7 +251,7 @@ package defaults. Both override sources are *trusted declarations* and may widen
 | `max_upload_count` | `10` | Files in the request. |
 | `max_upload_file_bytes` | `10 MiB` | Bytes in the largest single file. |
 | `max_upload_total_bytes` | `25 MiB` | Bytes in all files together. |
-| `max_scalar_bytes` | `65_536` | Bytes in one scalar value: the UTF-8 encoding of a text value, `nbytes` of a bytes-like one. |
+| `max_scalar_bytes` | `65_536` | Bytes in one scalar value: the UTF-8 encoding of a text value. |
 | `execution_deadline_seconds` | `None` | Optional cooperative wall-clock budget. |
 
 ### The rejection
@@ -334,21 +335,13 @@ these properties is load-bearing:
   unusable answer there means. It is also
   bounded ABOVE, at `resource_policy.py::MAX_RESOURCE_BOUND`: a bound is handed to the
   backend's adapter as a `LIMIT` and rendered into the message and `extensions` of the
-  rejection it drives, so an integer bound past the signed 64-bit maximum is refused at construction: as a row
-  bound it would fail in the driver, and past CPython's integer-to-string limit its rejection
-  could not be rendered.
-
+  rejection it drives, so an integer bound past the signed 64-bit maximum is refused at
+  construction: as a row bound it would fail in the driver, and past CPython's
+  integer-to-string limit its rejection could not be rendered.
 - **Text is measured as its encoding.** A string leaf is sized with `str.encode`, and a
   row window is applied by slicing a queryset or a built-in sequence (`list`, `tuple`,
   `str`, `bytes`, `bytearray`), with every other shape counted through `islice` into a list
   the package built.
-
-Freezing is an accident guard: a frozen dataclass rejects `setattr`.
-`schema.py::DjangoSchema.resource_policy` and `error_policy` are read-only properties over
-the policies the schema resolved, so assigning either raises `AttributeError` and changes no
-later request. Application Python that writes a policy's `__dict__` or the schema's private
-attributes is trusted code, outside what the package defends.
-
 - **The enforcement extensions are not entries.** `schema.py::DjangoSchema.get_extensions`
   builds both enforcement extensions fresh for every operation from the schema's policies
   ([Decision 11](#decision-11--one-typed-rejection-and-no-per-transport-translation)), so
@@ -356,6 +349,12 @@ attributes is trusted code, outside what the package defends.
 - **An extension instance on a plain `strawberry.Schema`.** Strawberry hands an instance
   entry back unchanged, so its explicit policy is what the next operation arms; an extension
   built with no override enforces its schema's policy per operation.
+
+Freezing is an accident guard: a frozen dataclass rejects `setattr`.
+`schema.py::DjangoSchema.resource_policy` and `error_policy` are read-only properties over
+the policies the schema resolved, so assigning either raises `AttributeError` and changes no
+later request. Application Python that writes a policy's `__dict__` or the schema's private
+attributes is trusted code, outside what the package defends.
 
 The integer-bound domain is the EXACT built-in type, `type(value) is int`. That is what
 rejects `bool` — `isinstance(True, int)` is `True`, so a bound accepting `True` would
@@ -430,11 +429,12 @@ the single place a new shape lands. *Why it is shared rather than copied is in t
 [rationale][rationale].*
 
 **The miss path is fail-closed.** With nothing armed and no `ResourcePolicy` published,
-`policy_from_info` returns the package's own baseline, `DEFAULT_RESOURCE_POLICY` - never `None`. A plain
-`strawberry.Schema` that never installed the extension and a resolver invoked outside an
-operation both read back a *bounded* policy; a frozen context that refused the stash changes
-nothing, because the armed budget never depended on it. Returning `None` would have forced every caller to write its own
-"no policy means no bound" branch, which is the fail-open shape spelled out in six places.
+`policy_from_info` returns the package's own baseline, `DEFAULT_RESOURCE_POLICY` - never
+`None`. A plain `strawberry.Schema` that never installed the extension and a resolver invoked
+outside an operation both read back a *bounded* policy; a frozen context that refused the
+stash changes nothing, because the armed budget never depended on it. Returning `None` would
+have forced every caller to write its own "no policy means no bound" branch, which is the
+fail-open shape spelled out in six places.
 
 *Alternatives rejected: see the [rationale][rationale] (a context stash as the sole
 authority, a thread-local).*
@@ -522,8 +522,8 @@ before anything validates it.
 - **The rejection is published, not raised.** A pre-execution error is what makes validation
   stand down — nothing else runs it, so nothing else parses a literal — and it is the one
   failure shape every transport already renders into the response envelope. It also says
-  nothing runs, so the refusal is restated at the hook execution begins from, which is where a
-  streaming path that yields the error frame and then executes anyway meets it. Raising is
+  nothing runs, so the refusal is restated at the hook execution begins from, which is where
+  an operation whose published rejection a later validation hook erased meets it. Raising is
   correct there and wrong at the charging hook: that one is entered for every operation, and
   an exception out of it leaves a streaming operation with no frame at all.
 - **Directives change what is RETURNED, never what is charged.** `@skip(if: true)` would
@@ -581,15 +581,16 @@ them the ordinary path. Reporting them stays validation's job, which runs
 next and is unchanged.
 
 **Value families are classified by the write's own BIND SPEC first, by TYPE second, and
-never by argument name.** The ladder is stated once here rather than inferred, in the order
-`extensions/resource_policy.py::_ValueBudget._charge_list_family` applies it:
+by argument name in one case only.** The ladder is stated once here rather than inferred, in
+the order `extensions/resource_policy.py::_ValueBudget._charge_list_family` applies it:
 
 1. a list of input objects is a **nested row set**;
 2. a list the owning mutation's bind-time spec records as `utils/inputs.py::RELATION_MULTI`
    is a **relation-id set**, whether the related type renders its ids as `GlobalID` (`ID`) or
    as raw pks (`Int`);
 3. otherwise a list of `ID` inside a **mutation** is a **relation-id set**;
-4. a list of `ID` under an argument named `ids` in a **query** is a **node-refetch set**;
+4. a list of `ID` under an argument declared `ids` in any other operation is a
+   **node-refetch set**;
 5. every other list is a **membership list**.
 
 **Rule 2 outranks rule 3 because the type cannot answer the question.** A raw-pk relation
@@ -604,11 +605,12 @@ cannot disagree about what a list is. Both maps are keyed by the input attr the 
 by, and a wire field reaches its spec through the attr the executable schema back-referenced
 on it (`django_strawberry_framework/utils/typing.py::published_python_name`), never through a
 name: a consumer input field declared without `name=` is named by the schema's converter
-after the specs are recorded. Rule 3 takes over wherever no spec marks the list `RELATION_MULTI`, as under a
-mutation field the package did not generate, which has no specs at all.
+after the specs are recorded. Rule 3 takes over wherever no spec marks the list
+`RELATION_MULTI`, as under a mutation field the package did not generate, which has no specs
+at all.
 
-The single name-based rule — `ids` — exists because node refetch is a Relay convention with
-no distinguishing type.
+The single name-based rule — `ids`, the Python name whatever the schema's converter
+publishes — exists because node refetch is a Relay convention with no distinguishing type.
 
 **Every reference is charged.** A reference to a container is charged in full, including
 a second reference to one already charged elsewhere in the request, because a container
@@ -642,9 +644,9 @@ connection is not a convenience, it is the bypass. The migration is one line per
 (`relation_shapes = {"items": "both"}`) and it is discovered at schema build rather than at
 runtime.
 
-`"both"` survives unchanged as an explicit opt-in, and the list it produces is now
-row-bounded ([Decision 6](#decision-6--every-raw-list-is-bounded-at-one-seam)) rather than
-unbounded — so opting in no longer opts out of the cap.
+`"both"` is the explicit opt-in, and the list it produces is row-bounded
+([Decision 6](#decision-6--every-raw-list-is-bounded-at-one-seam)), so opting in does not opt
+out of the cap.
 
 *The derivation, and the alternatives rejected (a one-release deprecation warning, a
 settings flag restoring the old default, relying on the row bound alone), are in the
@@ -939,10 +941,11 @@ refused. So admission is not a member of the validation chain at all: it charges
 which upstream finishes for every extension before it enters any validation hook, and a refused
 operation carries no validation rules for anything to run. The verdict itself is recorded where
 only this package writes (`resource_policy.py::admission_rejection`), restated over whatever
-replaced the published error, and read again at the hook execution begins from — so a streaming
-path that yields the error frame and then executes the operation regardless, which releases
-inside the supported range do, is refused there instead. Nothing executes on any transport, on
-any release in the range, in either position a consumer can give a validation extension.
+replaced the published error, and read again at the hook execution begins from. An operation
+whose published error a validation hook set up after this extension erased — a plain
+`strawberry.Schema` whose consumer lists a validation cache behind it — is refused there
+instead. Nothing executes on any transport, in either position a consumer can give a validation
+extension.
 
 The pre-parse text scan (pass 1) cannot: its whole job is to refuse before the parser runs,
 and a published error does not stop the parse. It raises, and upstream's streaming path has no
@@ -966,9 +969,9 @@ different envelope from the package's other typed failures.
 `schema.py::DjangoSchema.get_extensions` answers every operation with
 the chain it builds: a fresh `DjangoErrorPolicyExtension` first, the consumer's
 resolved extensions, a fresh `DjangoResourcePolicyExtension` reading the schema's own
-policy, and the operation's executor-mode marker. The extension is fresh per operation because a shared instance would
-share one set of charge counters across concurrent requests, and it is last so it sets up
-last, with its budget armed around every consumer hook.
+policy, and the operation's executor-mode marker. The extension is fresh per operation because
+a shared instance would share one set of charge counters across concurrent requests, and it is
+last so it sets up last, with its budget armed around every consumer hook.
 
 An extension entry configures the enforcement roles in one spelling only:
 
@@ -991,10 +994,11 @@ extension, as the bare class or a factory returning a fresh instance.
 ### Decision 12 — The version bump belongs to the `0.0.14` joint cut
 
 This card moves no version. It shipped in the `0.0.14` release, which it shares with cards
-041-046, 048 and 049; the bump to `0.0.14` covers cards 041-044, and 044 carries it. Under the [joint version cut][glossary-joint-version-cut] rule the release
-wording belongs to the **last** card of a shared line to land, never to an individual card's
-slices. Slice 5 therefore owns the documentation fold-in only. The release is single-sourced
-in `__version__` in `django_strawberry_framework/__init__.py`.
+041-046, 048 and 049; the bump to `0.0.14` covers cards 041-044, and 044 carries it. Under the
+[joint version cut][glossary-joint-version-cut] rule the release wording belongs to the
+**last** card of a shared line to land, never to an individual card's slices. Slice 5
+therefore owns the documentation fold-in only. The release is single-sourced in `__version__`
+in `django_strawberry_framework/__init__.py`.
 
 ### Decision 13 — What this policy does not bound, and why each boundary is deliberate
 
@@ -1006,17 +1010,17 @@ it.
 
 **Not this layer — a package-owned subscription rejection envelope for the TEXT SCAN.**
 Enforcement is not the gap; **rendering** is, and only for the one pass that has to raise. A
-subscription enters `extensions_runner.operation()`, `validation()` and `executing()` exactly as a
-query does, so the document text scan and the value walk both run and a violating subscription
-*is* refused either way. The value walk publishes its rejection as a pre-execution error, which
-the streaming path renders like any other, so that half carries
+subscription enters `extensions_runner.operation()` and `parsing()` exactly as a query does, so
+the document text scan and the value walk both run and a violating subscription *is* refused
+either way. The value walk publishes its rejection as a pre-execution error, which the
+streaming path renders like any other, so that half carries
 `extensions.code == "RESOURCE_LIMIT_EXCEEDED"` on every transport and executes on none. The
 text scan cannot publish — a published error does not stop the parse it exists to prevent — so
 it raises, and upstream's non-streaming path converts a pre-execution exception into an
-`errors` entry while its streaming path does not: a streamed operation of any type refused
-on tokens, a name or structural depth closes with `complete` on `graphql-transport-ws`, gets no
-frame on legacy `graphql-ws`, and ends a streamed HTTP response without a result. *The `except`-clause asymmetry that produces this is traced in the
-[rationale][rationale].*
+`errors` entry while its streaming path does not: a streamed operation of any type refused on
+tokens, a name or structural depth closes with `complete` on `graphql-transport-ws`, gets no
+frame on legacy `graphql-ws`, and ends a streamed HTTP response without a result. *The
+`except`-clause asymmetry that produces this is traced in the [rationale][rationale].*
 
 **State the behaviour, never the private method name.** A fix here must be written against that
 broad-versus-narrow `except` asymmetry and must pin no private upstream symbol: the declared floor
@@ -1153,9 +1157,9 @@ check runs rather than about how long anything takes.
   declaration**, so no field-side call site may open-code `min(...)` against a policy value.
   The pre-execution document walk narrows under a different rule and keeps its own site:
   `extensions/resource_policy.py::_collection_rows` clamps a document's `first:` / `last:` (a
-  literal, or a variable holding an exact `int`) to `max_page_size` while charging collection cost, where there is no field, no declared
-  field maximum, and no trusted opt-in for `effective_bound` to weigh. Two rules, one site
-  each — not one rule with an exception.
+  literal, or a variable holding an exact `int`) to `max_page_size` while charging collection
+  cost, where there is no field, no declared field maximum, and no trusted opt-in for
+  `effective_bound` to weigh. Two rules, one site each — not one rule with an exception.
 - **`resolve_relay_max_results` is the only connection-cap resolution**, and remains shared
   by the plan-time and resolve-time halves so their windows cannot diverge.
 - **`resource_policy.py::ResourcePolicy.check` is the only THRESHOLD rejection**, so every
@@ -1204,11 +1208,13 @@ check runs rather than about how long anything takes.
   rejection.
 - **A JSON-shaped custom scalar's contents are still charged** as untyped nodes and widths;
   otherwise a `JSON` argument would be a free payload of unlimited size.
-- **A scalar supplied where a list is declared** is charged as a one-item list, matching
-  GraphQL's own input coercion: the synthetic container costs an input node and one level of
-  value depth, and its list family is classified and charged exactly as a written-out
-  one-item list would be. `max_container_width` is the one bound it does not pay, because
-  that bound is validated at or above 1 and a one-item container can never exceed it.
+- **A single value supplied where a list is declared** is charged as a one-item list,
+  matching GraphQL's own input coercion: the synthetic container costs one level of value
+  depth, and its list family is classified and charged exactly as a written-out one-item list
+  would be. An input object costs the input nodes of that written-out list, one more than the
+  object alone; a bare scalar costs three (the value, the list it is coerced to and the list's
+  one item), one more than the written-out list. `max_container_width` never rejects the
+  synthetic container, because that bound is validated at or above 1.
 - **`__typename` and the introspection roots** resolve to their graphql-core meta-field
   definitions and are charged like any other field: `__type(name: …)`'s argument value is
   charged as a scalar, and `__schema`'s nested `types { fields { … } }` lists charge
@@ -1258,17 +1264,19 @@ check runs rather than about how long anything takes.
 
 ## Test plan
 
-The live tier (`examples/fakeshop/test_query/test_resource_policy_api.py`) drives mounts of the package view over probe schemas that each narrow ONE family of
-bounds and leave every other bound at its default — so a row that rejects can only have
-rejected on the bound it is about.
+The live tier (`examples/fakeshop/test_query/test_resource_policy_api.py`) drives mounts of
+the package view over probe schemas that each narrow ONE family of bounds and leave every
+other bound at its default — so a row that rejects can only have rejected on the bound it is
+about.
 
 - **Document text**: under / over the token bound with the exact charge; over the depth
   bound; a name at the name bound reaching validation, which reports it once per operation
-  spreading the fragment that reads it, and one byte over refused with the exact charge; argument and input-object nesting counted toward depth; and the malformed pair —
-  a malformed document answered with the parser's own syntax diagnostic rather than a
-  resource rejection, and a malformed document already over the token bound before its
-  garbage rejected on size. Both are live rows because a malformed document IS expressible
-  over the wire, which is what decides the tier.
+  spreading the fragment that reads it, and one byte over refused with the exact charge;
+  argument and input-object nesting counted toward depth; and the malformed pair — a malformed
+  document answered with the parser's own syntax diagnostic rather than a resource rejection,
+  and a malformed document already over the token bound before its garbage rejected on size.
+  Both are live rows because a malformed document IS expressible over the wire, which is what
+  decides the tier.
 - **Expanded document**: a fragment charged at every spread site; a fragment chain selecting
   no field charged per fragment entered; a fragment spread only from an unselected operation
   charged once; the subtree of an unknown field walked once however often its fragment
@@ -1442,9 +1450,9 @@ is in the [rationale][rationale].*
 - [x] One iterative value walker charges input nodes, container width, value
       nesting depth, membership items, node-refetch ids, per-mutation and aggregate relation
       ids, nested rows, upload count / per-file bytes / aggregate bytes, and scalar byte
-      size — charging every REFERENCE rather than once per `id()` — and rejects before any id is decoded or any queryset is
-      built, proven by a zero-query assertion. Uploads are the documented exception to
-      "before the work": they are charged post-materialization
+      size — charging every REFERENCE rather than once per `id()` — and rejects before any id
+      is decoded or any queryset is built, proven by a zero-query assertion. Uploads are the
+      documented exception to "before the work": they are charged post-materialization
       ([Goals](#goals) 2).
 - [x] `DEFAULT_RELATION_SHAPE` is `"connection"`; between Relay-Node-shaped types a raw many-side list is an explicit
       `Meta.relation_shapes` opt-in and is row-bounded when opted into.

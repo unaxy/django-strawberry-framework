@@ -11,7 +11,7 @@ class Command(BaseCommand):
 
     help = (
         "Create test users with individual model-view permissions. "
-        "Each unit creates 5 users: 1 staff + 4 per-permission users."
+        "Each set is 6 users: 1 staff, 1 without permissions and 4 per-permission users."
     )
 
     @override
@@ -21,7 +21,7 @@ class Command(BaseCommand):
             nargs="?",
             type=int,
             default=1,
-            help="Number of user sets to create (default is 1 = 5 users)",
+            help="Number of user sets to create (default is 1 = 6 users)",
         )
 
     @override

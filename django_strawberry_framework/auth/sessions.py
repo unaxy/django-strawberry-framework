@@ -30,10 +30,11 @@ The module also owns:
 * the per-scope ``asyncio.Lock`` primitive and its single accessor that
   the login / logout state machines serialize their same-scope mutations under;
 * the session-engine capability answers (login is unsupported on any WebSocket;
-  logout is unsupported on a signed-cookie-engine WebSocket) the later stages
-  gate on. They are built on ``utils/sessions.py::session_store_class``, imported
-  below: the engine expression stays single-sited, but it is single-sited
-  OUTSIDE the ``auth`` subpackage, because its other caller
+  logout is unsupported on a signed-cookie-engine WebSocket) the login / logout
+  transport prologue gates on. They are built on
+  ``utils/sessions.py::session_store_class``, imported below: the engine
+  expression stays single-sited, but it is single-sited OUTSIDE the ``auth``
+  subpackage, because its other caller
   (``consumers.py::_refreshed_actor``, which reloads a WebSocket connection's
   session during the per-operation actor revalidation - spec-046 Decision 11)
   must not import ``auth`` at all. ``auth/__init__.py`` eagerly imports

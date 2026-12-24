@@ -373,7 +373,8 @@ def test_shipped_branches_staff_ordered_offset_limit() -> None:
 
 @pytest.mark.django_db
 def test_shipped_branches_anonymous_visibility_before_offset() -> None:
-    # Restricted city branch must be excluded by BranchType.get_queryset BEFORE offset
+    # `city: DESC` sorts the hidden branch first: a window cut before
+    # BranchType.get_queryset would spend its offset on that row and return Alpha, Bravo.
     library_models.Branch.objects.create(name="Alpha", city="Boston")
     library_models.Branch.objects.create(name="Hidden", city="restricted")
     library_models.Branch.objects.create(name="Bravo", city="Boston")
@@ -382,7 +383,7 @@ def test_shipped_branches_anonymous_visibility_before_offset() -> None:
     query = """
     query {
       allLibraryBranchesViaListField(
-        orderBy: [{ city: ASC }, { id: ASC }]
+        orderBy: [{ city: DESC }, { id: ASC }]
         offset: 1
         limit: 2
       ) {

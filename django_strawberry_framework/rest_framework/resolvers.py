@@ -44,7 +44,7 @@ The serializer-specific invariants this module owns:
   ``PrimaryKeyRelatedField`` expects. A hidden / wrong-model / uncoercible id is a
   field-keyed ``FieldError`` keyed to ``spec.graphql_name`` (the GraphQL wire name
   the executing schema published and the client sent, e.g. ``categoryId``). The
-  generated input field exposes exactly ONE strategy-dependent shape (spec-039
+  generated input field exposes exactly ONE target-dependent shape (spec-039
   Decision 7 - an ``ID`` carrying a GlobalID for a Relay target, else the raw-pk
   scalar); the shared decode helper reads which one from
   the target (``utils/write_values.py::relation_takes_global_id``), never from the

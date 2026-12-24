@@ -4617,12 +4617,11 @@ def test_malformed_slice_fallback_does_not_leak_child_resolver_keys_into_parent(
 
 
 def test_secondary_type_relation_shapes_nested_recognition() -> None:
-    """Nested recognition reads the model's PRIMARY type's ``relation_connections``.
+    """A walk told no return type reads the model's primary type's ``relation_connections``.
 
     The primary narrows ``books`` to ``"list"`` (no synthesis), so even though a
-    secondary type synthesizes ``booksConnection``, nested recognition (which
-    routes through the primary) does not window-plan it - it falls back
-    per-parent (spec-033 Decision 3 primary-type contract).
+    secondary type synthesizes ``booksConnection``, this walk does not window-plan
+    it (spec-033 Decision 3).
     """
     BookType = _relay_book_type()
     assert registry.get(Book) is BookType
@@ -4647,8 +4646,8 @@ def test_secondary_type_relation_shapes_nested_recognition() -> None:
     assert registry.model_for_type(GenreSecondary) is Genre
 
     finalize_django_types()
-    # Nested recognition routes through the primary (which narrowed to list),
-    # so the connection is NOT window-planned at the nested level.
+    # No ``source_type``: the walk reads the primary (which narrowed to list),
+    # so the connection is NOT window-planned.
     plan = plan_optimizations(
         [
             _conn_sel(

@@ -1703,11 +1703,10 @@ def test_a_one_value_filter_whose_widget_reads_other_keys_is_refused_when_the_sc
     keys: str,
     note: str,
 ) -> None:
-    """A filter published as one value whose widget never reads that value's key refuses.
+    """A filter published as one value whose widget reads that value in parts refuses.
 
-    The value is written under the filter's own form-data key and the widget reads only its
-    own keys, so the filter would answer every request with every row. No fakeshop FilterSet
-    can declare one: its schema would refuse to build.
+    The value is written under the filter's own form-data key and the widget reads its parts
+    under other keys. No fakeshop FilterSet can declare one: its schema would refuse to build.
     """
     declared = declare()
     _serve_model(scalar_models.ScalarSpecimen, _specimen_set(declared))
@@ -1715,7 +1714,7 @@ def test_a_one_value_filter_whose_widget_reads_other_keys_is_refused_when_the_sc
     assert _build_refusal() == (
         f"SpecimenValueSet: {type(declared).__name__} on {declared.field_name!r} publishes one "
         "value under its form-data key <name>, but its form field's widget reads "
-        f"{keys}, so the value would never be read. Declare a RangeFilter (the package's or "
+        f"{keys}, not that key. Declare a RangeFilter (the package's or "
         "django-filter's) for a two-bound range, or give the filter a form field whose widget "
         f"reads one key.{note}"
     )
@@ -1878,7 +1877,7 @@ _LEAF_REFUSAL_CASES = {
         "{child}.leaf: NumericRangeFilter on 'tier' (reached through {parent}.shelf)",
         "{child}: NumericRangeFilter on 'tier'",
         " publishes one value under its form-data key <name>, but its form field's widget "
-        "reads <name>_min, <name>_max, so the value would never be read. Declare a "
+        "reads <name>_min, <name>_max, not that key. Declare a "
         "RangeFilter (the package's or django-filter's) for a two-bound range, or give the "
         "filter a form field whose widget reads one key. A NumericRangeFilter filters a "
         "PostgreSQL range column, which the schema does not publish.",

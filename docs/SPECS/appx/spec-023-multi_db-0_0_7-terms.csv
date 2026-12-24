@@ -13,7 +13,7 @@ Django AppConfig,django-appconfig,Sibling `0.0.7` card (`DONE-021-0.0.7`); cited
 Schema export management command,schema-export-management-command,Sibling `0.0.7` card (`DONE-022-0.0.7`); cited in joint-cut framing.
 Plan cache,plan-cache,Plan cache key does not include database alias; edge-case clarification.
 only() projection,only-projection,Part of the optimizer's `select_related` / `prefetch_related` / `only()` plan that preserves queryset `_db`.
-Connection-aware optimizer planning,connection-aware-optimizer-planning,Out of scope — `edges { node { ... } }` planning, not database-connection planning despite the overlapping word.
+Connection-aware optimizer planning,connection-aware-optimizer-planning,"Out of scope — `edges { node { ... } }` planning, not database-connection planning despite the overlapping word."
 AggregateSet,aggregateset,Out of scope — multi-shard aggregates deferred to the future `AggregateSet` (planned for `0.1.3`).
 OptimizerHint,optimizerhint,Referenced in the axis-3 contract — consumer-built `OptimizerHint.prefetch(Prefetch(queryset=…))` is the supported route for fixing a per-relation alias at plan time on a relation whose target type declares no custom `get_queryset`.
 Meta.optimizer_hints,metaoptimizer_hints,Referenced by the consumer-provided Prefetch/OptimizerHint path; records that per-relation optimizer overrides are configured through the type Meta.

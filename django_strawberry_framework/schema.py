@@ -414,10 +414,10 @@ class DjangoSchema(strawberry.Schema):
     invalid bound fails the deployment at startup, not on a request - is exposed
     as ``schema.resource_policy``, and is enforced by
     ``extensions/resource_policy.py::DjangoResourcePolicyExtension``, which every
-    operation's chain begins and ends with whatever the consumer configured. A
-    schema built through this class is therefore bounded with no opt-in
-    boilerplate, which is the whole point: an endpoint whose only limiter is one
-    a consumer remembered to install is an endpoint with no limiter.
+    operation's chain carries behind the consumer's own extensions. A schema built
+    through this class is therefore bounded with no opt-in boilerplate, which is the
+    whole point: an endpoint whose only limiter is one a consumer remembered to
+    install is an endpoint with no limiter.
 
     **The production error policy is resolved here too, and by the same rule.**
     ``error_policy=`` accepts an ``ErrorPolicy`` or a mapping of option names to

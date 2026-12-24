@@ -96,7 +96,7 @@ new repository; Slices 2–3 land here).
 - [ ] **Slice 1 — `django-strawberry-debug` exists and is published**
   - [ ] New repository (`unaxy/django-strawberry-debug`): `pyproject.toml`
         (name `django-strawberry-debug`, version `0.1.0`, deps
-        `Django>=5.2.16` + `strawberry-graphql>=0.316.0` with the
+        `Django>=5.2.20` + `strawberry-graphql>=0.316.0` with the
         per-operation-isolation part of the framework's floor comment; **no
         dependency on `django-strawberry-framework`**), MIT license, `src/`
         layout (`django_strawberry_debug/__init__.py` re-exporting
@@ -351,10 +351,11 @@ its own. The moved suite's `pytest.raises(ConfigurationError, ...)`
 assertion retargets to the vendored class, and its logger-identity
 assertions (`record.name == "django_strawberry_framework"`, in both the
 package tier and the live tier) retarget to the new namespace. The remaining
-coupling, `OperationState` / `_OperationBoundExtension` (which in turn
-import `utils/execution_mode.py`), is the
-per-operation isolation every framework extension shares; how the new
-package carries it is open ([Risks](#risks-and-open-questions)).
+coupling, `OperationState` / `_OperationBoundExtension` (whose module imports
+`exceptions.py`, `utils/introspection.py`, `utils/execution_mode.py` and
+`utils/typing.py`), is the per-operation isolation every framework extension
+shares; how the new package carries it is open
+([Risks](#risks-and-open-questions)).
 
 **Rationale**: near-byte-level continuity is the cheapest correctness
 argument —

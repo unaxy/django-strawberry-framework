@@ -91,7 +91,7 @@ from .relay import (
 from .resolvers import _attach_generated_resolvers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from django.db import models
 
@@ -479,8 +479,7 @@ def _register_relation_connection_teardown(
     field_obj: StrawberryField,
     relation_name: str,
     shape: str,
-    annotations: Mapping[str, object],
-    annotations_snapshot: dict[str, object],
+    list_annotation: object,
     list_resolver: object,
 ) -> None:
     """Register the exact inverse of one synthesized relation connection.
@@ -492,9 +491,10 @@ def _register_relation_connection_teardown(
 
     A ``"connection"`` shape also suppresses the generated list annotation
     and resolver. Those values are restored only when their slots remain
-    absent, so registry teardown cannot overwrite consumer changes made after
-    finalization. This is class hygiene for the test-only fresh-registry
-    lifecycle, not a general unfinalizer for Strawberry-decorated classes.
+    absent, and no other annotation is written, so registry teardown cannot
+    overwrite consumer changes made after finalization. This is class hygiene
+    for the test-only fresh-registry lifecycle, not a general unfinalizer for
+    Strawberry-decorated classes.
     """
     # The synthesized connection field is always built around a resolver.
     generated_resolver = read_attr(read_attr(field_obj, "base_resolver"), "wrapped_func")
@@ -508,41 +508,16 @@ def _register_relation_connection_teardown(
             _ = definition.relation_connections.pop(generated, None)
             if not definition.relation_connections:
                 definition.relation_connections = None
-        # The class's own namespace on purpose: the three branches below key off the entry
-        # being ABSENT (3.14+) and off dict IDENTITY (<= 3.13). ``inspect.get_annotations``
-        # never returns ``None`` and hands back a fresh dict, collapsing both.
-        # Python stores a class's own ``__annotations__`` entry as a dict.
-        raw_annotations = class_namespace(type_cls).get("__annotations__")
-        current_annotations = (
-            None if raw_annotations is None else require(raw_annotations, is_dict)
-        )
-        if current_annotations is None:
-            # Python 3.14+ (PEP 649): the class ``__dict__`` never carries a
-            # plain ``"__annotations__"`` entry, so restore the full
-            # pre-synthesis snapshot through the descriptor.
-            type_cls.__annotations__ = dict(annotations_snapshot)
-        elif current_annotations is annotations:
-            current_annotations.clear()
-            current_annotations.update(annotations_snapshot)
-        else:
-            # Python <= 3.13: Phase 3 (``strawberry.type`` processing,
-            # ``strawberry.types.object_type._check_field_annotations``)
-            # REPLACES the class's own ``__annotations__`` dict, so the
-            # identity above no longer matches even though no consumer touched
-            # the class. Apply the exact per-field inverse to whatever dict is
-            # current: drop the synthesized sibling's annotation and, for a
-            # ``"connection"`` shape, restore the suppressed relation
-            # annotation when its slot is still absent.
-            _ = current_annotations.pop(generated, None)
-            if (
-                shape == "connection"
-                and relation_name not in current_annotations
-                and relation_name in annotations_snapshot
-            ):
-                current_annotations[relation_name] = annotations_snapshot[relation_name]
+        # The class's own annotations dict as it stands now, read through the
+        # descriptor: Phase 3 (``strawberry.type``) can replace the dict the
+        # synthesis read, and Python 3.14 (PEP 649) keeps it outside the class
+        # ``__dict__``. ``inspect.get_annotations`` returns a copy instead.
+        annotations = require(type_cls.__annotations__, is_dict)
+        _ = annotations.pop(generated, None)
 
         if shape != "connection":
             return
+        _ = annotations.setdefault(relation_name, list_annotation)
         if (
             relation_name not in class_namespace(type_cls)
             and list_resolver is not _MISSING_CLASS_MEMBER
@@ -695,8 +670,8 @@ def _synthesize_relation_connections() -> None:
                     f"name{owner}. Rename the colliding attribute, "
                     f'or opt out with relation_shapes = {{"{name}": "list"}}.',
                 )
-            annotations = type_cls.__annotations__
-            annotations_snapshot = dict(annotations)
+            # Phase 1 annotated every selected relation the consumer left alone.
+            list_annotation = type_cls.__annotations__[name]
             list_resolver = class_namespace(type_cls).get(name, _MISSING_CLASS_MEMBER)
             # Strawberry types the resolver-form ``relay.connection`` ``-> Any``; it builds the
             # connection's ``StrawberryField``.
@@ -721,10 +696,9 @@ def _synthesize_relation_connections() -> None:
                     name,
                     # The DECLARING type - the ``parent_type`` the walker keyed
                     # the planned connection's ``resolver_key`` under
-                    # (spec-033 Decision 8). Passing the iterated ``type_cls``
-                    # (not ``registry.get(model)``) keeps a divergent secondary
-                    # type's strictness key honest: its connection is never
-                    # window-planned (Decision 3) and stays correctly flagged.
+                    # (spec-033 Decision 8): the iterated ``type_cls``, not
+                    # ``registry.get(model)``, since the walker plans a secondary
+                    # type's connection under that type (spec-033 Decision 3).
                     type_cls,
                     # The target's ONE definition, resolved above - the
                     # resolver never re-reads it off the class.
@@ -742,8 +716,7 @@ def _synthesize_relation_connections() -> None:
                 field_obj=field_obj,
                 relation_name=name,
                 shape=shape,
-                annotations=annotations,
-                annotations_snapshot=annotations_snapshot,
+                list_annotation=list_annotation,
                 list_resolver=list_resolver,
             )
             # Record the walker-readable synthesis mapping on the declaring

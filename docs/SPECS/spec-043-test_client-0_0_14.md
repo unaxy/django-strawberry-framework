@@ -351,7 +351,7 @@ The repo facts the design rests on:
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it?" test this card is
+Per the [`START.md`][start] "Both provide it = foundational" test this card is
 **dual-upstream, foundational**: both reference libraries ship the surface,
 and the borrow splits cleanly — the **client** shape comes from
 `strawberry-graphql-django`, the **unittest family and settings knob** from
@@ -582,8 +582,9 @@ Consumer-visible behavior:
 ### Error shapes
 
 - **GraphQL errors under the default `assert_no_errors=True`** —
-  `AssertionError` carrying the errors list. The engine base and strawberry-django's async override both use an
-  `assert` statement, `assert response.errors is None, response.errors`; the package owns both
+  `AssertionError` carrying the errors list. The engine base and
+  strawberry-django's async override both use an `assert` statement,
+  `assert response.errors is None, response.errors`; the package owns both
   `query()` overrides (Decision 5) and raises explicitly in
   `django_strawberry_framework/testing/client.py::_GraphQLTestClientBase._finish_response`
   — `raise AssertionError(response.errors)` — so the failure survives
@@ -795,8 +796,8 @@ the pick total:
 
 ```python
 @dataclass
-# errors / data / extensions
 class Response(strawberry.test.client.Response, Generic[_ResponseT]):
+    # errors / data / extensions come from the engine's base
     # the raw response the operation rode, as the wrapped Django client returned it
     response: _ResponseT
 ```
@@ -1082,9 +1083,10 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   (Decision 5). The sync **and** async `query()` orchestration and the
   body/file-map build are the **owned** exceptions (D-N4).
 - [ ] **D2** — the settings key follows the [`conf.py`][conf] key-constant
-  precedent, read at its one caller
-  (`django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy`)
-  (Decision 7).
+  precedent: it is read at its one caller,
+  `django_strawberry_framework/testing/client.py::_GraphQLTestClientBase.__init__`,
+  as `django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy`
+  reads its own key (Decision 7).
 - [ ] **D3** — one body-builder, one decoder, one response tail: the two
   clients share them through `_GraphQLTestClientBase`, and the mixin delegates
   to `TestClient` (Decisions 8 and 10).

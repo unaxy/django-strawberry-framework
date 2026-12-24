@@ -4,11 +4,11 @@ DjangoModelFormMutation,djangomodelformmutation,The ModelForm mutation base; sub
 DjangoMutation,djangomutation,The 036 foundation base DjangoModelFormMutation subclasses.
 DjangoMutationField,djangomutationfield,The exposure factory both form flavors are served through.
 DjangoNodeField,djangonodefield,The node(id: ID!) server-side-decode precedent the form update id: follows via coerce_lookup_id.
-FieldError envelope,fielderror-envelope,The 036 error envelope reused unchanged, populated from form.errors.
+FieldError envelope,fielderror-envelope,"The 036 error envelope reused unchanged, populated from form.errors."
 Input type generation,input-type-generation,The 036 model-column generator; the form flavor derives its input from the FORM instead.
 DjangoModelPermission,djangomodelpermission,Default write-auth inherited by the ModelForm flavor via the _resolve_model seam.
 get_queryset visibility hook,get_queryset-visibility-hook,The visibility seam the update locate composes with.
-apply_cascade_permissions,apply_cascade_permissions,Cascade visibility rides inside a consumer's get_queryset, which the update locate composes with (the form pipeline does not call the cascade directly).
+apply_cascade_permissions,apply_cascade_permissions,"Cascade visibility rides inside a consumer's get_queryset, which the update locate composes with (the form pipeline does not call the cascade directly)."
 DjangoOptimizerExtension,djangooptimizerextension,Post-save re-fetch optimizer the ModelForm payload rides (036 path).
 only() projection,only-projection,The G2 mutation gate introduces no .only() on the re-fetch.
 Meta.primary,metaprimary,Return-payload type resolves the form model's primary DjangoType.
@@ -19,7 +19,7 @@ DjangoType,djangotype,The read-side type the ModelForm payload resolves to.
 Scalar field conversion,scalar-field-conversion,Read-side converters reused by the form-field mapping where types overlap.
 Choice enum generation,choice-enum-generation,A ChoiceField over model choices reuses the generated enum.
 Upload scalar,upload-scalar,A form FileField/ImageField maps to the Upload scalar (spec-037).
-ConfigurationError,configurationerror,Fail-loud for bad Meta (missing/wrong form_class, ModelForm-no-model, unknown form-field class).
+ConfigurationError,configurationerror,"Fail-loud for bad Meta (missing/wrong form_class, ModelForm-no-model, unknown form-field class)."
 SyncMisuseError,syncmisuseerror,Sync form pipeline meeting an async get_queryset.
 SerializerMutation,serializermutation,The sibling serializer flavor; out of scope here.
 Auth mutations,auth-mutations,The sibling auth flavor; out of scope here.

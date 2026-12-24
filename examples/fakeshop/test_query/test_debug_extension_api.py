@@ -105,9 +105,10 @@ def _rows(payload: JSONObject, key: str) -> list[JSONObject]:
 pytestmark = pytest.mark.urls(__name__)
 
 # ---------------------------------------------------------------------------
-# Holder-pattern URLconf: ONE mutable schema holder, ONE view, ONE
-# urlpatterns entry. Fixtures swap the held schema per scenario (debug-only,
-# optimizer + debug, no-debug) rather than duplicating the plumbing.
+# Holder-pattern URLconf: ONE mutable schema holder behind one sync and one
+# async view. A scenario swaps the held schema (debug-only, optimizer + debug,
+# no-debug) rather than duplicating the plumbing. The third route serves a fixed
+# plain ``strawberry.Schema``, for the refused acknowledgement.
 # ---------------------------------------------------------------------------
 
 _current: dict[str, object | None] = {"schema": None}
@@ -283,9 +284,10 @@ def install_probe_schema(
     Imported INSIDE the fixture body (never at module top) so the classes are
     the freshly-reloaded ones; the returned installer takes the ``extensions=``
     list verbatim and never sorts, normalizes, or deduplicates it - order is a
-    tested contract. The probe ``Query`` adds the three execution-error fields a
-    shipped products field cannot provide (a resolver raise, a non-null
-    completion error, and an over-cap exception message).
+    tested contract. The probe ``Query`` adds the fields a shipped products field
+    cannot stand in for: three execution errors (a resolver raise, a non-null
+    completion error, and an over-cap exception message) and a resolver running a
+    refused inner operation.
     """
 
     @strawberry.type

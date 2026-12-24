@@ -301,7 +301,8 @@ class SerializerMutation(DjangoMutation):
     A concrete subclass declares ``Meta.serializer_class`` (a
     ``serializers.ModelSerializer`` subclass with a concrete ``Meta.model``) +
     ``Meta.operation in {"create", "update"}`` (plus optional ``Meta.fields`` /
-    ``Meta.exclude`` / ``Meta.optional_fields`` / ``Meta.permission_classes``).
+    ``Meta.exclude`` / ``Meta.optional_fields`` / ``Meta.injected_fields`` /
+    ``Meta.nested_fields`` / ``Meta.select_for_update`` / ``Meta.permission_classes``).
     """
 
     # Resolve the lazy data reference in the serializer-input namespace.
@@ -447,7 +448,7 @@ class SerializerMutation(DjangoMutation):
         # ``Meta.injected_fields``: the auditable, per-field server-data contract.
         # Normalized here (bare-string / duplicate rejected via the shared helper);
         # ``build_input`` subtracts these from the create-required guard and the resolver
-        # verifies they reach the serializer's data.
+        # merges their ``get_serializer_injected_data`` values into the serializer's data.
         injected_fields = normalize_field_name_sequence(
             introspection.mro_attr(meta, "injected_fields"),
             label="injected_fields",
@@ -456,8 +457,7 @@ class SerializerMutation(DjangoMutation):
         )
         # An injected field must be a real WRITABLE SCHEMA-TIME field (a required
         # field the input narrowed away), validated at class creation so a typo or non-writable
-        # declaration fails loud here. The runtime resolver then re-checks it against
-        # serializer.fields.
+        # declaration fails loud here.
         if injected_fields:
             writable = writable_serializer_fields(field_map)
             unknown_injected = [name for name in injected_fields if name not in writable]

@@ -118,9 +118,9 @@ upstream peer to borrow the checks from.
 
 Decisions 1–6 and 8 below are the governing security decisions for the boundary
 — 1–6 the shape of the seal, 8 the threat model that bounds it; Decision 7
-records release bookkeeping. Each is pinned to the enforcing symbols in
-[`django_strawberry_framework/utils/querysets.py`][querysets] and the tests that
-hold it.
+records release bookkeeping. Decisions 1–6 are each pinned to the enforcing
+symbols in [`django_strawberry_framework/utils/querysets.py`][querysets] and the
+tests that hold them.
 
 Decision numbers are load-bearing beyond this document: source and test
 docstrings across the package cite them in the form `spec-045 Decision N`.

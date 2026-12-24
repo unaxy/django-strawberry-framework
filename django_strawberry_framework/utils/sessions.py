@@ -32,7 +32,7 @@ is for type checking only.
 
 The second subject is the **connection actor lease**: the ONE synchronization
 primitive a Channels connection's actor transitions and the WebSocket
-revalidation share (spec-046 Decision 11). It is scope-keyed rather than owned by
+revalidation share (spec-046 Decision 16). It is scope-keyed rather than owned by
 either side, because the two sides are structurally forbidden from importing each
 other and a lock private to one of them is not a contract at all:
 ``consumers.py``'s revalidation checkpoints only ever serialized against each

@@ -44,7 +44,7 @@ Meta.fields_class,metafields_class,Planned 0.1.1 key wiring FieldSet; out of sco
 AggregateSet,aggregateset,Planned 0.1.3 Layer-3 sidecar; the aggregates connection argument (out of scope).
 Meta.aggregate_class,metaaggregate_class,Planned 0.1.3 key; out of scope.
 RelatedAggregate,relatedaggregate,Planned 0.1.3 aggregate-relation symbol appearing in the reference-package parity checkpoint table.
-apply_cascade_permissions,apply_cascade_permissions,The cascade visibility helper shipped in 0.0.10; the connection field reaches it through get_queryset, so a cascading hook narrows edges and totalCount. Out of scope for this card.
+apply_cascade_permissions,apply_cascade_permissions,"The cascade visibility helper shipped in 0.0.10; the connection field reaches it through get_queryset, so a cascading hook narrows edges and totalCount. Out of scope for this card."
 Multi-database cooperation,multi-database-cooperation,The .using(alias) _db-preservation contract the connection field's queryset flows through unchanged.
 OptimizerHint,optimizerhint,"Per-relation override on the wrapped type; unchanged by the connection field, which plans against the root queryset."
 Meta.optimizer_hints,metaoptimizer_hints,The Meta key carrying OptimizerHint values; unchanged by the connection field.

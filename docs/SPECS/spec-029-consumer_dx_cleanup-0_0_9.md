@@ -390,7 +390,7 @@ Where each slice lives:
 
 | Slice | Source | Tests |
 | --- | --- | --- |
-| 1 — `extensions=` singleton-factory form | every optimizer construction site (`rg 'extensions=\['`); consumer snippets in [`docs/README.md`][docs-readme], [`docs/GLOSSARY.md`][glossary], [`GOAL.md`][goal], [`TODAY.md`][today], [`examples/fakeshop/test_query/README.md`][fakeshop-test-query-readme]; [`examples/fakeshop/config/schema.py`][fakeshop-config-schema]; the [`django_strawberry_framework/optimizer/extension.py`][optimizer-extension] module + class docstrings | [`tests/optimizer/test_extension.py::test_singleton_factory_extensions_form_emits_no_deprecation_warning`][test-extension]; [`scripts/check_source_rules.py::optimizer_entries`][check-source-rules]; the optimizer suite as the behavior-preserving guard |
+| 1 — `extensions=` singleton-factory form | every optimizer construction site (`rg 'extensions=\['`); consumer snippets in [`docs/README.md`][docs-readme], [`docs/GLOSSARY.md`][glossary], [`GOAL.md`][goal], [`TODAY.md`][today], [`examples/fakeshop/README.md`][fakeshop-readme]; [`examples/fakeshop/config/schema.py`][fakeshop-config-schema]; the [`django_strawberry_framework/optimizer/extension.py`][optimizer-extension] module + class docstrings | [`tests/optimizer/test_extension.py::test_singleton_factory_extensions_form_emits_no_deprecation_warning`][test-extension]; [`scripts/check_source_rules.py::optimizer_entries`][check-source-rules]; the optimizer suite as the behavior-preserving guard |
 | 2 — `inspect_django_type` command | [`django_strawberry_framework/management/commands/inspect_django_type.py`][inspect-cmd], [`django_strawberry_framework/management/commands/_imports.py`][commands-imports] | [`examples/fakeshop/tests/test_inspect_django_type.py`][fakeshop-tests-inspect], [`tests/management/test_inspect_django_type.py`][test-management-inspect] |
 | 3 — `Meta.nullable_overrides` / `Meta.required_overrides` | [`django_strawberry_framework/types/base.py`][base] (`ALLOWED_META_KEYS`, `_ValidatedMeta` override slots, `_validate_meta` shape/normalize/collision, `_validate_nullability_override_targets` in `__init_subclass__`, `_build_annotations` `force_nullable`), [`django_strawberry_framework/types/converters.py`][converters] (`convert_scalar` and `convert_field_output` tri-state); [`examples/fakeshop/apps/library/schema.py`][fakeshop-library-schema] (acceptance type + root resolver; `BookType` primary) | [`tests/types/test_converters.py`][test-converters], [`tests/types/test_base.py`][test-types-base], [`examples/fakeshop/test_query/test_library_api.py`][fakeshop-test-library] |
 
@@ -605,7 +605,6 @@ The completion contract, grouped by slice.
 [tree]: ../TREE.md
 
 <!-- docs/SPECS/ -->
-
 [next]: NEXT.md
 [rationale-d10]: appx/spec-029-consumer_dx_cleanup-0_0_9-rationale.md#decision-10--non-relation-scope-relation-field-overrides-rejected-and-deferred
 [rationale-d11]: appx/spec-029-consumer_dx_cleanup-0_0_9-rationale.md#decision-11--version-bumps-are-owned-by-the-joint-009-cut
@@ -655,6 +654,7 @@ The completion contract, grouped by slice.
 [fakeshop-config-schema]: ../../examples/fakeshop/config/schema.py
 [fakeshop-library-models]: ../../examples/fakeshop/apps/library/models.py
 [fakeshop-library-schema]: ../../examples/fakeshop/apps/library/schema.py
+[fakeshop-readme]: ../../examples/fakeshop/README.md
 [fakeshop-scalars-models]: ../../examples/fakeshop/apps/scalars/models.py
 [fakeshop-test-library]: ../../examples/fakeshop/test_query/test_library_api.py
 [fakeshop-test-multi-db]: ../../examples/fakeshop/test_query/test_multi_db.py

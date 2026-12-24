@@ -61,7 +61,7 @@ teardown - reads the masked errors rather than ``original_error``.
 chain.** Strawberry's ``on_operation`` teardowns unwind LIFO, so the
 first-listed extension tears down LAST. Masking must happen after every
 extension that reads ``original_error`` has had its turn - in particular
-``debug.py::DjangoDebugExtension``, which is documented to run after any
+``debug.py::DjangoDebugExtension``, which is documented to be listed after any
 masking extension - so ``schema.py::DjangoSchema.get_extensions`` lists the policy ahead
 of every consumer extension. The resource policy goes behind them for the
 mirror-image reason: it gates BEFORE execution, so it sets up last, with its
@@ -140,9 +140,9 @@ def _is_unexpected(error: GraphQLError) -> bool:
     Three cases, in the order graphql-core produces them:
 
     - ``original_error is None`` on a ``GraphQLError`` - a parse, syntax, or
-      validation error, or an error graphql-core constructed itself with
-      nothing behind it. Nothing raised it; its message describes the client's
-      own request. Not masked.
+      validation error, an error graphql-core constructed itself with nothing
+      behind it, or a ``GraphQLError`` an extension hook raised. It wraps no
+      exception, so there is nothing to hide. Not masked.
     - ``original_error`` IS a ``GraphQLError`` - something raised a GraphQL error
       deliberately. Every framework rejection does this (the invalid-GlobalID
       boundary, the resource bounds, the connection / keyset / filter argument

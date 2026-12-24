@@ -6,6 +6,7 @@ import pytest
 from django.contrib.auth.models import Permission, User
 from django.contrib.messages import constants, get_messages
 from django.test import Client
+from schema_reload import reload_all_project_schemas
 
 from apps.products.models import Category, Entry, Item, Property
 from apps.products.services import (
@@ -21,6 +22,12 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _reload_project_schemas() -> None:
+    """Rebuild the project schema: every admin request imports it through ``config.urls``."""
+    reload_all_project_schemas()
 
 
 def _admin_client() -> Client:

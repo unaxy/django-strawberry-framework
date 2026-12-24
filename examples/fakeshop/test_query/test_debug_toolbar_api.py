@@ -636,6 +636,7 @@ class TestToolbarPresent:
         decode, or that nest deeper than the thread's stack decodes; the development
         middleware must neither rewrite that body nor turn the response into a 500.
         """
+        seed_data(1)
         with override_settings(ROOT_URLCONF=__name__):
             response = TestClient(
                 path=f"/graphql-malformed/{shape}/",
@@ -658,6 +659,7 @@ class TestToolbarPresent:
         encode did not. The depth is measured on this thread: one the decoder still
         reads with headroom and the encoder cannot write.
         """
+        seed_data(1)
         depth = _encode_ceiling() * 3 // 2
         if not _decodes(depth * 6 // 5):
             pytest.skip("this interpreter's JSON decoder nests no deeper than its encoder")

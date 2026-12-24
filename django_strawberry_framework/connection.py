@@ -19,7 +19,7 @@ The connection-class surface (spec-030 Decision 3 / Decision 4):
   ``DjangoTypeDefinition``), never
   re-parsed from ``Meta``.
 
-The window-pagination surface (spec-030 Decision 5 / Decision 6 / Decision 7 / Decision 10):
+The field surface (spec-030 Decision 5 / Decision 6 / Decision 7 / Decision 10):
 
 - ``DjangoConnectionField(target_type, *, resolver=None, ...)`` - the PascalCase
   factory: validates the target (the four ``DjangoListField``-style guards plus

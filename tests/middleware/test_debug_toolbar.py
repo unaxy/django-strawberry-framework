@@ -366,7 +366,7 @@ def test_process_view_tolerates_non_class_view_class(middleware: DebugToolbarMid
     and stores every processed response, that render reverses ``djdt`` URLs, and
     populating the resolver reads ``URLPattern.lookup_str``, which takes
     ``view_class.__module__`` off any callback carrying one. So the
-    ``isinstance(view, type)`` short-circuit has no independent 200 on the wire.
+    ``is_class(view)`` short-circuit has no independent 200 on the wire.
     """
     request = RequestFactory().get("/")
 

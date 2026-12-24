@@ -23,9 +23,11 @@ Spec: [Decision 2][spec-047-d2].
 consumer's context object and reuses the package's one context seam, but `info.context` is
 writable by every resolver in the request, so a design that reads a bound back out of it lets
 any resolver widen that bound or clear its own deadline. The keys stay published as a mirror,
-and the shape-agnostic dispatch stays the one shared seam; while a budget is armed, enforcement ignores the policy key and takes the deadline key only to shorten the request; with nothing armed, both keys answer. A
-thread-local (wrong under async): a `ContextVar` is per-task under asyncio and propagates
-across the `sync_to_async` boundary a Django resolver actually crosses.
+and the shape-agnostic dispatch stays the one shared seam; while a budget is armed,
+enforcement ignores the policy key and takes the deadline key only to shorten the request;
+with nothing armed, both keys answer. A thread-local (wrong under async): a `ContextVar` is
+per-task under asyncio and propagates across the `sync_to_async` boundary a Django resolver
+actually crosses.
 
 *Why the context dispatch is shared rather than copied.* The shape-agnostic read / write /
 delete dispatch handles the four context shapes and is the single place a new shape lands, so
@@ -115,7 +117,7 @@ extension list.
 Spec: [Decision 13][spec-047-d13].
 
 *The upstream forensics behind the subscription envelope.* Enforcement is not the gap;
-rendering is. A subscription enters `extensions_runner.operation()` and `executing()` exactly as
+rendering is. A subscription enters `extensions_runner.operation()` and `parsing()` exactly as
 a query does, so both the document text scan and the value walk run and a violating subscription
 is refused. The difference is one `except` clause in upstream's schema: the **non-streaming**
 path wraps its whole operation block in a broad `except Exception` that returns a
