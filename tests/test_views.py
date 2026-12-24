@@ -756,11 +756,10 @@ def test_the_counted_check_fires_when_no_content_length_is_declared_at_all() -> 
     """spec-046 Decision 7: with no declaration, the REAL length decides.
 
     The package-tier colour of the ASGI live rows - an undeclared body is the
-    shape Django's declared-length guard cannot see, and the counted check is
-    the only application-level bound on it (the only one at all on Django 6.0.0
-    through 6.0.3, whose ``HttpRequest.body`` has no seekable actual-size check).
-    ``>`` not ``>=``: a body exactly AT the limit is allowed, which the third
-    direction pins.
+    shape Django's declared-length guard cannot see, and on Django 6.0.0 through
+    6.0.3, whose ``HttpRequest.body`` checks nothing but the declaration, the
+    counted check is the only application-level bound on it. ``>`` not ``>=``: a
+    body exactly AT the limit is allowed, which the 16-byte body pins.
     """
     view = _capped_view(16)
 
@@ -926,8 +925,8 @@ class _UndeclaredSeekableStream(_RecordingStream):
 class _UnmeasurableStream(_RecordingStream):
     """Neither declares seekability nor can report its position.
 
-    A raw, unwrapped WSGI ``wsgi.input`` pipe: no ``seekable`` method, and a
-    ``tell()`` that raises ``io.UnsupportedOperation`` - which is an ``OSError``
+    A minimal file-like wrapper a middleware could install: no ``seekable`` method,
+    and a ``tell()`` that raises ``io.UnsupportedOperation`` - which is an ``OSError``
     and a ``ValueError`` at once. The fail-safe direction is the bounded read,
     never "unmeasurable means empty".
     """
@@ -1130,9 +1129,10 @@ def test_a_seekable_under_limit_body_reaches_strawberry_byte_for_byte(
     """The control that makes the no-read rows meaningful, and pins the success path.
 
     A bounded cap is worthless if it corrupts or truncates the bodies it allows,
-    and the seekable branch's whole risk is the position it moves: a probe that
-    forgot to rewind would leave ``request.body`` empty and every legitimate
-    request would 400 as malformed JSON. Reading the body back byte-for-byte -
+    and the seekable branch's whole risk is the position it moves: where Django does
+    not rewind the stream itself (Python 3.10, Django 6.0.0 through 6.0.3), a probe
+    that forgot to would leave ``request.body`` empty and every legitimate request
+    would 400 as malformed JSON. Reading the body back byte-for-byte -
     from a payload carrying every byte value, which a stray decode or text-mode
     round trip would mangle - is the strongest available statement that Strawberry
     receives exactly what the client sent. The payload is also exactly at the
@@ -1185,10 +1185,10 @@ def test_a_non_seekable_over_limit_body_reads_at_most_one_byte_past_the_limit(
 
     One byte past the limit is the least information that distinguishes "exactly
     at the limit" (legal) from "over it", so it is the correct bound rather than a
-    convenient one. The three assertions are the whole security property: no more
-    than ``limit + 1`` bytes were ever handed over, bytes are demonstrably still
-    unread in the stream, and no ``_body`` exists - the collected chunks are never
-    joined, so no over-limit ``bytes`` value is allocated even transiently.
+    convenient one. The assertions are the whole security property: no more
+    than ``limit + 1`` bytes were ever asked for or handed over, bytes are
+    demonstrably still unread in the stream, and no ``_body`` exists. The collected
+    chunks are never joined, so refusing the body never costs a second copy of them.
     """
     view = _capped_view(_PROBE_CAP, view_class=view_class)
     stream = _RecordingNonSeekableStream(b"x" * (_PROBE_CAP * 16))
@@ -1201,6 +1201,23 @@ def test_a_non_seekable_over_limit_body_reads_at_most_one_byte_past_the_limit(
     assert max(stream.requested) <= _PROBE_CAP + 1
     assert stream.unread > 0
     assert hasattr(request, "_body") is False
+
+
+def test_a_body_at_the_default_cap_is_read_once_and_a_larger_cap_reads_in_steps() -> None:
+    """A body the default cap allows costs one data read; a raised cap still reads in 1 MiB steps.
+
+    The last ``read`` of each body is the one that finds end-of-stream. One data read means
+    the bytes go back to Django without being joined into a second copy.
+    """
+    default_cap = _resolved_max_request_body_bytes(None)
+    assert default_cap == 1_048_576
+    stream = _RecordingNonSeekableStream(b"x" * default_cap)
+    _capped_view(None)._enforce_request_body_limit(_asgi_request(stream, None))
+    assert stream.requested == [default_cap, 1]
+
+    stream = _RecordingNonSeekableStream(b"x" * (3 << 20))
+    _capped_view(4 << 20)._enforce_request_body_limit(_asgi_request(stream, None))
+    assert stream.requested == [1 << 20] * 4
 
 
 @pytest.mark.parametrize("view_class", _VIEW_CLASSES)
@@ -1245,8 +1262,8 @@ def test_an_unmeasurable_stream_falls_back_to_the_bounded_read(view_class: _View
     """A stream that cannot report its position is read, not waved through.
 
     "Unmeasurable" must never resolve to "assume it fits". The stand-in has no
-    ``seekable`` and a ``tell()`` that raises, which is what a raw WSGI pipe
-    presents; the cap has to reach the bounded read and reject from there.
+    ``seekable`` and a ``tell()`` that raises, so only the position read can
+    disqualify it; the cap has to reach the bounded read and reject from there.
     """
     view = _capped_view(_PROBE_CAP, view_class=view_class)
     stream = _UnmeasurableStream(b"x" * (_PROBE_CAP * 16))
@@ -1266,14 +1283,14 @@ def test_a_stream_that_probes_as_empty_is_read_rather_than_believed(
 
     ``_measured_remaining``'s contract is that ``None`` means "ask the bounded
     read instead", never "the body is empty" - and a probed count of ``0`` is the
-    one answer that breaks it, because ``body_exceeds_limit`` reads it as "within
-    the limit" while nothing has been read. The refused stream then goes to
+    one answer that would break it, because ``body_exceeds_limit`` would read it as
+    "within the limit" while nothing has been read. The stream would then go to
     ``HttpRequest.body`` with **no package bound at all**, whose only ceiling on
     Django 6.0.0 through 6.0.3 is the ``CONTENT_LENGTH`` the cap exists precisely
     not to trust. A clamp such as ``max(end - position, 0)`` produces exactly that answer
     for a stream that reports a position but cannot take one.
 
-    Verifying a zero costs one ``read`` call, so the probe verifies it, and this row
+    Verifying a zero costs one ``read`` call, so the cap verifies it, and this row
     asserts the verification is itself bounded rather than merely non-empty: the
     4096-byte body is refused after ``limit + 1`` bytes, with bytes demonstrably
     still unread and nothing materialized. A status-only assertion would pass
@@ -1321,14 +1338,13 @@ def _assert_the_unreadable_stream_was_recorded(
     """Exactly one ``WARNING`` naming the unreadable stream, with its traceback attached.
 
     The refusal is by design indistinguishable from an ordinary over-limit rejection
-    to the client (Decision 9's non-attributability), so the server-side record is
+    to the client (spec-046 Decision 7), so the server-side record is
     the only place the distinction exists. The message is asserted by IDENTITY
-    rather than by a re-typed string; ``args`` keeps the stream's class name - the
-    culprit is whatever the ASGI server or a middleware installed; the level keeps
-    the record from drifting to ``logger.exception``'s ``ERROR``; and the attached
-    exception - the stream's ``OSError``, which Django wraps in its own
-    ``UnreadablePostError`` subclass when a read raises it - is what tells an
-    operator the stream failed rather than the package's limit being wrong.
+    rather than by a re-typed string; ``args`` names the class of the stream that
+    failed; the level keeps the record from drifting to ``logger.exception``'s
+    ``ERROR``; and the attached exception - the stream's ``OSError``, which Django
+    wraps in its own ``UnreadablePostError`` subclass when a read raises it - is what
+    tells an operator the stream failed rather than the package's limit being wrong.
     """
     records = [record for record in caplog.records if record.name == "django_strawberry_framework"]
 
@@ -1426,20 +1442,18 @@ def test_a_stream_that_cannot_be_closed_is_refused_rather_than_escaping(
 def test_a_body_already_cached_by_middleware_is_measured_from_the_cache_and_refused(
     view_class: _ViewClass,
 ) -> None:
-    """The one shape the cap cannot bound, and the only thing left to do about it.
+    """A body cached before the cap runs is measured from the cache and still refused.
 
-    A consumer middleware that reads ``request.POST`` (or ``request.body``) on the
-    way in materializes ``_body`` through ``HttpRequest.body`` - an allocation that
-    has already happened by the time ``run`` is entered and cannot be undone.
-    Django's own ``CsrfViewMiddleware`` reads ``request.POST`` for every
-    cookie-bearing ``application/x-www-form-urlencoded`` POST, and the
-    ``csrf_exempt`` / ``csrf_protect`` re-entry runs that read behind the
-    boundary, so what is left on this rung is a read no application-level
-    ordering can precede. The package must still refuse to
-    *process* it, measured off the cache rather than by re-reading, which the
-    unreadable stream proves: the cache is consulted and the stream is not
-    touched. The under-limit direction in the same row is what shows the cached
-    branch is a measurement rather than a blanket rejection.
+    A consumer middleware that reads ``request.body``, or ``request.POST`` on a
+    urlencoded body, materializes ``_body`` on the way in - an allocation that has
+    already happened by the time the cap runs and cannot be undone. Django's own
+    ``CsrfViewMiddleware`` leaves the same cache when its token check reads
+    ``request.POST``, which a view that measures the request again after that check
+    can meet. The package must still refuse to *process* an over-limit body,
+    measured off the cache rather than by re-reading, which the unreadable stream
+    proves: the cache is consulted and the stream is not touched. The under-limit
+    direction in the same row is what shows the cached branch is a measurement
+    rather than a blanket rejection.
     """
     view = _capped_view(_PROBE_CAP, view_class=view_class)
     with _spooled(b"unused") as stream:
@@ -1463,10 +1477,10 @@ def test_the_cap_defers_on_a_stream_some_other_component_already_consumed() -> N
     Once something has read from the stream without caching ``_body``,
     ``HttpRequest.body`` itself raises ``RawPostDataException``, so nothing
     downstream can process the request either - there is no bypass to close here.
-    What the cap must not do is measure by calling ``request.body`` and surface
-    another component's error as a body-limit rejection, which is precisely what
-    measuring through ``len(request.body)`` does. The second half asserts
-    the honest outcome is still reached by whoever asks for the body.
+    What the cap must not do is raise that error itself, as measuring through
+    ``len(request.body)`` would, or report another component's read as a body-limit
+    rejection. The second half asserts the honest outcome is still reached by
+    whoever asks for the body.
     """
     view = _capped_view(_PROBE_CAP)
     with _spooled(b"x" * (_PROBE_CAP * 16), spool_class=tempfile.SpooledTemporaryFile) as stream:
@@ -2356,8 +2370,7 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
 
     The middleware runs the boundary on the instance it prepares, and the callback
     dispatches that instance, whose own record of the run makes ``run`` skip a
-    second measurement - which would cost a second probe of a seekable stream or a
-    second bounded read of bytes already proven to be within the limit, on every
+    second measurement of a body already proven to be within the limit, on every
     request the endpoint serves. The witness is the request object the view was
     handed: the chain stamped it, the limit was measured once, and the body it
     carries is still the client's, byte for byte, after passing through both owners.

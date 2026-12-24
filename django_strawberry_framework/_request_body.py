@@ -35,11 +35,11 @@ private.
 The Django contract this module pins
 ------------------------------------
 
-Read out of ``django/http/request.py`` (and the two handler modules) at both
-ends of the supported range - the ``Django>=`` floor pinned in ``pyproject.toml``
-and the newest release ``uv.lock`` resolves - not from memory. The three
-attributes behave identically across them; only ``body``'s own size checks
-differ, and none of those checks reads the package's cap.
+The following holds in Django's request, handler and test-client modules at both
+ends of the supported range: the ``Django>=`` floor pinned in ``pyproject.toml``
+and the newest release ``uv.lock`` resolves. The three attributes behave
+identically across them; only ``body``'s own size checks differ, and none of those
+checks reads the package's cap.
 
 - ``_body`` is set as an *instance* attribute, once, by ``HttpRequest.body``
   after it has read the stream. Neither release declares a class-level default,
@@ -114,10 +114,12 @@ __all__ = ("body_exceeds_limit",)
 
 
 #: Ceiling on one bounded ``read()`` call. The bounded branch never reads more
-#: than ``limit + 1`` bytes in total, so this only caps the size of a single
+#: than ``limit + 1`` bytes in total, so this caps the size of a single
 #: allocation on the way there: a mount configured with a very large limit must
-#: not turn one hostile request into one very large ``read()``.
-_READ_CHUNK_BYTES = 64 * 1024
+#: not turn one hostile request into one very large ``read()``. A body that arrives
+#: in one read is handed back without being copied, and at this size every body the
+#: default limit allows fits in one.
+_READ_CHUNK_BYTES = 1024 * 1024
 
 #: The server-side record of a bounded read that could not complete. It is a
 #: ``WARNING`` - a broken client stream is a condition a deployment should be able
@@ -127,13 +129,13 @@ _READ_CHUNK_BYTES = 64 * 1024
 #: ``logger.exception`` would say the same thing at ``ERROR``, which would classify
 #: an aborted upload as a package failure.
 _UNREADABLE_STREAM_LOG_MESSAGE = (
-    "The GraphQL request-body size probe could not read this request's stream (%s) to "
-    "measure it, so the body is reported as over-limit (fail closed) rather than passed on "
+    "The GraphQL request-body cap could not finish its bounded read of this request's stream "
+    "(%s), so the body is reported as over-limit (fail closed) rather than passed on "
     "unmeasured or allowed to escape as a server error. The client sees the endpoint's "
     "ordinary body-limit rejection, which says nothing about this condition by design - so a "
     "burst of these for requests that are NOT oversized is a broken or aborted client stream, "
-    "or a stream installed by the ASGI server or by a middleware that cannot be read, not the "
-    "configured limit."
+    "or a stream a middleware installed that cannot be read or closed, not the configured "
+    "limit."
 )
 
 
@@ -144,14 +146,13 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
 
     1. **Already materialized** (``_body`` present, e.g. a urlencoded body some
        consumer middleware read on the way in). The allocation happened before
-       the view ran and cannot be undone, so the length is simply measured - the
-       caller must still refuse an over-limit body rather than process it.
-       Django's own ``CsrfViewMiddleware``, which reads ``request.POST`` for every
-       cookie-bearing POST, does not reach this rung, because ``views.py``
-       re-enters CSRF from *inside* the view, after this measurement (spec-046
-       Decision 18). What remains reachable is a
-       consumer's own inbound body read, which no application-level ordering can
-       precede.
+       this measurement and cannot be undone, so the length is simply measured -
+       the caller must still refuse an over-limit body rather than process it.
+       Django's own ``CsrfViewMiddleware`` caches a urlencoded body too, when its
+       token check reads ``request.POST``. Both arrangements of spec-046
+       Decision 18 run that check after a measurement, so a view that measures the
+       request again, such as the one a routed wrapper dispatches, can meet that
+       cache here.
     2. **Measurable without reading** (a seekable stream, which is what ASGI's
        spooled body file is). The size is probed with ``seek`` / ``tell``, the
        original position is restored, and nothing is read or copied. The probe
@@ -215,7 +216,7 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
         # Reset ``_read_started`` to ``False`` so Django can materialize it.
         _ = call_method(stream, "close")
         request._stream = BytesIO(b"".join(chunks))
-        # basedpyright: django-stubs omits HttpRequest._read_started, which HttpRequest.read
+        # basedpyright: django-stubs omits HttpRequest._read_started, which HttpRequest.body
         # reads; the omission reads as an unknown attribute
         request._read_started = False  # pyright: ignore[reportAttributeAccessIssue]
     except Exception:
@@ -230,10 +231,9 @@ def _measured_remaining(stream: object) -> int | None:
     A stream that declares ``seekable()`` false is believed without being poked.
     One with no ``seekable`` method at all - the Python 3.10
     ``SpooledTemporaryFile``, the ASGI body file at the supported floor - is asked
-    for its position instead. A ``tell()`` raising ``OSError``, including
-    ``io.UnsupportedOperation`` on a pipe-backed stream, sends it to the bounded
-    read. Otherwise the stream is sought to its end and back to where it
-    started, and nothing is read.
+    for its position instead. A ``tell()`` raising ``OSError``, which
+    ``io.UnsupportedOperation`` is, sends it to the bounded read. Otherwise the
+    stream is sought to its end and back to where it started, and nothing is read.
 
     A non-positive count is left for the bounded read to confirm. A stream can
     under-report its end position. A genuinely empty stream reaches end-of-stream

@@ -313,11 +313,12 @@ The Django, Channels and Strawberry behavior this design rests on:
   `AsyncDjangoHTTPRequestAdapter.get_body`) read Django's `HttpRequest.body`, and that property
   (a) rejects a declared-over-limit request from `CONTENT_LENGTH` **without reading the body**,
   on every supported release (gated on `DATA_UPLOAD_MAX_MEMORY_SIZE is not None`), and
-  (b) on the 5.2.x series from the floor and the 6.x series from 6.0.4 additionally seeks a
-  *seekable* stream — which is exactly ASGI's `SpooledTemporaryFile` — to the end and rejects
-  on the **actual buffered size**. Django 6.0.0 through 6.0.3 have no such check, so against
-  an absent or understated header the package's own **counted** check is the only
-  application-level bound there — the reason for
+  (b) on the 5.2.x series from the floor and the 6.x series from 6.0.4 additionally rejects
+  ASGI's `SpooledTemporaryFile` on its **actual buffered size**: a stream that declares
+  `seekable()` true is sought to its end, and on 5.2.x any other (the spool on Python 3.10,
+  which has no such method) is read to one byte past Django's limit. Django 6.0.0 through
+  6.0.3 have no such check, so against an absent or understated header the package's own
+  **counted** check is the only application-level bound there — the reason for
   [Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)'s
   "counted, not declared", and the reason the body-cap test matrix never combines a lowered
   `DATA_UPLOAD_MAX_MEMORY_SIZE` with the ASGI harness (see
@@ -1000,9 +1001,9 @@ cannot answer for (genuinely non-seekable, or refused as above) is read through
 `request.read` — so Django keeps its own bookkeeping — in bounded chunks to at most
 `limit + 1` bytes, one byte more than the largest legal body
 and the least information that distinguishes "exactly at the limit" from "over it". Over
-the limit the collected chunks are never joined and the remainder is left unread, so no
-over-limit `bytes` value is allocated even transiently. Under it, the bytes are handed back
-as a *stream* — the consumed stream closed, a rewound `BytesIO` over the same bytes
+the limit the collected chunks are never joined and the remainder is left unread, so a
+refusal holds at most those `limit + 1` bytes and never copies them. Under it, the bytes are
+handed back as a *stream* — the consumed stream closed, a rewound `BytesIO` over the same bytes
 installed, `_read_started` reset to the `False` the request was constructed with — never by
 pre-filling `request._body`, so `HttpRequest.body` still runs in full and Django's own
 ceiling still fires exactly where it always did. Two states are unmeasurable, and the cap
@@ -1015,14 +1016,14 @@ version-divergent knowledge is the risk, so it is single-sited beside the docume
 contract it depends on rather than spread across the two view classes.
 
 **An unmeasurable stream goes to the bounded read.** The size probe answers a count or
-nothing: a stream that declares itself unseekable, a `tell()` that raises
-`io.UnsupportedOperation` (a pipe-backed stream), or a probed count of zero or less sends the
+nothing: a stream that declares itself unseekable, a `tell()` that raises `OSError`
+(`io.UnsupportedOperation` is one), or a probed count of zero or less sends the
 request to the bounded read; a position or end that is not an `int` raises `TypeError`. A count of zero or
 less is a measurement failure, not an empty body: verifying a zero costs exactly one `read`,
 so the fail-safe direction is affordable, and a genuinely empty body is still allowed — by
 measurement rather than by assumption. The stream is Django's own (the ASGI spool or WSGI's
 `LimitedStream`) or one a consumer middleware installed, which is trusted application code,
-so the probe's calls into it are not guarded.
+so any other error from the probe's calls into it propagates.
 
 **The bounded read is guarded against a broken client.** A stream `OSError` from
 `request.read`, which Django re-raises as `django.http.request.UnreadablePostError`, the
@@ -2539,8 +2540,8 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   [Current state](#current-state)). The package's own ceiling is the `413`. Both are correct
   outcomes; the tests assert which fired so the two ceilings are never confused.
 - **Never lower `DATA_UPLOAD_MAX_MEMORY_SIZE` in a test row that drives the ASGI handler.**
-  That single combination is the one cell where the supported Django range diverges: on the
-  5.2.x series and from 6.0.4 the seekable actual-size check rejects the spooled body, on
+  The supported Django range diverges there on a body with no declared length: on the
+  5.2.x series and from 6.0.4 Django's actual-size check rejects the spooled body, on
   6.0.0 through 6.0.3 no such check exists and the request succeeds. Django's ceiling is
   therefore exercised **only** through the declared-`CONTENT_LENGTH` path, which is identical
   on every release, and every
@@ -2846,7 +2847,11 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     carrying the `UnreadablePostError` traceback; a third row covers a consumed stream whose
     `close` raises
     ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-    "The bounded read is guarded against a broken client").
+    "The bounded read is guarded against a broken client"). Live on both views, a WSGI client
+    that hangs up mid-body gets that `413` with one `WARNING`, and an undeclared ASGI body a
+    project middleware already read is served at the cap and refused one byte past it. A
+    bounded read asks for at most 1 MiB at a time, so a body at the default cap takes one
+    data read.
 16. Which ceiling fired: package cap vs. Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`, both
     directions.
 17. `max_request_body_bytes=` view kwarg beats `MAX_REQUEST_BODY_BYTES`; the setting beats

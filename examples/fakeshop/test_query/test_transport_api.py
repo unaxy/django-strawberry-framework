@@ -25,7 +25,8 @@ recipe (the two per-mount knobs above plus introspection disabled through
 
 Body-cap rows (Decision 7) cover JSON bodies below, at and above the limit, what an
 absent or understated ``Content-Length`` can and cannot do on each transport, a
-cumulative multi-fragment body, malformed JSON on both sides of the cap, an over-cap
+cumulative multi-fragment body, a client that hangs up mid-body, a body a project
+middleware already read, malformed JSON on both sides of the cap, an over-cap
 multipart request, the parse-and-execution witnesses, which ceiling fired (the
 package's or Django's), the three precedence rungs, and a GET with a hostile
 ``Content-Length`` still answering ``200``. The parse witness's mount, ``cap-spy/``,
@@ -54,12 +55,12 @@ pinned in body members, a batch element, a bare scalar body, GET ``variables`` /
 upstream's own ``400`` and text, through the views' ``decode_json``. A control one
 digit shorter, in an unused variable, executes.
 
-Three of the body-cap rows need a body shape neither ``Client`` nor
-``AsyncClient`` can present, so they drive Django's own ``ASGIHandler`` in-process
-through ``_asgi_post`` - see that helper for why, and for the ``receive`` contract
-it depends on. The package-tier half of the cap (the precedence ladder as a pure
-function, the validation matrix, and the ``request._body``-was-never-touched
-witnesses) is in ``tests/test_views.py``.
+The body-cap rows whose body shape neither ``Client`` nor ``AsyncClient`` can
+present drive Django's own ``ASGIHandler`` in-process through ``_asgi_post`` - see
+that helper for why, and for the ``receive`` contract it depends on. The
+package-tier half of the cap (the precedence ladder as a pure function, the
+validation matrix, and the ``request._body``-was-never-touched witnesses) is in
+``tests/test_views.py``.
 
 Most rows drive one of Django's own test clients rather than the shared
 ``graphql_client.py`` helpers, because their subject IS the raw request envelope
@@ -73,6 +74,7 @@ import asyncio
 import functools
 import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from io import BytesIO
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, overload
 
 import pytest
@@ -208,6 +210,17 @@ class _LatinOneEncodingMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponseBase:
         request.encoding = self.encoding
+        return self.get_response(request)
+
+
+class _BodyReadingMiddleware:
+    """A project middleware that reads ``request.body`` before the view runs."""
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        _ = request.body
         return self.get_response(request)
 
 
@@ -367,6 +380,21 @@ _ROOMY_CAP = 8 * 1024 * 1024
 #: "reject every non-empty body" - so it is the misconfiguration a deployment is
 #: most likely to write, and the one a mount must fail loudly on.
 _INVALID_CAP = 0
+
+
+class _HangingUpInput(BytesIO):
+    """A ``wsgi.input`` whose client goes away after the first bytes."""
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.tell():
+            raise ConnectionResetError("the client hung up")
+        return super().read(16)
+
+
+#: The ``Client.post`` keyword that replaces the request's body stream.
+_WsgiInputExtra = TypedDict("_WsgiInputExtra", {"wsgi.input": BytesIO})
+
 
 #: Every ``parse_json`` call the spy mount saw, newest last. The never-parsed witness:
 #: a ``413`` that leaves this empty is a ``413`` raised before any parse.
@@ -1691,20 +1719,17 @@ def test_on_asgi_an_absent_or_lying_content_length_cannot_buy_a_larger_body(
     handler hands the application every byte it received regardless of the
     header, so with no declaration - or a declaration of ``10`` against a
     four-times-oversized payload - the only application-level bound left is the
-    real byte count. Django's own ``HttpRequest.body`` measures a seekable stream's
-    actual size, but that check is inert on Python 3.10, whose ASGI spool has no
-    ``seekable``, and absent on Django 6.0.0-6.0.3, so there the package's bound is
-    the only one - which is why the package performs its own size probe on the
-    spooled body file rather than counting ``len(request.body)``. That the probe
-    costs no read is a package-tier proof (``tests/test_views.py``); what this row
-    owns is that the real handler, with the real middleware chain, produces the
-    package's ``413`` for both undeclarable shapes.
+    real byte count. Django's own ``HttpRequest.body`` checks the actual size against
+    its own setting, except on Django 6.0.0 through 6.0.3, where the package's bound
+    is the only one. That the package's size probe costs no read is a package-tier
+    proof (``tests/test_views.py``); what this row owns is that the real handler,
+    with the real middleware chain, produces the package's ``413`` for both shapes.
 
     Deliberately DB-free and un-marked: the subject is the transport, so the row
     carries no database.
-    ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is left alone here on purpose: lowered under
-    ASGI, the outcome agrees across the supported Django versions but the mechanism
-    that produces it differs on Python 3.10, so no ASGI row lowers it.
+    ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is left alone here on purpose: Django 6.0.0
+    through 6.0.3 would not apply a lowered value to an undeclared body, so no ASGI
+    row lowers it.
     """
     with override_settings(ROOT_URLCONF=__name__):
         status, headers, body = _asgi_post(
@@ -1748,6 +1773,45 @@ def test_a_body_arriving_in_several_asgi_fragments_is_capped_on_the_cumulative_t
 
     assert under_status == 200
     assert json.loads(under_body)["data"] == {"__typename": "Query"}
+
+
+# ---------------------------------------------------------------------------
+# A body stream that fails, and one a project middleware read first
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path_", ["/cap-tiny/", "/async-cap-tiny/"])
+def test_a_client_that_hangs_up_mid_body_gets_the_body_limit_response(
+    path_: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A within-cap body whose stream fails answers ``413`` with one ``WARNING``, not a ``500``."""
+    raw = _sized_body(_TINY_CAP).encode()
+    extra: _WsgiInputExtra = {"wsgi.input": _HangingUpInput(raw)}
+
+    with override_settings(ROOT_URLCONF=__name__):
+        # raw-envelope exemption: the request's ``wsgi.input`` is replaced by one that fails.
+        response = Client().post(path_, data=raw, content_type="application/json", **extra)
+
+    _assert_body_limit_response(response)
+    records = [record for record in caplog.records if record.name == "django_strawberry_framework"]
+    assert [record.levelname for record in records] == ["WARNING"]
+
+
+@pytest.mark.parametrize("path_", ["/cap-tiny/", "/async-cap-tiny/"])
+def test_an_undeclared_body_a_project_middleware_already_read_is_still_capped(path_: str) -> None:
+    """A body cached before the view runs is served at the cap and refused one byte past it."""
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        MIDDLEWARE=[f"{__name__}.{_BodyReadingMiddleware.__qualname__}", *middleware()],
+    ):
+        at_status, _, at_body = _asgi_post(path_, [_sized_body(_TINY_CAP).encode()])
+        over_status, _, over_body = _asgi_post(path_, [_sized_body(_TINY_CAP + 1).encode()])
+
+    assert at_status == 200
+    assert json.loads(at_body)["data"] == {"__typename": "Query"}
+    assert over_status == 413
+    assert over_body == _BODY_LIMIT_REASON.encode()
 
 
 # ---------------------------------------------------------------------------
@@ -1920,15 +1984,14 @@ def test_the_two_body_ceilings_are_distinguishable_by_the_response_they_produce(
     the package's exact reason, with Django's knob left at its default.
 
     Django direction: a mount whose cap is 8 MiB, under a 64-byte
-    ``DATA_UPLOAD_MAX_MEMORY_SIZE``, is refused by Django first. The MEASURED
-    status is **400**, not ``413`` - on both Django 5.2 and 6.0, and on both
-    transports. ``ASGIHandler.create_request``'s ``except RequestDataTooBig ->
-    413`` wraps only ``ASGIRequest`` construction, which never touches the body;
-    ``RequestDataTooBig`` is raised lazily from ``HttpRequest.body`` inside the
-    view, where ``response_for_exception`` maps ``SuspiciousOperation`` to
-    ``400``. Deliberately WSGI-only: lowered under the ASGI harness, Django's knob
-    gives the same outcome on every supported version, but by a different mechanism
-    on Python 3.10.
+    ``DATA_UPLOAD_MAX_MEMORY_SIZE``, is refused by Django first. The status is
+    **400**, not ``413``: ``ASGIHandler.create_request``'s ``except
+    RequestDataTooBig -> 413`` wraps only ``ASGIRequest`` construction, which never
+    touches the body, and ``RequestDataTooBig`` is raised lazily from
+    ``HttpRequest.body`` inside the view, where ``response_for_exception`` maps
+    ``SuspiciousOperation`` to ``400``. Deliberately WSGI-only: ``_asgi_post``
+    declares no length by default, and Django 6.0.0 through 6.0.3 would not apply a
+    lowered knob to an undeclared body.
     """
     seed_data(1)
     body = _sized_body(_TINY_CAP * 4)
