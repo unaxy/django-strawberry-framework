@@ -191,9 +191,10 @@ class DefaultCategoryItemModelForm(forms.ModelForm[Item]):
     therefore passes ``form.is_valid()`` and only fails at ``form.save()``'s INSERT,
     which is the post-validation database failure the ``FieldError`` envelope must
     absorb. The ``category`` itself arrives through the mutation's ``get_form_kwargs``
-    override (the app's default category), the same construction-hook shape
+    override (the lowest-pk category the caller can see), the same construction-hook shape
     ``StampedItemModelForm`` uses for ``user``; it is attached to the unsaved instance so
-    the row is complete by the time ``save()`` runs.
+    the row is complete by the time ``save()`` runs. With no category to give, the row
+    stays without one and ``save()`` fails on the ``NOT NULL`` column.
     """
 
     class Meta:

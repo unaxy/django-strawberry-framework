@@ -5770,7 +5770,8 @@ def test_create_default_category_item_via_form_injects_the_default_category() ->
     `IntegrityError` at `save()` (NOT NULL instead of unique), which
     `save_or_field_errors` maps to the same `"__all__"` envelope the negative row below
     asserts. The equality is a real selection rather than the only possibility: another
-    `Category` with a different pk exists, and `get_form_kwargs` picks the lowest.
+    `Category` with a different pk exists, and `get_form_kwargs` picks the lowest the
+    caller sees.
     """
     create_users(1)
     seed_data(1)
@@ -5789,6 +5790,79 @@ def test_create_default_category_item_via_form_injects_the_default_category() ->
 
     created = models.Item.objects.get(name="RaceFormFresh")
     assert created.category_id == default_category.pk
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("username", "sees_private"),
+    [("view_item_1", False), ("staff_1", True)],
+)
+def test_create_default_category_item_via_form_defaults_to_a_category_the_caller_sees(
+    *,
+    username: str,
+    sees_private: bool,
+) -> None:
+    """The default category is the lowest-pk one `CategoryType.get_queryset` shows the caller.
+
+    The lowest-pk category is private, so a non-staff writer's item lands in the lowest
+    public one, while a staff writer, who sees private rows, still gets the lowest of all.
+    """
+    create_users(1)
+    seed_data(1)
+    private_category = models.Category.objects.earliest("pk")
+    models.Category.objects.filter(pk=private_category.pk).update(is_private=True)
+    public_category = models.Category.objects.filter(is_private=False).earliest("pk")
+    client = _login_with_perm(username, "add_item")
+
+    data = _graphql_data(
+        _CREATE_DEFAULT_CATEGORY_ITEM_VIA_FORM,
+        client=client,
+        variables={"d": {"name": "DefaultCategoryWidget"}},
+    )
+    result = json_at(data, "createDefaultCategoryItemViaForm")
+    assert json_at(result, "errors") == []
+    assert json_at(result, "node") == {"name": "DefaultCategoryWidget"}
+
+    created = models.Item.objects.get(name="DefaultCategoryWidget")
+    expected = private_category if sees_private else public_category
+    assert created.category_id == expected.pk
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("private_rows_exist", [True, False])
+def test_create_default_category_item_via_form_without_a_visible_category_writes_nothing(
+    *,
+    private_rows_exist: bool,
+) -> None:
+    """With no category the caller sees, the create is refused and no item is written.
+
+    Categories that are all private answer exactly as an empty table does, so the refusal
+    does not tell the caller that private categories exist.
+    """
+    create_users(1)
+    seed_data(1)
+    if private_rows_exist:
+        models.Category.objects.update(is_private=True)
+    else:
+        models.Category.objects.all().delete()
+    client = _login_with_perm("view_item_1", "add_item")
+
+    data = _graphql_data(
+        _CREATE_DEFAULT_CATEGORY_ITEM_VIA_FORM,
+        client=client,
+        variables={"d": {"name": "HomelessWidget"}},
+    )
+    result = json_at(data, "createDefaultCategoryItemViaForm")
+    assert json_at(result, "node") is None
+    assert json_at(result, "errors") == [
+        {
+            "field": "__all__",
+            "path": [],
+            "messages": ["A database constraint was violated."],
+            "codes": ["constraint"],
+        },
+    ]
+    assert not models.Item.objects.filter(name="HomelessWidget").exists()
 
 
 @pytest.mark.django_db(transaction=True)

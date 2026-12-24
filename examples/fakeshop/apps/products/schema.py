@@ -406,14 +406,16 @@ class UpdateItemWithFileViaForm(DjangoModelFormMutation):
 class CreateDefaultCategoryItemViaForm(DjangoModelFormMutation):
     """Create an ``Item`` through ``DefaultCategoryItemModelForm`` - the write-time race.
 
-    ``get_form_kwargs`` injects the app's default ``Category`` (the same
-    construction-hook shape ``CreateStampedItemViaForm`` uses for ``user``) into a form
-    whose ``Meta.fields`` omits ``category``. Django therefore excludes ``category`` from
+    ``get_form_kwargs`` injects the app's default ``Category``, the lowest-pk one
+    ``CategoryType.get_queryset`` shows the caller (the same construction-hook shape
+    ``CreateStampedItemViaForm`` uses for ``user``), into a form whose ``Meta.fields``
+    omits ``category``. Django therefore excludes ``category`` from
     ``_post_clean``'s validation, ``unique_item_per_category`` is never checked before
     the write, and a duplicate ``name`` surfaces as a genuine ``IntegrityError`` at
     ``form.save()`` - the post-validation database failure the ``save_or_field_errors``
     wrap maps to the ``"__all__"`` ``FieldError`` envelope instead of a top-level
-    ``GraphQLError``.
+    ``GraphQLError``. With no visible category the row has none, and the database's
+    ``NOT NULL`` refusal is that same envelope.
     """
 
     class Meta:
@@ -430,7 +432,8 @@ class CreateDefaultCategoryItemViaForm(DjangoModelFormMutation):
         instance: Model | None = None,
     ) -> dict[str, object]:
         kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
-        kwargs["category"] = models.Category.objects.order_by("pk").first()
+        visible = CategoryType.get_queryset(models.Category.objects.order_by("pk"), info)
+        kwargs["category"] = visible.first()
         return kwargs
 
 

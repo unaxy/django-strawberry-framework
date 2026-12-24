@@ -2982,7 +2982,10 @@ behavior reachable through `/graphql/`, package tests own internals.
   **Write-time `IntegrityError`** — a valid
   `ModelForm.save()` that hits a constraint the form's validation excluded
   (`createDefaultCategoryItemViaForm`) surfaces the **`FieldError` envelope**, not a
-  top-level GraphQL error. **Client-assigned key create** — `createPatronProfileViaForm`
+  top-level GraphQL error. The category that mutation's `get_form_kwargs` injects is the
+  lowest-pk one `CategoryType.get_queryset` shows the caller, and with none visible the
+  create is that same envelope with nothing written.
+  **Client-assigned key create** — `createPatronProfileViaForm`
   over `PatronProfileGenreForm` creates a free patron's profile with no `UPDATE` of the
   table, a taken patron is the `unique` error on `patronId`, and a profile a competing
   writer saves after `is_valid()` (a `pre_save` receiver inserting it) is the `"__all__"`
