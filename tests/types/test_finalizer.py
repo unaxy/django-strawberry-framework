@@ -396,8 +396,8 @@ def test_a_guarded_name_of_an_unpublished_relay_key_refuses_nothing() -> None:
     assert list(_published(EditionType)) == ["_id", "imprint"]
 
 
-def test_a_refused_secondary_type_leaves_every_type_undecorated_and_refuses_again() -> None:
-    """The refusal precedes decoration, so a second call cannot publish the refused type."""
+def _types_with_a_refused_secondary() -> list[type[DjangoType]]:
+    """Declare a genre, a primary book and a secondary book guarding a generated field."""
 
     class Shared(DjangoType):
         genres = _guarded()
@@ -418,12 +418,32 @@ def test_a_refused_secondary_type_leaves_every_type_undecorated_and_refuses_agai
             model = Book
             fields = ("id", "genres")
 
-    for _attempt in range(2):
-        with pytest.raises(ConfigurationError, match=r"SecondBookType: .* 'genres', which Shared"):
-            finalize_django_types()
-        assert not any(
-            has_object_definition(type_cls) for type_cls in (GenreType, BookType, SecondBookType)
-        )
+    return [GenreType, BookType, SecondBookType]
+
+
+_REFUSED_SECONDARY = r"SecondBookType: .* 'genres', which Shared"
+
+
+def test_a_refused_secondary_type_leaves_every_type_undecorated() -> None:
+    """The refusal precedes decoration, the sibling types' included."""
+    declared = _types_with_a_refused_secondary()
+
+    with pytest.raises(ConfigurationError, match=_REFUSED_SECONDARY):
+        finalize_django_types()
+
+    assert [type_cls for type_cls in declared if has_object_definition(type_cls)] == []
+
+
+def test_a_refused_secondary_type_is_refused_by_a_second_finalize() -> None:
+    """A second call cannot publish the refused type, nor decorate its siblings."""
+    declared = _types_with_a_refused_secondary()
+    with pytest.raises(ConfigurationError, match=_REFUSED_SECONDARY):
+        finalize_django_types()
+
+    with pytest.raises(ConfigurationError, match=_REFUSED_SECONDARY):
+        finalize_django_types()
+
+    assert [type_cls for type_cls in declared if has_object_definition(type_cls)] == []
 
 
 def test_filterset_multi_owner_model_mismatch_raises_on_secondary_owner() -> None:

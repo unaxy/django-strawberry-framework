@@ -3247,6 +3247,7 @@ same transport, different app.
   `create()` / `update()` connects) is never its `null`
   (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
   `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+  `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_validation_or_integrity_failure_is_its_envelope`,
   `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`,
   `test_save_time_refused_row_api.py::test_a_cyclic_exception_chain_is_read_once`)
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]).
@@ -3288,7 +3289,7 @@ same transport, different app.
     passes one that fits to the consumer's `create()` / `update()`;
     `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_constraint_condition_binds_is_the_item_error`
     refuses it in a conditional constraint's `condition` (a `condition_fields` entry);
-    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_only_a_validator_bind_holds`
+    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_unique_for_date_validator_cannot_bind_is_the_item_error`
     refuses it under `unique_for_date`, and
     `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_no_validator_binds_is_the_consumers_to_write`
     leaves a nested duration no validator binds to the consumer's `create()`;

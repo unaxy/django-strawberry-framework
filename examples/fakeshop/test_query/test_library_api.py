@@ -22178,11 +22178,10 @@ def test_form_printing_update_links_a_bound_edition_keyed_empty_over_http(value:
 def test_form_printing_update_decodes_a_bound_element_keyed_empty_over_http() -> None:
     """A ``boundWith`` element ``""`` naming no edition is the relation error, nothing written.
 
-    A list element is never a clear: the raw ISBN ``""`` is decoded like any member, read
-    once through ``EditionType``'s queryset, and since no edition carries it the element is
-    the uniform relation error keyed to ``boundWith``, short-circuiting before the second
-    element and before any form is bound. Bound undecoded it would reach the form's own
-    lookup instead.
+    A list element is never a clear: the raw ISBN ``""`` is decoded like any member. One
+    read through ``EditionType``'s queryset looks the whole list up and finds the other
+    edition alone, so the element is the uniform relation error keyed to ``boundWith``
+    before any form is bound. Bound undecoded it would reach the form's own lookup instead.
     """
     publisher = models.Publisher.objects.create(name="EmptyIsbnUnknownPublisher")
     other = models.Edition.objects.create(isbn_13="9780000000269", publisher=publisher)
@@ -22208,7 +22207,7 @@ def test_form_printing_update_decodes_a_bound_element_keyed_empty_over_http() ->
     printing.refresh_from_db()
     assert printing.run_size == 1
     assert list(printing.bound_with.values_list("isbn_13", flat=True)) == [other.pk]
-    assert _edition_lookups(sql) == 1
+    assert _edition_lookups(sql) == 1 + post_lock_rereads(1)
     assert [s for s in sql if s.lstrip().upper().startswith("UPDATE")] == []
 
 
@@ -26640,7 +26639,11 @@ _FILLED_FIRST = {
         "books",
         lambda: [
             _nested_patron(
-                Prefetch("loans", queryset=_joined_to_every_key(models.Loan.objects.all())),
+                # Ordered: the visible book's loan is read first, the hidden one then ends the answer.
+                Prefetch(
+                    "loans",
+                    queryset=_joined_to_every_key(models.Loan.objects.order_by("pk")),
+                ),
             ),
         ],
         {**_CARD_READS, "library_book": 2},
@@ -28224,10 +28227,10 @@ def test_library_second_types_read_leaves_the_first_types_rows_to_its_other_fiel
     )
 
     assert payload.get("errors") is None, payload
-    for alias in ("one", "two"):
-        assert _desk_rows(payload, "profile", "desk", alias) == ["shared", "second", "unlisted"]
-    for alias in ("genres", "again"):
-        assert _desk_rows(payload, alias) == ["shared", "first", "unlisted"]
+    second_types = [_desk_rows(payload, "profile", "desk", alias) for alias in ("one", "two")]
+    assert second_types == [["shared", "second", "unlisted"]] * 2
+    first_types = [_desk_rows(payload, alias) for alias in ("genres", "again")]
+    assert first_types == [["shared", "first", "unlisted"]] * 2
     # The planned batch, and two aliases on each of the two desks.
     assert table_reads(sql, "library_genre") == {"library_genre": 5}, sql
 

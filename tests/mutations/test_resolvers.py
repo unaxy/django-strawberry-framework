@@ -43,7 +43,7 @@ from collections.abc import Callable, Collection, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, TypeAlias, TypeVar
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias, TypeVar
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -615,16 +615,60 @@ _CONSTRAINT_ERRORS = [
 _COMPETING_VENUE_DISPATCH_UID = "tests.mutations.competing_keyed_venue"
 
 
+class _KeyedDeskCreate(NamedTuple):
+    """What one ``KeyedDesk`` create answered, ran and left behind."""
+
+    errors: object
+    updates: list[str]
+    venues: list[tuple[str, str]]
+    desks: list[tuple[str, int]]
+
+
+def _create_keyed_desk() -> _KeyedDeskCreate:
+    """Create a ``KeyedDesk`` under the client's key ``K1``, on tables made for the call."""
+    with model_tables(KeyedVenue, KeyedDesk), CaptureQueriesContext(connection) as queries:
+        errors = _create_row(
+            KeyedDesk,
+            ("code", "name", "seats"),
+            {"code": "K1", "name": "Desk", "seats": 3},
+        )
+        venues = list(KeyedVenue._base_manager.values_list("code", "name"))
+        desks = list(KeyedDesk._base_manager.values_list("code", "seats"))
+    updates = [
+        query["sql"] for query in queries.captured_queries if query["sql"].startswith("UPDATE")
+    ]
+    return _KeyedDeskCreate(
+        errors=errors,
+        updates=updates,
+        venues=venues,
+        desks=desks,
+    )
+
+
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("key", ["free", "raced"])
-def test_child_create_inserts_its_client_keyed_parent_row(key: str) -> None:
+def test_child_create_inserts_its_client_keyed_parent_row() -> None:
     """A multi-table child create INSERTs its client-keyed parent row, never UPDATEs one.
 
     ``KeyedDesk`` inherits ``KeyedVenue``, keyed by the client's ``code``. A free code
-    INSERTs both rows without trying an UPDATE on either table. A venue a competing
-    writer saves under that code after the uniqueness check is the ``constraint``
-    envelope, rolled back with the competing venue, never overwritten and adopted as the
-    desk's parent. No fakeshop model inherits a client-keyed parent.
+    INSERTs both rows without trying an UPDATE on either table. No fakeshop model inherits
+    a client-keyed parent.
+    """
+    created = _create_keyed_desk()
+
+    assert created == _KeyedDeskCreate(
+        errors=[],
+        updates=[],
+        venues=[("K1", "Desk")],
+        desks=[("K1", 3)],
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_child_create_never_adopts_a_parent_row_a_competing_writer_keyed_first() -> None:
+    """A client-keyed parent row saved after the uniqueness check is the ``constraint`` envelope.
+
+    The competing ``KeyedVenue`` rolls back with the create, never overwritten and adopted
+    as the ``KeyedDesk``'s parent. No fakeshop model inherits a client-keyed parent.
     """
     seen: list[object] = []
 
@@ -632,36 +676,24 @@ def test_child_create_inserts_its_client_keyed_parent_row(key: str) -> None:
         seen.append(read_attr(instance, "code"))
         _ = KeyedVenue._base_manager.bulk_create([KeyedVenue(code="K1", name="Competing")])
 
-    with model_tables(KeyedVenue, KeyedDesk), CaptureQueriesContext(connection) as queries:
-        if key == "raced":
-            pre_save.connect(
-                _insert_competing_venue,
-                sender=KeyedDesk,
-                weak=False,
-                dispatch_uid=_COMPETING_VENUE_DISPATCH_UID,
-            )
-        try:
-            errors = _create_row(
-                KeyedDesk,
-                ("code", "name", "seats"),
-                {"code": "K1", "name": "Desk", "seats": 3},
-            )
-        finally:
-            _ = pre_save.disconnect(sender=KeyedDesk, dispatch_uid=_COMPETING_VENUE_DISPATCH_UID)
-        venues = list(KeyedVenue._base_manager.values_list("code", "name"))
-        desks = list(KeyedDesk._base_manager.values_list("code", "seats"))
-    updates = [
-        query["sql"] for query in queries.captured_queries if query["sql"].startswith("UPDATE")
-    ]
+    pre_save.connect(
+        _insert_competing_venue,
+        sender=KeyedDesk,
+        weak=False,
+        dispatch_uid=_COMPETING_VENUE_DISPATCH_UID,
+    )
+    try:
+        created = _create_keyed_desk()
+    finally:
+        _ = pre_save.disconnect(sender=KeyedDesk, dispatch_uid=_COMPETING_VENUE_DISPATCH_UID)
 
-    assert updates == []
-    if key == "raced":
-        assert errors == _CONSTRAINT_ERRORS
-        assert seen == ["K1"]
-        assert (venues, desks) == ([], [])
-    else:
-        assert errors == []
-        assert (venues, desks) == ([("K1", "Desk")], [("K1", 3)])
+    assert seen == ["K1"]
+    assert created == _KeyedDeskCreate(
+        errors=_CONSTRAINT_ERRORS,
+        updates=[],
+        venues=[],
+        desks=[],
+    )
 
 
 @pytest.mark.django_db(transaction=True)

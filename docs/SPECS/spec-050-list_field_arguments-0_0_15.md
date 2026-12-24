@@ -2462,10 +2462,9 @@ Package rows in [`tests/test_resource_policy.py`][test-resource-policy] pin an e
 control asserting the SQL `high_mark` is the effective ceiling
 (`test_an_exact_queryset_still_carries_the_row_bound_into_sql`), a project queryset class
 sliced as itself with that `high_mark` rather than counted in Python
-(`test_a_project_queryset_class_keeps_the_row_bound_in_sql`), a zero-width window on one
+(`test_a_project_queryset_class_keeps_the_row_bound_in_sql`), and a zero-width window on one
 (`test_a_zero_width_window_on_a_queryset_subclass_returns_no_rows` and its `_when_awaited`
-twin), and an exact queryset's fetched rows read out of Django's slot
-(`test_rows_a_source_already_fetched_are_read_from_the_frameworks_own_slot`).
+twin).
 
 Evaluation state is pinned beside them: an evaluated exact queryset and an evaluated project
 queryset class with no overrides are each windowed through `bounded_rows` with

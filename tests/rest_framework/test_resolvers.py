@@ -4509,7 +4509,7 @@ def _dated_span_write(
 
 @_INTEGER_DURATION
 @pytest.mark.django_db(transaction=True)
-def test_serializer_nested_duration_only_a_validator_bind_holds(
+def test_serializer_nested_duration_a_unique_for_date_validator_cannot_bind_is_the_item_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A nested duration is held where a uniqueness validator binds it in a query.

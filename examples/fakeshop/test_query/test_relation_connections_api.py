@@ -474,23 +474,14 @@ def _first_cursor(schema: DjangoSchema) -> str:
     return json_str(data, "patrons", 1, "loansConnection", "edges", 0, "cursor")
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("strategy", ["windowed", "auto", "lateral"])
-@pytest.mark.parametrize("hooked", [False, True], ids=["joined", "hooked"])
-@pytest.mark.parametrize("back_first", [False, True], ids=["row-first", "back-first"])
-@pytest.mark.parametrize("pages", list(_TWO_WINDOWS))
-def test_a_row_reached_twice_serves_each_connection_its_own_page(
-    *,
+def _two_windows(
     pages: str,
+    *,
     back_first: bool,
     hooked: bool,
     strategy: str,
-) -> None:
-    """Two windows of one relation on one row answer as the per-parent pipeline does.
-
-    Over a JOIN each window is one batch. With a hook on the patron, Django skips the
-    ``Prefetch`` leading back, the second window with it, and that page reads per row.
-    """
+) -> tuple[object, object, list[str]]:
+    """Both windows' planned pages, the per-parent pipeline's, and the planned loan reads."""
     _seed_patrons_with_cards()
     unplanned = _returning_patrons_schema(strategy=None, hooked=hooked)
     query = _two_pages(*_TWO_WINDOWS[pages], back_first=back_first)
@@ -503,12 +494,71 @@ def test_a_row_reached_twice_serves_each_connection_its_own_page(
     with CaptureQueriesContext(db_connection) as captured:
         result = _exec(planned, query)
 
-    assert result.data == expected.data
-    if not hooked:
-        # Planned first, the read loading a column beside the primary key covers the other.
-        shared = pages == "one-window-two-columns" and back_first
-        loans = _table_selects(captured, "library_loan")
-        assert len(loans) == (1 if shared else query.count("loansConnection")), loans
+    return (result.data, expected.data, _table_selects(captured, "library_loan"))
+
+
+#: The loan batches each ``_TWO_WINDOWS`` pair takes over a JOIN, read row-first and
+#: back-first: one per window. Of one window's two columns, the read planned first covers
+#: the other when it loads a column beside the primary key.
+_JOINED_LOAN_BATCHES = {
+    "first-first": (2, 2),
+    "first-last": (2, 2),
+    "first-after": (2, 2),
+    "none-zero": (2, 2),
+    "edges-then-page-info": (2, 2),
+    "one-window-two-columns": (2, 1),
+    "aliases": (3, 3),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("strategy", ["windowed", "auto", "lateral"])
+@pytest.mark.parametrize("back_first", [False, True], ids=["row-first", "back-first"])
+@pytest.mark.parametrize("pages", list(_TWO_WINDOWS))
+def test_a_row_reached_twice_over_a_join_batches_each_connections_own_page(
+    *,
+    pages: str,
+    back_first: bool,
+    strategy: str,
+) -> None:
+    """Two windows of one relation on one row answer as the per-parent pipeline does.
+
+    Each window is one batch, which connections of one window share where its columns cover both.
+    """
+    planned, expected, loans = _two_windows(
+        pages,
+        back_first=back_first,
+        hooked=False,
+        strategy=strategy,
+    )
+
+    assert planned == expected
+    assert len(loans) == _JOINED_LOAN_BATCHES[pages][back_first], loans
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("strategy", ["windowed", "auto", "lateral"])
+@pytest.mark.parametrize("back_first", [False, True], ids=["row-first", "back-first"])
+@pytest.mark.parametrize("pages", list(_TWO_WINDOWS))
+def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
+    *,
+    pages: str,
+    back_first: bool,
+    strategy: str,
+) -> None:
+    """Two windows of one relation on one row answer as the per-parent pipeline does.
+
+    With a hook on the patron, Django skips the ``Prefetch`` leading back, the second
+    window with it, and that page reads per row.
+    """
+    planned, expected, _loans = _two_windows(
+        pages,
+        back_first=back_first,
+        hooked=True,
+        strategy=strategy,
+    )
+
+    assert planned == expected
 
 
 @pytest.mark.django_db

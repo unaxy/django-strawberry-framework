@@ -4757,22 +4757,29 @@ def _marked_genres() -> models.QuerySet[Genre]:
     return queryset
 
 
+#: The marked queryset, and each clone of it a resolver derives.
+_DERIVED_GENRES: dict[str, Callable[[models.QuerySet[Genre]], models.QuerySet[Genre]]] = {
+    "itself": lambda queryset: queryset,
+    "filter": lambda queryset: queryset.filter(name="A"),
+    "only": lambda queryset: queryset.only("name"),
+    "annotate": lambda queryset: queryset.annotate(shout=Upper("name")),
+}
+
+
 @pytest.mark.django_db
-def test_a_marked_queryset_and_its_clones_yield_rows_marked_for_that_type_alone() -> None:
+@pytest.mark.parametrize("derived", list(_DERIVED_GENRES))
+def test_a_marked_queryset_and_its_clones_yield_rows_marked_for_that_type_alone(
+    derived: str,
+) -> None:
     """Filters, ``.only()`` and annotations keep the mark, and it names one type."""
     _ = Genre.objects.create(name="A")
-    queryset = _marked_genres()
 
-    for clone in (
-        queryset,
-        queryset.filter(name="A"),
-        queryset.only("name"),
-        queryset.annotate(shout=Upper("name")),
-    ):
-        assert is_scoped_for(clone, _GenreType)
-        assert not is_scoped_for(clone, _OtherGenreType)
-        assert [is_scoped_for(row, _GenreType) for row in clone] == [True]
-        assert [is_scoped_for(row, _OtherGenreType) for row in clone] == [False]
+    clone = _DERIVED_GENRES[derived](_marked_genres())
+
+    assert is_scoped_for(clone, _GenreType)
+    assert not is_scoped_for(clone, _OtherGenreType)
+    assert [is_scoped_for(row, _GenreType) for row in clone] == [True]
+    assert [is_scoped_for(row, _OtherGenreType) for row in clone] == [False]
 
 
 @pytest.mark.django_db
@@ -4785,10 +4792,21 @@ def test_rows_loaded_without_a_marked_queryset_carry_no_mark() -> None:
     assert not is_scoped_for(None, _GenreType)
 
 
-@pytest.mark.django_db
-def test_a_cached_or_deep_copied_row_loses_the_mark() -> None:
-    """A row kept beyond its request is scoped for no type, and pickles without the type."""
+def _through_the_cache(value: object) -> object:
+    """Answer ``value`` as Django's local-memory cache hands it back."""
     cache = LocMemCache("scoped-rows", {})
+    cache.set("kept", value)
+    return call_method(cache, "get", "kept")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "keep",
+    [_through_the_cache, copy.deepcopy],
+    ids=["cached", "deep-copied"],
+)
+def test_a_cached_or_deep_copied_row_loses_the_mark(keep: Callable[[object], object]) -> None:
+    """A row kept beyond its request is scoped for no type, and pickles without the type."""
 
     class LocalType:
         """A class pickle cannot find by name."""
@@ -4799,10 +4817,10 @@ def test_a_cached_or_deep_copied_row_loses_the_mark() -> None:
     row = queryset.get()
     assert is_scoped_for(row, LocalType)
 
-    cache.set("row", row)
-    for kept in (cache.get("row"), copy.deepcopy(row)):
-        assert kept == row
-        assert not is_scoped_for(kept, LocalType)
+    kept = keep(row)
+
+    assert kept == row
+    assert not is_scoped_for(kept, LocalType)
 
 
 class _RealVenueIterable(django_query.ModelIterable[Venue]):
@@ -4859,46 +4877,65 @@ def _tickets_of_their_own_iterable() -> models.QuerySet[RepairTicket]:
     return queryset
 
 
+def _venue_holding_its_tickets() -> Venue:
+    """The one venue, its tickets loaded through ``_tickets_of_their_own_iterable``."""
+    return Venue.objects.prefetch_related(
+        models.Prefetch("repairticket_set", queryset=_tickets_of_their_own_iterable()),
+    ).get()
+
+
+#: What is cached, and how its tickets are read off it.
+_CACHED_TICKETS: dict[
+    str,
+    tuple[Callable[[], object], Callable[[object], models.QuerySet[models.Model, object]]],
+] = {
+    "queryset": (_tickets_of_their_own_iterable, lambda queryset: require(queryset, is_queryset)),
+    "loaded-relation": (
+        _venue_holding_its_tickets,
+        lambda venue: related_manager_rows(venue, "repairticket_set"),
+    ),
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("protocol", range(2, LocMemCache.pickle_protocol + 1))
+@pytest.mark.parametrize("cached", list(_CACHED_TICKETS))
 def test_a_cached_queryset_of_its_own_iterable_comes_back_with_it_unmarked(
+    cached: str,
     protocol: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A queryset, and a row holding a loaded relation, cache as they would without the mark."""
     monkeypatch.setattr(LocMemCache, "pickle_protocol", protocol)
-    cache = LocMemCache("own-iterable", {})
     ticket = RepairTicket.objects.create(code="T", venue=Venue.objects.create(name="A"))
-    holder = Venue.objects.prefetch_related(
-        models.Prefetch("repairticket_set", queryset=_tickets_of_their_own_iterable()),
-    ).get()
-    assert is_scoped_for(related_manager_rows(holder, "repairticket_set"), _GenreType)
+    build, read_tickets = _CACHED_TICKETS[cached]
+    built = build()
+    assert is_scoped_for(read_tickets(built), _GenreType)
 
-    cache.set("queryset", _tickets_of_their_own_iterable())
-    cache.set("holder", holder)
-    for kept in (
-        require(call_method(cache, "get", "queryset"), is_queryset),
-        related_manager_rows(call_method(cache, "get", "holder"), "repairticket_set"),
-    ):
-        assert kept._iterable_class is _TicketIterable
-        assert not is_scoped_for(kept, _GenreType)
-        # The rows it was cached with, and the ones a clone of it reads.
-        for rows in (list(kept), list(kept.all())):
-            assert rows == [ticket]
-            assert not is_scoped_for(rows[0], _GenreType)
+    kept = read_tickets(_through_the_cache(built))
+
+    assert kept._iterable_class is _TicketIterable
+    assert not is_scoped_for(kept, _GenreType)
+    # The rows it was cached with, and the ones a clone of it reads.
+    rows = [list(kept), list(kept.all())]
+    assert rows == [[ticket], [ticket]]
+    assert [is_scoped_for(row, _GenreType) for read in rows for row in read] == [False, False]
 
 
 @pytest.mark.django_db
-def test_a_copied_queryset_keeps_its_own_iterable_and_the_mark() -> None:
+@pytest.mark.parametrize("copier", [copy.copy, copy.deepcopy], ids=["shallow", "deep"])
+def test_a_copied_queryset_keeps_its_own_iterable_and_the_mark(
+    copier: Callable[[models.QuerySet[RepairTicket]], models.QuerySet[RepairTicket]],
+) -> None:
     """Either copy holds the hook's query, as a clone does, so its rows are marked alike."""
     ticket = RepairTicket.objects.create(code="T", venue=Venue.objects.create(name="A"))
-    queryset = _tickets_of_their_own_iterable()
 
-    for copied in (copy.copy(queryset), copy.deepcopy(queryset)):
-        assert issubclass(copied._iterable_class, _TicketIterable)
-        assert is_scoped_for(copied, _GenreType)
-        assert list(copied) == [ticket]
-        assert is_scoped_for(copied.get(), _GenreType)
+    copied = copier(_tickets_of_their_own_iterable())
+
+    assert issubclass(copied._iterable_class, _TicketIterable)
+    assert is_scoped_for(copied, _GenreType)
+    assert list(copied) == [ticket]
+    assert is_scoped_for(copied.get(), _GenreType)
 
 
 @pytest.mark.django_db

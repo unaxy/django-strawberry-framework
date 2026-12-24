@@ -3261,7 +3261,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     `test_save_time_written_value_api.py::test_another_columns_data_error_never_names_a_null_column`);
     django-extensions' `JSONField` preparation sending `"null"` for an explicit `null` is
     never named (`item` alone is, or the row is written)
-    (`test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`);
+    (`test_save_time_written_value_api.py::test_a_json_column_sending_null_text_is_never_named`,
+    `test_save_time_written_value_api.py::test_a_json_column_sending_null_text_writes_the_row_with_that_text`);
     a `ValidationError` the `save()` raises over the instance's refusal, `from` it or
     `from None` in its handler, keeps `item`'s `null`
     (`test_save_time_written_value_api.py::test_a_validation_error_raised_over_the_rows_refusal_answers_its_null`);
@@ -3290,6 +3291,7 @@ behavior reachable through `/graphql/`, package tests own internals.
     save completed, or a `pre_save` one the `save()` connects) is never its `null`
     (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
     `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+    `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_validation_or_integrity_failure_is_its_envelope`,
     `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`,
     `test_save_time_refused_row_api.py::test_a_cyclic_exception_chain_is_read_once`)
     ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]); **explicit
@@ -3408,7 +3410,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     integer, decimal, date or UUID column is the column's own `to_python` refusal (code
     `invalid`, Django's message) on a `null=True` column and its `null` error on a
     `null=False` twin, nothing written
-    (`tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal`),
+    (`tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal`,
+    `tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_on_a_not_null_column_is_its_null_error`),
     while a `to_python` raising another exception names no column and the save's own
     `ValueError` propagates
     (`tests/forms/test_resolvers.py::test_modelform_blank_a_nullable_column_to_python_refuses_otherwise_is_not_named`);
@@ -3432,12 +3435,14 @@ behavior reachable through `/graphql/`, package tests own internals.
     `remove_trailing_nulls` both ways, a nullable-element column, a column default,
     unprefixed and prefixed) writes the list sent on create and update, `[]` included
     (`tests/forms/test_resolvers.py::test_modelform_split_array_field_writes_the_list_sent`),
-    keeps the stored list on an update omitting it and the column default on a create
-    omitting it
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_omitted_keeps_the_stored_list`),
-    refuses a list longer than `size`, sent or an omitted field's stored list, as
-    `max_length` with nothing written
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_longer_than_size_is_refused`),
+    keeps the stored list on an update omitting it
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_omitted_keeps_the_stored_list`)
+    and writes the column default on a create omitting it
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_create_omitting_it_writes_the_column_default`),
+    refuses a list longer than `size`, sent, hook-bound or an omitted field's stored list,
+    as `max_length` with nothing written
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_longer_than_size_is_refused`,
+    `tests/forms/test_resolvers.py::test_modelform_split_array_field_refuses_a_hook_bound_list_past_size`),
     and answers an explicit `null` with the column's `null` error
     (`tests/forms/test_resolvers.py::test_modelform_split_array_field_explicit_null_is_the_column_null_error`),
     sync and async, reads the whole list a `doseq` `QueryDict` or a hook's own prefixed
@@ -3472,16 +3477,18 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`examples/fakeshop/test_query/test_filter_widget_binding_api.py::test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid`);
     a consumer `MultiValueField` over a text column (no fakeshop form declares one) does
     the same unprefixed, prefixed, from a `MultiValueDict` a `get_form_kwargs` binds and
-    beside a hook's own prefixed copy
-    (`tests/forms/test_resolvers.py::test_modelform_multi_widget_field_writes_the_compressed_value`);
+    beside a hook's own prefixed copy, and keeps its stored value on an update omitting it
+    (`tests/forms/test_resolvers.py::test_modelform_multi_widget_field_writes_the_compressed_value`,
+    `tests/forms/test_resolvers.py::test_modelform_multi_widget_field_omitted_keeps_the_stored_value`);
     the padding, the refusal (also from a `MultiValueDict`, a `doseq` `QueryDict` and a
     hook's prefixed copy), a `disabled` field's stored value and an omitted field's
-    initial under a split widget run on SQLite through a driver-free `SplitArrayWidget`
-    double
+    initial, refused when it passes `size`, under a split widget run on SQLite through a
+    driver-free `SplitArrayWidget` double
     (`tests/forms/test_resolvers.py::test_modelform_split_array_widget_binds_each_element_padded_to_size`,
     `tests/forms/test_resolvers.py::test_modelform_split_array_widget_value_past_size_is_refused`,
     `tests/forms/test_resolvers.py::test_disabled_split_widget_field_keeps_its_stored_value_past_size`,
-    `tests/forms/test_resolvers.py::test_omitted_field_cleans_its_initial_under_a_split_widget`),
+    `tests/forms/test_resolvers.py::test_omitted_field_cleans_its_initial_under_a_split_widget`,
+    `tests/forms/test_resolvers.py::test_omitted_field_whose_initial_passes_the_split_widgets_size_is_refused`),
     and the key and entry walk on its own in `tests/utils/test_widgets.py` (with a
     `decompress` that answers no list, a `decompress` `ValidationError` kept, its
     `OverflowError` the value's `invalid` refusal only when Django's native
@@ -3490,7 +3497,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     widget's overflow on a representable aware datetime is a chained `ConfigurationError`,
     masked over HTTP with nothing written, while an in-range epoch writes the datetime,
     with one widget call in either case
-    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error`);
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error`,
+    `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_on_an_in_range_datetime_writes_it`);
     a value refused before model validation inside `is_valid()` converts or binds it: a
     `clean_<field>`'s beside a form error, a bounded decimal past `numeric` under a
     two-field and a conditional `UniqueConstraint` and `unique_together` through the

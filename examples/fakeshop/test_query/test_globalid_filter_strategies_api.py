@@ -480,7 +480,9 @@ def _served_filter(schema: DjangoSchema, lookup: str, value: object) -> JSONObje
 @pytest.mark.parametrize("published", [0, 1], ids=["first-owner", "second-owner"])
 @pytest.mark.parametrize("proxy", [False, True], ids=["one-model", "proxy"])
 @pytest.mark.parametrize("strategy", ["model", "type", "type+model"])
+@pytest.mark.parametrize("lookup", ["exact", "in"])
 def test_each_owner_of_a_shared_filterset_filters_by_the_id_it_emits(
+    lookup: str,
     strategy: str,
     published: int,
     *,
@@ -491,9 +493,8 @@ def test_each_owner_of_a_shared_filterset_filters_by_the_id_it_emits(
     emitted = _post(schema, "{ rows { edges { node { id name } } } }")
     assert json_at(emitted, "data", "rows", "edges", 0, "node", "name") == "Target", emitted
     own_id = json_at(emitted, "data", "rows", "edges", 0, "node", "id")
-    for lookup, value in (("exact", own_id), ("in", [own_id])):
-        payload = _served_filter(schema, lookup, value)
-        assert payload == {"data": {"rows": {"edges": [{"node": {"name": "Target"}}]}}}, payload
+    payload = _served_filter(schema, lookup, {"exact": own_id, "in": [own_id]}[lookup])
+    assert payload == {"data": {"rows": {"edges": [{"node": {"name": "Target"}}]}}}, payload
 
 
 @pytest.mark.django_db
@@ -548,10 +549,8 @@ class _OwnerNames(NameConverter):
         return published if is_str(published) else super().from_object(object_type)
 
 
-@pytest.mark.django_db
-def test_a_shared_filterset_takes_both_owners_ids_where_one_schema_publishes_both() -> None:
-    """Under a converter's two names each owner's id filters, and a mismatch names both."""
-    shared = _shared_owners("type")
+def _both_owners_schema(shared: _SharedOwners) -> DjangoSchema:
+    """Publish both owners as ``Owner0`` and ``Owner1``, each root taking the shared ``where``."""
 
     def _rows(info: Info[object, object], where: JSON | None = None) -> QuerySet[models.Branch]:
         rows = models.Branch.objects.order_by("pk")
@@ -569,14 +568,36 @@ def test_a_shared_filterset_takes_both_owners_ids_where_one_schema_publishes_bot
         )
 
     finalize_django_types()
-    schema = DjangoSchema(query=Query, config=strawberry_config(name_converter=_OwnerNames()))
-    query = "query($where: JSON!) { second(where: $where) { name } }"
-    emitted = _post(schema, "{ first { __typename id } second { __typename id } }")
-    for index, field in enumerate(("first", "second")):
-        assert json_at(emitted, "data", field, 0, "__typename") == f"Owner{index}", emitted
-        own_id = json_at(emitted, "data", field, 0, "id")
-        _accepts(_post(schema, query, {"where": {"id": own_id}}), "second")
-    payload = _post(schema, query, {"where": {"id": global_id_for(shared.other, 1)}})
+    return DjangoSchema(query=Query, config=strawberry_config(name_converter=_OwnerNames()))
+
+
+_WHERE_ON_THE_SECOND_OWNER = "query($where: JSON!) { second(where: $where) { name } }"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("emitter", "typename"), [("first", "Owner0"), ("second", "Owner1")])
+def test_a_shared_filterset_takes_each_owners_id_where_one_schema_publishes_both(
+    emitter: str,
+    typename: str,
+) -> None:
+    """Under a converter's two names either owner's id filters the second owner's rows."""
+    schema = _both_owners_schema(_shared_owners("type"))
+    emitted = _post(schema, f"{{ {emitter} {{ __typename id }} }}")
+    assert json_at(emitted, "data", emitter, 0, "__typename") == typename, emitted
+    own_id = json_at(emitted, "data", emitter, 0, "id")
+    payload = _post(schema, _WHERE_ON_THE_SECOND_OWNER, {"where": {"id": own_id}})
+    _accepts(payload, "second")
+
+
+@pytest.mark.django_db
+def test_a_shared_filtersets_mismatch_names_both_owners_one_schema_publishes() -> None:
+    """Another Relay type's id is refused naming each owner as the converter publishes it."""
+    shared = _shared_owners("type")
+    payload = _post(
+        _both_owners_schema(shared),
+        _WHERE_ON_THE_SECOND_OWNER,
+        {"where": {"id": global_id_for(shared.other, 1)}},
+    )
     assert payload == {
         "data": None,
         "errors": [

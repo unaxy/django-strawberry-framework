@@ -602,23 +602,24 @@ def test_a_state_home_inside_the_repository_is_refused(
 
 
 @pytest.mark.parametrize("value", ["", "relative/state"], ids=["empty", "relative"])
+@pytest.mark.parametrize("run_from", [".", ".work/clones/fix-copy"], ids=["shared", "copy"])
 def test_the_state_home_is_in_the_shared_checkouts_work_folder(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    run_from: str,
     value: str,
 ) -> None:
     # A run in a copy and a command in the checkout itself name one folder, in the project and
     # never in the home folder.
     monkeypatch.setenv(prove_failability.STATE_HOME_ENV, value)
     shared = tmp_path.resolve() / "shared"
-    copy = shared / ".work" / "clones" / "fix-copy"
-    for root in (shared, copy):
-        (root / ".git").mkdir(parents=True)
+    (shared / ".git").mkdir(parents=True)
+    root = shared / run_from
+    (root / ".git").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(prove_failability, "REPO_ROOT", root)
 
-    for root in (shared, copy):
-        monkeypatch.setattr(prove_failability, "REPO_ROOT", root)
-        assert prove_failability.state_home() == shared / ".work" / "state"
-        assert prove_failability._tree_state_directory().is_relative_to(shared / ".work" / "state")
+    assert prove_failability.state_home() == shared / ".work" / "state"
+    assert prove_failability._tree_state_directory().is_relative_to(shared / ".work" / "state")
 
 
 def test_the_state_home_and_its_work_folder_are_made_private(
