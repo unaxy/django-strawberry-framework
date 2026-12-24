@@ -1027,6 +1027,7 @@ examples/fakeshop/
 ├── test_query/         # live /graphql/ HTTP tests
 ├── db.sqlite3          # tracked fixture: seeded rows plus the board and glossary tables
 ├── db_shard_b.sqlite3  # tracked secondary shard for FAKESHOP_SHARDED=1
+├── form_rows.py        # shared model-form writes for the live form suites
 ├── graphql_client.py   # shared live-/graphql/ helpers for the test suites
 ├── schema_reload.py    # full config.schema reload for registry-clearing tests
 ├── strategy_schemas.py # shared schema builders for pg-parity tests + benchmarks
