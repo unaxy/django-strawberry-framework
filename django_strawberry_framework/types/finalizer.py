@@ -24,7 +24,7 @@ decoration touches a consumer-facing class:
   ``<field>_connection`` siblings for eligible many-side relations per
   ``Meta.relation_shapes`` (spec-032 Decision 6). Phase 2.5 binds write declarations
   and then binds filtersets and ordersets. Each sidecar family binds every
-  pending owner before expanding its sets. It audits the expanded sets, checks
+  owner, decorated or not, before expanding its sets. It audits the expanded sets, checks
   for orphan helper references, and publishes generated input classes before
   the field-surface audit and Strawberry decoration.
 - Phase 3: ``strawberry.type(cls, name=..., description=...)`` decorates
@@ -34,8 +34,8 @@ decoration touches a consumer-facing class:
 A successful call marks the registry finalized, and a subsequent call is a no-op.
 After repairing a Phase 2, 2.5, or 3 failure in place, call
 ``finalize_django_types()`` again. The retry re-enters the stages and skips types
-that completed decoration. Sidecar sets on those types still count as wired
-during orphan validation.
+that completed decoration. Their sidecar sets are the exception: the retry clears
+every set's binding first, so it binds, expands and publishes the sets of every type.
 """
 
 from __future__ import annotations
@@ -1345,40 +1345,34 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
     """Run the ordered phase-2.5 subpasses for one sidecar family.
 
     Shared by ``filterset_binder`` / ``orderset_binder``.
-    Finish each subpass across the pending owners' sets before starting the next.
+    Finish each subpass across every owner's sets before starting the next.
     Cross-set references then resolve against bound owners regardless of
     registration order.
 
-    1. Bind every pending owner (``spec.bind_owner``) before any expansion runs.
-    2. Expand the sets bound for pending owners and resolve every related target
-       they reach.
+    1. Bind every owner (``spec.bind_owner``) before any expansion runs, the ones an
+       earlier failed pass already decorated included: the pre-bind reset cleared
+       every set's binding, and an unbound set answers for the model's primary type.
+    2. Expand the bound sets and resolve every related target they reach.
        An ``ImportError`` raised during expansion is wrapped in ``ConfigurationError``
        naming that wired set. The original exception remains available as
        ``__cause__``. All other expansion exceptions propagate unchanged.
     2.5. ``spec.post_expand_audit`` -- the family's audits of every expanded
        set (``_audit_filterset_subpass_2_5``, ``_audit_related_order_targets``).
-    3. Orphan validation: compare helper references with the sets of both pending
-       and already decorated owners. A missing owner raises via
-       ``spec.format_orphans`` before any input classes are materialized.
+    3. Orphan validation: compare helper references with the bound sets. A missing
+       owner raises via ``spec.format_orphans`` before any input classes are
+       materialized.
     4. Materialize every built input class as a module global.
     """
-    # Subpass 1: bind every pending owner before any expansion runs.
+    # Subpass 1: bind every owner before any expansion runs.
     wired: list[_SetT] = []
-    finalized_wired: list[_SetT] = []
     for _type_cls, definition in registry.iter_definitions():
         set_cls = spec.read_set(definition)
         if set_cls is None:
             continue
-        if definition.finalized:
-            # Bound on the earlier pass: skip the re-bind, but keep the set
-            # in the orphan-compare population so a recover-in-place rerun
-            # does not flag it orphan.
-            finalized_wired.append(set_cls)
-            continue
         spec.bind_owner(set_cls, definition)
         wired.append(set_cls)
 
-    # Subpass 2: expand the pending owners' sets; cross-references now resolve.
+    # Subpass 2: expand the bound sets; cross-references now resolve.
     for set_cls in wired:
         # PERF203 (try/except in a loop) is intentional: the per-iteration try
         # attributes the failure to this specific set_cls.
@@ -1397,8 +1391,7 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
     # Subpass 3: orphan validation against the helper-tracked set. Runs BEFORE
     # materialization so a failure here doesn't leave half-materialized input
     # classes in the inputs-module namespace.
-    wired_set = set(wired) | set(finalized_wired)
-    orphans: list[_SetT] = sorted(spec.helper_ledger - wired_set, key=_class_label)
+    orphans: list[_SetT] = sorted(spec.helper_ledger - set(wired), key=_class_label)
     if orphans:
         raise ConfigurationError(spec.format_orphans(orphans))
 

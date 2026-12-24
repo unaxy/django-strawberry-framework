@@ -27,8 +27,11 @@ from typing_extensions import override
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
+from django_strawberry_framework.filters import inputs as filter_inputs
 from django_strawberry_framework.orders import OrderSet, order_input_type
+from django_strawberry_framework.orders import inputs as order_inputs
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.utils.permissions import set_bound_definition
 from django_strawberry_framework.utils.typing import object_result
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -434,11 +437,11 @@ def test_orderset_multi_owner_model_mismatch_raises_on_secondary_owner() -> None
 
 
 def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
-    """A recover-in-place rerun does not orphan sets wired via finalized types.
+    """A recover-in-place rerun binds the sets of already finalized types again.
 
-    Pass 1 finalizes ``AType`` then raises mid-Phase-3 decorating ``BType``;
-    the rerun must resume instead of flagging ``AFilter`` orphan because
-    subpass 1 skipped its finalized owner.
+    Pass 1 finalizes ``AType`` then raises mid-Phase-3 decorating ``BType``. The
+    rerun clears every binding, so it must bind ``AType``'s sets too: each answers
+    for ``AType``, publishes its input class again and is no orphan.
     """
 
     class AFilter(FilterSet):
@@ -446,11 +449,17 @@ def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
             model = Book
             fields = {"title": ["exact"]}
 
+    class AOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ("title",)
+
     class AType(DjangoType):
         class Meta:
             model = Book
             fields = ("id", "title")
             filterset_class = AFilter
+            orderset_class = AOrder
 
     class BType(DjangoType):
         class Meta:
@@ -468,6 +477,7 @@ def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
         label = strawberry.field(label_resolver)
 
     filter_input_type(AFilter)
+    order_input_type(AOrder)
 
     with pytest.raises(
         MissingReturnAnnotationError,
@@ -496,6 +506,10 @@ def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
     assert b_def is not None
     assert b_def.finalized
     assert registry.is_finalized()
+    assert set_bound_definition(AFilter) is a_def
+    assert set_bound_definition(AOrder) is a_def
+    assert "AFilterInputType" in filter_inputs._materialized_names
+    assert "AOrderInputType" in order_inputs._materialized_names
 
 
 def test_finalize_binds_the_filter_family_before_the_order_family() -> None:
