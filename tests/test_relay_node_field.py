@@ -28,6 +28,7 @@ from types import SimpleNamespace, UnionType
 
 import pytest
 import strawberry
+from apps.glossary.models import GlossarySpecMention
 from apps.products import services
 from apps.products.models import Category, Item
 from asgiref.sync import sync_to_async
@@ -324,32 +325,24 @@ def test_decode_model_global_id_custom_node_id_no_row_is_uncoercible() -> None:
     assert result.pk is None
 
 
-@pytest.mark.django_db
-def test_decode_model_global_id_passes_raw_value_for_non_field_node_id() -> None:
-    """A NodeID over a non-concrete attr has no column to resolve, so the value passes through.
+def test_decode_model_global_id_refuses_a_property_node_id_without_a_query() -> None:
+    """A NodeID over a model property is refused on the write side before any database read.
 
-    ``_resolve_real_pks_batched`` mirrors ``_coerce_pk_or_none``'s ``FieldDoesNotExist``
-    fall-through: with no concrete column to map to a pk, the coerced literal is
-    returned unchanged rather than crashing on ``get_field`` (a downstream
-    ``pk=<literal>`` lookup then fails as not-found).
+    A write finds its row by a column, and a property names none: the id's text is never
+    handed on as a primary key.
     """
-    services.seed_data(1)
 
-    class SlugNode(DjangoType):
-        slug: relay.NodeID[str]
+    class SpecMentionNode(DjangoType):
+        spec_name: relay.NodeID[str]
 
         class Meta:
-            model = Category
-            fields = ("id", "name")
+            model = GlossarySpecMention
+            fields = ("id", "spec_path")
             interfaces = (relay.Node,)
-            name = "SlugNode"
-
-    assert registry.get(Category) is SlugNode
 
     finalize_django_types()
-    result = decode_model_global_id(_gid("products.category", "abc-123"), Category)
-    assert result.status is GlobalIDDecode.OK
-    assert result.pk == "abc-123"
+    result = decode_model_global_id(global_id_for(SpecMentionNode, "1"), GlossarySpecMention)
+    assert result == (GlobalIDDecode.UNCOERCIBLE_PK, None, SpecMentionNode)
 
 
 def test_coerce_pk_or_none_passes_raw_string_for_non_field_node_id() -> None:

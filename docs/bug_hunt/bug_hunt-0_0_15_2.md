@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 616 done, 84 to do. The CHANGELOG entries filed here moved to
+Progress: 618 done, 82 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4192,6 +4192,16 @@ Progress: 616 done, 84 to do. The CHANGELOG entries filed here moved to
   `refused_save` return pins; the row gate, the per-column mutant, the `IntegrityError` gate, the class and argument
   checks and a narrowed `column_verdict` each fail their rows. README, spec-036, spec-038, spec-039, GLOSSARY. Not run:
   Postgres, the full suite, coverage. CHANGELOG 1048
+- [x] 204. closed, no advisory: the `Prefetch` leak is fixed in 0.0.15 and 0.0.14 is an unsupported GitHub pre-release
+  that was never on PyPI
+- [x] 321. ruled (refuse) and fixed: a write refuses a Relay id whose `relay.NodeID` attribute is no model field (one the
+  type's `get_queryset` annotates, or a model property) in `relay.py::_decode_and_coerce`, before any query, where the
+  id's text was read as a primary key and an update, delete or relation write could reach the row that key names. An
+  update / delete `id` answers `not_found`, a relation id the relation's `invalid` error, on every flavor; reads and
+  filters are unchanged. Pinned by
+  `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_a_write_refuses_a_node_id_no_column_holds` and
+  `tests/test_relay_node_field.py::test_decode_model_global_id_refuses_a_property_node_id_without_a_query`. README,
+  GLOSSARY `DjangoMutation`, spec-036 Decision 8. Not run: Postgres, the full suite, coverage. CHANGELOG 1049
 
 ## To do: found along the way
 
@@ -4520,14 +4530,6 @@ reference only: main has been refactored since.
   `forms/resolvers.py::_assert_bound_choice_agreement` leaves a queryset-less bound field to the form (the documented
   row; Django's own form fails the same way). Found landing 340. Decide: keep it Django's error, or refuse a bound
   queryset-less field with a `ConfigurationError` at request time
-- [ ] 321. The write side passes a `relay.NodeID` over a non-column attribute (one the type's `get_queryset` annotates)
-  through as the raw primary key (`relay.py::_resolve_real_pk`, pinned by
-  `tests/test_relay_node_field.py::test_decode_model_global_id_passes_raw_value_for_non_field_node_id`), so a relation
-  write naming such a type stores whichever row's pk equals the id's text. The filter side since `84a814ec` compares
-  such an id across a relation on the rows the type's `get_queryset` returns, refusing (`GLOBALID_UNVALIDATABLE`) only
-  over rows another type scopes or for a class that overrides `filter`
-  (`filters/base.py::_decode_and_validate_global_id`). Refuse it on writes too, compare it on the type's rows as the
-  filter does, or keep the pass-through? Found landing 290 (regraded 2026-12-05)
 - [ ] 281. A `GenericForeignKey` written beside its carriers: a serializer declaring a writable `content_object`
   (`PrimaryKeyRelatedField(queryset=Branch.objects.all())`) beside a writable `object_id` builds, and an update naming a
   visible object's id with another row's `objectId` stores that row when `content_object` precedes `object_id` in
@@ -4602,11 +4604,6 @@ reference only: main has been refactored since.
   channels key by `resolver_key`, never `to_attr`; a nested window under the async view needs an async
   `DjangoConnectionField` root; a harness written against a prototype API fails as a `TypeError` that reads as a
   regression; a subprocess test that signals before its syscall flakes)
-- [ ] 204. Dive-3 HIGH (a consumer `Prefetch` hint over a hiding target bypassed its `get_queryset`): fixed on main as
-  `15fb39fb` and `6d155322` (the pre-rewrite `5d4cdb3b` / `00563dd0`) and shipped in 0.0.15, the first PyPI release.
-  0.0.14 (a GitHub pre-release, never on PyPI) is affected: its `optimizer/walker.py::_apply_hint` installs the consumer
-  `Prefetch` queryset and marks the relation planned. Decide whether to publish an advisory or CHANGELOG note for
-  0.0.14, and give SECURITY.md a path for a maintainer-found finding (regraded 2026-12-05)
 - [ ] 205. Upstream Strawberry: interface `resolve_type` looks Node-subclass instances up by raw name, so a converter that
   renames interfaces breaks their GlobalIDs; `ConnectionExtension` runs the resolver before `SliceMetadata` validates
   `first` / `last` (context #4510). File upstream or record as known gaps

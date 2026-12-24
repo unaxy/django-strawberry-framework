@@ -1912,6 +1912,8 @@ def coerce_lookup_id(
       literal, e.g. ``"abc"`` for an integer pk) is the **not-found** ``FieldError``
       on ``id`` - identifies no row, exactly like the node field returns ``null``,
       never the raw Django ``ValueError`` that would leak the pk column type.
+      An id whose ``relay.NodeID`` attribute is no model field takes the same error,
+      since a write finds its row by a column.
 
     The decode's NodeID-to-real-pk lookup reads through the mutation's write alias
     because the caller runs inside ``open_write_pipeline``, which pins it

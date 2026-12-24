@@ -289,8 +289,9 @@ def _node_id_slot(
     maps to ``model._meta.pk``, any other value resolves through
     ``model._meta.get_field`` - and the three non-concrete shapes each take
     their own path: a name that is no model field at all
-    (``FieldDoesNotExist``) yields ``None`` (no column to coerce or filter on;
-    all consumers fall through with the raw literal); a
+    (``FieldDoesNotExist``) yields ``None`` (no column to coerce or filter on:
+    a read passes the raw literal on, a write refuses the id in
+    ``_decode_and_coerce``); a
     reverse relation yields its ``Rel`` object, which the coercer maps to
     ``None`` (read: ``null`` with no query; write: ``UNCOERCIBLE_PK``); a
     non-concrete forward field (e.g. ``GenericForeignKey``) yields the field
@@ -403,14 +404,14 @@ class GlobalIDDecode(Enum):
     OK = "ok"
     DECODE_FAILED = "decode_failed"  # malformed / unresolvable type slot.
     WRONG_MODEL = "wrong_model"  # decoded to a type whose model != the expected one.
-    UNCOERCIBLE_PK = "uncoercible_pk"  # right model, but node_id is not a valid pk literal.
+    UNCOERCIBLE_PK = "uncoercible_pk"  # right model, but no column value names a row by this id.
 
 
 class DecodeOk(NamedTuple):
     """The ``GlobalIDDecode.OK`` result of ``decode_model_global_id``.
 
     ``pk`` is the primary-key value mapped from the decoded NodeID attribute by
-    ``_resolve_real_pks_batched``. A NodeID with no model field keeps its literal value.
+    ``_resolve_real_pks_batched``.
     ``resolved_type`` is the decoded ``DjangoType``.
     """
 
@@ -468,7 +469,9 @@ def _decode_and_coerce(
     **is** ``expected_model``, and coerce ``node_id`` through the resolved
     type's id field via ``_coerce_pk_or_none`` (the SAME coercer the node field
     uses, so an uncoercible literal never reaches the ORM as a raw
-    ``ValueError``).
+    ``ValueError``). A NodeID attribute that is no model field is refused as
+    ``UNCOERCIBLE_PK``: a write finds its row by a column, and the id's text taken as
+    a primary key could name another row.
 
     Returns a :class:`DecodeResult` whose ``pk`` is the COERCED id-attr value -
     NOT yet the real primary key - when ``status is GlobalIDDecode.OK`` (the
@@ -482,7 +485,8 @@ def _decode_and_coerce(
         return DecodeRefusal(GlobalIDDecode.DECODE_FAILED, None, None)
     if model_for(resolved_type) is not expected_model:
         return DecodeRefusal(GlobalIDDecode.WRONG_MODEL, None, resolved_type)
-    pk = _coerce_pk_or_none(resolved_type, node_id)
+    has_field = _node_id_slot(resolved_type)[1] is not None
+    pk = _coerce_pk_or_none(resolved_type, node_id) if has_field else None
     if pk is None:
         return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
     return DecodeOk(GlobalIDDecode.OK, pk, resolved_type)
@@ -496,8 +500,8 @@ def _resolve_real_pks_batched(
     Write consumers use the result as an actual primary key (``get(pk=...)``, a relation
     ``pk__in``), so a NodeID over a non-pk column must map to the row's pk.
     ``pending`` carries one ``(resolved_type, coerced)`` pair per successful
-    ``_decode_and_coerce`` result. The default primary-key and no-model-field
-    shapes pass through without a query. Each remaining group reads via
+    ``_decode_and_coerce`` result. The default primary-key shape passes
+    through without a query. Each remaining group reads via
     ``_real_pk_source`` in one ``id_attr__in`` query. Each requested slot takes
     the primary key of the last fetched row holding the requested field
     value by ``identity_key``, matching ``types/relay.py::_order_nodes``. Both
@@ -506,10 +510,10 @@ def _resolve_real_pks_batched(
     visibility check downstream.
     """
     results: list[object] = [None] * len(pending)
-    groups: dict[tuple[type[_RelayDjangoType], str, ModelField], list[int]] = {}
+    groups: dict[tuple[type[_RelayDjangoType], str, ModelField | None], list[int]] = {}
     for index, (resolved_type, _coerced) in enumerate(pending):
         id_attr, field = _node_id_slot(resolved_type)
-        if id_attr == "pk" or field is None:
+        if id_attr == "pk":
             results[index] = pending[index][1]
             continue
         groups.setdefault((resolved_type, id_attr, field), []).append(index)
@@ -539,11 +543,10 @@ def decode_model_global_id(
     ``type`` strategy. The decoded model must match ``expected_model``. The id
     slot is coerced through ``_coerce_pk_or_none`` and a non-pk model field is
     resolved through ``_resolve_real_pks_batched`` on the active write
-    pipeline's alias when one is bound. A NodeID without a model field
-    keeps its literal value.
+    pipeline's alias when one is bound.
 
-    A decode failure, a different model, or a key that identifies no row returns
-    a ``GlobalIDDecode`` status for the caller to translate.
+    A decode failure, a different model, a key that identifies no row, or a NodeID
+    without a model field returns a ``GlobalIDDecode`` status for the caller to translate.
     Coercion and database exceptions outside the decode call can propagate.
 
     The batched set decoder uses the same query-free ``_decode_and_coerce``

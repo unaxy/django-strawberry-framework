@@ -14,7 +14,7 @@ from apps.products.services import seed_data
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import F, Model, QuerySet
 from django.db.models.signals import m2m_changed, pre_save
 from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount, json_at, json_list, response_json
@@ -79,6 +79,15 @@ def _error(field: str) -> JSONObject:
         "codes": ["invalid"],
         "path": field.split("."),
     }
+
+
+#: The update / delete answer for an ``id`` naming no row.
+_NOT_FOUND: JSONObject = {
+    "field": "id",
+    "messages": ["No matching row found."],
+    "codes": ["not_found"],
+    "path": ["id"],
+}
 
 
 def _category_node_schema() -> tuple[DjangoSchema, type[DjangoType]]:
@@ -163,6 +172,122 @@ def test_custom_node_id_delete_removes_the_named_row_and_preserves_the_pk_decoy(
     assert list(product_models.Category.objects.values_list("pk", "description")) == [
         (decoy.pk, "decoy-untouched"),
     ]
+
+
+def _handle_publisher_schema() -> tuple[DjangoSchema, type[DjangoType]]:
+    """Publisher writes and a printing's publisher relations, over an annotated publisher id."""
+
+    class PublisherNode(DjangoType):
+        handle: relay.NodeID[str]
+
+        class Meta:
+            model = library_models.Publisher
+            fields = ("name", "house_code")
+            interfaces = (relay.Node,)
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[library_models.Publisher],
+            info: strawberry.Info,
+        ) -> QuerySet[library_models.Publisher]:
+            del cls, info
+            return queryset.annotate(handle=F("name"))
+
+    class PrintingNode(DjangoType):
+        class Meta:
+            model = library_models.Printing
+            fields = ("run_size",)
+
+    assert registry.get(library_models.Printing) is PrintingNode
+
+    class UpdatePublisher(DjangoMutation):
+        class Meta:
+            model = library_models.Publisher
+            operation = "update"
+            permission_classes = []
+
+    class DeletePublisher(DjangoMutation):
+        class Meta:
+            model = library_models.Publisher
+            operation = "delete"
+            permission_classes = []
+
+    class UpdatePrinting(DjangoMutation):
+        class Meta:
+            model = library_models.Printing
+            operation = "update"
+            fields = ("publisher_2", "co_publishers")
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_publisher = DjangoMutationField(UpdatePublisher)
+        delete_publisher = DjangoMutationField(DeletePublisher)
+        update_printing = DjangoMutationField(UpdatePrinting)
+
+    finalize_django_types()
+    return _schema(Mutation), PublisherNode
+
+
+def _publisher_rows() -> dict[str, list[tuple[object, ...]]]:
+    """Every publisher, and every printing's publisher key and co-publisher links."""
+    publishers = library_models.Publisher.objects.order_by("pk")
+    printings = library_models.Printing.objects
+    return {
+        "publishers": list(publishers.values_list("pk", "name", "house_code")),
+        "printings": list(printings.values_list("pk", "publisher_2_id", "co_publishers")),
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("write", "selection", "error"),
+    [
+        pytest.param(
+            'updatePublisher(id: $id, data: {houseCode: "AFTER"})',
+            "node{ houseCode }",
+            _NOT_FOUND,
+            id="update",
+        ),
+        pytest.param("deletePublisher(id: $id)", "node{ houseCode }", _NOT_FOUND, id="delete"),
+        pytest.param(
+            "updatePrinting(id: $printing, data: {publisher2Id: $id})",
+            "result{ runSize }",
+            _error("publisher2Id"),
+            id="foreign-key",
+        ),
+        pytest.param(
+            "updatePrinting(id: $printing, data: {coPublishers: [$id]})",
+            "result{ runSize }",
+            _error("coPublishers"),
+            id="many-to-many",
+        ),
+    ],
+)
+def test_a_write_refuses_a_node_id_no_column_holds(
+    write: str,
+    selection: str,
+    error: JSONObject,
+) -> None:
+    """An annotated Relay id is refused, and the row whose pk equals its text stays as it was."""
+    decoy = library_models.Publisher.objects.create(name="Decoy", house_code="DECOY")
+    target = library_models.Publisher.objects.create(name=str(decoy.pk), house_code="TARGET")
+    edition = library_models.Edition.objects.create(isbn_13="978-handle", publisher=target)
+    printing = library_models.Printing.objects.create(edition=edition)
+    schema, node_type = _handle_publisher_schema()
+    before = _publisher_rows()
+    variables = "$id: ID!, $printing: ID!" if "$printing" in write else "$id: ID!"
+    payload = _post(
+        schema,
+        f"mutation({variables}){{ write: {write}{{ {selection} "
+        "errors{ field messages codes path } } }",
+        {"id": global_id_for(node_type, target.name), "printing": str(printing.pk)},
+    )
+    slot = selection.partition("{")[0]
+    assert payload == {"data": {"write": {slot: None, "errors": [error]}}}
+    assert _publisher_rows() == before
 
 
 @strawberry.input

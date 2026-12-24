@@ -5,73 +5,11 @@ the time. The Sep-19 hunt ran in the t3 worktree and was never merged; its findi
 [`bug_hunt-0_0_15_2.md`](bug_hunt-0_0_15_2.md), whose item numbers the entries below cite. A package file with no
 finding in either hunt has one entry saying so.
 
-Progress: 229 done, 10 to do.
+Progress: 239 done, 0 to do.
 
 ## To do
 
-- [ ] 84. Live rows for the composite-index advisory over an M2M window: the hunt asked for a fakeshop M2M-ordering
-  fixture so a live `/graphql` test tells the silent M2M window from a wrongly advised one (deep dive 1 promotion P2, a
-  nested M2M connection with a non-pk order and no covering index, is the same row). The fix has package pins only
-  (`tests/optimizer/test_nested_index_advisory.py`, `269b80c0`, bug_hunt-0_0_15_2.md item 3);
-  `examples/fakeshop/test_query/test_library_shapes_api.py::test_to_many_relation_name_book_order_pages_genre_books_connection_like_the_pipeline`
-  pages an M2M connection by a non-pk order live but asserts no advisory. Add the live advisory row, or rule the package
-  pins enough. Found hunting `optimizer/nested_planner.py` and in deep dive 1 (Sep-19)
-- [ ] 102. Decide: the write side passes a `relay.NodeID` over a non-column attribute (one the type's `get_queryset`
-  annotates) through as the raw primary key (`relay.py::_resolve_real_pk`), so a relation write naming such a type
-  stores whichever row's pk equals the id's text, while the filter side refuses that slot. Refuse it on writes too, or
-  keep the pass-through? Tracked as bug_hunt-0_0_15_2.md item 321, still open. Found hunting `relay.py` (Sep-3)
-- [ ] 144. A set subclass used only as a related-set target and never wired to a type binds the base's owner, silently,
-  in a cross-model FilterSet inheritance; the hunt judged it benign in every reachable shape and fixed nothing.
-  bug_hunt-0_0_15_2.md item 73 asks whether to keep it or fall back to the target model's registered type, and is
-  unanswered. Found hunting `types/finalizer.py` (Sep-19)
-- [ ] 205. Final test gate: never run for the Sep-19 campaign (it waited on the naming decision), so its Postgres,
-  sharded and async-transport cells stayed unverified there; the Sep-3 full run passed (7306 passed, 100% coverage). On
-  main the gate is the maintainer's full Actions run on a green HEAD: the latest `django.yml` run (`34f34860`) failed
-  its Coverage job, the one before (`b8eda47d`) passed. Tracked as bug_hunt-0_0_15_2.md item 29 (with CI rows 415 and
-  417: no Postgres x sharded cell, no Postgres coverage diff). Found at the final gate (Sep-3, Sep-19)
-- [ ] 219. Mutation naming posture. A mutation class whose `__name__` raises, is not a `str`, is a format-hostile `str`
-  subclass or is not a GraphQL name: t3 published a degraded `<MetaclassName>Payload` type (the error-label renderer
-  reaching type naming at `mutations/sets.py` / `mutations/fields.py`, pinned by `tests/mutations/test_fields.py`) and,
-  after the `types/base.py` guard, rejected a `DjangoType` whose `__name__` is not an exact `str` at class creation; the
-  second-reader challenge ended in a maintainer decision request: (A) publish the degraded name or (B) reject at
-  definition with a typed `ConfigurationError`. Unanswered. On main the model and form flavors fail raw at declaration,
-  a non-identifier name raises a raw `SyntaxError` at `DjangoMutationField`, and `"Create-Item"` fails only at schema
-  build. Open as `bug_hunt-0_0_15_2.md` item 26 (also items 220 and 229: raising `Meta.permission_classes` name,
-  identifier-but-not-GraphQL input names). Covers the Sep-3 lead that `mutations/fields.py::_validate_mutation_target`
-  renders `__name__` unguarded. Found in review 5c / 5d (Sep-19) and as an open lead of the Sep-3 campaign
-- [ ] 224. Dive 3 HIGH (disclosure and handling). A consumer `Prefetch` hint over a type whose `get_queryset` hides rows
-  bypassed that hook: `optimizer/walker.py::_apply_hint` installed the consumer queryset and marked the relation
-  planned, so a documented `Meta.optimizer_hints` plus an ordinary anonymous nested query served hidden rows; 0.0.14 is
-  affected. The defect is fixed on main (`5d4cdb3b`, plus `00563dd0` for a consumer `select_related` outranking a
-  planned visibility `Prefetch`; `bug_hunt-0_0_15_2.md` item 13). Left open: the maintainer decision on disclosure
-  (advisory, release note) and a `SECURITY.md` path for a maintainer-found finding; `SECURITY.md` on main still
-  describes only outside reporters (`bug_hunt-0_0_15_2.md` item 204). Found in deep dive 3 (Sep-19)
-- [ ] 226. Dive 5 (error reporting) found 25 test sites whose assertions check only the `FieldError` key, so they would
-  pass under the counterfactual payload (the R2(c) lesson: a key-only body passed under its own counterfactual);
-  proposed as a test-hardening card. No tracker row in `bug_hunt-0_0_15_2.md`. Unverified on main: the 25-site census
-  was t3's; main's FieldError wire-name re-key landed through item 11 (`7517eab2`) and its tests were not re-censused
-  here. Left: re-census assertions that name only the key, tighten them to the full payload. Found in deep dive 5
-  (Sep-19)
-- [ ] 227. Dive 5 could not exercise the async nested-body error row on the hunting interpreter (5 definitions / 6
-  items; the sync twins carry the erratum-corrected pins). Unverified on main whether a fixture exists that drives the
-  async nested path to that row; no tracker row in `bug_hunt-0_0_15_2.md`. Found in deep dive 5 (Sep-19)
-- [ ] 228. Malformed `BigInt` literal: graphql-core reports a custom scalar's literal rejection as an error carrying its
-  originating exception, so the production error policy masks it (`unexpected error` + `correlationId`) instead of the
-  clean scalar message; `examples/fakeshop/test_query/test_scalars_api.py` documents the behaviour and opens the
-  pass-through gate (`DEBUG=True`) to assert the reason. Not tracked in `bug_hunt-0_0_15_2.md`. Unverified at runtime
-  (not executed here): whether a client under the default policy still gets only the masked message for a bad `BigInt`
-  argument; decision needed whether scalar parse/literal rejections should pass the policy like validation errors.
-  Owners `scalars.py` / `extensions/error_policy.py`. Found as an open lead of the Sep-3 campaign (batch-17 residue
-  triage for `filters/inputs.py`)
-- [ ] 233. `pbugs.md` tranche 2 (items 11-20): classes a single-cell hunt (Python 3.14 / Django 6.1 / SQLite / single
-  DB) cannot reach, never hunted in either campaign: Django-metadata divergence 5.2 to 6.1, environment-conditional
-  branches, Postgres-only `lateral_fetch` SQL, the three monkeypatch modules against a one-dimensional version matrix,
-  PEP 649, fixture-shape gaps, migration drift, settings-module split, scheduler-dependent isolation, vendor-divergent
-  SQL. On main they are tracked as open CI/tooling rows (`bug_hunt-0_0_15_2.md` items 413 migration drift, 414 settings
-  split, 415 Postgres x sharded cell, 416 strawberry pin cell, 417 Postgres coverage diff, 418 randomized-order run, 419
-  Postgres keyset round trip), with item 150 done (NULL placement doc). No row covers metadata divergence (11),
-  environment-conditional branches (12) or PEP 649 (15) beyond the CI floor and latest cells. Found as the structural
-  open lead of the Sep-3 campaign
+Nothing open.
 
 ## Done
 
@@ -506,6 +444,9 @@ Progress: 229 done, 10 to do.
   `tests/optimizer/test_nested_index_advisory.py::TestAdvisoryReadsThePartitionColumn::test_cross_table_partition_is_silent`
   (forward, reverse, explicit-through, self and to-field M2M; `8de57e4a` later extended it to every child-table column).
   Found hunting `optimizer/nested_planner.py` (Sep-19)
+- [x] 84. Done: `examples/fakeshop/test_query/test_optimizer_auto_api.py::TestAdvisoryDeferredUntilWindowAccepted.test_window_advises_only_an_index_the_child_table_can_hold`
+  pins over `/graphql` that a windowed M2M page logs no index advisory while a reverse-FK page still does. Found hunting
+  `optimizer/nested_planner.py` and in deep dive 1 (Sep-19)
 - [x] 85. `optimizer/nested_planner.py`: the Sep-3 hunt classified an uncommitted mechanical refactor
   (`ConnectionWindowBounds` replacing an anonymous 3-tuple) as behavior-preserving and found no bug; its one residual,
   the stale return annotation on `_keyset_window_slice_from_arguments`, now reads `tuple[ConnectionWindowBounds,
@@ -585,6 +526,8 @@ Progress: 229 done, 10 to do.
   input) and the `nodes(ids:)` width bound (now `ResourcePolicy.max_node_ids`) need no code; a non-unique `NodeID`
   column is documented at `types/relay.py`; the Sep-19 hostile-`__mro__` Node lead was judged no standing (loud in both
   eras). Found hunting `relay.py` (Sep-3, Sep-19)
+- [x] 102. Done: a write refuses a Relay id whose `relay.NodeID` names no column, which could reach the row whose primary
+  key equals the id's text (bug_hunt-0_0_15_2.md item 321). Found hunting `relay.py` (Sep-3)
 - [x] 103. Medium. `resource_policy.py::_is_valid_deadline`: a deployment-supplied numeric subclass whose comparison
   dunder raised leaked a raw `RuntimeError` out of `ResourcePolicy.__post_init__`, and a huge int overflowed
   `math.isfinite`. Fixed (`a8f31a2d`, later tightened to exact built-in numbers by `fb6ccdb6`): a non-built-in number is
@@ -809,6 +752,8 @@ Progress: 229 done, 10 to do.
   bug_hunt-0_0_15_2.md item 22 and item 27 (`73a190b6`): the surface is built from `truth.mro` / `truth.static_attr` /
   `truth.class_dict`, and the relay-seam rows need no code (no contract row). Found hunting `types/finalizer.py`
   (Sep-19)
+- [x] 144. Done: an unwired set subclass is unbound like any unwired set (`0ac0b9e3`, bug_hunt-0_0_15_2.md item 73).
+  Found hunting `types/finalizer.py` (Sep-19)
 - [x] 145. `types/relations.py`: no bugs in either campaign. `discard_pending` is strictly identity-based, sentinel
   annotation keys match Django's field names, and failure keeps the pending records. Found hunting `types/relations.py`
   (Sep-3, Sep-19)
@@ -1102,6 +1047,8 @@ Progress: 229 done, 10 to do.
   package rows including `tests/utils/test_error_keys.py` and
   `examples/fakeshop/test_query/test_library_api.py::test_create_publisher_errors_key_to_the_input_fields_sent`. Found
   in package integration (Sep-19)
+- [x] 205. Done: the full Django matrix, its sharded cells included, and the Postgres tier ran green on 2026-12-05 at
+  `f89715b8` (bug_hunt-0_0_15_2.md item 29). Found at the final gate (Sep-3, Sep-19)
 - [x] 206. (lint) `tests/rest_framework/test_sets.py` carried two 4-element parametrize lists that were not exploded and
   `tests/types/test_base.py` one over-exploded 3-element dict, so `scripts/check_trailing_commas.py --check` failed.
   Both were in the unmerged branch's own hunks; main passes the check. Done as bug_hunt-0_0_15_2.md item 24. Found in
@@ -1178,6 +1125,8 @@ Progress: 229 done, 10 to do.
   `is_class` helpers (`bug_hunt-0_0_15_2.md` items 16-23 done, e.g. `f788edcf`, `5cbe15de`, `32b66897`); the one
   remaining policy question is the separate `BaseException` entry. No explicit maintainer ruling text was found, only
   the landed behaviour. Found in review 5b (Sep-19)
+- [x] 219. Out of scope: a mutation class whose name is not a GraphQL name is very unlikely, no client input reaches it,
+  and the schema build already fails on it. Found in review 5c / 5d (Sep-19) and the Sep-3 campaign
 - [x] 220. Review 5d, `rest_framework/sets.py` (~:196): `get_serializer_for_schema` keys that are not identifiers were
   newly rejected, a behaviour change the second reader concurred with. On main a kept serializer field named by a
   non-identifier or keyword is refused at class creation, root and nested, instead of raising an unnamed `SyntaxError`
@@ -1204,6 +1153,8 @@ Progress: 229 done, 10 to do.
   in `routers.py` (~:256) and a misaligned docstring line in `sets_mixins.py` (~:466). All four were t3-only text that
   never reached main; `rg` finds none of the phrases in the package or tests. Closed as not a bug on main. Found in
   review 5e (Sep-19)
+- [x] 224. Closed, no advisory: the `Prefetch` leak is fixed in 0.0.15 and 0.0.14 is an unsupported GitHub pre-release
+  that was never on PyPI. Found in deep dive 3 (Sep-19)
 - [x] 225. Dive 4 new-card candidates and docs lead: (a) B21 corollary, a foreign single lookup on a declared-only head
   (misbinding unsafely versus the ignore-safely family posture); (b) filters raise on unknown hand-built keys while
   orders skip them (harmonization question); (c) README over-generalized integer `in: []` (executed: every row, sentence
@@ -1211,6 +1162,12 @@ Progress: 229 done, 10 to do.
   in a hand-built mapping (`754ed263`, item 4); (b) was ruled no code (no contract row, hand-built input only; item 27);
   (c) fixed with the `in: []` rework (`e09b5ef1`, item 14; `docs/README.md` states an empty list matches no rows). Found
   in deep dive 4 (Sep-19)
+- [x] 226. Out of scope: the live rows a scan flagged pin the messages too, and the sampled package rows claim only
+  which field an error lands on, so no contract row is broken. Found in deep dive 5 (Sep-19)
+- [x] 227. Done: `examples/fakeshop/test_query/test_library_api.py::test_nested_form_non_field_error_is_keyed_under_its_path_async`
+  drives a nested error through the async view and passes. Found in deep dive 5 (Sep-19)
+- [x] 228. Done: `BigInt` refuses with a `GraphQLError`, so a bad literal shows its reason under the production policy as a
+  variable does (`65b4a125f`). Found as an open lead of the Sep-3 campaign
 - [x] 229. Sep-3 lead: the read-side twin of a hostile `__eq__` at the `mutations/fields.py` mutation-registry
   membership (the write side was fixed there). Fixed: `DjangoMutationField` no longer checks ledger membership by
   equality, so a drained class equal to its redeclaration cannot build a schema whose requests fail (`b4d6e06a`,
@@ -1232,6 +1189,8 @@ Progress: 229 done, 10 to do.
   `bounded_rows` still raises the same `TypeError` `islice` would for a non-iterable consumer result, by documented
   design (`resource_policy.py::_consumer_rows`): application error, not a wire input. Found as open leads of the Sep-3
   campaign (`schema.py`, `types/resolvers.py`)
+- [x] 233. Out of scope: CI and tooling wishes that name no defect, seven of them already listed as bug_hunt-0_0_15_2.md
+  items 413 to 419. Found as the structural open lead of the Sep-3 campaign
 - [x] 234. Sep-3 unexamined scope: the parked single-item querysets run (`bug_hunt-0_0_15-querysets.md`: every item but
   `utils/querysets.py`, plus its integration and gate) and scenario items never existed in the Sep-3 format. Superseded:
   the Sep-19 campaign re-hunted all 104 file items plus scenarios and deep dives (`bug_hunt-0_0_15_2.md` re-verified

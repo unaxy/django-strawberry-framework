@@ -482,6 +482,10 @@ Relay-Node target takes its `GlobalID` (a malformed or wrong-model id is an `inv
 an uncoercible pk, a missing row, and a row the target's `get_queryset` hides are the same
 `not_found` `FieldError` on `id`, and so is an id equal to the stored key only under the key
 column's collation: an `id` names its row by the key column's value, as `node(id:)` does.
+An id whose `relay.NodeID` names no column (an annotation your `get_queryset` adds, or a model
+property) names no row a write can find, even when its text equals some row's primary key: an
+`update` / `delete` answers the same `not_found`, and a relation id the relation's `invalid`
+error.
 Under a custom `NameConverter` these errors, and the `conflict` of a row a concurrent write
 removed, key `field` and `path` to the name your schema published for the argument (`ID`
 under one that upper-cases names).

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 271 to do.
+Progress: 0 done, 272 to do.
 
 ## From dry-0_0_15_3
 
@@ -1325,6 +1325,11 @@ Progress: 0 done, 271 to do.
   (django-extensions' `JSONField` sends `"null"`) is never named. On a `ModelForm`, another column's own `ValueError`,
   `ValidationError` or `DataError` raised inside the save propagates or maps as raised instead of naming an empty
   column. A `ValidationError` your `save()` raises over the row's own `IntegrityError` keeps that column's error.
+- [ ] 1049. CHANGELOG entry (security, breaking) for item 321: a write refuses a Relay id whose `relay.NodeID` names no
+  column (an annotation the type's `get_queryset` adds, or a model property) instead of reading the id's text as a
+  primary key, which could update, delete or link the row that key names. An update / delete `id` answers `not_found`, a
+  relation id the relation's `invalid` error, on every flavor, before any query; `node(id:)` and the filters are
+  unchanged. A property id whose text is the row's own primary key worked on writes before and is refused too
 
 ## From dry-0_0_15
 
