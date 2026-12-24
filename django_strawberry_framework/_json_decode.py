@@ -3,8 +3,8 @@
 Strawberry decodes every JSON document a request carries through one method,
 ``strawberry.http.base.BaseView.decode_json`` (``json.loads``): the HTTP body, the
 GET ``variables`` / ``extensions`` parameters and the multipart ``operations`` /
-``map`` fields reach it through ``BaseView.parse_json``, and every WebSocket frame
-through the Channels adapter's ``iter_json``. Both callers answer a
+``map`` fields reach it through ``BaseView.parse_json``, and every WebSocket text
+frame through the Channels adapter's ``iter_json``. Both callers answer a
 ``json.JSONDecodeError`` and nothing else: ``parse_json`` with
 ``HTTPException(400, "Unable to parse request body as JSON")``, ``iter_json`` with
 ``NonJsonMessageReceived`` (the ``graphql-transport-ws`` handler's ``4400`` /
@@ -16,18 +16,20 @@ an integer literal longer than CPython's integer string conversion limit
 (``sys.get_int_max_str_digits``, 4300 digits by default, present from 3.10.7 on
 and configurable per process) raises a plain ``ValueError`` from inside the
 scanner, wherever the literal sits in the document. Neither upstream caller
-catches it: left alone, a view would answer an unhandled ``500`` and the package
-WebSocket consumer would close ``1011`` and log a server-side failure. (A document
-nested past the recursion limit raises ``RecursionError`` instead; that one is
-answered by ``views.py::_RequestBodyBoundaryMixin.parse_json`` on HTTP and by the consumer's loop
+catches it. Without the translation, a package view would answer an unhandled
+``500`` for the body or a GET parameter, and for ``operations`` / ``map`` the
+``400`` its ``parse_multipart`` gives a malformed ``map``; the package WebSocket
+consumer would close ``1011`` and log a server-side failure. (A document nested
+past the recursion limit raises ``RecursionError`` instead; that one is answered by
+``views.py::_RequestBodyBoundaryMixin.parse_json`` on HTTP and by the consumer's loop
 containment on WebSocket, not here.)
 
 :func:`decode_json` is the package's override body for that seam, shared by
 ``views.py::_RequestBodyBoundaryMixin.decode_json`` (both HTTP views) and the
 package WebSocket consumer (``consumers.py::build_revalidating_consumer_class``).
 It delegates to the caller's ``super().decode_json`` and re-raises that refusal as
-the ``json.JSONDecodeError`` upstream's callers already answer, so the client gets
-upstream's own response and literal on every path, and the package writes no
+the ``json.JSONDecodeError`` upstream's callers already answer, so every path treats
+the document as upstream treats any malformed JSON, and the package writes no
 status, message or close of its own. The original ``ValueError`` rides as
 ``__cause__``.
 

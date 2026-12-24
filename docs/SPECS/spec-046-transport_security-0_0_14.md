@@ -2867,10 +2867,10 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     `DjangoGraphQLView.request_adapter_class` **is** `_RawBodyRequestAdapter`, that adapter
     hands over the identical bytes upstream's own adapter raises on, and
     `AsyncDjangoGraphQLView` stays on upstream's async adapter so a "symmetrization"
-    cannot take those bytes away. An integer literal one digit past the interpreter's default limit, in every
-    position a document can carry it (an unused variable, `extensions`, `operationName`, a
+    cannot take those bytes away. An integer literal one digit past the interpreter's default limit, in each
+    of these positions (an unused variable, `extensions`, `operationName`, a
     nested negative, a batch element, a bare scalar body, a GET parameter, a multipart
-    control document), gets upstream's own `400` and literal on both views, live, against a
+    control document), gets upstream's own `400` and text on both views, live, against a
     control one digit shorter that executes;
     over WebSocket the package consumer closes `4400` / `"WebSocket message must be valid
     JSON"` on `graphql-transport-ws` and drops the frame on legacy `graphql-ws`, with no

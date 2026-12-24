@@ -1,72 +1,72 @@
 """Live ``/graphql/`` transport-boundary acceptance tests.
 
-The HTTP-boundary tier: every proof that Django's real request lifecycle
-executes on the package's GraphQL HTTP route; ``routers.py`` hands HTTP to the
-project's own Django application (Decision 2). Fakeshop mounts
+The HTTP-boundary tier: proofs that Django's real request lifecycle executes on
+the package's GraphQL HTTP route; ``routers.py`` hands HTTP to the project's own
+Django application (spec-046 Decision 2). Fakeshop mounts
 ``django_strawberry_framework.views.DjangoGraphQLView`` at ``/graphql/``
 (Decision 6), so these are proofs about the shipped package view rather than
 about a package reimplementation of Django's boundary.
 
-The HTTP-boundary test plan lands here: a project middleware sentinel on the
-GraphQL route, ``SecurityMiddleware``'s configured headers including HSTS, a
-hostile ``Host`` rejected before schema execution, the three CSRF directions on
-a cookie-authenticated mutation, ``Vary: Cookie`` on an authenticated GET,
-Django's own exact routing policy including the ``APPEND_SLASH`` redirect, and
+Rows here cover a project middleware sentinel on the GraphQL route,
+``SecurityMiddleware``'s configured headers including HSTS, a hostile ``Host``
+rejected before schema execution, the three CSRF directions on a
+cookie-authenticated mutation, ``Vary: Cookie`` on an authenticated GET, Django's
+own exact routing policy including the ``APPEND_SLASH`` redirect, and
 ``graphql_ide=None`` / ``allow_queries_via_get=False`` on a second mount of the
-package view. An async probe adds the ``AsyncDjangoGraphQLView`` colour of the
-middleware-sentinel and security-header proofs, and
-one more async row proves the view hands a plain sync resolver an evaluated
-session actor: anonymous, non-staff and staff sessions each read their own actor
-on the event loop instead of ``SynchronousOnlyOperation``.
+package view. One async test reads a ``SecurityMiddleware`` header off an
+``AsyncDjangoGraphQLView`` response, so the middleware chain ran there too. Another
+proves that view hands a plain sync resolver an evaluated session actor: anonymous,
+non-staff and staff requests each read their own actor on the event loop instead of
+raising ``SynchronousOnlyOperation``.
 One further mount proves ``docs/README.md``'s combined production-profile
 recipe (the two per-mount knobs above plus introspection disabled through
-``AddValidationRules``) as a single unit over the real fakeshop schema.
+``AddValidationRules``) as a single unit over fakeshop's own ``Query`` and
+``Mutation``.
 
-The whole body-cap matrix (Decision 7) lands here
-too, against three more mounts of the package view that differ only in their
-``max_request_body_bytes``: the below / at / above boundary trio, what an absent
-or understated ``Content-Length`` can and cannot do on each transport, a
-cumulative multi-fragment body, malformed JSON on both sides of the cap,
-multipart, the parse-and-execution witnesses, which of the two ceilings fired,
-the three precedence rungs, and a GET with a hostile ``Content-Length`` still
-answering ``200`` on ``cap-tiny/``. The parse witness's mount also shows a GET's
-``variables`` / ``extensions`` reaching the view's own ``parse_json`` with the
-request-body envelope guard off. Floor parity (the py3.10 / Django 5.2.20 floor) is a
-separately-invoked run of this same file, not a separate test.
+Body-cap rows (Decision 7) cover JSON bodies below, at and above the limit, what an
+absent or understated ``Content-Length`` can and cannot do on each transport, a
+cumulative multi-fragment body, malformed JSON on both sides of the cap, an over-cap
+multipart request, the parse-and-execution witnesses, which ceiling fired (the
+package's or Django's), the three precedence rungs, and a GET with a hostile
+``Content-Length`` still answering ``200``. The parse witness's mount, ``cap-spy/``,
+also shows a GET's ``variables`` / ``extensions`` reaching the view's own
+``parse_json`` with the request-body envelope guard off. Floor parity (the py3.10 /
+Django 5.2.20 floor) is a separately-invoked run of this same file, not a separate
+test.
 
-The multipart delegates are pinned on the same mounts: every structurally invalid
-``map`` a client can send is Strawberry's controlled ``400``, while a consumer view's
-own JSON-hook failure of a non-traversal type reaches the server as raised, and a
-batched ``operations`` list keeps its batch on a batching holder.
+The multipart delegates are pinned on ``/graphql/`` and on further mounts that accept
+uploads. A ``map`` that fails inside Strawberry's upload utility gets Strawberry's own
+``400`` text; a scalar ``operations`` or a ``null`` ``map`` never reaches the utility
+and gets the package's envelope ``400``. A consumer view's own JSON-hook failure of a
+non-traversal type reaches the server as raised, and a batched ``operations`` list
+keeps its batch on a batching holder.
 
-The wire contract's encoding rejections add one more async row. The strict UTF-8
-wire contract (Decision 9) is enforced in
-``views.py::_RequestBodyBoundaryMixin.parse_json``, which both views inherit, so
-the async transport must reject UTF-16 and a leading UTF-8 BOM exactly as the sync
-``/graphql/`` rows in ``test_products_api.py`` do. It lives here rather than beside
-those rows because this module already owns the ``/async-graphql/`` mount and the
-``AsyncClient`` scaffolding it needs.
+One async test drives the UTF-16 and UTF-8 BOM refusals. The strict UTF-8 decode of a
+request body (Decision 9) is in ``views.py::_RequestBodyBoundaryMixin.parse_json``,
+which both views inherit, so the async transport must reject UTF-16 and a leading
+UTF-8 BOM exactly as the sync ``/graphql/`` rows in ``test_products_api.py`` do. The
+test is here rather than beside those rows because this module defines the
+``/async-graphql/`` mount it posts to.
 
 An integer literal one digit past CPython's integer string conversion limit is
-pinned in every position a request's JSON can carry it - body members, a batch
-element, a bare scalar body, GET ``variables`` / ``extensions``, multipart
-``operations`` / ``map`` - on both views: each is upstream's own ``400`` and
-literal, through the views' ``decode_json``, against a control one digit shorter
-that executes.
+pinned in body members, a batch element, a bare scalar body, GET ``variables`` /
+``extensions`` and multipart ``operations`` / ``map``, on both views: each gets
+upstream's own ``400`` and text, through the views' ``decode_json``. A control one
+digit shorter, in an unused variable, executes.
 
-Three of those rows need a body shape neither ``Client`` nor ``AsyncClient`` can
-present, so they drive Django's own ``ASGIHandler`` in-process through
-``_asgi_post`` - see that helper for why, and for the ``receive`` contract it
-depends on. The package-tier half of the cap (the precedence ladder as a pure
+Three of the body-cap rows need a body shape neither ``Client`` nor
+``AsyncClient`` can present, so they drive Django's own ``ASGIHandler`` in-process
+through ``_asgi_post`` - see that helper for why, and for the ``receive`` contract
+it depends on. The package-tier half of the cap (the precedence ladder as a pure
 function, the validation matrix, and the ``request._body``-was-never-touched
 witnesses) is in ``tests/test_views.py``.
 
-Most rows drive a bare ``django.test.Client`` rather than the shared
+Most rows drive one of Django's own test clients rather than the shared
 ``graphql_client.py`` helpers, because their subject IS the raw request envelope
-- a hostile ``Host`` header, ``secure=True``, ``enforce_csrf_checks=True``, an
-``AsyncClient`` - which is the documented raw-envelope exemption in
-``README.md``. The two rows whose subject is an ordinary GraphQL response still
-go through the shared helpers.
+- a hostile ``Host`` header, ``secure=True``, ``enforce_csrf_checks=True``, a
+byte-exact body - which is the documented raw-envelope exemption in ``README.md``.
+``test_the_package_view_serves_an_ordinary_graphql_response``, whose subject is an
+ordinary GraphQL response, goes through the shared helpers.
 """
 
 import asyncio
@@ -354,10 +354,9 @@ async def _async_session_actor_view(
 
 
 # ---------------------------------------------------------------------------
-# Body-cap scaffolding: three more mounts of the package view, differing only in
-# their ``max_request_body_bytes``. ``_TINY_CAP`` is small enough that a
-# hand-sized operation crosses it, so no row needs a megabyte-scale payload
-# except the one whose subject IS the 1 MiB default.
+# Body-cap scaffolding: cap values, and capped views for the probe URLconf below.
+# ``_TINY_CAP`` is small enough that a padded one-line operation crosses it, so a
+# row needs a megabyte-scale payload only when its subject IS the 1 MiB default.
 # ---------------------------------------------------------------------------
 
 _TINY_CAP = 256
@@ -2172,8 +2171,8 @@ async def test_the_async_package_view_enforces_the_same_body_cap() -> None:
 # refuses it with a plain ``ValueError`` rather than a ``json.JSONDecodeError``,
 # which upstream's ``parse_json`` does not catch; the package views' ``decode_json``
 # (``_json_decode.py::decode_json``) re-raises any exact ``ValueError`` as the
-# ``JSONDecodeError`` upstream answers, so every JSON document a request carries
-# gets upstream's own ``400`` and literal.
+# ``JSONDecodeError`` upstream answers, so a JSON document carrying such a literal
+# gets upstream's own ``400`` and text.
 # ---------------------------------------------------------------------------
 
 #: One digit past the interpreter's default limit (``sys.get_int_max_str_digits``,
@@ -2181,9 +2180,10 @@ async def test_the_async_package_view_enforces_the_same_body_cap() -> None:
 _OVER_LIMIT_INTEGER = "9" * 4301
 _AT_LIMIT_INTEGER = "9" * 4300
 
-#: Every position a JSON request body can carry the literal in. ``{n}`` is the
-#: literal; none of the positions is read by the operation, so the refusal is the
-#: parse's alone.
+#: The JSON request bodies the rows put the literal in, ``{n}`` marking its place.
+#: With a literal one digit shorter each of them parses; a later check refuses some
+#: of those, each with a text of its own, so the text the rows assert can only come
+#: from the parse.
 _INTEGER_LIMIT_BODIES = (
     pytest.param('{"query": "{ __typename }", "variables": {"x": {n}}}', id="unused-variable"),
     pytest.param('{"query": "{ __typename }", "extensions": {"x": {n}}}', id="extensions"),
@@ -2224,7 +2224,7 @@ def test_an_over_limit_integer_in_a_json_body_gets_upstreams_400(template: str) 
 async def test_an_over_limit_integer_in_a_json_body_gets_upstreams_400_on_the_async_view(
     template: str,
 ) -> None:
-    """Async view: the same one mixin method, so neither transport can drift."""
+    """Async view: the digit-limit refusal answers as unparsable JSON, never a ``500``."""
     with override_settings(ROOT_URLCONF=__name__):
         response = await _post_bytes(
             AsyncClient(raise_request_exception=False),
@@ -2249,7 +2249,7 @@ def test_an_integer_at_the_limit_still_parses() -> None:
 
 @pytest.mark.parametrize("param", ["variables", "extensions"])
 def test_an_over_limit_integer_in_a_get_param_gets_upstreams_400(param: str) -> None:
-    """GET ``variables`` / ``extensions`` reach the same ``decode_json`` through ``parse_json``."""
+    """Sync view: an over-limit integer in a GET parameter is unparsable JSON, never a ``500``."""
     response = Client(raise_request_exception=False).get(
         "/graphql/",
         {"query": _TYPENAME, param: '{"x": %s}' % _OVER_LIMIT_INTEGER},
@@ -2262,7 +2262,7 @@ def test_an_over_limit_integer_in_a_get_param_gets_upstreams_400(param: str) -> 
 async def test_an_over_limit_integer_in_a_get_param_gets_upstreams_400_on_the_async_view(
     param: str,
 ) -> None:
-    """The async colour of the GET row."""
+    """Async view: an over-limit integer in a GET parameter is unparsable JSON, never a ``500``."""
     with override_settings(ROOT_URLCONF=__name__):
         response = await AsyncClient(raise_request_exception=False).get(
             "/async-graphql/",
@@ -2288,7 +2288,7 @@ def test_an_over_limit_integer_in_a_multipart_control_document_gets_upstreams_40
     field: str,
     raw: bytes,
 ) -> None:
-    """Multipart ``operations`` / ``map``: Django-decoded ``str``, the same decode seam."""
+    """Sync view: the answer is the unparsable-JSON ``400``, not the malformed-``map`` one."""
     response = _post_multipart(
         Client(raise_request_exception=False),
         "/graphql/",
@@ -2304,7 +2304,7 @@ async def test_an_over_limit_integer_in_a_multipart_control_document_on_the_asyn
     field: str,
     raw: bytes,
 ) -> None:
-    """The async multipart colour."""
+    """Async view: the answer is the unparsable-JSON ``400``, not the malformed-``map`` one."""
     with override_settings(ROOT_URLCONF=__name__):
         response = await _post_multipart(
             AsyncClient(raise_request_exception=False),
