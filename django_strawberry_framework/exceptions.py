@@ -89,21 +89,25 @@ class PathResolutionError(_PickledByArguments, ConfigurationError):
     """Raised when a model-field path cannot be strictly classified.
 
     This is a ``ConfigurationError`` for a framework-generated or consumer-declared
-    traversal. The lenient to-many probe catches this error from strict
-    classification before trying its fallback walk.
+    traversal. Some callers read it as an answer:
+    ``utils/relations.py::leading_relation_hops`` catches it to find the longest
+    leading part of a path that does classify.
 
     ``utils/relations.py::classify_path`` raises it for these inputs:
 
-        - A segment that ``Model._meta.get_field`` rejects (``FieldDoesNotExist``),
-          including a hidden reverse relation declared ``related_name="+"``.
+        - A segment other than ``pk`` that ``Model._meta.get_field`` rejects
+          (``FieldDoesNotExist``), including the model name of a reverse relation
+          hidden by ``related_name="+"``.
         - A non-final scalar segment that cannot be traversed.
         - A forward ``GenericForeignKey``, whether terminal or mid-path.
         - A ``field_path`` whose type is anything other than exact ``str``.
           This refusal names the whole value as the segment.
 
     ``orders/sets.py::_classify_declared_path`` also raises it when the declared
-    owner is not a model class. The message gives the model label or owner kind,
-    the full path, and the offending segment.
+    owner is not a model class. The message gives the full path, the offending
+    segment, and the label of the model the walk stopped on, which past a relation
+    need not be the model the path starts from. An owner that is no model is named
+    by its kind.
     """
 
     _pickle_arguments: ClassVar[tuple[str, ...]] = ("model", "field_path", "segment")
