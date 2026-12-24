@@ -2673,10 +2673,13 @@ class FilterLookupTable:
     fires ``check_shelf_home_branch_permission`` and, through the relation walk,
     the child's ``check_home_branch_permission``, as the nested spelling does);
     any other head gates on its filter's ``field_name`` (the ORM path), so
-    ``name`` and ``name__icontains`` share the ``name`` gate
-    (``leaf_gate_path``). ``source`` is the published filter table
-    (``FilterSet._filter_table``) the lookup table was built from: the cache is
-    valid only while that object is. ``json_text_fields`` maps the form key of each
+    ``name`` and ``name__icontains`` share the ``name`` gate.
+    ``leaf_paths`` maps each filter's name to the paths of the gates that lookup asks
+    once supplied (``FilterSet._leaf_gate_paths``): one a ``get_filters()`` override
+    adds or re-keys gates on its ``field_name`` and on its head's own name, and a
+    generated lookup of a declared head on that head's name. ``source`` is the
+    published filter table (``FilterSet._filter_table``) the lookup table was built
+    from: the cache is valid only while that object is. ``json_text_fields`` maps the form key of each
     lookup whose value is published as ``JSON`` (``publishes_json_value``) and whose form
     field parses the text it reads as JSON (``utils/widgets.py::reads_json_text``: a
     declared filter whose ``field_class`` is ``forms.JSONField``) to that field, built
@@ -2694,6 +2697,7 @@ class FilterLookupTable:
     heads: Mapping[str, Mapping[str, FormKeyedFilter]]
     by_input_attr: Mapping[str, Mapping[str, FormKeyedFilter]]
     gate_paths: Mapping[str, str]
+    leaf_paths: Mapping[str, tuple[str, ...]]
     json_text_fields: Mapping[str, forms.Field | None]
     json_text_member_fields: Mapping[str, forms.Field | None]
 
@@ -2721,16 +2725,23 @@ def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance
     )
 
 
-def leaf_gate_path(filterset_cls: type[FilterSet], name: str, filter_instance: Filter) -> str:
-    """Return the gate path leaf ``name`` of ``filterset_cls`` fires ``check_<path>_permission`` on.
+def _leaf_head(
+    filterset_cls: type[FilterSet],
+    name: str,
+    filter_instance: Filter,
+) -> tuple[str, str]:
+    """Return the input head leaf ``name`` joins and its lookup token there.
 
-    The path ``FilterLookupTable.gate_paths`` holds for the leaf's head: a
-    declared head's own name (``_is_declared_head``), else the ``field_name``
-    every lookup of a generated head shares, which its head spells.
+    A declared head, or a name not ending in the tail django-filter's
+    ``get_filter_name`` appends for the filter's ``lookup_expr`` (empty for
+    ``exact``), is its own head; any other name splits at that tail.
     """
-    if _is_declared_head(filterset_cls, name, filter_instance):
-        return name
-    return _declared_field_name(filter_instance)
+    lookup_expr = filter_instance.lookup_expr
+    if not _is_declared_head(filterset_cls, name, filter_instance):
+        tail = filterset_cls.get_filter_name("", lookup_expr)
+        if tail and name.endswith(tail) and len(name) > len(tail):
+            return name[: -len(tail)], tail.removeprefix(LOOKUP_SEP)
+    return name, lookup_expr
 
 
 def _group_filters_by_head(
@@ -2759,18 +2770,9 @@ def _group_filters_by_head(
         # those duplicate RelatedFilter entries.
         if "__" in filter_name and isinstance(filter_instance, RelatedFilter):
             continue
-        lookup_expr = filter_instance.lookup_expr
+        head, lookup_token = _leaf_head(filterset_cls, filter_name, filter_instance)
         if _is_declared_head(filterset_cls, filter_name, filter_instance):
-            head, lookup_token = filter_name, lookup_expr
             declared_heads.add(head)
-        else:
-            # django-filter names a generated filter ``<path>`` plus this tail (empty
-            # for ``exact``, which keeps the bare ``<path>`` as its own head).
-            tail = filterset_cls.get_filter_name("", lookup_expr)
-            if tail and filter_name.endswith(tail) and len(filter_name) > len(tail):
-                head, lookup_token = filter_name[: -len(tail)], tail.removeprefix(LOOKUP_SEP)
-            else:
-                head, lookup_token = filter_name, lookup_expr
         bag = grouped.setdefault(head, OrderedDict())
         prior = bag.get(lookup_token)
         if prior is not None:
@@ -2833,12 +2835,20 @@ def filter_lookup_table(filterset_cls: type[FilterSet]) -> FilterLookupTable:
             )
         by_input_attr[input_attr] = by_input_attr[head]
         gate_paths[input_attr] = gate_paths[head]
+    leaf_paths = {
+        name: filterset_cls._leaf_gate_paths(name, leaf) for name, leaf in all_filters.items()
+    }
+    for head in declared_heads:
+        for name, _leaf in heads[head].values():
+            if len(leaf_paths[name]) == 1:
+                leaf_paths[name] = (head,)
     json_text_fields, json_text_member_fields = _json_text_fields(filterset_cls, heads)
     table = FilterLookupTable(
         source=all_filters,
         heads=heads,
         by_input_attr=by_input_attr,
         gate_paths=gate_paths,
+        leaf_paths=leaf_paths,
         json_text_fields=json_text_fields,
         json_text_member_fields=json_text_member_fields,
     )

@@ -1782,11 +1782,11 @@ def test_a_flat_copy_under_a_parents_own_generated_key_is_deferred(
 
 
 @pytest.mark.django_db
-def test_a_filter_a_get_filters_override_adds_is_gated_on_its_field_name() -> None:
-    """An added filter no class body declares gates as a generated one: ``check_<field_name>``.
+def test_a_filter_a_get_filters_override_adds_is_gated_on_its_name_and_its_field_name() -> None:
+    """An added filter no class body declares fires ``check_<its name>`` and ``check_<field_name>``.
 
-    ``extra`` filters ``topic``, so supplying it fires ``check_topic_permission``,
-    never ``check_extra_permission`` (a declared head's own-name gate).
+    ``extra`` filters ``topic``, so supplying it fires ``check_extra_permission``, the gate
+    the same filter declared fires, and ``check_topic_permission``, a generated one's.
     """
     _register_plain_types(library_models.Shelf)
 
@@ -1804,7 +1804,10 @@ def test_a_filter_a_get_filters_override_adds_is_gated_on_its_field_name() -> No
         check_topic_permission = _gate("Shelf.topic")
 
     root = library_models.Shelf.objects.all()
-    assert _fired_gates(GatedOverriddenShelfFilter, {"extra": "alp"}, root) == {"Shelf.topic"}
+    assert _fired_gates(GatedOverriddenShelfFilter, {"extra": "alp"}, root) == {
+        "Shelf.extra",
+        "Shelf.topic",
+    }
 
 
 def _flat_limit_message(

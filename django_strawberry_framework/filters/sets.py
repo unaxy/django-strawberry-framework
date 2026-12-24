@@ -290,10 +290,10 @@ from .inputs import (
     LogicOperatorDescriptor,
     _field_specs,
     _is_declared_head,
+    _leaf_head,
     _RangeFormPatch,
     _refuse_generated_filter_output,
     filter_lookup_table,
-    leaf_gate_path,
     normalize_input_value,
     publishes_json_value,
     refuse_joinless_relation,
@@ -1724,6 +1724,22 @@ def _is_flat_copy(owner: type[FilterSet], filter_instance: Filter) -> bool:
     """
     record = _expansion_record(filter_instance)
     return record is not None and record.holds_in(owner)
+
+
+def _expansion_in_place(
+    owner: type[FilterSet],
+    name: str,
+    filter_instance: Filter,
+) -> ChildProjection | None:
+    """Return the record of ``owner``'s flat copy held under its expansion's key, else ``None``.
+
+    A copy a ``get_filters()`` override re-keys (``_is_flat_copy`` still) answers
+    ``None``: its key is a name of the override's.
+    """
+    record = _expansion_record(filter_instance)
+    if record is None or not record.holds_in(owner):
+        return None
+    return record if name == _branch_key(record.branch, record.name) else None
 
 
 @dataclass(frozen=True)
@@ -7099,11 +7115,16 @@ class FilterSet(
         Plus the walk of a leaf's gate path that ``_gate_path_spells_relations``
         read as a declared head's name, from the string alone, though the leaf
         is no declared head: its gate path is its ``field_name``, an ORM path
-        (``_gate_path_walk_gates``).
+        (``_gate_path_walk_gates``). And the leaf's own gate paths
+        (``FilterLookupTable.leaf_paths``), with the walk of its ``field_name``: a
+        ``get_filters()`` override may add a leaf under a name of its own, and
+        beside lookups over another ``field_name``, whose gate alone the head fires.
         """
         gates: list[tuple[type[object], str]] = []
         for name, filter_instance, _value in cls._supplied_leaf_entries(fields):
-            if not cls._gate_path_spells_relations(leaf_gate_path(cls, name, filter_instance)):
+            gate_path, *own_name = filter_lookup_table(cls).leaf_paths[name]
+            gates.extend((cls, path) for path in (gate_path, *own_name))
+            if own_name or not cls._gate_path_spells_relations(gate_path):
                 gates.extend(cls._gate_path_walk_gates(name, filter_instance))
             gates.extend(cls._leaf_gates(filter_instance))
         return tuple(gates)
@@ -7148,6 +7169,34 @@ class FilterSet(
         return relation_path_gates(cls, _filterset_walked_lookup(cls, filter_instance)[0])
 
     @classmethod
+    def _leaf_gate_paths(cls, name: str, filter_instance: Filter) -> tuple[str, ...]:
+        """Return the paths leaf ``name`` of this set fires ``check_<path>_permission`` on.
+
+        A declared head's own name alone (``inputs.py::_is_declared_head``);
+        else the ``field_name`` every lookup of a generated head shares, which
+        its head spells, followed by the head's own name where they differ
+        (``extra`` for ``extra__icontains``, ``inputs.py::_leaf_head``):
+        django-filter names a generated filter after its ``field_name``, so a
+        ``get_filters()`` override added or re-keyed that one. A flat copy under
+        its expansion's key (``_expansion_in_place``) answers as its child filter
+        does on the child set, since a branch named otherwise than its relation
+        spells every copy's head apart from its ``field_name``.
+        ``inputs.py::filter_lookup_table`` asks once per published table.
+        """
+        if _is_declared_head(cls, name, filter_instance):
+            return (name,)
+        path = _declared_field_name(filter_instance)
+        head = _leaf_head(cls, name, filter_instance)[0]
+        if head == path:
+            return (path,)
+        record = _expansion_in_place(cls, name, filter_instance)
+        if record is not None:
+            child = _projection_child_filter(record)
+            if len(record.filterset._leaf_gate_paths(record.name, child)) == 1:
+                return (path,)
+        return (path, head)
+
+    @classmethod
     def _supplied_leaf_gates(
         cls,
         name: str,
@@ -7155,18 +7204,17 @@ class FilterSet(
     ) -> tuple[tuple[type[object], str], ...]:
         """Return every gate leaf ``name`` of this set fires when an input of this set supplies it.
 
-        An expanded copy this set expands (``ChildProjection.holds_in``) fires
+        An expanded copy under its expansion's key (``_expansion_in_place``) fires
         its branch's and its child filter's (``_leaf_gates``), as its fully
-        nested twin does; any other leaf, a copy borrowed from another set
-        included, fires its gate path's gate (``inputs.py::leaf_gate_path``),
-        the hops that path walks when it is an ORM path
-        (``_gate_path_walk_gates``) and its own walk's.
+        nested twin does; any other leaf, a copy borrowed from another set or
+        re-keyed by a ``get_filters()`` override included, fires its gate
+        paths' gates (``FilterLookupTable.leaf_paths``), the hops its
+        ``field_name`` walks (``_gate_path_walk_gates``) and its own walk's.
         """
-        projection = _expansion_record(filter_instance)
-        if projection is not None and projection.holds_in(cls):
+        if _expansion_in_place(cls, name, filter_instance) is not None:
             return cls._leaf_gates(filter_instance)
         return (
-            (cls, leaf_gate_path(cls, name, filter_instance)),
+            *((cls, path) for path in filter_lookup_table(cls).leaf_paths[name]),
             *cls._gate_path_walk_gates(name, filter_instance),
             *cls._leaf_gates(filter_instance),
         )
@@ -7181,20 +7229,20 @@ class FilterSet(
 
         A declared head gates on its own name (``inputs.py::_is_declared_head``),
         no ORM path; any other leaf gates on its ``field_name``
-        (``inputs.py::leaf_gate_path``), whose hops
+        (``_leaf_gate_paths``), whose hops
         ``utils/permissions.py::relation_path_gates`` reads, the gates
         ``sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks`` fires.
         """
         if _is_declared_head(cls, name, filter_instance):
             return ()
-        return relation_path_gates(cls, leaf_gate_path(cls, name, filter_instance))
+        return relation_path_gates(cls, _declared_field_name(filter_instance))
 
     @classmethod
     @override
     def _gate_path_spells_relations(cls, gate_path: str) -> bool:
         """Whether ``gate_path`` is an ORM path rather than a declared head's name.
 
-        A declared head gates on its own name (``inputs.py::leaf_gate_path``),
+        A declared head gates on its own name (``_leaf_gate_paths``),
         a flat expanded copy of a child set's declared filter included
         (``inputs.py::_is_declared_head``): the name is no ORM path, so a first
         segment equal to another branch's ``field_name`` (``shelf__named`` beside

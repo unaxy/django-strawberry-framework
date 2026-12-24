@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 272 to do.
+Progress: 0 done, 273 to do.
 
 ## From dry-0_0_15_3
 
@@ -1336,6 +1336,11 @@ Progress: 0 done, 272 to do.
   primary key, which could update, delete or link the row that key names. An update / delete `id` answers `not_found`, a
   relation id the relation's `invalid` error, on every flavor, before any query; `node(id:)` and the filters are
   unchanged. A property id whose text is the row's own primary key worked on writes before and is refused too
+- [ ] 1050. CHANGELOG entry (security) for item 601: a filter added or re-keyed in a `FilterSet.get_filters()` override
+  also asks `check_<its own name>_permission`, after the `check_<field_name>_permission` gate it already asked.
+  `filters["extra"] = CharFilter(field_name="topic")` asks `check_topic_permission`, then `check_extra_permission`. A
+  lookup suffix is not part of the name: `extra__icontains` asks `check_extra_permission`. The own-name gate was never
+  called before; a set that defines no such method is unaffected
 
 ## From dry-0_0_15
 

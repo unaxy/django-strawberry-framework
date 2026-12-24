@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 698 done, 2 to do. The CHANGELOG entries filed here moved to
+Progress: 699 done, 1 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4354,20 +4354,26 @@ Progress: 698 done, 2 to do. The CHANGELOG entries filed here moved to
   form needs. The GLOSSARY keeps stating the limit until it ships
 - [x] 114. ruled by the maintainer: dropped. The rewrite changes only which rejection a request past the deadline gets,
   no spec states an order for those rejections, and both open design decisions go with it
+- [x] 601. ruled by the maintainer and fixed: a filter a `get_filters()` override adds or re-keys fires the
+  `check_<field_name>_permission` gate, relation hops included, then `check_<own name>_permission`, its lookup suffix
+  left off, on the direct, nested and flat spellings, sync and async. Beside a generated filter whose gate already is
+  the added filter's own name, that gate still answers first. Generated and declared filters gain no gate, and none
+  that fired before is lost, two filters of one override that spell each other's paths included
+  (`filters/sets.py::FilterSet._leaf_gate_paths`, `filters/inputs.py::FilterLookupTable`). Pinned by
+  `examples/fakeshop/test_query/test_filter_consumer_contracts_api.py::test_a_leaf_fires_each_gate_of_its_name_and_its_field_name_once`,
+  `::test_a_leaf_keeps_its_gates_where_an_override_names_another_after_its_path` and
+  `::test_an_added_filters_denial_answers_before_a_nested_branch_refuses_its_value`. CHANGELOG entry: item 1050
 
 ## To do: found along the way
 
-- [ ] 601. Fire both permission checks for a filter a `get_filters()` override adds: its own name's
-  (`check_<name>_permission`, as a declared filter's) and its `field_name`'s, the only one that fires now
-  (`filters/inputs.py::leaf_gate_path`). Ruled by the maintainer. Moving a declaration into an override silently swaps
-  `check_extra_permission` for `check_topic_permission` today. Found researching 599
-  - In progress (Claude, five rulings): FIX phase 6 (clone `fix-i601-override-gates`).
-- [ ] 729. Build the relation-quantifier contract change (`docs/relation-quantifiers-plan.md`, v2, unreviewed). Ruled:
+- [ ] 729. Build the relation-quantifier contract change (`docs/relation-quantifiers-plan.md`, v2). Ruled:
   `{}` constrains nothing everywhere; a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every`
   wrapper (Prisma's shape); a to-one keeps its bare nested input and gains a parent-level `<rel>IsNull: Boolean`
   sibling, refused at build where it collides with a flat copy or own filter of that name; an empty wrapper still fires
   the parent's `check_<rel>_permission`. Today a present branch constrains whatever it holds, which the README, the
-  GLOSSARY and spec-027 state and item 85 pins. Next: the adversarial review of the plan
+  GLOSSARY and spec-027 state and item 85 pins
+  - In progress (Claude, five rulings): the plan is reviewed (v3); FIX phase 6 on rio-ubu (clone
+    `fix-i729-quantifiers`, evidence `fix-i729-run`).
 
 <!-- LINK DEFINITIONS -->
 
