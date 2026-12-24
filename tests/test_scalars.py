@@ -32,6 +32,7 @@ from typing import NewType
 import pytest
 import strawberry
 import strawberry.file_uploads.scalars
+from graphql import GraphQLError
 from strawberry.schema.config import StrawberryConfig
 from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import override
@@ -114,21 +115,21 @@ def test_bigint_rejects_none() -> None:
 
     graphql-core handles a null before calling the scalar parser.
     """
-    with pytest.raises(ValueError, match="BigInt cannot parse NoneType"):
+    with pytest.raises(GraphQLError, match="BigInt cannot parse NoneType"):
         _parse_bigint(None)
 
 
 def test_bigint_rejection_messages_are_pinned() -> None:
     """The honest rejection messages, byte for byte."""
     assert _parse_bigint("-12") == -12
-    with pytest.raises(ValueError, match="plain ASCII decimal integer string") as parse_info:
+    with pytest.raises(GraphQLError, match="plain ASCII decimal integer string") as parse_info:
         _parse_bigint("01")
     assert str(parse_info.value) == (
         "BigInt requires a plain ASCII decimal integer string (optional leading minus "
         "for non-zero, no leading zeroes, no underscores, no plus sign, no Unicode "
         "digits); got '01'"
     )
-    with pytest.raises(ValueError, match=r"^BigInt cannot parse object$"):
+    with pytest.raises(GraphQLError, match=r"^BigInt cannot parse object$"):
         _parse_bigint(object())
 
 

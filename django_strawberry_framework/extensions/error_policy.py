@@ -79,7 +79,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, TypeVar
 
-from graphql import GraphQLError
+from graphql import GraphQLError, VariableDefinitionNode
 from graphql.execution import ExecutionResult as GraphQLExecutionResult
 from strawberry.types.execution import ExecutionResult as StrawberryExecutionResult
 from typing_extensions import override
@@ -114,6 +114,26 @@ __all__ = [
 ]
 
 
+def _raised_error(error: GraphQLError) -> GraphQLError:
+    """Return the error the classifier reads: ``error``, or the one a variable wrapper holds.
+
+    graphql-core reports a refused variable as "Variable '$v' has invalid value: ..."
+    around the error value coercion produced. Nobody chose that outer message: the
+    engine builds it from the inner one, which itself quotes a plain exception a
+    scalar's ``parse_value`` raised. The wrapper has no ``path`` and points at the
+    variable's definition, a shape a resolver's own nested ``GraphQLError`` never has.
+    """
+    original = error.original_error
+    if (
+        error.path is None
+        and error.nodes
+        and isinstance(error.nodes[0], VariableDefinitionNode)
+        and isinstance(original, GraphQLError)
+    ):
+        return original
+    return error
+
+
 def _is_unexpected(error: GraphQLError) -> bool:
     """Whether ``error`` reached the wire by accident (spec-048 Decision 8).
 
@@ -129,8 +149,12 @@ def _is_unexpected(error: GraphQLError) -> bool:
       rejections, and the mutation pipeline's authorization denial), and a
       consumer raising ``GraphQLError`` is making the same statement about their
       own message. Not masked.
-    - anything else - a plain Python exception that escaped a resolver or hook.
-      Masked.
+    - anything else - a plain Python exception that escaped a resolver, a hook or
+      a scalar's ``parse_value``. Masked.
+
+    A refused variable is classified by the error inside graphql-core's variable
+    wrapper (``_raised_error``), so a scalar's refusal gets one verdict whether the
+    value arrived as a variable or as a literal.
 
     **The rule reads through graphql-core's ``located_error`` wrapping, which is
     why it covers the completion phase as well as the resolve phase.** Every
@@ -150,7 +174,7 @@ def _is_unexpected(error: GraphQLError) -> bool:
     site and fails OPEN when it is not, while this fails CLOSED for every new
     exception type the package or a consumer ever raises.
     """
-    original = error.original_error
+    original = _raised_error(error).original_error
     if original is None:
         return False
     return not isinstance(original, GraphQLError)
@@ -171,7 +195,7 @@ def _masked(error: GraphQLError, policy: ErrorPolicy) -> GraphQLError:
         "Unhandled exception during GraphQL execution; the client received the "
         "policy message and correlation id %s.",
         correlation_id,
-        exc_info=error.original_error,
+        exc_info=_raised_error(error).original_error,
     )
     return GraphQLError(
         message=policy.message,

@@ -163,7 +163,7 @@ Five constraints shape the design:
 
 GraphQL's `Int` is a signed 32-bit scalar. If a query returns an `int`-annotated value above `2**31 - 1`, GraphQL raises a `GraphQLError` with a message containing `Int cannot represent non 32-bit signed integer value`. Decimal strings also preserve values outside JavaScript's safe integer range.
 
-**Accepted values.** The parser rejects `bool` in the subclass fallback before accepting an integer subclass. Other unsupported types such as `float` raise `ValueError`. The string pattern `^(0|-?[1-9][0-9]*)$` accepts plain ASCII decimal, with an optional minus for nonzero values and no leading zeroes. The serializer raises `TypeError` for `bool` or a non-integer value that reaches it. graphql-core handles a null before calling the scalar parser and handles a null result before calling the serializer.
+**Accepted values.** The parser rejects `bool` in the subclass fallback before accepting an integer subclass. Every refusal, unsupported types such as `float` included, raises `GraphQLError`, so its reason reaches the client under the production error policy ([`spec-048`][spec-048] Decision 8). The string pattern `^(0|-?[1-9][0-9]*)$` accepts plain ASCII decimal, with an optional minus for nonzero values and no leading zeroes. The serializer raises `TypeError` for `bool` or a non-integer value that reaches it. graphql-core handles a null before calling the scalar parser and handles a null result before calling the serializer.
 
 **Range.** The scalar adds no fixed-width range check. Decimal conversion follows Python's limits. The documented mappings target Django's 64-bit `BigIntegerField` and `PositiveBigIntegerField`. Consumers can validate a 64-bit bound in their resolver.
 
@@ -513,6 +513,7 @@ Per the slice checklist's Slice 6. The `KANBAN.md` card body is not reproduced h
 <!-- docs/SPECS/ -->
 [spec-017-rationale]: appx/spec-017-deferred_scalars-0_0_6-rationale.md
 [spec-025]: spec-025-scalar_map_helper-0_0_7.md
+[spec-048]: spec-048-secure_output_defaults-0_0_14.md
 
 <!-- docs/builder/ -->
 

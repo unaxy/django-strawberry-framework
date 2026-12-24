@@ -18,7 +18,6 @@ from apps.scalars import models
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.db import connection
-from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -30,7 +29,6 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
-    middleware_without_debug_toolbar,
     response_json,
     statement_table,
     table_reads,
@@ -41,13 +39,6 @@ from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
 
 from django_strawberry_framework.testing import AsyncTestClient
-
-# The production error policy masks any error carrying an originating
-# exception, and graphql-core reports a custom scalar's literal rejection that
-# way. A row asserting on the rejection REASON opens the policy's pass-through
-# gate with ``DEBUG=True``, dropping the toolbar middleware in the same
-# override because fakeshop wires debug-toolbar behind ``DEBUG``.
-_ERROR_POLICY_PASS_THROUGH = {"DEBUG": True, "MIDDLEWARE": middleware_without_debug_toolbar()}
 
 # Sentinel values chosen so each wire format is unambiguous in the response.
 # Decimal strings preserve values outside JavaScript's safe integer range.
@@ -567,7 +558,6 @@ def test_filter_specimens_match_a_stored_value_the_column_validator_refuses(
 
 
 @pytest.mark.django_db
-@override_settings(**_ERROR_POLICY_PASS_THROUGH)
 @pytest.mark.parametrize("field", ["signedBig", "unsignedBig"], ids=["signed", "unsigned"])
 @pytest.mark.parametrize(
     ("literal", "reason"),
@@ -600,11 +590,8 @@ def test_filter_specimens_by_bigint_exact_rejects_non_integer_literal(
     is validated, before any resolver runs, so ``data`` is ``null`` and no row
     is served - a coerced ``1`` selecting the seeded row would be the failure.
 
-    graphql-core reports the scalar's own ``ValueError`` as the validation
-    error's original exception, which the production error policy therefore
-    masks; the ``DEBUG`` pass-through is what makes the rejection reason
-    readable here. Under the production policy the same document is still
-    refused, carrying the policy message and a correlation id instead.
+    The parser refuses with ``GraphQLError``, so the reason reaches the client
+    under the production error policy.
     """
     _seed_specimen(label="present", signed_big=7, unsigned_big=7)
 
@@ -643,7 +630,6 @@ def test_filter_specimens_by_bigint_exact_accepts_decimal_string_literal(field: 
 
 
 @pytest.mark.django_db
-@override_settings(**_ERROR_POLICY_PASS_THROUGH)
 @pytest.mark.parametrize("field", ["signedBig", "unsignedBig"], ids=["signed", "unsigned"])
 @pytest.mark.parametrize(
     "literal",
@@ -668,6 +654,36 @@ def test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string(
     assert body.get("errors"), body
     assert body["data"] is None, body
     assert _BIGINT_STRING_REJECTION_REASON in json_str(body, "errors", 0, "message"), body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (True, "BigInt does not accept boolean values"),
+        (1.9, "BigInt cannot parse float"),
+        ("01", _BIGINT_STRING_REJECTION_REASON),
+        ("9" * 5000, "BigInt cannot parse a decimal string of 5000 characters"),
+    ],
+    ids=[
+        "bool",
+        "float",
+        "leading-zero",
+        "past-the-digit-limit",
+    ],
+)
+def test_filter_specimens_by_bigint_variable_reports_the_refusal_reason(
+    value: object,
+    reason: str,
+) -> None:
+    """A refused ``BigInt`` variable carries the same readable reason a literal does."""
+    body = _graphql_payload(
+        "query ($value: BigInt) { allScalarSpecimens(filter: { signedBig: { exact: $value } }) "
+        "{ label } }",
+        variables={"value": value},
+    )
+    assert body["data"] is None, body
+    assert reason in json_str(body, "errors", 0, "message"), body
 
 
 @pytest.mark.django_db

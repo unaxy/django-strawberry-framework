@@ -140,7 +140,8 @@ schema = DjangoSchema(
 | parse / syntax / validation error (no originating exception) | unchanged |
 | a framework-raised `GraphQLError` (`GLOBALID_INVALID`, `FILTER_INVALID`, `RESOURCE_LIMIT_EXCEEDED`, `PAGINATION_INVALID` for a connection pagination rejection ([`PaginationArgumentError`][glossary-paginationargumenterror]: a malformed offset `after` / `before`, a negative or over-cap `first` / `last`, the `first` + `last` guard), the argument rejections, the `Not authorized to ...` denial) | unchanged, with its `extensions.code` where it has one |
 | a `GraphQLError` you raise yourself | unchanged; `extensions.code` is present only if you supplied it |
-| any other resolver or hook exception reported in a result | the policy message + a fresh `correlationId` |
+| a custom scalar whose `parse_value` raises `GraphQLError` | unchanged, whether the value came as a literal or a variable |
+| any other exception from a resolver, a hook or a scalar's `parse_value` reported in a result | the policy message + a fresh `correlationId` |
 
 A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` mapping (the constructor argument wins), and opt out explicitly:
 

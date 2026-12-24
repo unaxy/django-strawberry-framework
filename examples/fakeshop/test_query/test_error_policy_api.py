@@ -9,8 +9,9 @@ subscription's event frame is read the same way over ``graphql-sse`` and
 The cases cover three error classifications (spec-048 Decision 8):
 
 - **Masked failures.** Resolver, value completion and extension hook failures
-  exercise separate masking seams. The response carries the policy message and
-  a correlation ID.
+  exercise separate masking seams, and a scalar's plain refusal is masked as a
+  literal and as a variable. The response carries the policy message and a
+  correlation ID.
 - **Errors without an original exception.** Parse and validation errors travel
   unchanged.
 - **Deliberate GraphQL errors.** Framework rejections and a consumer's own
@@ -61,7 +62,7 @@ from collections.abc import (
 )
 from functools import cache
 from logging import LogRecord
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, NewType, TypeAlias
 
 import pytest
 import strawberry
@@ -95,6 +96,7 @@ from graphql_client import (
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
+from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import (
@@ -132,6 +134,9 @@ _SENSITIVE = "internal tenant secret /srv/private/tenant-42.key"
 #: which failure produced which entry.
 _SENSITIVE_OTHER = "second internal secret /srv/private/tenant-99.key"
 
+#: What the deliberately refusing probe scalar says to the client.
+_SCALAR_REFUSAL = "This scalar refusal was written for the client."
+
 _PACKAGE_LOGGER = "django_strawberry_framework"
 
 #: 32 lowercase hex characters and nothing else - the pinned ``uuid4().hex`` shape.
@@ -157,6 +162,40 @@ class _FailingCompletionList(list[str]):
     def __iter__(self) -> Iterator[str]:
         yield "first"
         raise RuntimeError(_SENSITIVE_OTHER)
+
+
+def _refuse_plainly(_value: object) -> str:
+    """Refuse an input with a plain exception that carries a sensitive string."""
+    raise ValueError(_SENSITIVE)
+
+
+def _refuse_deliberately(_value: object) -> str:
+    """Refuse an input with a message written for the client."""
+    raise GraphQLError(_SCALAR_REFUSAL)
+
+
+_PlainlyRefused = NewType("_PlainlyRefused", str)
+_DeliberatelyRefused = NewType("_DeliberatelyRefused", str)
+
+_PROBE_SCALARS: dict[object, ScalarDefinition] = {
+    _PlainlyRefused: strawberry.scalar(
+        name="PlainlyRefused",
+        serialize=str,
+        parse_value=_refuse_plainly,
+    ),
+    _DeliberatelyRefused: strawberry.scalar(
+        name="DeliberatelyRefused",
+        serialize=str,
+        parse_value=_refuse_deliberately,
+    ),
+}
+
+
+@strawberry.input(name="PlainlyRefusedInput")
+class _PlainlyRefusedInput:
+    """An input object whose one field takes the plainly refusing scalar."""
+
+    value: _PlainlyRefused
 
 
 def _null_completion_value() -> object:
@@ -202,6 +241,29 @@ def _probe_query_type() -> type:
             )
 
         @strawberry.field
+        def wrapped(self) -> str | None:
+            """Wrap a plain exception in a ``GraphQLError`` whose message the author chose."""
+            raise GraphQLError(
+                "The author chose this message.",
+                original_error=ValueError(_SENSITIVE),
+            )
+
+        @strawberry.field
+        def takes_plain(
+            self,
+            value: _PlainlyRefused | None = None,
+            values: list[_PlainlyRefused] | None = None,
+            nested: _PlainlyRefusedInput | None = None,
+        ) -> str:
+            """Accept the plainly refusing scalar at each input position."""
+            return f"{value} {values} {nested}"
+
+        @strawberry.field
+        def takes_deliberate(self, value: _DeliberatelyRefused) -> str:
+            """Accept the deliberately refusing scalar."""
+            return value
+
+        @strawberry.field
         def fine(self) -> str:
             """Succeed, so a partially-failing response has something in ``data``."""
             return "fine"
@@ -238,7 +300,7 @@ def _probe_schema(**schema_kwargs: Unpack[_ProbeSchemaOptions]) -> DjangoSchema:
     return DjangoSchema(
         query=_probe_query_type(),
         mutation=config_schema.Mutation,
-        config=strawberry_config(),
+        config=strawberry_config(extra_scalar_map=_PROBE_SCALARS),
         **schema_kwargs,
     )
 
@@ -473,7 +535,7 @@ def _subscription_view(
         lambda: DjangoSchema(
             query=_probe_query_type(),
             subscription=_StreamedSubscription,
-            config=strawberry_config(),
+            config=strawberry_config(extra_scalar_map=_PROBE_SCALARS),
             **schema_kwargs,
         ),
         subscription_protocols=(SUBSCRIPTION_TRANSPORTS[transport][0],),
@@ -1074,6 +1136,77 @@ def test_an_audited_resource_limit_rejection_keeps_its_message_and_its_code() ->
     assert json_at(error, "extensions", "code") == RESOURCE_LIMIT_ERROR_CODE, error
     assert str(_MAX_TOKENS) in json_str(error, "message"), error
     assert "correlationId" not in json_object(error, "extensions")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("query", "variables"),
+    [
+        ('{ takesPlain(value: "x") }', None),
+        ("query ($v: PlainlyRefused) { takesPlain(value: $v) }", {"v": "x"}),
+        ("query ($v: [PlainlyRefused!]) { takesPlain(values: $v) }", {"v": ["x"]}),
+        ("query ($v: PlainlyRefusedInput) { takesPlain(nested: $v) }", {"v": {"value": "x"}}),
+    ],
+    ids=[
+        "literal",
+        "variable",
+        "variable-list-item",
+        "variable-input-field",
+    ],
+)
+def test_a_plain_scalar_refusal_is_masked_on_every_input_route(
+    caplog: pytest.LogCaptureFixture,
+    query: str,
+    variables: Mapping[str, object] | None,
+) -> None:
+    """A scalar's plain exception is masked and logged whichever way its value arrived.
+
+    graphql-core quotes the exception in a message of its own and, for a variable,
+    wraps that error in a second ``GraphQLError`` nobody raised deliberately.
+    """
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    response, payload = _post("/ep/", query, variables)
+    correlation_id = json_str(_masked_error(payload), "extensions", "correlationId")
+    assert _SENSITIVE not in response.content.decode()
+
+    [record] = [record for record in caplog.records if record.name == _PACKAGE_LOGGER]
+    assert correlation_id in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], ValueError)
+    assert str(record.exc_info[1]) == _SENSITIVE
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("query", "variables", "message"),
+    [
+        ('{ takesDeliberate(value: "x") }', None, _SCALAR_REFUSAL),
+        (
+            "query ($v: DeliberatelyRefused!) { takesDeliberate(value: $v) }",
+            {"v": "x"},
+            f"Variable '$v' has invalid value: {_SCALAR_REFUSAL}",
+        ),
+    ],
+    ids=["literal", "variable"],
+)
+def test_a_deliberate_scalar_refusal_keeps_its_message_on_both_routes(
+    query: str,
+    variables: Mapping[str, object] | None,
+    message: str,
+) -> None:
+    """A scalar that raises ``GraphQLError`` speaks to the client by literal and by variable."""
+    _, payload = _post("/ep/", query, variables)
+    [error] = json_list(payload, "errors")
+    assert json_at(error, "message") == message
+    assert "correlationId" not in json.dumps(payload)
+
+
+@pytest.mark.django_db
+def test_a_resolver_graphql_error_wrapping_a_plain_exception_keeps_its_message() -> None:
+    """The author of the wrapper chose its message, so the classifier stops at it."""
+    response, payload = _post("/ep/", "{ wrapped }")
+    assert json_at(payload, "errors", 0, "message") == "The author chose this message."
+    assert "correlationId" not in response.content.decode()
 
 
 @pytest.mark.django_db

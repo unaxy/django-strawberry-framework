@@ -16,6 +16,7 @@ import re
 from typing import TYPE_CHECKING, NewType
 
 import strawberry
+from graphql import GraphQLError
 from strawberry.file_uploads.scalars import Upload
 from strawberry.file_uploads.scalars import UploadDefinition as _UploadDefinition
 from strawberry.schema.config import StrawberryConfig
@@ -52,7 +53,8 @@ def _parse_bigint(value: object) -> int:
         - Python int (excluding bool)
         - Decimal integer strings matching ``^(0|-?[1-9][0-9]*)$``.
 
-    Rejects (with ValueError):
+    Rejects (with ``GraphQLError``, so the reason reaches the client under the
+    production error policy, spec-048 Decision 8):
         - bool (True / False) - bool subclasses int; explicit reject
         - float (1.9, 0.0, -1.0) - would otherwise truncate via int()
         - empty / whitespace-padded strings
@@ -62,26 +64,32 @@ def _parse_bigint(value: object) -> int:
         - "-0" (regex permits "0" only)
         - Unicode (e.g. fullwidth) decimal digit strings
         - non-decimal strings ("abc", "1.9", "1e3", "0x10")
+        - strings past Python's integer digit limit
         - None and other types
     """
     if type(value) is int:
         return value
     if type(value) is bool:
-        raise ValueError("BigInt does not accept boolean values")
+        raise GraphQLError("BigInt does not accept boolean values")
     if is_real_instance(value, int):
         # The base slot, so an int subclass's own ``__int__`` never decides the
         # value handed to a resolver.
         return int.__int__(value)
     if not is_str(value):
-        raise ValueError(f"BigInt cannot parse {introspection.kind(value)}")
+        raise GraphQLError(f"BigInt cannot parse {introspection.kind(value)}")
     if not _BIGINT_STRING_PATTERN.fullmatch(value):
-        raise ValueError(
+        raise GraphQLError(
             f"BigInt requires a plain ASCII decimal integer string "
             f"(optional leading minus for non-zero, no leading zeroes, "
             f"no underscores, no plus sign, no Unicode digits); got "
             f"{value!r}",
         )
-    return int(value)
+    try:
+        return int(value)
+    except ValueError:
+        raise GraphQLError(
+            f"BigInt cannot parse a decimal string of {len(value)} characters",
+        ) from None
 
 
 def _serialize_bigint(value: object) -> str:

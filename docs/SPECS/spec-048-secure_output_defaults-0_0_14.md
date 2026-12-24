@@ -744,6 +744,15 @@ a `GraphQLError` an extension hook raises. On the async paths a parse or validat
 reaches the teardown as a strawberry `PreExecutionError` (which IS an `ExecutionResult`, so the
 shape gate admits it); on the sync path what the teardown sees depends on the Strawberry version.
 
+**A refused variable is classified by the error inside graphql-core's wrapper.** graphql-core
+reports a variable it cannot coerce as `Variable '$v' has invalid value: ...`, a `GraphQLError`
+whose `original_error` is the `GraphQLError` that value coercion produced. Nobody raised that
+outer error deliberately, so the table reads the inner one
+(`extensions/error_policy.py::_raised_error`). A scalar whose `parse_value` raises a plain
+exception is therefore masked by variable exactly as it is by literal, and the log record
+carries that exception. A scalar that raises `GraphQLError` keeps its message on both routes,
+which is how a scalar speaks to the client; the package's own `BigInt` does so.
+
 The second row is the whole decision. **Every framework rejection in this package is raised
 as a `GraphQLError`** — the GlobalID rejections (`GLOBALID_INVALID`), `ResourceLimitExceeded`
 (`RESOURCE_LIMIT_EXCEEDED`, which multiple-inherits `GraphQLError` on the
@@ -960,7 +969,8 @@ rather than a gap in it, and a later pass must not read one as an omission.
 
 **An upstream rejection raised as a plain exception is masked; connection pagination is the
 package's own.** The rule is structural rather than an allowlist: an error with no
-`original_error`, or whose `original_error` is a `GraphQLError`, is left untouched, and anything else is masked. A library
+`original_error`, or whose `original_error` is a `GraphQLError`, is left untouched, and anything else is masked
+(a refused variable is read through graphql-core's wrapper first, Decision 8). A library
 below the package that rejects an input by raising a plain `ValueError` / `TypeError` therefore
 reaches the client as `policy.message` plus a correlation id. Connection pagination arguments
 do not take that path. The package validates every offset `after` / `before` / `first` /
@@ -1086,7 +1096,9 @@ constants look like they want a setting.
   construction rather than a case with a fallback. Admission stops at the first row that
   would exceed the RUNNING total, which only a row with predecessors can do.
 - **An error with `original_error` set to a `GraphQLError` that itself wraps a plain
-  exception** is untouched: someone deliberately wrapped it and chose the outer message.
+  exception** is untouched: someone deliberately wrapped it and chose the outer message. The
+  one wrapper nobody chose is graphql-core's own around a refused variable, which
+  [Decision 8](#decision-8--the-classification-rule-is-structural-not-an-allowlist) reads through.
 - **`policy.enabled = False`** leaves the extension in every operation's chain and its
   teardown a no-op, so the opt-out is a recorded decision rather than a missing extension.
 - **A schema constructed with `DEBUG=True` and executed with `DEBUG=False`** masks, because
@@ -1161,7 +1173,11 @@ surface has one live home, so the rows live there:
   `PAGINATION_INVALID` rows (an offset page size, an offset cursor, `first` with `last`, and a
   keyset cursor) are
   `examples/fakeshop/test_query/test_connection_pagination_api.py::test_pagination_rejection_carries_the_pagination_invalid_code`.
-- A consumer resolver raising its own `GraphQLError` is untouched.
+- A consumer resolver raising its own `GraphQLError` is untouched, one wrapping a plain
+  exception included.
+- A scalar whose `parse_value` raises a plain exception is masked, with the exception logged,
+  as a literal, a variable, a list item in a variable and an input field in a variable. A
+  scalar raising `GraphQLError` keeps its message as a literal and as a variable.
 - Two unexpected failures in one response carry **two different** ids and produce two log
   records.
 - Under `DEBUG=True`, the literal message is returned (the pass-through row).
