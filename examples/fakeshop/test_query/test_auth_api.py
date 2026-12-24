@@ -1581,15 +1581,16 @@ async def _actors_after(query: str, client: AsyncClient) -> tuple[JSONObject, st
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("query", "signal"),
+    ("query", "root", "signal"),
     [
-        pytest.param(_LOGIN, auth_signals.user_logged_in, id="login"),
-        pytest.param(_LOGOUT, auth_signals.user_logged_out, id="logout"),
+        pytest.param(_LOGIN, "login", auth_signals.user_logged_in, id="login"),
+        pytest.param(_LOGOUT, "logout", auth_signals.user_logged_out, id="logout"),
     ],
 )
 @override_settings(**_ERROR_POLICY_PASS_THROUGH)
 async def test_async_auth_signal_failure_leaves_both_actor_accessors_anonymous(
     query: str,
+    root: str,
     signal: Signal,
 ) -> None:
     """After a raising receiver, ``request.user`` and ``request.auser()`` are both anonymous."""
@@ -1606,7 +1607,11 @@ async def test_async_auth_signal_failure_leaves_both_actor_accessors_anonymous(
     finally:
         signal.disconnect(_boom)
 
-    assert "auth-signal boom" in json_str(payload, "errors", 0, "message"), payload
+    assert payload["data"] is None, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [("auth-signal boom", [root])], payload
     assert (user, async_user) == ("", "")
 
 

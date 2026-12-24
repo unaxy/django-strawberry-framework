@@ -5,7 +5,7 @@ from django.contrib.auth.models import Permission, User
 from django.test import Client
 
 from apps.products.models import Category, Entry, Item, Property
-from apps.products.services import create_users, seed_data
+from apps.products.services import VIEW_PERMISSIONS, create_users, seed_data
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -248,6 +248,7 @@ def test_admin_action_refuses_staff_without_permission(url: str) -> None:
     [(url, codename) for url, needed in ACTIONS.items() for codename in needed],
 )
 def test_admin_action_needs_each_permission(url: str, missing: str) -> None:
+    seed_data(1)
     create_users(1)
     held = Permission.objects.exclude(codename=missing).values_list("codename", flat=True)
     client = _staff_client(list(held))
@@ -256,12 +257,50 @@ def test_admin_action_needs_each_permission(url: str, missing: str) -> None:
     assert _rows() == before
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(("url", "needed"), ACTIONS.items())
-def test_admin_action_runs_for_staff_with_permission(url: str, needed: list[str]) -> None:
+def _run_as_permitted_staff(url: str) -> tuple[list[list[int]], list[list[int]]]:
+    """Run ``url``'s action as staff holding just its permissions: ``_rows()`` before and after."""
     seed_data(1)
     create_users(1)
-    client = _staff_client(needed)
+    client = _staff_client(ACTIONS[url])
     before = _rows()
     assert client.post(url).status_code == 302
-    assert _rows() != before
+    return before, _rows()
+
+
+@pytest.mark.django_db
+def test_create_users_runs_for_staff_who_may_add_users() -> None:
+    before, after = _run_as_permitted_staff("/admin/auth/user/?create_users=2")
+    assert sorted(User.objects.values_list("username", flat=True)) == sorted(
+        f"{role}_{number}" for role in ("staff", "regular", *VIEW_PERMISSIONS) for number in (1, 2)
+    )
+    assert after[1:] == before[1:]
+
+
+@pytest.mark.django_db
+def test_delete_users_runs_for_staff_who_may_delete_users() -> None:
+    before, after = _run_as_permitted_staff("/admin/auth/user/?delete_users=all")
+    assert after == [[], *before[1:]]
+
+
+@pytest.mark.django_db
+def test_seed_data_runs_for_staff_who_may_add_the_catalog() -> None:
+    before, after = _run_as_permitted_staff("/admin/products/item/?seed_data=2")
+    users, categories, properties, items, _entries = before
+    assert after[:3] == [users, categories, properties]
+    assert after[3][: len(items)] == items
+    assert sorted(Item.objects.values_list("category", flat=True)) == sorted(categories * 2)
+    assert sorted(Entry.objects.values_list("item", "property")) == sorted(
+        Item.objects.values_list("pk", "category__properties"),
+    )
+
+
+@pytest.mark.django_db
+def test_delete_data_runs_for_staff_who_may_delete_the_catalog() -> None:
+    before, after = _run_as_permitted_staff("/admin/products/item/?delete_data=everything")
+    assert after == [
+        before[0],
+        [],
+        [],
+        [],
+        [],
+    ]

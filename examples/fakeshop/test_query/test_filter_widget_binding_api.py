@@ -28,6 +28,7 @@ from apps.library import models
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Case, DateTimeField, QuerySet, Value, When
+from django.forms.utils import ErrorDict
 from django.http import HttpRequest, QueryDict
 from django.test import override_settings
 from django_filters.fields import DateTimeRangeField
@@ -39,6 +40,7 @@ from graphql_client import (
     app_tables,
     graphql_payload,
     json_at,
+    json_object,
     tables_named,
 )
 from strawberry.scalars import JSON
@@ -1358,24 +1360,59 @@ def test_a_meta_forms_own_model_choice_field_is_left_to_the_form() -> None:
     assert payload == _expected(("Beta",)), payload
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("limit", "codes"),
-    [("Beta", []), ("Alpha", ["outside_limit"])],
-    ids=["admitted", "refused"],
-)
-def test_a_meta_forms_own_model_choice_field_cleans_its_raw_value(
-    limit: str,
-    codes: list[str],
-) -> None:
-    """Raw data naming the form's own field reaches the form's ``clean`` as the chosen row."""
+def _limited_answer(limit: str) -> JSONObject:
+    """Post raw form data naming ``Beta``, and the branch ``limit`` as the form's own field."""
     _branches()
-    chosen = models.Branch.objects.get(name=limit)
 
-    filterset = _LimitedFilter(
-        data={"name": "Beta", "limit": str(chosen.pk)},
-        queryset=models.Branch.objects.order_by("pk"),
+    def bound(raw: JSON) -> _LimitedFilter:
+        return _LimitedFilter(
+            data=json_object(raw),
+            queryset=models.Branch.objects.order_by("pk"),
+        )
+
+    class LimitedRow(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("name",)
+
+    @strawberry.type
+    class Query:
+        def _errors(self, where: JSON) -> dict[str, object]:
+            return require_instance(bound(where).errors, ErrorDict).get_json_data()
+
+        errors: dict[str, object] = strawberry.field(resolver=_errors, graphql_type=JSON)
+
+        def _rows(self, where: JSON) -> QuerySet[models.Branch]:
+            return bound(where).qs
+
+        rows: QuerySet[models.Branch] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(LimitedRow),
+        )
+
+    finalize_django_types()
+    chosen = models.Branch.objects.get(name=limit)
+    return _MOUNT.payload(
+        DjangoSchema(query=Query, config=strawberry_config()),
+        "query($where: JSON!) { errors(where: $where) rows(where: $where) { name } }",
+        variables={"where": {"name": "Beta", "limit": str(chosen.pk)}},
     )
 
-    assert [error.code for error in filterset.form.errors.as_data().get("__all__", [])] == codes
-    assert list(filterset.qs.values_list("name", flat=True)) == ["Beta"]
+
+@pytest.mark.django_db
+def test_a_meta_forms_own_model_choice_field_admits_the_row_its_raw_value_names() -> None:
+    """Raw data naming the form's own field reaches the form's ``clean`` as the chosen row."""
+    payload = _limited_answer("Beta")
+
+    assert payload == {"data": {"errors": {}, "rows": [{"name": "Beta"}]}}, payload
+
+
+@pytest.mark.django_db
+def test_a_meta_forms_own_model_choice_field_refuses_through_the_forms_clean() -> None:
+    """The form's ``clean`` refuses the row its field names; the bare ``qs`` keeps the cleaned leaf."""
+    payload = _limited_answer("Alpha")
+
+    refusal = {"message": "Name the limiting branch.", "code": "outside_limit"}
+    assert payload == {
+        "data": {"errors": {"__all__": [refusal]}, "rows": [{"name": "Beta"}]},
+    }, payload

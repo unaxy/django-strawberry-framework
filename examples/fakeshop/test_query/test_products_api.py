@@ -5794,13 +5794,15 @@ def test_create_default_category_item_via_form_injects_the_default_category() ->
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("username", "sees_private"),
-    [("view_item_1", False), ("staff_1", True)],
+    ("username", "visible"),
+    [
+        pytest.param("view_item_1", {"is_private": False}, id="public-only"),
+        pytest.param("staff_1", {}, id="staff"),
+    ],
 )
 def test_create_default_category_item_via_form_defaults_to_a_category_the_caller_sees(
-    *,
     username: str,
-    sees_private: bool,
+    visible: dict[str, bool],
 ) -> None:
     """The default category is the lowest-pk one `CategoryType.get_queryset` shows the caller.
 
@@ -5809,9 +5811,8 @@ def test_create_default_category_item_via_form_defaults_to_a_category_the_caller
     """
     create_users(1)
     seed_data(1)
-    private_category = models.Category.objects.earliest("pk")
-    models.Category.objects.filter(pk=private_category.pk).update(is_private=True)
-    public_category = models.Category.objects.filter(is_private=False).earliest("pk")
+    lowest = models.Category.objects.earliest("pk")
+    models.Category.objects.filter(pk=lowest.pk).update(is_private=True)
     client = _login_with_perm(username, "add_item")
 
     data = _graphql_data(
@@ -5824,8 +5825,7 @@ def test_create_default_category_item_via_form_defaults_to_a_category_the_caller
     assert json_at(result, "node") == {"name": "DefaultCategoryWidget"}
 
     created = models.Item.objects.get(name="DefaultCategoryWidget")
-    expected = private_category if sees_private else public_category
-    assert created.category_id == expected.pk
+    assert created.category_id == models.Category.objects.filter(**visible).earliest("pk").pk
 
 
 @pytest.mark.django_db(transaction=True)
@@ -6252,6 +6252,20 @@ async def test_signed_out_create_over_graphql_async_is_denied_whatever_the_backe
     ),
     [
         pytest.param(_UPDATE_ITEM, "updateItem", "update", {"d": {"name": "New"}}, id="update"),
+        pytest.param(
+            _UPDATE_ITEM_VIA_FORM,
+            "updateItemViaForm",
+            "update",
+            {"d": {"name": "New"}},
+            id="update-modelform",
+        ),
+        pytest.param(
+            _UPDATE_ITEM_VIA_SERIALIZER,
+            "updateItemViaSerializer",
+            "update",
+            {"d": {"name": "New"}},
+            id="update-serializer",
+        ),
         pytest.param(_DELETE_ITEM, "deleteItem", "delete", {}, id="delete"),
     ],
 )

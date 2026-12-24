@@ -385,6 +385,9 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
         ) -> QuerySet[models.Shelf]:
             return queryset.exclude(topic="secret")
 
+    def books_by_key(_root: object, _info: object) -> QuerySet[models.Book]:
+        return models.Book.objects.order_by("pk")
+
     monkeypatch.setattr(sys.modules[__name__], "LazyShelfType", LazyShelfType, raising=False)
 
     class BookType(DjangoType):
@@ -396,7 +399,7 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
 
     @strawberry.type
     class Query:
-        books: list[BookType] = DjangoListField(BookType)
+        books: list[BookType] = DjangoListField(BookType, resolver=books_by_key)
         shelves: list[ShelfType] = DjangoListField(ShelfType)
 
     finalize_django_types()

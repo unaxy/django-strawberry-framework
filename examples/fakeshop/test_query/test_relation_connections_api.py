@@ -1,8 +1,10 @@
 """Live HTTP tests for relation-connection windows, fallbacks, hints and strategy parity.
 
-The holder graph deliberately omits the target visibility hook that fakeshop's
-BookType carries: the cases compare a consumer's hook-free planned window with
-its per-parent pipeline under the same published field names. One optimizer
+The holder graph omits the target visibility hook that fakeshop's BookType carries
+unless a case names one: the cases compare a consumer's planned window with its
+per-parent pipeline under the same published field names. A row one query reaches
+twice serves each connection its own page, the way back planned as a JOIN or, behind a
+type's ``get_queryset``, as a ``Prefetch``. One optimizer
 instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
 under one response path cache one plan each; a target hook that leaves the connection
@@ -392,13 +394,21 @@ def _strict_list_schema(
     *,
     strictness: str = "raise",
 ) -> DjangoSchema:
-    """A ``root`` list of ``root_type``, planned by ``strategy`` under ``strictness``."""
+    """A ``root`` list of ``root_type`` by key, planned by ``strategy`` under ``strictness``."""
+    model = root_type.__django_strawberry_definition__.model
+
+    def ordered_rows(_root: object, _info: object) -> djmodels.QuerySet[djmodels.Model]:
+        return model._default_manager.order_by("pk")
+
     finalize_django_types()
     query_cls = strawberry.type(
         type(
             "Query",
             (),
-            {"__annotations__": {root: list[root_type]}, root: DjangoListField(root_type)},
+            {
+                "__annotations__": {root: list[root_type]},
+                root: DjangoListField(root_type, resolver=ordered_rows),
+            },
         ),
     )
     optimizer = (
@@ -536,6 +546,21 @@ def test_a_row_reached_twice_over_a_join_batches_each_connections_own_page(
     assert len(loans) == _JOINED_LOAN_BATCHES[pages][back_first], loans
 
 
+#: The loan reads each ``_TWO_WINDOWS`` pair takes behind a hooked patron, read row-first and
+#: back-first: a batch for each window on the row itself, and a read for each of the four
+#: patrons on the way back (two where the page counts too), or none where the row's own batch
+#: covers it.
+_HOOKED_LOAN_READS = {
+    "first-first": (5, 5),
+    "first-last": (5, 5),
+    "first-after": (5, 5),
+    "none-zero": (9, 9),
+    "edges-then-page-info": (5, 5),
+    "one-window-two-columns": (5, 1),
+    "aliases": (6, 6),
+}
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("strategy", ["windowed", "auto", "lateral"])
 @pytest.mark.parametrize("back_first", [False, True], ids=["row-first", "back-first"])
@@ -549,9 +574,9 @@ def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
     """Two windows of one relation on one row answer as the per-parent pipeline does.
 
     With a hook on the patron, Django skips the ``Prefetch`` leading back, the second
-    window with it, and that page reads per row.
+    window with it, and that page reads per row unless the row's own batch covers it.
     """
-    planned, expected, _loans = _two_windows(
+    planned, expected, loans = _two_windows(
         pages,
         back_first=back_first,
         hooked=True,
@@ -559,6 +584,7 @@ def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
     )
 
     assert planned == expected
+    assert len(loans) == _HOOKED_LOAN_READS[pages][back_first], loans
 
 
 @pytest.mark.django_db
@@ -684,18 +710,19 @@ def test_a_page_without_page_info_is_served_by_the_window_fetched_to_answer_it()
 _ONE_LOAN_COUNT = "loansConnection(first: 1) { totalCount }"
 
 #: Two reads of one patron's loans that agree on a window and observe or select it apart:
-#: the outer read, the read after ``card { patron }``, and the loan queries they take.
-#: ``%s`` is a cursor past the first loan-holding patron's last loan.
+#: the outer read, the read after ``card { patron }``, and the loan queries they take read
+#: row-first and back-first. A bare page planned after the read that covers it is fetched as
+#: that read is. ``%s`` is a cursor past the first loan-holding patron's last loan.
 _ONE_WINDOW_TWICE = {
     "count-behind-aliases": (
         f"loansConnection(first: 2) {{ {_LOAN_PAGE} }}",
         f"a: loansConnection(first: 2) {{ totalCount }} b: {_ONE_LOAN_COUNT}",
-        3,
+        (3, 3),
     ),
     "count-past-the-end": (
         f'loansConnection(first: 3, after: "%s") {{ {_LOAN_PAGE} }}',
         'loansConnection(first: 3, after: "%s") { totalCount }',
-        2,
+        (2, 2),
     ),
     "count-past-the-end-beside-an-alias": (
         (
@@ -703,27 +730,27 @@ _ONE_WINDOW_TWICE = {
             f"b: loansConnection(first: 1) {{ {_LOAN_EDGES} }}"
         ),
         'loansConnection(first: 3, after: "%s") { totalCount }',
-        3,
+        (3, 3),
     ),
     "columns": (
         f"a: loansConnection(first: 2) {{ totalCount }} b: {_ONE_LOAN_COUNT}",
         f"loansConnection(first: 2) {{ {_LOAN_EDGES} }}",
-        3,
+        (3, 3),
     ),
     "pages-below": (
         f"a: loansConnection(first: 2) {{ {_LOAN_EDGES} }} b: {_ONE_LOAN_COUNT}",
         f"loansConnection(first: 2) {{ edges {{ node {{ book {{ {_ONE_LOAN_COUNT} }} }} }} }}",
-        4,
+        (4, 4),
     ),
     "count-and-columns-beside-page-info": (
         "loansConnection(first: 2) { pageInfo { hasNextPage } }",
         f"loansConnection(first: 2) {{ {_LOAN_EDGES} totalCount }}",
-        2,
+        (2, 1),
     ),
     "count-beside-keys": (
         "loansConnection(first: 2) { edges { node { id } } }",
         "loansConnection(first: 2) { totalCount }",
-        2,
+        (2, 1),
     ),
 }
 
@@ -744,7 +771,7 @@ def test_a_window_read_twice_answers_each_page_with_what_it_selects(
     load the missing column or page once per row. Strictness has nothing to report.
     """
     _seed_patrons_with_cards()
-    outer, back, queries = _ONE_WINDOW_TWICE[pages]
+    outer, back, batches = _ONE_WINDOW_TWICE[pages]
     query = _two_pages(outer, back, back_first=back_first)
     unplanned = _returning_patrons_schema(strategy=None, keyset=keyset)
     everything = _exec(unplanned, "{ patrons { loansConnection { edges { cursor } } } }").data
@@ -759,9 +786,7 @@ def test_a_window_read_twice_answers_each_page_with_what_it_selects(
 
     assert result.data == expected.data
     loans = _table_selects(captured, "library_loan")
-    # A bare page planned after the read that covers it is fetched as that read is.
-    shared = back_first and pages in ("count-and-columns-beside-page-info", "count-beside-keys")
-    assert len(loans) == (1 if shared else queries), loans
+    assert len(loans) == batches[back_first], loans
 
 
 @pytest.mark.django_db
@@ -868,6 +893,12 @@ def _loans_oldest_last(root: Patron, _info: object) -> djmodels.QuerySet[Loan]:
     return root.loans.order_by("-id")
 
 
+@pytest.fixture
+def loans_by_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Order a plain ``loans`` list by key through the model, leaving the types without a hook."""
+    monkeypatch.setattr(Loan._meta, "ordering", ("pk",))
+
+
 def _reread_loans_schema(*, strategy: str | None, fetched: bool) -> DjangoSchema:
     """Patrons whose loans are read as a list and again by a field that starts from the relation.
 
@@ -928,6 +959,7 @@ def _loans_with_book_pages(read: str) -> str:
 
 
 @pytest.mark.django_db
+@pytest.mark.usefixtures("loans_by_key")
 @pytest.mark.parametrize("strategy", ["windowed", "auto", "lateral"])
 @pytest.mark.parametrize("fetched", [False, True], ids=["joined-book", "fetched-book"])
 @pytest.mark.parametrize("read", list(_RELATION_READS))
@@ -953,6 +985,7 @@ def test_a_read_of_a_planned_relation_leaves_out_the_pages_planned_below_it(
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("loans_by_key")
 @pytest.mark.parametrize("read", list(_RELATION_READS))
 async def test_a_read_of_a_planned_relation_leaves_out_the_pages_planned_below_it_async(
     read: str,
@@ -971,89 +1004,116 @@ async def test_a_read_of_a_planned_relation_leaves_out_the_pages_planned_below_i
     assert result.data == expected.data
 
 
-@pytest.mark.django_db
-def test_a_relation_published_as_a_second_type_shares_no_page_with_the_first() -> None:
-    """Only the related model's registered type is served by a generated connection.
+def _hiding(suffix: str) -> dict[str, object]:
+    """A ``get_queryset`` hiding the loans whose note ends in ``suffix``."""
 
-    A type that publishes the relation as another type gets no ``loansConnection``, and
-    the one it declares itself reads that type's rows, under the arguments and on the row
-    the generated connection reads its own page for.
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[Loan],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[Loan]:
+        return queryset.exclude(note__endswith=suffix)
+
+    return {"get_queryset": classmethod(get_queryset)}
+
+
+def _all_loans(root: Patron, _info: object) -> djmodels.QuerySet[Loan]:
+    return root.loans.all()
+
+
+def _second_type_schema(*, declared: bool) -> DjangoSchema:
+    """Patrons whose card leads back to them as a second type, which publishes a second loan type.
+
+    ``declared`` gives that second patron type a ``loansConnection`` of its own.
     """
-
-    def hiding(suffix: str) -> dict[str, object]:
-        def get_queryset(
-            _cls: type[DjangoType],
-            queryset: djmodels.QuerySet[Loan],
-            _info: strawberry.Info[object, object],
-        ) -> djmodels.QuerySet[Loan]:
-            return queryset.exclude(note__endswith=suffix)
-
-        return {"get_queryset": classmethod(get_queryset)}
-
-    def all_loans(root: Patron, _info: object) -> djmodels.QuerySet[Loan]:
-        return root.loans.all()
-
-    def schema(*, declared: bool) -> DjangoSchema:
-        primary, secondary = {"primary": True}, {"primary": False}
-        fields = ("id", "note")
-        _ = _make_type(
-            "LoanType",
-            Loan,
-            fields,
-            meta_extra=primary,
-            namespace_extra=hiding("-0"),
-        )
-        desk_loan = _make_type(
-            "DeskLoanType",
-            Loan,
-            fields,
-            meta_extra=secondary,
-            namespace_extra=hiding("-1"),
-        )
-        annotations: dict[str, object] = {"loans": list[desk_loan]}
-        namespace: dict[str, object] = {"__annotations__": annotations}
-        if declared:
-            annotations["loans_connection"] = _connection_type_for(
-                desk_loan,
-                desk_loan.__django_strawberry_definition__,
-            )
-            namespace["loans_connection"] = DjangoConnectionField(desk_loan, resolver=all_loans)
-        desk_patron = _make_type(
-            "DeskPatronType",
-            Patron,
-            ("id", "loans"),
-            meta_extra=secondary,
-            namespace_extra=namespace,
-        )
-        _ = _make_type(
-            "CardType",
-            MembershipCard,
-            ("id", "patron"),
-            namespace_extra={"__annotations__": {"patron": desk_patron}},
-        )
-        patron = _make_type("PatronType", Patron, ("id", "card", "loans"), meta_extra=primary)
-        return _strict_list_schema("patrons", patron, "windowed")
-
-    _seed_patrons_with_cards()
-    page = "loansConnection(first: 1) { edges { node { note } } }"
-    query = f"{{ patrons {{ {page} card {{ patron {{ {page} }} }} }} }}"
-
-    refused = _exec(schema(declared=False), query, expect_errors=True)
-    registry.clear()
-    row = json_at(_exec(schema(declared=True), query).data, "patrons", 1)
-
-    assert [error.get("message") for error in refused.errors or []] == [
-        "Cannot query field 'loansConnection' on type 'DeskPatronType'.",
-    ]
-    first = (
-        "loansConnection",
-        "edges",
-        0,
-        "node",
-        "note",
+    primary, secondary = {"primary": True}, {"primary": False}
+    fields = ("id", "note")
+    _ = _make_type(
+        "LoanType",
+        Loan,
+        fields,
+        meta_extra=primary,
+        namespace_extra=_hiding("-0"),
     )
-    assert json_str(row, *first) == "p1-1"
-    assert json_str(row, "card", "patron", *first) == "p1-0"
+    desk_loan = _make_type(
+        "DeskLoanType",
+        Loan,
+        fields,
+        meta_extra=secondary,
+        namespace_extra=_hiding("-1"),
+    )
+    annotations: dict[str, object] = {"loans": list[desk_loan]}
+    namespace: dict[str, object] = {"__annotations__": annotations}
+    if declared:
+        annotations["loans_connection"] = _connection_type_for(
+            desk_loan,
+            desk_loan.__django_strawberry_definition__,
+        )
+        namespace["loans_connection"] = DjangoConnectionField(desk_loan, resolver=_all_loans)
+    desk_patron = _make_type(
+        "DeskPatronType",
+        Patron,
+        ("id", "loans"),
+        meta_extra=secondary,
+        namespace_extra=namespace,
+    )
+    _ = _make_type(
+        "CardType",
+        MembershipCard,
+        ("id", "patron"),
+        namespace_extra={"__annotations__": {"patron": desk_patron}},
+    )
+    patron = _make_type("PatronType", Patron, ("id", "card", "loans"), meta_extra=primary)
+    return _strict_list_schema("patrons", patron, "windowed")
+
+
+_FIRST_NOTE = "loansConnection(first: 1) { edges { node { note } } }"
+_FIRST_NOTE_TWICE = f"{{ patrons {{ {_FIRST_NOTE} card {{ patron {{ {_FIRST_NOTE} }} }} }} }}"
+
+
+def _first_notes(own: list[str], back: list[str]) -> dict[str, object]:
+    """One patron's answer to ``_FIRST_NOTE_TWICE``: its own page's notes and the way back's."""
+
+    def page(notes: list[str]) -> dict[str, object]:
+        return {"loansConnection": {"edges": [{"node": {"note": note}} for note in notes]}}
+
+    return {**page(own), "card": {"patron": page(back)}}
+
+
+@pytest.mark.django_db
+def test_a_relation_published_as_a_second_type_gets_no_generated_connection() -> None:
+    """Only the related model's registered type is served by a generated connection."""
+    refused = _exec(_second_type_schema(declared=False), _FIRST_NOTE_TWICE, expect_errors=True)
+
+    assert refused.data is None
+    assert refused.errors == [
+        {
+            "message": "Cannot query field 'loansConnection' on type 'DeskPatronType'.",
+            "locations": [
+                {"line": 1, "column": _FIRST_NOTE_TWICE.rindex("loansConnection") + 1},
+            ],
+        },
+    ]
+
+
+@pytest.mark.django_db
+def test_a_connection_declared_over_a_second_type_shares_no_page_with_the_first() -> None:
+    """A connection a type declares over a second loan type reads that type's rows.
+
+    The generated connection reads its own page under the same arguments on the same row.
+    """
+    _seed_patrons_with_cards()
+
+    result = _exec(_second_type_schema(declared=True), _FIRST_NOTE_TWICE)
+
+    assert result.data == {
+        "patrons": [
+            _first_notes([], []),
+            _first_notes(["p1-1"], ["p1-0"]),
+            _first_notes(["p2-1"], ["p2-0"]),
+            _first_notes(["p3-1"], ["p3-0"]),
+        ],
+    }
 
 
 @pytest.mark.django_db

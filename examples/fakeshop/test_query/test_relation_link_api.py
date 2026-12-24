@@ -38,7 +38,6 @@ from graphql_client import (
     SchemaMount,
     assert_graphql_success,
     captured_sql,
-    json_at,
     statement_counts,
 )
 from rest_framework import serializers
@@ -956,45 +955,57 @@ def _label_schema() -> DjangoSchema:
     return DjangoSchema(query=PingQuery, mutation=Mutation, types=(ShelfType,))
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("code", "topic", "refused"),
-    [
-        ("A-1", "", []),
-        ("A-1", "secret", ["branchId", "shelfCode"]),
-        (None, "", []),
-        (None, "secret", ["branchId"]),
-    ],
-    ids=[
-        "visible",
-        "hidden",
-        "default-visible",
-        "default-hidden",
-    ],
-)
-def test_serializer_create_reads_a_link_as_its_save_stores_it(
-    code: str | None,
-    topic: str,
-    refused: list[str],
-) -> None:
-    """The row a relation input names and an unsent column's default both complete the link.
+def _create_label(code: str | None, topic: str) -> tuple[JSONObject, models.Shelf]:
+    """Create a label naming the one shelf, by ``shelfCode`` or by that column's default.
 
-    The label names its shelf by ``(branch, shelf_code)``: a hidden shelf refuses each
-    carrier sent and stores nothing, and a visible one is stored.
+    ``code`` ``None`` leaves ``shelfCode`` unsent and stores the shelf under the default.
     """
     branch = models.Branch.objects.create(name="Central", city="Boston")
     shelf = models.Shelf.objects.create(code=code or "", topic=topic, branch=branch)
     sent = "" if code is None else f', shelfCode: "{code}"'
-
     data = _post(
         _label_schema(),
         f'mutation {{ createLabel(data: {{ text: "L", branchId: {saved_pk(branch)}{sent} }}) '
-        "{ errors { field messages } } }",
+        "{ result { text } errors { field path messages codes } } }",
     )
+    return data, shelf
 
-    assert json_at(data, "createLabel", "errors") == [
-        {"field": name, "messages": [f"Invalid id for relation '{name}'."]} for name in refused
-    ]
-    assert [label.shelf for label in models.ShelfLabel.objects.all()] == (
-        [] if refused else [shelf]
-    )
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("code", ["A-1", None], ids=["sent", "default"])
+def test_serializer_create_stores_the_link_its_carriers_complete(code: str | None) -> None:
+    """The row a relation input names and an unsent column's default both complete the link."""
+    data, shelf = _create_label(code, "")
+
+    assert data == {"createLabel": {"result": {"text": "L"}, "errors": []}}
+    assert [label.shelf for label in models.ShelfLabel.objects.all()] == [shelf]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("code", "refused"),
+    [("A-1", ["branchId", "shelfCode"]), (None, ["branchId"])],
+    ids=["sent", "default"],
+)
+def test_serializer_create_refuses_each_sent_carrier_of_a_hidden_link(
+    code: str | None,
+    refused: list[str],
+) -> None:
+    """A link completed to a hidden shelf refuses each carrier sent and stores no label."""
+    data, _shelf = _create_label(code, "secret")
+
+    assert data == {
+        "createLabel": {
+            "result": None,
+            "errors": [
+                {
+                    "field": name,
+                    "path": [name],
+                    "messages": [f"Invalid id for relation '{name}'."],
+                    "codes": ["invalid"],
+                }
+                for name in refused
+            ],
+        },
+    }
+    assert not models.ShelfLabel.objects.exists()
