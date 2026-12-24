@@ -11633,11 +11633,10 @@ def test_page_info_four_fields() -> None:
 def test_has_next_page_correct_when_edges_unrequested() -> None:
     """A ``pageInfo``-only query (no ``edges`` selection) computes ``hasNextPage``.
 
-    Strawberry's ``should_resolve_list_connection_edges`` takes a distinct
-    path when neither ``edges`` nor ``pageInfo`` is selected; a ``pageInfo``-only
-    selection must still walk the window and report the flag correctly for
-    both a windowed (true) and an exact (false) page (the observable inverse
-    of an unrequested field).
+    A root page selecting neither ``edges`` nor ``pageInfo`` is served empty
+    without slicing; a ``pageInfo``-only selection must still read the page's rows
+    and report the flag correctly: true when a row follows the page, false when
+    none does.
     """
     _seed_genres("Alpha", "Beta", "Gamma")
 
@@ -16607,9 +16606,10 @@ def test_snake_case_page_info_only_page_reports_has_next_page(page: str) -> None
     """A page selecting only ``page_info { has_next_page }`` still reads its rows.
 
     Each page decides whether to fetch its rows by whether ``edges`` or the page
-    info is selected. Strawberry's check matches the wire names ``edges`` /
-    ``pageInfo``, so under ``auto_camel_case=False`` the package also matches them
-    by Python name: every page here has a second row, and reports it.
+    info is selected. The package's check answers that by Python name; Strawberry's
+    matches the wire names ``edges`` / ``pageInfo`` and would find neither in these
+    ``auto_camel_case=False`` documents. A second row follows every page here, and
+    ``has_next_page`` reports it.
     """
     shelf = _seed_shelf()
     _seed_genre_with_books("Alpha", shelf, ("a1", "a2"))
@@ -16849,7 +16849,7 @@ def test_related_order_members_publish_and_order_apart_without_auto_camel_case_o
 
 @pytest.mark.django_db(transaction=True)
 async def test_snake_case_page_info_only_keyset_page_reports_has_next_page_async() -> None:
-    """The async keyset page asks the same two checks as the sync one."""
+    """The async keyset page decides by the same check as the sync one."""
     periodical = await models.Periodical.objects.acreate(name="Morning Post")
     await models.Issue.objects.acreate(periodical=periodical, number=1, title="Spring")
     await models.Issue.objects.acreate(periodical=periodical, number=2, title="Summer")

@@ -258,8 +258,8 @@ def test_backward_args_over_a_window_wrapper_fall_back_to_the_keyset_slicer() ->
         fallback=Issue.objects.all,
         planned=make_window(limit=2, cursor_state=connection_type._dst_keyset_state),
     )
-    # ``edges`` selected so the slicer's edge-resolution gate
-    # (``should_resolve_list_connection_edges``) actually slices.
+    # ``edges`` is selected so the slicer's page check
+    # (``connection.py::_page_requested``) lets it slice.
     info = _issue_connection_info(issue_type, "{ edges { node { title } } }")
     connection_payload = connection_type.resolve_connection(wrapper, info=info, last=2)
     # ``last`` over a window wrapper cannot be served by the (forward-only)
