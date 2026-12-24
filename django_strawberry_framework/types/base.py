@@ -1892,7 +1892,7 @@ def _is_suppressed_relay_pk(
 
     Without suppression a Relay-shaped consumer would land in Phase 3
     ``strawberry.type(...)`` decoration with both the synthesized ``id:
-    int`` and the interface-supplied ``id: GlobalID!``, and Strawberry's
+    int`` and the interface-supplied ``id: ID!``, and Strawberry's
     schema validation would refuse the type (``Node.id`` expects ``ID!``).
 
     Reconsideration triggers: a new suppressed member extends this body (every
@@ -1945,7 +1945,7 @@ def _build_annotations(
     When ``relay.Node`` appears in ``interfaces``, the synthesized scalar
     annotation of the column holding the row's primary key
     (``_is_suppressed_relay_pk``) is dropped from the returned dict so
-    Strawberry's interface-supplied ``id: GlobalID!`` is not shadowed by a
+    Strawberry's interface-supplied ``id: ID!`` is not shadowed by a
     Django ``int`` field. The pk field stays in ``fields`` so the
     optimizer's ``DjangoTypeDefinition.field_map`` continues to see it as a
     connector column (spec-015 Decision 7,
@@ -1967,7 +1967,7 @@ def _build_annotations(
         interfaces: The validated ``Meta.interfaces`` tuple. When
             ``relay.Node`` is among them, the primary-key column's
             synthesized scalar annotation is suppressed so Strawberry's
-            interface-supplied ``id: GlobalID!`` is not shadowed.
+            interface-supplied ``id: ID!`` is not shadowed.
         nullable_overrides: Normalized ``Meta.nullable_overrides`` frozenset.
             A selected non-relation field named here is forced nullable
             (``force_nullable=True`` into ``convert_field_output``) regardless of
