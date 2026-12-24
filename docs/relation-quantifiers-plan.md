@@ -1,8 +1,8 @@
 # Relation quantifiers plan: `some` / `none` / `every` on to-many branches, `{}` constrains nothing
 
-Status: PLAN v1, **unreviewed**: the next step is an adversarial review. Written at `8d47f31f`; R1 re-pins every
-citation at its own base. Closes tracker item 729 ("To do: found along the way"). Q1 and Q2 are maintainer rulings; the
-rest is not yet approved. Process: `docs/bug_hunt/FIX.md` phases 3 to 9. Independent of item 216 (the `flat=False`
+Status: PLAN v2, **unreviewed**: the next step is an adversarial review. Written at `8d47f31f`; R1 re-pins every
+citation at its own base. Closes tracker item 729 ("To do: found along the way"). Q1, Q2, D3 and D6 are maintainer
+rulings; the rest is not yet approved. Process: `docs/bug_hunt/FIX.md` phases 3 to 9. Independent of item 216 (the `flat=False`
 opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out-plan.md`); R1 re-pins every
 `filters/inputs.py::_build_input_fields` citation against it.
 
@@ -12,9 +12,10 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
   (`sets_mixins.py::ActiveInputPermissionMixin._iter_active_related_branches`). So `shelves: {}` means "has some visible shelf", and
   `not: {shelves: {}}` means "has none". A root `filter: {}` means "no constraint". The same value means different
   things by position.
-- **spec-027 contradicts the code.** Its `apply_async` paragraph says a "present-but-empty nested branch ...
-  constrains nothing". The first 216 review confirmed the existential behavior over HTTP: `{shelves: {}}` returned
-  only the branch with a visible, in-scope shelf.
+- **The docs state today's meaning, which this plan replaces.** spec-027 Decision 8, the README and the GLOSSARY say a
+  present branch constrains whatever it holds, so `{shelves: {}}` keeps only the parents with a visible, in-scope
+  shelf. A live test pins it
+  (`examples/fakeshop/test_query/test_library_api.py::test_library_branches_present_empty_shelves_branch_still_constrains_over_http`).
 - **To-many existence has no clean spelling.**
   - "Has no visible shelf" is spelled `not: {shelves: {}}`.
   - "Every shelf matches" has no spelling at all.
@@ -68,25 +69,18 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 ### Q2 (RULED): `{}` constrains nothing, everywhere
 
 - An inner `{}` under a quantifier contributes no child predicate. The quantifier alone decides.
-- spec-027's contradictory sentence is rewritten in every home.
+- Every home that says a present branch constrains whatever it holds is rewritten, and its live pin with it.
 
-### D3: to-one relations, OPEN (my summary to the maintainer was imprecise here)
+### D3 (RULED): to-one relations keep the bare nested filter, with a parent-level null flag
 
-- The ruling said "to-one keeps the bare nested filter plus a yes/no null flag". A bare nested filter means the field
-  is typed as the target's shared input, so a null flag placed on it would land on the shared type: the root and a
-  name collision, the exact problem the wrapper avoids.
-- Options:
-  - **(a) A to-one wrapper** `ShelfRelationFilterInputType { is: P, isNot: P, isNull: Boolean }`. This is Prisma's
-    shape plus Django's `isnull`. It is a consistent pair with the to-many wrapper, but every to-one nested query
-    changes shape too.
-  - **(b) Bare nested stays, and the existence flag is a parent-level sibling** `<rel>IsNull: Boolean`
-    (`branchIsNull`). It reads like PostGraphile's `<rel>Exists` and Django's `branch__isnull`. It is a name on the
-    parent, so it can collide with a flat copy or own filter of that name; that collision is refused at build. Small
-    break: none for existing to-one queries.
-  - **(c) Bare nested stays, and explicit `branch: null` means "has no branch".** Spec-legal (null is distinct from
-    omitted), but clients and codegen often conflate the two. Not recommended.
-- **Recommended: (b).** Bare to-one has no quantifier ambiguity, since there is at most one row. Its "has some" is
-  `branch: {}`, which then constrains nothing, so "has some" must be spelled `branchIsNull: false`.
+- The nested field stays typed as the target's shared input, so existing to-one queries keep their shape.
+- Existence is a sibling on the parent's input, `<rel>IsNull: Boolean` (`branchIsNull`), read like Django's
+  `branch__isnull`. The flag is not on the target's input, where it would reach the root and collide with model fields.
+- `branch: {}` constrains nothing, so "has a branch" is spelled `branchIsNull: false`.
+- A set that already publishes a filter or flat copy of that name is refused at build, naming both.
+- A hidden or unadmitted related row counts as no row, as in every other branch, so the flag cannot reveal one.
+- Rejected: a to-one wrapper `{ is, isNot, isNull }`, which reshapes every nested to-one query; and an explicit
+  `branch: null` meaning "has no branch", since clients and code generators conflate null with omitted.
 - What counts as to-one: a declaration whose relation path has only forward FK or O2O hops. Any to-many hop (reverse
   FK, M2M, reverse O2O through a multi-segment `field_name` that fans out) makes it to-many. R1 pins this against
   `utils/relations.py::require_relation_path`.
@@ -112,9 +106,10 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 - The parent's `check_<rel>_permission` fires for any present operator, `none` and `every` included, and for a
   present empty wrapper. Presence stays the gate trigger, as today; R2 checks that against the active-branch rule.
 - The child's gates fire for the filters its predicate names.
-- Item 601 is unchanged.
-- **OPEN:** does an empty wrapper `shelves: {}` still fire the parent gate? Recommend yes. It is an attempted use of
-  the relation, and that keeps "present means gated".
+- A filter a `get_filters()` override adds fires its own-name gate and its `field_name` gate, under an operator too.
+- **RULED:** an empty wrapper `shelves: {}` still fires the parent gate. It is an attempted use of the relation, and
+  that keeps "present means gated".
+- `<rel>IsNull` fires the parent's `check_<rel>_permission` whenever it is present.
 
 ### D7: the child form contract, documented and not changed
 
@@ -153,7 +148,7 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 - **R1 (inputs):**
   - wrapper type naming and `NameConverter` interaction;
   - the to-one / to-many classification across multi-segment `field_name`;
-  - collision rules for D3 (b);
+  - collision rules for the D3 flag;
   - what introspection shows, a before-and-after SDL diff for fakeshop;
   - a census of every live and package test and doc example sending a nested to-many branch: the migration count.
 - **R2 (evaluation):**
@@ -201,7 +196,7 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 
 - This is the largest schema break the package has made. Every client nested query over to-many changes.
 - `every` with child form defaults (D7) is easy to misread. The docs need a worked example.
-- The D3 to-one shape is a one-way door, and so are the wrapper type names.
+- The D3 flag name is a one-way door, and so are the wrapper type names.
 
 <!-- LINK DEFINITIONS -->
 

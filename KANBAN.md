@@ -1,6 +1,6 @@
 # django-strawberry-framework Kanban
 
-Last refreshed: 2026-12-23
+Last refreshed: 2026-12-24
 
 This board summarizes what is shipped, what has recently landed, and what remains to finish based on the current code, tests, docs, and release-readiness notes. It is intentionally written as a project-management view: each card has a status, priority, scope, and a practical definition of done.
 
@@ -29,12 +29,12 @@ A five-point T-shirt estimate of build effort — a planning estimate, not a com
 
 ## Progress to 1.0.0
 
-**65.4% complete** toward `1.0.0` - 51 of 78 cards done (63.3% size-weighted). Across all non-backlog cards (incl. post-`1.0.0`), 51 of 79 (64.6%, 62.4% size-weighted). Past the 50% mark. Backlog excluded; size-weighted by relative size (XS=1 .. XL=5).
+**64.6% complete** toward `1.0.0` - 51 of 79 cards done (62.4% size-weighted). Across all non-backlog cards (incl. post-`1.0.0`), 51 of 80 (63.8%, 61.4% size-weighted). Past the 50% mark. Backlog excluded; size-weighted by relative size (XS=1 .. XL=5).
 
 | Milestone | Cards done | Size-weighted |
 | --- | --- | --- |
 | Alpha (pre-0.1.0) | 51/62 (82.3%) | 80.3% |
-| Beta (pre-1.0.0) | 0/15 (0.0%) | 0.0% |
+| Beta (pre-1.0.0) | 0/16 (0.0%) | 0.0% |
 | Stable (post-1.0.0) | 0/2 (0.0%) | 0.0% |
 
 ## Card index
@@ -71,6 +71,7 @@ Every card on the board, in board order. Links jump to the card.
 | [`TODO-BETA-074-0.1.8`](#adversarial_non_live_test_suite) | Adversarial non-live test suite | To Do - Beta (1.0.0) |
 | [`TODO-STABLE-075-1.0.0`](#stable_release_api_freeze_cleanup_verification_beta_stable) | Stable release (API freeze, cleanup, verification, beta → stable) | To Do - Beta (1.0.0) |
 | [`TODO-STABLE-076-1.1.0`](#dynamic_schemas_from_datatype_specs_synthetic_unmanaged_models) | Dynamic schemas from dataType specs (synthetic unmanaged models) | To Do - Beta (1.0.0) |
+| [`TODO-BETA-082-0.1.6`](#optimizer_planned_nodeid_and_nodesids_roots) | Optimizer-planned `node(id:)` and `nodes(ids:)` roots | To Do - Beta (1.0.0) |
 | [`DONE-051-0.0.15`](#generated_input_field_names_follow_the_schema_naming_config_auto_camel_case_nameconverter) | Generated input field names follow the schema naming config (`auto_camel_case`, `NameConverter`) | Done |
 | [`DONE-050-0.0.15`](#djangolistfield_argument_surface_offset_limit_and_orderby) | `DjangoListField` argument surface: `offset` / `limit` and `orderBy` | Done |
 | [`DONE-049-0.0.14`](#dependency_and_ci_hardening_refresh_django_locks_add_audit_automation_least_privilege_ci) | Dependency and CI hardening: refresh Django locks, add audit automation, least-privilege CI | Done |
@@ -1969,6 +1970,61 @@ Created 2026-08-29 from the DIV-033 discussion. Post-1.0 greenfield: neither gra
 
 - Dependency: Spec field entries resolve through the registry; the registry's callable-converter shape must be settled first. -> `TODO-ALPHA-056-0.0.16` - Pluggable field-conversion registry
 - Related: Same DIV-033 discussion; a geo-bearing external table would exercise both cards. -> `BACKLOG-STABLE-078-1.1.0` - GIS / GeoDjango field-type support (geo scalars)
+
+<a id="optimizer_planned_nodeid_and_nodesids_roots"></a>
+### [TODO-BETA-082-0.1.6 - Optimizer-planned `node(id:)` and `nodes(ids:)` roots](KANBAN.html#optimizer_planned_nodeid_and_nodesids_roots)
+
+- Priority: High
+- Parity: 🍓 strawberry-graphql-django (Required)
+- Status: To Do
+- Relative size: L
+- Labels: `optimizer`, `performance`, `query-planning`, `relay`
+
+#### Predicted files
+
+- [`django_strawberry_framework/optimizer/extension.py`](django_strawberry_framework/optimizer/extension.py)
+- [`django_strawberry_framework/optimizer/selections.py`](django_strawberry_framework/optimizer/selections.py)
+- [`django_strawberry_framework/optimizer/walker.py`](django_strawberry_framework/optimizer/walker.py)
+- [`django_strawberry_framework/relay.py`](django_strawberry_framework/relay.py)
+- [`django_strawberry_framework/types/relay.py`](django_strawberry_framework/types/relay.py)
+
+#### Planning note
+
+The root refetch fields return model rows the optimizer never plans, so every nested relation under them loads once per parent. This card plans them the way a root list is planned, in every spelling, so no refetch shape stays unplanned.
+
+#### Scope
+
+- The typed roots, `DjangoNodeField(T)` and `DjangoNodesField(T)`: plan the refetch queryset through `django_strawberry_framework/optimizer/extension.py::apply_connection_optimization` and its async twin, the seam `django_strawberry_framework/mutations/resolvers.py::refetch_optimized` uses, instead of returning unplanned rows from `django_strawberry_framework/types/relay.py::_resolve_nodes_default` and `django_strawberry_framework/types/relay.py::_resolve_nodes_async`.
+- The bare `relay.Node` roots (`DjangoNodeField()` / `DjangoNodesField()`): plan each concrete type's batch from the fragments that apply to it. This needs the fragment type-condition narrowing that `docs/SPECS/spec-035-optimizer_hardening-0_0_10.md` Decisions 6 and 7 designed and deferred to the `BACKLOG.md` card `polymorphic_interface_connections`; the narrowing lands here and that card consumes it.
+- The typed and bare forms ship together: a refetch must not change its query count with the spelling of its field.
+
+#### Definition of done
+
+- [ ] A nested relation under `node(id:)` or `nodes(ids:)` costs the same statements as under a root list of the same type, on the sync and async paths, for forward, reverse and many-to-many relations and nested connections.
+- [ ] Under `strictness="raise"` a node refetch selecting nested relations raises no unplanned N+1 error.
+- [ ] Visibility, input order, duplicate ids, `null` for a missing or hidden row and the GlobalID error contract are unchanged.
+- [ ] A consumer `resolve_node` or `resolve_nodes` override keeps its rows and its queryset, and is planned only when it returns an unevaluated queryset.
+- [ ] A sibling type's fragment contributes nothing to another type's plan, and two types in one `nodes(ids:)` call each get their own plan.
+- [ ] Live tests in `examples/fakeshop/test_query/` pin the statement counts; the GLOSSARY, `docs/README.md` and spec-015 sentences saying a refetch receives no plan are replaced.
+
+#### Files likely touched
+
+- `django_strawberry_framework/types/relay.py`, `django_strawberry_framework/relay.py`
+- `django_strawberry_framework/optimizer/extension.py`, `django_strawberry_framework/optimizer/selections.py`, `django_strawberry_framework/optimizer/walker.py`
+- `examples/fakeshop/test_query/`, `tests/optimizer/`
+
+#### Verified in upstream
+
+- `strawberry_django/relay/utils.py::resolve_model_nodes` passes the refetch queryset to the running optimizer extension's `optimize` before it is evaluated; `strawberry_django/relay/utils.py::resolve_model_node` reaches the same path.
+
+#### Why it matters
+
+- `GOAL.md`'s `astronomy` schema pairs [`DjangoNodeField`](docs/GLOSSARY.md#djangonodefield) roots with N+1-safe planning across every nested selection. A refetch of five books selecting `loans` takes 6 statements where the root list takes 2, and selecting the forward `shelf` takes 11 where the root list takes 2.
+
+#### Card references
+
+- Related: Splits structural plans from request bindings; the refetch plan follows whichever shape is on main when this card starts. -> `TODO-BETA-070-0.1.6` - Structural optimization templates and nested sidecar batching
+- Related: Holds the deferred fragment-narrowing design this card implements. -> `DONE-035-0.0.10` - Optimizer robustness hardening (upstream-comparison guards)
 
 ## Done
 

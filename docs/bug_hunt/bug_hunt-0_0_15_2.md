@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 695 done, 5 to do. The CHANGELOG entries filed here moved to
+Progress: 698 done, 2 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4347,74 +4347,27 @@ Progress: 695 done, 5 to do. The CHANGELOG entries filed here moved to
   it is given. The README and GLOSSARY name the per-parent reads that do not narrow the result again, where a hook
   that starts over from `Model.objects` shows every parent the same rows; a probe confirmed each one, sync and async.
   No CHANGELOG entry (docs only)
+- [x] 1045. ruled by the maintainer: `typos` and `zizmor` stay in the dev dependency group, and this entry records the
+  consent AGENTS asks for. No CHANGELOG entry (dev tooling)
+- [x] 327. ruled by the maintainer: a board card, not a hunt fix. `TODO-BETA-082-0.1.6` ("Optimizer-planned `node(id:)`
+  and `nodes(ids:)` roots") plans the typed and the bare roots together and takes over the fragment narrowing the bare
+  form needs. The GLOSSARY keeps stating the limit until it ships
+- [x] 114. ruled by the maintainer: dropped. The rewrite changes only which rejection a request past the deadline gets,
+  no spec states an order for those rejections, and both open design decisions go with it
 
 ## To do: found along the way
 
-- [ ] 1045. Decide: `typos` and `zizmor` joined the dev dependency group with lock entries (`dbd1c83a`, `7e055555`);
-  AGENTS allows a new dependency only with your consent, and no commit records it. Keep both, or remove them?
-- [ ] 729. Decide: the to-one shape for the relation-quantifier contract change. The ruled part: `{}` constrains nothing
-  everywhere and a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every` wrapper (Prisma's shape),
-  which retires spec-027's contradictory `apply_async` sentence (a present nested branch is active whatever its inner
-  value, `sets_mixins.py::ActiveInputPermissionMixin._iter_active_related_branches`, so `{shelves: {}}` keeps only the
-  parents with a visible, admitted shelf today). Once `{}` constrains nothing, a bare to-one `branch: {}` loses its only
-  nested "has a branch" spelling, so the to-one input changes too, and the plan (`docs/relation-quantifiers-plan.md` D3)
-  leaves it open: (a) a to-one wrapper `{is, isNot, isNull}`, which reshapes every nested to-one query; (b) the bare
-  nested input stays plus a parent-level `<rel>IsNull: Boolean` sibling, refused at build where it collides with a flat
-  copy or own filter of that name (recommended there); or (c) an explicit `branch: null` meaning "has no branch". The
-  names are a one-way door no rule settles. Also open there: does an empty wrapper `shelves: {}` still fire the parent's
-  `check_<rel>_permission` (D6, recommended yes). The plan is still v1 and unreviewed; item 216 has landed (`5254a2b2`),
-  so it no longer gates this. (Found planning 216) (regraded 2026-12-05)
-- [ ] 601. Decide whether a filter a `get_filters()` override adds (undeclared, so absent from
-  `declared_filters`) gates on its own name (`check_<name>_permission`) like a declared filter, or on its
-  `field_name` as it does now (`filters/inputs.py::leaf_gate_path`; pinned by
-  `tests/filters/test_sets.py::test_a_filter_a_get_filters_override_adds_is_gated_on_its_field_name`): moving
-  a declaration into an override silently swaps `check_extra_permission` for `check_topic_permission`. Found
-  researching 599
-- [ ] 327. Design call: should `node(id:)` / `nodes(ids:)` roots be optimizer-planned, in this hunt or as a card?
-  `types/relay.py::_resolve_nodes_default` and `_resolve_nodes_async` (a single id is a batch of one;
-  `_resolve_node_default` is gone since `42f45832`) return model rows the optimizer never plans
-  (`optimizer/extension.py::DjangoOptimizerExtension._optimize` passes a non-`QuerySet` through), so every nested
-  relation lazy-loads per parent: `nodes(ids: [5 books]) { ... on BookType { loans { id } } }` is 6 statements against 2
-  under `allLibraryBooks` (a forward `shelf` 11 against 2; two books give 2 loan statements, pinned by
-  `examples/fakeshop/test_query/test_library_api.py::_LOAN_QUERYSET_METHOD_HOOK_CASES` `nested-list`), the root SELECT
-  is unprojected, the async path is the same, and under `strictness="raise"` every nested relation raises `Unplanned
-  N+1: <field>`, one parent included. Documented as a limit (spec-015 "not wired ... the seam stays open", GLOSSARY "a
-  single-node refetch receives no optimizer plan"), and no card owns it, while GOAL.md's `astronomy` paragraph pairs
-  `DjangoNodeField` roots with "N+1-safe planning across every nested selection, with `strictness="raise"`". Fix shape:
-  plan through `optimizer/extension.py::apply_connection_optimization` / `_async` (the seam
-  `mutations/resolvers.py::refetch_optimized` uses). The typed `DjangoNodeField(T)` / `DjangoNodesField(T)` roots need
-  about 70-120 source lines; the bare `relay.Node` form needs the per-type fragment narrowing (`optimizer/selections.py`
-  G3) that spec-035 Decisions 6/7 defer to BACKLOG `polymorphic_interface_connections`, about 400-800 lines across three
-  test trees in all. AGENTS rule 5 bars landing the typed form alone ahead of the bare one. Row 353
-  (`relay.py::_stamp_nodes` / `_stamp_node_type`) has landed. Fact-found at `116b57f6` (regraded 2026-12-05)
-- [ ] 114. Request-rejection precedence: is the admission-seam rewrite still wanted? It changes only which rejection a
-  request past the deadline gets (item 113: `FILTER_INVALID` instead of the deadline rejection), touches about 31 files,
-  and D-A / D-B below were never ratified. The design (approved 2026-10-08, all 7 decisions;
-  `.work/evidence/spec-i114-admission/admission-design.md`, which also holds the wire-change table and the CHANGELOG text):
-  - One order: P0 document admission, P1 field-argument errors, P2 the deadline, P3 the consumer pipeline, P4 slice and database.
-    One seam: a new `admission.py` (`admit_connection_page`, `admit_list_page`, `admit_node_refetch`); connections enter it
-    through a package `DjangoConnectionExtension(ConnectionExtension)` built with `strawberry.field(extensions=...)`, replacing
-    both `relay.connection(` calls (`connection.py`, `types/finalizer.py`). Node fields decode the id before the deadline;
-    `first` + `last` keeps `PaginationArgumentError` and its message. Doc home: spec-047 Decision 14, a glossary entry
-    "Request rejection precedence", one AGENTS.md line.
-  - Draft: `refs/scratch/admission-wip` (`970d054a`), unfinished and never run, cut before many landings; its glossary,
-    KANBAN and constants may be half-regenerated. Still to write: `examples/fakeshop/test_query/test_admission_api.py`,
-    `tests/test_admission.py`, failability (swap P1 and P2; move admission after `next_`).
-  - Watch: reproduce everything `relay.connection()` sets up beyond the extension; never leak the admitted page across parents
-    or concurrent async fields; `bounded_rows` / `bounded_rows_async` are public and keep their deadline check; the keyset
-    cursor's shape and signature are P1 while the column-fingerprint match stays at the seek; the walker's plan-time catch in
-    `optimizer/nested_planner.py`.
-  - Text this changes: `8d4f66bd` documents `get_queryset`, `check_*_permission` and consumer `FilterSet` / `OrderSet`
-    running before the deadline (connections, `DjangoListField`, the many-side re-check) as trusted application code. Under
-    strictness `"raise"` past the deadline a forward FK / OneToOne hop reports the deadline while a many-side hop reports the
-    N+1 error (`_check_n1` runs before `bounded_rows`). A generated mutation's transaction opens before the write pipeline's
-    check (an audited exclusion in `8d4f66bd`).
-  - Open: decision D-A (a deferred pending-source marker instead of the approved `DjangoConnectionExtension` subclass) was
-    never ratified and D-B (the keyset rejection class) never chosen; this item's seam text follows the answer. The verified
-    31-file implementation of the marker design is on no commit or ref and was not found in scratch; recover or re-create it.
-    Also: it adds a second deadline read per parent (about 270 ns on many-side relations, unmeasured); writes check the
-    deadline before `coerce_lookup_id`, and this item never names writes; nested resolvers call
-    `getattr(root, accessor).all()` before admission, so consumer manager code runs ahead of P1 / P2.
+- [ ] 601. Fire both permission checks for a filter a `get_filters()` override adds: its own name's
+  (`check_<name>_permission`, as a declared filter's) and its `field_name`'s, the only one that fires now
+  (`filters/inputs.py::leaf_gate_path`). Ruled by the maintainer. Moving a declaration into an override silently swaps
+  `check_extra_permission` for `check_topic_permission` today. Found researching 599
+  - In progress (Claude, five rulings): FIX phase 6 (clone `fix-i601-override-gates`).
+- [ ] 729. Build the relation-quantifier contract change (`docs/relation-quantifiers-plan.md`, v2, unreviewed). Ruled:
+  `{}` constrains nothing everywhere; a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every`
+  wrapper (Prisma's shape); a to-one keeps its bare nested input and gains a parent-level `<rel>IsNull: Boolean`
+  sibling, refused at build where it collides with a flat copy or own filter of that name; an empty wrapper still fires
+  the parent's `check_<rel>_permission`. Today a present branch constrains whatever it holds, which the README, the
+  GLOSSARY and spec-027 state and item 85 pins. Next: the adversarial review of the plan
 
 <!-- LINK DEFINITIONS -->
 
