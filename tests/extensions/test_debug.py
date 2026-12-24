@@ -1098,7 +1098,7 @@ def test_a_failing_query_log_drain_degrades_to_the_rows_serialized_so_far(
     """
 
     class _ExplodingQueryLog:
-        def __iter__(self) -> NoReturn:
+        def __len__(self) -> NoReturn:
             raise RuntimeError("query log read failed")
 
     good_log: list[dict[str, str]] = []
@@ -1323,31 +1323,6 @@ def test_acknowledged_factory_restores_the_cursor_bracket_and_logs_no_warning(
 
 
 # ---------------------------------------------------------------------------
-# spec-048 Decision 6 - the payload caps, exercised directly against the pure
-# ``_apply_payload_caps``: arithmetic this precise cannot be provoked through a
-# real operation, so the live tier owns the wiring proof and these rows own the
-# cut points, the tail drops, and the shared budget's stop rule.
-# ---------------------------------------------------------------------------
-
-
-def _sql_row(sql: str) -> _DebugSQLRow:
-    """Build a wire-shaped SQL row whose ONLY string cost is ``sql`` (empty vendor/alias)."""
-    return {
-        "vendor": "",
-        "alias": "",
-        "sql": sql,
-        "duration": 0.001,
-        "isSlow": False,
-        "isSelect": True,
-    }
-
-
-def _exception_row(message: str, stack: str = "") -> _DebugExceptionRow:
-    """Build a wire-shaped exception row whose string cost is ``message`` plus ``stack``."""
-    return {"excType": "", "message": message, "stack": stack}
-
-
-# ---------------------------------------------------------------------------
 # Scenario 22 - the streaming seam (``Schema.stream``, the seam the package's
 # ``graphql-transport-ws`` consumer calls for every operation type). The engine
 # reads the extension results INSIDE the still-open operation context there, so
@@ -1457,6 +1432,31 @@ async def test_streaming_fail_closed_gate_withholds_and_warns(
     ]
     assert len(warnings) == 1
     assert "allow_unsafe_production" in warnings[0].getMessage()
+
+
+# ---------------------------------------------------------------------------
+# spec-048 Decision 6 - the payload caps, exercised directly against the pure
+# ``_apply_payload_caps``: arithmetic this precise cannot be provoked through a
+# real operation, so the live tier owns the wiring proof and these rows own the
+# cut points, the tail drops, and the shared budget's stop rule.
+# ---------------------------------------------------------------------------
+
+
+def _sql_row(sql: str) -> _DebugSQLRow:
+    """Build a wire-shaped SQL row whose ONLY string cost is ``sql`` (empty vendor/alias)."""
+    return {
+        "vendor": "",
+        "alias": "",
+        "sql": sql,
+        "duration": 0.001,
+        "isSlow": False,
+        "isSelect": True,
+    }
+
+
+def _exception_row(message: str, stack: str = "") -> _DebugExceptionRow:
+    """Build a wire-shaped exception row whose string cost is ``message`` plus ``stack``."""
+    return {"excType": "", "message": message, "stack": stack}
 
 
 def test_caps_leave_an_empty_payload_with_both_lists_present() -> None:
