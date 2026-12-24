@@ -89,9 +89,8 @@ if os.environ.get("FAKESHOP_SHARDED") != "1":
     )
 
 # Below this line, FAKESHOP_SHARDED=1 is set and ``shard_b`` is in DATABASES.
-# These imports run only after the skip check passes - otherwise
-# ``from apps.library import models`` would crash in single-DB mode where
-# ``shard_b`` is not registered in DATABASES.
+# Nothing below it runs in single-DB mode, where ``shard_b`` is not registered in
+# DATABASES.
 
 import strawberry
 from apps.library import models

@@ -3068,7 +3068,7 @@ blocked on `DONE-030-0.0.9` ([`DjangoConnectionField`](docs/GLOSSARY.md#djangoco
 
 #### Decision
 
-- ~~`GlobalID` mapping decision~~ — Strawberry-supplied `id: ID!` from the Relay interface replaces the synthesized `id: int!`; Django primary key remains projected as a connector column for the optimizer (Decision 2 of [`docs/SPECS/spec-015-relay_interfaces-0_0_5.md`][spec-015]).
+- ~~`GlobalID` mapping decision~~ — Strawberry-supplied `id: ID!` from the Relay interface replaces the synthesized `id: Int!`; Django primary key remains projected as a connector column for the optimizer (Decision 2 of [`docs/SPECS/spec-015-relay_interfaces-0_0_5.md`][spec-015]).
 - Non-Strawberry-interface classes in [`Meta.interfaces`](docs/GLOSSARY.md#metainterfaces) → rejected at validation with the offending class name.
 
 #### Card references
@@ -3600,7 +3600,7 @@ planned; three independent slices that ship in any order. Card body counts as co
 
 - [`Meta.interfaces`](docs/GLOSSARY.md#metainterfaces) accepted end-to-end for any Strawberry interface.
 - Three Relay node resolvers installed when `relay.Node` is declared (Strawberry's own `resolve_id`, the package's `resolve_id_attr` and `resolve_nodes`), with `resolve_node` left as Strawberry's, which delegates to `resolve_nodes`; consumer-declared overrides are preserved via Strawberry's `__func__` identity test.
-- Automatic synthesized `id: int!` suppression when `relay.Node` is in `Meta.interfaces`; the Relay-supplied `id: ID!` is used instead.
+- Automatic synthesized `id: Int!` suppression when `relay.Node` is in `Meta.interfaces`; the Relay-supplied `id: ID!` is used instead.
 - `is_type_of` injection is unconditional for every [`DjangoType`](docs/GLOSSARY.md#djangotype) (Relay-declared or not); consumer-declared `is_type_of` is preserved.
 - Models whose primary key is a Django 5.2+ `CompositePrimaryKey` raise [`ConfigurationError`](docs/GLOSSARY.md#configurationerror) at finalization; declare an explicit `id: relay.NodeID[...]` annotation or remove `relay.Node` from `Meta.interfaces` to remediate.
 - Both sync and async paths for `_resolve_nodes_default`, which Strawberry's own `resolve_node` reaches for a single id; async `get_queryset` hooks are awaited on the async branch and rejected with [`SyncMisuseError`](docs/GLOSSARY.md#syncmisuseerror) (a `ConfigurationError`) on the sync branch.

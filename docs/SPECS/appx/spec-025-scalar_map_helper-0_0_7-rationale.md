@@ -35,7 +35,7 @@ Spec text: [Decision 2][spec-025-d2].
 
 - **`django_strawberry_framework/config.py` (new module).** Rejected: ambiguity with [`conf.py`][conf]; two modules differing by two letters invite consumer error.
 - **`django_strawberry_framework/__init__.py` only.** Rejected: `__init__.py` is the public-surface manifest (re-exports and `__all__`); the body belongs next to the scalar it composes.
-- **`django_strawberry_framework/schema.py` (new module).** Rejected: the name collides conceptually with `strawberry.Schema` and suggests the helper does more than build a `StrawberryConfig`.
+- **`django_strawberry_framework/schema.py`.** Rejected: that module holds the schema class (`DjangoSchema`), and the helper builds only a `StrawberryConfig`.
 - **`strawberry_config(extra_scalar_map=None)` only — no `**config_kwargs`.** Rejected: consumers tuning `auto_camel_case` or `relay_max_results` would have no supported composition path, because `extra_scalar_map=` exists only on the helper and `_PACKAGE_SCALAR_MAP` is private.
 - **A public `PACKAGE_SCALAR_MAP` re-export.** Rejected: two parallel public composition paths, the [Decision 4](#decision-4--conflict-resolution-for-extra_scalar_map-collisions) collision policy pushed onto consumers, and a wider public surface for an audience the passthrough already serves.
 - **`strawberry_config(*, scalar_map=None)`.** Rejected: a bare `scalar_map=` implies "replaces the package defaults"; `extra_scalar_map=` states merge-not-replace, and reusing the name the helper rejects inside `**config_kwargs` would be doubly confusing.
@@ -67,7 +67,7 @@ Spec text: [Decision 4][spec-025-d4].
 - The collision is a consumer-input mistake at helper-call time, not a `DjangoType`-creation or finalization error. `ValueError` is the standard library's "unsuitable argument" exception; [`ConfigurationError`][glossary-configurationerror] signals type-creation / finalization problems, so using it here would blur what that class means.
 - Silently overriding the package default would let a consumer re-register `BigInt` to a different definition (e.g. one serializing as a JSON integer), breaking the wire-format contract [`docs/SPECS/spec-017-deferred_scalars-0_0_6.md`][spec-017] Decision 1 pins — doing what the consumer typed while breaking a contract they did not know they were touching.
 - Override-with-warning still builds a schema with possibly broken semantics, and the warning is easy to miss. A hard error catches the mistake before schema construction starts.
-- The message names the offending keys and the supported recourse (register the consumer scalar under a different `NewType` / class), so the fix is in the error itself.
+- The message names the redeclared package scalars and the supported recourse (register the consumer scalar under a different `NewType` / class), so the fix is in the error itself.
 
 ### Alternatives considered (and rejected)
 

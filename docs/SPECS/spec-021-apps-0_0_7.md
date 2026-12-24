@@ -30,7 +30,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Flat module `django_strawberry_framework/apps.py` (placement: see [Decision 1](#decision-1--module-location--public-export)) housing `DjangoStrawberryFrameworkConfig`.
   - [ ] `DjangoStrawberryFrameworkConfig(AppConfig)` declares exactly **two class-level behavioral attributes** plus **two docstrings** (documentation, not class state, and exempt from the negative-shape set accordingly):
     - `name = "django_strawberry_framework"` — Django app-label source; matches the package directory name so `django.apps.apps.get_app_config(...)` resolves through the same string consumers type into `INSTALLED_APPS`.
-    - `verbose_name: "StrOrPromise" = "Django Strawberry Framework"` — display name in the Django admin's app listing; matches the `README.md` title. The annotation is `AppConfig.verbose_name`'s own type (`django_stubs_ext.StrOrPromise`, imported under `TYPE_CHECKING` only), so the declaration does not narrow the mutable base attribute covariantly.
+    - `verbose_name: "StrOrPromise" = "Django Strawberry Framework"` — display name in the Django admin's app listing; matches the name in the `README.md` title. The annotation is `AppConfig.verbose_name`'s own type (`django_stubs_ext.StrOrPromise`, imported under `TYPE_CHECKING` only), so the declaration does not narrow the mutable base attribute covariantly.
     - module docstring (one line) — `"""Django ``AppConfig`` - registers the package and applies its Strawberry patches at app load."""`. **Required by ruff's `D100` rule** (`"D"` is in `pyproject.toml`'s `[tool.ruff.lint] select`, `D100` is not ignored, and `pyproject.toml #"[tool.ruff.lint.per-file-ignores]"` does not exempt `django_strawberry_framework/apps.py`). Do NOT suppress with `# noqa: D100` — the docstring IS the root-cause fix per [`AGENTS.md`][agents] #"Always give the root-cause fix even when slower".
     - class docstring (one line) — `"""Register django-strawberry-framework with Django's app loader."""`. **Required by ruff's `D101` rule** (symmetric with `D100`). Do NOT suppress with `# noqa: D101`.
   - [ ] `ready()` (decorated `@override` from `typing_extensions`) dispatches the package's upstream-patch applier and nothing else (per [Decision 4](#decision-4--ready-applies-the-upstream-patches)). The import is function-local; the body is one `apply()` call (`strawberry`), self-gated on `APPLY_UPSTREAM_PATCHES`.
@@ -182,7 +182,7 @@ This is the path `tests/test_apps.py` uses to drive `ready()` deterministically,
 The class declares exactly **two class-level behavioral attributes**, plus the `ready()` override of [Decision 4](#decision-4--ready-applies-the-upstream-patches); the module and class docstrings are documentation and are exempt from the negative-shape set:
 
 - `name = "django_strawberry_framework"` — matches the package directory, the `INSTALLED_APPS` entry consumers type, and the entry in `examples/fakeshop/config/settings.py::INSTALLED_APPS`.
-- `verbose_name: "StrOrPromise" = "Django Strawberry Framework"` — Title Case with spaces; matches the `README.md` H1. Diverges from strawberry-django's `"Strawberry django"` because the package's consumer-facing prose uses Title Case; the test plan pins the value.
+- `verbose_name: "StrOrPromise" = "Django Strawberry Framework"` — Title Case with spaces; matches the name in the `README.md` H1. Diverges from strawberry-django's `"Strawberry django"` because the package's consumer-facing prose uses Title Case; the test plan pins the value.
 
 Documentation (gate-forced, not behavioral): the module docstring (`D100`) and the class docstring `"""Register django-strawberry-framework with Django's app loader."""` (`D101`). Both diverge from strawberry-django's `apps.py`, which has neither, because this repo's pydocstyle gate is stricter.
 
@@ -384,4 +384,4 @@ The card is complete when all of the following are true:
 <!-- .venv/ -->
 
 <!-- External -->
-[apps]: ~/projects/strawberry-django-main/strawberry_django/apps.py
+[apps]: https://github.com/strawberry-graphql/strawberry-django/blob/main/strawberry_django/apps.py

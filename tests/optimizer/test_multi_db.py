@@ -10,7 +10,7 @@ FK-id elision, so it does not need a ``router.db_for_read`` mock.
   Child.objects.using("shard_b").all()))`` round-trips through plan
   construction with the inner queryset's ``_db`` intact. Pins Decision 3's
   consumer-``Prefetch`` axis - generated child querysets are intentionally
-  NOT in scope per Decision 2.
+  NOT in scope per Decision 3.
 
 Decision 3's explicit-alias axis (``.using(alias)`` ``_db`` preservation through
 ``OptimizationPlan.apply``) is verified transitively by the live

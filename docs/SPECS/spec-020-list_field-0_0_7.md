@@ -291,7 +291,7 @@ The factory function captures `target_type` via closure and builds a wrapped res
 
 ```python path=null start=null
 # django_strawberry_framework/list_field.py
-def DjangoListField(  # noqa: N802  # PascalCase for graphene-django parity.
+def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     target_type, *, resolver=None, description=None, deprecation_reason=None,
     directives=(), max_rows=None, trusted_max_rows=False,
 ):
@@ -314,7 +314,7 @@ def DjangoListField(  # noqa: N802  # PascalCase for graphene-django parity.
         #   prepared_resolver_source(source, node_type, async_guard=reject_awaitable_sync_source).
         # A QuerySet source runs the queryset pipeline; any other iterable is windowed
         # by resource_policy.py::_windowed_rows and passes through otherwise unchanged.
-        wrapped = _async_wrap() if is_async_callable(user_resolver) else _sync_wrap()
+        wrapped = _async_wrap(user_resolver) if is_async_callable(user_resolver) else _sync_wrap()
     del wrapped.__annotations__["return"]
     field = strawberry.field(
         resolver=wrapped,

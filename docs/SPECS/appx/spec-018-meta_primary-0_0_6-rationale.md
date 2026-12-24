@@ -16,7 +16,6 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 
 - **The flip guard is symmetric.** A guard catching only `primary=False -> primary=True` on re-register would let a type stored as primary be re-registered with `primary=False` silently, contradicting the same contract from the other side. `requested != stored` covers both directions, and each direction has its own test.
 - **The duplicate-primary message names the model.** Once one model can carry several `DjangoType`s, an error naming only the two classes leaves a reader guessing which model the collision is about.
-
 - **Refuse first, then store.** The caller needs `register` to either fully succeed or leave the registry untouched. Running every refusal before anything is stored gives both with no restore step; a rollback would have to undo only what its own call added, since a re-registration of an already-stored definition is a no-op.
 
 ## Decision 4 — `registry.get` semantics

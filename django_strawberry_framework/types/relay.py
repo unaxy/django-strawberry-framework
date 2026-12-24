@@ -7,9 +7,9 @@ helpers split by lifecycle phase:
 
 - Class-creation time (``__init_subclass__``): ``install_is_type_of``.
   Discriminator: ``cls.__dict__`` membership.
-- Annotation synthesis time (``_build_annotations``): the
-  ``relay.Node in interfaces`` tuple-membership check (in
-  ``types/base.py``).
+- Annotation synthesis time (``_build_annotations``):
+  ``types/base.py::_is_relay_shaped``, over the class and its validated
+  ``Meta.interfaces``.
 - Finalization Phase 2.5 (``finalize_django_types()``): ``apply_interfaces``,
   ``_check_composite_pk_for_relay_node``, ``install_relay_node_resolvers``,
   ``install_globalid_typename_resolver``. ``install_relay_node_resolvers`` uses
@@ -97,9 +97,9 @@ def implements_relay_node(type_cls: type[DjangoType]) -> TypeGuard[type[_RelayDj
 
     Used by ``finalize_django_types()`` Phase 2.5 (after ``__bases__``
     mutation) to decide whether to run the composite-pk gate and the
-    ``resolve_*`` installs. Distinct from the tuple-membership
-    check (``relay.Node in interfaces`` at ``types/base.py``), which
-    runs pre-base-injection at collection time against the validated
+    ``resolve_*`` installs. Distinct from
+    ``types/base.py::_is_relay_shaped``, which runs pre-base-injection at
+    collection time, against the class and its validated
     ``Meta.interfaces`` tuple.
     """
     return issubclass(type_cls, relay.Node)

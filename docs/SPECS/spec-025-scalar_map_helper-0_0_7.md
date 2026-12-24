@@ -130,7 +130,7 @@ schema = strawberry.Schema(
 )
 ```
 
-The factory merges `extra_scalar_map` over the package's defaults. A key already in `_PACKAGE_SCALAR_MAP` raises `ValueError` naming the colliding keys and the recourse (register the consumer scalar under a different `NewType` / class) — see [Decision 4](#decision-4--conflict-resolution-for-extra_scalar_map-collisions).
+The factory merges `extra_scalar_map` over the package's defaults. A key already in `_PACKAGE_SCALAR_MAP` raises `ValueError` naming the package scalars it redeclares and the recourse (register the consumer scalar under a different `NewType` / class) — see [Decision 4](#decision-4--conflict-resolution-for-extra_scalar_map-collisions).
 
 ### Composing with custom `StrawberryConfig` options
 

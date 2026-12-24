@@ -1942,7 +1942,7 @@ def _build_annotations(
     validated specs from the ``_ValidatedMeta`` snapshot) so this function
     does not need ``meta``.
 
-    When ``relay.Node`` appears in ``interfaces``, the synthesized scalar
+    When the type is Relay-shaped (``_is_relay_shaped``), the synthesized scalar
     annotation of the column holding the row's primary key
     (``_is_suppressed_relay_pk``) is dropped from the returned dict so
     Strawberry's interface-supplied ``id: ID!`` is not shadowed by a
@@ -1964,10 +1964,10 @@ def _build_annotations(
             ``StrawberryField`` assignment is owned by the consumer. The
             synthesized annotation is skipped for these names so consumer
             overrides survive collection.
-        interfaces: The validated ``Meta.interfaces`` tuple. When
-            ``relay.Node`` is among them, the primary-key column's
-            synthesized scalar annotation is suppressed so Strawberry's
-            interface-supplied ``id: ID!`` is not shadowed.
+        interfaces: The validated ``Meta.interfaces`` tuple. When an entry
+            or ``cls`` itself is a ``relay.Node`` subclass, the primary-key
+            column's synthesized scalar annotation is suppressed so
+            Strawberry's interface-supplied ``id: ID!`` is not shadowed.
         nullable_overrides: Normalized ``Meta.nullable_overrides`` frozenset.
             A selected non-relation field named here is forced nullable
             (``force_nullable=True`` into ``convert_field_output``) regardless of
