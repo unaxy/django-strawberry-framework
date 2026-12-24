@@ -849,7 +849,7 @@ A cache-keyed counter is a floor, not a ceiling: it resets on eviction and count
 
 ### Response debug extension
 
-`DjangoDebugExtension` captures an operation's SQL and raised resolver exceptions into `extensions.debug`. SQL capture needs synchronous execution: under async execution (`AsyncDjangoGraphQLView`, the WebSocket consumer) ORM work runs on worker threads' own connections, so the `sql` list is normally empty. Pass the **class**, not an instance, so Strawberry constructs a fresh one per operation and its capture state stays operation-local:
+`DjangoDebugExtension` captures an operation's SQL and raised execution exceptions into `extensions.debug`. SQL capture needs synchronous execution: under async execution (`AsyncDjangoGraphQLView`, the WebSocket consumer) ORM work runs on worker threads' own connections, so the `sql` list is normally empty. Pass the **class**, not an instance, so Strawberry constructs a fresh one per operation and its capture state stays operation-local:
 
 ```python
 from django_strawberry_framework import DjangoSchema, strawberry_config

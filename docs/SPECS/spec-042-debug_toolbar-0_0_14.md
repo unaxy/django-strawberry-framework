@@ -135,7 +135,7 @@ used throughout the spec:
   `0.0.14` predecessor whose soft-`channels` work built the guard primitive and
   the two-sided-restore test discipline this card reuses.
 - [`SerializerMutation`][glossary-serializermutation] — the original
-  soft-dependency precedent (the `rest_framework/` import guard, the `_HINT_SUBSTRING` drift-check
+  soft-dependency precedent (the `rest_framework/` import guard, the `_HINT_SUBSTRING` drift-catch
   discipline, the import-time-guard-in-a-leaf-package shape this card's
   Decision 5 mirrors).
 - [`TestClient`][glossary-testclient] / [`GraphQLTestCase`][glossary-graphqltestcase]
@@ -473,13 +473,14 @@ uninstalling anything.
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it?" test this card is
+Per the [`START.md`][start] "Both provide it = foundational" test this card is
 **single-upstream parity**: `strawberry-graphql-django` ships
 [`middlewares/debug_toolbar.py`][upstream-middleware] + its
 [template asset][upstream-template]; `graphene-django` ships no toolbar
 integration (its debug story is the in-response `DjangoDebug` subsystem — the
-sibling card's territory). The upstream module supplies the two overrides and payload assembly described below. Upstream's own header credits `django-graphiql-debug-toolbar` (the
-origin project) — the lineage is toolbar-side, not GraphQL-side, which
+sibling card's territory). The upstream module supplies the two
+overrides and payload assembly described below. Upstream's own header credits
+`django-graphiql-debug-toolbar` (the origin project) — the lineage is toolbar-side, not GraphQL-side, which
 is consistent with the module's shape: everything hard lives in
 `django-debug-toolbar`; the integration is two overrides.
 
@@ -549,7 +550,7 @@ test suite has no JS runtime, the port is a behavior-preserving copy verified
 against upstream by diff, not by execution. The reviewable invariants a diff
 against [upstream's template][upstream-template] must preserve — each also
 pinned mechanically as a substring/pattern check by the [Test plan](#test-plan)'s
-template-port guard (Test 16), so the list is not protected by visual review
+template-port guard (Test 15), so the list is not protected by visual review
 alone:
 
 - the `JSON.parse` wrapper is preserved (in the hardened form below, not
@@ -639,7 +640,7 @@ IIFE under a `{% comment %}` block that names the adapted projects and their lic
 That block is its only Django template tag: no `{% load %}`, no `{% static %}`,
 no `{% url %}`. The only renamed
 path in this card is the `render_to_string(...)` argument in the middleware,
-which is not in the asset. Test 16 pins both the preserved invariants and the
+which is not in the asset. Test 15 pins both the preserved invariants and the
 diverged forms — the scrub-before-bail ordering, the shadow-DOM resolution, the
 per-node guards and the payload-shape guard included — one test row per
 predicate, so a dropped form fails its own rows and none can silently regress.
@@ -725,8 +726,7 @@ from debug_toolbar.toolbar import debug_toolbar_urls
 
 urlpatterns = [
     # ... your GraphQL / admin / app routes ...
-# DEBUG-gated: returns [] when DEBUG is False
-] + debug_toolbar_urls()
+] + debug_toolbar_urls()  # DEBUG-gated: returns [] when DEBUG is False
 ```
 
 Consumer-visible behavior:
@@ -893,7 +893,7 @@ of work are explicitly out:
   through fakeshop's mounted GraphQL view — a Django **HTTP middleware**
   wrapping a Strawberry **Django view**; (2) a Django `ASGIHandler` deployment that
   runs the normal Django middleware chain **may be structurally compatible** —
-  the stock toolbar middleware has been async-capable since its 4.x line and
+  the stock toolbar middleware has been async-capable since `5.0` and
   the subclass inherits `async_capable` — but this card does not verify it and
   claims nothing about it ([Risks](#risks-and-open-questions)); (3) **Channels
   consumers are out of scope entirely**: this is not an integration for the
@@ -1178,7 +1178,9 @@ GraphQL POST envelope field and falls back to `None` if the name cannot be read.
 An introspection document with a different name can receive an eligible
 payload. A data document named `IntrospectionQuery` skips it. These outcomes
 preserve the upstream exact name check for the one-settings-string migration
-([Goal 3](#goals)). The reason is upstream's, kept as the module comment: IDEs such as Apollo Sandbox poll introspection constantly and would otherwise drop older results from their own history.
+([Goal 3](#goals)). The reason is upstream's, kept as
+the module comment: IDEs such as Apollo Sandbox poll introspection constantly and
+would otherwise drop older results from their own history.
 
 Alternatives rejected: [rationale][rationale-d8].
 
@@ -1300,8 +1302,8 @@ sentinel**. The sentinel is load-bearing: the import guard is a
 `importlib._bootstrap._gcd_import` — it does **not** consult
 `builtins.__import__`. A `__import__` block is therefore a no-op for this guard: it
 re-imports the still-installed toolbar and the guard returns it, so the raise (if
-any) would come from a later hintless statement-import rather than the wrapped
-guard, and the absence tests would pass for the wrong reason. A `None` entry in
+any) would come from a later statement-import, without the install hint Test 10
+matches, and the test would fail with the guard intact. A `None` entry in
 `sys.modules` is the documented importlib absence sentinel: `import_module` raises
 `ModuleNotFoundError` (`"import of debug_toolbar halted; None in sys.modules"`),
 which the guard catches and re-raises as the install hint.
@@ -1549,7 +1551,7 @@ Split across two tiers per
 driving fakeshop's real `/graphql/` URL through the example's shipped toolbar wiring —
 GraphQL envelopes posted via the package's own [`TestClient`][glossary-testclient], the
 raw `HttpResponse` inspected for the content-type, header and injected-payload
-assertions. **Tests 9–16 are the package tier**,
+assertions. **Tests 9–15 are the package tier**,
 except Test 14b and the batched-array half of Test 14, which are live tests in the
 same `TestToolbarPresent` class. The package tier,
 `tests/middleware/test_debug_toolbar.py`, holds only what no live request can
@@ -1796,8 +1798,8 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
 
 14b. **Undecodable / unparsable declared-JSON body** — a consumer view subclass
     whose `encode_json` answers a body that is not JSON at all (`b"not json"`),
-    whose bytes do not decode under the declared charset (`b"\xff"`), or that nests
-    a million levels deep, served through the toolbar chain; each response keeps
+    that carries an integer past the interpreter's digit limit, whose bytes do not
+    decode under the declared charset (`b"\xff"`), or that nests a million levels deep, served through the toolbar chain; each response keeps
     its body and `Content-Length`
     (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent.test_a_declared_json_body_that_does_not_decode_is_not_rewritten`).
     The same view answering an object the test thread decodes but cannot
@@ -1812,7 +1814,7 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
 **Template-port guard** (mechanical, no JS runtime — reads the asset, executes
 nothing):
 
-16. Read `templates/django_strawberry_framework/debug_toolbar.html` and assert both
+15. Read `templates/django_strawberry_framework/debug_toolbar.html` and assert both
     halves of the
     [template-port checklist](#from-strawberry-graphql-django--borrow-the-mechanism-verbatim)
     as **one parametrized test row per predicate** — the module-level
@@ -1880,7 +1882,7 @@ callable title / subtitle arm, and the `is_class` detection guard. The
 non-object / undecodable / unparsable branches of `_get_payload` and the
 `_postprocess` `RecursionError` pass-through are reached live (14, 14b) through
 holder mounts beside fakeshop's `/graphql/`. The template-port
-guard (16) earns no Python coverage — the asset is markup and JavaScript, not counted
+guard (15) earns no Python coverage — the asset is markup and JavaScript, not counted
 lines; it exists to pin the port's invariants and diverged forms mechanically. A
 branch unreachable through real requests gets its own targeted unit the same way —
 the fallback is named per branch, never a blanket claim that the numbered
@@ -1924,8 +1926,7 @@ each is in the [rationale][rationale-risks].
   advertise as API; a toolbar major release could rename or reshape it, and
   the `>=7.0.0` floor is deliberately unbounded above (the package pins
   floors, not ceilings). The coupling is knowingly borrowed — upstream carries
-  the identical override and `django-graphiql-debug-toolbar`
-  before it did too — and the containment is the behavior-level tests
+  the identical override — and the containment is the behavior-level tests
   (Tests 1, 3), which fail loudly on any reshape.
 - **The floor is single-valued across its gated sites, and restated
   in the consumer docs ungated.** The dev-group specifier, `DEBUG_TOOLBAR_FLOOR` (which
@@ -1966,7 +1967,7 @@ each is in the [rationale][rationale-risks].
   (`AsyncTestClient`) and leaves the toolbar's async smoke to the toolbar's own
   test module, which carries none yet.
 - **The bridge asset's guards are pinned by text, never by execution.** The
-  suite has no JavaScript runtime, so Test 16's rows prove that each guard is
+  suite has no JavaScript runtime, so Test 15's rows prove that each guard is
   present, single-sited and correctly ordered in the file on disk, and prove
   nothing about what any of them returns: that the record predicate accepts the
   values it should, that the escaped key is a selector `querySelector` parses,

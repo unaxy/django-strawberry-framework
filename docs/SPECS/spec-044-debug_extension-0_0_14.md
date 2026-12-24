@@ -627,7 +627,7 @@ The engine and Django facts the decisions build on:
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it?" test this card is
+Per the [`START.md`][start] "Both provide it = foundational" test this card is
 **single-upstream, Required**: ⚛️ `graphene-django` ships the subsystem; 🍓
 `strawberry-graphql-django` does not, so the package claims parity with the
 single upstream and records the absence plainly — the [Single-upstream
@@ -905,7 +905,7 @@ Consumer-visible behavior:
 - **An exception inside the extension's own machinery** — governed by an
   explicit **two-phase failure policy**, because an exception escaping
   `on_operation` teardown makes Strawberry abandon the real result and
-  construct a replacement `PreExecutionError`: a "read-only window" that
+  construct a replacement that carries only the failure: a "read-only window" that
   can discard the operation's `data` / `errors` through a diagnostic
   serialization failure would betray its own contract.
   - **Setup (pre-`yield`) stays fail-loud**: an acquisition failure
@@ -1276,7 +1276,10 @@ which builds the payload **only when** `execution_context.result` is a
 graphql-core `ExecutionResult`; every other shape (Strawberry's own
 `ExecutionResult` on the sync early returns, a Strawberry `PreExecutionError`
 on the async path, and `None` when the operation aborts before a result)
-leaves the stash absent.
+leaves the stash as it is. On those paths that is absent. A streamed operation
+reaches its `on_operation` teardown with Strawberry's own `ExecutionResult` too,
+because the engine has already converted the result, so its `on_execute` payload
+stands.
 
 Grounds:
 
@@ -1936,9 +1939,9 @@ down (D-N2–D-N8).
   alias; execution pays Django's own debug-cursor overhead (the same cost
   `DEBUG=True` dev servers already pay); and teardown performs
   an indexed read per alias of at most 100 entries (spec-048 Decision 6's SQL
-  row cap), never a copy of the whole log, plus one serialization pass per teardown (two per
-  executed operation). Under async schema execution that
-  synchronous teardown runs **on the event-loop thread** and can stall it.
+  row cap), never a copy of the whole log, plus one serialization pass per payload
+  build (two per operation on `execute` / `execute_sync`, one on the streaming
+  seam). Under async schema execution that synchronous teardown runs **on the event-loop thread** and can stall it.
   The published payload is bounded by spec-048 Decision 6's row-count caps,
   per-row character limits, and shared text budget. Retention: captured rows
   also remain in Django's per-connection deque after the response; over HTTP
@@ -1950,9 +1953,9 @@ down (D-N2–D-N8).
 ## Test plan
 
 Scenarios 1–7, 12, 19, and 20 live in
-`examples/fakeshop/test_query/test_debug_extension_api.py`; scenarios 8–10,
-13–15, 17, 18, and 21–23 live in `tests/extensions/test_debug.py`; scenario 11
-and the operation-owned-payload rows span both modules; the sharded-tier
+`examples/fakeshop/test_query/test_debug_extension_api.py`; scenarios 9, 10,
+13–15, 17, 18, and 21–23 live in `tests/extensions/test_debug.py`; scenarios 8
+and 11 and the operation-owned-payload rows span both modules; the sharded-tier
 scenario 16 lives in [`test_multi_db.py`][test-multi-db] behind
 `FAKESHOP_SHARDED=1`
 ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
@@ -2075,7 +2078,12 @@ sole owners of the 100% gate.
    (a shortened log returns `[]`; full-deque rollover is pinned as best
    effort), and `test_partial_acquisition_failure_unwinds_earlier_connections`
    (the one fake, at the private acquisition boundary — never a mock of
-   Strawberry's runner).
+   Strawberry's runner). The release of a refused operation's bracket is live, in
+   `examples/fakeshop/test_query/test_debug_extension_api.py`:
+   `test_a_document_refused_before_parsing_releases_the_debug_bracket` and its async
+   twin `test_an_async_document_refused_before_parsing_releases_the_debug_bracket`,
+   `test_a_later_extension_refusing_at_operation_start_releases_the_debug_bracket`,
+   and `test_a_refused_inner_operation_leaves_the_outer_bracket_to_the_outer_operation`.
 - **9. Async color and overlap-safe restore** —
    `test_async_overlapping_operations_share_the_wrapper_and_restore`. Two
    overlapping `schema.execute(...)` calls with raising async resolvers, the

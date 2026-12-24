@@ -510,7 +510,7 @@ The repo facts the router rests on:
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it?" test this card is
+Per the [`START.md`][start] "Both provide it = foundational" test this card is
 **single-upstream parity**: `strawberry-graphql-django` ships
 [`routers.py`][upstream-routers]; `graphene-django` ships no ASGI/Channels helper at
 all. The card's `Verified in upstream` section names one file and it was read in
@@ -768,8 +768,7 @@ adjacent-looking pieces of work are explicitly out:
 Justification: the card body is explicit that this is a "pure migration-aid card"
 and "small slice"; scope creep into auth semantics would entangle an S transport
 card with the auth subsystem's request-shape contract, and the
-[`START.md`][start] advice ("resist scope creep... don't quietly mix in
-while-I'm-here extras") applies verbatim.
+[`START.md`][start] advice ("Resist scope creep") applies verbatim.
 
 **The HTTP half of this boundary is [`spec-046`][spec-046]'s** (its Decisions 2 and
 6): GraphQL over HTTP is not this router's concern at all. What survives here is the
@@ -846,7 +845,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    the raising primitive in the package's single optional-import owner
    ([`utils/imports.py`][utils-imports]), so `routers.py` does not hand-roll a
    fourth import-handling pattern beside that module's best-effort, loaded-only
-   and strict helpers. The primitive takes **no `feature_label`**: the
+   and guarded helpers. The primitive takes **no `feature_label`**: the
    feature-specific text is entirely inside the caller's `install_hint`, so a
    second label parameter would be dead ceremony (the `rest_framework/` guard
    passes its hint the same way). The wrapper passes the single
@@ -1454,7 +1453,7 @@ assertions read as contract, not as attribute spelunking.
 7. A `WebsocketCommunicator` GraphQL round trip on the `graphql-transport-ws`
    subprotocol resolves a query against the real schema and returns the expected
    `data` (the full consumer round trip, handshake to payload; driven by the
-   execution half of(`tests/test_routers.py::test_schema_object_passes_through_unchanged_with_extensions_intact`).
+   execution half of `tests/test_routers.py::test_schema_object_passes_through_unchanged_with_extensions_intact`).
 8. An `HttpCommunicator` request proves the `http` branch is pure delegation: both
    a well-formed GraphQL POST and an unrelated path reach the supplied application
    (a minimal recording ASGI callable that answers with its own status), so no

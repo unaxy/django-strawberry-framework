@@ -126,7 +126,7 @@ Where the surface lives (Strawberry behavior checked against the `uv.lock`-resol
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test, the root Node field and relation connections are **foundational** — both upstreams ship them, and the card tags both parities Required. The package's additions on top (the model-label-aware dispatch, `Meta.relation_shapes`, the named diagnostics) are consequences of decisions already shipped, not new differentiation.
+Per the [`START.md`][start] "Both provide it = foundational" test, the root Node field and relation connections are **foundational** — both upstreams ship them, and the card tags both parities Required. The package's additions on top (the model-label-aware dispatch, `Meta.relation_shapes`, the named diagnostics) are consequences of decisions already shipped, not new differentiation.
 
 ### Reference-package parity checkpoint
 

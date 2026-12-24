@@ -119,9 +119,9 @@ Project conventions to follow:
   [`tests/mutations/`][test-mutations] keep what a live request cannot express —
   [Decision 9](#decision-9--test-placement-the-live-tier-owns-the-fileimage-wire-contract));
   the settings-keys-only-when-needed rule (the file/image conversion reads no setting).
-- [`START.md`][start] — "behavior from `strawberry-graphql-django`, surface from
-  `django-graphene-filters` + DRF" (the file/image output shapes and `Upload` mapping
-  are borrowed at the *outcome* level); the "do both libraries provide it? →
+- [`START.md`][start] — behavior from `strawberry-graphql-django`, surface from
+  the `django-graphene-filters` `Meta` API (the file/image output shapes and `Upload` mapping
+  are borrowed at the *outcome* level); the "Both provide it =
   foundational" test; the reference-style markdown link convention.
 - [`CONTRIBUTING.md`][contributing] — the 100% coverage gate on
   `django_strawberry_framework`; every converter branch, the read resolver, the
@@ -274,7 +274,7 @@ output object fields and its mutation input scalars:
   beside [`BigInt`][glossary-bigint-scalar].
 
 This is a Required `strawberry-graphql-django` parity item, foundational by the
-[`START.md`][start] "do both libraries provide it?" test — both upstreams map
+[`START.md`][start] "Both provide it = foundational" test — both upstreams map
 file/image fields, but only `strawberry-graphql-django` ships the structured output
 object; `graphene-django` maps `FileField` to a bare `String`, the weaker form this
 card does not copy.

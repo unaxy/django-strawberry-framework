@@ -226,7 +226,7 @@ Spec: [Decision 9][d9].
   `importlib.import_module("debug_toolbar")` call, and `importlib` routes through
   `importlib._bootstrap._gcd_import` without consulting `builtins.__import__`. Under the block the
   guard re-imports the still-installed toolbar and any raise comes from a later hintless
-  statement-import, so Tests 10 and 12 would pass for the wrong reason. The
+  statement-import, so Test 10, which matches the hint, would fail with the guard intact. The
   `sys.modules["debug_toolbar"] = None` sentinel raises inside `import_module` itself.
 
 **Why the cache hygiene survives the live placement.** The `DEBUG=True` override, the always-true
@@ -357,9 +357,8 @@ Each risk the spec carries has a preferred posture and a fallback; the constrain
 in the spec.
 
 - **`_postprocess` is a private-underscore method.** *Preferred:* accept the coupling — upstream
-  carries the identical override (decorated `@override`, so a type checker notices a rename), the
-  `django-graphiql-debug-toolbar` did too, and the mechanism has been stable across the
-  toolbar's 4.x → 7.x line. *Fallback:* if a toolbar release breaks the hook, the gate that
+  carries the identical override (decorated `@override`, so a type checker notices a rename), and the
+  method has kept its shape since the toolbar's `5.0` introduced it. *Fallback:* if a toolbar release breaks the hook, the gate that
   catches it (the suite under a refreshed lockfile) also scopes the repair — worst case the floor
   gains a temporary ceiling with a follow-on card.
 - **Schema-registry order-dependence on a shared worker.** *Preferred:* the live tier's

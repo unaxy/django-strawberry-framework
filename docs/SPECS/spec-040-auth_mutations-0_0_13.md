@@ -487,7 +487,7 @@ bind that materializes the auth payloads.
 
 ## Borrowing posture
 
-By the [`START.md`][start] "both provide it?" test the auth surface is
+By the [`START.md`][start] "Both provide it = foundational" test the auth surface is
 **single-upstream parity**: `strawberry-graphql-django` ships
 [`strawberry_django/auth/`][upstream-auth-mutations]; `graphene-django` ships no auth
 module at all. The [`KANBAN.md`][kanban] #"Decision: Alpha cards must claim upstream parity"

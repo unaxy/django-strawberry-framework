@@ -132,7 +132,7 @@ Where the surface lives:
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test, connection-aware planning is a **one-upstream Required parity**: `strawberry-graphql-django` plans nested connection selections natively; graphene-django has no native connection-aware optimizer, and the card claims no parity with it. The behavioral mechanism is borrowed from the strawberry side wholesale, while the consumer surface stays the package's own: nothing new to declare, no decorators, no per-field opt-ins; the optimization applies to the `Meta`-declared relation connections automatically.
+Per the [`START.md`][start] "Both provide it = foundational" test, connection-aware planning is a **one-upstream Required parity**: `strawberry-graphql-django` plans nested connection selections natively; graphene-django has no native connection-aware optimizer, and the card claims no parity with it. The behavioral mechanism is borrowed from the strawberry side wholesale, while the consumer surface stays the package's own: nothing new to declare, no decorators, no per-field opt-ins; the optimization applies to the `Meta`-declared relation connections automatically.
 
 ### Reference-package parity checkpoint
 

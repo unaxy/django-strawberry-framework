@@ -128,7 +128,7 @@ Where the surface lives (Strawberry behavior checked against the `uv.lock`-resol
 
 ## Borrowing posture
 
-This card ports a primitive both upstreams ship, so the borrowing posture is explicit per the [`START.md`][start] "do both libraries provide it? → foundational" test: yes, both do, so this is foundational, not optional.
+This card ports a primitive both upstreams ship, so the borrowing posture is explicit per the [`START.md`][start] "Both provide it = foundational" test: yes, both do, so this is foundational, not optional.
 
 ### Reference-package parity checkpoint
 

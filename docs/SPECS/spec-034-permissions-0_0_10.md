@@ -114,7 +114,7 @@ The repo the contract composes with:
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test, cascading visibility is **Required graphene-django-lineage parity with a strawberry-side gap**: the per-type `get_queryset` visibility contract on related fields is graphene_django core, and the cascade helper itself is the `django-graphene-filters` extension of it — the package's working feature-complete reference. `strawberry-graphql-django`'s per-field permission story is field-extension-shaped (the card tags it 🍓 parity-adjacent); nothing is borrowed from it here.
+Per the [`START.md`][start] "Both provide it = foundational" test, cascading visibility is **Required graphene-django-lineage parity with a strawberry-side gap**: the per-type `get_queryset` visibility contract on related fields is graphene_django core, and the cascade helper itself is the `django-graphene-filters` extension of it — the package's working feature-complete reference. `strawberry-graphql-django`'s per-field permission story is field-extension-shaped (the card tags it 🍓 parity-adjacent); nothing is borrowed from it here.
 
 ### Reference-package parity checkpoint
 

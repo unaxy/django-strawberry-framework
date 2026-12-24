@@ -902,7 +902,7 @@ replaces.
 
 ## Borrowing posture
 
-Per the [`START.md`][start] "do both libraries provide it? → foundational" test,
+Per the [`START.md`][start] "Both provide it = foundational" test,
 serializer mutations are **Required `graphene-django` parity** (`strawberry-graphql-django`
 ships no serializer-mutation flavor). The
 borrowing splits along the package's standing line — *surface-wise* copy
