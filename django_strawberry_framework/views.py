@@ -96,7 +96,6 @@ from typing_extensions import override
 
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
-    _BOUNDARY_MOUNT,
     _CSRF_ORDERING_EXEMPTION,
     clear_boundary_enforced,
     consume_prepared_view,
@@ -468,10 +467,12 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     The small wrapper has one second job: when the chain prepared this exact
     mount's view instance, ran ``setup``, and enforced its boundary, dispatch
     continues on that instance instead of constructing and setting up a second
-    one. The opaque mount token makes the handoff exact even when ordinary
-    Django decorators copy the callback's attributes. If a wrapper dispatches
-    another mount, that callback builds a fresh view and applies its own limit.
-    The chain checks the copied mount first, so both limits apply.
+    one. The opaque mount token and the URL arguments make the handoff exact even
+    when ordinary Django decorators copy the callback's attributes or a decorator
+    or later ``process_view`` changes what it is called with. If a wrapper
+    dispatches another mount, or calls this one with other arguments, the callback
+    builds a fresh view and applies its own limit. The chain checks the view it
+    prepared first, so both limits apply.
     ``functools.wraps`` preserves the coroutine marking and Django's
     ``view_class`` / ``view_initkwargs`` that prepare the instance.
 
@@ -484,21 +485,25 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     :func:`_run_after_csrf_check` for why an exemption is what buys this
     endpoint *more* CSRF ordering rather than less, and for the two shapes that
     can still lose the ordering (a wrapper that drops the attributes, and a
-    consumer middleware that reads the body inbound). A third is the routed
-    wrapper above: the chain withdraws the exemption on the copied mount's
-    measurement, so on a cookie-bearing multipart POST the dispatched mount's
-    refusal follows the configured CSRF class's parse.
+    consumer middleware that reads the body inbound). A third is the fresh view
+    above: the chain withdraws the exemption on the prepared view's measurement,
+    so on a cookie-bearing multipart POST the fresh view's refusal follows the
+    configured CSRF class's parse.
     """
     mount = object()
 
-    def prepared_dispatch(request: HttpRequest) -> Callable[..., object]:
-        """Return the ``dispatch`` of the view the middleware prepared for ``request``.
+    def prepared_dispatch(
+        request: HttpRequest,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+    ) -> Callable[..., object]:
+        """Return the ``dispatch`` of the view the middleware prepared for this call.
 
         Upstream's own callback when the middleware prepared none. Its dispatch is
         sync on one view and returns a coroutine on the other.
         """
         clear_boundary_enforced(request)
-        prepared = consume_prepared_view(request, mount)
+        prepared = consume_prepared_view(request, mount, args, kwargs)
         if prepared is None:
             return upstream_view
         return require(read_attr(prepared, "dispatch"), callable)
@@ -515,7 +520,7 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
 
         @wraps(upstream_view)
         async def async_view(request: HttpRequest, *args: object, **kwargs: object) -> object:
-            dispatch = prepared_dispatch(request)
+            dispatch = prepared_dispatch(request, args, kwargs)
             return await require(dispatch(request, *args, **kwargs), is_awaitable)
 
         view = async_view
@@ -523,13 +528,12 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
 
         @wraps(upstream_view)
         def sync_view(request: HttpRequest, *args: object, **kwargs: object) -> object:
-            return prepared_dispatch(request)(request, *args, **kwargs)
+            return prepared_dispatch(request, args, kwargs)(request, *args, **kwargs)
 
         view = sync_view
 
     setattr(view, _CSRF_EXEMPT, _CSRF_ORDERING_EXEMPTION)
-    setattr(view, _BOUNDARY_MARKER, True)
-    setattr(view, _BOUNDARY_MOUNT, mount)
+    setattr(view, _BOUNDARY_MARKER, mount)
     return view
 
 
@@ -644,9 +648,9 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     :func:`_run_after_csrf_check`; ahead of the boundary, Django's
     ``CsrfViewMiddleware.process_view`` would parse the form to look for
     ``csrfmiddlewaretoken``). The one recognized shape outside that statement is a
-    wrapper that copies one mount's attributes and dispatches another
-    (``_boundary_view``): the chain runs the copied mount's boundary, so the
-    dispatched mount's own ``413`` comes after the chain's CSRF parse. What the
+    callback that dispatches a view other than the one the chain prepared
+    (``_boundary_view``): the chain runs the prepared view's boundary, so the
+    dispatched view's own ``413`` comes after the chain's CSRF parse. What the
     gate does NOT bound is a multipart body
     whose declared length is absent or understated: the counted check is skipped
     for multipart, so such a request is parsed by Django under Django's own
@@ -1201,7 +1205,7 @@ class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValu
         The order is the contract (spec-046 Decision 7): nothing here may touch
         ``request.POST``, so an over-limit multipart request is refused before
         Django's multipart parser or any upload handler is entered (unless the
-        chain parsed it ahead of a routed wrapper; see ``_boundary_view``), and every
+        chain parsed it ahead of a view it did not prepare; see ``_boundary_view``), and every
         request that survives the boundary still passes Django's complete CSRF
         check before Strawberry parses anything.
         """

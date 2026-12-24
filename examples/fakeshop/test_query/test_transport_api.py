@@ -3416,10 +3416,11 @@ def test_the_chain_applies_boundary_state_derived_during_view_setup() -> None:
 
     ``View.as_view`` calls ``setup(request, *args, **kwargs)`` before dispatch, and
     consumer subclasses may derive request-local state there. This mount takes its
-    body cap from the resolved route keyword, so a pre-setup boundary sees no cap at
-    all: it accepts and stamps the request, then the real instance sets the eight-byte
-    cap but skips it because of that stamp. The ``413`` proves the chain applied the
-    setup-derived limit before it claimed the boundary had run.
+    body cap from the resolved route keyword, so a boundary run before ``setup`` sees
+    no cap at all: it accepts the body and records the check on the instance, which
+    then skips its own check once ``setup`` has set the eight-byte cap. The ``413``
+    proves the chain applied the setup-derived limit before it claimed the boundary
+    had run.
     """
     seed_data(1)
     _SETUP_CALLS.clear()

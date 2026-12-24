@@ -50,11 +50,14 @@ proven measured. For every other request, including one whose callback this
 middleware did not recognize as a package view's, the exemption stays ``True`` and
 the view's own boundary-then-CSRF re-entry runs exactly as it does without this
 middleware. Both arrangements enforce CSRF and both enforce the cap; they differ
-only in which class performs the check, with one recognized exception: a
+only in which class performs the check, with one recognized exception: a callback
+that dispatches a view other than the one this middleware prepared. A
 ``functools.wraps`` copy of one mount that dispatches another is measured as the
 copied mount here, so under this middleware both mounts' caps apply (the stricter
-refuses, where the view-local arrangement applies only the dispatched one) and
-the dispatched mount's multipart refusal follows the CSRF parse.
+refuses, where the view-local arrangement applies only the dispatched one) and the
+dispatched mount's multipart refusal follows the CSRF parse. A mount whose URL
+arguments a decorator or a later ``process_view`` changes is likewise set up and
+measured with each set of arguments.
 
 Ordering is verified rather than documented: a chain that lists this middleware
 *after* a ``CsrfViewMiddleware`` would put the parse back in front of the cap
@@ -93,7 +96,6 @@ from django.views import View
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
     _BOUNDARY_METHOD,
-    _BOUNDARY_MOUNT,
     _boundary_middleware_request,
     boundary_enforced,
     stamp_boundary_enforced,
@@ -240,12 +242,11 @@ class GraphQLRequestBodyBoundaryMiddleware:
         recognized as the mount whose attributes it copies; see the module
         docstring). Running ``setup`` before the boundary is load-bearing: a
         consumer subclass may derive request-local boundary state there, and when
-        that mount's callback runs, it dispatches this instance without checking
-        again.
-        A refusal
-        becomes the same ``text/plain`` response upstream's ``dispatch`` produces
-        for the identical ``HTTPException``, so a client cannot tell from the
-        response which side of the CSRF check refused it.
+        that mount's callback runs with the same URL arguments, it dispatches this
+        instance without checking again. A refusal becomes the same ``text/plain``
+        response upstream's ``dispatch`` produces for the identical
+        ``HTTPException``, so a client cannot tell from the response which side of
+        the CSRF check refused it.
 
         It is invoked under the name ``_boundary_ordering.py::_BOUNDARY_METHOD``
         holds, not spelled again here, so the boundary this hook runs cannot come to
@@ -257,9 +258,10 @@ class GraphQLRequestBodyBoundaryMiddleware:
         """
         if boundary_enforced(request):
             return None
-        view = _package_view_instance(view_func)
-        if view is None:
+        recognized = _package_view_instance(view_func)
+        if recognized is None:
             return None
+        mount, view = recognized
         view.setup(request, *view_args, **view_kwargs)
         try:
             getattr(view, _BOUNDARY_METHOD)(request)
@@ -269,9 +271,7 @@ class GraphQLRequestBodyBoundaryMiddleware:
                 status=exc.status_code,
                 content_type="text/plain",
             )
-        mount = introspection.mro_attr(view_func, _BOUNDARY_MOUNT, None)
-        if mount is not None:
-            stamp_prepared_view(request, mount, view)
+        stamp_prepared_view(request, view, mount, view_args, view_kwargs)
         stamp_boundary_enforced(request)
         return None
 
@@ -281,8 +281,8 @@ def _is_initkwargs(value: object) -> TypeIs[dict[str, object]]:
     return is_dict(value) and all(is_str(key) for key in value)
 
 
-def _package_view_instance(view_func: object) -> View | None:
-    """Return the package view instance whose boundary this callback's mount would run.
+def _package_view_instance(view_func: object) -> tuple[object, View] | None:
+    """Return this callback's mount token and the view instance whose boundary it would run.
 
     ``None`` means "not a callback this middleware can run a boundary for", and
     that is the whole answer :meth:`GraphQLRequestBodyBoundaryMiddleware
@@ -305,13 +305,14 @@ def _package_view_instance(view_func: object) -> View | None:
     schema per request; that class cannot be built from the copied kwargs, and
     the view it builds supplies the ordering itself.
     """
-    if introspection.mro_attr(view_func, _BOUNDARY_MARKER, default=False) is not True:
+    mount = introspection.mro_attr(view_func, _BOUNDARY_MARKER, None)
+    if mount is None:
         return None
     view_class = introspection.mro_attr(view_func, "view_class", None)
     initkwargs = introspection.mro_attr(view_func, "view_initkwargs", None)
     if not is_class(view_class) or not _is_initkwargs(initkwargs):
         return None
     try:
-        return require_instance(object_result(view_class, **initkwargs), View)
+        return mount, require_instance(object_result(view_class, **initkwargs), View)
     except TypeError:
         return None

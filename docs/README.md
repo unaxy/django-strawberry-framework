@@ -706,6 +706,8 @@ It runs the body boundary from that position, then your CSRF class runs in full.
 
 If a wrapper uses `functools.wraps` to copy a configured view and dispatches a different mount, the middleware checks the copied mount first. The dispatched view also checks its own cap, potentially after CSRF parses a multipart form. Both limits apply. To keep the dispatched view's limit ahead of parsing, copy a bare `DjangoGraphQLView.as_view()` without a schema so the middleware leaves ordering to that view.
 
+If a decorator or a later middleware's `process_view` changes the URL arguments, the middleware sets a view up with the arguments Django resolved, and the request is served by a second view set up with the arguments the callback received. Replacing a value with an equal one counts as a change. `setup` runs on both, and the second view checks its own cap the same way.
+
 **The request-body cap is two layers, and you need both.** For a JSON body the application cap guarantees nothing is parsed, allocated, or executed past the limit, but not that the bytes were never *received*: Django's ASGI handler has already drained the request into a spooled temporary file before any application cap can run, and the package relies on no ASGI server to cap the total body (Daphne ships no such limit). An edge cap is therefore a co-requirement, never an alternative:
 
 ```nginx
@@ -715,7 +717,7 @@ location /graphql/ {
 }
 ```
 
-For a `multipart/form-data` POST the view checks only the **declared** `Content-Length`. An over-limit declaration gets a `413` before `MultiPartParser` runs, except for the second check in the routed wrapper described above. Reading the actual bytes would defeat Django's streaming upload handlers. An absent or understated `Content-Length` therefore reaches the parser, so for uploads the proxy cap is the actual body limit, not a backstop. Per-file count, per-file size, and aggregate upload size are **not** bounded by `MAX_REQUEST_BODY_BYTES` either — bound the count with `DATA_UPLOAD_MAX_NUMBER_FILES` and the sizes at the proxy and in your own per-file validation (`FILE_UPLOAD_MAX_MEMORY_SIZE` only decides memory versus a temporary file; it accepts any size).
+For a `multipart/form-data` POST the view checks only the **declared** `Content-Length`. An over-limit declaration gets a `413` before `MultiPartParser` runs, except for the second check in the two cases described above. Reading the actual bytes would defeat Django's streaming upload handlers. An absent or understated `Content-Length` therefore reaches the parser, so for uploads the proxy cap is the actual body limit, not a backstop. Per-file count, per-file size, and aggregate upload size are **not** bounded by `MAX_REQUEST_BODY_BYTES` either — bound the count with `DATA_UPLOAD_MAX_NUMBER_FILES` and the sizes at the proxy and in your own per-file validation (`FILE_UPLOAD_MAX_MEMORY_SIZE` only decides memory versus a temporary file; it accepts any size).
 
 **One UTF-8 wire.** A package view accepts UTF-8 request bodies and only UTF-8; UTF-16 / UTF-32 and a leading UTF-8 BOM get the same controlled `400` a malformed body gets, and the contract reaches the two multipart control fields (`operations` and `map`) too. Every GET query-string parameter (`operationName` as much as `query`, `variables` and `extensions`) stays outside it, since the package applies no encoding guard on GET: Django decodes the query string, under WSGI with a usable declared `charset` as its codec, and an undecodable percent-escape becomes `U+FFFD`.
 

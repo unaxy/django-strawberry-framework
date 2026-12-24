@@ -611,8 +611,8 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   view itself, which is `csrf_exempt` on the outside and re-enters `csrf_protect` on the inside
   of the gate
   ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)). The one
-  exception is the documented limit of a wrapper that copies one mount and dispatches another:
-  the dispatched mount's multipart check can follow the chain's CSRF parse.
+  exception is the documented limit of a callback that dispatches a view other than the one the
+  chain prepared: the dispatched view's own multipart check can follow the chain's CSRF parse.
   That exemption is an **ordering mechanism, not a CSRF bypass**: every request past the
   size boundary still undergoes Django's complete CSRF implementation.
 - **Non-UTF-8 request JSON gets `400`** — the same controlled response malformed JSON
@@ -2166,8 +2166,8 @@ both views get it and a URLconf author cannot forget it. That callback is a `fun
 wrapper whose async arm is a real coroutine function, so `AsyncDjangoGraphQLView` keeps being
 dispatched on the event loop (its `as_view` refuses, with a `TypeError`, an upstream callback
 that is not marked a coroutine function); when the chain prepared the
-mount's view instance, the wrapper dispatches on that instance instead of building a second
-one.
+mount's view instance and the wrapper is called with the URL arguments that instance was set
+up with, the wrapper dispatches on it instead of building a second one.
 
 **The switch between them is per-request, not per-deployment.** The callback's `csrf_exempt`
 value is a lazily-evaluated object rather than `True`, because whether the ordering is supplied
@@ -2208,6 +2208,19 @@ to proceed. On a cookie-bearing multipart POST, CSRF can parse the form before t
 second check. Without the boundary middleware, only the dispatched mount's cap applies.
 A wrapper that copies a bare `as_view()` without a schema retains view-local ordering
 because the middleware cannot construct that view.
+
+**Changed URL arguments.** The middleware sets the view up with the URL arguments Django
+resolved. When a decorator or a later `process_view` changes them, the callback builds a
+second view with the arguments it is called with, so `self.args` and `self.kwargs` read the
+same as without the middleware
+(`examples/fakeshop/test_query/test_transport_chain_api.py::test_a_mount_reads_the_url_arguments_its_callback_was_called_with`).
+Names are compared by equality and values by identity: a value replaced by an equal one is a
+change
+(`examples/fakeshop/test_query/test_transport_chain_api.py::test_a_mount_reads_the_objects_passed_to_its_callback`),
+and the comparison never evaluates a lazy one
+(`examples/fakeshop/test_query/test_transport_chain_api.py::test_a_lazy_url_argument_is_not_evaluated_before_the_view_reads_it`).
+`setup` then runs once with each set of arguments, and the second view checks its own cap at
+dispatch, as a routed wrapper's does.
 
 Forging the marker remains outside the threat model. Errors outside that narrow guard still
 surface. Errors from `setup` propagate, and a recognized boundary that raises anything but

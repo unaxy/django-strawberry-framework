@@ -3,8 +3,9 @@
 They also pin that a resolver's context request is the boundary middleware's current request
 while the operation runs, that a request the resolver dispatches in-process leaves it current
 whether that request answers, raises or is cancelled, that the middleware clears it
-afterwards, and that a mount the resolver calls under ``csrf_protect`` measures its own
-request before CSRF reads it.
+afterwards, that a mount the resolver calls under ``csrf_protect`` measures its own
+request before CSRF reads it, and that a mount reads the URL arguments its callback was
+called with, a lazy one unevaluated.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import IO, NoReturn
 import pytest
 import strawberry
 from django.core.files.uploadhandler import MemoryFileUploadHandler
+from django.db.models import TextChoices
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware, get_token
 from django.test import (
@@ -29,7 +31,9 @@ from django.test import (
     override_settings,
 )
 from django.test.client import encode_multipart
-from django.urls import URLPattern, path, resolve
+from django.urls import URLPattern, path, re_path, resolve
+from django.utils.deprecation import MiddlewareMixin
+from django.utils.functional import SimpleLazyObject
 from django.views.decorators.csrf import csrf_protect
 from graphql_client import SchemaMount
 from strawberry.django.context import StrawberryDjangoContext
@@ -43,7 +47,10 @@ from django_strawberry_framework._boundary_ordering import (
 from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.utils._narrowing import (
+    instance_state,
     is_awaitable,
+    is_dict,
+    is_tuple,
     require,
     require_instance,
 )
@@ -59,6 +66,8 @@ _STOCK_CSRF_ENTRY = "django.middleware.csrf.CsrfViewMiddleware"
 _BOUNDARY = "GraphQLChainBoundary"
 _POLICY_CALLS: list[str] = []
 _UPLOAD_CALLS: list[str] = []
+_ARGUMENTS_READ: list[tuple[tuple[object, ...], dict[object, object]]] = []
+_EVALUATED: list[str] = []
 
 
 def _nested_answer(request: HttpRequest) -> HttpResponse:
@@ -232,6 +241,83 @@ def _routed_async(
     return routed
 
 
+def _read_arguments(
+    view: DjangoGraphQLView[object, None] | AsyncDjangoGraphQLView[object, None],
+) -> None:
+    """Record the URL arguments ``setup`` left on the view."""
+    state = instance_state(view)
+    _ARGUMENTS_READ.append((require(state["args"], is_tuple), require(state["kwargs"], is_dict)))
+
+
+class _TenantView(DjangoGraphQLView[object, None]):
+    """A mount whose context hook reads the view's URL arguments."""
+
+    @override
+    def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
+        _read_arguments(self)
+        return super().get_context(request, response)
+
+
+class _AsyncTenantView(AsyncDjangoGraphQLView[object, None]):
+    """The async twin of :class:`_TenantView`."""
+
+    @override
+    async def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
+        _read_arguments(self)
+        return await super().get_context(request, response)
+
+
+class _Tier(TextChoices):
+    """Choices whose members equal the URL segment they are looked up by."""
+
+    GOLD = "gold", "Gold tier"
+
+
+_Rewrite = Callable[[str], tuple[tuple[object, ...], dict[str, object]]]
+
+
+def _positional_tenant(slug: str) -> tuple[tuple[object, ...], dict[str, object]]:
+    """Replace the one positional argument."""
+    return (f"tenant:{slug}",), {}
+
+
+#: What each project decorator calls its mount with, by the route it is mounted at. Each
+#: replaces the ``slug`` keyword the route matched.
+_KEYWORD_REWRITES: dict[str, _Rewrite] = {
+    "decorated": lambda slug: ((), {"tenant": f"tenant:{slug}"}),
+    "member": lambda slug: ((), {"slug": _Tier(slug)}),
+    "lazy": lambda slug: ((), {"slug": SimpleLazyObject(lambda: _EVALUATED.append(slug))}),
+}
+
+
+def _rewritten_sync(
+    callback: Callable[..., HttpResponseBase],
+    rewrite: _Rewrite,
+) -> Callable[[HttpRequest, str], HttpResponseBase]:
+    """Call the mount with other URL arguments, as a project decorator does."""
+
+    @functools.wraps(callback)
+    def rewritten(request: HttpRequest, slug: str) -> HttpResponseBase:
+        args, kwargs = rewrite(slug)
+        return callback(request, *args, **kwargs)
+
+    return rewritten
+
+
+def _rewritten_async(
+    callback: Callable[..., Awaitable[HttpResponseBase]],
+    rewrite: _Rewrite,
+) -> Callable[[HttpRequest, str], Coroutine[object, object, HttpResponseBase]]:
+    """The async twin of :func:`_rewritten_sync`, a real coroutine function."""
+
+    @functools.wraps(callback)
+    async def rewritten(request: HttpRequest, slug: str) -> HttpResponseBase:
+        args, kwargs = rewrite(slug)
+        return await callback(request, *args, **kwargs)
+
+    return rewritten
+
+
 urlpatterns: list[URLPattern] = []
 _MOUNT = SchemaMount(
     __name__,
@@ -264,6 +350,20 @@ class ProjectPolicyMiddleware(CsrfViewMiddleware):
             return super().process_view(request, callback, callback_args, callback_kwargs)
         _POLICY_CALLS.append(request.path)
         return HttpResponseForbidden("project policy refused the operation")
+
+
+class TenantArgumentMiddleware(MiddlewareMixin):
+    """Turn a ``raw_tenant`` URL argument into ``tenant`` in place, as Django permits."""
+
+    def process_view(
+        self,
+        _request: HttpRequest,
+        _callback: Callable[..., HttpResponseBase],
+        _callback_args: tuple[object, ...],
+        callback_kwargs: dict[str, object],
+    ) -> None:
+        if "raw_tenant" in callback_kwargs:
+            callback_kwargs["tenant"] = f"tenant:{callback_kwargs.pop('raw_tenant')}"
 
 
 class RecordingUploadHandler(MemoryFileUploadHandler):
@@ -354,6 +454,8 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
     # dispatched by the strict-routed ones.
     sync_lax = DjangoGraphQLView.as_view(schema=schema, max_request_body_bytes=8 * _CAP)
     async_lax = AsyncDjangoGraphQLView.as_view(schema=schema, max_request_body_bytes=8 * _CAP)
+    sync_tenant = _TenantView.as_view(schema=schema)
+    async_tenant = _AsyncTenantView.as_view(schema=schema)
     urlpatterns[:] = [
         path("graphql-chain/sync-marked/", sync_callback),
         path("graphql-chain/async-marked/", async_callback),
@@ -363,6 +465,27 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
         path("graphql-chain/async-strict-routed/", _routed_async(async_callback, async_lax)),
         path("graphql-chain/sync-partial/", _partial_sync(sync_callback)),
         path("graphql-chain/async-partial/", _partial_async(async_callback)),
+        *(
+            path(f"graphql-chain/sync-{shape}/<str:slug>/", _rewritten_sync(sync_tenant, rewrite))
+            for shape, rewrite in _KEYWORD_REWRITES.items()
+        ),
+        *(
+            path(
+                f"graphql-chain/async-{shape}/<str:slug>/",
+                _rewritten_async(async_tenant, rewrite),
+            )
+            for shape, rewrite in _KEYWORD_REWRITES.items()
+        ),
+        re_path(
+            r"^graphql-chain/sync-positional/(\w+)/$",
+            _rewritten_sync(sync_tenant, _positional_tenant),
+        ),
+        re_path(
+            r"^graphql-chain/async-positional/(\w+)/$",
+            _rewritten_async(async_tenant, _positional_tenant),
+        ),
+        path("graphql-chain/sync-process-view/<str:raw_tenant>/", sync_tenant),
+        path("graphql-chain/async-process-view/<str:raw_tenant>/", async_tenant),
         *(
             path(f"graphql-chain/marked-{route}/", callback)
             for route, callback in _MARKED_ROUTES.items()
@@ -768,6 +891,83 @@ async def test_a_wrapper_routing_to_another_mount_serves_a_body_its_applied_caps
     _assert_success(response)
 
 
+@_TRANSPORTS
+@pytest.mark.parametrize("rewrite", ["decorated", "process-view"])
+@pytest.mark.parametrize("boundary_present", [False, True], ids=["view-local", "chain"])
+async def test_a_mount_reads_the_url_arguments_its_callback_was_called_with(
+    rewrite: str,
+    *,
+    is_async: bool,
+    boundary_present: bool,
+) -> None:
+    """``self.kwargs`` is what the callback received, whoever changed what the route matched.
+
+    The boundary middleware sets its view up before a decorator or a later
+    ``process_view`` turns the matched segment into ``tenant``, so the callback
+    dispatches a fresh view set up with the changed arguments, as it does without that
+    middleware. The context hook runs once in every row.
+    """
+    _ARGUMENTS_READ.clear()
+    chain = _routing_chain(boundary_present=boundary_present)
+    with _mounted([*chain, f"{__name__}.TenantArgumentMiddleware"]):
+        response = await _json_response(is_async=is_async, shape=f"{rewrite}/acme", token=True)
+    _assert_success(response)
+    assert _ARGUMENTS_READ == [((), {"tenant": "tenant:acme"})]
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("shape", "passed"),
+    [
+        pytest.param("member/gold", _Tier.GOLD, id="equal-member"),
+        pytest.param("positional/acme", "tenant:acme", id="positional"),
+    ],
+)
+@pytest.mark.parametrize("boundary_present", [False, True], ids=["view-local", "chain"])
+async def test_a_mount_reads_the_objects_passed_to_its_callback(
+    shape: str,
+    passed: str,
+    *,
+    is_async: bool,
+    boundary_present: bool,
+) -> None:
+    """The view holds the object the callback received, not an equal one the route matched.
+
+    A ``TextChoices`` member equals the segment it replaces and carries a label the
+    segment lacks. An unnamed route group reaches the view through ``self.args``.
+    """
+    _ARGUMENTS_READ.clear()
+    with _mounted(_routing_chain(boundary_present=boundary_present)):
+        response = await _json_response(is_async=is_async, shape=shape, token=True)
+    _assert_success(response)
+    [(args, kwargs)] = _ARGUMENTS_READ
+    [read] = [*args, *kwargs.values()]
+    assert type(read) is type(passed)
+    assert read == passed
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize("boundary_present", [False, True], ids=["view-local", "chain"])
+async def test_a_lazy_url_argument_is_not_evaluated_before_the_view_reads_it(
+    *,
+    is_async: bool,
+    boundary_present: bool,
+) -> None:
+    """A decorator's lazy argument reaches a view that never reads it unevaluated.
+
+    Evaluating it would cost the request the lookup behind it, and on the async view a
+    query there is refused outright.
+    """
+    _ARGUMENTS_READ.clear()
+    _EVALUATED.clear()
+    with _mounted(_routing_chain(boundary_present=boundary_present)):
+        response = await _json_response(is_async=is_async, shape="lazy/acme", token=True)
+    _assert_success(response)
+    assert _EVALUATED == []
+    [(_, kwargs)] = _ARGUMENTS_READ
+    assert type(kwargs["slug"]) is SimpleLazyObject
+
+
 @pytest.mark.parametrize("route", list(_MARKED_ROUTES))
 def test_a_marked_callback_the_middleware_cannot_build_is_declined_not_crashed(
     route: str,
@@ -809,7 +1009,7 @@ async def test_a_schema_mount_is_declined_and_refuses_an_oversize_body_as_the_re
     over the cap with the status the recognized ``as_view`` route gives.
     """
     callback = vars(_MOUNT.urlpatterns[int(is_async)].callback)
-    assert callback[_BOUNDARY_MARKER] is True
+    assert callback[_BOUNDARY_MARKER] is not None
     assert callback["view_class"] is view_class
     assert callback["view_initkwargs"] == {}
     assert _package_view_instance(_MOUNT.urlpatterns[int(is_async)].callback) is None

@@ -109,8 +109,6 @@ from django_strawberry_framework import views as views_module
 from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
     _BOUNDARY_METHOD,
-    _BOUNDARY_MOUNT,
-    _BOUNDARY_PREPARED_VIEW,
     _CSRF_ORDERING_EXEMPTION,
     _boundary_middleware_request,
     boundary_enforced,
@@ -345,11 +343,17 @@ async def test_async_as_view_dispatches_fresh_and_middleware_prepared_instances(
     ``AsyncDjangoGraphQLView`` itself takes the branch: its upstream callback is a
     coroutine function. An instance the boundary middleware already constructed
     and set up must be the instance that dispatches, and the request stamp must
-    be consumed exactly once so a second callback cannot inherit it.
+    be consumed exactly once, so a second call of the callback dispatches a fresh
+    view.
     """
+    set_up: list[View] = []
+    dispatched: list[View] = []
 
     class RecordingAsyncView(AsyncDjangoGraphQLView):
-        marker = "fresh"
+        @override
+        def setup(self, request: HttpRequest, *args: object, **kwargs: object) -> None:
+            super().setup(request, *args, **kwargs)
+            set_up.append(self)
 
         @override
         async def dispatch(
@@ -358,30 +362,23 @@ async def test_async_as_view_dispatches_fresh_and_middleware_prepared_instances(
             *args: object,
             **kwargs: object,
         ) -> HttpResponse:
-            return HttpResponse(self.marker)
+            dispatched.append(self)
+            return HttpResponse()
 
     callback = RecordingAsyncView.as_view(schema=SCHEMA)
+    request = RequestFactory().get("/graphql/")
+    with _chain(_ORDERED_CHAIN):
+        middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
+        assert middleware.process_view(request, callback, (), {}) is None
+    [prepared] = set_up
 
-    fresh_request = RequestFactory().get("/graphql/")
-    fresh_response = await callback(fresh_request)
-    assert isinstance(fresh_response, HttpResponse)
-    assert fresh_response.content == b"fresh"
+    _ = await callback(request)
+    assert set_up == dispatched == [prepared]
 
-    prepared_request = RequestFactory().get("/graphql/")
-    assert _view_class_of(callback) is RecordingAsyncView
-    assert _view_initkwargs_of(callback) == {"schema": SCHEMA}
-    prepared = RecordingAsyncView(schema=SCHEMA)
-    prepared.marker = "prepared"
-    prepared.setup(prepared_request)
-    setattr(
-        prepared_request,
-        _BOUNDARY_PREPARED_VIEW,
-        (getattr(callback, _BOUNDARY_MOUNT), prepared),
-    )
-    prepared_response = await callback(prepared_request)
-    assert isinstance(prepared_response, HttpResponse)
-    assert prepared_response.content == b"prepared"
-    assert not hasattr(prepared_request, _BOUNDARY_PREPARED_VIEW)
+    _ = await callback(request)
+    assert set_up == dispatched
+    assert len(dispatched) == 2
+    assert dispatched[1] is not prepared
 
 
 async def test_the_async_view_skips_the_actor_hop_when_the_request_has_no_user(
@@ -2015,7 +2012,7 @@ def test_the_view_callback_of_both_views_carries_the_csrf_exempt_mark(
     boundary_view.assert_called_once()
     assert vars(view)["csrf_exempt"] is _CSRF_ORDERING_EXEMPTION
     assert bool(instance_state(view)["csrf_exempt"]) is True
-    assert getattr(view, _BOUNDARY_MARKER) is True
+    assert getattr(view, _BOUNDARY_MARKER, None) is not None
     assert _view_class_of(view) is view_class
     assert _view_initkwargs_of(view) == {"schema": SCHEMA}
     assert is_marked_coroutine_function(view) is (view_class is AsyncDjangoGraphQLView)
@@ -2122,8 +2119,15 @@ def _passthrough_middleware(
 
 
 def _plain_view(_request: HttpRequest) -> HttpResponse:
-    """A non-package view, mounted so the middleware's pass-through is exercised."""
+    """A downstream for a middleware built directly."""
     return HttpResponse("plain")
+
+
+class _PlainClassBasedView(View):
+    """A project's own class-based view: ``as_view`` bookkeeping without the marker."""
+
+    def get(self, _request: HttpRequest) -> HttpResponse:
+        return HttpResponse("plain")
 
 
 class _DerivedBoundaryMiddleware(GraphQLRequestBodyBoundaryMiddleware):
@@ -2308,7 +2312,7 @@ urlpatterns = [
     path("async-capped/", _CAPPED_ASYNC_CALLBACK),
     path("wrapped-capped/", _wrapper_copying_only_csrf_exempt(_CAPPED_SYNC_CALLBACK)),
     path("wrapped-async-capped/", _wrapper_copying_only_csrf_exempt(_CAPPED_ASYNC_CALLBACK)),
-    path("plain/", _plain_view),
+    path("plain/", _PlainClassBasedView.as_view()),
 ]
 
 
@@ -2329,14 +2333,16 @@ def _chain(middleware: list[str]) -> Generator[None, None, None]:
 
 
 async def test_the_middleware_passes_a_non_package_view_through_untouched() -> None:
-    """The marker is what scopes the middleware, so a foreign view costs one getattr.
+    """The marker is what scopes the middleware, so a foreign view is declined on one marker read.
 
     The middleware is a project-wide chain entry, and it holds no opinion about any
     view but the package's. Recognition is by the marker attribute
     ``views._boundary_view`` stamps rather than by an ``issubclass``
     check, which is also what keeps the two modules independent of each other:
     neither ``views.py`` nor the middleware module imports the other, and both reach
-    the marker through ``_boundary_ordering.py``.
+    the marker through ``_boundary_ordering.py``. The view here is class-based, so its
+    callback carries Django's ``view_class`` bookkeeping and only the missing marker
+    declines it.
     """
     with _chain(_ORDERED_CHAIN):
         response = Client().get("/plain/")
@@ -2387,38 +2393,6 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
 
     assert seen == [body]
     assert measurements == [request]
-
-
-def test_middleware_ignores_a_callback_without_a_mount_handoff() -> None:
-    """A marked callback that carries no mount handoff dispatches the ordinary response.
-
-    The mount handoff is an OPTIMIZATION - it lets ``as_view``'s wrapper dispatch
-    the very instance whose boundary just ran instead of building a second one -
-    and it is read after the boundary has already passed, so a callback without one
-    costs the request nothing: no handoff is found, and the response is the
-    ordinary one.
-    """
-
-    class BoundaryView(View):
-        def _enforce_request_boundary(self, _request: HttpRequest) -> None:
-            return None
-
-    class Callback:
-        view_class = BoundaryView
-        view_initkwargs = {}
-
-        def __call__(self, _request: HttpRequest) -> HttpResponse:
-            return HttpResponse()
-
-    setattr(Callback, _BOUNDARY_MARKER, True)
-
-    request = RequestFactory().get("/graphql/")
-    with _chain(_ORDERED_CHAIN):
-        middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
-        assert middleware.process_view(request, Callback(), (), {}) is None
-
-    assert boundary_enforced(request) is True
-    assert not hasattr(request, _BOUNDARY_PREPARED_VIEW)
 
 
 def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
@@ -2598,7 +2572,7 @@ async def test_sync_boundary_returns_an_awaitable_outside_the_request_scope() ->
 
 
 async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_call() -> None:
-    """The mark is request-scoped on both chains, and a raising view does not leak it.
+    """The mark is request-scoped on the async chain, and a raising view does not leak it.
 
     The exemption's answer is read off a ``ContextVar``, because it has to be true
     for a package view mounted in a chain WITHOUT this middleware in the same
@@ -2608,7 +2582,7 @@ async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_ca
     wrapped around a returned coroutine.
 
     Every assertion is made through the exemption object itself, which is the value
-    ``CsrfViewMiddleware.process_view`` consults, and the three of them inside the
+    ``CsrfViewMiddleware.process_view`` consults, and the two of them inside the
     downstream call are what pin BOTH clauses of its predicate: a request the
     middleware is handling whose boundary it has not run answers true - the view
     still owns the ordering - and only the enforced stamp

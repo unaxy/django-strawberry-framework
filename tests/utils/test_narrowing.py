@@ -8,6 +8,7 @@ Python value, not a GraphQL request, so there is no live sibling in
 
 from collections import UserDict
 from collections.abc import Mapping
+from typing import NamedTuple
 
 import pytest
 from django.db import models
@@ -16,6 +17,7 @@ from django.utils.translation import gettext_lazy
 
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.utils._narrowing import (
+    is_exact_pair,
     is_real_instance,
     is_real_mapping,
     is_str,
@@ -169,6 +171,39 @@ class _ClaimsMapping(ClaimsClassBase):
 
     __slots__ = ()
     claimed: type = Mapping
+
+
+class _NamedPair(NamedTuple):
+    """A ``tuple`` subclass of two members."""
+
+    first: int
+    second: int
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ((1, 2), True),
+        ((1,), False),
+        ((1, 2, 3), False),
+        (_NamedPair(1, 2), False),
+        ([1, 2], False),
+    ],
+    ids=[
+        "pair",
+        "one_member",
+        "three_members",
+        "tuple_subclass",
+        "list",
+    ],
+)
+def test_is_exact_pair_accepts_only_a_builtin_tuple_of_two(
+    *,
+    value: object,
+    expected: bool,
+) -> None:
+    """Another length, a ``tuple`` subclass or another sequence is not an exact pair."""
+    assert is_exact_pair(value) is expected
 
 
 def test_is_real_mapping_asks_the_real_class() -> None:

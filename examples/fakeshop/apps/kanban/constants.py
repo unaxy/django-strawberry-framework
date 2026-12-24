@@ -441,7 +441,6 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "tests/test_permissions.py",
     "tests/test_postgres_shards.py",
     "tests/test_predicate_pg_explain.py",
-    "tests/test_prepared_view_handoff.py",
     "tests/test_prove_failability.py",
     "tests/test_public_inference.py",
     "tests/test_registry.py",
