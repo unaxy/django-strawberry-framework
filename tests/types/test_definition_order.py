@@ -1348,7 +1348,7 @@ def test_consumer_id_annotation_on_relay_node_type_raises() -> None:
 
     msg = str(exc_info.value)
     assert "relay.NodeID" in msg
-    assert "GlobalID" in msg
+    assert "supplies id: ID! -" in msg
 
 
 def test_consumer_id_annotation_on_direct_relay_node_subclass_raises() -> None:
@@ -1365,7 +1365,7 @@ def test_consumer_id_annotation_on_direct_relay_node_subclass_raises() -> None:
 
     msg = str(exc_info.value)
     assert "relay.NodeID" in msg
-    assert "GlobalID" in msg
+    assert "supplies id: ID! -" in msg
 
 
 def test_consumer_id_assigned_strawberry_field_on_relay_node_type_raises() -> None:
@@ -1407,7 +1407,7 @@ def test_consumer_id_unresolved_non_nodeid_string_on_relay_node_type_raises() ->
 
     msg = str(exc_info.value)
     assert "relay.NodeID" in msg
-    assert "GlobalID" in msg
+    assert "supplies id: ID! -" in msg
 
 
 def test_consumer_id_typo_lookalike_nodeid_string_on_relay_node_type_raises() -> None:
@@ -1426,7 +1426,7 @@ def test_consumer_id_typo_lookalike_nodeid_string_on_relay_node_type_raises() ->
 
     msg = str(exc_info.value)
     assert "relay.NodeID" in msg
-    assert "GlobalID" in msg
+    assert "supplies id: ID! -" in msg
 
     with pytest.raises(ConfigurationError) as exc_info:
 
@@ -1442,7 +1442,7 @@ def test_consumer_id_typo_lookalike_nodeid_string_on_relay_node_type_raises() ->
 
     msg = str(exc_info.value)
     assert "relay.NodeID" in msg
-    assert "GlobalID" in msg
+    assert "supplies id: ID! -" in msg
 
 
 def test_consumer_id_relay_nodeid_annotation_on_relay_node_type_is_accepted() -> None:
@@ -1673,7 +1673,7 @@ def test_relay_type_refuses_an_inherited_id_that_is_not_the_row_key(
     root_model = model
     with pytest.raises(
         ConfigurationError,
-        match=r"\.id is a relation or holds another value than the row's primary key",
+        match=r"\.id is a relation or holds another value than the row's primary key.*\(id: ID!\)",
     ):
 
         @definition_raises

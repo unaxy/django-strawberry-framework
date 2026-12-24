@@ -724,7 +724,7 @@ class DjangoType:
                 raise ConfigurationError(
                     f"{type_name}: cannot override the id field on a "
                     "relay.Node-shaped type without using strawberry.relay.NodeID[...]. "
-                    "The Relay interface supplies id: GlobalID! - declare the id "
+                    "The Relay interface supplies id: ID! - declare the id "
                     "field via relay.NodeID[<pk_type>] if you need a different id "
                     "shape, or remove relay.Node from Meta.interfaces.",
                 )
@@ -732,7 +732,7 @@ class DjangoType:
             if inherited_id is not None and has_guards(inherited_id[1]):
                 raise ConfigurationError(
                     f"{type_name}: {inherited_id[0].__name__} declares id with permission classes "
-                    "or extensions, which the id the relay.Node interface supplies (id: GlobalID!) "
+                    "or extensions, which the id the relay.Node interface supplies (id: ID!) "
                     f"would not run. Rename the field on {inherited_id[0].__name__}, or remove "
                     "relay.Node from Meta.interfaces.",
                 )
@@ -754,7 +754,7 @@ class DjangoType:
                 raise ConfigurationError(
                     f"{type_name}: {model.__name__}.id is a relation or holds another value than "
                     "the row's primary key, so it cannot publish beside the id the relay.Node "
-                    "interface supplies (id: GlobalID!). Leave `id` out of Meta.fields (or add it "
+                    "interface supplies (id: ID!). Leave `id` out of Meta.fields (or add it "
                     "to Meta.exclude), "
                     "and publish its value under another name with a resolver-backed field if "
                     "you need it; or remove relay.Node from Meta.interfaces.",
@@ -1640,7 +1640,7 @@ def _validate_nullability_override_targets(
             raise ConfigurationError(
                 f"{model.__name__}.Meta nullable_overrides/required_overrides names the "
                 f"Relay-Node-suppressed pk {name!r}; the pk's nullability is the relay.Node "
-                "interface's contract (id: GlobalID!), not the column's, and cannot be overridden.",
+                "interface's contract (id: ID!), not the column's, and cannot be overridden.",
             )
         if selected_by_name[name].is_relation:
             raise ConfigurationError(

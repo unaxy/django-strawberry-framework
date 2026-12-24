@@ -2040,7 +2040,7 @@ def test_override_relation_field_raises() -> None:
 
 def test_override_relay_suppressed_pk_raises() -> None:
     """Naming the Relay-Node-suppressed pk in an override set raises (spec-029 Decision 8)."""
-    with pytest.raises(ConfigurationError, match="Relay-Node-suppressed pk"):
+    with pytest.raises(ConfigurationError, match=r"Relay-Node-suppressed pk.*\(id: ID!\)"):
 
         @definition_raises
         class CategoryNodeOverride(DjangoType):

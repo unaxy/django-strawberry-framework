@@ -368,7 +368,7 @@ def test_a_relay_id_never_replaces_a_guarded_base_class_id(fields: tuple[str, ..
     """``relay.Node`` supplies the id whatever ``Meta.fields`` selects, so a guarded one raises."""
     with pytest.raises(
         ConfigurationError,
-        match="BookType: Guarded declares id with permission classes or extensions",
+        match=r"BookType: Guarded declares id with permission classes or extensions.*\(id: ID!\)",
     ):
         _ = _book_type(_base(_guarded(), name="id"), fields=fields, node=True)
 
