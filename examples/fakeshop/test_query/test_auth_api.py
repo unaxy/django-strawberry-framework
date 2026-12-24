@@ -13,7 +13,8 @@ Async colour of login/register uses a ``/graphql-async/`` mount in this module,
 and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
 request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount
 reports, as response headers, the actor ``request.user`` and ``request.auser()``
-answer once the operation is over. ``SESSION_ENGINE`` naming this module serves its
+answer once the operation is over, and ``/graphql-actor/`` its sync twin reports
+``request.user``. ``SESSION_ENGINE`` naming this module serves its
 ``SessionStore``, whose ``delete`` raises.
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
@@ -1340,10 +1341,20 @@ def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
     return DjangoGraphQLView.as_view(schema=schema)(request)
 
 
+@wraps(DjangoGraphQLView.as_view())
+def _sync_actor_reporting_graphql_view(request: HttpRequest) -> HttpResponseBase:
+    """The shipped sync view inside project code that reads ``request.user`` around it."""
+    assert request.user.is_authenticated
+    response = DjangoGraphQLView.as_view(schema=config_schema.schema)(request)
+    response["X-User"] = request.user.get_username()
+    return response
+
+
 urlpatterns = [
     path("graphql-async/", _async_shipped_graphql_view),
     path("graphql-async-request-context/", _request_context_graphql_view),
     path("graphql-async-actor/", _actor_reporting_graphql_view),
+    path("graphql-actor/", _sync_actor_reporting_graphql_view),
     path("graphql-test/", _holder_graphql_view),
 ]
 
@@ -1460,6 +1471,20 @@ def test_login_and_me_skip_user_type_visibility(monkeypatch: pytest.MonkeyPatch)
     assert _graphql_data(_ME, client=client)["me"] == {"username": "staff_1"}
 
 
+def _refused(query: str, root: str, message: str) -> JSONObject:
+    """The whole envelope of ``query`` refused by one error at its ``root`` field."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": message,
+                "locations": [{"line": 1, "column": query.index(root) + 1}],
+                "path": [root],
+            },
+        ],
+    }
+
+
 @pytest.mark.django_db
 @override_settings(**_ERROR_POLICY_PASS_THROUGH)
 def test_login_signal_failure_compensates_and_leaves_the_caller_anonymous() -> None:
@@ -1480,8 +1505,7 @@ def test_login_signal_failure_compensates_and_leaves_the_caller_anonymous() -> N
     finally:
         auth_signals.user_logged_in.disconnect(_boom)
 
-    assert payload.get("data") is None, payload
-    assert "login-signal boom" in json_str(payload, "errors", 0, "message"), payload
+    assert payload == _refused(_LOGIN, "login", "login-signal boom")
     assert "sessionid" not in client.cookies
     assert not Session.objects.exists()
     assert _graphql_data(_ME, client=client)["me"] is None
@@ -1511,8 +1535,7 @@ def test_logout_signal_failure_is_an_error_and_keeps_the_durable_session() -> No
     finally:
         auth_signals.user_logged_out.disconnect(_boom)
 
-    assert payload.get("data") is None, payload
-    assert "logout-signal boom" in json_str(payload, "errors", 0, "message"), payload
+    assert payload == _refused(_LOGOUT, "logout", "logout-signal boom")
     assert Session.objects.filter(session_key=key).exists()
     assert _graphql_data(_ME, client=client)["me"] == {"username": "staff_1"}
 
@@ -1677,17 +1700,31 @@ async def test_async_session_delete_failure_leaves_both_actor_accessors_anonymou
     with override_settings(**_ERROR_POLICY_PASS_THROUGH, SESSION_ENGINE=__name__), receiver():
         payload, user, async_user = await _actors_after(query, client)
 
-    assert payload == {
-        "data": None,
-        "errors": [
-            {
-                "message": message,
-                "locations": [{"line": 1, "column": query.index(root) + 1}],
-                "path": [root],
-            },
-        ],
-    }
+    assert payload == _refused(query, root, message)
     assert (user, async_user) == ("", "")
+
+
+@pytest.mark.django_db
+def test_logout_session_delete_failure_is_an_error_and_leaves_the_request_anonymous() -> None:
+    """A store that cannot delete the session is the logout's error, never ``ok``.
+
+    The rest of the request reads an anonymous actor, though the stored session survives.
+    """
+    create_users(1)
+    client = Client()
+    client.force_login(User.objects.get(username="staff_1"))
+    key = client.session.session_key
+
+    with override_settings(
+        **_ERROR_POLICY_PASS_THROUGH,
+        SESSION_ENGINE=__name__,
+        ROOT_URLCONF=__name__,
+    ):
+        response = _post_graphql(_LOGOUT, client=client, url="/graphql-actor/")
+
+    assert response_json(response) == _refused(_LOGOUT, "logout", "session delete failed")
+    assert response["X-User"] == ""
+    assert Session.objects.filter(session_key=key).exists()
 
 
 @pytest.mark.django_db(transaction=True)

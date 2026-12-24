@@ -3937,9 +3937,25 @@ def _items_connection_page(category_name: str, variables: dict[str, object]) -> 
     )
 
 
+def _public_category_of_six_items() -> tuple[str, list[str], list[str]]:
+    """A public seeded category's name, its six visible items' names and their full-page cursors."""
+    seed_data(6)
+    category = models.Category.objects.filter(is_private=False).earliest("pk")
+    category.items.update(is_private=False)
+    names = list(category.items.order_by("pk").values_list("name", flat=True))
+    full = _items_connection_page(category.name, {"first": 100})
+    edges = json_list(full, "edges")
+    assert [json_at(edge, "node", "name") for edge in edges] == names
+    assert len(names) == 6, names
+    return category.name, names, [json_str(edge, "cursor") for edge in edges]
+
+
 @pytest.mark.django_db
-def test_products_items_connection_inverted_after_before_window_is_empty() -> None:
-    """An inverted ``after`` + ``before`` nested window serves the empty page.
+@pytest.mark.parametrize("bounds", [{}, {"last": 2}], ids=["bare", "last"])
+def test_products_items_connection_inverted_after_before_window_is_empty(
+    bounds: dict[str, object],
+) -> None:
+    """An inverted ``after`` + ``before`` nested window serves the empty page, ``last`` or not.
 
     With ``before`` resolving at or before ``after`` the range is empty, so the
     per-parent ``ListConnection`` serves ``edges: []`` with ``hasNextPage = False``
@@ -3948,61 +3964,48 @@ def test_products_items_connection_inverted_after_before_window_is_empty() -> No
     ``derive_connection_window_bounds`` rejects the shape as
     ``UnwindowableConnection``, so the windowed and non-windowed paths agree on
     the empty page.
-
-    Uses one public seeded category and makes its six seeded items visible so the
-    window spans a deterministic partition without hand-rolling catalog rows.
     """
-    seed_data(6)
-    category = models.Category.objects.filter(is_private=False).earliest("pk")
-    category.items.update(is_private=False)
-    expected_names = list(category.items.order_by("pk").values_list("name", flat=True))
-
-    # Capture the REAL positional cursors (index -> cursor) from a full page.
-    full = _items_connection_page(category.name, {"first": 100})
-    cursors = [json_at(edge, "cursor") for edge in json_list(full, "edges")]
-    assert len(cursors) == 6, full
+    category_name, _names, cursors = _public_category_of_six_items()
 
     # Inverted range: ``after`` the 4th row (index 3), ``before`` the 3rd (index 2).
-    inverted = _items_connection_page(
-        category.name,
-        {"after": cursors[3], "before": cursors[2]},
+    page = _items_connection_page(
+        category_name,
+        {"after": cursors[3], "before": cursors[2], **bounds},
     )
+
     engine_slice = SliceMetadata.from_arguments(
         unread_info(),
-        before=str(cursors[2]),
-        after=str(cursors[3]),
+        before=cursors[2],
+        after=cursors[3],
         max_results=100,
     )
-    has_previous = engine_slice.start > 0
-    assert json_at(inverted, "edges") == []
-    assert json_at(inverted, "pageInfo") == {
-        "hasNextPage": False,
-        "hasPreviousPage": has_previous,
-        "startCursor": None,
-        "endCursor": None,
+    assert page == {
+        "edges": [],
+        "pageInfo": {
+            "hasNextPage": False,
+            "hasPreviousPage": engine_slice.start > 0,
+            "startCursor": None,
+            "endCursor": None,
+        },
     }
 
-    # The inverted shape also arises with a trailing ``last:`` bound.
-    inverted_last = _items_connection_page(
-        category.name,
-        {"after": cursors[3], "before": cursors[2], "last": 2},
-    )
-    assert json_at(inverted_last, "edges") == []
-    assert json_at(inverted_last, "pageInfo", "hasNextPage") is False
-    assert json_at(inverted_last, "pageInfo", "hasPreviousPage") is has_previous
 
-    # A NON-inverted ``before``-capped window still windows correctly (guards the
-    # rejection against over-reaching): ``after`` index 1, ``before`` index 4 -> the
-    # middle rows (indices 2, 3), overfetch reports a further next page.
-    middle = _items_connection_page(
-        category.name,
-        {"after": cursors[1], "before": cursors[4]},
-    )
-    assert [
-        json_at(edge, "node", "name") for edge in json_list(middle, "edges")
-    ] == expected_names[2:4]
-    assert json_at(middle, "pageInfo", "hasPreviousPage") is True
-    assert json_at(middle, "pageInfo", "hasNextPage") is True
+@pytest.mark.django_db
+def test_products_items_connection_after_before_window_serves_the_rows_between() -> None:
+    """``after`` a row and ``before`` a later one serves the rows between, more on either side."""
+    category_name, names, cursors = _public_category_of_six_items()
+
+    page = _items_connection_page(category_name, {"after": cursors[1], "before": cursors[4]})
+
+    assert page == {
+        "edges": [{"node": {"name": names[index]}, "cursor": cursors[index]} for index in (2, 3)],
+        "pageInfo": {
+            "hasNextPage": True,
+            "hasPreviousPage": True,
+            "startCursor": cursors[2],
+            "endCursor": cursors[3],
+        },
+    }
 
 
 @pytest.mark.django_db
@@ -4124,16 +4127,18 @@ def test_cascade_view_item_user_respects_category_visibility() -> None:
         "query { allItems { edges { node { name category { name } } } } }",
         client=client,
     )
-    # No null violation on the non-null `category` selection.
-    nodes = [json_at(edge, "node") for edge in json_list(data, "allItems", "edges")]
-    item_names = {json_at(node, "name") for node in nodes}
-    category_names = {json_at(node, "category", "name") for node in nodes}
-    # The Item under the private category is dropped (not surfaced with a broken FK)...
-    assert chain["item_under_private"].name not in item_names
-    assert chain["private_cat"].name not in category_names
-    # ...and the Item under the public category survives with its category intact.
-    assert chain["item_under_public"].name in item_names
-    assert chain["public_cat"].name in category_names
+    assert data == {
+        "allItems": {
+            "edges": [
+                {
+                    "node": {
+                        "name": chain["item_under_public"].name,
+                        "category": {"name": chain["public_cat"].name},
+                    },
+                },
+            ],
+        },
+    }
 
 
 @pytest.mark.django_db
@@ -4160,19 +4165,21 @@ def test_cascade_view_entry_user_nested_selection_drops_hidden_targets() -> None
         "query { allEntries { edges { node { value item { name category { name } } } } } }",
         client=client,
     )
-    # The nested non-null FK selection does not error.
-    nodes = [json_at(edge, "node") for edge in json_list(data, "allEntries", "edges")]
-    values = {json_at(node, "value") for node in nodes}
-    category_names = {json_at(node, "item", "category", "name") for node in nodes}
-    # Entry under the private category is dropped...
-    assert chain["entry_under_private"].value not in values
-    assert chain["private_cat"].name not in category_names
-    # ...each mixed-edge hop alone drops too (the other target stays public)...
-    assert chain["entry_via_private_item"].value not in values
-    assert chain["entry_via_private_property"].value not in values
-    # ...the fully-public entry survives with its nested item/category intact.
-    assert chain["entry_under_public"].value in values
-    assert chain["public_cat"].name in category_names
+    assert data == {
+        "allEntries": {
+            "edges": [
+                {
+                    "node": {
+                        "value": chain["entry_under_public"].value,
+                        "item": {
+                            "name": chain["item_under_public"].name,
+                            "category": {"name": chain["public_cat"].name},
+                        },
+                    },
+                },
+            ],
+        },
+    }
 
 
 #: The model class of one ``_CASCADE_ROOT_FIELDS`` row.

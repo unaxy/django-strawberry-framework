@@ -3520,11 +3520,18 @@ def test_nested_fallback_preserves_a_sibling_fk_id_elision_over_http(
         ),
     )
     finalize_django_types()
+
+    def _books_in_key_order(_root: object, _info: object) -> djmodels.QuerySet[Book]:
+        return Book.objects.order_by("pk")
+
     query_cls = strawberry.type(
         type(
             "Query",
             (),
-            {"__annotations__": {"objs": list[book_type]}, "objs": DjangoListField(book_type)},
+            {
+                "__annotations__": {"objs": list[book_type]},
+                "objs": DjangoListField(book_type, resolver=_books_in_key_order),
+            },
         ),
     )
     optimizer = DjangoOptimizerExtension(strictness="warn")
@@ -3539,17 +3546,18 @@ def test_nested_fallback_preserves_a_sibling_fk_id_elision_over_http(
     with CaptureQueriesContext(db_connection) as captured, caplog.at_level("WARNING"):
         result = _exec(
             schema,
-            '{ objs { genresConnection(filter: { name: { exact: "fiction" } }) '
+            '{ objs { title genresConnection(filter: { name: { exact: "fiction" } }) '
             "{ edges { node { name } } } shelf { id } } }",
         )
     assert result.errors is None, result.errors
     assert result.data == {
         "objs": [
             {
+                "title": title,
                 "genresConnection": {"edges": [{"node": {"name": "fiction"}}]},
                 "shelf": {"id": shelf_id},
             }
-            for _ in range(2)
+            for title in ("apple", "banana")
         ],
     }
     assert (

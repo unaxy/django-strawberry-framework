@@ -57,6 +57,11 @@ view, so -- exactly as ``test_products_visibility_api.py`` does -- this module
 supplies its own ``AsyncDjangoGraphQLView`` mount over the app's registered
 types rather than inventing throwaway ones.
 
+The hooked single-valued cases read a forward key and a reverse one-to-one whose local
+target types hide a row, planned and unplanned: an unplanned row is loaded and then
+re-read through the hook, a planned one is served from its ``Prefetch`` with no second
+read, and ``strictness="warn"`` reports the unplanned loads alone.
+
 The strictness and deferred-key cases declare local ``DjangoType`` classes over library
 models under materialized list roots the optimizer cannot plan. A reverse foreign key whose
 loaded ``to_field`` key is NULL runs no query, with or without a target hook, so strictness
@@ -720,6 +725,169 @@ def _local_type(
     elif target == "async-hook":
         namespace["get_queryset"] = classmethod(hide_async)
     return declare_django_type(name, namespace)
+
+
+def _seed_hooked_venues() -> None:
+    """Three venues: its ticket and badge visible, both hidden, neither present."""
+    for code in ("Visible", "Hidden"):
+        venue = models.Venue.objects.create(name=code)
+        venue.lead_ticket = models.RepairTicket.objects.create(code=code, venue=venue)
+        venue.save()
+        _ = models.VenueBadge.objects.create(code=code, venue=venue)
+    _ = models.Venue.objects.create(name="Bare")
+
+
+def _hooked_venue_schema(strictness: str | None, *, planned: bool) -> DjangoSchema:
+    """Venues whose ``lead_ticket`` and ``venuebadge`` types each hide the ``Hidden`` code.
+
+    ``planned`` hands the venues back as a queryset the optimizer plans, else as a list it
+    cannot; ``strictness=None`` installs no optimizer.
+    """
+    ticket_type = _local_type("HookedTicketType", models.RepairTicket, "code", "sync-hook")
+    assert registry.get(models.RepairTicket) is ticket_type
+    badge_type = _local_type("HookedBadgeType", models.VenueBadge, "code", "sync-hook")
+    assert registry.get(models.VenueBadge) is badge_type
+
+    class HookedVenueType(DjangoType):
+        class Meta:
+            model = models.Venue
+            fields = ("name", "lead_ticket", "venuebadge")
+
+    def queryset_root(_root: object, _info: object) -> QuerySet[models.Venue]:
+        return models.Venue.objects.order_by("pk")
+
+    async def list_root(_root: object, _info: object) -> list[models.Venue]:
+        return await sync_to_async(list)(models.Venue.objects.order_by("pk"))
+
+    @strawberry.type
+    class Query:
+        venues: list[HookedVenueType] = DjangoListField(
+            HookedVenueType,
+            resolver=queryset_root if planned else list_root,
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness=strictness or "off")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[] if strictness is None else [lambda: optimizer],
+        error_policy={"enabled": False},
+    )
+
+
+def _post_hooked_venues(
+    schema: DjangoSchema,
+    field: str,
+    caplog: pytest.LogCaptureFixture,
+) -> tuple[JSONObject, list[str]]:
+    """Read ``field`` of every venue on the async view: the payload and the N+1 warnings."""
+    with caplog.at_level("WARNING", logger="django_strawberry_framework"):
+        payload = async_to_sync(_post_async)(schema, f"{{ venues {{ name {field} {{ code }} }} }}")
+    return payload, [message for message in caplog.messages if message.startswith("Potential N+1")]
+
+
+def _hooked_venues_data(field: str) -> JSONObject:
+    """``field`` of the seeded venues: the hidden row is ``null``, as the absent one is."""
+    return {
+        "data": {
+            "venues": [
+                {"name": "Visible", field: {"code": "Visible"}},
+                {"name": "Hidden", field: None},
+                {"name": "Bare", field: None},
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "table", "reads"),
+    [
+        # Two present rows, each a load and a re-check; the loaded NULL key queries nothing.
+        pytest.param("leadTicket", "library_repairticket", 4, id="forward-fk"),
+        # The same, and the load that learns the third venue has no badge.
+        pytest.param("venuebadge", "library_venuebadge", 5, id="reverse-one-to-one"),
+    ],
+)
+@pytest.mark.parametrize("strictness", [None, "off", "warn"], ids=["unoptimized", "off", "warn"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_async_unplanned_single_relation_is_loaded_then_rechecked_through_its_hook_over_http(
+    field: str,
+    table: str,
+    reads: int,
+    strictness: str | None,
+    record_compiled_sql: RecordCompiledSql,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With no plan, a row loads off the event loop and is re-read through its target's hook.
+
+    ``"warn"`` changes neither the rows nor the reads.
+    """
+    _seed_hooked_venues()
+    schema = _hooked_venue_schema(strictness, planned=False)
+    recorded = record_compiled_sql()
+
+    payload, _warnings = _post_hooked_venues(schema, field, caplog)
+
+    assert payload == _hooked_venues_data(field)
+    assert table_reads(recorded, table) == {table: reads}, recorded
+
+
+@pytest.mark.parametrize(
+    ("field", "warnings"),
+    [
+        pytest.param("leadTicket", ["Potential N+1 on lead_ticket"] * 2, id="forward-fk"),
+        pytest.param("venuebadge", ["Potential N+1 on venuebadge"] * 3, id="reverse-one-to-one"),
+    ],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_async_strictness_warn_reports_each_unplanned_single_relation_load_over_http(
+    field: str,
+    warnings: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``"warn"`` names the relation once per load that queries and still serves the rows."""
+    _seed_hooked_venues()
+
+    payload, reported = _post_hooked_venues(
+        _hooked_venue_schema("warn", planned=False),
+        field,
+        caplog,
+    )
+
+    assert payload == _hooked_venues_data(field)
+    assert reported == warnings
+
+
+@pytest.mark.parametrize(
+    ("field", "table"),
+    [
+        pytest.param("leadTicket", "library_repairticket", id="forward-fk"),
+        pytest.param("venuebadge", "library_venuebadge", id="reverse-one-to-one"),
+    ],
+)
+@pytest.mark.parametrize("strictness", ["off", "warn"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_async_planned_single_relation_is_served_from_its_hooked_prefetch_over_http(
+    field: str,
+    table: str,
+    strictness: str,
+    record_compiled_sql: RecordCompiledSql,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A planned relation is one statement through the hook, never re-read and never reported."""
+    _seed_hooked_venues()
+    schema = _hooked_venue_schema(strictness, planned=True)
+    recorded = record_compiled_sql()
+
+    payload, warnings = _post_hooked_venues(schema, field, caplog)
+
+    assert payload == _hooked_venues_data(field)
+    assert table_reads(recorded, table) == {table: 1}, recorded
+    assert warnings == []
 
 
 def _relation_selection(field: str, leaf: str, *, node: bool) -> str:

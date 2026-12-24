@@ -1,11 +1,22 @@
 """Products admin tests for the seed and delete actions on the user and item changelists."""
 
+from typing import TYPE_CHECKING
+
 import pytest
 from django.contrib.auth.models import Permission, User
+from django.contrib.messages import constants, get_messages
 from django.test import Client
 
 from apps.products.models import Category, Entry, Item, Property
-from apps.products.services import VIEW_PERMISSIONS, create_users, seed_data
+from apps.products.services import (
+    VIEW_PERMISSIONS,
+    create_users,
+    delete_data,
+    seed_data,
+)
+
+if TYPE_CHECKING:
+    from django.test.client import _MonkeyPatchedWSGIResponse
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -21,6 +32,27 @@ def _admin_client() -> Client:
     client = Client()
     client.force_login(admin)
     return client
+
+
+def _rows() -> list[list[int]]:
+    """Every stored user and catalog key, by model."""
+    return [
+        sorted(model.objects.values_list("pk", flat=True))
+        for model in (
+            User,
+            Category,
+            Property,
+            Item,
+            Entry,
+        )
+    ]
+
+
+def _messages(response: "_MonkeyPatchedWSGIResponse") -> list[tuple[int, str]]:
+    """The level and text of each message the action left for the user."""
+    return [
+        (message.level, str(message.message)) for message in get_messages(response.wsgi_request)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -72,14 +104,15 @@ def test_user_admin_delete_users_int_mode_success() -> None:
 
 @pytest.mark.django_db
 def test_user_admin_delete_users_no_data_warns() -> None:
+    """With only the superuser left, the action deletes nobody and says so as a warning."""
     create_users(1)
     admin_client = _admin_client()
     User.objects.filter(is_superuser=False).delete()
-    before = set(User.objects.values_list("pk", flat=True))
+    before = _rows()
     response = admin_client.post("/admin/auth/user/?delete_users=5")
     assert response.status_code == 302
-    # No non-superusers to delete; admin survives
-    assert set(User.objects.values_list("pk", flat=True)) == before
+    assert _messages(response) == [(constants.WARNING, "Nothing to delete.")]
+    assert _rows() == before
 
 
 # ---------------------------------------------------------------------------
@@ -95,13 +128,31 @@ def test_item_admin_changelist_no_query_params() -> None:
     assert response.status_code == 200
 
 
+def _catalog() -> list[list[object]]:
+    """The stored catalog by the names seeding fixes: item names and entry values are random."""
+    return [
+        sorted(Category.objects.values_list("name", "is_private")),
+        sorted(Property.objects.values_list("category__name", "name", "is_private")),
+        sorted(Item.objects.values_list("category__name", "is_private")),
+        sorted(Entry.objects.values_list("item__category__name", "property__name", "is_private")),
+    ]
+
+
 @pytest.mark.django_db
 def test_item_admin_seed_data_success() -> None:
-    create_users(1)
+    """``seed_data=1`` fills an empty catalog as the service does; the message counts the rows."""
+    counts = seed_data(1)
+    seeded = _catalog()
+    delete_data("everything")
     admin_client = _admin_client()
     response = admin_client.post("/admin/products/item/?seed_data=1")
     assert response.status_code == 302
-    assert Category.objects.count() > 0
+    created = (
+        f"Created {counts['categories']} categories, {counts['properties']} properties, "
+        f"{counts['items']} items, {counts['entries']} entries."
+    )
+    assert _messages(response) == [(constants.SUCCESS, created)]
+    assert _catalog() == seeded
 
 
 @pytest.mark.django_db
@@ -126,20 +177,36 @@ def test_item_admin_delete_data_int_mode() -> None:
 
 @pytest.mark.django_db
 def test_item_admin_delete_data_all_mode() -> None:
+    """``all`` deletes every item and entry; users, categories and properties stay."""
     seed_data(1)
     admin_client = _admin_client()
+    users, categories, properties, _items, _entries = _rows()
     response = admin_client.post("/admin/products/item/?delete_data=all")
     assert response.status_code == 302
-    assert Item.objects.count() == 0
+    assert _rows() == [
+        users,
+        categories,
+        properties,
+        [],
+        [],
+    ]
 
 
 @pytest.mark.django_db
 def test_item_admin_delete_data_everything_mode() -> None:
+    """``everything`` empties all four catalog tables; users stay."""
     seed_data(1)
     admin_client = _admin_client()
+    users = _rows()[0]
     response = admin_client.post("/admin/products/item/?delete_data=everything")
     assert response.status_code == 302
-    assert Category.objects.count() == 0
+    assert _rows() == [
+        users,
+        [],
+        [],
+        [],
+        [],
+    ]
 
 
 @pytest.mark.django_db
@@ -158,12 +225,24 @@ def test_item_admin_delete_data_nothing_to_delete() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("url", "param"),
+    ("url", "error"),
     [
-        ("/admin/auth/user/?create_users=abc", "create_users"),
-        ("/admin/auth/user/?delete_users=garbage", "delete_users"),
-        ("/admin/products/item/?seed_data=abc", "seed_data"),
-        ("/admin/products/item/?delete_data=garbage", "delete_data"),
+        (
+            "/admin/auth/user/?create_users=abc",
+            "Invalid value for create_users. Must be an integer.",
+        ),
+        (
+            "/admin/auth/user/?delete_users=garbage",
+            'Invalid value for delete_users. Use an integer or "all".',
+        ),
+        (
+            "/admin/products/item/?seed_data=abc",
+            "Invalid value for seed_data. Must be an integer.",
+        ),
+        (
+            "/admin/products/item/?delete_data=garbage",
+            'Invalid value for delete_data. Use an integer, "all", or "everything".',
+        ),
     ],
     ids=[
         "user_admin_create_users",
@@ -172,12 +251,15 @@ def test_item_admin_delete_data_nothing_to_delete() -> None:
         "item_admin_delete_data",
     ],
 )
-def test_admin_invalid(url: str, param: str) -> None:
-    create_users(1)
+def test_admin_invalid(url: str, error: str) -> None:
+    """An unparsable value is answered with one error message and changes no row."""
+    seed_data(1)
     admin_client = _admin_client()
-    response = admin_client.post(url, follow=True)
-    assert response.status_code == 200
-    assert f"Invalid value for {param}".encode() in response.content
+    before = _rows()
+    response = admin_client.post(url)
+    assert response.status_code == 302
+    assert _messages(response) == [(constants.ERROR, error)]
+    assert _rows() == before
 
 
 # ---------------------------------------------------------------------------
@@ -205,20 +287,6 @@ def _staff_client(codenames: list[str]) -> Client:
     client = Client()
     client.force_login(staff)
     return client
-
-
-def _rows() -> list[list[int]]:
-    """Every stored user and catalog key, by model."""
-    return [
-        sorted(model.objects.values_list("pk", flat=True))
-        for model in (
-            User,
-            Category,
-            Property,
-            Item,
-            Entry,
-        )
-    ]
 
 
 @pytest.mark.django_db

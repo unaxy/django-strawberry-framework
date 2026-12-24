@@ -1900,8 +1900,12 @@ def _shift_schema(
     leaf: Filter,
     *,
     isil_node_id: bool = False,
+    raw: type[FilterSet] | None = None,
 ) -> tuple[DjangoSchema, type[FilterSet], type[DjangoType]]:
     """Shifts served with ``leaf``, desks a hook scopes, branches as Relay nodes.
+
+    ``rows(where:)`` answers the ``.qs`` of a set its resolver builds over the request's
+    criteria: ``raw``, else the shift set.
 
     Answers the schema, the shift set and the branch type, whose ids the leaf decodes: the
     branch's key, or with ``isil_node_id`` its ``isil``, a ``NodeID`` off the primary key.
@@ -1915,15 +1919,24 @@ def _shift_schema(
             model = models.DeskShift
             fields = []
 
+    shift_type = make_django_type(
+        "PredicateShiftNode",
+        models.DeskShift,
+        ("id", "name"),
+        meta_extra={"filterset_class": ShiftKeySet},
+    )
+
     @strawberry.type
     class Query:
-        shifts = DjangoConnectionField(
-            make_django_type(
-                "PredicateShiftNode",
-                models.DeskShift,
-                ("id", "name"),
-                meta_extra={"filterset_class": ShiftKeySet},
-            ),
+        shifts = DjangoConnectionField(shift_type)
+
+        def _rows(self, where: JSON) -> QuerySet[Model]:
+            shifts = models.DeskShift.objects.order_by("pk")
+            return (raw or ShiftKeySet)(data=json_object(where), queryset=shifts).qs
+
+        rows: QuerySet[Model] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(shift_type),
         )
 
     _ = make_django_type(
@@ -2035,22 +2048,22 @@ class _RecordingChoicePredicate(MultipleChoiceFilter):
 @pytest.mark.django_db
 @pytest.mark.parametrize("kind", ["globalid", "choice"])
 def test_a_consumer_predicate_on_a_walked_key_keeps_its_class_and_class_state(kind: str) -> None:
-    """A consumer predicate on a walked key runs once, on its own class, creating none.
+    """A consumer predicate on a walked key runs once a request, on its own class, creating none.
 
-    No subclass of the consumer's class is created (no ``__init_subclass__`` fires), and
-    the consumer's predicate, run once as declared, counts on its own class.
+    A resolver filters by a set it builds over the request's criteria (a choice filter on a
+    relation has no scalar to be served through). No subclass of the consumer's class is
+    created (no ``__init_subclass__`` fires), and the consumer's predicate, run once as
+    declared, counts on its own class.
     """
-    _RECORDED_SUBCLASSES.clear()
     branches = _branch_shifts()
     if kind == "globalid":
-        _RecordingKeyPredicate.calls = 0
-        _schema, filterset, branch_type = _shift_schema(
+        recorder: type[_RecordingKeyPredicate | _RecordingChoicePredicate] = _RecordingKeyPredicate
+        schema, _set, branch_type = _shift_schema(
             _RecordingKeyPredicate(field_name="desk__branch", lookup_expr="exact"),
         )
         value = global_id_for(branch_type, branches["Sibling"])
     else:
-        _RecordingChoicePredicate.calls = 0
-        _ = _shift_schema(CharFilter(field_name="name"))
+        recorder = _RecordingChoicePredicate
         keys = [(str(pk), name) for name, pk in branches.items()]
 
         class RecordingChoiceSet(FilterSet):
@@ -2060,15 +2073,22 @@ def test_a_consumer_predicate_on_a_walked_key_keeps_its_class_and_class_state(ki
                 model = models.DeskShift
                 fields = []
 
-        filterset = RecordingChoiceSet
+        schema, _set, _branch_type = _shift_schema(
+            CharFilter(field_name="name"),
+            raw=RecordingChoiceSet,
+        )
         value = str(branches["Sibling"])
+    _RECORDED_SUBCLASSES.clear()
+    recorder.calls = 0
 
-    bound = filterset(data={"held": [value]}, queryset=models.DeskShift.objects.all())
-    rows = require(bound.qs, is_queryset)
+    payload = _post(
+        schema,
+        "query($where: JSON!) { rows(where: $where) { name } }",
+        {"where": {"held": [value]}},
+    )
 
-    assert [require_instance(row, models.DeskShift).name for row in rows] == ["shift-Sibling"]
+    assert payload == {"data": {"rows": [{"name": "shift-Sibling"}]}}
     assert _RECORDED_SUBCLASSES == []
-    recorder = _RecordingKeyPredicate if kind == "globalid" else _RecordingChoicePredicate
     assert recorder.calls == 1
 
 

@@ -1674,39 +1674,66 @@ def test_setup_installs_the_reference_sources_with_the_same_line_builders(tmp_pa
     assert steps["graphene-django"] == fleet_setup.graphene_django_lines()
 
 
+def _projects_box(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *names: str,
+    other_projects: bool = False,
+) -> Box:
+    """Return this machine, its ``~/projects`` also holding a folder of each of ``names``."""
+    box = _box(tmp_path, monkeypatch)
+    box.host = dataclasses.replace(box.host, other_projects=other_projects)
+    _here(monkeypatch, box)
+    for name in names:
+        (box.home / fleet_setup.PROJECTS / name).mkdir()
+    return box
+
+
+def test_a_projects_folder_with_no_stray_answers_one_ok_row_and_check_exits_0(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = _projects_box(tmp_path, monkeypatch)
+    rows = _rows(fleet_update.check(box.host, PINS))
+    assert (rows["strays"].installed, rows["strays"].status) == ("none", "ok")
+    assert fleet_update.main(["check"]) == 0
+
+
 def test_strays_make_check_exit_1_and_each_row_names_its_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    box = _box(tmp_path, monkeypatch)
-    _here(monkeypatch, box)
-    rows = _rows(fleet_update.check(box.host, PINS))
-    assert (rows["strays"].installed, rows["strays"].status) == ("none", "ok")
+    """A folder and a file no entry of ``~/projects`` names are each a row, and neither is removed."""
+    box = _projects_box(tmp_path, monkeypatch, "dsf-old")
     projects = box.home / fleet_setup.PROJECTS
-    (projects / "dsf-old").mkdir()
     _ = (projects / "x.txt").write_text("x")
-    rows = _rows(fleet_update.check(box.host, PINS))
-    assert "strays" not in rows
-    why = "no entry ~/projects holds"
-    assert (rows["stray ~/projects/dsf-old"].status, rows["stray ~/projects/dsf-old"].detail) == (
-        "stray",
-        why,
+    strays = {
+        item: (row.status, row.detail)
+        for item, row in _rows(fleet_update.check(box.host, PINS)).items()
+        if item.startswith("stray")
+    }
+    assert strays == dict.fromkeys(
+        ("stray ~/projects/dsf-old", "stray ~/projects/x.txt"),
+        ("stray", "no entry ~/projects holds"),
     )
-    assert rows["stray ~/projects/x.txt"].status == "stray"
     assert fleet_update.main(["check"]) == 1
     out = capsys.readouterr().out
     assert "stray ~/projects/dsf-old" in out
+    assert "stray ~/projects/x.txt" in out
     assert (projects / "dsf-old").is_dir()
-    opened = dataclasses.replace(box.host, other_projects=True)
+    assert (projects / "x.txt").is_file()
 
-    def here(_cls: type[fleet_update.Host]) -> fleet_update.Host:
-        return opened
 
-    monkeypatch.setattr(fleet_update.Host, "here", classmethod(here))
-    assert fleet_update.main(["check"]) == 1
-    _ = (projects / "dsf-old").rename(projects / "old")
-    assert fleet_update.main(["check"]) == 0
+@pytest.mark.parametrize(("name", "code"), [("old", 0), ("dsf-old", 1)])
+def test_a_machine_with_other_projects_reports_only_a_folder_named_for_this_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    code: int,
+) -> None:
+    _ = _projects_box(tmp_path, monkeypatch, name, other_projects=True)
+    assert fleet_update.main(["check"]) == code
 
 
 def test_the_host_reads_other_projects_from_its_row(monkeypatch: pytest.MonkeyPatch) -> None:

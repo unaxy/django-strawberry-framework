@@ -2510,10 +2510,10 @@ def test_sync_django_http_login_leaves_session_modified_for_the_cookie() -> None
 # These package tests own the logout rows a live fakeshop `/graphql/` request
 # cannot drive or show: the Channels HTTP round trip + anonymous residue flush (real
 # HttpCommunicator), the real WebSocket server-side logout + reconnect-with-old-cookie
-# invalidation, the signed-cookie WebSocket rejection before mutation, the exception
-# object a failing ``SessionStore.delete`` raises, and the raising-receiver in-process
-# verdicts (local-actor anonymization beside the surviving row). The Django HTTP
-# authenticated/anonymous round trip and the raising-receiver wire verdicts live in
+# invalidation, the signed-cookie WebSocket rejection before mutation, and the
+# raising-receiver in-process verdicts (local-actor anonymization beside the surviving
+# row). The Django HTTP authenticated/anonymous round trip, the raising-receiver wire
+# verdicts and a failing ``SessionStore.delete`` live in
 # ``examples/fakeshop/test_query/test_auth_api.py``.
 #
 # The logout document these rows send is `_LOGOUT_Q`, the same one the Django HTTP
@@ -2583,20 +2583,6 @@ def test_django_logout_signal_failure_no_ok_and_actor_anonymized() -> None:
     assert res.errors is not None
     assert not request.user.is_authenticated  # local actor made anonymous
     assert _session_row_exists(key)  # signal preceded flush; no false invalidation
-
-
-@pytest.mark.django_db
-def test_django_logout_flush_failure_no_ok_and_actor_anonymized() -> None:
-    """Logout row: a store outage during ``flush``/``delete`` -> no ok, actor anonymous, error propagates."""
-    create_users(1)
-    schema = _login_logout_schema()
-    user = get_user_model().objects.get(username="staff_1")
-    request = _establish_authenticated_django_session(user, _DeleteRaises())
-    res = schema.execute_sync(_LOGOUT_Q, context_value=request)
-    assert res.errors is not None
-    assert isinstance(res.errors[0].original_error, OSError)
-    assert "delete failed" in str(res.errors[0].original_error)
-    assert not request.user.is_authenticated
 
 
 # --- Channels failure injection (fail closed) ---------------------------------

@@ -10003,11 +10003,11 @@ class _NoopDurationChoices(MultipleChoiceFilter):
     always_filter = False
 
 
-def _native_postclean_criteria(
-    insertion: str,
-    scenario: str,
-) -> tuple[NativeFilterSet, list[datetime.timedelta]]:
-    """django-filter's own set over the world, the rows annotated with each branch's ``lag``."""
+_INSERTIONS = ["clean", "post-super"]
+
+
+def _post_native_postclean(insertion: str, scenario: str) -> JSONObject:
+    """Post ``code: "pick"`` over the world to django-filter's own set, ``lag`` annotated."""
     world = _postclean_world(insertion, scenario)
 
     class NativeCriteria(NativeFilterSet):
@@ -10029,69 +10029,65 @@ def _native_postclean_criteria(
             output_field=django_models.DurationField(),
         ),
     )
-    return NativeCriteria(data={"code": "pick"}, queryset=annotated), world.derived
+    branch_type = make_django_type("NativeBranch", models.Branch, ("name",), node=False)
+    shelf_type = make_django_type("NativeShelf", models.Shelf, ("code", "branch"), node=False)
 
+    def resolve_rows(where: strawberry.scalars.JSON) -> QuerySet[Model]:
+        return NativeCriteria(data=json_object(where), queryset=annotated).qs
 
-_INSERTIONS = ["clean", "post-super"]
+    @strawberry.type
+    class Query:
+        rows: QuerySet[Model] = strawberry.field(
+            resolver=resolve_rows,
+            graphql_type=list[shelf_type],
+        )
 
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("insertion", _INSERTIONS)
-@pytest.mark.parametrize(
-    ("scenario", "valid", "days"),
-    [
-        pytest.param("valid", True, 1, id="valid"),
-        pytest.param("huge", True, 999999999, id="huge"),
-        pytest.param("native-invalid", False, 1, id="native-invalid"),
-        pytest.param("noop", True, 1, id="noop"),
-    ],
-)
-def test_django_filter_keeps_a_clean_created_value_without_its_form_field(
-    insertion: str,
-    scenario: str,
-    days: int,
-    *,
-    valid: bool,
-) -> None:
-    """django-filter's own form keeps the value the consumer's clean creates for a dropped field.
-
-    The oracle the package's post-clean owner is held to: the value stays in ``cleaned_data``
-    whether or not another field's error invalidates the form.
-    """
-    native, _ = _native_postclean_criteria(insertion, scenario)
-
-    assert native.is_valid() is valid
-    assert native.form.cleaned_data["lag"] == [datetime.timedelta(days=days)]
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=Query,
+        types=(branch_type,),
+        config=strawberry_config(),
+        error_policy={"enabled": False},
+    )
+    return _post(schema, {"code": "pick"}, transport="sync", selection="code branch { name }")
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("insertion", _INSERTIONS)
 @pytest.mark.parametrize(
-    ("scenario", "branches"),
+    ("scenario", "rows"),
     [
-        pytest.param("valid", ["kept"], id="valid"),
-        pytest.param("noop", ["kept", "other"], id="noop"),
+        pytest.param("valid", [("pick", "kept")], id="valid"),
+        pytest.param("native-invalid", [("pick", "kept"), ("other", "kept")], id="native-invalid"),
+        pytest.param("noop", [("pick", "kept"), ("pick", "other")], id="noop"),
+        pytest.param("huge", [], id="huge-binds-natively", marks=_NATIVE_DURATIONS),
     ],
 )
 def test_django_filter_applies_a_clean_created_value_without_its_form_field(
     insertion: str,
     scenario: str,
-    branches: list[str],
+    rows: list[tuple[str, str]],
 ) -> None:
-    """django-filter filters by the created value, and a no-op choice filter leaves every row."""
-    native, _ = _native_postclean_criteria(insertion, scenario)
+    """django-filter filters by the value a consumer's clean creates for a dropped field.
 
-    assert list(native.qs.values_list("branch__name", flat=True)) == branches
+    The oracle the package's post-clean owner is held to. Another field's error drops that
+    field alone, and an ``always_filter = False`` choice filter reads its one created choice
+    as a no-op.
+    """
+    assert _post_native_postclean(insertion, scenario) == {
+        "data": {"rows": [{"code": code, "branch": {"name": name}} for code, name in rows]},
+    }
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("insertion", _INSERTIONS)
-def test_django_filter_reads_the_created_choice_value_as_a_noop(insertion: str) -> None:
-    """The ``always_filter = False`` choice filter reads its one created choice as a no-op."""
-    native, derived = _native_postclean_criteria(insertion, "noop")
-    native_filter = require_instance(native.filters["lag"], _NoopDurationChoices)
-
-    assert native_filter.is_noop(native.queryset, derived)
+@_INTEGER_DURATIONS
+def test_django_filter_hands_the_database_a_clean_created_value_it_cannot_bind(
+    insertion: str,
+) -> None:
+    """django-filter validates no created value: the database driver refuses the member."""
+    payload = _post_native_postclean(insertion, "huge")
+    _refused(payload, "Python int too large to convert to SQLite INTEGER")
 
 
 #: The set's colour (``raw`` a ``FilterSet(data=...)`` built in the resolver) and whether its

@@ -181,10 +181,17 @@ def test_settings_personal_folders_and_other_projects_are_allowed(
     assert guard.edit_refusal(_edit(home / relative), _AGENTLESS) is None
 
 
-def test_the_override_and_unguarded_tools_allow(shared: Path) -> None:
+def test_the_override_allows_a_tracked_file(shared: Path) -> None:
     target = shared / "pkg" / "module.py"
     assert guard.edit_refusal(_edit(target), {guard.EDIT_OVERRIDE_ENV: "1"}) is None
+
+
+def test_a_tool_that_edits_nothing_is_allowed_on_a_tracked_file(shared: Path) -> None:
+    target = shared / "pkg" / "module.py"
     assert guard.edit_refusal(_edit(target, tool="Read"), _AGENTLESS) is None
+
+
+def test_a_tool_that_edits_nothing_is_allowed_with_no_input() -> None:
     assert guard.edit_refusal({"tool_name": "Read"}, _AGENTLESS) is None
 
 

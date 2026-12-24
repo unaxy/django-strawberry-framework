@@ -13,7 +13,8 @@ through ``strawberry.lazy`` reads the secondary it names.
 """
 
 import sys
-from typing import Annotated
+from collections.abc import Callable
+from typing import Annotated, TypeVar
 
 import pytest
 import strawberry
@@ -22,7 +23,7 @@ from apps.products.services import create_users
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AbstractUser
 from django.db import connection
-from django.db.models import QuerySet
+from django.db.models import Model, QuerySet
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -51,6 +52,8 @@ pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(__name__, "graphql-secondary-relation-visibility/")
 urlpatterns = _MOUNT.urlpatterns
 
+_ModelT = TypeVar("_ModelT", bound=Model)
+
 _SECONDARY_QUERY = """{
   branches { name shelves { code branch { name } } }
   books { title shelf { code branch { name } } }
@@ -63,6 +66,15 @@ def _user_is_staff(info: object) -> bool:
     request = getattr(context, "request", None) or context
     user = getattr(request, "user", None)
     return isinstance(user, AbstractUser) and user.is_staff
+
+
+def _in_key_order(model: type[_ModelT]) -> Callable[[object, object], QuerySet[_ModelT]]:
+    """A root list resolver returning every row of ``model`` by primary key."""
+
+    def _resolve(_root: object, _info: object) -> QuerySet[_ModelT]:
+        return model._default_manager.order_by("pk")
+
+    return _resolve
 
 
 def _schema(*, optimizer: bool) -> DjangoSchema:
@@ -115,10 +127,19 @@ def _schema(*, optimizer: bool) -> DjangoSchema:
 
     @strawberry.type
     class Query:
-        branches: list[BranchType] = DjangoListField(BranchType)
-        books: list[BookType] = DjangoListField(BookType)
-        primary_branches: list[PrimaryBranchType] = DjangoListField(PrimaryBranchType)
-        primary_books: list[PrimaryBookType] = DjangoListField(PrimaryBookType)
+        branches: list[BranchType] = DjangoListField(
+            BranchType,
+            resolver=_in_key_order(models.Branch),
+        )
+        books: list[BookType] = DjangoListField(BookType, resolver=_in_key_order(models.Book))
+        primary_branches: list[PrimaryBranchType] = DjangoListField(
+            PrimaryBranchType,
+            resolver=_in_key_order(models.Branch),
+        )
+        primary_books: list[PrimaryBookType] = DjangoListField(
+            PrimaryBookType,
+            resolver=_in_key_order(models.Book),
+        )
         shelves: list[ShelfType] = DjangoListField(ShelfType)
 
     finalize_django_types()
@@ -131,9 +152,11 @@ def _schema(*, optimizer: bool) -> DjangoSchema:
 
 
 def _seed() -> None:
-    branch = models.Branch.objects.create(name="Central", city="Boston")
-    public = models.Shelf.objects.create(code="A-1", topic="Fiction", branch=branch)
-    secret = models.Shelf.objects.create(code="S-1", topic="secret", branch=branch)
+    """A public and a secret shelf, one per branch so no nested list needs an order."""
+    central = models.Branch.objects.create(name="Central", city="Boston")
+    annex = models.Branch.objects.create(name="Annex", city="Boston")
+    public = models.Shelf.objects.create(code="A-1", topic="Fiction", branch=central)
+    secret = models.Shelf.objects.create(code="S-1", topic="secret", branch=annex)
     models.Book.objects.create(title="Kindred", shelf=public)
     models.Book.objects.create(title="Hidden", shelf=secret)
 
@@ -163,6 +186,7 @@ _ANONYMOUS_SECONDARY_DATA: JSONObject = {
     "data": {
         "branches": [
             {"name": "Central", "shelves": [{"code": "A-1", "branch": {"name": "Central"}}]},
+            {"name": "Annex", "shelves": []},
         ],
         "books": [
             {"title": "Kindred", "shelf": {"code": "A-1", "branch": {"name": "Central"}}},
@@ -215,22 +239,15 @@ def test_staff_secondary_relations_keep_every_row(*, optimizer: bool) -> None:
 
     payload = _post(_schema(optimizer=optimizer), _SECONDARY_QUERY, client=client)
 
-    central = {"name": "Central"}
+    public = {"code": "A-1", "branch": {"name": "Central"}}
+    secret = {"code": "S-1", "branch": {"name": "Annex"}}
     assert payload == {
         "data": {
             "branches": [
-                {
-                    "name": "Central",
-                    "shelves": [
-                        {"code": "A-1", "branch": central},
-                        {"code": "S-1", "branch": central},
-                    ],
-                },
+                {"name": "Central", "shelves": [public]},
+                {"name": "Annex", "shelves": [secret]},
             ],
-            "books": [
-                {"title": "Kindred", "shelf": {"code": "A-1", "branch": central}},
-                {"title": "Hidden", "shelf": {"code": "S-1", "branch": central}},
-            ],
+            "books": [{"title": "Kindred", "shelf": public}, {"title": "Hidden", "shelf": secret}],
         },
     }
 
@@ -249,7 +266,8 @@ def test_primary_bound_relations_keep_the_primary_rule(*, optimizer: bool) -> No
     assert payload == {
         "data": {
             "primaryBranches": [
-                {"name": "Central", "shelves": [{"code": "A-1"}, {"code": "S-1"}]},
+                {"name": "Central", "shelves": [{"code": "A-1"}]},
+                {"name": "Annex", "shelves": [{"code": "S-1"}]},
             ],
             "primaryBooks": [
                 {"title": "Kindred", "shelf": {"code": "A-1"}},
@@ -289,7 +307,10 @@ def _connection_schema(*, optimizer: bool) -> DjangoSchema:
 
     @strawberry.type
     class Query:
-        branches: list[BranchType] = DjangoListField(BranchType)
+        branches: list[BranchType] = DjangoListField(
+            BranchType,
+            resolver=_in_key_order(models.Branch),
+        )
         shelves: list[ShelfNode] = DjangoListField(ShelfNode)
         books: list[BookNode] = DjangoListField(BookNode)
 
@@ -314,6 +335,10 @@ _SECONDARY_CONNECTION_DATA: JSONObject = {
                         "code": "A-1",
                         "booksConnection": {"edges": [{"node": {"title": "Kindred"}}]},
                     },
+                ],
+            },
+            {
+                "shelves": [
                     {"code": "S-1", "booksConnection": {"edges": [{"node": {"title": "Hidden"}}]}},
                 ],
             },
@@ -385,9 +410,6 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
         ) -> QuerySet[models.Shelf]:
             return queryset.exclude(topic="secret")
 
-    def books_by_key(_root: object, _info: object) -> QuerySet[models.Book]:
-        return models.Book.objects.order_by("pk")
-
     monkeypatch.setattr(sys.modules[__name__], "LazyShelfType", LazyShelfType, raising=False)
 
     class BookType(DjangoType):
@@ -399,7 +421,7 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
 
     @strawberry.type
     class Query:
-        books: list[BookType] = DjangoListField(BookType, resolver=books_by_key)
+        books: list[BookType] = DjangoListField(BookType, resolver=_in_key_order(models.Book))
         shelves: list[ShelfType] = DjangoListField(ShelfType)
 
     finalize_django_types()

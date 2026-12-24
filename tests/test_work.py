@@ -7315,11 +7315,7 @@ def test_the_gate_runs_zizmor_offline_whatever_the_caller_exported(
     assert "gated" in work.locate(repo, "fix-gate-offline").note
 
 
-def test_the_gate_runs_cis_lint_commands_and_never_pytest(
-    repo: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_the_gate_runs_cis_lint_commands_and_no_pytest() -> None:
     """The first command is the lint job's own sync, so a stale ``uv.lock`` fails both alike."""
     lint = workflow_jobs(load_workflow(WORKFLOW_DIR / "django.yml"))["lint"]
     ci_syncs = [line for line in job_segments(lint) if uv_command(line)[0] == "sync"]
@@ -7327,6 +7323,13 @@ def test_the_gate_runs_cis_lint_commands_and_never_pytest(
     assert commands == (*ci_syncs, *workspace.LINT_COMMANDS)
     assert not any(work.is_pytest(shlex.split(command)) for command in commands)
 
+
+def test_the_gate_refuses_a_lint_list_naming_pytest(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A copy whose lint list runs pytest fails its gate and is not marked gated."""
     monkeypatch.setattr(work, "GATE_SYNC", "true")
     path = _new("fix-gate-pytest")
     _fake_venv(path)

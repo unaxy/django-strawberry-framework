@@ -25876,8 +25876,14 @@ def test_library_consumer_to_attr_prefetch_onto_a_hooked_target_stays_beside_the
         ),
     )
 
-    assert "hidden" not in json.dumps(payload), payload
-    assert len(json_list(payload, "data", "allBooks")) == parents, payload
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": f"b{index}", "loans": [{"note": f"n{index}"}]}
+                for index in range(parents)
+            ],
+        },
+    }
     reads = {"library_book": 1, "library_loan": 2}
     assert table_reads(sql, *reads) == reads, sql
 
@@ -25951,9 +25957,18 @@ def _hinted_loans_schema(resolver: str, *, optimizer: bool) -> strawberry.Schema
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("resolver", ["generated", "assigned", "assigned-to-attr"])
+@pytest.mark.parametrize(
+    ("resolver", "last_notes"),
+    [
+        ("generated", ["n2"]),
+        ("assigned", ["n2", "hidden"]),
+        ("assigned-to-attr", ["n2", "hidden"]),
+    ],
+    ids=["generated", "assigned", "assigned-to-attr"],
+)
 def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_generated_resolver(
     resolver: str,
+    last_notes: list[str],
 ) -> None:
     """A hook's ``Prefetch`` winning over a hinted one is sealed only where the package reads it.
 
@@ -25974,8 +25989,16 @@ def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_gen
         lambda: _hinted_loans_schema(resolver, optimizer=False),
     )
 
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": "b0", "loans": [{"note": "n0"}]},
+                {"title": "b1", "loans": [{"note": "n1"}]},
+                {"title": "b2", "loans": [{"note": note} for note in last_notes]},
+            ],
+        },
+    }
     assert payload == reference, (payload, reference)
-    assert ("hidden" in json.dumps(payload)) is (resolver != "generated"), payload
     reads = {"library_book": 1, "library_loan": 1}
     assert table_reads(sql, *reads) == reads, sql
 
