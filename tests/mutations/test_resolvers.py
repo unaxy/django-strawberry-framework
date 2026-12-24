@@ -2,30 +2,30 @@
 
 Private checks cover constrained-field exclusion, lookup coercion and pinned
 aliases, metadata-based field indexing, row-lock and visibility re-read seams,
-exception identity, and transaction lifetime. Direct mutation probes also cover
-model inheritance, consumer save/delete hooks and update field sets.
+exception identity, transaction lifetime and update field sets.
 
-Consumer model mutation identities, relation overrides, M2M visibility and
-assignment refusals, raw-pk existence with or without registered targets, error-field
-names, nullable foreign-key clears and scalar fields ending in ``_id`` are exercised over HTTP in
+Consumer model mutation identities, relation overrides, M2M visibility and assignment
+refusals, raw-pk existence with or without registered targets, error-field names, nullable
+foreign-key clears and scalar fields ending in ``_id`` are exercised over HTTP in
 ``examples/fakeshop/test_query/test_model_mutation_flows_api.py``. A generated column's
 absence from every flavor's write input lives in
 ``examples/fakeshop/test_query/test_library_generated_api.py``; the composite-key update
 input in ``examples/fakeshop/test_query/test_mti_composite_relations_api.py``; a
 ``DoesNotExist`` escaping the write, a soft-delete ``delete()`` (its row vanishing before
-the snapshot included) and the nullable-column
-explicit ``null`` in ``test_products_api.py`` / ``test_library_api.py``.
-Other consumer writes live in
+the snapshot included) and the nullable-column explicit ``null`` in ``test_products_api.py``
+/ ``test_library_api.py``. Other consumer writes live in
 ``examples/fakeshop/test_query/test_products_api.py``,
 ``examples/fakeshop/test_query/test_library_api.py`` and
 ``examples/fakeshop/test_query/test_uploads_api.py``; transaction rollback lives in
-``examples/fakeshop/test_query/test_mutation_atomicity.py``. JSON defaults,
-naive datetimes and JSON text preflight live in
+``examples/fakeshop/test_query/test_mutation_atomicity.py``. JSON defaults, naive datetimes
+and JSON text preflight live in
 ``examples/fakeshop/test_query/test_scalars_mutation_api.py``. A decimal past PostgreSQL
 ``numeric``'s format in a column with no ``max_digits``, which fakeshop cannot declare on
-the Django floor, is written here through an alias that reads as PostgreSQL. These
-package tests pin storability after their ``clean_fields()`` and model ``clean()``
-hooks. Fakeshop's text-mapped duration and date checks are covered by
+the Django floor, is written here through an alias that reads as PostgreSQL. ``save()``
+overrides, multi-table children, the rules a partial update validates through an unprovided
+column and the dates a model ``clean()`` sets live in
+``examples/fakeshop/test_query/test_model_mutation_columns_api.py``. Fakeshop's text-mapped
+duration and date checks are covered by
 ``examples/fakeshop/test_query/test_dated_entry_writes_api.py``.
 """
 
@@ -34,12 +34,10 @@ from __future__ import annotations
 import contextlib
 import datetime
 import itertools
-import json
-import logging
 import threading
 import time
 import zoneinfo
-from collections.abc import Callable, Collection, Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from types import SimpleNamespace
@@ -62,7 +60,6 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Lower
-from django.db.models.signals import post_save, pre_save
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework import serializers
@@ -91,7 +88,6 @@ from django_strawberry_framework.mutations.inputs import (
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.types.converters import SCALAR_MAP
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     call_method,
@@ -109,13 +105,11 @@ from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.querysets import SyncMisuseError, visible_related_object
 from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.typing import (
-    call_forwarded,
     object_result,
 )
 from django_strawberry_framework.utils.write_transaction import (
     managed_write_transaction,
     open_write_pipeline,
-    pipeline_write_phase,
     require_write_pipeline,
     write_pipeline,
 )
@@ -131,7 +125,6 @@ from tests._idioms import (
     json_at,
     json_list,
     json_object,
-    model_tables,
     requires_fetch_modes,
     saved_pk,
 )
@@ -143,7 +136,6 @@ from tests.optimizer import _link_models
 if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
-    _Bool: TypeAlias = models.BooleanField[bool, bool]
     _Int: TypeAlias = models.IntegerField[float | int | str, int]
     _Text: TypeAlias = models.TextField[str, str]
     _DecimalSet: TypeAlias = str | float | Decimal
@@ -399,58 +391,6 @@ def test_coerce_lookup_id_rejects_non_globalid(raw_id: str | int) -> None:
     assert error.field == "id"
 
 
-class TwiceSavedRow(models.Model):
-    """A row Django keys, whose ``save()`` override saves a second time to fill ``slug``."""
-
-    slug: _Text = models.TextField(blank=True, default="")
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "tests_mutations_twice_saved_row"
-
-    @override
-    def save(self, *args: object, **kwargs: object) -> None:
-        call_forwarded(super().save, args, kwargs)
-        self.slug = f"saved-{pk_of(self)}"
-        call_forwarded(super().save, args, kwargs)
-
-
-class OmittedAmountRow(models.Model):
-    """A ``blank=True, null=False`` integer, no default, that ``save()`` fills in from ``None``."""
-
-    amount: _Int = models.IntegerField(blank=True)
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "tests_mutations_omitted_amount_row"
-
-    @override
-    def save(self, *args: object, **kwargs: object) -> None:
-        if vars(self)["amount"] is None:
-            self.amount = 5
-        call_forwarded(super().save, args, kwargs)
-
-
-class TwiceSavedKeyedRow(models.Model):
-    """``TwiceSavedRow`` keyed by the client's ``code`` instead."""
-
-    code: _Text = models.TextField(primary_key=True)
-    slug: _Text = models.TextField(blank=True, default="")
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "tests_mutations_twice_saved_keyed_row"
-
-    @override
-    def save(self, *args: object, **kwargs: object) -> None:
-        call_forwarded(super().save, args, kwargs)
-        self.slug = f"saved-{pk_of(self)}"
-        call_forwarded(super().save, args, kwargs)
-
-
 class LinkedVenue(_UnmanagedProductsModel):
     """The multi-table parent of ``LinkedDesk``."""
 
@@ -478,221 +418,6 @@ class LinkedDesk(LinkedVenue):
         output_field=models.IntegerField(),
         db_persist=True,
     )
-
-
-class BareVenue(_UnmanagedProductsModel):
-    """The multi-table parent of ``BareDesk``."""
-
-    # Typed here: django-stubs types ``Model.pk`` as ``Any``. ``None`` until the row is saved.
-    pk: int | None
-
-    name: _Text = models.TextField(blank=True, default="")
-
-
-class BareDesk(BareVenue):
-    """A multi-table child declaring no field of its own: its table holds only its key.
-
-    An ``update_fields`` save names no column of its table, so Django counts the table
-    as updated without a statement. No fakeshop model has this shape.
-    """
-
-
-class SlugVenue(_UnmanagedProductsModel):
-    """The multi-table parent of ``SlugDesk``, keyed by Django, unique on ``slug``."""
-
-    slug: _Text = models.TextField(unique=True)
-
-
-class SlugDesk(SlugVenue):
-    """A multi-table child whose ``seats`` is ``blank=True, null=False`` with no default."""
-
-    seats: _Int = models.IntegerField(blank=True)
-
-
-class BareDeskForm(forms.ModelForm[BareDesk]):
-    """A ``ModelForm`` over ``BareDesk``'s inherited ``name``."""
-
-    class Meta:
-        model = BareDesk
-        fields = ("name",)
-
-
-class _DeleteDeskTableAfterLocate:
-    """Authorize, then delete the located desk's own table row, keeping its venue row.
-
-    The stand-in for a concurrent ``delete(keep_parents=True)`` committed between the
-    locate and the write, on the pipeline's connection.
-    """
-
-    def has_permission(
-        self,
-        _info: object,
-        _mutation: type[object],
-        _operation: str,
-        _data: object,
-        instance: object = None,
-    ) -> bool:
-        if instance is not None:
-            with pipeline_write_phase():
-                desk = BareDesk._base_manager.get(pk=read_attr(instance, "pk"))
-                _ = desk.delete(keep_parents=True)
-        return True
-
-
-def _create_row(model: type[Model], fields: tuple[str, ...], data: dict[str, object]) -> object:
-    """Run one model-flavor ``createRow`` of ``fields`` over ``model``; answer its ``errors``."""
-    type(
-        f"{model.__name__}T",
-        (DjangoType,),
-        {"Meta": type("Meta", (), {"model": model, "fields": fields, "primary": True})},
-    )
-    create = type(
-        "CreateRow",
-        (DjangoMutation,),
-        {
-            "Meta": type(
-                "Meta",
-                (),
-                {
-                    "model": model,
-                    "fields": fields,
-                    "operation": "create",
-                    "permission_classes": [AllowAll],
-                },
-            ),
-        },
-    )
-
-    @strawberry.type
-    class Mutation:
-        create_row = DjangoMutationField(create)
-
-    finalize_django_types()
-    res = _schema(Mutation).execute_sync(
-        f"mutation($d: {model.__name__}Input!){{ createRow(data: $d){{ "
-        "errors{ field messages codes path } } }",
-        variable_values={"d": data},
-    )
-    assert res.errors is None, res.errors
-    return json_at(res.data, "createRow", "errors")
-
-
-#: The envelope a create answers when its row's key is taken at the INSERT.
-_CONSTRAINT_ERRORS = [
-    {
-        "field": NON_FIELD_ERROR_KEY,
-        "messages": ["A database constraint was violated."],
-        "codes": ["constraint"],
-        "path": [],
-    },
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "model",
-        "fields",
-        "data",
-        "errors",
-        "rows",
-    ),
-    [
-        (
-            TwiceSavedRow,
-            ("slug",),
-            {"slug": ""},
-            [],
-            [(1, "saved-1")],
-        ),
-        (
-            TwiceSavedKeyedRow,
-            ("code", "slug"),
-            {"code": "K1"},
-            _CONSTRAINT_ERRORS,
-            [],
-        ),
-    ],
-    ids=["assigned_key", "client_key"],
-)
-def test_create_through_a_save_override_that_saves_twice(
-    model: type[Model],
-    fields: tuple[str, ...],
-    data: dict[str, object],
-    errors: list[dict[str, object]],
-    rows: list[tuple[object, str]],
-) -> None:
-    """An override saving twice creates on a key Django assigns, not on a client's key.
-
-    On a key Django assigns the create takes a plain ``save()``, so the override's second
-    save updates the row its first inserted. On a client-assigned key the create INSERTs
-    and the override forwards ``force_insert`` to both saves, so the second is the
-    ``constraint`` envelope with nothing written, as under ``QuerySet.create``.
-    """
-    with model_tables(model):
-        answered = _create_row(model, fields, data)
-        stored = list(model._base_manager.values_list("pk", "slug"))
-
-    assert answered == errors
-    assert stored == rows
-
-
-@pytest.mark.django_db(transaction=True)
-def test_create_omitting_a_column_a_save_override_fills_in_writes() -> None:
-    """An omitted ``blank=True, null=False`` column a model ``save()`` fills in writes.
-
-    The create diagnoses an omitted column only after its INSERT fails
-    (``_model_write_step``), never before the save (django-trac 13776): the
-    row reaches ``save()`` holding ``None``, the override stores ``5`` and the row is
-    written with no error. No fakeshop model fills a column in from ``save()``.
-    """
-    with model_tables(OmittedAmountRow):
-        errors = _create_row(OmittedAmountRow, ("amount",), {})
-        stored = list(OmittedAmountRow._base_manager.values_list("amount", flat=True))
-
-    assert errors == []
-    assert stored == [5]
-
-
-_COMPETING_SLUG_DISPATCH_UID = "tests.mutations.competing_slug_venue"
-
-
-@pytest.mark.django_db(transaction=True)
-def test_child_create_refused_at_its_parent_table_names_the_children_null_column() -> None:
-    """A multi-table child's refused save answers the ``None`` column that save writes.
-
-    A competing writer takes the parent's unique ``slug`` after validation, so the
-    parent-table INSERT is refused, while the omitted ``seats`` the same save writes to
-    the child table holds ``None``. One ``Model.save()`` writes both tables and Django
-    records one save for it, the save that raised, so its ``seats`` is named, as for a
-    single-table row. No fakeshop model inherits a parent with a unique column.
-    """
-
-    def _insert_competing_venue(**_kwargs: object) -> None:
-        _ = SlugVenue._base_manager.bulk_create([SlugVenue(slug="taken")])
-
-    with model_tables(SlugVenue, SlugDesk):
-        pre_save.connect(
-            _insert_competing_venue,
-            sender=SlugDesk,
-            weak=False,
-            dispatch_uid=_COMPETING_SLUG_DISPATCH_UID,
-        )
-        try:
-            errors = _create_row(SlugDesk, ("slug", "seats"), {"slug": "taken"})
-        finally:
-            _ = pre_save.disconnect(sender=SlugDesk, dispatch_uid=_COMPETING_SLUG_DISPATCH_UID)
-        stored = list(SlugDesk._base_manager.values_list("slug", flat=True))
-
-    assert errors == [
-        {
-            "field": "seats",
-            "messages": ["This field cannot be null."],
-            "codes": ["null"],
-            "path": ["seats"],
-        },
-    ]
-    assert stored == []
 
 
 @pytest.mark.parametrize(
@@ -743,108 +468,6 @@ def test_located_row_update_fields_leaves_out_deferred_columns() -> None:
     assert resolvers.located_row_update_fields(deferred) == ("name",)
 
 
-@pytest.mark.django_db(transaction=True)
-def test_save_located_row_updates_both_tables_through_a_non_key_parent_link() -> None:
-    """A multi-table row joined by an ordinary parent link saves as two ``UPDATE`` s.
-
-    Django accepts the named parent link and leaves the generated column to the database:
-    the parent table and the child's own each take one ``UPDATE``, no ``INSERT``.
-    """
-    with model_tables(LinkedVenue, LinkedDesk):
-        desk = LinkedDesk.objects.create(name="Linked", seats=2)
-        desk.name = "Renamed"
-        desk.seats = 5
-
-        with CaptureQueriesContext(connection) as queries:
-            resolvers.save_located_row(desk)
-
-        stored = list(LinkedDesk._base_manager.values_list("name", "seats", "double_seats"))
-    writes = [
-        query["sql"].split()[:2]
-        for query in queries.captured_queries
-        if query["sql"].startswith(("UPDATE", "INSERT"))
-    ]
-
-    assert writes == [["UPDATE", '"products_linkedvenue"'], ["UPDATE", '"products_linkeddesk"']]
-    assert stored == [("Renamed", 5, 10)]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("flavor", ["model", "form"])
-def test_update_of_a_columnless_child_table_deleted_after_the_locate_is_conflict(
-    flavor: str,
-) -> None:
-    """A child table naming no ``update_fields`` column is checked before the save.
-
-    Django counts a table that contributes no column to ``update_fields`` as updated
-    without a statement, so a ``BareDesk`` whose own table row was deleted after the
-    locate would save its venue and fire ``post_save`` on a desk that no longer exists.
-    The pre-save existence check answers ``conflict`` instead: no ``UPDATE`` runs, no
-    ``post_save`` fires, and the rollback restores the desk row. The model and
-    ``ModelForm`` flavors alike.
-    """
-    saved: list[object] = []
-
-    def _record(sender: object, **_kwargs: object) -> None:
-        saved.append(sender)
-
-    type(
-        "BareDeskT",
-        (DjangoType,),
-        {"Meta": type("Meta", (), {"model": BareDesk, "fields": ("id", "name"), "primary": True})},
-    )
-    meta: dict[str, object] = {
-        "operation": "update",
-        "permission_classes": [_DeleteDeskTableAfterLocate],
-        "select_for_update": False,
-    }
-    if flavor == "form":
-        update = type(
-            "UpdateDesk",
-            (DjangoModelFormMutation,),
-            {"Meta": type("Meta", (), {**meta, "form_class": BareDeskForm})},
-        )
-    else:
-        update = type(
-            "UpdateDesk",
-            (DjangoMutation,),
-            {"Meta": type("Meta", (), {**meta, "model": BareDesk, "fields": ("name",)})},
-        )
-
-    @strawberry.type
-    class Mutation:
-        update_desk = DjangoMutationField(update)
-
-    finalize_django_types()
-    with model_tables(BareVenue, BareDesk):
-        desk = BareDesk.objects.create(name="Bare")
-        input_type = "BareDeskFormPartialInput" if flavor == "form" else "BareDeskPartialInput"
-        post_save.connect(_record, sender=BareDesk, weak=False)
-        try:
-            with CaptureQueriesContext(connection) as queries:
-                res = _schema(Mutation).execute_sync(
-                    f"mutation($id: ID!, $d: {input_type}!){{ updateDesk(id: $id, data: $d){{ "
-                    "result { id } errors { field codes } } }",
-                    variable_values={"id": str(desk.pk), "d": {"name": "Renamed"}},
-                )
-        finally:
-            _ = post_save.disconnect(_record, sender=BareDesk)
-        stored = list(BareDesk._base_manager.values_list("pk", "name"))
-
-    assert res.errors is None, res.errors
-    assert json_at(res.data, "updateDesk") == {
-        "result": None,
-        "errors": [{"field": "id", "codes": ["conflict"]}],
-    }
-    assert saved == []
-    assert not [
-        query["sql"]
-        for query in queries.captured_queries
-        if query["sql"].startswith(("UPDATE", "INSERT"))
-    ]
-    assert stored == [(desk.pk, "Bare")]
-
-
 # ---------------------------------------------------------------------------
 # Partial-update uniqueness groups: inherited declarations and referenced columns
 # ---------------------------------------------------------------------------
@@ -877,20 +500,6 @@ class UqTogether(_UqColumns):
         unique_together = [("a", "b")]
 
 
-class _UqAbstractPair(_UqColumns):
-    """An abstract base declaring the ``(a, b)`` constraint its concrete child inherits."""
-
-    class Meta(_UqColumns.Meta):
-        abstract = True
-        constraints = [
-            models.UniqueConstraint(fields=["a", "b"], name="tests_%(class)s_pair"),
-        ]
-
-
-class UqAbstractPair(_UqAbstractPair):
-    """A concrete model unique on ``(a, b)`` through its abstract base."""
-
-
 class UqParentPair(_UnmanagedProductsModel):
     """A multi-table parent unique on ``(a, b)`` through a ``UniqueConstraint``."""
 
@@ -903,22 +512,6 @@ class UqParentPair(_UnmanagedProductsModel):
 
 class UqChildOfPair(UqParentPair):
     """A multi-table child of ``UqParentPair`` adding the unconstrained ``c``."""
-
-    c: _Text = models.TextField(blank=True, default="")
-
-
-class UqParentTogether(_UnmanagedProductsModel):
-    """A multi-table parent unique on ``(a, b)`` through ``unique_together``."""
-
-    a: _Text = models.TextField()
-    b: _Text = models.TextField()
-
-    class Meta(_UnmanagedProductsModel.Meta):
-        unique_together = [("a", "b")]
-
-
-class UqChildOfTogether(UqParentTogether):
-    """A multi-table child of ``UqParentTogether`` adding the unconstrained ``c``."""
 
     c: _Text = models.TextField(blank=True, default="")
 
@@ -1079,37 +672,10 @@ def _proxy_of(model: type[Model], name: str) -> type[Model]:
 
 
 UqPairProxy = _proxy_of(UqPair, "UqPairProxy")
-UqPairProxyProxy = _proxy_of(UqPairProxy, "UqPairProxyProxy")
 UqTogetherProxy = _proxy_of(UqTogether, "UqTogetherProxy")
-UqAbstractPairProxy = _proxy_of(UqAbstractPair, "UqAbstractPairProxy")
-UqChildOfPairProxy = _proxy_of(UqChildOfPair, "UqChildOfPairProxy")
-UqConditionalProxy = _proxy_of(UqConditional, "UqConditionalProxy")
 UqExpressionProxy = _proxy_of(UqExpression, "UqExpressionProxy")
 UqSingleProxy = _proxy_of(UqSingle, "UqSingleProxy")
 UqCheckedProxy = _proxy_of(UqChecked, "UqCheckedProxy")
-
-
-class UqSlugged(_UnmanagedProductsModel):
-    """``slug`` is unique among published rows and filled from ``name`` by ``save()``."""
-
-    name: _Text = models.TextField()
-    slug: _Text = models.TextField()
-    published: _Bool = models.BooleanField(default=False)
-
-    class Meta(_UnmanagedProductsModel.Meta):
-        constraints = [
-            models.UniqueConstraint(
-                fields=["slug"],
-                condition=models.Q(published=True),
-                name="tests_uq_slugged_live",
-            ),
-        ]
-
-    @override
-    def save(self, *args: object, **kwargs: object) -> None:
-        if not self.slug:
-            self.slug = self.name.lower()
-        call_forwarded(super().save, args, kwargs)
 
 
 class UqStatus(_UnmanagedProductsModel):
@@ -1137,298 +703,6 @@ class UqDated(_UnmanagedProductsModel):
     a: _Text = models.TextField(blank=True, default="")
     slug: _Text = models.TextField(unique_for_date="pub")
     pub: models.DateField[str | datetime.date, datetime.date] = models.DateField()
-
-
-def _write_row(
-    model: type[Model],
-    data: dict[str, object],
-    *,
-    pk: object = None,
-    fields: tuple[str, ...] = ("a", "b", "c"),
-    raised: bool = False,
-) -> object:
-    """Run one model-flavor ``writeRow`` of ``fields``; answer its payload.
-
-    An update (``pk`` set, partial input) or a create (``pk`` unset). ``data`` is written
-    inline, so the query need not spell the generated input's name. ``raised`` answers the
-    top-level error messages instead, for a write expected to raise.
-    """
-    type(
-        f"{model.__name__}T",
-        (DjangoType,),
-        {"Meta": type("Meta", (), {"model": model, "fields": ("id", *fields), "primary": True})},
-    )
-    meta: dict[str, object] = {
-        "model": model,
-        "fields": fields,
-        "operation": "create" if pk is None else "update",
-        "permission_classes": [AllowAll],
-    }
-    if pk is not None:
-        meta["select_for_update"] = False
-    write = type("WriteRow", (DjangoMutation,), {"Meta": type("Meta", (), meta)})
-
-    @strawberry.type
-    class Mutation:
-        write_row = DjangoMutationField(write)
-
-    finalize_django_types()
-    literal = ", ".join(f"{name}: {json.dumps(value)}" for name, value in data.items())
-    selection = "{ result { id } errors{ field messages codes } }"
-    if pk is None:
-        query = f"mutation {{ writeRow(data: {{ {literal} }}) {selection} }}"
-        variables = None
-    else:
-        query = f"mutation($id: ID!) {{ writeRow(id: $id, data: {{ {literal} }}) {selection} }}"
-        variables = {"id": str(pk)}
-    res = _schema(Mutation).execute_sync(query, variable_values=variables)
-    if raised:
-        assert res.errors is not None
-        return [error.message for error in res.errors]
-    assert res.errors is None, res.errors
-    return json_at(res.data, "writeRow")
-
-
-def _unique_together_errors(label: str) -> list[dict[str, object]]:
-    """The envelope Django's own ``(a, b)`` uniqueness check answers for ``label``."""
-    return [
-        {
-            "field": NON_FIELD_ERROR_KEY,
-            "messages": [f"{label} with this A and B already exists."],
-            "codes": ["unique_together"],
-        },
-    ]
-
-
-def _violated_errors(name: str, codes: list[str]) -> list[dict[str, object]]:
-    """The envelope a conditional or expression ``UniqueConstraint`` named ``name`` answers.
-
-    Django raises the constraint's default ``violation_error_message`` under its
-    ``violation_error_code``; an unset code answers no code.
-    """
-    return [
-        {
-            "field": NON_FIELD_ERROR_KEY,
-            "messages": [
-                str(models.UniqueConstraint.default_violation_error_message) % {"name": name},
-            ],
-            "codes": codes,
-        },
-    ]
-
-
-_UNIQUE_GROUP_CASES = [
-    pytest.param(UqPair, (UqPair,), {"a": "x"}, _unique_together_errors("Uq pair"), id="concrete"),
-    pytest.param(
-        UqPairProxy,
-        (UqPair,),
-        {"a": "x"},
-        _unique_together_errors("Uq pair"),
-        id="proxy",
-    ),
-    pytest.param(
-        UqPairProxyProxy,
-        (UqPair,),
-        {"a": "x"},
-        _unique_together_errors("Uq pair"),
-        id="proxy-of-proxy",
-    ),
-    pytest.param(
-        UqTogether,
-        (UqTogether,),
-        {"a": "x"},
-        _unique_together_errors("Uq together"),
-        id="unique-together",
-    ),
-    pytest.param(
-        UqTogetherProxy,
-        (UqTogether,),
-        {"a": "x"},
-        _unique_together_errors("Uq together"),
-        id="unique-together-proxy",
-    ),
-    pytest.param(
-        UqAbstractPairProxy,
-        (UqAbstractPair,),
-        {"a": "x"},
-        _unique_together_errors("Uq abstract pair"),
-        id="abstract-base-proxy",
-    ),
-    pytest.param(
-        UqChildOfPair,
-        (UqParentPair, UqChildOfPair),
-        {"a": "x"},
-        _unique_together_errors("Uq parent pair"),
-        id="multi-table-parent-constraint",
-    ),
-    pytest.param(
-        UqChildOfTogether,
-        (UqParentTogether, UqChildOfTogether),
-        {"a": "x"},
-        _unique_together_errors("Uq parent together"),
-        id="multi-table-parent-unique-together",
-    ),
-    pytest.param(
-        UqChildOfPairProxy,
-        (UqParentPair, UqChildOfPair),
-        {"a": "x"},
-        _unique_together_errors("Uq parent pair"),
-        id="multi-table-child-proxy",
-    ),
-    pytest.param(
-        UqConditional,
-        (UqConditional,),
-        {"a": "x"},
-        _violated_errors("tests_uq_conditional", ["duplicate_live"]),
-        id="conditional",
-    ),
-    pytest.param(
-        UqConditionalProxy,
-        (UqConditional,),
-        {"a": "x"},
-        _violated_errors("tests_uq_conditional", ["duplicate_live"]),
-        id="conditional-proxy",
-    ),
-    pytest.param(
-        UqExpression,
-        (UqExpression,),
-        {"a": "X"},
-        _violated_errors("tests_uq_expression", []),
-        id="expression",
-    ),
-    pytest.param(
-        UqExpressionProxy,
-        (UqExpression,),
-        {"a": "X"},
-        _violated_errors("tests_uq_expression", []),
-        id="expression-proxy",
-    ),
-    pytest.param(
-        UqGenerated,
-        (UqGenerated,),
-        {"a": "X"},
-        [
-            {
-                "field": NON_FIELD_ERROR_KEY,
-                "messages": ["Uq generated with this Folded and B already exists."],
-                "codes": ["unique_together"],
-            },
-        ],
-        id="generated-member",
-    ),
-    pytest.param(
-        UqRootPerA,
-        (UqRootPerA,),
-        {"a": "x"},
-        _violated_errors("tests_uq_root_per_a", []),
-        id="condition-by-relation-and-pk",
-    ),
-    pytest.param(
-        UqSingleProxy,
-        (UqSingle,),
-        {"a": "x"},
-        [
-            {
-                "field": "a",
-                "messages": ["Uq single with this A already exists."],
-                "codes": ["unique"],
-            },
-        ],
-        id="single-field-unique-proxy",
-    ),
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "model",
-        "tables",
-        "data",
-        "errors",
-    ),
-    _UNIQUE_GROUP_CASES,
-)
-def test_partial_update_validates_every_unique_check_django_runs_for_the_row(
-    model: type[Model],
-    tables: tuple[type[Model], ...],
-    data: dict[str, object],
-    errors: list[dict[str, object]],
-) -> None:
-    """A partial update colliding on a unique check through an unprovided column is refused.
-
-    Each row collides with its sibling through the provided ``a`` and the unprovided
-    ``b`` (and, for the conditional constraint, the unprovided ``c`` its condition reads;
-    for the generated member, the ``folded`` column computed from ``a``). The unprovided
-    co-members stay validated whether the check is declared on the model, on a proxy's
-    concrete model, on an abstract base, or on a multi-table parent, and whether it names
-    its columns in ``fields``, in its ``condition``, in an expression or through a
-    generated column, so Django's own uniqueness error answers before the save and the
-    stored row is unchanged. No fakeshop model has any of these shapes.
-    """
-    with model_tables(*tables):
-        _ = model.objects.create(a="x", b="1", c="live")
-        row = model.objects.create(a="y", b="1", c="live")
-        answered = _write_row(model, data, pk=pk_of(row))
-        stored = sorted(model._base_manager.values_list("a", flat=True))
-
-    assert answered == {"result": None, "errors": errors}
-    assert stored == ["x", "y"]
-
-
-_CHECK_CONSTRAINT_CASES = [
-    pytest.param(UqChecked, (UqChecked,), "tests_uq_checked", id="concrete"),
-    pytest.param(UqCheckedProxy, (UqChecked,), "tests_uq_checked", id="proxy"),
-    pytest.param(
-        UqCheckedChild,
-        (UqCheckedParent, UqCheckedChild),
-        "tests_uq_checked_parent",
-        id="multi-table-parent",
-    ),
-]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("model", "tables", "name"), _CHECK_CONSTRAINT_CASES)
-def test_partial_update_violating_a_check_constraint_through_an_unprovided_column_is_refused(
-    model: type[Model],
-    tables: tuple[type[Model], ...],
-    name: str,
-) -> None:
-    """A provided ``a`` equal to the stored, unprovided ``b`` fails ``a != b`` before the save.
-
-    The unprovided ``b`` the check reads stays validated, whether the ``CheckConstraint``
-    is declared on the model, on a proxy's concrete model or on a multi-table parent, so
-    Django's own violation answers instead of the database's ``constraint`` envelope and
-    the stored row is unchanged. No fakeshop model a ``DjangoMutation`` writes declares a
-    ``CheckConstraint``.
-    """
-    with model_tables(*tables):
-        _ = model.objects.create(a="x", b="1")
-        row = model.objects.create(a="y", b="1")
-        answered = _write_row(model, {"a": "1"}, pk=pk_of(row))
-        stored = sorted(model._base_manager.values_list("a", flat=True))
-
-    assert answered == {"result": None, "errors": _violated_errors(name, ["a_is_b"])}
-    assert stored == ["x", "y"]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(("model", "tables", "name"), _CHECK_CONSTRAINT_CASES)
-def test_partial_update_satisfying_a_check_constraint_through_an_unprovided_column_saves(
-    model: type[Model],
-    tables: tuple[type[Model], ...],
-    name: str,
-) -> None:
-    """A provided ``a`` that differs from the stored, unprovided ``b`` passes the check and saves."""
-    del name
-    with model_tables(*tables):
-        row = model.objects.create(a="y", b="1")
-        answered = _write_row(model, {"a": "z"}, pk=pk_of(row))
-        stored = list(model._base_manager.values_list("a", "b"))
-
-    assert answered == {"result": {"id": pk_of(row)}, "errors": []}
-    assert stored == [("z", "1")]
 
 
 @pytest.mark.parametrize(
@@ -1477,6 +751,8 @@ def test_unprovided_exclude_keeps_every_member_of_a_group_a_provided_field_joins
     The groups come from the model's and its parents' declarations and from every column a
     constraint's condition, expressions and generated members read; an unprovided column in
     no group with a provided one is excluded, as a ``partial=True`` update leaves it.
+    The refusals the kept members buy are live, in
+    ``test_model_mutation_columns_api.py``; the exclude set itself is on no response.
     """
     assert resolvers._unprovided_exclude(model, provided) == exclude
 
@@ -1489,136 +765,6 @@ def test_clean_excludes_field_validates_only_provided_columns() -> None:
     """
     assert sorted(resolvers._column_field_names(UqStatus) - {"n"}) == ["a", "id", "status"]
     assert resolvers._unprovided_exclude(UqStatus, {"n"}) == ["a", "id"]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_create_validates_a_constraint_over_a_column_save_fills_without_field_validating_it() -> (
-    None
-):
-    """A create leaving out ``slug`` saves: the constraint runs, ``slug`` is not field-validated.
-
-    ``published`` joins the conditional constraint over ``slug``, so the constraint runs
-    against the row (no published row carries the empty slug), while the unprovided
-    ``slug`` is left to ``save()``, which fills it, instead of failing ``blank``.
-    """
-    with model_tables(UqSlugged):
-        answered = _write_row(
-            UqSlugged,
-            {"name": "Hello", "published": True},
-            fields=("name", "published"),
-        )
-        saved = UqSlugged._base_manager.get()
-
-    assert answered == {"result": {"id": pk_of(saved)}, "errors": []}
-    assert saved.slug == "hello"
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("n", "errors", "stored"),
-    [
-        pytest.param(5, [], (5, "legacy"), id="satisfied"),
-        pytest.param(
-            -1,
-            [
-                {
-                    "field": NON_FIELD_ERROR_KEY,
-                    "messages": [
-                        str(models.CheckConstraint.default_violation_error_message)
-                        % {"name": "tests_uq_status_n"},
-                    ],
-                    "codes": [],
-                },
-            ],
-            (1, "legacy"),
-            id="violated",
-        ),
-    ],
-)
-def test_update_checks_a_stored_column_outside_its_choices_without_field_validating_it(
-    n: int,
-    errors: list[dict[str, object]],
-    stored: tuple[int, str],
-) -> None:
-    """A stored ``status`` outside today's choices is checked against, never field-validated.
-
-    ``n`` joins the ``CheckConstraint`` over ``n`` and ``status``: the check runs against
-    the stored ``legacy`` status and refuses a negative ``n``, while ``status`` itself, left
-    out of the input, never answers ``invalid_choice``.
-    """
-    with model_tables(UqStatus):
-        row = UqStatus.objects.create(n=1, status="live")
-        _ = UqStatus.objects.filter(pk=pk_of(row)).update(status="legacy")
-        answered = _write_row(UqStatus, {"n": n}, pk=pk_of(row), fields=("a", "n", "status"))
-        saved = list(UqStatus._base_manager.values_list("n", "status"))
-
-    result = None if errors else {"id": pk_of(row)}
-    assert answered == {"result": result, "errors": errors}
-    assert saved == [stored]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("rows", "data"),
-    [
-        pytest.param(
-            [("s", "2026-01-01"), ("t", "2026-01-01")],
-            {"slug": "s"},
-            id="provided-field",
-        ),
-        pytest.param(
-            [("s", "2026-01-01"), ("s", "2026-01-02")],
-            {"pub": "2026-01-01"},
-            id="provided-date",
-        ),
-    ],
-)
-def test_partial_update_validates_unique_for_date_through_an_unprovided_member(
-    rows: list[tuple[str, str]],
-    data: dict[str, object],
-) -> None:
-    """``unique_for_date`` runs when only one of the field and its date field is provided.
-
-    Django's ``_get_unique_checks`` skips the date check when either is excluded, so the
-    unprovided one stays in: its duplicate is Django's ``unique_for_date`` error.
-    """
-    with model_tables(UqDated):
-        created = [UqDated.objects.create(slug=slug, pub=pub) for slug, pub in rows]
-        answered = _write_row(UqDated, data, pk=pk_of(created[1]), fields=("a", "slug", "pub"))
-        stored = list(UqDated._base_manager.order_by("pk").values_list("slug", "pub"))
-
-    assert answered == {
-        "result": None,
-        "errors": [
-            {
-                "field": "slug",
-                "messages": ["Slug must be unique for Pub date."],
-                "codes": ["unique_for_date"],
-            },
-        ],
-    }
-    assert stored == [(slug, datetime.date.fromisoformat(pub)) for slug, pub in rows]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_a_field_failing_validation_is_left_out_of_its_uniqueness_checks() -> None:
-    """A provided ``slug`` that fails ``clean_fields`` answers that error alone.
-
-    ``Model.full_clean`` leaves a field that failed validation out of ``validate_unique``
-    and ``validate_constraints``, so the blank ``slug`` is not also reported as a
-    ``unique_for_date`` duplicate of the stored blank slug on the same date.
-    """
-    with model_tables(UqDated):
-        _ = UqDated.objects.create(slug="", pub="2026-01-01")
-        row = UqDated.objects.create(slug="t", pub="2026-01-01")
-        answered = _write_row(UqDated, {"slug": ""}, pk=pk_of(row), fields=("a", "slug", "pub"))
-
-    assert answered == {
-        "result": None,
-        "errors": [
-            {"field": "slug", "messages": ["This field cannot be blank."], "codes": ["blank"]},
-        ],
-    }
 
 
 @pytest.mark.django_db
@@ -4321,294 +3467,3 @@ def test_model_write_holds_the_decimal_its_column_to_python_gives(
         assert is_object_dict(payload), payload
         assert payload["errors"] == []
         assert UnboundedAmount.objects.get().rounded == Decimal(0)
-
-
-class CleanedStamp(models.Model):
-    """A model ``clean()`` rewriting a column the write stores, chosen by the ``label`` sent.
-
-    ``day-instant`` replaces the unique ``day`` with the aware midnight UTC of its date, which
-    Django stores as its date in the default time zone; ``noted-instant`` sets ``noted``, a
-    column the mutations below never provide; ``day-refused`` does what ``day-instant`` does
-    and refuses ``day`` itself. ``span`` is a ``DurationField``, which a project maps to a text
-    scalar Django's own ``clean_fields()`` parses.
-    """
-
-    label: models.TextField[str, str] = models.TextField()
-    day: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
-        null=True,
-        blank=True,
-        unique=True,
-    )
-    noted: models.DateField[str | datetime.date | None, datetime.date | None] = models.DateField(
-        null=True,
-        blank=True,
-    )
-    span: models.DurationField[
-        str | datetime.timedelta | None,
-        datetime.timedelta | None,
-    ] = models.DurationField(
-        null=True,
-        blank=True,
-    )
-
-    class Meta:
-        app_label = "products"
-        managed = False
-        db_table = "mutations_cleaned_stamp"
-
-    @override
-    def clean(self) -> None:
-        """Rewrite ``day`` or ``noted`` as ``label`` names (the class docstring)."""
-        if self.label == "noted-instant":
-            self.noted = datetime.datetime(1, 1, 1, 0, 30, tzinfo=datetime.timezone.utc)
-        elif self.label in {"day-instant", "day-refused"} and self.day is not None:
-            midnight = datetime.datetime.combine(self.day, datetime.time.min)
-            self.day = midnight.replace(tzinfo=datetime.timezone.utc)
-            if self.label == "day-refused":
-                raise ValidationError(
-                    {"day": ValidationError("Refused by clean().", code="refused")},
-                )
-
-
-def _create_cleaned_stamp(data: dict[str, object], written: str) -> ExecutionResult:
-    """Run a model-flavor create of ``CleanedStamp``'s ``label`` and ``written`` columns."""
-
-    class CleanedStampT(DjangoType):
-        class Meta:
-            model = CleanedStamp
-            fields = ("label", written)
-            primary = True
-
-    class CreateCleanedStamp(DjangoMutation):
-        class Meta:
-            model = CleanedStamp
-            operation = "create"
-            fields = ("label", written)
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        create_cleaned_stamp = DjangoMutationField(CreateCleanedStamp)
-
-    finalize_django_types()
-    del CleanedStampT
-    input_type = f"CleanedStamp{''.join(sorted(('Label', written.title())))}Input"
-    return _schema(Mutation).execute_sync(
-        f"mutation($d: {input_type}!) {{ createCleanedStamp(data: $d) "
-        "{ result { label } errors { field messages codes path } } }",
-        variable_values={"d": data},
-    )
-
-
-def _stored_cleaned_stamps() -> list[tuple[object, ...]]:
-    """Every ``CleanedStamp`` row's label, day and span."""
-    return list(CleanedStamp._base_manager.order_by("pk").values_list("label", "day", "span"))
-
-
-def _unstorable_errors(field: str) -> list[dict[str, object]]:
-    """The ``invalid`` envelope a value the database cannot store answers under ``field``."""
-    return [
-        {
-            "field": field,
-            "messages": ["Enter a value the database can represent."],
-            "codes": ["invalid"],
-            "path": [field],
-        },
-    ]
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    (
-        "label",
-        "day",
-        "errors",
-        "stored_day",
-    ),
-    [
-        pytest.param(
-            "day-instant",
-            "0001-01-01",
-            _unstorable_errors("day"),
-            None,
-            id="year-one-instant",
-        ),
-        pytest.param(
-            "day-instant",
-            "2021-06-15",
-            [],
-            datetime.date(2021, 6, 14),
-            id="in-range-instant",
-        ),
-        pytest.param(
-            "day-refused",
-            "0001-01-01",
-            [
-                {
-                    "field": "day",
-                    "messages": ["Refused by clean()."],
-                    "codes": ["refused"],
-                    "path": ["day"],
-                },
-            ],
-            None,
-            id="refused-by-clean",
-        ),
-    ],
-)
-@override_settings(TIME_ZONE="America/New_York")
-def test_model_clean_datetime_the_unique_date_column_cannot_store_is_the_field_error(
-    label: str,
-    day: str,
-    errors: list[dict[str, object]],
-    stored_day: datetime.date | None,
-) -> None:
-    """A model ``clean()``'s aware datetime whose date leaves years 1..9999 is refused.
-
-    ``clean()`` runs after the decode held the date sent to the storability rule, and
-    leaves ``day`` the aware midnight UTC of ``0001-01-01``, whose date under
-    ``America/New_York`` falls in year 0: Django's own conversion of it would raise
-    ``OverflowError`` binding the unique column's uniqueness query, then the save. The model
-    flavor holds each provided column the instance then carries to the same rule before
-    that query: the ``day`` ``invalid`` error with nothing written. A column ``clean()``
-    already refused keeps its own error alone, and an in-range day is stored as its date in
-    the default time zone.
-    """
-    with model_tables(CleanedStamp):
-        result = _create_cleaned_stamp({"label": label, "day": day}, "day")
-        stored = _stored_cleaned_stamps()
-
-    assert result.errors is None, result.errors
-    assert json_at(result.data, "createCleanedStamp", "errors") == errors
-    assert stored == ([] if stored_day is None else [(label, stored_day, None)])
-
-
-@pytest.mark.django_db(transaction=True)
-@override_settings(TIME_ZONE="America/New_York")
-def test_model_clean_value_on_a_column_the_input_does_not_provide_stays_the_application_s(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A model ``clean()`` setting a value on a column the input does not provide fails the save.
-
-    ``noted`` is no input field, so ``clean()``'s aware datetime there is the application's
-    own value: the storability rule holds only the provided columns, and Django's conversion
-    at the save raises the ``OverflowError`` as the request's error, nothing written.
-    """
-    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
-    with model_tables(CleanedStamp):
-        result = _create_cleaned_stamp({"label": "noted-instant"}, "day")
-        stored = _stored_cleaned_stamps()
-
-    assert result.errors is not None
-    assert [error.message for error in result.errors] == ["An unexpected error occurred."]
-    logged = [
-        record.exc_info[1]
-        for record in caplog.records
-        if record.name == "django_strawberry_framework" and record.exc_info is not None
-    ]
-    assert [type(error) for error in logged] == [OverflowError], logged
-    assert stored == []
-
-
-@pytest.mark.skipif(
-    connection.vendor != "sqlite",
-    reason="SQLite binds a duration as its microsecond count, an integer of 64 bits",
-)
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("span", "errors", "stored"),
-    [
-        pytest.param(
-            "106751992 00:00:00",
-            _unstorable_errors("span"),
-            [],
-            id="past-64-bits",
-        ),
-        pytest.param(
-            "1 00:00:00",
-            [],
-            [("spanned", None, datetime.timedelta(days=1))],
-            id="in-range",
-        ),
-    ],
-)
-def test_text_scalar_duration_parsed_past_the_backend_integer_is_the_field_error(
-    monkeypatch: pytest.MonkeyPatch,
-    span: str,
-    errors: list[dict[str, object]],
-    stored: list[tuple[object, ...]],
-) -> None:
-    """A ``DurationField`` a project maps to text holds the duration ``clean_fields()`` parses.
-
-    The decode holds the text sent, which the storability rule cannot read as a duration;
-    ``clean_fields()`` writes back the ``timedelta`` it parses, which SQLite cannot bind past
-    64 bits of microseconds. The model flavor holds the parsed value to the rule: the
-    ``span`` ``invalid`` error with nothing written, while a one-day duration is stored.
-    """
-    monkeypatch.setitem(SCALAR_MAP, models.DurationField, str)
-    with model_tables(CleanedStamp):
-        result = _create_cleaned_stamp({"label": "spanned", "span": span}, "span")
-        written = _stored_cleaned_stamps()
-
-    assert result.errors is None, result.errors
-    assert json_at(result.data, "createCleanedStamp", "errors") == errors
-    assert written == stored
-
-
-class DayStampedSlug(_UnmanagedProductsModel):
-    """``slug`` is unique per ``day``, a ``DateField``: Django's year lookup binds dates."""
-
-    slug: _Text = models.TextField(unique_for_date="day")
-    day: models.DateField[str | datetime.date, datetime.date] = models.DateField()
-
-
-class CheckedStampedSlug(_UnmanagedProductsModel):
-    """``slug`` is unique per ``pub`` date; ``validate_unique`` overflows on its own for ``boom``."""
-
-    slug: _Text = models.TextField(unique_for_date="pub")
-    pub: models.DateTimeField[
-        str | datetime.datetime | datetime.date,
-        datetime.datetime,
-    ] = models.DateTimeField()
-
-    @override
-    def validate_unique(self, exclude: Collection[str] | None = None) -> None:
-        super().validate_unique(exclude)
-        if self.slug == "boom":
-            _ = datetime.date.max + datetime.timedelta(days=1)
-
-
-@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite projects the bound onto UTC")
-@pytest.mark.django_db(transaction=True)
-def test_date_field_date_check_in_year_9999_west_of_utc_is_written() -> None:
-    """A ``DateField``'s date check bounds the year in dates, which no zone moves: stored."""
-    with override_settings(TIME_ZONE="America/New_York"), model_tables(DayStampedSlug):
-        payload = _write_row(
-            DayStampedSlug,
-            {"slug": "s", "day": "9999-12-31"},
-            fields=("slug", "day"),
-        )
-        stored = list(DayStampedSlug._base_manager.values_list("day", flat=True))
-
-    assert json_at(payload, "errors") == []
-    assert stored == [datetime.date(9999, 12, 31)]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_consumer_validate_unique_overflow_is_not_the_date_checks_error() -> None:
-    """An ``OverflowError`` a model's own ``validate_unique`` raises stays the application's.
-
-    The guard answers only a refusal compiling the date check's year lookup, so the
-    override's arithmetic is the masked top-level error with nothing written.
-    """
-    with model_tables(CheckedStampedSlug):
-        payload = _write_row(
-            CheckedStampedSlug,
-            {"slug": "boom", "pub": "2021-01-01T00:00:00+00:00"},
-            fields=("slug", "pub"),
-            raised=True,
-        )
-        stored = CheckedStampedSlug._base_manager.count()
-
-    assert payload == ["An unexpected error occurred."]
-    assert stored == 0

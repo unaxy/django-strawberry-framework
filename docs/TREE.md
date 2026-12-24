@@ -800,6 +800,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_form_empty_values_api.py # Live HTTP model-form writes of an empty value: stored, or refused under the column it empties.
 ├── test_form_omitted_values_api.py  # Live HTTP form updates over omitted columns and JSON form fields: what each stores.
 ├── test_form_relation_binding_api.py  # Live HTTP form tests: omitted, supplied, replaced and null-cleaned relation keys, refusals.
+├── test_form_update_hooks_api.py # Live HTTP tests for what consumer hooks and overrides do to a model form's write.
 ├── test_form_widget_parts_api.py # Live HTTP form writes over fields whose widget reads several form-data keys.
 ├── test_generated_relation_filters_api.py  # Native HTTP generated relation filters over Relay keys, ForeignObject and to_field links.
 ├── test_generated_reverse_filters_api.py  # Generated reverse relation predicates through native sync and async HTTP.
@@ -824,6 +825,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_list_field_api.py        # Live sync-HTTP contract for ``DjangoListField`` arguments.
 ├── test_list_field_async_api.py  # Live async-HTTP contract for ``DjangoListField`` arguments.
 ├── test_list_filter_range_bounds_api.py  # A shipped ``ListFilter`` with ``range`` applies exactly two bounds; any other count is refused.
+├── test_model_mutation_columns_api.py  # Live HTTP tests for a model mutation over the save overrides, tables and rules its columns carry.
 ├── test_model_mutation_flows_api.py  # Live HTTP tests for mutation identities, relation decoding, hook state and write errors.
 ├── test_mti_composite_relations_api.py  # Native HTTP relation verdicts needing MTI-forward-M2M or composite-key parents.
 ├── test_multi_db.py              # Live GraphQL HTTP tests for sharded resolver isolation and multi-database debug capture.

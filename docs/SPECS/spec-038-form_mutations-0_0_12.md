@@ -3512,14 +3512,14 @@ behavior reachable through `/graphql/`, package tests own internals.
     and a refused column the form declares no field for answered after `is_valid()`
     (`tests/forms/test_resolvers.py::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
-    `tests/forms/test_resolvers.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
     `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_over_a_unique_column_is_stored_as_null`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_beside_a_row_holding_null_fails_the_uniqueness_null_fails`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_fails_the_check_constraint_null_fails`,
-    `tests/forms/test_resolvers.py::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
-    `tests/forms/test_resolvers.py::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
-    `tests/forms/test_resolvers.py::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`),
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`),
     live over the unique columns of `UniqueScalarSpecimen`, an `amount` SQLite would store
     past its digits included
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_value_a_uniqueness_check_would_bind_is_the_field_error`,
