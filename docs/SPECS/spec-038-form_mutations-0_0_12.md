@@ -1386,7 +1386,7 @@ field-discovery basis content identity)`**, parallel to `036`'s `(model, operati
 effective field set)` ([`mutations/inputs.py`][mutations-inputs]
 `mutation_input_shape`) plus one component the form
 flavor needs. The fourth component is the **basis content** the `get_form_fields` hook
-contributes, not a fifth concept: `forms/inputs.py::_form_basis_content_identity`
+contributes: `forms/inputs.py::_form_basis_content_identity`
 projects each basis field to its converter-dispatch type, its decode kind (which a
 `FileInput` widget makes `file`), its requiredness, its
 queryset's model when it has one and the column values a choice field narrows
@@ -1422,7 +1422,7 @@ match; the consumer disambiguates by renaming one form (there is no name-overrid
 set, basis content)` dedupe to one materialized class. The raise comes from
 [`utils/inputs.py`][utils-inputs]`::materialize_generated_input_class`, whose ledger
 raises on a second *different* class under one name (the `036` raise), so the form
-flavor has the early-`ConfigurationError`-not-late-Strawberry-error posture. The family ledger is per family; a name another family also derives (a model input, a `ModelForm` or serializer class whose name meets it, a filter or order input) is the cross-family type-name claim at [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into one type, and two shapes fail any schema serving both with Strawberry's `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both declarations.
+flavor has the early-`ConfigurationError`-not-late-Strawberry-error posture. The name ledger is per family; a name another family also derives (a model input, a `ModelForm` or serializer class whose name meets it, a filter or order input) is the cross-family type-name claim at [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into one type, and two shapes fail any schema serving both with Strawberry's `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both declarations.
 
 **`Meta.fields` / `Meta.exclude` are normalized + fail-loud against
 `form_class.base_fields`.** The form base validates the narrowing at **class
@@ -1430,7 +1430,7 @@ creation** through the narrowing spine it shares with the serializer flavor
 ([`utils/inputs.py`][utils-inputs]`::resolve_effective_fields`): a bare string
 (`fields = "name"`) is rejected (it
 would iterate as characters; a lazy translation string (`gettext_lazy("name")`) and a bytes-like value are bare strings here, refused with the same message ([`utils/_narrowing.py::is_text_atom`][utils-narrowing]); every lazy `Promise` counts whatever result class it wraps, so a lazy list is refused too, while a `SimpleLazyObject` is judged as the object it stands for), duplicate names are rejected, a `set` / `frozenset` `fields` is rejected (the shared spine reads every flavor's `fields` as a sequence, since the serializer input keeps its order; the form input takes the basis order) while a set `exclude` is accepted and stored sorted by `utils/canonical.py::canonical_sort_key` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch), `fields` and `exclude`
-are mutually exclusive, and a name in neither `form_class.base_fields` raises
+are mutually exclusive, and a name that is not in `form_class.base_fields` raises
 [`ConfigurationError`][glossary-configurationerror] naming the unknown field (a typo
 like `fields = ("emial",)` fails loud, never silently shrinks the input). An
 **empty effective field set** (a `fields = ()`, an `exclude` that drops every field,
@@ -1629,12 +1629,13 @@ whose own docstring pins it and which every write flavor rides.
    prefix alone. `decompress` takes the field's value, which Django assumes valid (a
    `datetime` for `SplitDateTimeWidget`), so an answer that is no list or tuple is a
    `ConfigurationError` naming the key and the widget's part keys, raised while the form is
-   bound, before `is_valid()`, with nothing written, and what it raises propagates (the
-   `AttributeError` for the text a hook or a form's `__init__` rebinds for a datetime); a `ValidationError`
-   it raises stays that field's error, and an `OverflowError` (a datetime whose wall clock
-   in the current time zone leaves years 1..9999, which `to_current_timezone` cannot
-   convert) is that field's `invalid` error "Enter a value the current time zone can
-   represent.", also for an omitted field's stored value
+   bound, before `is_valid()`, with nothing written. A `ValidationError` it raises is that
+   field's error. An `OverflowError` it raises for a datetime whose wall clock in the
+   current time zone leaves years 1..9999, which `to_current_timezone` cannot convert, is
+   that field's `invalid` error "Enter a value the current time zone can represent.", also
+   for an omitted field's stored value, and any other `OverflowError` is the same
+   `ConfigurationError`, chained to it. Any other exception propagates (the
+   `AttributeError` for the text a hook or a form's `__init__` rebinds for a datetime)
    (`django_strawberry_framework/utils/widgets.py::_decompressed`).
    The form's own `__init__` sees the field-keyed mapping
    (`django_strawberry_framework/forms/resolvers.py::_bind_under_form_keys`; the keys a
@@ -1896,7 +1897,7 @@ whose own docstring pins it and which every write flavor rides.
    error names the input the client sent), reached through a map rather than its
    `CAMELCASE_ERRORS` casing, because an input name here is not always the camel-cased
    form field name. Returns a null-object payload.
-5. **Write**: for a `ModelForm`, an update, and a create whose row Django would write
+5. **Write**: a `ModelForm` update, and a `ModelForm` create whose row Django would write
    UPDATE-then-INSERT (a client-assigned key,
    `django_strawberry_framework/mutations/resolvers.py::adds_by_update_first`), split
    the save the way Django's admin does: the form's `save()` is called with
@@ -2132,14 +2133,15 @@ whose own docstring pins it and which every write flavor rides.
 7. **Return** the `<Name>Payload` (the saved object in the uniform slot + empty
    `errors` on success; null object + populated `errors` on failure).
 
-**Helper reuse — share, do not re-implement.** Steps 1 / 2 / 4 / 6 / 7 are not
+**Helper reuse — share, do not re-implement.** Steps 1 / 2 / 6 / 7 are not
 form-local code. The seven-step sequence above is a **shared pipeline runner the form
 flavor parameterizes**, not a form-local body calling helpers one by one:
 [`forms/resolvers.py`][forms-resolvers] imports `make_resolver_entry` and
 `run_write_pipeline_sync` from [`mutations/resolvers.py`][mutations-resolvers] and
 `pipeline_write_phase` from
 [`utils/write_transaction.py`][utils-write-transaction], and supplies only the
-form-specific decode and write steps; the orchestration, the transaction boundary and
+flavor's two steps: the decode (step 3), and the write step that constructs, validates and
+saves (steps 4 and 5); the orchestration, the transaction boundary and
 the authorize-before-decode ordering are owned once, in the runner. The pipeline
 helpers the runner composes are public, and live in three modules:
 
@@ -2327,8 +2329,8 @@ plain `ContactForm`, and `products/schema.py` exposes them via
   `BranchCityPicksForm` / `BranchCityPicksSplitForm`, mounted only under the
   `FAKESHOP_TEST_BRANCH_CITY_PICKS` setting. Library carries the cases products cannot:
   the **non-Relay raw-pk** relation decode, the `to_field_name` conversion, the
-  request-scoped-`queryset` idiom, the plain-form `perform_mutate` rollback, and the
-  write-time blank integer choice column (`Shelf.tier`), and the narrowed form choice field
+  request-scoped-`queryset` idiom, the plain-form `perform_mutate` rollback, the
+  write-time blank integer choice column (`Shelf.tier`), the narrowed form choice field
   (`UpdateBookAtRepairDeskViaForm` over `BookRepairDeskForm`, whose `circulation_status`
   admits two of the column's three values), and a declared pk-keyed `ModelChoiceField`
   over the `to_field` key `PatronProfile.favorite_genre` (`UpdatePatronProfileViaForm`) beside
@@ -3180,8 +3182,6 @@ behavior reachable through `/graphql/`, package tests own internals.
     an update
     leaving out a field of another kind than its column fails `finalize_django_types()`,
     and a create leaving it out binds without reading its queryset.
-    `tests/test_write_mixins.py` pins `DjangoModelFormMutation`'s `delete` rejection and
-    its no-registered-primary-type error.
   - `test_resolvers.py` — create / update happy paths; `form.is_valid()` failure →
     envelope (null object), incl. a `NON_FIELD_ERRORS` `clean()` error → `"__all__"`;
     **the decode split** — `categoryId` → `{"category": pk}` in `data=`, an `Upload`
@@ -3742,7 +3742,7 @@ The completion contract.
    column's collation (pinned live by
    `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`),
    → field-keyed `FieldError`; a `to_field_name`
-   that is not `pk` or a concrete field of the target is a schema-build
+   that is not `pk` or a concrete field of the target unique on its own is a schema-build
    `ConfigurationError` on any field the operation binds (every declared field for an
    update) + a **separate `provided_files`** (uploaded `Upload` values, never in
    `data=`); construction goes through the overridable `get_form_kwargs(info, *, data,

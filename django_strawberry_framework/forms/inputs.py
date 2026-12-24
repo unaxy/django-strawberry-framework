@@ -921,7 +921,7 @@ def _advise_shape_disagreement(
         )
         if is_update:
             message += (
-                " An update omitting the field binds the field's initial value, so the form "
+                " An update omitting the field cleans the field's initial value, so the form "
                 "must present the stored value as %s (e.g. %s self.initial[%r] in __init__), "
                 "or that update %s."
             )

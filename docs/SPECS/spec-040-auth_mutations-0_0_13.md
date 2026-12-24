@@ -1105,7 +1105,7 @@ to `Register`** with:
   ([Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)
   / [Edge cases](#edge-cases-and-constraints)).
 - The **password step, carried on the per-flavor resolver seam**:
-[`DjangoMutation`][glossary-djangomutation] exposes **no
+  [`DjangoMutation`][glossary-djangomutation] exposes **no
   per-instance write hook** — `_run_pipeline_sync` hard-wires the model
   `decode_step` / `write_step` as inline lambdas
   ([`mutations/resolvers.py`][mutations-resolvers] `::_run_pipeline_sync`), and the
@@ -1213,7 +1213,7 @@ to `Register`** with:
   write-declaration ledgers ride) calls
   `build_payload_type(mutation_cls.__name__, …)` and
   [`DjangoMutationField`][glossary-djangomutationfield]'s synthesized signature
-  builds `f"{mutation_cls.__name__}Payload"` ([`mutations/fields.py`][mutations-fields]),
+  builds `payload_type_name(mutation_cls.__name__)` ([`mutations/fields.py`][mutations-fields]),
   both deriving **only** from the class `__name__`. This is exactly why the
   synthesized rider's `__name__` is pinned to `Register` (not `DjangoRegisterMutation`,
   which would emit `DjangoRegisterMutationPayload`): with `__name__ = "Register"` the
@@ -1460,6 +1460,7 @@ factories cannot resolve types eagerly; they follow the exact
   type at bind — [Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)).
   Injecting the signature (rather than a static annotation) is required precisely
   because the user primary type is unresolved at class-body time.
+
 **The exact phase-2.5 order**: the finalizer's pre-bind
 reset loop runs first, then `bind_auth_mutations()`, then `bind_mutations()`, then
 `bind_form_mutations()`:
@@ -1860,8 +1861,8 @@ so each carries a source comment at its site.
   ([Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)).
 - [ ] **D17 / P3** — **every auth async path calls asgiref's `sync_to_async` directly.**
   It reaches the thread-sensitive worker through `sync_to_async(fn)(...)` on asgiref's
-  `thread_sensitive=True` default, as the `036` wrapper and the read-side async seams in
-  [`utils/querysets.py`][utils-querysets] do, never through an auth-local wrapper. The
+  `thread_sensitive=True` default, as `DjangoMutation.resolve_async` and the read-side async
+  seams in [`utils/querysets.py`][utils-querysets] do, never through an auth-local wrapper. The
   invariant is the **count, not the call site**: one resolution enters that boundary
   exactly once, with the permission gate inside it. `login` and `logout` make the
   call inside their own async bodies, `current_user`'s async body is itself the

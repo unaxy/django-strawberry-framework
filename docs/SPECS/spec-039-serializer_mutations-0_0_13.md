@@ -1384,9 +1384,9 @@ individually-registered registry with a **raising fallthrough** — **not**
 catch-all (which would shadow the raise so every custom serializer field silently
 became `String`, losing the `ImproperlyConfigured` parity). An ordered `isinstance`
 precheck table runs first, then the scalar registry MRO walk, then a raising default. The
-precheck order is itself contract: `(BaseSerializer, ListSerializer)` → `ManyRelatedField`
-→ `RelatedField` → `FileField` → `ListField` → `MultipleChoiceField`. Two consequences a
-DRF migrant must know. **The nested-serializer reject runs first**, so a nested serializer
+precheck order is itself contract: `BaseSerializer` (`ListSerializer` included) →
+`ManyRelatedField` / `RelatedField` → `FileField` → `ListField` → `MultipleChoiceField`.
+Two consequences a DRF migrant must know. **The nested-serializer reject runs first**, so a nested serializer
 over a reverse-relation column is named as a nested field rather than misrouted as a
 relation-id or list input. And **the single-relation precheck matches the broad
 `serializers.RelatedField`, then rejects any non-`PrimaryKeyRelatedField`**: a
@@ -1406,9 +1406,9 @@ mapping (graphene's `convert_serializer_field` table is the scalar-row reference
 graphene degrades relation / file fields to `String` via its base-`Field` catch-all —
 the relation / file rows below are package extensions graphene lacks, not parity):
 
-- `CharField` (and `EmailField` / `SlugField` / `URLField` / `RegexField` / `IPAddressField`
-  via MRO) → `str`. A serializer-only `ChoiceField` → a **GENERATED enum** at the build site:
-  the converter's *base* mapping is `str`, upgraded to the enum by
+- `CharField` (and `EmailField` / `SlugField` / `URLField` / `RegexField` via MRO,
+  `IPAddressField` by its own entry) → `str`. A serializer-only `ChoiceField` → a
+  **GENERATED enum** at the build site: the converter's *base* mapping is `str`, upgraded to the enum by
   `resolve_serializer_field` where `type_name` is known (the same finalize-at-the-build-site
   pattern relations / files use). Over a `ModelSerializer` `choices` column an auto-generated
   field reuses the read-side column [enum][glossary-choice-enum-generation]; a
@@ -1773,12 +1773,13 @@ shape happens to look full. A `get_serializer_for_schema()` hook returning a
 differently-shaped "full" field set therefore takes a descriptor-derived name; granting it
 the canonical name would let two distinct descriptors collide there at materialize. Any
 shape that differs (narrowed by `Meta.fields` / `Meta.exclude`, `optional_fields`-modified,
-or hook-varied) derives a **deterministic name from the descriptor** (a stable suffix), so
+or hook-varied) derives a **deterministic name from the descriptor** (a stable suffix), and
+so does one declaring `Meta.fields` / `Meta.exclude` that keeps the whole default set, so
 two same-name-set-but-different-shape inputs get **distinct** names rather than silently
 colliding. Identical descriptors dedupe; two **distinct** descriptors that would still land
 on one generated name → a finalize-time [`ConfigurationError`][glossary-configurationerror]
 (the reused `materialize_generated_input_class` ledger raise, keyed by descriptor). The
-family ledger is per family; a name another family also derives (a model input, a
+name ledger is per family; a name another family also derives (a model input, a
 `ModelForm` or serializer class whose name meets it, a filter or order input) is the
 cross-family type-name claim at
 [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into
@@ -2817,7 +2818,7 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 | `rest_framework/` module | May import from | The substrate it must not re-implement |
 | --- | --- | --- |
 | [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/converters.py`, `utils/inputs.py`, `utils/relations.py`, `utils/typing.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/_array_field.py`, `.accessors` | the shared fail-loud dispatch skeleton, the shared conversion base + field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
-| [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `utils/relations.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.accessors`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build cache pair, `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
+| [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `utils/relations.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.accessors`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build lookup (`get_or_store_shape_build`), `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
 | [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `_validate_permission_classes`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND`, `NON_DELETE_WRITE_OPERATIONS` + `require_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `validate_select_for_update`, `normalize_field_name_sequence` |
 | [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/introspection.py`, `utils/_narrowing.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/typing.py`, `utils/write_transaction.py`, `utils/write_values.py`, `write_mixins.py`, `.accessors`, `.hook_context`, `.inputs`, `.serializer_converter`, `.validator_guard` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entry`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`, `make_cross_alias_save_guard`), `related_visibility_queryset`, `request_from_info` |
 | [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind the soft-import guard (Decision 12) |
@@ -2830,7 +2831,6 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 (the pre-bind reset block) and [`registry.py`][registry] (the `TypeRegistry.clear()`
 co-clear block) — `clear_serializer_input_namespace` registers through the
 `register_subsystem_clear` seam rather than being hand-added to both lists.
-
 
 ## Implementation plan
 
@@ -2965,9 +2965,8 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   DRF's `PrimaryKeyRelatedField(many=True)` does **not** subclass `ManyRelatedField`;
   `RelatedField.__new__` / `many_init` returns a `ManyRelatedField` that *wraps* the
   single field as `child_relation`. So the converter's `relation_multi` branch matches
-  `serializers.ManyRelatedField` (a type disjoint from `PrimaryKeyRelatedField`, so the
-  two `isinstance` checks are order-independent for correctness), and the relation
-  target / id type is read off `field.child_relation`, **not** `field`.
+  `serializers.ManyRelatedField` (a type disjoint from `PrimaryKeyRelatedField`), and the
+  relation target / id type is read off `field.child_relation`, **not** `field`.
 - **A plain `serializers.Serializer` (no model) on `SerializerMutation`.** Rejected at
   class creation with a [`ConfigurationError`][glossary-configurationerror] (the
   `ModelSerializer`-driven contract requires a resolvable model); a model-less plain
@@ -3448,8 +3447,7 @@ same transport, different app.
     decode called directly** — an uncoercible raw pk, alone or in a list, is the field-keyed
     `FieldError` (synthetic fixtures; GraphQL validation refuses that value over HTTP, while
     the raw-pk and many-relation decode over visible and hidden rows is live in
-    `examples/fakeshop/test_query/test_library_api.py`); **write-time `IntegrityError`** → `FieldError`
-    envelope (a monkeypatched `save()` race, not deterministically drivable over HTTP);
+    `examples/fakeshop/test_query/test_library_api.py`);
     **save-time validation — DRF and Django are SEPARATE branches:** a serializer
     whose custom `create()` / `update()` raises a **DRF**
     `serializers.ValidationError` from `save()` routes its `.detail` through the
@@ -3460,9 +3458,9 @@ same transport, different app.
     top-level error; two distinct synthetic serializers (products' flat `ItemSerializer`
     has no custom `save()`), asserting a Django error never hits the `.detail` path and a
     DRF error never hits the flat mapper; **write-time `IntegrityError`** → `FieldError`
-    envelope (a monkeypatched `save()` race) stays the third branch, and one over a
-    `blank=True, null=False` column the refused row holds `None` on is that column's
-    `null` error (an omitted integer and integer-choice column, a declared `allow_null`
+    envelope (a monkeypatched `save()` race, not deterministically drivable over HTTP) stays
+    the third branch, and one over a `blank=True, null=False` column the refused row holds
+    `None` on is that column's `null` error (an omitted integer and integer-choice column, a declared `allow_null`
     field's `null` on create and update, a cleared foreign key a custom `update()` saves
     under `update_fields` by field name or `attname`; a model `save()` filling the value in
     writes, and a `create()` raising before any row save, another thread's attempted row,

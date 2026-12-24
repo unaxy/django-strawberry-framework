@@ -2808,7 +2808,7 @@ def visible_related_object(
 
     The helper accepts a raw pk AFTER a flavor-specific decoder has chosen that
     branch; it does NOT imply every generated GraphQL relation input accepts both a
-    raw pk and a GlobalID (the input exposes one strategy-dependent shape).
+    raw pk and a GlobalID (the input exposes one target-dependent shape).
 
     ``key_attname`` names the column a relation keyed by another column stores
     (``linkable_rows``): a visible row whose key is ``NULL`` is ``None`` here, the same

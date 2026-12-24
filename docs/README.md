@@ -615,7 +615,7 @@ class Mutation:
 
 Each factory declares a class, so call them before `finalize_django_types()`; one called after it raises `ConfigurationError`.
 
-The family defaults to `AllowAny` — the documented inversion of the write family's deny-by-default, since login and register must serve the anonymous caller — and every factory still takes `permission_classes=`. `register` rides the create pipeline adding `validate_password` and `set_password`, so the plaintext password is never persisted; it derives its input from `USERNAME_FIELD`, distinct `REQUIRED_FIELDS`, and `password`, and refuses to auto-expose `is_active` / `is_staff` / `is_superuser` / `groups` / `user_permissions`. The user type's field selection **is** the authenticated read surface, so keep `password` and privilege columns out of it.
+The family defaults to an empty `permission_classes` list, which allows any caller — the documented inversion of the write family's deny-by-default, since login and register must serve the anonymous caller — and every factory still takes `permission_classes=`. `register` rides the create pipeline adding `validate_password` and `set_password`, so the plaintext password is never persisted; it derives its input from `USERNAME_FIELD`, distinct `REQUIRED_FIELDS`, and `password`, and refuses to auto-expose `is_active` / `is_staff` / `is_superuser` / `groups` / `user_permissions`. The user type's field selection **is** the authenticated read surface, so keep `password` and privilege columns out of it.
 
 The framework provides no brute-force throttling or rate limiting; attach a `permission_classes` gate or edge middleware before exposing login publicly (a worked gate is under [Production security profile](#production-security-profile)). Wrong password, unknown user, inactive user, and backend `PermissionDenied` all collapse to one byte-identical failed-login envelope, though there is no constant-time guarantee across custom backends. `logout` returns `ok: true` only when an authenticated actor existed before teardown.
 
@@ -816,7 +816,7 @@ With `multipart_uploads_enabled=True` the package bounds the declared multipart 
 
 ### Login and registration are anonymous surfaces — throttle them
 
-`login_mutation()` / `register_mutation()` default to `AllowAny` and the framework adds no brute-force protection. Throttling is consumer-owned; the smallest real gate is a permission class over Django's cache:
+`login_mutation()` / `register_mutation()` allow any caller by default (an empty `permission_classes` list) and the framework adds no brute-force protection. Throttling is consumer-owned; the smallest real gate is a permission class over Django's cache:
 
 ```python
 import strawberry
