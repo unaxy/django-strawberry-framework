@@ -98,10 +98,8 @@ def test_logger_name_is_django_strawberry_framework() -> None:
 
 
 def test_optimizer_subpackage_reexports_top_level_logger() -> None:
-    # ``optimizer/__init__.py`` re-exports the top-level package logger
-    # rather than declaring a second ``getLogger`` call, so the
-    # ``"django_strawberry_framework"`` literal lives in exactly one
-    # source location.
+    # ``optimizer/__init__.py`` re-exports the package logger, so the
+    # optimizer's records carry the name consumers configure in ``LOGGING``.
     assert optimizer_logger is logger
 
 
