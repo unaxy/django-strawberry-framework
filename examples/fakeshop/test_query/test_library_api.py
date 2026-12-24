@@ -24366,6 +24366,15 @@ async def test_library_consumer_prefetch_deferring_a_selected_column_fails_on_as
     assert type(record.exc_info[1]) is SynchronousOnlyOperation, record.exc_info
 
 
+def _in_key_order(model: type[_ModelT]) -> Callable[[object, object], QuerySet[_ModelT]]:
+    """A list resolver returning every row of ``model`` by primary key."""
+
+    def _resolve(_root: object, _info: object) -> QuerySet[_ModelT]:
+        return model._default_manager.order_by("pk")
+
+    return _resolve
+
+
 def _owned_prefetch_schema(
     *,
     patrons: Callable[[QuerySet[models.Patron]], QuerySet[models.Patron]] | None = None,
@@ -24393,7 +24402,8 @@ def _owned_prefetch_schema(
     optimizer receives, so a ``Prefetch`` it adds is the consumer's own.
     ``patron_hints``, ``card_hints``, ``loan_hints`` and ``book_hints`` are those types'
     ``Meta.optimizer_hints`` when passed. ``roots`` are the querysets the resolvers of
-    the ``patrons``, ``loans`` and ``books`` root lists return, for those that have one.
+    the ``patrons``, ``loans`` and ``books`` root lists return; a root list without one
+    returns every row by primary key.
     ``shout`` reads an annotation a consumer queryset may carry. ``optimizer=False``
     builds the same schema with no optimizer: the reference every answer below is
     held to.
@@ -24590,10 +24600,10 @@ def _owned_prefetch_schema(
             fields = ("isbn_13", "imprint", "publisher_2")
             name = "OwnedEditionType"
 
-    def _resolver(name: str) -> Callable[[object, object], QuerySet[Model]] | None:
+    def _resolver(name: str, model: type[Model]) -> Callable[[object, object], QuerySet[Model]]:
         rows = None if roots is None else roots.get(name)
         if rows is None:
-            return None
+            return _in_key_order(model)
 
         def _resolve(_root: object, _info: object) -> QuerySet[Model]:
             return rows()
@@ -24604,18 +24614,24 @@ def _owned_prefetch_schema(
     class Query:
         all_patrons: list[OwnedPatronType] = DjangoListField(
             OwnedPatronType,
-            resolver=_resolver("patrons"),
+            resolver=_resolver("patrons", models.Patron),
         )
-        all_cards: list[OwnedCardType] = DjangoListField(OwnedCardType)
+        all_cards: list[OwnedCardType] = DjangoListField(
+            OwnedCardType,
+            resolver=_in_key_order(models.MembershipCard),
+        )
         all_loans: list[OwnedLoanType] = DjangoListField(
             OwnedLoanType,
-            resolver=_resolver("loans"),
+            resolver=_resolver("loans", models.Loan),
         )
         all_books: list[OwnedBookType] = DjangoListField(
             OwnedBookType,
-            resolver=_resolver("books"),
+            resolver=_resolver("books", models.Book),
         )
-        all_editions: list[OwnedEditionType] = DjangoListField(OwnedEditionType)
+        all_editions: list[OwnedEditionType] = DjangoListField(
+            OwnedEditionType,
+            resolver=_in_key_order(models.Edition),
+        )
 
     finalize_django_types()
     if not optimizer:
@@ -25888,8 +25904,27 @@ def test_library_consumer_prefetch_over_a_hinted_path_is_sealed_only_for_the_gen
 
 
 def _without_hidden(column: str) -> Callable[[QuerySet[_ModelT]], QuerySet[_ModelT]]:
-    """A ``get_queryset`` hook leaving out the row whose ``column`` is ``hidden``."""
-    return lambda queryset: queryset.exclude(**{column: "hidden"})
+    """A ``get_queryset`` hook leaving out the row whose ``column`` is ``hidden``, in key order."""
+    return lambda queryset: queryset.exclude(**{column: "hidden"}).order_by("pk")
+
+
+def _by_key(queryset: QuerySet[_ModelT]) -> QuerySet[_ModelT]:
+    """A ``get_queryset`` hook that only orders its rows."""
+    return queryset.order_by("pk")
+
+
+def _refusals(payload: JSONObject) -> list[object]:
+    """Each error without its locations; a refused non-null field leaves no data."""
+    assert payload.get("data") is None, payload
+    return [
+        {key: value for key, value in json_object(error).items() if key != "locations"}
+        for error in json_list(payload, "errors")
+    ]
+
+
+def _refusal_at(*path: str | int) -> JSONObject:
+    """The masked error of the field at ``path``."""
+    return {"message": "An unexpected error occurred.", "path": list(path)}
 
 
 def _below_hint(lookup: str, queryset: QuerySet[_ModelT]) -> dict[str, OptimizerHint]:
@@ -25922,6 +25957,8 @@ def _below_hint_schema(shape: str, *, optimizer: bool = True) -> strawberry.Sche
     if shape == "m2m":
         return _owned_prefetch_schema(
             genres=_without_hidden("name"),
+            # The hinted queryset orders the books; without the optimizer only a hook can.
+            books=None if optimizer else _by_key,
             book_hints=_below_hint("genres__books", models.Book.objects.order_by("pk")),
             optimizer=optimizer,
             strictness=strictness,
@@ -26052,20 +26089,39 @@ async def test_library_hint_below_a_hooked_relation_reads_it_through_its_hook_on
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "hooked",
-    [
-        pytest.param(("loans",), id="first"),
-        pytest.param(("patrons",), id="middle"),
-        pytest.param(("cards",), id="last"),
-        pytest.param(("loans", "cards"), id="first-and-last"),
-        pytest.param(("loans", "patrons", "cards"), id="every"),
-    ],
-)
-def test_library_every_hop_of_a_hinted_lookup_answers_its_own_hook(
-    hooked: tuple[str, ...],
-) -> None:
-    """Each relation along ``loans__patron__card`` leaves out the rows its own type hides."""
+def test_library_hint_below_a_hooked_foreign_key_serves_the_hinted_rows_of_a_visible_book() -> (
+    None
+):
+    """A book its hook lets through answers with the genres hinted below it, in one batch each."""
+    _seed_sealed_relation("m2m", 2)
+    patron = models.Patron.objects.get(name="Ada")
+    for index in range(2):
+        book = models.Book.objects.get(title=f"b{index}")
+        models.Loan.objects.create(book=book, patron=patron, note=f"n{index}")
+
+    payload, sql = _post_owned(
+        _BELOW_HINT_SHAPES["fk"][1],
+        lambda: _below_hint_schema("fk"),
+    )
+
+    genres = [{"name": "g0"}, {"name": "g1"}]
+    assert payload == {
+        "data": {
+            "allLoans": [
+                {"note": "n0", "book": {"title": "b0", "genres": genres}},
+                {"note": "n1", "book": {"title": "b1", "genres": [*genres, {"name": "hidden"}]}},
+            ],
+        },
+    }
+    reads = {"library_loan": 1, "library_book": 1, "library_genre": 1}
+    assert table_reads(sql, *reads) == reads, sql
+
+
+_HINTED_HOPS_DOCUMENT = "{ allBooks { title loans { note patron { name card { barcode } } } } }"
+
+
+def _seed_hinted_hops() -> None:
+    """Four lent books, each of the last three hiding the loan, the patron or the card."""
     shelf = models.Shelf.objects.create(
         code="A-1",
         topic="t",
@@ -26101,24 +26157,66 @@ def test_library_every_hop_of_a_hinted_lookup_answers_its_own_hook(
         models.MembershipCard.objects.create(patron=patron, barcode=barcode)
         book = models.Book.objects.create(title=title, shelf=shelf)
         models.Loan.objects.create(book=book, patron=patron, note=note)
-    document = "{ allBooks { title loans { note patron { name card { barcode } } } } }"
 
-    def _build(*, optimizer: bool) -> strawberry.Schema:
-        return _owned_prefetch_schema(
-            loans=_without_hidden("note") if "loans" in hooked else None,
-            patrons=_without_hidden("name") if "patrons" in hooked else None,
-            cards=_without_hidden("barcode") if "cards" in hooked else None,
-            book_hints=_below_hint(
-                "loans__patron__card",
-                models.MembershipCard.objects.order_by("pk"),
-            ),
-            optimizer=optimizer,
-        )
 
-    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
-    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+def _hinted_hops_schema(hooked: tuple[str, ...], *, optimizer: bool) -> strawberry.Schema:
+    """Books hinting ``loans__patron__card``, each relation named in ``hooked`` hiding a row."""
+    return _owned_prefetch_schema(
+        loans=_without_hidden("note") if "loans" in hooked else None,
+        patrons=_without_hidden("name") if "patrons" in hooked else None,
+        cards=_without_hidden("barcode") if "cards" in hooked else None,
+        book_hints=_below_hint(
+            "loans__patron__card",
+            models.MembershipCard.objects.order_by("pk"),
+        ),
+        optimizer=optimizer,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "hooked",
+    [
+        pytest.param(("loans",), id="first"),
+        pytest.param(("cards",), id="last"),
+        pytest.param(("loans", "cards"), id="first-and-last"),
+    ],
+)
+def test_library_first_and_last_hops_of_a_hinted_lookup_answer_their_own_hooks(
+    hooked: tuple[str, ...],
+) -> None:
+    """The loans and cards along ``loans__patron__card`` leave out the rows their types hide."""
+    _seed_hinted_hops()
+
+    payload, _sql = _post_owned(
+        _HINTED_HOPS_DOCUMENT,
+        lambda: _hinted_hops_schema(hooked, optimizer=True),
+    )
+    reference, _reference_sql = _post_owned(
+        _HINTED_HOPS_DOCUMENT,
+        lambda: _hinted_hops_schema(hooked, optimizer=False),
+    )
 
     assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+
+
+@pytest.mark.django_db
+def test_library_middle_hop_of_a_hinted_lookup_refuses_the_patron_its_type_hides() -> None:
+    """The third book's loan names a hidden patron, which its non-null field cannot answer."""
+    _seed_hinted_hops()
+
+    payload, _sql = _post_owned(
+        _HINTED_HOPS_DOCUMENT,
+        lambda: _hinted_hops_schema(("patrons",), optimizer=True),
+    )
+    reference, _reference_sql = _post_owned(
+        _HINTED_HOPS_DOCUMENT,
+        lambda: _hinted_hops_schema(("patrons",), optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert _refusals(payload) == [_refusal_at("allBooks", 2, "loans", 0, "patron")]
 
 
 #: Lookups a queryset may already carry on or beneath the hinted ``loans__patron``. Beside
@@ -26174,12 +26272,17 @@ def test_library_carried_prefetch_beside_a_hint_below_a_hooked_relation_is_scope
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
-#: The hints that lead back to the patron they started from (``_back_to_parent_schema``).
+#: The hints that lead back to the patron they started from, and whether the relation each
+#: crosses has a hook (``_back_to_parent_schema``). Each relation of ``each-to-the-other`` is
+#: also a target, so it always has one.
 _BACK_TO_PARENT_HINTS = (
-    "card-to-loans",
-    "loans-to-card",
-    "each-to-the-other",
-    "nested-type",
+    ("card-to-loans", False),
+    ("card-to-loans", True),
+    ("loans-to-card", False),
+    ("loans-to-card", True),
+    ("each-to-the-other", True),
+    ("nested-type", False),
+    ("nested-type", True),
 )
 
 
@@ -26238,8 +26341,7 @@ _back_to_parent_rows = pytest.mark.parametrize(
     ("hint", "hooked", "order"),
     [
         pytest.param(hint, hooked, order, id=f"{hint}-{'hooked' if hooked else 'plain'}-{order}")
-        for hint in _BACK_TO_PARENT_HINTS
-        for hooked in (False, True)
+        for hint, hooked in _BACK_TO_PARENT_HINTS
         for order in _BACK_TO_PARENT_DOCUMENTS
     ],
 )
@@ -26409,6 +26511,16 @@ def _nested_back_hint_schema() -> strawberry.Schema:
     )
 
 
+def _seed_books_each_on_one_loan() -> list[JSONObject]:
+    """Three books on one loan each; return what ``_NESTED_BACK_HINT_DOCUMENT`` answers."""
+    _seed_sealed_relation("rfk", 3)
+    _ = models.Loan.objects.filter(note="hidden").delete()
+    return [
+        {"id": book.pk, "loans": [{"note": f"n{index}", "book": {"title": f"b{index}"}}]}
+        for index, book in enumerate(models.Book.objects.order_by("pk"))
+    ]
+
+
 #: The root books load ``id`` alone; each loan's own book needs its title.
 _NESTED_BACK_HINT_DOCUMENT = "{ allBooks { id loans { note book { title } } } }"
 _NESTED_BACK_HINT_READS = {"library_book": 2, "library_loan": 1, "library_shelf": 1}
@@ -26417,11 +26529,11 @@ _NESTED_BACK_HINT_READS = {"library_book": 2, "library_loan": 1, "library_shelf"
 @pytest.mark.django_db
 def test_library_nested_types_hint_back_to_its_parent_reads_whole_parents() -> None:
     """A loan's hinted book is a row of its own, not the narrowed book the loan hangs from."""
-    _seed_sealed_relation("rfk", 3)
+    books = _seed_books_each_on_one_loan()
 
     payload, sql = _post_owned(_NESTED_BACK_HINT_DOCUMENT, _nested_back_hint_schema)
 
-    assert payload.get("errors") is None, payload
+    assert payload == {"data": {"allBooks": books}}
     assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
 
 
@@ -26430,7 +26542,7 @@ async def test_library_nested_types_hint_back_to_its_parent_answers_on_async(
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The async view reads every hinted book's title without a query of its own."""
-    await sync_to_async(_seed_sealed_relation)("rfk", 3)
+    books = await sync_to_async(_seed_books_each_on_one_loan)()
 
     payload, sql = await _post_owned_async(
         _NESTED_BACK_HINT_DOCUMENT,
@@ -26438,14 +26550,18 @@ async def test_library_nested_types_hint_back_to_its_parent_answers_on_async(
         record_compiled_sql,
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == {"data": {"allBooks": books}}
     assert table_reads(sql, *_NESTED_BACK_HINT_READS) == _NESTED_BACK_HINT_READS, sql
 
 
 @pytest.mark.django_db
 def test_library_nested_types_hint_beside_the_hooks_to_attr_reads_each_hop_once() -> None:
     """A loan hook's own ``to_attr`` patrons and the hinted patrons are one batch each."""
-    _seed_sealed_relation("rfk", 3)
+    _ = _seed_books_each_on_one_loan()
+    models.MembershipCard.objects.create(
+        patron=models.Patron.objects.get(name="Ada"),
+        barcode="c0",
+    )
     readers = Prefetch("patron", queryset=models.Patron.objects.all(), to_attr="reader")
 
     payload, sql = _post_owned(
@@ -26456,8 +26572,17 @@ def test_library_nested_types_hint_beside_the_hooks_to_attr_reads_each_hop_once(
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert _table_reads(sql, "library_patron") == 2, sql
+    ada = {"name": "Ada", "card": {"barcode": "c0"}}
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": f"b{index}", "loans": [{"note": f"n{index}", "patron": ada}]}
+                for index in range(3)
+            ],
+        },
+    }
+    reads = {"library_loan": 1, "library_patron": 2, "library_membershipcard": 1}
+    assert table_reads(sql, *reads) == reads, sql
 
 
 def _one_to_one_back_hint_schema(*, hooked: bool) -> strawberry.Schema:
@@ -26472,12 +26597,31 @@ def _one_to_one_back_hint_schema(*, hooked: bool) -> strawberry.Schema:
 _ONE_TO_ONE_BACK_HINT_DOCUMENT = "{ allPatrons { name card { barcode patron { name } } } }"
 _ONE_TO_ONE_BACK_HINT_READS = {"library_patron": 1, "library_membershipcard": 1, "library_loan": 1}
 
+_one_to_one_back_hint_rows = pytest.mark.parametrize(
+    ("hooked", "bobs_card"),
+    [
+        pytest.param(False, {"barcode": "hidden", "patron": {"name": "Bob"}}, id="plain"),
+        pytest.param(True, None, id="hooked"),
+    ],
+)
+
+
+def _one_to_one_back_hint_answer(bobs_card: JSONObject | None) -> JSONObject:
+    """The two patrons, Ada's card and ``bobs_card``."""
+    adas_card = {"barcode": "c0", "patron": {"name": "Ada"}}
+    return {
+        "data": {
+            "allPatrons": [{"name": "Ada", "card": adas_card}, {"name": "Bob", "card": bobs_card}],
+        },
+    }
+
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+@_one_to_one_back_hint_rows
 def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows(
     *,
     hooked: bool,
+    bobs_card: JSONObject | None,
 ) -> None:
     """A card's patron is the patron it was read for, so the hinted loans load from that row."""
     _seed_back_to_parent()
@@ -26487,16 +26631,17 @@ def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows(
         lambda: _one_to_one_back_hint_schema(hooked=hooked),
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == _one_to_one_back_hint_answer(bobs_card)
     assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+@_one_to_one_back_hint_rows
 async def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows_on_async(
     record_compiled_sql: RecordCompiledSql,
     *,
     hooked: bool,
+    bobs_card: JSONObject | None,
 ) -> None:
     """The async view loads the same single batches."""
     await sync_to_async(_seed_back_to_parent)()
@@ -26507,7 +26652,7 @@ async def test_library_hint_on_a_one_to_one_child_continues_from_the_parent_rows
         record_compiled_sql,
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == _one_to_one_back_hint_answer(bobs_card)
     assert table_reads(sql, *_ONE_TO_ONE_BACK_HINT_READS) == _ONE_TO_ONE_BACK_HINT_READS, sql
 
 
@@ -26527,8 +26672,14 @@ def test_library_string_on_the_hinted_path_of_a_one_to_one_child_keeps_its_plann
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert "hidden" not in json.dumps(payload), payload
+    assert payload == {
+        "data": {
+            "allCards": [
+                {"patron": {"name": "Ada", "loans": [{"note": "n0"}]}},
+                {"patron": {"name": "Bob", "loans": [{"note": "n1"}]}},
+            ],
+        },
+    }
     assert _table_reads(sql, "library_loan") == 1, sql
 
 
@@ -26537,8 +26688,9 @@ def test_library_string_on_a_nested_types_hinted_path_keeps_the_relations_planne
     """A root string on the path a book's hint loads leaves the books' own shelf planned."""
     _seed_sealed_relation("m2m", 2)
     patron = models.Patron.objects.create(name="Bea")
-    for book in models.Book.objects.all():
-        models.Loan.objects.create(book=book, patron=patron, note="n")
+    for book in models.Book.objects.order_by("pk"):
+        book.genres.set(models.Genre.objects.filter(name="g0"))
+        models.Loan.objects.create(book=book, patron=patron, note=f"on {book.title}")
 
     payload, sql = _post_owned(
         "{ allLoans { note book { title shelf { code } genres { name } } } }",
@@ -26550,7 +26702,17 @@ def test_library_string_on_a_nested_types_hinted_path_keeps_the_relations_planne
         ),
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == {
+        "data": {
+            "allLoans": [
+                {
+                    "note": f"on {title}",
+                    "book": {"title": title, "shelf": {"code": "A-1"}, "genres": [{"name": "g0"}]},
+                }
+                for title in ("b0", "b1")
+            ],
+        },
+    }
     assert _table_reads(sql, "library_shelf") == 0, sql
 
 
@@ -26569,7 +26731,14 @@ def test_library_string_on_the_path_of_a_hint_without_a_queryset_keeps_the_hint(
         ),
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": f"b{index}", "loans": [{"note": f"n{index}", "patron": {"name": "Ada"}}]}
+                for index in range(3)
+            ],
+        },
+    }
     assert _table_reads(sql, "library_patron") == 1, sql
 
 
@@ -26784,10 +26953,10 @@ async def test_library_relation_a_consumer_lookup_fills_first_is_read_through_it
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("route", sorted(_FILLED_FIRST))
-def test_library_relation_a_consumer_lookup_fills_first_stays_the_consumers_without_a_hook(
+def test_library_relation_a_consumer_lookup_names_is_not_read_again_without_a_hook(
     route: str,
 ) -> None:
-    """A target without a hook keeps the rows the consumer loaded, in the consumer's batches."""
+    """A target without a hook answers from the rows the consumer's lookup or the plan's JOIN loaded."""
     _seed_filled_first()
     case = _FILLED_FIRST[route]
 
@@ -26864,8 +27033,14 @@ def test_library_child_hooks_lookup_back_after_the_planned_batch_leaves_it_trust
         lambda: _filled_first_schema("child-hook"),
     )
 
-    assert payload.get("errors") is None, payload
-    assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "loans": [{"note": "n0"}], "card": {"barcode": "c0"}},
+                {"name": "Bob", "loans": [{"note": "n1"}], "card": {"barcode": "hidden"}},
+            ],
+        },
+    }
     # The planned batch, and the one Django runs for the card hook's own patrons.
     assert _table_reads(sql, "library_loan") == 2, sql
 
@@ -26887,8 +27062,14 @@ def test_library_lookup_through_a_to_attr_leaves_the_relations_it_never_fills_tr
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "card": {"barcode": "c0"}},
+                {"name": "Bob", "card": None},
+            ],
+        },
+    }
     assert _table_reads(sql, "library_membershipcard") == 1, sql
 
 
@@ -26900,14 +27081,21 @@ def test_library_loan_hooks_own_patrons_leave_the_root_patrons_batch_trusted() -
     payload, sql = _post_owned(
         "{ allPatrons { name loans { note } card { barcode } } }",
         lambda: _owned_prefetch_schema(
-            loans=lambda queryset: queryset.prefetch_related("patron__card"),
+            loans=lambda queryset: queryset.order_by("pk").prefetch_related("patron__card"),
             cards=_without_hidden("barcode"),
             strictness="raise",
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
+    adas_loans = [{"note": "n0"}, {"note": "hidden"}]
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "loans": adas_loans, "card": {"barcode": "c0"}},
+                {"name": "Bob", "loans": [{"note": "n1"}], "card": None},
+            ],
+        },
+    }
     assert _table_reads(sql, "library_membershipcard") == 2, sql
 
 
@@ -26939,24 +27127,60 @@ def _beneath_a_fill_schema(shape: str, *, optimizer: bool) -> strawberry.Schema:
     )
 
 
+def _seed_beneath_a_fill(shape: str) -> None:
+    """``_seed_filled_first``, each patron answering one loan and Bob's holding the hidden book."""
+    _seed_filled_first()
+    _ = models.Loan.objects.filter(note="n1").update(book=models.Book.objects.get(title="hidden"))
+    if shape == "plain":
+        # No loan hook leaves it out here.
+        _ = models.Loan.objects.filter(note="hidden").delete()
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("shape", "document", "reads"),
+    (
+        "shape",
+        "document",
+        "reads",
+        "path",
+    ),
     [
         (
             "filled",
             "{ allPatrons { name loans { note book { title } } } }",
             {"library_loan": 3, "library_book": 4},
+            [
+                "allPatrons",
+                1,
+                "loans",
+                0,
+                "book",
+            ],
         ),
         (
             "beside",
             "{ allPatrons { name loans { note book { title } } } }",
             {"library_loan": 1, "library_book": 1},
+            [
+                "allPatrons",
+                1,
+                "loans",
+                0,
+                "book",
+            ],
         ),
         (
             "plain",
             "{ allCards { patron { loans { note book { title } } } } }",
             {"library_loan": 1, "library_book": 4},
+            [
+                "allCards",
+                1,
+                "patron",
+                "loans",
+                0,
+                "book",
+            ],
         ),
     ],
     ids=["filled", "beside", "plain"],
@@ -26965,17 +27189,13 @@ def test_library_books_beneath_loans_a_lookup_loads_meet_the_book_hook(
     shape: str,
     document: str,
     reads: dict[str, int],
+    path: list[str | int],
 ) -> None:
     """A book loaded one at a time beneath the consumer's loans is read through its hook.
 
     Where the plan loaded the loans and their books, both keep their one batch.
     """
-    _seed_filled_first()
-    if shape != "plain":
-        # The loan the hook leaves out holds the hidden book, so a visible one takes it too.
-        _ = models.Loan.objects.filter(note="n1").update(
-            book=models.Book.objects.get(title="hidden"),
-        )
+    _seed_beneath_a_fill(shape)
 
     payload, sql = _post_owned(document, lambda: _beneath_a_fill_schema(shape, optimizer=True))
     reference, _reference_sql = _post_owned(
@@ -26984,7 +27204,7 @@ def test_library_books_beneath_loans_a_lookup_loads_meet_the_book_hook(
     )
 
     assert payload == reference, (payload, reference)
-    assert payload.get("errors") is not None, payload
+    assert _refusals(payload) == [_refusal_at(*path)]
     assert table_reads(sql, *reads) == reads, sql
 
 
@@ -27024,7 +27244,7 @@ def test_library_lookup_a_models_own_manager_adds_meets_the_targets_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Books the loan manager prefetches onto the consumer's loans are read through their hook."""
-    _seed_filled_first()
+    _seed_beneath_a_fill("plain")
     manager_class = type(models.Loan._default_manager)
     original = manager_class.get_queryset
 
@@ -27041,7 +27261,7 @@ def test_library_lookup_a_models_own_manager_adds_meets_the_targets_hook(
     )
 
     assert payload == reference, (payload, reference)
-    assert _HIDDEN_ROW["books"] not in json.dumps(payload), payload
+    assert _refusals(payload) == [_refusal_at("allCards", 1, "patron", "loans", 0, "book")]
 
 
 class _NestedLoad(NamedTuple):
@@ -27201,28 +27421,46 @@ def _seed_nested_loads() -> None:
     )
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
-@pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
-def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(
-    route: str,
-    *,
-    hooked: bool,
-) -> None:
-    """The rows loaded inside a consumer's ``Prefetch`` answer, through the target's hook."""
-    _seed_nested_loads()
+def _nested_load_answers(route: str, *, hooked: bool) -> tuple[JSONObject, JSONObject, list[str]]:
+    """``route``'s payload, the one without the optimizer, and the first one's SQL."""
     case = _NESTED_LOADS[route]
-
     payload, sql = _post_owned(case.document, lambda: _nested_load_schema(case, hooked=hooked))
     reference, _reference_sql = _post_owned(
         case.document,
         lambda: _nested_load_schema(case, hooked=hooked, optimizer=False),
     )
+    return payload, reference, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
+def test_library_relation_a_consumer_prefetch_queryset_loads_keeps_its_rows(route: str) -> None:
+    """The rows loaded inside a consumer's ``Prefetch`` answer whole when no hook hides any."""
+    _seed_nested_loads()
+    case = _NESTED_LOADS[route]
+
+    payload, reference, sql = _nested_load_answers(route, hooked=False)
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    hidden = _HIDDEN_ROW[case.target]
-    assert (hidden in json.dumps(payload)) is not hooked, payload
+    assert _HIDDEN_ROW[case.target] in json.dumps(payload), payload
+    assert table_reads(sql, *case.reads) == case.reads, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", sorted(_NESTED_LOADS))
+def test_library_relation_a_consumer_prefetch_queryset_loads_meets_the_targets_hook(
+    route: str,
+) -> None:
+    """The target's hook leaves its hidden row out of those rows, in as many reads."""
+    _seed_nested_loads()
+    case = _NESTED_LOADS[route]
+
+    payload, reference, sql = _nested_load_answers(route, hooked=True)
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _HIDDEN_ROW[case.target] not in json.dumps(payload), payload
     assert table_reads(sql, *case.reads) == case.reads, sql
 
 
@@ -27275,23 +27513,23 @@ def test_library_relation_a_hook_prefetch_queryset_loads_keeps_its_rows() -> Non
     assert _table_reads(sql, "library_genre") == 1, sql
 
 
+#: A nested ``Prefetch`` loads the loans but not their patrons, which the document selects.
+_BENEATH_NESTED_ROWS = _NESTED_LOADS["prefetch"]._replace(document=_BOOK_LOANS_DOCUMENT)
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
-def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_unplanned(
+def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_read_lazily(
     *,
     hooked: bool,
 ) -> None:
     """A nested ``Prefetch`` keeps its rows; a relation beneath them it does not load is lazy."""
     _seed_nested_loads()
-    case = _NESTED_LOADS["prefetch"]._replace(document=_BOOK_LOANS_DOCUMENT)
+    case = _BENEATH_NESTED_ROWS
 
     payload, _sql = _post_owned(
         case.document,
         lambda: _nested_load_schema(case, hooked=hooked, strictness="off"),
-    )
-    strict, _strict_sql = _post_owned(
-        case.document,
-        lambda: _nested_load_schema(case, hooked=hooked),
     )
     reference, _reference_sql = _post_owned(
         case.document,
@@ -27300,7 +27538,23 @@ def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_un
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    assert strict.get("errors") is not None, strict
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hooked", [False, True], ids=["plain", "hooked"])
+def test_library_selection_beneath_rows_a_consumer_prefetch_queryset_loads_is_refused_when_strict(
+    *,
+    hooked: bool,
+) -> None:
+    """``strictness="raise"`` refuses the first lazy patron beneath the nested rows."""
+    _seed_nested_loads()
+
+    payload, _sql = _post_owned(
+        _BENEATH_NESTED_ROWS.document,
+        lambda: _nested_load_schema(_BENEATH_NESTED_ROWS, hooked=hooked),
+    )
+
+    assert _refusals(payload) == [_refusal_at("allLoans", 0, "book", "loans", 0, "patron")]
 
 
 #: Django skips a ``Prefetch`` whose relation is on the row already, with the lookups in it.
@@ -27492,9 +27746,13 @@ def test_library_nested_lookup_django_skips_on_a_key_the_plan_joins_leaves_the_b
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    reads = {"library_patronprofile": 1, "library_genre": 0, "library_circulationdesk": 1}
+    reads = {
+        "library_patronprofile": 1,
+        "library_patron": 0,
+        "library_genre": 0,
+        "library_circulationdesk": 1,
+    }
     assert table_reads(sql, *reads) == reads, sql
-    assert len(sql) == 2, sql
 
 
 @pytest.mark.django_db
@@ -27559,10 +27817,17 @@ def _visible_card_hint() -> dict[str, OptimizerHint]:
     )
 
 
+def _seed_books_each_on_one_nested_loan() -> None:
+    """``_seed_filled_first`` with Bob's loan on a third book: every book is on one loan."""
+    _seed_filled_first()
+    book = models.Book.objects.create(title="b2", shelf=models.Shelf.objects.get())
+    _ = models.Loan.objects.filter(note="n1").update(book=book)
+
+
 @pytest.mark.django_db
 def test_library_hint_on_a_path_the_relations_hook_loads_keeps_the_hinted_rows() -> None:
     """The loan hook's nested ``Prefetch`` loads the cards; the hint's queryset supplies them."""
-    _seed_nested_loads()
+    _seed_books_each_on_one_nested_loan()
 
     payload, _sql = _post_owned(
         "{ allBooks { title loans { note patron { name card { barcode } } } } }",
@@ -27572,9 +27837,19 @@ def test_library_hint_on_a_path_the_relations_hook_loads_keeps_the_hinted_rows()
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert '"barcode": "' in json.dumps(payload), payload
-    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
+    ada = {"name": "Ada", "card": {"barcode": "c0"}}
+    assert payload == {
+        "data": {
+            "allBooks": [
+                {"title": "b0", "loans": [{"note": "n0", "patron": ada}]},
+                {"title": "hidden", "loans": [{"note": "hidden", "patron": ada}]},
+                {
+                    "title": "b2",
+                    "loans": [{"note": "n1", "patron": {"name": "Bob", "card": None}}],
+                },
+            ],
+        },
+    }
 
 
 @pytest.mark.django_db
@@ -27582,7 +27857,7 @@ def test_library_hint_on_a_path_a_consumer_prefetch_queryset_loads_keeps_the_con
     None
 ):
     """Below a relation with no hook, the rows nested in the resolver's ``Prefetch`` answer."""
-    _seed_nested_loads()
+    _seed_books_each_on_one_nested_loan()
 
     payload, _sql = _post_owned(
         "{ allLoans { note book { loans { note patron { name card { barcode } } } } } }",
@@ -27592,8 +27867,25 @@ def test_library_hint_on_a_path_a_consumer_prefetch_queryset_loads_keeps_the_con
         ),
     )
 
-    assert payload.get("errors") is None, payload
-    assert _HIDDEN_ROW["cards"] in json.dumps(payload), payload
+    assert payload == {
+        "data": {
+            "allLoans": [
+                {
+                    "note": note,
+                    "book": {
+                        "loans": [
+                            {"note": note, "patron": {"name": name, "card": {"barcode": barcode}}},
+                        ],
+                    },
+                }
+                for note, name, barcode in (
+                    ("n0", "Ada", "c0"),
+                    ("hidden", "Ada", "c0"),
+                    ("n1", "Bob", "hidden"),
+                )
+            ],
+        },
+    }
 
 
 class _OwnRowIterable(ModelIterable[models.Book]):
@@ -27613,19 +27905,80 @@ def _books_of_an_own_iterable(
     return _get_queryset
 
 
+_LOAN_BOOKS_DOCUMENT = "{ allLoans { note book { title } } }"
+
+
+def _own_iterable_loans_schema(hidden: str, *, optimizer: bool) -> strawberry.Schema:
+    """Loans onto books of ``_OwnRowIterable`` whose hook leaves out the one titled ``hidden``."""
+    return _owned_prefetch_schema(
+        books=_books_of_an_own_iterable(hidden),
+        optimizer=optimizer,
+        strictness="raise",
+    )
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("hidden", ["nothing", "hidden"])
-def test_library_foreign_key_onto_a_hooked_target_with_its_own_row_iterable_keeps_one_read(
-    hidden: str,
-) -> None:
-    """Three loans read their books in the planned batch, and a hidden book stays hidden."""
+def test_library_foreign_key_onto_a_hooked_target_with_its_own_row_iterable_keeps_one_read() -> (
+    None
+):
+    """Three loans read their books in the planned batch."""
     _seed_filled_first()
-    document = "{ allLoans { note book { title } } }"
+
+    payload, sql = _post_owned(
+        _LOAN_BOOKS_DOCUMENT,
+        lambda: _own_iterable_loans_schema("nothing", optimizer=True),
+    )
+
+    assert payload == {
+        "data": {
+            "allLoans": [
+                {"note": "n0", "book": {"title": "b0"}},
+                {"note": "hidden", "book": {"title": "hidden"}},
+                {"note": "n1", "book": {"title": "b0"}},
+            ],
+        },
+    }
+    assert _table_reads(sql, "library_book") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_foreign_key_onto_a_target_with_its_own_row_iterable_refuses_a_hidden_row() -> (
+    None
+):
+    """The planned batch alone finds the second loan's book hidden, and reads it no other way."""
+    _seed_filled_first()
+
+    payload, sql = _post_owned(
+        _LOAN_BOOKS_DOCUMENT,
+        lambda: _own_iterable_loans_schema("hidden", optimizer=True),
+    )
+    reference, _reference_sql = _post_owned(
+        _LOAN_BOOKS_DOCUMENT,
+        lambda: _own_iterable_loans_schema("hidden", optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert _refusals(payload) == [_refusal_at("allLoans", 1, "book")]
+    assert _table_reads(sql, "library_book") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_consumer_fill_of_a_target_with_its_own_row_iterable_meets_its_hook() -> None:
+    """Books a consumer's nested JOIN loads are read again, one for each loan answered."""
+    _seed_filled_first()
+    document = "{ allCards { patron { loans { note book { title } } } } }"
 
     def _build(*, optimizer: bool) -> strawberry.Schema:
         return _owned_prefetch_schema(
-            loans=lambda queryset: queryset.order_by("pk"),
-            books=_books_of_an_own_iterable(hidden),
+            cards=lambda queryset: queryset.order_by("pk").prefetch_related(
+                _nested_patron(
+                    Prefetch(
+                        "loans",
+                        queryset=models.Loan.objects.order_by("pk").select_related("book"),
+                    ),
+                ),
+            ),
+            books=_books_of_an_own_iterable("hidden"),
             optimizer=optimizer,
             strictness="raise",
         )
@@ -27634,33 +27987,9 @@ def test_library_foreign_key_onto_a_hooked_target_with_its_own_row_iterable_keep
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
     assert payload == reference, (payload, reference)
-    assert (payload.get("errors") is None) is (hidden == "nothing"), payload
-    assert _table_reads(sql, "library_book") == 1, sql
-
-
-@pytest.mark.django_db
-def test_library_consumer_fill_of_a_target_with_its_own_row_iterable_meets_its_hook() -> None:
-    """Books a consumer's nested JOIN loads are read again, one for each loan."""
-    _seed_filled_first()
-    document = "{ allCards { patron { loans { note book { title } } } } }"
-
-    def _build(*, optimizer: bool) -> strawberry.Schema:
-        return _owned_prefetch_schema(
-            cards=lambda queryset: queryset.order_by("pk").prefetch_related(
-                _nested_patron(
-                    Prefetch("loans", queryset=models.Loan.objects.select_related("book")),
-                ),
-            ),
-            books=_books_of_an_own_iterable("hidden"),
-            optimizer=optimizer,
-            strictness="raise",
-        )
-
-    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
-    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
-
-    assert payload == reference, (payload, reference)
-    assert payload.get("errors") is not None, payload
+    assert _refusals(payload) == [_refusal_at("allCards", 0, "patron", "loans", 1, "book")]
+    # The visible book's read, then the hidden one's, which ends the answer.
+    assert _table_reads(sql, "library_book") == 2, sql
 
 
 def _profile_schema(*, hidden: str, optimizer: bool) -> strawberry.Schema:
@@ -27832,26 +28161,58 @@ def _second_patron_type_schema(*, hidden: str, optimizer: bool) -> strawberry.Sc
     )
 
 
+_SECOND_PATRON_TYPE_DOCUMENT = "{ allPatrons { name card { barcode patron { name } } } }"
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("hidden", ["nobody", "Bob"])
-def test_library_root_row_reached_as_another_type_is_read_through_that_types_hook(
-    hidden: str,
-) -> None:
+def test_library_root_row_reached_as_another_type_answers_when_that_types_hook_keeps_it() -> None:
     """A card's patron is the root row, listed as one patron type and published as another."""
     _seed_filled_first()
-    document = "{ allPatrons { name card { barcode patron { name } } } }"
 
     payload, _sql = _post_owned(
-        document,
-        lambda: _second_patron_type_schema(hidden=hidden, optimizer=True),
+        _SECOND_PATRON_TYPE_DOCUMENT,
+        lambda: _second_patron_type_schema(hidden="nobody", optimizer=True),
+    )
+
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "card": {"barcode": "c0", "patron": {"name": "Ada"}}},
+                {"name": "Bob", "card": {"barcode": "hidden", "patron": {"name": "Bob"}}},
+            ],
+        },
+    }
+
+
+@pytest.mark.django_db
+def test_library_root_row_reached_as_another_type_is_refused_by_that_types_hook() -> None:
+    """Bob is listed as the second type; his card's patron, the primary type, leaves him out."""
+    _seed_filled_first()
+
+    payload, _sql = _post_owned(
+        _SECOND_PATRON_TYPE_DOCUMENT,
+        lambda: _second_patron_type_schema(hidden="Bob", optimizer=True),
     )
     reference, _reference_sql = _post_owned(
-        document,
-        lambda: _second_patron_type_schema(hidden=hidden, optimizer=False),
+        _SECOND_PATRON_TYPE_DOCUMENT,
+        lambda: _second_patron_type_schema(hidden="Bob", optimizer=False),
     )
 
     assert payload == reference, (payload, reference)
-    assert (payload.get("errors") is None) is (hidden == "nobody"), payload
+    assert payload == {
+        "data": {
+            "allPatrons": [
+                {"name": "Ada", "card": {"barcode": "c0", "patron": {"name": "Ada"}}},
+                {"name": "Bob", "card": None},
+            ],
+        },
+        "errors": [
+            {
+                **_refusal_at("allPatrons", 1, "card", "patron"),
+                "locations": [{"line": 1, "column": 36}],
+            },
+        ],
+    }
 
 
 #: Each to-many relation of a desk: its accessor, its rows' table and the column naming them.
@@ -28256,7 +28617,7 @@ def test_library_connection_read_for_each_parent_starts_from_the_rows_no_hook_na
         "genresConnection(orderBy: [{ name: ASC }]) { edges { node { name } } } } } } }"
     )
 
-    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
     reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
 
     assert payload == reference, (payload, reference)
@@ -28272,6 +28633,8 @@ def test_library_connection_read_for_each_parent_starts_from_the_rows_no_hook_na
     )
     names = [json_str(edge, "node", "name") for edge in edges]
     assert names == ["second", "shared", *([] if consumed else ["unlisted"])]
+    # The planned batch, and the connection's read of each of the two desks.
+    assert table_reads(sql, "library_genre") == {"library_genre": 3}, sql
 
 
 @pytest.mark.django_db
@@ -28383,7 +28746,10 @@ def _reread_loans_schema(
 
     @strawberry.type
     class Query:
-        all_patrons: list[RereadPatronType] = DjangoListField(RereadPatronType)
+        all_patrons: list[RereadPatronType] = DjangoListField(
+            RereadPatronType,
+            resolver=_in_key_order(models.Patron),
+        )
 
         deleted_patron: models.Patron = strawberry.field(
             resolver=_deleted_patron,
@@ -28448,6 +28814,19 @@ _REREAD_LOANS_DOCUMENT = (
     "{ allPatrons { name loans { note book { title } } again { loans { note book { title } } } } }"
 )
 
+#: Each patron's visible loan, on both reads.
+_REREAD_LOANS_ANSWER = {
+    "data": {
+        "allPatrons": [
+            {"name": name, "loans": loans, "again": {"loans": loans}}
+            for name, loans in (
+                ("Ada", [{"note": "n0", "book": {"title": "b0"}}]),
+                ("Bob", [{"note": "n1", "book": {"title": "b0"}}]),
+            )
+        ],
+    },
+}
+
 #: The planned batch and one read for each patron, each with the planned JOIN onto the books.
 _REREAD_LOANS_READS = {"library_loan": 3, "library_book": 0}
 
@@ -28458,14 +28837,8 @@ def test_library_loans_read_again_as_their_own_type_keep_the_books_planned_below
     _seed_back_to_parent()
 
     payload, sql = _post_owned(_REREAD_LOANS_DOCUMENT, _reread_loans_schema)
-    reference, _reference_sql = _post_owned(
-        _REREAD_LOANS_DOCUMENT,
-        lambda: _reread_loans_schema(optimizer=False),
-    )
 
-    assert payload == reference, (payload, reference)
-    assert payload.get("errors") is None, payload
-    assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
+    assert payload == _REREAD_LOANS_ANSWER
     assert table_reads(sql, *_REREAD_LOANS_READS) == _REREAD_LOANS_READS, sql
 
 
@@ -28482,7 +28855,7 @@ async def test_library_loans_read_again_as_their_own_type_keep_their_books_on_as
         record_compiled_sql,
     )
 
-    assert payload.get("errors") is None, payload
+    assert payload == _REREAD_LOANS_ANSWER
     assert table_reads(sql, *_REREAD_LOANS_READS) == _REREAD_LOANS_READS, sql
 
 
@@ -28602,8 +28975,14 @@ def test_library_consumers_nested_loans_meet_the_loan_hook_on_every_surface(docu
     """Each surface that reads a card serves its patron's loans through the loan type's hook."""
     _seed_filled_first()
     card = models.MembershipCard.objects.get(barcode="c0")
-    document = document.replace("CARD", relay.to_base64("library.membershipcard", card.pk))
-    document = document.replace("PATRON", relay.to_base64("library.patron", card.patron.pk))
+    document = document.replace(
+        "CARD",
+        relay.to_base64(models.MembershipCard._meta.label_lower, card.pk),
+    )
+    document = document.replace(
+        "PATRON",
+        relay.to_base64(models.Patron._meta.label_lower, card.patron.pk),
+    )
 
     payload, _sql = _post_owned(document, lambda: _filled_first_surface_schema(optimizer=True))
     reference, _reference_sql = _post_owned(
@@ -28783,7 +29162,7 @@ def _assigned_loans_schema(carried: tuple[str | Prefetch[str], ...]) -> strawber
             name = "AssignedLoanType"
 
     def _read_loans(root: models.Book) -> list[models.Loan]:
-        return list(root.loans.all())
+        return sorted(root.loans.all(), key=lambda loan: saved_pk(loan.pk))
 
     class AssignedBookType(DjangoType):
         @classmethod

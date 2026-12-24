@@ -90,9 +90,9 @@ One shape per planner rule, each read off the wire and off the SQL the request e
   resolver returning ``ReadingList.objects.order_by()`` switches that inherited
   order off, and its connection pages in primary-key order instead.
 - A name ``Meta.fields`` selects over a field a shared base class guards with
-  ``permission_classes``: a relation is refused before a schema can serve it,
-  the type's own guarded field and a base's guarded column with a default each
-  run the permission class, and a type selecting neither serves its own relation.
+  ``permission_classes``: the type's own guarded relation runs its permission
+  class, not the base's, a base's guarded column with a default answers staff
+  alone, and a type selecting neither serves its own relation.
   A column a concrete parent type declares without a guard is served on a child
   selecting it again, on a grandchild and on a proxy model's type.
 """
@@ -105,7 +105,9 @@ import pytest
 import strawberry
 from apps.library import models
 from apps.library import schema as library_schema
+from apps.products.services import create_users
 from config import schema as config_schema
+from django.contrib.auth import get_user_model
 from django.db import connection
 from django.db.models import (
     BooleanField,
@@ -127,7 +129,7 @@ from django.db.models import (
 from django.db.models.expressions import CombinedExpression, RawSQL
 from django.db.models.functions import Abs, Lower, Random
 from django.db.models.lookups import Exact
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext, register_lookup
 from graphql_client import (
     JSONObject,
@@ -163,10 +165,10 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
 from django_strawberry_framework.utils._narrowing import require_class
+from django_strawberry_framework.utils.permissions import request_from_info
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import RenameRelayId
 
@@ -1399,7 +1401,12 @@ _MOUNT = SchemaMount(__name__, "graphql-test/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(query: str, *, schema: strawberry.Schema | None = None) -> JSONObject:
+def _post(
+    query: str,
+    *,
+    schema: strawberry.Schema | None = None,
+    client: Client | None = None,
+) -> JSONObject:
     """Post ``query`` and return the envelope, optimized or not.
 
     With no ``schema`` it posts to the shipped ``/graphql/``, whose schema carries the
@@ -1408,9 +1415,9 @@ def _post(query: str, *, schema: strawberry.Schema | None = None) -> JSONObject:
     """
     if schema is None:
         with override_settings(**_ERROR_POLICY_PASS_THROUGH):
-            return graphql_payload(query)
+            return graphql_payload(query, client=client)
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        return graphql_payload(query, url="/graphql-test/")
+        return graphql_payload(query, client=client, url="/graphql-test/")
 
 
 def _unoptimized_library_schema() -> DjangoSchema:
@@ -2499,8 +2506,17 @@ def test_enum_member_router_alias_serves_an_ordered_read_like_its_text(
     assert payload == _routed_order_payload(query, "default")
 
 
-class _Refused(BasePermission):
-    message = "refused by its permission class"
+class _StaffOnly(BasePermission):
+    message = "refused to all but staff"
+
+    @override
+    def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
+        request = request_from_info(info, family_label="_StaffOnly")
+        return read_attr(read_attr(request, "user"), "is_staff") is True
+
+
+class _Closed(BasePermission):
+    message = "refused to everyone"
 
     @override
     def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
@@ -2512,10 +2528,10 @@ def _no_names() -> list[str]:
 
 
 class _GuardedBook(DjangoType):
-    """A shared base whose fields a permission class refuses to every caller."""
+    """A shared base whose fields a permission class serves to staff alone."""
 
-    title = object_result(strawberry.field, default="", permission_classes=[_Refused])
-    genres = strawberry.field(resolver=_no_names, permission_classes=[_Refused])
+    title = object_result(strawberry.field, default="", permission_classes=[_StaffOnly])
+    genres = strawberry.field(resolver=_no_names, permission_classes=[_StaffOnly])
 
 
 def _books() -> QuerySet[models.Book]:
@@ -2526,7 +2542,12 @@ def _proxy_branches() -> QuerySet[models.ProxyBranch]:
     return models.ProxyBranch.objects.all()
 
 
-def _books_payload(book_type: type[DjangoType], selection: str) -> JSONObject:
+def _books_payload(
+    book_type: type[DjangoType],
+    selection: str,
+    *,
+    client: Client | None = None,
+) -> JSONObject:
     """Post ``selection`` over a ``books`` list of ``book_type`` holding one shelved, genred book."""
     branch = models.Branch.objects.create(name="North")
     shelf = models.Shelf.objects.create(code="A1", branch=branch)
@@ -2541,58 +2562,78 @@ def _books_payload(book_type: type[DjangoType], selection: str) -> JSONObject:
         books: object = strawberry.field(resolver=_books, graphql_type=list[book_type])
 
     schema = DjangoSchema(query=Query, config=strawberry_config())
-    return _post(f"{{ books {{ {selection} }} }}", schema=schema)
+    return _post(f"{{ books {{ {selection} }} }}", schema=schema, client=client)
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-def test_a_relation_a_shared_base_guards_is_not_served_without_its_permission_class() -> None:
-    """Selecting the relation is refused before the schema that would serve its rows is built."""
-
-    class BookType(_GuardedBook):
-        class Meta:
-            model = models.Book
-            fields = ("id", "genres")
-
-    with pytest.raises(
-        ConfigurationError,
-        match=r"BookType: Meta\.fields selects 'genres', which _GuardedBook declares",
-    ):
-        _ = _books_payload(BookType, "genres { name }")
+def _refusal(message: str, name: str) -> JSONObject:
+    """The whole envelope refusing the first book's ``name``."""
+    return {
+        "data": None,
+        "errors": [
+            {
+                "message": message,
+                "locations": [{"line": 1, "column": 11}],
+                "path": ["books", 0, name],
+            },
+        ],
+    }
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-def test_a_relation_assigned_on_the_type_runs_its_own_permission_class() -> None:
-    """The way out the refusal names: the type's guarded field answers, over the base's."""
-
-    class BookType(_GuardedBook):
-        genres = strawberry.field(resolver=_no_names, permission_classes=[_Refused])
-
-        class Meta:
-            model = models.Book
-            fields = ("id", "genres")
-
-    payload = _books_payload(BookType, "genres")
-
-    assert payload["data"] is None, payload
-    assert json_at(json_list(payload, "errors")[0], "message") == _Refused.message
+def _staff_client() -> Client:
+    """A client signed in as the seeded ``staff_1``."""
+    client = Client()
+    client.force_login(get_user_model().objects.get(username="staff_1"))
+    return client
 
 
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-def test_a_column_a_shared_base_guards_with_a_default_runs_its_permission_class() -> None:
-    """The published column is the base's own field, permission class included."""
+def _title_guarding_book() -> type[DjangoType]:
+    """A book type publishing the ``title`` its shared base guards."""
 
     class BookType(_GuardedBook):
         class Meta:
             model = models.Book
             fields = ("id", "title")
 
-    payload = _books_payload(BookType, "title")
+    return BookType
 
-    assert payload["data"] is None, payload
-    assert json_at(json_list(payload, "errors")[0], "message") == _Refused.message
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_relation_assigned_on_the_type_runs_its_own_permission_class() -> None:
+    """The type's guarded field answers over the base's, so staff are refused by it too."""
+    create_users(1)
+
+    class BookType(_GuardedBook):
+        genres = strawberry.field(resolver=_no_names, permission_classes=[_Closed])
+
+        class Meta:
+            model = models.Book
+            fields = ("id", "genres")
+
+    payload = _books_payload(BookType, "genres", client=_staff_client())
+
+    assert payload == _refusal("refused to everyone", "genres")
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_column_a_shared_base_guards_with_a_default_is_refused_by_its_permission_class() -> None:
+    """The published column is the base's own field, which refuses an anonymous caller."""
+    assert _books_payload(_title_guarding_book(), "title") == _refusal(
+        "refused to all but staff",
+        "title",
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_column_a_shared_base_guards_with_a_default_serves_a_permitted_caller() -> None:
+    """Staff pass the base's permission class and read the stored title, not the default."""
+    create_users(1)
+
+    payload = _books_payload(_title_guarding_book(), "title", client=_staff_client())
+
+    assert payload == {"data": {"books": [{"title": "Dune"}]}}
 
 
 @pytest.mark.usefixtures("private_registry")
