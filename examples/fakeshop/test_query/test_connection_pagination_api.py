@@ -213,11 +213,6 @@ _FilterApplyAsyncOverride: TypeAlias = Callable[
 ]
 
 _ResidualHolder: TypeAlias = dict[str, Coroutine[object, object, None] | None]
-#: A residual-awaitable row's holder pair: the coroutine slot and the body sentinel.
-_ResidualHolders: TypeAlias = tuple[
-    _ResidualHolder,
-    list[str],
-]
 
 _ERROR_POLICY_PASS_THROUGH = {"DEBUG": True, "MIDDLEWARE": middleware_without_debug_toolbar()}
 
@@ -1073,11 +1068,9 @@ async def _override_async_passthrough(
 #: ``connection.py::_pipeline_async`` on the test-local connection field whose
 #: ``async def`` consumer resolver runs that pipeline. Every override
 #: records itself in ``_ASYNC_APPLY_CALLS`` so each row can prove the seal it
-#: names was entered rather than bypassed. The fifth member is the residual
-#: holder pair a row that returns a SECOND awaitable owns, and ``None`` for
-#: every row that returns a value directly.
+#: names was entered rather than bypassed.
 _CONNECTION_MALFORMED_APPLY_ASYNC_ROWS: tuple[
-    tuple[str, _OrderApplyAsyncOverride, str, tuple[str, ...], _ResidualHolders | None],
+    tuple[str, _OrderApplyAsyncOverride, str, tuple[str, ...]],
     ...,
 ] = (
     (
@@ -1085,42 +1078,36 @@ _CONNECTION_MALFORMED_APPLY_ASYNC_ROWS: tuple[
         _override_async_evaluated,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "evaluated defect",
         (),
-        None,
     ),
     (
         "materialized-list",
         _override_async_materialized_list,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "type defect",
         (),
-        None,
     ),
     (
         "none",
         _override_async_none,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "type defect",
         (),
-        None,
     ),
     (
         "projection",
         _override_async_projection,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "projection defect",
         (),
-        None,
     ),
     (
         "wrong-model",
         _override_async_wrong_model,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "table defect",
         (),
-        None,
     ),
     (
         "sliced",
         _override_async_sliced,
         _GENRE_ORDER_ASYNC_SHAPE_PREFIX + "sliced defect",
         (),
-        None,
     ),
     (
         "combined-duplicates",
@@ -1130,40 +1117,25 @@ _CONNECTION_MALFORMED_APPLY_ASYNC_ROWS: tuple[
             "a combined queryset as the set of Genre primary keys it selects"
         ),
         ("union: union(all=True) keeps duplicate rows, which a primary-key set cannot",),
-        None,
     ),
     (
         "routing-rewritten-in-place",
         _override_async_in_place_routing,
         "GenreOrder.apply_async changed database routing intent",
         ("expected db=None, hints={}", "got db=None, hints={'tenant': 2}"),
-        None,
     ),
     (
         "non-awaitable",
         _override_async_non_awaitable,
         "GenreOrder.apply_async returned a non-awaitable value",
         ("expected an awaitable coroutine or Future.",),
-        None,
-    ),
-    (
-        "residual-awaitable",
-        _override_async_residual_awaitable,
-        "GenreOrder.apply_async returned a residual awaitable value",
-        ("expected a QuerySet.",),
-        (_ORDER_RESIDUAL_AWAITABLE, _ORDER_RESIDUAL_BODY_RAN),
     ),
 )
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    (
-        "override",
-        "message_start",
-        "substrings",
-        "residual",
-    ),
+    ("override", "message_start", "substrings"),
     [row[1:] for row in _CONNECTION_MALFORMED_APPLY_ASYNC_ROWS],
     ids=[row[0] for row in _CONNECTION_MALFORMED_APPLY_ASYNC_ROWS],
 )
@@ -1172,7 +1144,6 @@ async def test_connection_async_branches_a_malformed_apply_async_result_names_it
     override: _OrderApplyAsyncOverride,
     message_start: str,
     substrings: tuple[str, ...],
-    residual: _ResidualHolders | None,
 ) -> None:
     """Each malformed ``apply_async`` result names its exact defect over ``/graphql-async/``.
 
@@ -1182,9 +1153,7 @@ async def test_connection_async_branches_a_malformed_apply_async_result_names_it
     back. The field carries an ``async def`` consumer resolver, which is what
     puts the request on that pipeline. Each row asserts the typed rejection,
     that the override was entered, and that no raw exception text reaches the
-    payload. The residual row additionally reads the disposal: the refused
-    second awaitable is CLOSED and its body never ran, so the seal released it
-    instead of awaiting an unbounded chain.
+    payload.
     """
     await library_models.Genre.objects.acreate(name="A")
     monkeypatch.setattr(GenreOrder, "apply_async", classmethod(override))
@@ -1197,8 +1166,6 @@ async def test_connection_async_branches_a_malformed_apply_async_result_names_it
     assert payload["data"] is None, payload
     message = json_str(payload, "errors", 0, "message")
     _assert_async_rejection_message(message, message_start, substrings)
-    if residual is not None:
-        _assert_residual_awaitable_disposed(*residual)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1398,11 +1365,9 @@ async def _filter_override_async_passthrough(
 #: widened, re-routed, sliced or already-evaluated queryset. Each request
 #: carries a real ``filter:`` argument, which is what makes the pipeline invoke
 #: ``GenreFilter.apply_async`` at all, and every override records itself in
-#: ``_ASYNC_APPLY_CALLS`` so a row proves the seal it names was entered. The
-#: fifth member is the residual holder pair the second-awaitable row owns, and
-#: ``None`` for every row that returns a value directly.
+#: ``_ASYNC_APPLY_CALLS`` so a row proves the seal it names was entered.
 _CONNECTION_MALFORMED_FILTER_APPLY_ASYNC_ROWS: tuple[
-    tuple[str, _FilterApplyAsyncOverride, str, tuple[str, ...], _ResidualHolders | None],
+    tuple[str, _FilterApplyAsyncOverride, str, tuple[str, ...]],
     ...,
 ] = (
     (
@@ -1410,42 +1375,36 @@ _CONNECTION_MALFORMED_FILTER_APPLY_ASYNC_ROWS: tuple[
         _filter_override_async_evaluated,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "evaluated defect",
         (),
-        None,
     ),
     (
         "materialized-list",
         _filter_override_async_materialized_list,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "type defect",
         (),
-        None,
     ),
     (
         "none",
         _filter_override_async_none,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "type defect",
         (),
-        None,
     ),
     (
         "projection",
         _filter_override_async_projection,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "projection defect",
         (),
-        None,
     ),
     (
         "wrong-model",
         _filter_override_async_wrong_model,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "table defect",
         (),
-        None,
     ),
     (
         "sliced",
         _filter_override_async_sliced,
         _GENRE_FILTER_ASYNC_SHAPE_PREFIX + "sliced defect",
         (),
-        None,
     ),
     (
         "combined-duplicates",
@@ -1455,40 +1414,25 @@ _CONNECTION_MALFORMED_FILTER_APPLY_ASYNC_ROWS: tuple[
             "a combined queryset as the set of Genre primary keys it selects"
         ),
         ("union: union(all=True) keeps duplicate rows, which a primary-key set cannot",),
-        None,
     ),
     (
         "routing-rewritten-in-place",
         _filter_override_async_in_place_routing,
         "GenreFilter.apply_async changed database routing intent",
         ("expected db=None, hints={}", "got db=None, hints={'tenant': 2}"),
-        None,
     ),
     (
         "non-awaitable",
         _filter_override_async_non_awaitable,
         "GenreFilter.apply_async returned a non-awaitable value",
         ("expected an awaitable coroutine or Future.",),
-        None,
-    ),
-    (
-        "residual-awaitable",
-        _filter_override_async_residual_awaitable,
-        "GenreFilter.apply_async returned a residual awaitable value",
-        ("expected a QuerySet.",),
-        (_FILTER_RESIDUAL_AWAITABLE, _FILTER_RESIDUAL_BODY_RAN),
     ),
 )
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    (
-        "override",
-        "message_start",
-        "substrings",
-        "residual",
-    ),
+    ("override", "message_start", "substrings"),
     [row[1:] for row in _CONNECTION_MALFORMED_FILTER_APPLY_ASYNC_ROWS],
     ids=[row[0] for row in _CONNECTION_MALFORMED_FILTER_APPLY_ASYNC_ROWS],
 )
@@ -1497,7 +1441,6 @@ async def test_connection_async_branches_a_malformed_filter_apply_async_result_n
     override: _FilterApplyAsyncOverride,
     message_start: str,
     substrings: tuple[str, ...],
-    residual: _ResidualHolders | None,
 ) -> None:
     """Each malformed ``FilterSet.apply_async`` result names its defect over ``/graphql-async/``.
 
@@ -1505,8 +1448,7 @@ async def test_connection_async_branches_a_malformed_filter_apply_async_result_n
     ordering arm does (``utils/querysets.py::apply_sidecar_async``), so every
     defect shape that matrix pins has to arrive here too. Each row asserts the
     typed rejection, that the override was entered, and that no raw exception
-    text reaches the payload. The residual row additionally reads the disposal:
-    the refused second awaitable is CLOSED and its body never ran.
+    text reaches the payload.
     """
     await library_models.Genre.objects.acreate(name="B")
     monkeypatch.setattr(GenreFilter, "apply_async", classmethod(override))
@@ -1519,8 +1461,62 @@ async def test_connection_async_branches_a_malformed_filter_apply_async_result_n
     assert payload["data"] is None, payload
     message = json_str(payload, "errors", 0, "message")
     _assert_async_rejection_message(message, message_start, substrings)
-    if residual is not None:
-        _assert_residual_awaitable_disposed(*residual)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "sidecar",
+        "override",
+        "query",
+        "holder",
+        "body_ran",
+    ),
+    [
+        pytest.param(
+            GenreOrder,
+            _override_async_residual_awaitable,
+            _GENRE_ASYNC_CONNECTION_ORDER_QUERY,
+            _ORDER_RESIDUAL_AWAITABLE,
+            _ORDER_RESIDUAL_BODY_RAN,
+            id="order",
+        ),
+        pytest.param(
+            GenreFilter,
+            _filter_override_async_residual_awaitable,
+            _GENRE_ASYNC_CONNECTION_FILTER_QUERY,
+            _FILTER_RESIDUAL_AWAITABLE,
+            _FILTER_RESIDUAL_BODY_RAN,
+            id="filter",
+        ),
+    ],
+)
+async def test_connection_async_a_second_awaitable_from_apply_async_is_refused_and_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    sidecar: type[GenreOrder | GenreFilter],
+    override: Callable[..., object],
+    query: str,
+    holder: _ResidualHolder,
+    body_ran: list[str],
+) -> None:
+    """An ``apply_async`` that awaits to another awaitable is refused, and that one is closed.
+
+    Its body never ran, so the seal released it instead of awaiting an unbounded chain.
+    """
+    await library_models.Genre.objects.acreate(name="A")
+    monkeypatch.setattr(sidecar, "apply_async", classmethod(override))
+    _ASYNC_APPLY_CALLS.clear()
+
+    payload = await _post_async_genres(query)
+
+    assert _ASYNC_APPLY_CALLS, payload
+    assert payload["data"] is None, payload
+    _assert_async_rejection_message(
+        json_str(payload, "errors", 0, "message"),
+        f"{sidecar.__name__}.apply_async returned a residual awaitable value",
+        ("expected a QuerySet.",),
+    )
+    _assert_residual_awaitable_disposed(holder, body_ran)
 
 
 @pytest.mark.django_db(transaction=True)

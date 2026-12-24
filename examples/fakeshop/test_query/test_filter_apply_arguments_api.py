@@ -525,35 +525,48 @@ def _model_less_branch_filter() -> type[FilterSet]:
     return ModelLessBranchFilter
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("masked", [False, True], ids=["pass-through", "masked"])
-def test_a_leaf_of_an_unbound_set_declaring_no_meta_model_is_refused_by_its_missing_model(
-    *,
-    transport: str,
-    masked: bool,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A leaf resolves against the set's ``Meta.model``, so a model-less set applies none.
-
-    The refusal names the missing ``Meta.model`` rather than calling a declared filter
-    unknown. A pass-through error policy puts it on the wire; the default policy without
-    ``DEBUG`` answers the masked message and its correlation id while the log keeps the
-    refusal.
-    """
-    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
-    models.Branch.objects.create(name="must not be returned")
-    filterset = _model_less_branch_filter()
-    schema = _schema(filterset, models.Branch, transport=transport, masked=masked)
-    message = (
+def _model_less_refusal(filterset: type[FilterSet]) -> str:
+    """What a leaf of ``filterset``, which declares no ``Meta.model``, is refused with."""
+    return (
         f"FilterSet {filterset.__qualname__}: 'name' cannot apply: the set declares no "
         "Meta.model, which every leaf filter resolves against. Declare Meta.model on the "
         "set, or apply a subclass that declares it."
     )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_leaf_of_an_unbound_set_declaring_no_meta_model_is_refused_by_its_missing_model(
+    transport: str,
+) -> None:
+    """A leaf resolves against the set's ``Meta.model``, so a model-less set applies none.
+
+    Under a pass-through error policy the wire names the missing ``Meta.model`` rather
+    than calling a declared filter unknown.
+    """
+    models.Branch.objects.create(name="must not be returned")
+    filterset = _model_less_branch_filter()
+    schema = _schema(filterset, models.Branch, transport=transport)
+
     payload = _post(schema, {"name": "must not be returned"}, transport=transport)
-    if not masked:
-        _refused(payload, message)
-        return
+
+    _refused(payload, _model_less_refusal(filterset))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_the_default_error_policy_masks_a_missing_meta_model_and_logs_it(
+    transport: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Without ``DEBUG`` the wire holds the masked message and its correlation id, the log the refusal."""
+    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
+    models.Branch.objects.create(name="must not be returned")
+    filterset = _model_less_branch_filter()
+    schema = _schema(filterset, models.Branch, transport=transport, masked=True)
+
+    payload = _post(schema, {"name": "must not be returned"}, transport=transport)
+
     correlation_id = json_at(payload, "errors", 0, "extensions", "correlationId")
     assert isinstance(correlation_id, str), payload
     _refused(
@@ -567,7 +580,7 @@ def test_a_leaf_of_an_unbound_set_declaring_no_meta_model_is_refused_by_its_miss
         if record.name == "django_strawberry_framework" and record.exc_info is not None
     ]
     assert isinstance(logged[1], ConfigurationError), logged
-    assert str(logged[1]) == message
+    assert str(logged[1]) == _model_less_refusal(filterset)
 
 
 @pytest.mark.django_db(transaction=True)

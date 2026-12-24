@@ -12,6 +12,7 @@ import asyncio
 import datetime
 import uuid
 from collections.abc import Mapping, Sequence
+from typing import NamedTuple
 
 import pytest
 import strawberry
@@ -423,13 +424,17 @@ def test_generated_range_does_not_combine_bounds_from_different_children(
     _assert_root_predicate_sql(sqls, library_models.Book)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize("case", ["empty", "mixed", "missing"])
-def test_generated_reverse_integer_membership_keeps_empty_and_missing_restrictive(
-    case: str,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """books.id membership is numeric even with a Relay Genre root, and absent IDs cannot widen it."""
+class _Membership(NamedTuple):
+    """A served row type, the values each case asks for, and the rows it matches, in order."""
+
+    schema: DjangoSchema
+    row_type: type[DjangoType]
+    values: dict[str, list[object]]
+    rows: dict[str, list[tuple[models.Model, str]]]
+
+
+def _book_id_membership() -> _Membership:
+    """Genres read by ``books.id``: two hold one book each, a third none."""
     shelf = _shelf()
     first = library_models.Genre.objects.create(name="First")
     second = library_models.Genre.objects.create(name="Second")
@@ -448,34 +453,59 @@ def test_generated_reverse_integer_membership_keeps_empty_and_missing_restrictiv
         {"books__id": ["in"]},
         targets=(target,),
     )
-    values = {"empty": [], "mixed": [saved_pk(book), missing_pk], "missing": [missing_pk]}
-    sqls = record_compiled_sql()
-    payload = _post(
+    return _Membership(
         schema,
-        _document(schema, "name"),
-        {"where": published_where(schema, ("books_id", "in_"), values[case])},
+        row_type,
+        {"empty": [], "mixed": [saved_pk(book), missing_pk], "missing": [missing_pk]},
+        {"mixed": [(first, "First")]},
     )
-    expected = [(first, "First")] if case == "mixed" else []
-    assert payload == _expected(row_type, expected)
-    if expected:
-        _assert_root_predicate_sql(sqls, library_models.Genre)
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "case",
-    [
-        "union",
-        "empty",
-        "mixed",
-        "missing",
-    ],
-)
-def test_generated_relay_membership_preserves_one_occurrence_per_matching_book(
-    case: str,
+def test_generated_reverse_integer_membership_matches_the_present_id_alone(
     record_compiled_sql: RecordCompiledSql,
 ) -> None:
-    """Real Genre IDs union whole memberships without duplicating the book matching both requested genres."""
+    """books.id membership is numeric even with a Relay Genre root, and reads one page and count."""
+    membership = _book_id_membership()
+    sqls = record_compiled_sql()
+    payload = _post(
+        membership.schema,
+        _document(membership.schema, "name"),
+        {
+            "where": published_where(
+                membership.schema,
+                ("books_id", "in_"),
+                membership.values["mixed"],
+            ),
+        },
+    )
+    assert payload == _expected(membership.row_type, membership.rows["mixed"])
+    _assert_root_predicate_sql(sqls, library_models.Genre)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", ["empty", "missing"])
+def test_generated_reverse_integer_membership_keeps_empty_and_missing_restrictive(
+    case: str,
+) -> None:
+    """A books.id list that is empty, or names only a deleted book, matches no Genre."""
+    membership = _book_id_membership()
+    payload = _post(
+        membership.schema,
+        _document(membership.schema, "name"),
+        {
+            "where": published_where(
+                membership.schema,
+                ("books_id", "in_"),
+                membership.values[case],
+            ),
+        },
+    )
+    assert payload == _expected(membership.row_type, [])
+
+
+def _genre_membership() -> _Membership:
+    """Books read by their genres' ids: one holds both requested genres, two hold one each."""
     shelf = _shelf()
     first = library_models.Genre.objects.create(name="First")
     second = library_models.Genre.objects.create(name="Second")
@@ -501,24 +531,60 @@ def test_generated_relay_membership_preserves_one_occurrence_per_matching_book(
     second_id = global_id_for(target, saved_pk(second))
     missing_id = global_id_for(target, saved_pk(absent))
     absent.delete()
-    values = {
-        "union": [first_id, second_id],
-        "empty": [],
-        "mixed": [first_id, missing_id],
-        "missing": [missing_id],
-    }
+    return _Membership(
+        schema,
+        row_type,
+        {
+            "union": [first_id, second_id],
+            "empty": [],
+            "mixed": [first_id, missing_id],
+            "missing": [missing_id],
+        },
+        {
+            "union": [(both, "Both"), (one, "One"), (second_only, "Second only")],
+            "mixed": [(both, "Both"), (one, "One")],
+        },
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", ["union", "mixed"])
+def test_generated_relay_membership_preserves_one_occurrence_per_matching_book(
+    case: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Real Genre IDs union whole memberships without duplicating the book matching both requested genres."""
+    membership = _genre_membership()
     sqls = record_compiled_sql()
     payload = _post(
-        schema,
-        _document(schema, "title"),
-        {"where": published_where(schema, ("genres", "in_"), values[case])},
+        membership.schema,
+        _document(membership.schema, "title"),
+        {
+            "where": published_where(
+                membership.schema,
+                ("genres", "in_"),
+                membership.values[case],
+            ),
+        },
     )
-    expected = {
-        "union": [(both, "Both"), (one, "One"), (second_only, "Second only")],
-        "mixed": [(both, "Both"), (one, "One")],
-        "empty": [],
-        "missing": [],
-    }[case]
-    assert payload == _expected(row_type, expected)
-    if expected:
-        _assert_root_predicate_sql(sqls, library_models.Book)
+    assert payload == _expected(membership.row_type, membership.rows[case])
+    _assert_root_predicate_sql(sqls, library_models.Book)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", ["empty", "missing"])
+def test_generated_relay_membership_keeps_empty_and_missing_restrictive(case: str) -> None:
+    """A Genre id list that is empty, or names only a deleted genre, matches no book."""
+    membership = _genre_membership()
+    payload = _post(
+        membership.schema,
+        _document(membership.schema, "title"),
+        {
+            "where": published_where(
+                membership.schema,
+                ("genres", "in_"),
+                membership.values[case],
+            ),
+        },
+    )
+    assert payload == _expected(membership.row_type, [])

@@ -153,6 +153,15 @@ def _compiled(queryset: QuerySet[models.Model], alias: str) -> object:
     return call_method(object_result(queryset.query.get_compiler, using=alias), "as_sql")
 
 
+def _refused_source(queryset: QuerySet[models.Model], alias: str) -> str | None:
+    """The source ``queryset``'s guard refuses it under as it compiles, or ``None``."""
+    try:
+        _ = _compiled(queryset, alias)
+    except _RefusedError as error:
+        return error.name
+    return None
+
+
 def _quantity_raw_equals(queryset: QuerySet[OverrideSpecimen]) -> QuerySet[OverrideSpecimen]:
     return queryset.filter(quantity__raw_equals=2**35)
 
@@ -162,25 +171,24 @@ def _quantity_in(value: int) -> Callable[[QuerySet[OverrideSpecimen]], QuerySet[
 
 
 @pytest.mark.parametrize(
-    ("mode", "narrowed", "refused"),
+    ("mode", "narrowed", "source"),
     [
-        pytest.param("psycopg3-server", _quantity_in(2**35), True, id="typed-past-integer"),
-        pytest.param("psycopg3-server", _quantity_in(2**31 - 1), False, id="typed-integer-end"),
+        pytest.param("psycopg3-server", _quantity_in(2**35), "amount", id="typed-past-integer"),
+        pytest.param("psycopg3-server", _quantity_in(2**31 - 1), None, id="typed-integer-end"),
         pytest.param(
             "psycopg3-server",
             _quantity_raw_equals,
-            False,
+            None,
             id="raw-int",
         ),
-        pytest.param("psycopg3-client", _quantity_in(2**35), False, id="client-literal"),
+        pytest.param("psycopg3-client", _quantity_in(2**35), None, id="client-literal"),
     ],
 )
 @pytest.mark.usefixtures("_raw_equals_on_integers")
 def test_server_bound_typed_integer_is_held_to_its_wrappers_width(
     mode: str,
     narrowed: Callable[[QuerySet[OverrideSpecimen]], QuerySet[OverrideSpecimen]],
-    *,
-    refused: bool,
+    source: str | None,
 ) -> None:
     """A server-bound integer Django wrapped as ``integer`` is refused past 32 bits, under its source.
 
@@ -198,19 +206,17 @@ def test_server_bound_typed_integer_is_held_to_its_wrappers_width(
             refusal=_RefusedError,
             provenance=[],
         )
-        if not refused:
-            _ = _compiled(narrowed(queryset), connection.alias)
-            return
-        with pytest.raises(_RefusedError) as excinfo:
-            _ = _compiled(narrowed(queryset), connection.alias)
-    assert excinfo.value.name == "amount"
+        assert _refused_source(narrowed(queryset), connection.alias) == source
 
 
 @pytest.mark.parametrize(
-    ("value", "refused"),
-    [pytest.param(2**35, False, id="fits-bigint"), pytest.param(2**63, True, id="past-bigint")],
+    ("value", "source"),
+    [
+        pytest.param(2**35, None, id="fits-bigint"),
+        pytest.param(2**63, "signed_big", id="past-bigint"),
+    ],
 )
-def test_server_bound_bigint_is_held_to_its_own_width(*, value: int, refused: bool) -> None:
+def test_server_bound_bigint_is_held_to_its_own_width(value: int, source: str | None) -> None:
     """A ``BigIntegerField`` value is wrapped as ``bigint``, held to 64 bits, not 32."""
     with _postgresql("psycopg3-server") as connection:
         queryset = ScalarSpecimen.objects.all()
@@ -222,12 +228,7 @@ def test_server_bound_bigint_is_held_to_its_own_width(*, value: int, refused: bo
             provenance=[],
         )
         narrowed = queryset.filter(signed_big__in=[value])
-        if not refused:
-            _ = _compiled(narrowed, connection.alias)
-            return
-        with pytest.raises(_RefusedError) as excinfo:
-            _ = _compiled(narrowed, connection.alias)
-    assert excinfo.value.name == "signed_big"
+        assert _refused_source(narrowed, connection.alias) == source
 
 
 class _CastArrayField(FakeArrayField):

@@ -255,7 +255,7 @@ def test_book_title_lookup_returns_only_matching_rows(lookup, value, expected):
 
 Rules applied:
 
-- **Parametrize, don't loop.** Each case = own node id, readable `ids=` wherever pytest's generated id is not (objects, callables, `value0`-style); a string or number param whose generated id already names the case needs none.
+- **Parametrize, don't loop.** Each case = own node id, readable `ids=` wherever pytest's generated id is not (objects, callables, `value0`-style); a string or number param whose generated id already names the case needs none. [`scripts/check_source_rules.py::branched_claims`][check-source-rules] (pre-commit and CI lint) fails any `if`, `match`, `for`, `while` or `except` of a test body that holds an `assert`, `raises` / `warns`, `assert*(` call or `return`; one that only prepares the test passes.
 - **Seed a row that must NOT match.** `Neuromancer` → unfiltered result can't pass by accident. Assert the list, not `len == 2`; cardinality is satisfiable by wrong rows.
 - **Split acceptance from rejection.** Declared lookup vs undeclared = two rows, two tests; rejection asserts the exact envelope error, never just "errors present".
 - **Name = invariant**, not card / slice / bug number. Docstring may cite spec decision or glossary anchor; never how the test came to exist.

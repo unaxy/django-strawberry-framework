@@ -16,6 +16,7 @@ first-party ``.py`` files, not ``django_strawberry_framework``'s runtime
 behavior, so this module adds no package coverage surface.
 """
 
+import gc
 import os
 import re
 import shlex
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import sysconfig
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -655,6 +657,45 @@ def _planted(
             ),
             [],
         ),
+        # branched-claim
+        *(
+            (
+                f"class TestA:\n    async def test_a(self):\n        {path}:\n            {claim}\n",
+                [f"3: [branched-claim] {kind} in test_a"],
+            )
+            for path, kind, claim in (
+                ("if x", "If", "assert x"),
+                ("if x", "If", "return"),
+                ("for x in y", "For", "with pytest.raises(E): f()"),
+                ("async for x in y", "AsyncFor", "with warns(E): f()"),
+                ("while x", "While", "mock.assert_called_once()"),
+                ("while x", "While", "_assert_rows(x)"),
+            )
+        ),
+        (
+            (
+                "def test_a():\n    with b:\n        for x in y:\n            if x: assert x\n"
+                "    try: f()\n    except E as error: assert error\n"
+                "    if x: pass\n    elif y: assert y\n"
+                "    match x:\n        case 1: assert x\n"
+            ),
+            [
+                "3: [branched-claim] For in test_a",
+                "6: [branched-claim] ExceptHandler in test_a",
+                "7: [branched-claim] If in test_a",
+                "9: [branched-claim] Match in test_a",
+            ],
+        ),
+        (
+            (
+                "def test_a():\n    for x in y:\n        if x: made.append(x)\n"
+                "        def answer(): return x\n"
+                "    if x: pytest.skip('no')\n    else: raise AssertionError\n"
+                "    try:\n        assert [x for x in y if x] == made\n    finally:\n        assert x\n"
+                "def helper():\n    for x in y: assert x\n"
+            ),
+            [],
+        ),
     ],
 )
 def test_the_source_rules_report_each_refused_form_and_nothing_else(
@@ -744,6 +785,27 @@ def test_the_tree_rules_refuse_a_narrowed_corpus_and_a_misplaced_archive_file(
 ) -> None:
     found = [line for _, line in rules.tree_entries(set(listed), {"conftest.py"})]
     assert found == ([] if finding is None else [finding])
+
+
+def test_a_finding_in_a_file_fails_the_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A form one file holds is printed under that file's name, and the exit is ``1``."""
+    body = "def test_a():\n    if x: assert x\n"
+    assert _planted(tmp_path, monkeypatch, body) == ["2: [branched-claim] If in test_a"]
+    scope = ((_TREE - {"conftest.py"}) | {"planted.py"}, frozenset[str]())
+    monkeypatch.setattr(rules, "git_visible_scope", lambda: scope)
+    monkeypatch.setattr(rules, "iter_python_sources", lambda: [tmp_path / "planted.py"])
+    # Threads, since a worker process would not hold the patches above.
+    monkeypatch.setattr(rules, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(gc, "disable", lambda: None)
+    assert rules.main() == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "planted.py:2: [branched-claim] If in test_a",
+        f"branched-claim: {rules.REMEDIES['branched-claim']}",
+    ]
 
 
 @pytest.mark.parametrize("listed", [None, frozenset({"README.md"})], ids=["no-answer", "one-file"])
@@ -1992,6 +2054,16 @@ def _hook(name: str) -> YAMLMapping:
     return hook
 
 
+def _workflow_audit(caller: str) -> list[str]:
+    """The ``zizmor`` command the hook runs on two workflows, or the gate on all of them."""
+    if caller == "hook":
+        prefix, runner, *command = shlex.split(str(_hook("zizmor")["entry"]))
+        assert (prefix, runner) == ("uv", "run")
+        return [*command, ".github/workflows/django.yml", ".github/workflows/postgres.yml"]
+    [line] = [line for line in LINT_COMMANDS if line.startswith("zizmor ")]
+    return shlex.split(line)
+
+
 @pytest.mark.skipif(
     sys.version_info < (3, 11),
     reason="pyproject.toml installs zizmor only for python_version >= '3.11'",
@@ -2013,13 +2085,7 @@ def test_the_workflow_audit_refuses_a_workflow_that_does_not_parse(
     text = (WORKFLOW_DIR / "django.yml").read_text(encoding="utf-8")
     step = "      - name: Ruff Check\n"
     assert text.count(step) == 1
-    if caller == "hook":
-        prefix, runner, *command = shlex.split(str(_hook("zizmor")["entry"]))
-        assert (prefix, runner) == ("uv", "run")
-        command += [f".github/workflows/{name}.yml" for name in ("django", "postgres")]
-    else:
-        [line] = [line for line in LINT_COMMANDS if line.startswith("zizmor ")]
-        command = shlex.split(line)
+    command = _workflow_audit(caller)
     command[0] = str(Path(sysconfig.get_path("scripts")) / command[0])
     environment = {**os.environ, "ZIZMOR_OFFLINE": "true"}
 

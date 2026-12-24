@@ -5373,14 +5373,17 @@ def test_library_series_key_runs_the_statement_its_hop_twin_runs() -> None:
     emitted = _series_ids()
     statements: list[str] = []
     reads: dict[str, dict[str, int]] = {}
+    answers: list[JSONObject] = []
     for spelling in ("series", "inSeriesId"):
         argument = "{" + spelling + ": {exact: " + json.dumps(emitted["Night Shade"]) + "}}"
         with CaptureQueriesContext(connection) as captured:
-            _ = _assert_graphql_success(
+            payload = _graphql_payload(
                 "query { " + _HOUSE_ROOTS["printings"].replace("FILTER", argument) + " }",
             )
+        answers.append(payload)
         reads[spelling] = table_reads(captured_sql(captured), "library_printing", "library_series")
         statements.extend(_sql_from_table(captured, "library_printing"))
+    assert [answer.get("errors") for answer in answers] == [None, None], answers
     assert reads == {
         "series": {"library_printing": 1, "library_series": 0},
         "inSeriesId": {"library_printing": 1, "library_series": 0},

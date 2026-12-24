@@ -4663,12 +4663,11 @@ class _OwnFormYearSet(_RawYearSet):
             },
             id="form-error-and-unbindable",
         ),
-        pytest.param({"occurred_on__year__gt": "2000"}, None, id="valid"),
     ],
 )
 def test_a_consumer_form_override_is_asked_by_the_validator_itself(
     data: dict[str, str],
-    errors: dict[str, object] | None,
+    errors: dict[str, object],
 ) -> None:
     """A form a consumer ``form`` override builds holds no asks, so the validator runs them.
 
@@ -4676,12 +4675,20 @@ def test_a_consumer_form_override_is_asked_by_the_validator_itself(
     raise, while the typed path refuses the same input as the bind-asking form does.
     """
     filterset = _OwnFormYearSet(data=data, queryset=scalar_models.ScalarSpecimen.objects.all())
-    if errors is None:
-        _OwnFormYearSet._validate_form_or_raise(filterset)
-        return
     with pytest.raises(GraphQLError) as excinfo:
         _OwnFormYearSet._validate_form_or_raise(filterset)
     assert excinfo.value.extensions == {"code": "FILTER_INVALID", "errors": errors}
+
+
+@pytest.mark.django_db
+def test_a_consumer_form_override_passes_a_value_the_database_can_bind() -> None:
+    """The validator's own asks refuse nothing a bindable input holds."""
+    filterset = _OwnFormYearSet(
+        data={"occurred_on__year__gt": "2000"},
+        queryset=scalar_models.ScalarSpecimen.objects.all(),
+    )
+    _OwnFormYearSet._validate_form_or_raise(filterset)
+    assert filterset.form.errors == {}
 
 
 @pytest.mark.django_db

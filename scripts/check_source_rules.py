@@ -352,6 +352,66 @@ def raw_posts(source: Source) -> list[Entry]:
     return found
 
 
+_SCOPES = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+)
+#: What makes a claim conditional or repeated under one node id. An ``except`` that holds one
+#: passes when nothing raises.
+_PATHS = (
+    ast.If,
+    ast.Match,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.ExceptHandler,
+)
+
+
+def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield every node below ``node`` that belongs to its own scope."""
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, _SCOPES):
+            yield child
+            yield from _own_nodes(child)
+
+
+def _is_claim(node: ast.AST) -> bool:
+    """Say whether ``node`` asserts: the statement, ``raises`` / ``warns``, or an ``assert*`` call.
+
+    A ``return`` counts, since what follows it is claimed for some cases only.
+    """
+    if isinstance(node, ast.Call):
+        name = ast.unparse(node.func).rpartition(".")[2]
+        return name in {"raises", "warns"} or name.lstrip("_").startswith("assert")
+    return isinstance(node, (ast.Assert, ast.Return))
+
+
+def branched_claims(source: Source) -> list[Entry]:
+    """Return each outermost branch or loop of a test's own body that holds a claim.
+
+    One that only prepares the test holds none, and neither does one a helper or a
+    comprehension runs, so neither is read.
+    """
+    found: list[Entry] = []
+    for test in source.nodes:
+        if not (
+            isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and test.name.startswith("test_")
+        ):
+            continue
+        inside: set[ast.AST] = set()
+        for node in _own_nodes(test):  # an outer path before the ones inside it
+            if isinstance(node, _PATHS) and node not in inside:
+                below = set(_own_nodes(node))
+                if any(map(_is_claim, below)):
+                    inside |= below
+                    found.append(Entry(node.lineno, f"{type(node).__name__} in {test.name}"))
+    return found
+
+
 _STYLE = "(START.md, 'Style the maintainer cares about')"
 #: Each per-file rule and its remedy, by the name a finding carries.
 SOURCE_RULES: dict[str, tuple[Callable[[Source], list[Entry]], str]] = {
@@ -402,6 +462,14 @@ SOURCE_RULES: dict[str, tuple[Callable[[Source], list[Entry]], str]] = {
         (
             "route it through TestClient / AsyncTestClient, or declare the raw envelope with a "
             "'# raw-envelope exemption: <reason>' comment directly above the call"
+        ),
+    ),
+    "branched-claim": (
+        branched_claims,
+        (
+            "give each case its own parametrized row, a refusal its own test, a collection one "
+            "equality, and a step that only prepares the test a helper "
+            "(examples/fakeshop/test_query/README.md, 'Breaking a test up')"
         ),
     ),
 }

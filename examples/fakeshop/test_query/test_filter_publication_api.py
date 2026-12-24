@@ -962,12 +962,13 @@ class _ClashSide:
 
     ``query`` maps a root field name to its ``(annotation, field)`` pair;
     ``mutation`` maps a root mutation name to its field; ``operation`` is a
-    document only this side's schema serves.
+    document only this side's schema serves, or ``__typename`` for a side of
+    writes, which a plain ``strawberry.Schema`` refuses to run.
     """
 
     query: dict[str, tuple[object, object]]
     mutation: dict[str, object] = field(default_factory=dict[str, object])
-    operation: str | None = None
+    operation: str = "{ __typename }"
 
 
 def _set_member_split() -> tuple[_ClashSide, _ClashSide]:
@@ -1317,7 +1318,7 @@ def test_a_generated_name_clash_split_across_two_schemas_builds_and_executes(
 
     The clash is per schema: one process builds each declaration into its own
     schema, mounted side by side, and each mount publishes its own declaration's
-    fields under the shared name and runs its own operation.
+    fields under the shared name and answers its own operation.
     """
     first, second = build()
     finalize_django_types()
@@ -1327,11 +1328,9 @@ def test_a_generated_name_clash_split_across_two_schemas_builds_and_executes(
         shapes = [_type_shape(side, name) for side in ("first", "second")]
         assert all(shapes), shapes
         assert shapes[0] != shapes[1], shapes
-        for side, clash in (("first", first), ("second", second)):
-            if clash.operation is None:
-                continue
-            with override_settings(ROOT_URLCONF=__name__):
-                assert_graphql_success(clash.operation, url=f"/graphql-clash/{side}/")
+        with override_settings(ROOT_URLCONF=__name__):
+            assert_graphql_success(first.operation, url="/graphql-clash/first/")
+            assert_graphql_success(second.operation, url="/graphql-clash/second/")
     finally:
         _PAIR["first"].schema = None
         _PAIR["second"].schema = None

@@ -3400,12 +3400,17 @@ def test_an_rm_killed_while_it_deletes_has_already_recorded_the_removal(
     assert list(trash.iterdir()) == []
 
 
+def _buried(name: str) -> None:
+    """Make the copy ``name`` and remove it, which leaves its tombstone."""
+    _ = _new(name)
+    assert work.main(["rm", name]) == 0
+
+
 def test_grave_moments_reads_a_record_once_and_again_only_when_its_file_changed(
     repo: Path,
 ) -> None:
-    for name in ("spike-one", "spike-two"):
-        _ = _new(name)
-        assert work.main(["rm", name]) == 0
+    _buried("spike-one")
+    _buried("spike-two")
     read: list[str] = []
 
     def reading(root: Path, file_name: str) -> work.Tombstone | None:
