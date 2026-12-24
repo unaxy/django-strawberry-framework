@@ -615,9 +615,9 @@ def test_deeply_nested_self_referential_dependency_filter_is_capped() -> None:
     The depth cap answers with a typed error, not a raw ``RecursionError`` (report Defect 5).
 
     ``CardFilter.dependencies`` is a real self-referential ``RelatedFilter``, so a
-    client can nest the same branch arbitrarily deep. The shared traversal
-    budget caps the input-driven visibility derivation at
-    ``_MAX_LOGIC_DEPTH`` and surfaces a catchable ``ConfigurationError``.
+    client can nest the same branch arbitrarily deep. The permission pass runs before
+    any branch is read, so its walk is the one the shared traversal budget caps at
+    ``_MAX_LOGIC_DEPTH``, with a catchable ``ConfigurationError``.
 
     The cap is a ``ConfigurationError``, so the spec-048 error policy classifies it
     as unexpected and would replace its wording with the stable production message,
@@ -634,8 +634,8 @@ def test_deeply_nested_self_referential_dependency_filter_is_capped() -> None:
     messages = [json_str(error, "message") for error in json_list(payload, "errors")]
     assert messages == [
         (
-            "FilterSet CardFilter: logical-branch nesting exceeded _MAX_LOGIC_DEPTH=8. Flatten "
-            "the filter input or split into multiple queries."
+            "CardFilter: related-branch nesting exceeded _MAX_LOGIC_DEPTH=8. Flatten "
+            "the related input or split into multiple queries."
         ),
     ]
 
