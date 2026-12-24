@@ -24,6 +24,7 @@ from graphql import GraphQLError
 from strawberry import relay
 
 from django_strawberry_framework.conf import django_setting
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import (
     CursorState,
     KeysetSeek,
@@ -1022,8 +1023,24 @@ def plan_connection_relation(
         [f"{prefix.query}{attname}" for attname in django_field.source_link_attnames],
     )
     hints_map = definition.optimizer_hints if definition is not None else {}
-    if hint_is_skip(hints_map.get(relation_field_name)):
+    hint = hints_map.get(relation_field_name)
+    if hint_is_skip(hint):
         return plan
+    if hint is not None and hint.prefetch_obj is not None:
+        # A consumer Prefetch is an ordinary-relation leaf
+        # (``optimizer/hints.py::OptimizerHint.prefetch``); a connection selects
+        # its own fetch backend through ``OptimizerHint.strategy(...)``. Honoring
+        # the hint would need the window seeded from its queryset, and ignoring
+        # it would silently serve the connection's unfiltered rows while the same
+        # hint filters the relation's list shape. Refuse at plan time, like the
+        # walker's ``to_attr`` refusal, instead of dropping the consumer's rows.
+        raise ConfigurationError(
+            f"OptimizerHint.prefetch(obj) on {introspection.name(type_cls)}.{relation_field_name}: "
+            "a Relay connection selects its own fetch backend "
+            "(OptimizerHint.strategy(...)), so a consumer Prefetch cannot seed its window. "
+            "Drop the prefetch hint from this field, or use OptimizerHint.SKIP to leave "
+            "the connection unplanned.",
+        )
     if getattr(sel, RESPONSE_KEY_COMPARES_VARIABLES_ATTR, False):
         # The walker marked a repeated key whose optional combined sidecar
         # stamps differ. Plan for this request because shared cache keys omit
@@ -1368,7 +1385,6 @@ def plan_connection_relation(
     # validated through ``nested_fetch.py::resolve_strategy`` at
     # ``Meta.optimizer_hints`` build time, so resolving it cannot raise. The knob
     # is schema-static, so it never enters the plan cache key.
-    hint = hints_map.get(relation_field_name)
     name = hint.nested_strategy if hint is not None else None
     strategy = active_strategy() if name is None else resolve_strategy(name)
     planned_keys: list[str | None] = []

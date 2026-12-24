@@ -4311,6 +4311,50 @@ def test_skip_hint_with_sidecar_does_not_log_sidecar(caplog: pytest.LogCaptureFi
     assert not any("(sidecar arguments)" in record.message for record in caplog.records)
 
 
+def test_connection_prefetch_hint_refused() -> None:
+    """A consumer ``Prefetch`` hint on a connection field fails loud at plan time.
+
+    The hint is an ordinary-relation leaf: on the relation's list shape it
+    filters the rows, but a Relay connection selects its own fetch backend
+    through ``OptimizerHint.strategy(...)`` and cannot be seeded from the
+    consumer's ``Prefetch``. Ignoring the hint would silently serve the
+    connection's unfiltered rows (and its ``totalCount``) while the plan
+    records the relation as planned, so planning refuses naming the field
+    and the two fixes instead.
+    """
+    BookType = _relay_book_type()
+    assert registry.get(Book) is BookType
+
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name", "books")
+            interfaces = (relay.Node,)
+            optimizer_hints = {
+                "books": OptimizerHint.prefetch(
+                    Prefetch("books", queryset=Book.objects.filter(title="OnlyThis")),
+                ),
+            }
+
+    finalize_django_types()
+    with pytest.raises(
+        ConfigurationError,
+        match=r"OptimizerHint\.prefetch\(obj\) on GenreType\.books",
+    ):
+        plan_optimizations(
+            [
+                _conn_sel(
+                    "booksConnection",
+                    node_selections=[_sel("title")],
+                    arguments={"first": 3},
+                ),
+            ],
+            Genre,
+            info=_fake_info(),
+            source_type=GenreType,
+        )
+
+
 def test_identical_alias_args_merge_and_plan() -> None:
     """Identical-argument aliases merge and ARE window-planned together."""
     types = _connection_relay_types()
