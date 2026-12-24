@@ -1,43 +1,39 @@
 term,anchor,notes
-ConfigurationError,configurationerror,the raise type of every declaration-time refusal here (through guard; GeneratedField file / unsupported / choice-element output; non-text help_text; consumer-enum blank admission and member names); the fail-loud doctrine itself
-Structural error classification,structural-error-classification,the production masking rule's shape test; PaginationArgumentError is a GraphQLError so PAGINATION_INVALID travels untouched (item 6)
-FieldError envelope,fielderror-envelope,item 5's contract; today a required through extra surfaces as its generic __all__ constraint leaf on every write that links a new target
-PaginationArgumentError,paginationargumenterror,item 6 (shipped) carries PAGINATION_INVALID on every instance
-Production error policy,production-error-policy,the masking rule whose pass-through table lists PAGINATION_INVALID
-DjangoType,djangotype,read-side type; never refused by the through guard; __init_subclass__ runs the help_text refusal
-finalize_django_types,finalize_django_types,Phase 2 / 2.5 attach windows and the input bind carry the help_text descriptions; form and serializer through guards raise at bind
-Meta.model,metamodel,the mutation's model whose selected many-to-many the model-flavor guard reads; named in the guard message
-Meta.fields,metafields,"the ""__all__"" path that converts a GeneratedField through its output_field; on a mutation, the narrowing the guard runs over"
-Meta.exclude,metaexclude,an escape for a GeneratedField whose output is refused (beside an annotation-only override; a consumer SCALAR_MAP entry serves an unregistered output class); the documented escape for the through guard on the mutation (builds without raising)
-Meta.description,metadescription,precedent for the str / Promise / refuse rule help_text follows (rendering point differs: help_text renders at each field build site)
+ConfigurationError,configurationerror,the raise type of the through guard and of the three refused GeneratedField outputs
+FieldError envelope,fielderror-envelope,item 5's contract; today a required through extra surfaces as its generic __all__ constraint error
+PaginationArgumentError,paginationargumenterror,item 6 (built): every instance carries PAGINATION_INVALID
+Production error policy,production-error-policy,passes PAGINATION_INVALID through unmasked
+DjangoType,djangotype,read-side type whose synthesized fields take help_text; never refused by the through guard
+finalize_django_types,finalize_django_types,attaches the output descriptions and runs the bind where the form and serializer guards raise
+Meta.model,metamodel,the model whose many-to-many relations the model-flavor guard reads
+Meta.fields,metafields,"the ""__all__"" path that selects a GeneratedField; on a mutation the narrowing the guard runs over"
+Meta.exclude,metaexclude,"the escape for a refused GeneratedField output and, on a mutation, for the through guard"
 Meta.nullable_overrides,metanullable_overrides,widens a non-null GeneratedField like any column
 Meta.required_overrides,metarequired_overrides,asserts non-null over a GeneratedField that either null flag makes optional
-Meta.filesystem_path_fields,metafilesystem_path_fields,never targets a GeneratedField: a file / image output_field is refused in the shared unwrap
-Meta.relation_shapes,metarelation_shapes,the synthesized <field>Connection sibling that takes the relation column's help_text in Phase 2.5
-Scalar field override semantics,scalar-field-override-semantics,consumer_authored_fields; the annotation-only corner is the per-field help_text opt-out on scalars and relations alike
-Relay Node integration,relay-node-integration,the suppressed Relay pk the scalar description attach must skip
-Scalar field conversion,scalar-field-conversion,scalar_route / SCALAR_MAP; the GeneratedField arm and shared unwrap land here
-Specialized scalar conversions,specialized-scalar-conversions,the container arms a GeneratedField's output_field recurses through
-Choice enum generation,choice-enum-generation,convert_choices_to_enum; the choices_enum reuse short-circuits it; GeneratedField blank admission reads output_field.empty_strings_allowed
-Meta.choice_enum_names,metachoice_enum_names,naming override; card 067 owns naming on the far side
-DjangoFileType,djangofiletype,file wrapper whose generated resolver gains a description; refused as a GeneratedField output
-DjangoImageType,djangoimagetype,image wrapper; same as DjangoFileType
-Relation handling,relation-handling,forward relation fields get the column help_text via _attach_generated_resolvers (description skip set consumer_authored_fields)
-DjangoConnectionField,djangoconnectionfield,the synthesized connection sibling takes the same help_text
-Input type generation,input-type-generation,the write inputs whose mutation class the through guard refuses and whose fields gain help_text descriptions
-DjangoMutation,djangomutation,model flavor; guard in DjangoMutation._validate_meta over the narrowed list editable_input_fields returns
-DjangoModelFormMutation,djangomodelformmutation,form flavor over a ModelForm; guard in build_form_input_class over effective unless _save_m2m is overridden
-DjangoFormMutation,djangoformmutation,model-less plain form; no through column to inspect
-SerializerMutation,serializermutation,serializer flavor; guard in the build walk (_walk_serializer_fields and resolve_injected_field_specs) unless the create() / update() the operation reaches is overridden
-Auth mutations,auth-mutations,register is a DjangoMutation and rides the model-flavor guard; RegisterInput.username gains auth.User's help_text
-Soft dependency,soft-dependency,django-choices-field joins as an observation-only soft dependency; dev group pin only; no extra
-Hard dependency,hard-dependency,contrast: never enters [project].dependencies
-require_optional_module,require_optional_module,"deliberately NOT used for django-choices-field (absence is the plain generated path, not an error)"
-Eviction-simulated absence,eviction-simulated-absence,tests/_soft_dependency.py::simulated_absence proves absence changes nothing
-FilterSet,filterset,filters over a GeneratedField read its computed column (FilterSet._selected_column / FilterSet.filter_for_lookup / filters/base.py::_model_resolved_field); no help_text threading into filter inputs (non-goal)
-OrderSet,orderset,a generated column is a real column so it orders; no help_text threading (non-goal)
-auto-typed annotations,auto-typed-annotations,an auto field routes through synthesis and gets the help_text
-Schema introspection management command,schema-introspection-management-command,inspect_django_type label gains a GeneratedField row (in-process call_command test)
-Schema export management command,schema-export-management-command,the Slice 3 SDL check runs export_schema over the fakeshop schema
-Joint version cut,joint-version-cut,card 055 owns the 0.0.15 bump; this card moves nothing
-Live-first coverage mandate,live-first-coverage-mandate,every reachable behavior pinned through the fakeshop schema first; import-time refusals stay package tier
+Meta.filesystem_path_fields,metafilesystem_path_fields,never applies to a GeneratedField: a file or image output is refused
+Meta.relation_shapes,metarelation_shapes,the connection sibling that takes the relation's help_text; connection is the default shape
+Scalar field override semantics,scalar-field-override-semantics,consumer_authored_fields; an annotation-only override is the per-field help_text opt-out
+Relay Node integration,relay-node-integration,the suppressed primary key gets no description
+Scalar field conversion,scalar-field-conversion,scalar_route routes a GeneratedField as its computed column
+Specialized scalar conversions,specialized-scalar-conversions,the array and hstore arms a GeneratedField output takes
+Choice enum generation,choice-enum-generation,convert_choices_to_enum; a project's own choices_enum is reused; plain choices= still build an enum
+Meta.choice_enum_names,metachoice_enum_names,enum naming stays with card 067
+DjangoFileType,djangofiletype,its generated resolver carries the column help_text; refused as a GeneratedField output
+DjangoImageType,djangoimagetype,same as DjangoFileType
+Relation handling,relation-handling,generated relation fields carry the forward field's help_text
+DjangoConnectionField,djangoconnectionfield,the synthesized connection sibling carries the same help_text
+Input type generation,input-type-generation,model and form inputs gain help_text descriptions; the through guard runs over their narrowed fields
+DjangoMutation,djangomutation,model flavor: the through guard raises in DjangoMutation._validate_meta at class creation
+DjangoModelFormMutation,djangomodelformmutation,form flavor: the through guard raises in build_form_input_class unless save() or _save_m2m() is overridden
+DjangoFormMutation,djangoformmutation,a plain form has no model column so the guard never applies; its fields' help_text is published
+SerializerMutation,serializermutation,serializer flavor: the through guard raises in SerializerMutation.build_input unless save() or the create() / update() it calls is overridden
+Auth mutations,auth-mutations,register rides the model-flavor guard; RegisterInput.username gains Django's help_text
+Soft dependency,soft-dependency,django-choices-field is observed through loaded_attr; dev group only and no extra
+Eviction-simulated absence,eviction-simulated-absence,with django_choices_field blocked by blocked_modules a choices column publishes its generated enum as before
+FilterSet,filterset,filters over a GeneratedField read its computed column; no help_text on filter inputs
+OrderSet,orderset,a generated column orders as a real column; no help_text on order inputs
+auto-typed annotations,auto-typed-annotations,an auto field is synthesized and gets the help_text
+Schema introspection management command,schema-introspection-management-command,prints GeneratedField -> <output label>
+Schema export management command,schema-export-management-command,refreshes the committed fakeshop SDL snapshot in Slice 3
+Joint version cut,joint-version-cut,card 055 owns the 0.0.15 cut; this card moves nothing
+Live-first coverage mandate,live-first-coverage-mandate,live tests first; a refusal that stops the schema from loading is package tier
