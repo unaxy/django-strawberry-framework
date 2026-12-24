@@ -113,11 +113,13 @@ package lines together. The only migration left is Slice 3's.
       ([Decision 6](#decision-6--a-declared-choices_enum-is-reused-through-soft-dependency-detection))
   - [ ] The reuse branch in
         `django_strawberry_framework/types/converters.py::convert_choices_to_enum`.
+  - [ ] The two blank rules: `_column_admits_empty_string` and
+        `_reject_choice_values_the_column_does_not_list`.
   - [ ] `django-choices-field>=4.0.0` in `[dependency-groups].dev`, with
         `uv.lock`.
   - [ ] Live and package tests, and the doc sentences.
 - [ ] **Slice 5 — Verification, card amendments, docs fold-in, card wrap (no version cut)**
-  - [ ] Verify the rows on cards `073` and `055`, amend the four card rows and
+  - [ ] Verify the rows on cards `073` and `055`, amend the five card rows and
         add card `055`'s row
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
   - [ ] Verify the version reads `0.0.15` and move nothing.
@@ -284,9 +286,11 @@ is the method the mutation's operation calls. Bind runs inside
 `finalize_django_types()`. The auth `register` mutation is a `DjangoMutation`
 and rides the model call.
 
-The serializer call finds the column from the field's `source`, with
-`django_strawberry_framework/utils/relations.py::written_model_field`. It does
-not belong in
+The serializer call finds the column by passing `field.source or name`, where
+`name` is the field's key in `effective`, to
+`django_strawberry_framework/utils/relations.py::written_model_field`:
+`source` is `None` on an unbound field that a `get_serializer_for_schema` hook
+returns. The call does not belong in
 `django_strawberry_framework/rest_framework/inputs.py::_walk_serializer_fields`:
 that walk also runs for nested serializers, whose rows the parent's own
 `create()` / `update()` writes, and for a speculative default-shape walk that
@@ -327,8 +331,8 @@ binds its `base_field` with it). One clone is filed per field, under a lock.
   error. `Meta.nullable_overrides` and `Meta.required_overrides` decide over
   both.
 - `empty_strings_allowed` is the output class's, so a choice enum gets a
-  `BLANK` member for a text output and never for an integer one, although
-  Django forces `blank=True`.
+  `BLANK` member for a text output that reads `""` back as text and never for
+  an integer one, although Django forces `blank=True`.
 
 The clone answers classification reads only. A query, ordering or projection
 names the generated field by its path;
@@ -454,12 +458,12 @@ sane value is "on".
 **The helper.** `help_text_description(field)` in
 `django_strawberry_framework/utils/introspection.py`, beside
 `django_strawberry_framework/utils/introspection.py::text`, returns `None` when
-the field's `help_text` is empty or missing (read with `getattr(..., None)`,
+the field's `help_text` is missing or falsy (read with `getattr(..., None)`,
 since a reverse relation has none), and otherwise returns it rendered through
 `text`.
 `django_strawberry_framework/rest_framework/serializer_converter.py::serializer_field_description`
-uses it for its text part and keeps its constraint summary. A value that is
-not text is rendered, not refused.
+uses it for its text part and keeps its constraint summary. A truthy value
+that is not text is rendered, not refused.
 
 ### Decision 5 — The description is attached where each field object is built
 
@@ -512,10 +516,10 @@ differ only in `help_text` therefore share the first one's input.
 ### Decision 6 — A declared `choices_enum` is reused through soft-dependency detection
 
 In `django_strawberry_framework/types/converters.py::convert_choices_to_enum`,
-after the registry cache check: when
-`django_strawberry_framework/utils/imports.py::loaded_attr` finds
-`django_choices_field`, the field is an instance of its `TextChoicesField` or
-`IntegerChoicesField`, and the field's `choices_enum` is not one the library
+after the registry cache check: when the field is an instance of a class that
+`django_strawberry_framework/utils/imports.py::loaded_attr` returns, called as
+`loaded_attr("django_choices_field", "TextChoicesField")` and the same for
+`"IntegerChoicesField"`, and the field's `choices_enum` is not one the library
 made
 (`django_strawberry_framework/utils/introspection.py::defined_in`, called as
 `defined_in(choices_enum, ("django_choices_field",))`):
@@ -523,10 +527,10 @@ made
 1. wrap `choices_enum` with `strawberry.enum` only when
    `strawberry.types.enum.has_enum_definition` is false of it, so an already
    decorated enum keeps the project's name and description;
-2. register it under `(model, field)`, as a generated enum is;
+2. register it under `(model, field_name)`, as a generated enum is;
 3. return it.
 
-Everything else falls through unchanged. That includes a field declared with
+Everything else takes the generated path. That includes a field declared with
 plain `choices=`: the library sets `choices_enum` on it too, to an enum it
 always names `ChoicesEnum`, and two of those break the schema build. It also
 includes the computed column of a `GeneratedField`, whose clone is rebuilt
@@ -534,14 +538,31 @@ from its `choices`. `loaded_attr` never imports: a model that declares the
 field has already loaded the module, and absence is the plain generated path.
 
 - No `BLANK` member is added and a blank column is not refused: a blank
-  `TextChoicesField` must also be `null=True` and reads `""` as `None`.
+  `TextChoicesField` must also be `null=True` and reads `""` as `None`. Two
+  rules, below, make that hold on the write side too.
 - Member names are not checked: graphql-core refuses an unpublishable one at
   schema build, and an enum may publish by value or through the name
   converter.
-- `registry.clear()` needs no teardown: wrapping again gives an equal
-  definition.
+- `registry.clear()` needs no teardown: the enum keeps its Strawberry
+  definition, so step 1 finds it and does not wrap again.
 - A name collision with a generated enum stays Strawberry's own error; card
   `067` owns naming.
+
+**The two blank rules.** Both are the column's own, with no check for the
+library:
+
+- `django_strawberry_framework/types/converters.py::_column_admits_empty_string`
+  also requires that `column.to_python("")` is not `None`. The write side reads
+  the same function, through `choice_column_pairs` and `choice_column_values`,
+  so a required form `ChoiceField` over the column does not get a second enum.
+  A blank field declared with plain `choices=` loses its unreadable `BLANK`
+  member too.
+- `django_strawberry_framework/rest_framework/serializer_converter.py::_reject_choice_values_the_column_does_not_list`
+  accepts an admitted value that the column reads back (`_stored_choice_value`)
+  as `None` when the column is `null=True`, since it stores null. DRF builds a
+  nullable blank `TextChoicesField` with `allow_blank=True`, so a default
+  `ModelSerializer` over one would otherwise raise `ConfigurationError`. `""`
+  over an `IntegerField` stays refused, since `to_python("")` raises there.
 
 `django-choices-field>=4.0.0` joins `[dependency-groups].dev` and `uv.lock`
 with no upper cap: `5.0.0` declares support for Django 6.1 and Python 3.14 but
@@ -593,7 +614,7 @@ Slice 5 edits the board in the kanban DB, never in the rendered files.
 **Add to card `055`** one row: its `CHANGELOG.md` entry names the new SDL
 descriptions, `help_text` on every generated output and input field.
 
-**Amend these four `CardItem` rows** of this card, whose words are false for
+**Amend these five `CardItem` rows** of this card, whose words are false for
 what ships. The other rows stay.
 
 - **1475** (scope). Everything before "Fail-loud is package doctrine" becomes:
@@ -633,6 +654,13 @@ what ships. The other rows stay.
   > either the field or its `output_field` declares `null`, is absent from
   > generated write inputs, and is live-probed end-to-end.
 
+- **1485** (DoD) becomes:
+
+  > `FieldError.field` keying is uniform across every flavor:
+  > `examples/fakeshop/test_query/test_mutation_error_keys_api.py` pins a
+  > multi-word snake_case field live on the model, `ModelForm`, plain form,
+  > serializer and `register` flavors.
+
 ## Implementation plan
 
 | Slice | Package files | New code |
@@ -640,7 +668,7 @@ what ships. The other rows stay.
 | 1 | `utils/relations.py`, `mutations/sets.py`, `forms/inputs.py`, `rest_framework/sets.py` | one helper, three calls |
 | 2 (built) | see [Decision 3](#decision-3--a-generatedfield-converts-through-its-output_field-and-never-enters-a-write-input) | none left |
 | 3 | `utils/introspection.py`, `types/resolvers.py`, `types/finalizer.py`, `mutations/inputs.py`, `forms/inputs.py`, `rest_framework/serializer_converter.py` | one helper, a description at each site that builds a field |
-| 4 | `types/converters.py` | one branch |
+| 4 | `types/converters.py`, `rest_framework/serializer_converter.py` | one branch, two one-line rules |
 | 5 | none | docs and board only |
 
 Each of the two new helpers is the only home of its rule: the guard's
@@ -657,7 +685,7 @@ predicate and message are not exported separately, and no site reads
   never applies; its fields' `help_text` is published.
 - **`django_choices_field`'s other field classes**, and a `TextChoicesField` or
   `IntegerChoicesField` declared with plain `choices=`, take the generated
-  path.
+  path, with no `BLANK` member where the column reads `""` as `None`.
 
 ## Test plan
 
@@ -696,11 +724,15 @@ the live schema cannot show, such as a refusal that stops it from loading.
   - Live, in `examples/fakeshop/test_query/test_converter_outputs_api.py`,
     with that suite's pattern of a model declared in the test with
     `managed = False`, so no example column and no migration: read, filter,
-    write, a nullable blank column, and one enum type in the SDL.
+    write, and one enum type in the SDL. A nullable blank column is read and
+    written through a default `ModelSerializer` and publishes no `BLANK`.
   - Package: with `django_choices_field` blocked by
     `tests/_soft_dependency.py::blocked_modules`, a choices column publishes
-    its generated enum as before; an already decorated enum keeps the project's definition; two fields
-    declared with plain `choices=` publish their own generated enums.
+    its generated enum as before; an already decorated enum keeps the
+    project's definition; two fields declared with plain `choices=` publish
+    their own generated enums; a required form `ChoiceField` over a nullable
+    blank column reuses the one enum; and `""` over an integer choices column
+    is still refused.
 - **Slice 5** — no new test.
 
 ## Doc updates
@@ -719,9 +751,12 @@ the live schema cannot show, such as a refusal that stops it from loading.
   1. add the glossary DB rows, one each for the through guard,
      `GeneratedField`, `help_text` descriptions and `choices_enum` reuse, and
      append each new anchor to this spec's `-terms.csv` with a link here;
-  2. flip the card to Done;
-  3. run `manage.py import_spec_terms`;
-  4. regenerate `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` and
+  2. link one term from that CSV to the card (one `CardGlossaryTerm`), since
+     a card with no linked term cannot be saved as Done
+     (`docs/builder/worker-0.md` "Procedure" has the mechanics);
+  3. flip the card to Done;
+  4. run `manage.py import_spec_terms`, which writes the full set of links;
+  5. regenerate `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` and
      `KANBAN.html`.
 
 ## Risks and open questions
@@ -750,7 +785,7 @@ the live schema cannot show, such as a refusal that stops it from loading.
 - [ ] Slice 4: a declared `choices_enum` is the one enum published, and the
       absence of `django-choices-field` changes nothing.
 - [ ] Items 5 and 6: their tests are green in CI.
-- [ ] Slice 5: the four card rows are amended, card `055`'s row is added, and
+- [ ] Slice 5: the five card rows are amended, card `055`'s row is added, and
       the rows on cards `073` and `055` are confirmed.
 - [ ] Docs folded in, the card flipped Done, `import_spec_terms --check` green,
       and the glossary and board regenerated.
