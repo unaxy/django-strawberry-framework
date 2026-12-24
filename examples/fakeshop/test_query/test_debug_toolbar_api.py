@@ -474,6 +474,29 @@ class TestToolbarPresent:
         _assert_injected_panel_payload(payload)
         _assert_content_length_matches_body(response)
 
+    def test_get_introspection_query_param_still_gets_panel_payload(
+        self,
+        toolbar_client: Client,
+    ) -> None:
+        """A GET introspection is NOT skipped: the skip reads the JSON envelope only.
+
+        The ``operationName`` query parameter never reaches the envelope sniff
+        (a GET body is empty, so the name degrades to ``None``), so a
+        ``GET``-param introspection against a JSON ``Accept`` carries the
+        payload exactly like any other GET operation.
+        """
+        response = toolbar_client.get(
+            "/graphql/",
+            {"query": _INTROSPECTION_QUERY, "operationName": "IntrospectionQuery"},
+            HTTP_ACCEPT="application/json",
+        )
+        assert _content_type(response) == "application/json"
+        assert response.status_code == 200
+        payload = response_json(response)
+        assert json_at(payload, "data", "__schema", "queryType", "name") == "Query"
+        _assert_injected_panel_payload(payload)
+        _assert_content_length_matches_body(response)
+
     def test_injected_request_id_round_trips_to_stored_sql_panel_content(
         self,
         toolbar_client: Client,
