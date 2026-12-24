@@ -32,6 +32,7 @@ from apps.library import schema as library_schema
 from apps.library.filters import BookFilter, BranchFilter, CatalogueBookFilter, ShelfFilter
 from apps.library.filters_genre import GenreFilter
 from apps.products.services import create_users
+from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import connection
@@ -205,9 +206,28 @@ class _CheckedFilterView(_ListedFilterView):
         return super().render_to_response(context, **response_kwargs)
 
 
+class _SelfCleaningForm(forms.Form):
+    """A consumer's ``Meta.form`` that validates itself as it is built."""
+
+    def __init__(
+        self,
+        data: Mapping[str, object] | QueryDict | None = None,
+        *,
+        prefix: str | None = None,
+    ) -> None:
+        super().__init__(data=data, prefix=prefix)
+        _ = self.is_valid()
+
+
+class _SelfCleaningBookFilter(BookFilter):
+    class Meta(BookFilter.Meta):
+        form = _SelfCleaningForm
+
+
 # Each set a head row filters: its class, the rows it filters, and the column a row answers.
 _HEAD_SETS: dict[str, tuple[type[FilterSet], QuerySet[Model], str]] = {
     "books": (BookFilter, models.Book.objects.order_by("pk"), "title"),
+    "self-cleaning-books": (_SelfCleaningBookFilter, models.Book.objects.order_by("pk"), "title"),
     "shelves": (ShelfFilter, models.Shelf.objects.order_by("pk"), "code"),
     "branches": (BranchFilter, models.Branch.objects.order_by("pk"), "name"),
     "genres": (GenreFilter, models.Genre.objects.order_by("pk"), "name"),
@@ -1056,6 +1076,42 @@ def test_a_raw_head_refuses_a_hidden_key_as_a_missing_one(shape: str, entry: str
     assert hidden_response.content == missing_response.content
     assert missing_response.status_code == 400
     assert b"Select a valid choice" in hidden_response.content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("entry", ["filter-view", "consumer"])
+@pytest.mark.parametrize(
+    ("query", "status", "cost"),
+    [
+        pytest.param({"shelf": ["{perm}"]}, 200, {"ShelfType": 1}, id="visible-head"),
+        pytest.param({"shelf": ["{secret}"]}, 400, {"ShelfType": 1}, id="hidden-head"),
+        pytest.param({"shelf": [str(_MISSING)]}, 400, {"ShelfType": 1}, id="missing-head"),
+        pytest.param({"title": ["b-gen"]}, 200, {}, id="no-head"),
+    ],
+)
+def test_a_form_that_cleans_itself_as_it_is_built_answers_as_a_plain_one(
+    monkeypatch: pytest.MonkeyPatch,
+    query: dict[str, list[str]],
+    status: int,
+    cost: dict[str, int],
+    entry: str,
+) -> None:
+    """A ``Meta.form`` whose ``__init__`` calls ``is_valid()`` changes no answer.
+
+    Its clean runs before the set holds the form, and still validates a head against the
+    visible rows, each hop's hook running once: the body is the one ``BookFilter``'s own form
+    gives, which refuses a hidden key as a missing one.
+    """
+    create_users(1)
+    sent = _formatted(query, _head_world())
+    client = _client("anonymous")
+    plain = _head_response(client, entry, "books", sent)
+    calls = _count_visibility_hooks(monkeypatch)
+
+    response = _head_response(client, entry, "self-cleaning-books", sent)
+
+    assert (response.status_code, dict(calls)) == (status, cost)
+    assert (plain.status_code, plain.content) == (status, response.content)
 
 
 def _count_visibility_hooks(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
