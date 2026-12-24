@@ -4697,7 +4697,7 @@ def test_async_nested_child_awaits_its_disabled_initial_before_clean() -> None:
         selection="label",
     )
     assert payload == {"data": {"rows": [{"label": "of-child"}]}}, payload
-    assert events == ["hook", "form.clean", "gate"]
+    assert events == ["gate", "hook", "form.clean"]
 
 
 def _projected_child_bind_ask(

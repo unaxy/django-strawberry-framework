@@ -18238,60 +18238,35 @@ def test_an_arm_branch_error_answers_before_any_form_error_on_both_colors(
     )
 
 
-_ARM_PERMISSION_VERSUS_BRANCH_CASES = [
-    pytest.param(
-        {"topic": "1", "or_": [_BAD_BRANCH]},
-        ("FILTER_INVALID", ["or_0__branch__name"]),
-        id="root-gate-arm-branch",
-    ),
-    pytest.param(
-        {"or_": [{"topic": "1"}, _BAD_BRANCH]},
-        ("FILTER_INVALID", ["or_1__branch__name"]),
-        id="arm-gate-later-branch",
-    ),
-    pytest.param(
-        {"or_": [{"topic": "1", **_BAD_BRANCH}]},
-        ("FILTER_INVALID", ["or_0__branch__name"]),
-        id="one-arm-gate-branch",
-    ),
-    pytest.param(
-        {"and_": [{"or_": [{"topic": "1"}]}], "not_": _BAD_BRANCH},
-        ("FILTER_INVALID", ["not__branch__name"]),
-        id="nested-gate-not-branch",
-    ),
-]
-
-
 @pytest.mark.django_db
-@pytest.mark.parametrize(("filter_input", "expected"), _ARM_PERMISSION_VERSUS_BRANCH_CASES)
+@pytest.mark.parametrize(
+    "filter_input",
+    [
+        pytest.param({"or_": [{"topic": "1"}]}, id="arm-gate-alone"),
+        pytest.param({"topic": "1", "or_": [_BAD_BRANCH]}, id="root-gate-arm-branch"),
+        pytest.param({"or_": [_BAD_BRANCH, {"topic": "1"}]}, id="arm-branch-before-its-gate"),
+        pytest.param({"or_": [{"topic": "1", **_BAD_BRANCH}]}, id="one-arm-gate-branch"),
+        pytest.param(
+            {"and_": [{"or_": [{"topic": "1"}]}], "not_": _BAD_BRANCH},
+            id="nested-gate-not-branch",
+        ),
+    ],
+)
 @pytest.mark.parametrize("mode", ["sync", "async_sync_hooks", "async_only_hooks"])
-def test_an_arm_branch_error_answers_before_a_permission_denial_on_both_colors(
+def test_a_permission_denial_answers_before_any_branch_derives_on_both_colors(
     filter_input: dict[str, object],
-    expected: tuple[str, list[str]],
     mode: str,
 ) -> None:
-    """Every arm's related branches derive before the permission pass, on both colors.
+    """The permission pass runs before any related branch, wherever the gate and branch sit.
 
-    ``check_topic_permission`` denies any ``topic``; each input also holds a
-    rejected ``branch`` ``name`` in an arm, whose ``FILTER_INVALID`` answers
-    first on ``apply_sync`` and on ``apply_async`` with a sync or an async-only
-    ``BranchType.get_queryset`` (spec-027 Decision 8: visibility scoping before the
-    permission checks). The gate's own denial, with no rejected branch, is
-    ``test_an_arm_permission_denial_alone_answers_its_denial_on_both_colors``.
+    ``check_topic_permission`` denies any ``topic``; a rejected ``branch`` ``name`` beside it
+    changes nothing: the denial, a ``GraphQLError`` with no code, answers and
+    ``BranchType.get_queryset`` never runs (spec-027 Decision 8).
     """
-    filter_set = _arm_error_order_filter(mode, gated=True)
-    code, keys = expected
-    assert _first_filter_error(filter_set, filter_input, mode) == (GraphQLError, code, keys)
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("mode", ["sync", "async_sync_hooks", "async_only_hooks"])
-def test_an_arm_permission_denial_alone_answers_its_denial_on_both_colors(mode: str) -> None:
-    """With no rejected branch the arm's gate answers its denial, a ``GraphQLError`` with no code."""
-    filter_set = _arm_error_order_filter(mode, gated=True)
+    hook_runs: list[str] = []
+    filter_set = _arm_error_order_filter(mode, gated=True, hook_runs=hook_runs)
     filter_set.get_filters()
     base = library_models.Shelf.objects.all()
-    filter_input = {"or_": [{"topic": "1"}]}
 
     def _apply() -> object:
         if mode == "sync":
@@ -18303,6 +18278,7 @@ def test_an_arm_permission_denial_alone_answers_its_denial_on_both_colors(mode: 
     assert excinfo.type is GraphQLError
     assert excinfo.value.message == "Not authorized to use topic on GatedShelfByNumber."
     assert excinfo.value.extensions == {}
+    assert hook_runs == []
 
 
 @pytest.mark.django_db

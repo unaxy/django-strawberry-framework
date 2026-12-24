@@ -349,7 +349,7 @@ def test_the_logic_depth_budget_holds_across_a_disabled_declaration_over_http() 
     past = graphql_payload(_ENTRIES, variables={"f": _alternating_branches(10)})
     assert past["data"] is None, past
     refusal = (
-        "FilterSet ReadingListFilter: logical-branch nesting exceeded _MAX_LOGIC_DEPTH=8. "
-        "Flatten the filter input or split into multiple queries."
+        "ReadingListFilter: related-branch nesting exceeded _MAX_LOGIC_DEPTH=8. "
+        "Flatten the related input or split into multiple queries."
     )
     assert [json_object(error)["message"] for error in json_list(past, "errors")] == [refusal]

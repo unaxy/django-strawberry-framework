@@ -3636,7 +3636,7 @@ class FilterSet(
     # Pre-derived nested-branch visibility map, keyed by ``id(child_input)``.
     # Populated by ``apply_sync`` / ``apply_async``
     # (``_collect_nested_visibility_querysets_async``) over ``_iter_logic_arms``, which
-    # walks every ``and`` / ``or`` / ``not`` arm BEFORE the permission pass, form
+    # walks every ``and`` / ``or`` / ``not`` arm after the permission pass, before form
     # validation and the top-level ``.qs`` read, deriving each branch's child
     # rows over its hop's visible rows (``_declared_hop_rows``, read from the
     # request-wide hop map; awaited on the async color, where the sync derive
@@ -9009,8 +9009,8 @@ class FilterSet(
         through ``_nested_qs_by_branch_id`` keyed by ``id(child_input)``; that
         stash is consumed by ``.get(id(...))`` here, so each arm's branches
         derive once (a declared hop's visible rows once per request, read from
-        the hop map every arm and flat leaf shares), before the permission pass
-        and form validation, and an
+        the hop map every arm and flat leaf shares), after the permission pass
+        and before form validation, and an
         async-only target ``get_queryset`` does not raise ``SyncMisuseError``
         mid-``.qs``. Outside the pipeline the stash is ``None`` and the helper
         derives synchronously, which keeps the documented sync-misuse error.
@@ -9241,6 +9241,12 @@ class FilterSet(
         return instance
 
     @classmethod
+    def _run_root_gates(cls, input_value: object, info: object) -> None:
+        """Publish the set, whose own refusals come first, then run its permission pass."""
+        _ = cls._filter_table()
+        cls._run_permission_checks(input_value, cls._request_from_info(info))
+
+    @classmethod
     def apply_sync(
         cls,
         input_value: object,
@@ -9254,12 +9260,13 @@ class FilterSet(
     ) -> models.QuerySet[_M]:
         """Apply the filters synchronously to the resolver's queryset.
 
+        Run the permission checks when requested, before anything reads the database, so
+        a denied caller learns nothing from a nested branch's validation.
         Derive the root's and every logical arm's related querysets in tree order.
         Normalize the input, resolve the request and apply related constraints before
         constructing the FilterSet so its queryset starts with those constraints.
-        Build the FilterSet over the constrained rows, then run permission checks
-        when requested and clean the form. The root and logical siblings each run
-        native cleaning once.
+        Build the FilterSet over the constrained rows and clean its form. The root and
+        logical siblings each run native cleaning once.
         New bind-only sources wait until every sibling has completed native cleaning.
         Probe absent leaves of the root set and every ``and`` / ``or`` / ``not`` arm
         (``_probe_absent_relation_leaves``, ``_probe_logic_arms``). The ``.qs``
@@ -9278,8 +9285,7 @@ class FilterSet(
         ``_depth`` is the internal related-recursion budget: the visibility
         derivation re-enters this method (``run_permissions=False``) once per
         related hop, so a self-referential ``RelatedFilter`` is capped here with
-        a typed ``ConfigurationError``. The derivation runs first, so this is the earliest
-        point the runaway recursion surfaces. The parent queryset's database
+        a typed ``ConfigurationError``. The parent queryset's database
         alias (``queryset.db``) is threaded into the derivation so each child
         visibility hook sees the parent's shard. ``_branch_path``
         is the declared path the derivation re-enters under (``""`` for a consumer
@@ -9291,6 +9297,8 @@ class FilterSet(
         (``_declared_hop_rows``).
         """
         cls._assert_logic_depth(_depth)
+        if run_permissions:
+            cls._run_root_gates(input_value, info)
         hop_visibility = {} if _hop_visibility is None else _hop_visibility
         # The root input, then every arm ``_iter_logic_arms`` yields, gets its related branches
         # derived under its own path, in tree order, reading and filling ``hop_visibility``.
@@ -9325,8 +9333,6 @@ class FilterSet(
             branch_path=_branch_path,
             form_bindings=form_bindings,
         )
-        if run_permissions:
-            cls._run_permission_checks(input_value, request)
         _ = filterset_instance._stage_known_annotation_validation(native_only=True, resolve=True)
         arms: dict[str, _ProbedArm] = {}
         filterset_instance._probed_arms = arms
@@ -9354,7 +9360,8 @@ class FilterSet(
     ) -> models.QuerySet[_M]:
         """Apply the filters to the resolver's queryset from an async entry point.
 
-        Steps:
+        The permission pass runs first when requested, in a sync worker (a gate may read
+        the ORM), so a denied caller awaits no target hook. Then:
             1. Pre-walk the input and every ``and`` / ``or`` / ``not`` arm via
                ``_collect_nested_visibility_querysets_async``, so every active
                ``RelatedFilter`` branch's target ``get_queryset`` runs on the async
@@ -9377,9 +9384,9 @@ class FilterSet(
                ``_apply_common_prelude`` (shared with ``apply_sync``), which
                calls a callable ``RelatedFilter`` ``queryset=``: consumer code
                that may read the ORM.
-            3. Build the root, run its permission pass when requested and inspect its actual
-               form for a missing automatic parser. Await that parser's source
-               outside the worker when needed, then finish its one native clean.
+            3. Build the root and inspect its actual form for a missing automatic
+               parser. Await that parser's source outside the worker when needed,
+               then finish its one native clean.
                Build and native-clean every logical sibling the same way before
                acquiring any new bind-only annotation owner for this input.
                A bound form that fails its own ``is_valid()`` decision suppresses
@@ -9402,6 +9409,8 @@ class FilterSet(
         ``_hop_visibility`` thread through the pre-walk as in ``apply_sync``.
         """
         cls._assert_logic_depth(_depth)
+        if run_permissions:
+            await sync_to_async(cls._run_root_gates)(input_value, info)
         flat_hop_visibility = {} if _hop_visibility is None else _hop_visibility
         nested_qs_by_branch_id = await cls._collect_nested_visibility_querysets_async(
             input_value,
@@ -9431,8 +9440,6 @@ class FilterSet(
                 branch_path=_branch_path,
                 form_bindings=form_bindings,
             )
-            if run_permissions:
-                cls._run_permission_checks(input_value, request)
             needed, ready = instance._stage_known_annotation_validation(native_only=True)
             return instance, constrained, needed, ready
 
