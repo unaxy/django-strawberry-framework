@@ -15,8 +15,9 @@ so every reader of ``array_element_field`` (the read converter, the write inputs
 filter form fields, the filter bind ask and the write-side storability rule) sees the
 same class.
 
-``real_array_of`` builds a real ``django.contrib.postgres`` ``ArrayField`` and skips the
-test where the module is unimportable (no PostgreSQL driver).
+``real_array_of`` builds a real ``django.contrib.postgres`` ``ArrayField``, and
+``real_split_array_field`` a real ``SplitArrayField``; each skips the test where its module is
+unimportable (no PostgreSQL driver).
 
 ``FakeArrayField`` reads an index (``<column>__0``), a slice (``<column>__0_2``) and ``len``
 as a real ``ArrayField`` does: an index's output is ``base_field``, a slice's the array,
@@ -38,6 +39,7 @@ A model hosting either double declares ``class Meta: managed = False``.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from importlib import import_module
 from typing import TYPE_CHECKING
 
 import pytest
@@ -49,6 +51,8 @@ from django.utils.functional import cached_property
 from typing_extensions import Never, override
 
 from django_strawberry_framework.utils import _array_field
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
+from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
     from django.forms.utils import _DataT, _FilesT
@@ -249,3 +253,11 @@ def real_array_of(base_field: models.Field[Never, object]) -> models.Field[Never
     from django.contrib.postgres.fields import ArrayField  # noqa: PLC0415 - after the skip guard
 
     return ArrayField(base_field)
+
+
+def real_split_array_field(base_field: forms.Field, **options: object) -> forms.Field:
+    """A ``django.contrib.postgres`` ``SplitArrayField`` of ``base_field``; skips without a driver."""
+    pytest.importorskip("django.contrib.postgres.forms")
+    postgres_forms = import_module("django.contrib.postgres.forms")
+    field_class = require_instance(read_attr(postgres_forms, "SplitArrayField"), type)
+    return require_instance(object_result(field_class, base_field, **options), forms.Field)

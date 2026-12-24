@@ -2,14 +2,15 @@
 
 ``widget_keys`` / ``widget_entries`` answer, for one widget, every key it reads and the
 entries binding a value under them; the form flavors bind through them
-(``tests/forms/test_resolvers.py`` drives that end to end, on PostgreSQL for the real
-``SplitArrayField``). These rows pin the recursion, the ``decompress`` split (an answer
-that is no list or tuple is a ``ConfigurationError``, any other exception it raises kept, its
-``OverflowError`` the value's ``invalid`` ``ValidationError`` only when native current-zone
-presentation also overflows), the padding, the ``size`` refusal and the padded list
-``split_array_reading`` reads back on their own, PostgreSQL's ``SplitArrayWidget`` through
-its driver-free double (``tests/_postgres_fields.py::FakeSplitArrayWidget``) and, on the
-Postgres tier, as itself. ``multi_widget_keys`` is pinned by the filter rows that read it
+(``examples/fakeshop/test_query/test_form_widget_parts_api.py`` drives that over HTTP, on
+PostgreSQL for the real ``SplitArrayField``). These rows pin the recursion, the
+``decompress`` split (an answer that is no list or tuple is a ``ConfigurationError``, any
+other exception it raises kept, its ``OverflowError`` the value's ``invalid``
+``ValidationError`` only when native current-zone presentation also overflows), the padding,
+the ``size`` refusal and the padded list ``split_array_reading`` reads back on their own,
+PostgreSQL's ``SplitArrayWidget`` through its driver-free double
+(``tests/_postgres_fields.py::FakeSplitArrayWidget``) and, on the Postgres tier, as itself.
+``multi_widget_keys`` is pinned by the filter rows that read it
 (``tests/filters/test_sets.py``).
 """
 

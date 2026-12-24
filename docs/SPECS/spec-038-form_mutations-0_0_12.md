@@ -3363,15 +3363,15 @@ behavior reachable through `/graphql/`, package tests own internals.
     sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_through_disabled_fields_keeps_their_stored_values`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_update_through_disabled_fields_keeps_their_stored_values`;
-    at the unit tier a `DateField` subclass over a `DateTimeField` keeps the stored
+    over module-local forms a `DateField` subclass over a `DateTimeField` keeps the stored
     datetime under `UTC` and, year 1, `Asia/Tokyo`, a `disabled` field and a hook's fresh
     copy of the row keep the stored value, a `disabled` `DateTimeField` or
     `SplitDateTimeField` keeps its stored microseconds, under an `initial=` equal to the
     stored value too, while an `initial=` value or callable and a `get_initial_for_field`
     override are written as the form cleans them
-    (`tests/forms/test_resolvers.py::test_update_omitting_a_disabled_stamp_writes_only_the_consumers_initial`;
+    (`examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_datetime_keeps_its_microseconds_unless_the_initial_is_another`;
     a naive one under `USE_TZ = False` too,
-    `tests/forms/test_resolvers.py::test_update_omitting_a_disabled_naive_stamp_keeps_its_microseconds`),
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_naive_datetime_keeps_its_microseconds`),
     a value sent for a `disabled` `CharField` keeps a stored `"  padded  "` and `NULL`
     (`tests/forms/test_resolvers.py::test_update_sending_a_disabled_text_field_keeps_its_stored_value`),
     a `disabled` `FileField` and `ImageField` keep their stored file under a sent `null`,
@@ -3382,12 +3382,12 @@ behavior reachable through `/graphql/`, package tests own internals.
     cleaned value a model `clean()` fills is never converted, a stored `{}` / `[]` under
     the default `forms.JSONField` is kept rather than refused as `null`, and a hook's
     rebound instance's own value is written:
-    `tests/forms/test_resolvers.py::test_update_omitting_a_datetime_under_a_lossy_date_field_keeps_it`,
-    `tests/forms/test_resolvers.py::test_update_omitting_a_note_writes_only_the_consumers_value`,
-    `tests/forms/test_resolvers.py::test_update_omitting_a_column_a_model_clean_sets_writes_the_models_value`,
-    `tests/forms/test_resolvers.py::test_update_omitting_an_empty_column_a_model_clean_fills_never_converts_it`,
-    `tests/forms/test_resolvers.py::test_update_omitting_an_empty_json_value_keeps_it`,
-    `tests/forms/test_resolvers.py::test_update_omitting_a_column_a_rebound_instance_holds_writes_its_value`);
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_datetime_under_a_lossy_date_field_is_kept`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_text_column_is_kept_unless_consumer_code_sets_another_value`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_column_a_model_clean_sets_takes_the_models_value`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_empty_column_a_model_clean_fills_takes_the_models_value`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_empty_json_value_is_kept_in_a_not_null_column`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_column_a_hooks_own_row_holds_takes_that_rows_value`);
     a text column whose form field cleans `null` to a value other than `""` stores `NULL`
     (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_text_field_reads_as_other_text_is_stored_as_null`),
     a `clean_<field>` value written over it unless it equals the checkbox's own `False`
@@ -3432,27 +3432,27 @@ behavior reachable through `/graphql/`, package tests own internals.
     write
     (`tests/forms/test_resolvers.py::test_update_under_a_prefix_never_mutates_the_bound_files_mapping`)
     (`tests/forms/test_resolvers.py::test_update_under_a_half_rekeyed_prefix_binds_both_mappings`);
-    **a field whose widget reads several keys** (package-only: fakeshop declares no such
-    form field and runs on SQLite, which has no `ArrayField`) — on PostgreSQL a
+    **a field whose widget reads several keys** (over module-local forms and columns:
+    fakeshop declares no such form field) — on PostgreSQL a
     `SplitArrayField` (text and integer elements, required and optional,
     `remove_trailing_nulls` both ways, a nullable-element column, a column default,
     unprefixed and prefixed) writes the list sent on create and update, `[]` included
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_writes_the_list_sent`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_split_array_field_writes_the_list_sent`),
     keeps the stored list on an update omitting it
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_omitted_keeps_the_stored_list`)
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_an_update_omitting_a_split_array_field_keeps_the_stored_list`)
     and writes the column default on a create omitting it
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_create_omitting_it_writes_the_column_default`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_create_omitting_a_split_array_field_writes_the_column_default`),
     refuses a list longer than `size`, sent, hook-bound or an omitted field's stored list,
     as `max_length` with nothing written
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_longer_than_size_is_refused`,
-    `tests/forms/test_resolvers.py::test_modelform_split_array_field_refuses_a_hook_bound_list_past_size`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_split_array_field_list_longer_than_size_is_refused`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_split_array_field_refuses_a_hook_bound_list_longer_than_size`),
     and answers an explicit `null` with the column's `null` error
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_explicit_null_is_the_column_null_error`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_an_explicit_null_for_a_split_array_field_is_the_column_null_error`),
     sync and async, reads the whole list a `doseq` `QueryDict` or a hook's own prefixed
     copy holds
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_reads_a_hook_bound_mapping`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_split_array_field_reads_the_whole_list_a_hook_binds`),
     and a `disabled` one keeps a stored list longer than `size`
-    (`tests/forms/test_resolvers.py::test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size`);
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_disabled_split_array_field_keeps_a_stored_list_longer_than_size`);
     live, a `SplitDateTimeField` over `ScalarSpecimen.occurred_at` writes the datetime
     sent and keeps it when omitted, unprefixed, under the form's prefix and beside a
     `get_form`'s own prefixed copy
@@ -3481,17 +3481,17 @@ behavior reachable through `/graphql/`, package tests own internals.
     a consumer `MultiValueField` over a text column (no fakeshop form declares one) does
     the same unprefixed, prefixed, from a `MultiValueDict` a `get_form_kwargs` binds and
     beside a hook's own prefixed copy, and keeps its stored value on an update omitting it
-    (`tests/forms/test_resolvers.py::test_modelform_multi_widget_field_writes_the_compressed_value`,
-    `tests/forms/test_resolvers.py::test_modelform_multi_widget_field_omitted_keeps_the_stored_value`);
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_multi_value_field_writes_the_value_its_parts_compress_to`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_an_update_omitting_a_multi_value_field_keeps_the_stored_value`);
     the padding, the refusal (also from a `MultiValueDict`, a `doseq` `QueryDict` and a
     hook's prefixed copy), a `disabled` field's stored value and an omitted field's
     initial, refused when it passes `size`, under a split widget run on SQLite through a
     driver-free `SplitArrayWidget` double
-    (`tests/forms/test_resolvers.py::test_modelform_split_array_widget_binds_each_element_padded_to_size`,
-    `tests/forms/test_resolvers.py::test_modelform_split_array_widget_value_past_size_is_refused`,
-    `tests/forms/test_resolvers.py::test_disabled_split_widget_field_keeps_its_stored_value_past_size`,
-    `tests/forms/test_resolvers.py::test_omitted_field_cleans_its_initial_under_a_split_widget`,
-    `tests/forms/test_resolvers.py::test_omitted_field_whose_initial_passes_the_split_widgets_size_is_refused`),
+    (`examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_split_widget_reads_each_element_padded_to_size`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_list_longer_than_the_split_widgets_size_is_refused`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_a_disabled_split_widget_field_keeps_a_stored_list_longer_than_size`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_an_omitted_split_widget_field_cleans_the_forms_own_initial`,
+    `examples/fakeshop/test_query/test_form_widget_parts_api.py::test_an_omitted_split_widget_fields_own_initial_longer_than_size_is_refused`),
     and the key and entry walk on its own in `tests/utils/test_widgets.py` (with a
     `decompress` that answers no list, a `decompress` `ValidationError` kept, its
     `OverflowError` the value's `invalid` refusal only when Django's native
@@ -3511,7 +3511,7 @@ behavior reachable through `/graphql/`, package tests own internals.
     `clean()` skipping `super().clean()`, a disabled field's kept column sent or omitted
     and a refused column the form declares no field for answered after `is_valid()`
     (`tests/forms/test_resolvers.py::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
-    `tests/forms/test_resolvers.py::test_update_through_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
     `tests/forms/test_resolvers.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
     `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
     `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_over_a_unique_column_is_stored_as_null`,

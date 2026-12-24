@@ -193,9 +193,7 @@
 "tests/forms/test_inputs.py::_pg_tag_list_field" = { PLC0415 = 1 }
 "tests/forms/test_inputs.py::_pg_tags_model" = { PLC0415 = 1 }
 "tests/forms/test_resolvers.py::_ExcludedPrivateForm.Meta.exclude" = { DJ006 = 1 }
-"tests/forms/test_resolvers.py::_array_column_and_field" = { PLC0415 = 2 }
 "tests/forms/test_resolvers.py::test_is_unstorable_blank_on_postgres_columns" = { PLC0415 = 1 }
-"tests/forms/test_resolvers.py::test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size" = { PLC0415 = 1 }
 "tests/middleware/test_debug_toolbar.py::middleware" = { PLC0415 = 1 }
 "tests/middleware/test_debug_toolbar.py::test_package_and_middleware_imports_stay_clean_without_toolbar" = { S102 = 1 }
 "tests/mutations/test_inputs.py::_camel_collide_write_input.CamelCollide" = { N815 = 1 }
