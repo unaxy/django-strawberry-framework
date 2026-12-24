@@ -1,7 +1,7 @@
 term,anchor,notes
 DjangoOptimizerExtension,djangooptimizerextension,the subject; G1 lands in its _optimize middleware path
 only() projection,only-projection,the surface G2 gates by operation type
-Plan cache,plan-cache,key neither G2 nor G3 perturbs (printed-AST + (model, origin))
+Plan cache,plan-cache,"key neither G2 nor G3 perturbs (printed-AST + (model, origin))"
 Queryset diffing,queryset-diffing,B8 consumer-state precedent G1 extends to execution state
 Strictness mode,strictness-mode,deferred G3 interaction; no false-fire for narrowed sibling fragments
 FK-id elision,fk-id-elision,the G2 elision-under-non-QUERY open decision (Decision 5)
@@ -17,7 +17,7 @@ Relay Node integration,relay-node-integration,interface-shaped planning type (re
 ConfigurationError,configurationerror,named only to confirm no new validation surface this card
 Multi-database cooperation,multi-database-cooperation,guards are alias-agnostic; .using()/router behavior unchanged
 DjangoConnectionField,djangoconnectionfield,shares apply_to tail but builds own queryset; out of G1 scope
-Meta.optimizer_hints,metaoptimizer_hints,unchanged; hints shape relation planning, orthogonal to the guards
+Meta.optimizer_hints,metaoptimizer_hints,"unchanged; hints shape relation planning, orthogonal to the guards"
 OptimizerHint,optimizerhint,unchanged
 DjangoMutation,djangomutation,0.0.11 consumer G2 protects (mutation root querysets)
 Auth mutations,auth-mutations,shipped 0.0.13; named for the composition map

@@ -643,9 +643,9 @@ connection is not a convenience, it is the bypass. The migration is one line per
 (`relation_shapes = {"items": "both"}`) and it is discovered at schema build rather than at
 runtime.
 
-`"both"` survives unchanged as an explicit opt-in, and the list it produces is now
-row-bounded ([Decision 6](#decision-6--every-raw-list-is-bounded-at-one-seam)) rather than
-unbounded — so opting in no longer opts out of the cap.
+`"both"` is the explicit opt-in, and the list it produces is row-bounded
+([Decision 6](#decision-6--every-raw-list-is-bounded-at-one-seam)), so opting in does not opt
+out of the cap.
 
 *The derivation, and the alternatives rejected (a one-release deprecation warning, a
 settings flag restoring the old default, relying on the row bound alone), are in the

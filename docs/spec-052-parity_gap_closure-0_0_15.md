@@ -569,7 +569,7 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   `Shelf.tier` (`IntegerChoices`) are the stock choice columns.
 - **`FieldError` keying** — built. `django_strawberry_framework/utils/errors.py::build_error_key_map`
   is the one key map; `django_strawberry_framework/utils/errors.py::validation_error_to_field_errors`
-  takes it (no longer an identity pass-through);
+  takes it;
   `django_strawberry_framework/utils/errors.py::relation_field_error` keys
   decode errors; `django_strawberry_framework/rest_framework/resolvers.py::serializer_errors_to_field_errors`
   re-keys recursively through the same map; the model flavor's map comes
@@ -733,7 +733,7 @@ class Shelf(models.Model):
 class ShelfType(DjangoType):
     class Meta:
         model = Shelf
-        fields = "__all__"   # no longer raises on code_length
+        fields = "__all__"   # code_length included, read-only
 ```
 
 - The SDL for `ShelfType.code` (and the create input's `code`) carries

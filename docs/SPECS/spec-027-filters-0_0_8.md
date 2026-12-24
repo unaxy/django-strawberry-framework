@@ -1091,6 +1091,7 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [readme]: ../../README.md
 [start]: ../../START.md
 [today]: ../../TODAY.md
+
 <!-- docs/ -->
 [docs-readme]: ../README.md
 [glossary-aggregateset]: ../GLOSSARY.md#aggregateset
@@ -1144,6 +1145,7 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [glossary-strictness-mode]: ../GLOSSARY.md#strictness-mode
 [glossary]: ../GLOSSARY.md
 [tree]: ../TREE.md
+
 <!-- docs/SPECS/ -->
 [next]: NEXT.md
 [rationale-d10]: appx/spec-027-filters-0_0_8-rationale.md#decision-10--joint-008-cut
@@ -1167,6 +1169,7 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [spec-028]: spec-028-orders-0_0_8.md
 [spec-031]: spec-031-globalid_encoding-0_0_9.md
 [spec-051]: spec-051-input_field_naming-0_0_15.md
+
 <!-- docs/builder/ -->
 
 <!-- django_strawberry_framework/ -->
@@ -1183,6 +1186,7 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [utils-inputs]: ../../django_strawberry_framework/utils/inputs.py
 [utils-narrowing]: ../../django_strawberry_framework/utils/_narrowing.py
 [utils-permissions]: ../../django_strawberry_framework/utils/permissions.py
+
 <!-- tests/ -->
 [test-filters]: ../../tests/filters/
 [test-orders]: ../../tests/orders/test_composition.py
@@ -1190,6 +1194,7 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [test-schema]: ../../tests/test_schema.py
 [test-sets-mixins]: ../../tests/test_sets_mixins.py
 [test-types]: ../../tests/types/
+
 <!-- examples/ -->
 [fakeshop-library-models]: ../../examples/fakeshop/apps/library/models.py
 [fakeshop-library-schema]: ../../examples/fakeshop/apps/library/schema.py
@@ -1200,8 +1205,10 @@ Every live suite in `test_query/` picks up the module-scoped autouse fixture [`e
 [fakeshop-test-query-readme]: ../../examples/fakeshop/test_query/README.md
 [test-generated-relations-api]: ../../examples/fakeshop/test_query/test_generated_relation_filters_api.py
 [test-library-runtime-api]: ../../examples/fakeshop/test_query/test_library_api.py
+
 <!-- scripts/ -->
 [check-spec-glossary]: ../../scripts/check_spec_glossary.py
+
 <!-- .venv/ -->
 
 <!-- External -->
