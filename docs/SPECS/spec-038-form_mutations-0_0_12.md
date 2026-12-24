@@ -3345,16 +3345,18 @@ behavior reachable through `/graphql/`, package tests own internals.
     sharing the widget object keep the default, and an omitted column's uniqueness is
     checked on the `NULL` it stores
     (`examples/fakeshop/test_query/test_form_construction_api.py::test_a_consumer_clear_of_an_omitted_column_with_a_default_is_written`,
-    `tests/forms/test_resolvers.py::test_modelform_null_under_a_select_date_widget_clears_a_column_with_a_default`,
-    `tests/forms/test_resolvers.py::test_modelform_create_sending_a_disabled_select_date_field_keeps_the_default`,
-    `tests/forms/test_resolvers.py::test_modelform_null_under_a_widget_two_fields_share_leaves_the_omitted_one_its_default`,
-    `tests/forms/test_resolvers.py::test_modelform_update_checks_an_omitted_column_with_a_default_as_stored`);
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_a_null_under_a_select_date_widget_clears_a_column_with_a_default`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_a_disabled_select_date_field_sent_on_a_create_keeps_the_default`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_a_null_under_a_widget_two_fields_share_leaves_the_omitted_one_its_default`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_an_omitted_unique_column_with_a_default_is_checked_as_stored`);
     an empty initial the form sets for an omitted column with a `default` is written only
     where the column can hold it, a value a model `clean()` sets outlasts its own
     `clean_fields()` call, and a widget's own omission rule keeps the default
-    (`tests/forms/test_resolvers.py::test_modelform_empty_initial_over_a_default_is_written_only_where_the_column_holds_it`,
-    `tests/forms/test_resolvers.py::test_modelform_value_a_model_clean_sets_outlasts_its_own_clean_fields_call`,
-    `tests/forms/test_resolvers.py::test_modelform_null_a_widget_reads_as_omitted_keeps_the_column`);
+    (`examples/fakeshop/test_query/test_form_construction_api.py::test_an_empty_initial_a_column_with_a_default_can_hold_is_written`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_an_empty_initial_a_column_with_a_default_cannot_hold_keeps_the_stored_value`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_an_empty_text_initial_over_a_foreign_key_with_a_default_keeps_the_stored_key`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_a_value_a_model_clean_sets_outlasts_its_own_clean_fields_call`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_a_null_a_widget_reads_as_omitted_keeps_the_column`);
     an update through `ScalarSpecimenLockedStampForm` keeps the disabled `occurred_at`,
     `occurred_time` and `external_id` as stored, microseconds included, omitted or sent,
     sync and async
@@ -3511,8 +3513,9 @@ behavior reachable through `/graphql/`, package tests own internals.
     `tests/forms/test_resolvers.py::test_update_through_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
     `tests/forms/test_resolvers.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
     `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
-    `tests/forms/test_resolvers.py::test_modelform_empty_text_over_a_unique_column_never_reaches_its_uniqueness_query`,
-    `tests/forms/test_resolvers.py::test_modelform_empty_text_is_checked_as_the_null_it_is_stored_as`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_over_a_unique_column_is_stored_as_null`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_beside_a_row_holding_null_fails_the_uniqueness_null_fails`,
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_empty_text_fails_the_check_constraint_null_fails`,
     `tests/forms/test_resolvers.py::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
     `tests/forms/test_resolvers.py::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
     `tests/forms/test_resolvers.py::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`),
