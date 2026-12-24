@@ -812,8 +812,14 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
 
     @classmethod
     def _prepared_orderings(cls, input_value: object) -> list[tuple[str, Ordering | None]]:
-        """Return the flat ``(field_path, direction)`` orders for ``input_value``."""
-        return cls.get_flat_orders(cls._normalize_input(input_value))
+        """Return the flat ``(field_path, direction)`` orders for ``input_value``.
+
+        Materialized here, once: ``apply_async`` enumerates the result twice
+        (visible-rows derivation, then expression building), so a
+        ``get_flat_orders`` override returning a one-shot iterable would
+        otherwise order sync applies and silently order nothing async.
+        """
+        return list(cls.get_flat_orders(cls._normalize_input(input_value)))
 
     @classmethod
     def _apply_orderings(

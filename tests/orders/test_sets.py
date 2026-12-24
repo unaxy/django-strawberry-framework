@@ -1194,6 +1194,65 @@ def test_orderset_apply_async_returns_queryset_when_all_directions_filter_to_emp
     assert result is queryset
 
 
+@pytest.mark.django_db
+def test_orderset_apply_both_colorings_order_with_a_one_shot_flat_orders_override() -> None:
+    """A ``get_flat_orders`` override returning a one-shot iterable orders in both colorings.
+
+    ``apply_async`` enumerates the prepared orderings twice (visible-rows
+    derivation, then expression building), so the seam result is materialized
+    once in ``_prepared_orderings``; without that, the async coloring would
+    silently apply no ordering while the sync coloring ordered correctly.
+    """
+
+    class _OneShotFlatOrders(list[tuple[str, Ordering | None]]):
+        """A list whose iteration is exhausted by its first full pass."""
+
+        def __init__(self, orders: list[tuple[str, Ordering | None]]) -> None:
+            super().__init__(orders)
+            self._exhausted = False
+
+        @override
+        def __iter__(self) -> Iterator[tuple[str, Ordering | None]]:
+            if self._exhausted:
+                return iter(())
+            self._exhausted = True
+            return super().__iter__()
+
+    class _IteratorFlatOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+        @classmethod
+        @override
+        def get_flat_orders(
+            cls,
+            order_data: list[tuple[str, Ordering | None]],
+        ) -> list[tuple[str, Ordering | None]]:
+            return _OneShotFlatOrders(order_data)
+
+    branch = Branch.objects.create(name="IteratorFlatBranch", city="Nowhere", isil="iterator-flat")
+    shelf = Shelf.objects.create(branch=branch, code="IFC", topic="general")
+    for title in ("aaa-title", "bbb-title", "ccc-title"):
+        Book.objects.create(title=title, shelf=shelf)
+
+    info = _make_info()
+    queryset = Book.objects.filter(title__in=("aaa-title", "bbb-title", "ccc-title"))
+    expected = ["ccc-title", "bbb-title", "aaa-title"]
+    sync_titles = [
+        book.title
+        for book in _IteratorFlatOrder.apply_sync({"title": Ordering.DESC}, queryset, info)
+    ]
+    assert sync_titles == expected
+    async_titles = [
+        book.title
+        for book in asyncio.run(
+            _IteratorFlatOrder.apply_async({"title": Ordering.DESC}, queryset, info),
+        )
+    ]
+    assert async_titles == expected
+
+
 # =============================================================================
 # Row-preserving to-many ordering - aggregate, not fan-out JOIN
 # =============================================================================
