@@ -48,11 +48,36 @@ def import_module_symbol_or_command_error(selector: str, *, default_symbol_name:
 
 
 def import_string_or_command_error(dotted_path: str) -> object:
-    """Resolve an absolute dotted object path: import the module, then read the last name.
+    """Resolve an absolute dotted object path: import the longest module prefix, then walk names.
 
-    An ``ImportError`` or ``AttributeError`` the module's own import raises is the one the
-    ``CommandError`` carries, so a fault inside the module is reported as itself.
+    The module prefix shortens only while the failure is a ``ModuleNotFoundError`` naming the
+    candidate module or a dot-prefix of it (no such module; an attribute value stands in its
+    place, as in a nested ``module.Outer.Inner`` path). An ``ImportError`` or ``AttributeError``
+    the module's own import raises -- a fault inside the module, or a dependency it cannot
+    import -- is the one the ``CommandError`` carries, so a fault inside the module is reported
+    as itself.
     """
-    module_name, _, attribute = dotted_path.rpartition(".")
+    module_name, _, _attribute = dotted_path.rpartition(".")
     _validate_absolute_module_path(dotted_path, module_name, label="dotted object path")
-    return import_or_command_error(lambda: read_attr(import_module(module_name), attribute))
+    parts = dotted_path.split(".")
+
+    def _resolve() -> object:
+        end = len(parts) - 1
+        while True:
+            candidate = ".".join(parts[:end])
+            try:
+                target: object = import_module(candidate)
+            except ModuleNotFoundError as e:
+                if (
+                    e.name
+                    and end > 1
+                    and (e.name == candidate or candidate.startswith(f"{e.name}."))
+                ):
+                    end = max(1, e.name.count("."))
+                    continue
+                raise
+            for part in parts[end:]:
+                target = read_attr(target, part)
+            return target
+
+    return import_or_command_error(_resolve)

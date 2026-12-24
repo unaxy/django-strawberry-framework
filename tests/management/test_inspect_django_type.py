@@ -1063,3 +1063,214 @@ def test_graphql_type_names_a_leaf_strawberry_cannot_convert(
     A project ``extra_scalar_map`` scalar inspected without ``--schema`` is such a leaf.
     """
     assert _COLD_RENDERER(field_type) == expected
+
+
+def _nested_inspect_type(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    module_name: str,
+    outer_name: str,
+    model: type,
+) -> str:
+    """Register one nested DjangoType under a plain outer class and return its dotted path."""
+    meta = type("Meta", (), {"model": model, "fields": ("id", "name")})
+    inner = type(
+        "InnerType",
+        (DjangoType,),
+        {"__module__": module_name, "__qualname__": f"{outer_name}.InnerType", "Meta": meta},
+    )
+    outer = type(outer_name, (), {"InnerType": inner})
+    existing = sys.modules.get(module_name)
+    if existing is None:
+        module = stub_module(module_name, **{outer_name: outer})
+        monkeypatch.setitem(sys.modules, module_name, module)
+    else:
+        setattr(existing, outer_name, outer)
+    return f"{module_name}.{outer_name}.InnerType"
+
+
+def test_dotted_path_resolves_a_nested_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A type nested under a plain class resolves by its full dotted path."""
+    path = _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_single",
+        outer_name="OuterA",
+        model=Category,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path, stdout=out)
+    assert out.getvalue().splitlines()[0].startswith("InnerType  (model:")
+
+
+def test_ambiguous_bare_name_lists_each_nested_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ambiguity error lists each nested type's full dotted path with its model."""
+    path_a = _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair",
+        outer_name="OuterA",
+        model=Category,
+    )
+    path_b = _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    with pytest.raises(CommandError, match=r"InnerType is ambiguous") as exc_info:
+        call_command("inspect_django_type", "InnerType")
+    message = str(exc_info.value)
+    assert f"  - {path_a} (model Category)" in message
+    assert f"  - {path_b} (model Item)" in message
+
+
+def test_ambiguous_suggested_path_round_trips_for_first_nested_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first path the ambiguity error lists can be passed back to the command."""
+    path_a = _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair_a",
+        outer_name="OuterA",
+        model=Category,
+    )
+    _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair_a",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path_a, stdout=out)
+    assert "(model: apps.products.models.Category)" in out.getvalue()
+
+
+def test_ambiguous_suggested_path_round_trips_for_second_nested_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second path the ambiguity error lists can be passed back to the command."""
+    _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair_b",
+        outer_name="OuterA",
+        model=Category,
+    )
+    path_b = _nested_inspect_type(
+        monkeypatch,
+        module_name="management_nested_pair_b",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path_b, stdout=out)
+    assert "(model: apps.products.models.Item)" in out.getvalue()
+
+
+def _doubly_nested_inspect_type(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    module_name: str,
+    outer_name: str,
+    model: type,
+) -> str:
+    """Register one doubly-nested DjangoType under ``Outer.Mid`` and return its dotted path."""
+    meta = type("Meta", (), {"model": model, "fields": ("id", "name")})
+    inner = type(
+        "DeepType",
+        (DjangoType,),
+        {"__module__": module_name, "__qualname__": f"{outer_name}.Mid.DeepType", "Meta": meta},
+    )
+    mid = type("Mid", (), {"DeepType": inner})
+    outer = type(outer_name, (), {"Mid": mid})
+    existing = sys.modules.get(module_name)
+    if existing is None:
+        module = stub_module(module_name, **{outer_name: outer})
+        monkeypatch.setitem(sys.modules, module_name, module)
+    else:
+        setattr(existing, outer_name, outer)
+    return f"{module_name}.{outer_name}.Mid.DeepType"
+
+
+def test_dotted_path_resolves_a_doubly_nested_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A type nested under two plain classes resolves by its full dotted path."""
+    path = _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_single",
+        outer_name="OuterA",
+        model=Category,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path, stdout=out)
+    assert out.getvalue().splitlines()[0].startswith("DeepType  (model:")
+
+
+def test_ambiguous_bare_name_lists_each_doubly_nested_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ambiguity error lists each doubly-nested type's full dotted path with its model."""
+    path_a = _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair",
+        outer_name="OuterA",
+        model=Category,
+    )
+    path_b = _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    with pytest.raises(CommandError, match=r"DeepType is ambiguous") as exc_info:
+        call_command("inspect_django_type", "DeepType")
+    message = str(exc_info.value)
+    assert f"  - {path_a} (model Category)" in message
+    assert f"  - {path_b} (model Item)" in message
+
+
+def test_ambiguous_suggested_path_round_trips_for_first_doubly_nested_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first doubly-nested path the ambiguity error lists can be passed back."""
+    path_a = _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair_a",
+        outer_name="OuterA",
+        model=Category,
+    )
+    _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair_a",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path_a, stdout=out)
+    assert "(model: apps.products.models.Category)" in out.getvalue()
+
+
+def test_ambiguous_suggested_path_round_trips_for_second_doubly_nested_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second doubly-nested path the ambiguity error lists can be passed back."""
+    _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair_b",
+        outer_name="OuterA",
+        model=Category,
+    )
+    path_b = _doubly_nested_inspect_type(
+        monkeypatch,
+        module_name="management_deep_nested_pair_b",
+        outer_name="OuterB",
+        model=Item,
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", path_b, stdout=out)
+    assert "(model: apps.products.models.Item)" in out.getvalue()

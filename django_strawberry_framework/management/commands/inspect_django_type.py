@@ -21,9 +21,10 @@ leaves a placeholder row. A non-relation Relay primary key uses the interface's
 ID when the generated field is suppressed or Strawberry publishes no field for
 a consumer override. A published consumer override uses its own field type.
 
-A dotted positional type imports its module and reads the last name. A bare
-name requires a unique registered match on the schema-applied SDL name or
-Python class name. The optional ``--schema module[:symbol]`` imports the specified
+A dotted positional type imports the longest module prefix of its path and
+reads each remaining name, so a type nested under a plain class resolves by
+its full path. A bare name requires a unique registered match on the
+schema-applied SDL name or Python class name. The optional ``--schema module[:symbol]`` imports the specified
 module first and defaults to the ``schema`` symbol. In a cold process, point it
 at the project schema module whose import registers and finalizes the selected
 type. The schema supplies its naming configuration and scalar registry; a symbol

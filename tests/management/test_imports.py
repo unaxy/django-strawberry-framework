@@ -11,7 +11,9 @@ path and ``--schema`` selector failures). Those rows do not pin the ValueError
 passthrough.
 """
 
+import importlib
 import sys
+from pathlib import Path
 from types import ModuleType
 from typing import NoReturn
 
@@ -185,3 +187,76 @@ def test_import_string_or_command_error_does_not_mask_consumer_valueerror(
     monkeypatch.setitem(sys.modules, "imports_valueerror_module", _Raiser())
     with pytest.raises(ValueError, match="consumer module blew up"):
         import_string_or_command_error("imports_valueerror_module.schema")
+
+
+def test_import_string_or_command_error_resolves_nested_attribute_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+
+    class Outer:
+        Inner = sentinel
+
+    module = stub_module("imports_nested_module", Outer=Outer)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert import_string_or_command_error("imports_nested_module.Outer.Inner") is sentinel
+
+
+def test_import_string_or_command_error_resolves_doubly_nested_attribute_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+
+    class Outer:
+        class Mid:
+            Deep = sentinel
+
+    module = stub_module("imports_deeply_nested_module", Outer=Outer)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert (
+        import_string_or_command_error("imports_deeply_nested_module.Outer.Mid.Deep") is sentinel
+    )
+
+
+def test_import_string_or_command_error_missing_nested_attribute_wraps_attribute_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = stub_module("imports_nested_missing_module", Outer=object())
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with pytest.raises(CommandError, match="has no attribute 'Inner'") as exc_info:
+        import_string_or_command_error("imports_nested_missing_module.Outer.Inner")
+    assert isinstance(exc_info.value.__cause__, AttributeError)
+
+
+def test_import_string_or_command_error_does_not_mask_foreign_module_not_found_on_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _MissingDep:
+        def __getattr__(self, item: str) -> NoReturn:
+            raise ModuleNotFoundError("No module named 'missing_dep_xyz'", name="missing_dep_xyz")
+
+    monkeypatch.setitem(sys.modules, "imports_missing_dep_module", _MissingDep())
+    with pytest.raises(CommandError, match="missing_dep_xyz") as exc_info:
+        import_string_or_command_error("imports_missing_dep_module.schema")
+    assert isinstance(exc_info.value.__cause__, ModuleNotFoundError)
+    assert exc_info.value.__cause__.name == "missing_dep_xyz"
+
+
+def test_import_string_or_command_error_preserves_module_body_missing_dependency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "imports_body_dep_pkg"
+    package.mkdir()
+    _ = (package / "__init__.py").write_text("", encoding="utf-8")
+    _ = (package / "mod.py").write_text(
+        "import missing_dep_xyz_h34\nSomeType = object()\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    importlib.invalidate_caches()
+    with pytest.raises(CommandError, match="missing_dep_xyz_h34") as exc_info:
+        import_string_or_command_error("imports_body_dep_pkg.mod.SomeType")
+    assert isinstance(exc_info.value.__cause__, ModuleNotFoundError)
+    assert exc_info.value.__cause__.name == "missing_dep_xyz_h34"
+    assert "imports_body_dep_pkg.mod" not in sys.modules
