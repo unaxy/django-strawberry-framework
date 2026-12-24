@@ -15,7 +15,7 @@ visibility, alongside `filter:`, before `orderBy:`
 ([Decision 6](#decision-6--pipeline-position-visibility--filter--search--orderby)).
 A relation path never runs in the root's join context: it runs as the
 related-branch chain it spells, on the restriction every declared
-[`RelatedFilter`][glossary-relatedfilter] branch and every walked flat
+[`RelatedFilter`][glossary-relatedfilter] branch and the model-relation hops of every walked flat
 filter leaf already use — the terminal `icontains` matched against the
 deepest hop's visible rows, then each hop folded outward as one
 correlated `EXISTS` over the rows that hop's target type lets the request
@@ -28,11 +28,11 @@ related row: it never makes a root match
 ([Decision 12](#decision-12--visibility-aware-relational-search)) — and
 search honors the declaring type's existing FilterSet permission gates
 ([Decision 13](#decision-13--search-honors-filterset-permission-gates)).
-Both dependencies have shipped (`DONE-027-0.0.8`
-Filtering, `DONE-030-0.0.9` `DjangoConnectionField`) and the landing seams
+`DONE-027-0.0.8` Filtering and `DONE-030-0.0.9` `DjangoConnectionField`
+have shipped, `TODO-BETA-060-0.1.1` (graph substrate) has not, and the landing seams
 already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES`
-(landed by spec-027 Decision 2 under a broad
-future-search reservation that Slice 1 retargets to card 063) and the
+(the upstream prefix map of spec-027 Decision 2, which no consumer
+surface reads) and the
 `connection.py::_connection_arguments` docstring's "The ``search:`` argument
 is NOT generated" reservation.
 
@@ -53,8 +53,8 @@ status**).
 This card consumes machinery already on `main`: the structured
 path-classification walker plus lookup validator in `utils/relations.py`
 (`classify_path`, `_walk_lookup_expr`), and the visible-row
-restriction every declared branch and walked flat filter leaf runs
-through — `utils/permissions.py::walk_declared_relation_path` (the
+restriction every declared branch and every walked flat filter leaf's
+model-relation hops run through — `utils/permissions.py::walk_declared_relation_path` (the
 declared hops a path walks), `filters/sets.py::FilterSet._branch_visibility_seed`
 (each declared hop's target type and base rows), and
 `optimizer/predicates.py::related_rows_exist` (the correlated `EXISTS`
@@ -67,8 +67,8 @@ That groundwork is **this spec's pre-card slice ("Slice 0")**, shipped;
 its standing contract is the [`docs/GLOSSARY.md`][glossary] entry
 "Row-preserving to-many predicates (Part 1)" and
 spec-027 Decision 8 for walked declared hops. The
-`docs/GLOSSARY.md` / `docs/TREE.md` entries and the `OptimizerError`
-predicate-attachment raise-site documentation are in place; **this card
+`docs/GLOSSARY.md` / `docs/TREE.md` entries and the
+`examples/fakeshop/test_query/README.md` Part 1 coverage descriptions are in place; **this card
 owns the remaining `KANBAN.md` fold-in** for the `FilterSet`
 multiset-contract change and the `optimizer/predicates.py` module. The
 groundwork ships no release-state artifacts of its own.
@@ -205,10 +205,10 @@ viewer cannot see.
   (`exceptions.py` names `search_fields` in its reserved-key docstring).
 - `filters/inputs.py::LOOKUP_PREFIXES` (`^` → `istartswith`, `=` → `iexact`,
   `@` → `search`, `$` → `iregex`)
-  landed with spec-027 Decision 2 under a broad future-search
-  reservation. Card 062 is basic OR'd `icontains`; card 063 owns the
-  shortcut parity decision and its Postgres guard. Slice 1 retargets the
-  stale reservation wording.
+  is the upstream prefix map (spec-027 Decision 2). No consumer surface
+  reads it, and its comment says the planned `Meta.search_fields` rejects
+  these prefixes. Card 062 is basic OR'd `icontains`; card 063 owns the
+  shortcut parity decision and its Postgres guard.
 - `filters/sets.py::FilterSet.get_filters` carries a
   `TODO(spec-062 Slice 1)` removal reminder. Slice 1 deletes the reminder
   when the dedicated compiler lands
@@ -217,7 +217,9 @@ viewer cannot see.
   field arguments from the type's declared sidecars and explicitly
   documents "The ``search:`` argument is NOT generated".
   `_pipeline_sync` / `_pipeline_async` run visibility → filter → orderBy →
-  `_finalize_queryset` (deterministic total order + optimizer plan).
+  deterministic total order + optimizer plan (`_finalize_queryset` on the
+  sync path; `_ordered_for_window` plus
+  `apply_connection_optimization_async` on the async one).
 - `utils/connections.py` pins `CONNECTION_FILTER_KWARG = "filter"` /
   `CONNECTION_ORDER_KWARG = "order_by"`, the Python names both the resolver's
   kwargs and the planner's `python_arguments` key by. The guard chain names
@@ -239,8 +241,9 @@ viewer cannot see.
   ([Decision 2](#decision-2--declaration-time-shape-validation-finalize-time-path-validation)).
 - `optimizer/predicates.py` owns the row-preserving predicate compiler:
   correlated `EXISTS` branches rooted at the outer model's `_base_manager`
-  on the queryset's own database alias, `_dst_`-reserved collision-checked
-  aliases, no `.distinct()`. Beside it,
+  on the queryset's own database alias, by whose `Exists`
+  `filters/sets.py::FilterSet._apply_flat_leaves` filters the outer queryset
+  directly, with no annotation and no `.distinct()`. Beside it,
   `optimizer/predicates.py::related_rows_exist` is the target-side
   sibling: a correlated `EXISTS` built from a given related queryset and
   correlated on each link's own columns (one nested `EXISTS` per link),
@@ -397,8 +400,8 @@ Element classification:
   ([Decision 14](#decision-14--search-scope-is-type-definition-wide-and-immutable));
   no `search` key duplicated into the filter input type
   ([Decision 9](#decision-9--no-search-key-inside-the-filter-input-type));
-  no `.distinct()` at all — upstream applies one unconditionally after
-  filtering, this package compiles every relation path as its branch
+  no `.distinct()` at all — upstream applies a blanket one after filtering
+  and ordering unless the ordering used `DISTINCT ON`, this package compiles every relation path as its branch
   chain's correlated `EXISTS` so the fan-out never exists
   ([Decision 7](#decision-7--row-preserving-to-many-compilation-no-search-driven-distinct));
   relational search is visibility-aware and permission-gated — upstream
@@ -414,7 +417,8 @@ Element classification:
 
 ## User-facing API
 
-The [`GOAL.md`][goal] astronomy cookbook shape, verbatim:
+The [`GOAL.md`][goal] astronomy cookbook shape, without its
+`aggregate_class` and `fields_class` lines:
 
 ```python
 class CelestialBodyNode(DjangoType):
@@ -487,11 +491,10 @@ value)` helper, and `build_search_path_plan(definition, paths)`
 exact owning `DjangoTypeDefinition`, never a bare `(type_name, model)`
 pair — a type name is diagnostic text, not an identity-safe visibility
 target, and the plan must record the exact owner for root-model re-entry
-hops ([Decision 12](#decision-12--visibility-aware-relational-search)). This satisfies the card's
-"argument generation lives in
-`django_strawberry_framework/filters/` and reuses the same DRF-style Meta
-surface and argument-factory machinery as `filterset_class`" DoD line while
-keeping [`FilterSet`][glossary-filterset] untouched: search needs no input
+hops ([Decision 12](#decision-12--visibility-aware-relational-search)). The `search:` argument itself is
+synthesized in `connection.py::_connection_arguments`
+([Decision 3](#decision-3--the-argument-is-synthesized-nullable-and-gated-on-the-declaration)),
+and search does not run through [`FilterSet`][glossary-filterset]: it needs no input
 type and no form validation, and a type with no `filterset_class` at all
 must still get a working `search:` argument. Search DOES need related
 visibility and permission composition
@@ -561,9 +564,10 @@ structured classifier in `utils/relations.py` exactly once per unique
 path — classifying the model path, rejecting a relation-terminal path
 (search needs a concrete field to apply `icontains` to), and validating
 `icontains` against the classified terminal via
-`utils/relations.py::_walk_lookup_expr` (existence of a model field does not prove
-`<field>__icontains` is portable; accepted terminal families are pinned
-in Edge cases). Any failure raises
+`utils/relations.py::_walk_lookup_expr`, and refusing a terminal outside the
+text-backed families pinned in Edge cases (the lookup walk does not refuse
+one: Django registers `icontains` on the base `Field` class, so it also
+resolves on integer, UUID and JSON columns). Any failure raises
 [`ConfigurationError`][glossary-configurationerror] naming the type, the
 offending path, the failing segment, and the model — the typo-guard
 message discipline every Meta-key gate in `types/base.py` follows. The
@@ -597,10 +601,11 @@ chain names `filter` / `order_by` explicitly (see Current state).
 Covering `search:` requires real code changes in `utils/connections.py`:
 thread the search input through `connection_sidecar_inputs_from_kwargs` (a
 third extracted value) and `has_connection_sidecar_input` (a third keyword
-param), and widen the hardcoded
-"`filter:` / `orderBy:`" wording in
+param), and add the published `search` name
+(`utils/connections.py::published_page_argument_name`) to the published
+filter and order names that
 `connection.py::_guard_sidecar_input_against_non_queryset`'s error
-message to include `search:`. **The search presence test is the shared
+message lists. **The search presence test is the shared
 `active_search` predicate, NOT `is not None`** — the guard must reject a
 non-queryset consumer resolver only for an ACTIVE search
 (`search_input is not None and bool(search_input.strip())`), because
@@ -616,7 +621,9 @@ documented lazy-subpackage invariant (bare
 absent from `sys.modules`; `connection.py::_connection_arguments`'s
 function-local sidecar imports exist to preserve exactly this, and
 `tests/filters/test_finalizer.py::test_registry_clear_works_without_filters_imported`
-pins it in a subprocess). The canonical `active_search` therefore lives
+and
+`tests/orders/test_inputs.py::test_registry_clear_works_without_orders_imported`
+pin it in subprocesses). The canonical `active_search` therefore lives
 in the cycle-safe `utils/connections.py` (already root-imported, no
 filters dependency) and `filters/search.py` re-exports it — one predicate
 object shared by planner and resolver so whitespace-only search is
@@ -673,9 +680,8 @@ already requires a clear non-Postgres posture for its full-text surface.
 
 This also keeps SQLite safe: `@` cannot become a late `__search` lookup and
 fail at query execution before card 063 has specified and tested the backend
-gate. Slice 1 retargets the stale TODO reservation
-from this card to card 063 rather than deleting the shared
-`LOOKUP_PREFIXES` constant. Automatically adopting the vocabulary here is
+gate. This card keeps the shared `LOOKUP_PREFIXES`
+constant, which declaration validation reads to refuse the prefixes. Automatically adopting the vocabulary here is
 rejected because it expands the KANBAN contract and splits ownership of the
 same public syntax across two cards.
 
@@ -706,7 +712,8 @@ after the filterset step and before the orderset step:
       OR'd and `.filter()`-joined
       ([Decision 7](#decision-7--row-preserving-to-many-compilation-no-search-driven-distinct)).
 4. `OrderSet.apply_*` — unchanged.
-5. `_finalize_queryset` — deterministic total order + optimizer plan,
+5. the pipeline tail (`_finalize_queryset` on the sync path, its async twin
+   in `_pipeline_async`) — deterministic total order + optimizer plan,
    unchanged; keyset-cursor connections compose because search mutates the
    queryset before any slicing or cursor fingerprinting.
 
@@ -764,7 +771,8 @@ OUTER JOIN` promotion (the to-many arm is one arm of an OR), and turns
 
 This card instead compiles every relation path row-preserving through the
 restriction every declared `RelatedFilter` branch and every walked flat
-filter leaf already use, `optimizer/predicates.py::related_rows_exist`
+filter leaf's hops, one over a `FilteredRelation` alias aside, already use,
+`optimizer/predicates.py::related_rows_exist`
 ([Decision 12](#decision-12--visibility-aware-relational-search) owns the
 hop resolution and visibility):
 
@@ -838,9 +846,10 @@ subsumes the other):
   serving `LoanType`. What is acceptance-only is the **connection
   exposure**: the shipped loan surface is the list field `allLibraryLoans`
   (which correctly gains nothing — `search:` is connection-only), and the
-  only loan connection is `allLibraryLoansConnection`, a
+  only root loan connection is `allLibraryLoansConnection`, a
   `DjangoConnectionField(LoanType)` defined only under the default-off
-  `FAKESHOP_TEST_LOAN_CONNECTION` acceptance flag; Slice 4 searches through
+  `FAKESHOP_TEST_LOAN_CONNECTION` acceptance flag (the same flag turns
+  `BookType.loans` into a `loansConnection`, which gains `search:` too); Slice 4 searches through
   it. Issue the real `/graphql/` search request and
   assert the exact ordered IDs
   (`[relation_and_direct, relation_only, direct_only]`), `totalCount`
@@ -996,8 +1005,8 @@ a related row the hop target type's `get_queryset` hides, or a walked
 row**.
 
 Mechanism — the visible-row restriction the filter side already runs
-every declared branch and every walked flat leaf through (spec-027
-Decision 8's visibility scoping), never a parallel implementation. A
+every declared branch and every walked flat leaf's model-relation hops
+through (spec-027 Decision 8's visibility scoping), never a parallel implementation. A
 relational search arm is the nested branch chain its path spells,
 answered over the rows each hop's target type lets the request see:
 
@@ -1137,8 +1146,10 @@ answered over the rows each hop's target type lets the request see:
   differs), and the test plan pins the recursion case.
 - **Filter parity.** Search and an `icontains` flat `filter:` leaf over
   the same path read the same hops, target types, scopes and
-  intermediate rows and restrict through the same `EXISTS`, so they answer
-  the same rows: `LoanFilter`'s `book__loans__patron__email` walks `book`,
+  intermediate rows. A walked leaf (one with a declared or scoped hop on
+  its path) restricts through the same `EXISTS`; a leaf with neither runs
+  django-filter's own filter over the raw relation, where no hop hides a
+  row. Either way the leaf and the search match the same root rows: `LoanFilter`'s `book__loans__patron__email` walks `book`,
   `loans` and `patron`, so `LoanType` visibility scopes the inner loans
   under both, and a relation no `RelatedFilter` declares reads its
   registered type's visibility under both
@@ -1149,9 +1160,9 @@ answered over the rows each hop's target type lets the request see:
 - A related model with **no registered type** has no GraphQL surface and
   therefore no visibility contract to honor; neither does a type keeping
   the identity default `get_queryset`, which hides nothing. Such an
-  undeclared hop reads the raw relation (every row of its model, still
-  inside a correlated `EXISTS`, never a join into the root), as the
-  filter side does. Declaring a search path across an unregistered model
+  undeclared hop reads the raw relation, every row of its model, as the
+  filter side does; search still tests it inside a correlated `EXISTS`,
+  never a join into the root. Declaring a search path across an unregistered model
   is the author's explicit grant over that table's data — documented as
   such. A declared `RelatedFilter` over an unregistered target is already
   a finalize-time `ConfigurationError` on the filter side, so this case
@@ -1312,11 +1323,11 @@ implement the original per-action policy.
 
 | Slice | Files touched | Delta |
 | --- | --- | --- |
-| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); retarget the superseded `get_filters` TODO to card 063; unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
+| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `django_strawberry_framework/utils/connections.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); delete the `get_filters` TODO reminder (Decision 1); unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
 | 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `filterset_binder` (assign only after all succeed, retry-safe) |
-| 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (canonical definition lands here — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
+| 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (defined in `utils/connections.py` by Slice 1 — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
-| 5 | `docs/TREE.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 063 (Decision 10) |
+| 5 | `docs/TREE.md`, `examples/fakeshop/test_query/README.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; live-suite descriptions for the search coverage; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 063 (Decision 10) |
 
 ## Helper-reuse obligations (DRY)
 
@@ -1325,7 +1336,8 @@ implement the original per-action policy.
   never redeclares it.
 - The structured path-classification walker (`classify_path`) +
   `_walk_lookup_expr` in `utils/relations.py` are the ONLY path/lookup
-  acceptance oracle — no
+  acceptance oracle, beside the text-family check on the terminal they
+  classify (Edge cases) — no
   `django_filters.utils.get_model_field` second oracle, no hand-rolled
   `_meta.get_field` walk, no third reimplementation of to-many detection.
 - The filter side's visible-row restriction for every relational arm
@@ -1571,9 +1583,6 @@ query-object inspection only):
   `.alias()`, or `.distinct()` to the searched queryset. This is the
   package-side half of the live "search + selected relations" case
   below.
-- Combined source: an active search over a combined `get_queryset` result
-  (direct-only and to-many plans) returns the rows the uncombined
-  equivalent returns.
 - Multi-database routing: an explicit non-default alias survives through
   direct-only and to-many compilation.
 - Exact-owner (multi-type) coverage: primary/secondary types over one
@@ -1690,6 +1699,9 @@ library cases in `test_library_api.py`, inline creates):
   error, and no async-safety error escapes; the loud
   `async def check_<field>_permission` rejection is retained on both the
   sync and async search surfaces.
+- Combined source: an active search over a combined `get_queryset` result
+  (direct-only and to-many plans) returns the rows the uncombined
+  equivalent returns.
 - Cache isolation: the same operation document executed twice with
   different `$search` variables, and two aliases with different search
   values in one operation — results and `totalCount` independent while
@@ -1854,8 +1866,7 @@ compiler shape.
 - [ ] `filters/search.py` ships `apply_search_sync` / `apply_search_async`
   / `build_search_path_plan` / `active_search` / `SEARCH_MAX_LENGTH`;
   prefix/duplicate/padded declarations fail loudly and the
-  `filters/sets.py` reservation is retargeted to
-  card 063.
+  `filters/sets.py` TODO reminder is deleted.
 - [ ] `Meta.search_fields` validates at declaration (shape) and finalize
   (one strict plan builder, assign-after-success), lands on
   `DjangoTypeDefinition`, and is promoted to `ALLOWED_META_KEYS`.

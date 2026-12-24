@@ -1,14 +1,14 @@
 term,anchor,notes
 ConfigurationError,configurationerror,the raise type of every declaration-time refusal here (through guard; GeneratedField file / unsupported / choice-element output; non-text help_text; consumer-enum blank admission and member names); the fail-loud doctrine itself
 Structural error classification,structural-error-classification,the production masking rule's shape test; PaginationArgumentError is a GraphQLError so PAGINATION_INVALID travels untouched (item 6)
-FieldError envelope,fielderror-envelope,item 5's contract; today a required through extra surfaces as its generic __all__ constraint leaf on every write
+FieldError envelope,fielderror-envelope,item 5's contract; today a required through extra surfaces as its generic __all__ constraint leaf on every write that links a new target
 PaginationArgumentError,paginationargumenterror,item 6 (shipped) carries PAGINATION_INVALID on every instance
 Production error policy,production-error-policy,the masking rule whose pass-through table lists PAGINATION_INVALID
 DjangoType,djangotype,read-side type; never refused by the through guard; __init_subclass__ runs the help_text refusal
 finalize_django_types,finalize_django_types,Phase 2 / 2.5 attach windows and the input bind carry the help_text descriptions; form and serializer through guards raise at bind
 Meta.model,metamodel,the mutation's model whose selected many-to-many the model-flavor guard reads; named in the guard message
-Meta.fields,metafields,"the ""__all__"" path that raised on a GeneratedField today; on a mutation, the narrowing the guard runs over"
-Meta.exclude,metaexclude,one of three escapes today for a GeneratedField (beside an annotation-only override and a consumer SCALAR_MAP entry); the documented escape for the through guard on the mutation (builds without raising)
+Meta.fields,metafields,"the ""__all__"" path that converts a GeneratedField through its output_field; on a mutation, the narrowing the guard runs over"
+Meta.exclude,metaexclude,an escape for a GeneratedField whose output is refused (beside an annotation-only override; a consumer SCALAR_MAP entry serves an unregistered output class); the documented escape for the through guard on the mutation (builds without raising)
 Meta.description,metadescription,precedent for the str / Promise / refuse rule help_text follows (rendering point differs: help_text renders at each field build site)
 Meta.nullable_overrides,metanullable_overrides,widens a non-null GeneratedField like any column
 Meta.required_overrides,metarequired_overrides,asserts non-null over a GeneratedField that either null flag makes optional
@@ -25,16 +25,16 @@ DjangoImageType,djangoimagetype,image wrapper; same as DjangoFileType
 Relation handling,relation-handling,forward relation fields get the column help_text via _attach_generated_resolvers (description skip set consumer_authored_fields)
 DjangoConnectionField,djangoconnectionfield,the synthesized connection sibling takes the same help_text
 Input type generation,input-type-generation,the write inputs whose mutation class the through guard refuses and whose fields gain help_text descriptions
-DjangoMutation,djangomutation,model flavor; guard in DjangoMutation._validate_meta over the selected list
+DjangoMutation,djangomutation,model flavor; guard in DjangoMutation._validate_meta over the narrowed list editable_input_fields returns
 DjangoModelFormMutation,djangomodelformmutation,form flavor over a ModelForm; guard in build_form_input_class over effective unless _save_m2m is overridden
 DjangoFormMutation,djangoformmutation,model-less plain form; no through column to inspect
-SerializerMutation,serializermutation,serializer flavor; guard in resolve_serializer_field's model-backed multi arm unless create() / update() is overridden
+SerializerMutation,serializermutation,serializer flavor; guard in the build walk (_walk_serializer_fields and resolve_injected_field_specs) unless the create() / update() the operation reaches is overridden
 Auth mutations,auth-mutations,register is a DjangoMutation and rides the model-flavor guard; RegisterInput.username gains auth.User's help_text
 Soft dependency,soft-dependency,django-choices-field joins as an observation-only soft dependency; dev group pin only; no extra
 Hard dependency,hard-dependency,contrast: never enters [project].dependencies
 require_optional_module,require_optional_module,"deliberately NOT used for django-choices-field (absence is the plain generated path, not an error)"
 Eviction-simulated absence,eviction-simulated-absence,tests/_soft_dependency.py::simulated_absence proves absence changes nothing
-FilterSet,filterset,filters over a GeneratedField unwrap to the output field in filter_for_lookup / filter_for_field; no help_text threading into filter inputs (non-goal)
+FilterSet,filterset,filters over a GeneratedField read its computed column (FilterSet._selected_column / FilterSet.filter_for_lookup / filters/base.py::_model_resolved_field); no help_text threading into filter inputs (non-goal)
 OrderSet,orderset,a generated column is a real column so it orders; no help_text threading (non-goal)
 auto-typed annotations,auto-typed-annotations,an auto field routes through synthesis and gets the help_text
 Schema introspection management command,schema-introspection-management-command,inspect_django_type label gains a GeneratedField row (in-process call_command test)

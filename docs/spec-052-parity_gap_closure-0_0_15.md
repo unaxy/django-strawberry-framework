@@ -12,8 +12,8 @@ This card is a **parity card**: six small, test-pinned items against a named
 they share one charter — every build-side parity delta the `0.1.0` audit could
 not home onto an existing card closes here — not because they share a seam.
 None is a new subsystem; each lands as a predicate, a converter arm, a
-description thread, a soft-dependency reuse, or (for the two already in the
-tree) a verification pass.
+description thread, a soft-dependency reuse, or (for the two built under
+other work) a verification pass.
 
 The six items (items 1–4 are Slices 1–4; Slice 5 verifies items 5 and 6):
 
@@ -23,12 +23,13 @@ The six items (items 1–4 are Slices 1–4; Slice 5 verifies items 5 and 6):
    [`ConfigurationError`][glossary-configurationerror] naming the through model
    and the columns, wherever a generated write would reach `.set()`. Today
    `django_strawberry_framework/mutations/resolvers.py::_assign_m2m` is a plain
-   `.set()`, so every write that sends the relation a non-empty list returns
+   `.set()`, so every write that links a new target returns
    the generic `"__all__"` constraint error of the
    [`FieldError` envelope][glossary-fielderror-envelope]
    (`django_strawberry_framework/utils/errors.py::integrity_error_field_errors`)
    — a schema misdeclaration reported to the client as a data error, whatever
-   the rows hold (an omitted relation or `[]` inserts no through row).
+   the rows hold (an omitted relation, `[]` or a list of already linked
+   targets inserts no through row).
 2. **`GeneratedField` support** ([Decision 3](#decision-3--a-generatedfield-converts-through-its-output_field-and-never-enters-a-write-input)):
    a Django `GeneratedField` converts via its `output_field`, is nullable when
    either it or its `output_field` declares `null`, and stays out of every
@@ -39,14 +40,17 @@ The six items (items 1–4 are Slices 1–4; Slice 5 verifies items 5 and 6):
    The `SCALAR_MAP` walk is keyed on the **output field's** class (MRO
    walked, read live), so a project maps an unsupported output class by
    registering that class, and a `SCALAR_MAP[models.GeneratedField]` entry
-   is never consulted. The unwrap refuses three outputs at type or
-   `FilterSet` creation (a file output; an output class with no `SCALAR_MAP`
+   is never consulted. The unwrap refuses three outputs at type
+   creation, and the filter side refuses the same three through the shared
+   classifier
+   `django_strawberry_framework/types/converters.py::_generated_output_issue`
+   (a file output; an output class with no `SCALAR_MAP`
    ancestor that is no `ArrayField` / `HStoreField`, whose message offers
    `django_strawberry_framework/types/converters.py::generated_output_field #"Add an entry to SCALAR_MAP or exclude this field via"`;
    an `ArrayField` output whose `base_field` declares choices). The
    per-field escapes are exclusion
    ([`Meta.exclude`][glossary-metaexclude]) and, on the type, an
-   annotation-only override
+   annotation-only override or an assigned `strawberry.field`
    (`django_strawberry_framework/types/base.py::_build_annotations #"wins over the auto-synthesized annotation"`
    skips conversion for a consumer-authored name); nullability is
    overridden per field by `Meta.nullable_overrides` /
@@ -218,7 +222,7 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         mutation over the through model) and three raise sites, each over
         the already-narrowed field set: the model flavor in
         `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta`
-        over its `selected` list (auth `register` rides it, being a
+        over the narrowed list its `editable_input_fields` call returns (auth `register` rides it, being a
         `DjangoMutation`); the form flavor in
         `django_strawberry_framework/forms/inputs.py::build_form_input_class`
         over `effective`, skipped when the form class overrides
@@ -431,7 +435,7 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         ([Decision 11](#decision-11--board-rows-cross-card-rows-are-verified-the-cards-own-stale-rows-are-amended)).
   - [ ] Amend in the kanban DB, then re-render, each card row
         [Risks](#risks-and-open-questions) names: `CardItem` 1475, 1476,
-        1477, 1481, 1482, 1483, 1484, 1491, 1492, 1496, 1500, 1501, 1502 and
+        1477, 1481, 1482, 1483, 1484, 1491, 1492, 1496, 1501, 1502 and
         1504 on this card, and the `CardReference` note on each side of the
         `052` / `055` dependency edge (129 on this card, 146 on card `055`);
         append to card `055` the row flagging the SDL-visible `help_text`
@@ -455,13 +459,15 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
 
 The beta line is defined as feature parity with both upstreams. After the
 `0.1.0` parity audit homed every other delta onto an existing card, six
-build-side gaps remained with no home: two declarations that fail as written
-(`through=` with required extras fails every write that sends the relation a
-non-empty list, `GeneratedField` fails type creation), one
+build-side gaps remained with no home: two declarations
+(`through=` with required extras, which fails every write that links a new
+target, and `GeneratedField`, which Slice 2 converts through its
+`output_field`), one
 whole-schema SDL regression (`help_text`), one duplicate-enum surprise
 (`choices_enum`), one mixed error wire format no test could see (`FieldError`
-keying), and rejections that read as bugs (`PAGINATION_INVALID`). Two of the
-six have since been built under other work; the other four are each a few
+keying), and rejections that read as bugs (`PAGINATION_INVALID`). Items 5
+and 6 are built under other work and item 2 by
+this card's Slice 2; items 1, 3 and 4 are open, each a few
 dozen lines in one or two seams. Closing them is what makes the parity claim
 on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
 
@@ -527,8 +533,9 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   django-filter's `FILTER_DEFAULTS` walk has no `GeneratedField` row. The
   package reads the column it computes
   (`django_strawberry_framework/utils/relations.py::generated_column`,
-  refused or admitted by
-  `django_strawberry_framework/types/converters.py::generated_output_field`)
+  refused or admitted through
+  `django_strawberry_framework/types/converters.py::_generated_output_issue`
+  where a type converts it or a filter reads it)
   wherever it classifies the column: the scalar route, the filter selection
   and request-time guards, the array helpers and the keyset cursor reads.
   Every write flavor drops it (the `editable=False` branch of
@@ -813,8 +820,8 @@ called un-narrowed by
 each over the already-narrowed set:
 
 - model flavor: `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta`,
-  over the `selected` list it already computes at class creation for create
-  and update operations — so `Meta.exclude` / `Meta.fields` on the mutation
+  over the narrowed list its `editable_input_fields` call returns at class
+  creation for create and update operations — so `Meta.exclude` / `Meta.fields` on the mutation
   is the documented escape, and the message names the mutation class. Auth
   `register` is a `DjangoMutation` and rides the same check.
 - form flavor: `django_strawberry_framework/forms/inputs.py::build_form_input_class`,
@@ -890,8 +897,7 @@ on rows already stored. That collision is data-dependent and stays the
   schema is a configuration error, not a client error;
   [`ConfigurationError`][glossary-configurationerror] at declaration is the
   package's fail-loud doctrine, and the envelope must not carry a failure
-  every write sending the relation a non-empty list would hit, whatever the
-  rows hold.
+  every write that links a new target would hit, whatever the rows hold.
 - *Accept a per-row `through_defaults` input* (🍓's `update_m2m` shape) —
   homed as a refusal on card `073`: it makes a relation argument responsible
   for rows in a third table and contradicts the replace-only many-to-many
@@ -955,8 +961,10 @@ and the target-less GlobalID filter's lookup test
 (`django_strawberry_framework/filters/base.py::_unresolved_target_node_id`).
 A registration on the `GeneratedField` class or instance reaches neither
 those reads nor Django's query: a generated leaf naming it is upstream's
-`FieldLookupError` when the set is defined, and a declared filter naming it is
-refused at execution as Django refuses `Model.objects.filter(...)` with it.
+`FieldLookupError` when the set is defined, and a declared filter naming it that
+runs a shipped `filter` is a `ConfigurationError` when its set publishes
+(`django_strawberry_framework/filters/base.py::refuse_unresolvable_lookup`); a
+consumer `filter` or `method=` is not judged there.
 `django_strawberry_framework/types/converters.py::scalar_route` routes a
 `GeneratedField` **first**, as that column — so an `ArrayField` output takes
 the array arm, an `HStoreField` output the hstore arm, and any other output
@@ -998,8 +1006,10 @@ own, because Django forces or bypasses them:
   expression can compute `""`, an integer one cannot.
 
 `django_strawberry_framework/types/converters.py::generated_output_field`,
-the conversion unwrap every type-side and filter-side read goes through,
-owns three refusals, each a `ConfigurationError` at type or `FilterSet`
+the type side's conversion unwrap, owns three refusals (the filter side asks
+the same classifier,
+`django_strawberry_framework/types/converters.py::_generated_output_issue`,
+and raises its own message), each a `ConfigurationError` at type
 creation labelled with the **outer** field (the computed column is bound
 under its model and name, so
 `django_strawberry_framework/types/converters.py::_field_label` of the
@@ -1007,7 +1017,7 @@ column reads `Model.<generated field>`, where the raw `output_field` would
 read `<unbound>.None`): a `FileField` /
 `ImageField` output (the file
 wrappers resolve storage-backed values and a database expression has none;
-the refusal sits in the unwrap so the filter side cannot publish `String`
+the filter side asks the same classifier, so it cannot publish `String`
 for it, and `Meta.filesystem_path_fields` therefore never sees a generated
 column — its validator's non-file refusal would name it too); an output
 class with no `SCALAR_MAP` ancestor; and an `ArrayField` output whose
@@ -1015,7 +1025,14 @@ class with no `SCALAR_MAP` ancestor; and an `ArrayField` output whose
 included, are a detail Django never validates or reads for the generated
 column, and outer choices on an array are refused by `convert_scalar`
 already, so a generated array has no enum). The refusals are re-read on
-every call, so a `SCALAR_MAP` entry registered later is seen. The order side needs nothing (a generated column is a real column).
+every call, so a `SCALAR_MAP` entry registered later is seen. The filter side
+reads `django_strawberry_framework/utils/relations.py::generated_column` directly
+and refuses the same three outputs in its own words, labelled with the outer field too:
+`django_strawberry_framework/filters/sets.py::FilterSet.filter_for_lookup` for a
+`Meta.fields` leaf when the set is defined, and
+`django_strawberry_framework/filters/inputs.py::_refuse_generated_filter_output`
+for a declared filter when its input is built. Both sides classify the output through
+`django_strawberry_framework/types/converters.py::_generated_output_issue`. The order side needs nothing (a generated column is a real column).
 `django_strawberry_framework/management/commands/inspect_django_type.py::_scalar_route_label`
 renders `GeneratedField -> <label of the output route>`.
 
@@ -1141,8 +1158,8 @@ subclass, read as plain text through
 `django_strawberry_framework/utils/introspection.py::text`) is kept; a lazy
 translation `Promise` is rendered by `str()` at the site that builds the
 field object, in the active language of the `finalize_django_types` call
-that builds it (graphql-core's `GraphQLField` refuses a non-`str`
-description, so nothing lazy may reach Strawberry); a truthy non-text value
+that builds it (a GraphQL schema description is a plain string, and graphql-core's
+`GraphQLField` stores what it is given unchecked, so nothing lazy may reach Strawberry); a truthy non-text value
 is a `ConfigurationError` naming the column. The refusal fires at class
 creation: `DjangoType.__init_subclass__` in
 `django_strawberry_framework/types/base.py` runs the accessor over every
@@ -1226,7 +1243,8 @@ Strawberry metadata, not a type change.
 
 - *Keep the `Promise` lazy until Phase 3, like `Meta.description`* — the
   field objects are built in Phase 2, 2.5 and at bind, and graphql-core
-  refuses a non-`str` description; rendering at each build site is the only
+  stores a description unchecked, so introspection would render a lazy one in
+  each reader's language; rendering at each build site is the only
   point that exists.
 - *A new `DjangoTypeDefinition` slot carrying per-field descriptions* —
   one more thing the finalizer and the inspection command must agree on,
@@ -1401,9 +1419,8 @@ mismatch; the dependency edge's note is one (its file-overlap claim is
 false; [Risks](#risks-and-open-questions)).
 
 This spec also departs from the card's own text in named places (the guard's
-raise point and its live proof, the `GeneratedField` seam, nullability rule
-and escapes, the `help_text` scope, the `choices_enum` refusals, the
-"cannot work around" framing of the why-it-matters row, the files-touched
+raise point and its live proof, the `GeneratedField` seam and nullability
+rule, the `help_text` scope, the `choices_enum` refusals, the files-touched
 rows, the sequencing notes, the spec path). Each departure is a scheduled
 amendment of a named `CardItem` or `CardReference`, listed with its reason
 in [Risks](#risks-and-open-questions) and owed by Slice 5 and the DoD; none
@@ -1427,14 +1444,16 @@ exports.
 Parameterize-don't-average obligations:
 
 - Slice 1: the three flavors share the formatter and the predicate; what
-  differs (how the column is found — the mutation's `selected` list, the
+  differs (how the column is found — the mutation's narrowed `editable_input_fields` result, the
   `ModelForm`'s `effective` set, the serializer field's `source`; which
   override exempts it — none, `_save_m2m`, `create` / `update`) stays at
   each call site.
-- Slice 2: the scalar route, the scalar-map walk, the filter selection and
-  the request-time filter reads read one conversion unwrap
-  (`generated_output_field`) over one computed column (`generated_column`,
-  which the array helpers and the keyset reads take directly); the label rule
+- Slice 2: the scalar route, the scalar-map walk and blank admission read
+  one conversion unwrap (`generated_output_field`) over one computed column
+  (`generated_column`, which the filter selection, the request-time filter
+  reads, the array helpers and the keyset reads take directly); the unwrap
+  and the filter side share one output classifier
+  (`_generated_output_issue`); the label rule
   (outer field) is part of the column.
 - Slice 3: the scalar / relation / file / connection attachers and the three
   input builders read one `help_text` accessor; the sites differ only in
@@ -1454,9 +1473,12 @@ the through-guard message formatter (one home, three callers), the
 attachers, the Phase-2.5 sibling and all three input builders), the
 `GeneratedField` computed column (`utils/relations.py::generated_column`) and
 its conversion unwrap (`types/converters.py::generated_output_field`, read by
-`scalar_route`, `convert_scalar`, `_scalar_map_entry`,
-`_column_admits_empty_string`, `filters/sets.py` and `filters/base.py`,
-never re-spelled), and the consumer-enum member-name
+`scalar_route`, `convert_scalar`, `_registered_scalar_entry`,
+`_scalar_map_entry`, `_column_admits_empty_string` and
+`management/commands/inspect_django_type.py::_scalar_route_label`;
+`filters/sets.py` and `filters/base.py` read `generated_column` directly, and
+`filters/sets.py` and `filters/inputs.py` ask the shared refusal classifier
+`types/converters.py::_generated_output_issue`; never re-spelled), and the consumer-enum member-name
 validator. Existing owners that must not be duplicated:
 `django_strawberry_framework/utils/relations.py::m2m_through_link_fields`
 (the link-field resolution), `django_strawberry_framework/utils/imports.py::loaded_attr`
@@ -1468,7 +1490,7 @@ validator. Existing owners that must not be duplicated:
 ## Edge cases and constraints
 
 - **A relation the mutation narrows away** — the model flavor's guard runs
-  over `selected`, so `Meta.exclude = ["related_terms"]` builds without
+  over the narrowed `editable_input_fields` result, so `Meta.exclude = ["related_terms"]` builds without
   raising, and a `Meta.fields` list that omits it never consults the through
   model.
 - **Timestamped throughs** — `auto_now` / `auto_now_add` columns are filled
@@ -1491,8 +1513,8 @@ validator. Existing owners that must not be duplicated:
   ([Decision 2](#decision-2--the-through-guard-is-a-write-side-predicate-raised-before-any-request)).
 - **A consumer field whose own `pre_save` fills it** — not recognized (only
   the `auto_now` family is); the guard lists it, and a `default=` clears it.
-- **Symmetrical self-referential through** (Django no longer restricts
-  symmetrical intermediate models; verified on the installed Django 6.1.2)
+- **Symmetrical self-referential through** (Django does not restrict
+  symmetrical intermediate models)
   — a required extra on it is
   refused like any other; `.set()` would insert both directions without it.
 - **`through_fields` with a third foreign key to the same model** —
@@ -1516,8 +1538,10 @@ validator. Existing owners that must not be duplicated:
   never for an integer one, despite Django's forced `blank=True`.
 - **`GeneratedField` with a file / image `output_field`, an unsupported
   output class, or an `ArrayField` output whose `base_field` has choices** —
-  refused at type creation, labelled with the outer field; the refusal is in
-  the shared unwrap, so the filter side refuses it too.
+  refused at type creation, labelled with the outer field; the filter side
+  asks the same classifier
+  (`django_strawberry_framework/types/converters.py::_generated_output_issue`)
+  and refuses it too.
 - **Two `GeneratedField`s of different output types in one `FilterSet` with
   `"__all__"`** — each gets its own output class's lookups.
 - **A lookup or transform registered on a `GeneratedField`'s `output_field`
@@ -1526,7 +1550,9 @@ validator. Existing owners that must not be duplicated:
   `String`, and a target-less GlobalID filter codes its node id through the
   column; one registered only on the `GeneratedField` is upstream's
   `FieldLookupError` for a generated leaf when the set is defined, and a
-  declared filter naming it builds and is refused at execution by Django.
+  declared filter naming it that runs a shipped `filter` is refused with
+  `ConfigurationError` when its set publishes
+  (`django_strawberry_framework/filters/base.py::refuse_unresolvable_lookup`).
 - **A mutation payload read after an update of a generated column's source**
   — carries the recomputed value whether the backend refreshed it through
   `RETURNING` or deferred it.
@@ -1585,7 +1611,7 @@ validator. Existing owners that must not be duplicated:
   and rebases onto what `055` has landed (collisions in
   [Risks](#risks-and-open-questions)).
 - **ASCII-only in `.py`**; trailing-comma layout; ruff format + check after
-  every edit (maintainer-invoked gates only); symbol-qualified doc references
+  every edit; symbol-qualified doc references
   re-swept for every renamed symbol.
 
 ## Test plan
@@ -1698,7 +1724,7 @@ schema cannot express or an import-time refusal the live schema cannot load.
   and `scripts/check_citations.py --substrings`; `import_spec_terms --check`
   is green after the CSV append.
 - **Gate**: full suite green under `fail_under = 100` at every slice
-  boundary, run only at maintainer-invoked gates per `AGENTS.md`.
+  boundary, run only in GitHub Actions per `AGENTS.md`.
 
 ## Doc updates
 
@@ -1717,7 +1743,8 @@ schema cannot express or an import-time refusal the live schema cannot load.
   override opts out; GLOSSARY row.
 - Slice 4: `docs/README.md` `## Installation` gains a sentence that a
   `django-choices-field` column's `choices_enum` is reused when the consumer
-  declares one (the section has no soft-dependency list to extend);
+  declares one (outside the section's list of four optional
+  packages, each of which enables one feature);
   `START.md`'s "Soft deps" line gains `django-choices-field` (observation
   only, no guard); the GLOSSARY "Soft dependency" body gains the
   observation-only variant (`loaded_attr`, no `require_*` guard, no install
@@ -1735,7 +1762,7 @@ schema cannot express or an import-time refusal the live schema cannot load.
 - **Card rows the spec departs from — scheduled amendments.** Slice 5 amends
   each of these rows in the kanban DB (on card `052` unless marked), then
   re-renders, and corrects the `spec-055` sentence listed last. Preferred
-  answer: amend all fourteen `CardItem` rows and both `CardReference` notes
+  answer: amend all thirteen `CardItem` rows and both `CardReference` notes
   at wrap, each to the wording this spec ships. Fallback: if a row's text moved concurrently,
   amend the current text to the same facts and record the re-read in the
   wrap commit; the fallback is never "leave the prose and let the spec carry
@@ -1748,10 +1775,8 @@ schema cannot express or an import-time refusal the live schema cannot load.
   - 1476 (scope): "resolve type and nullability from the field's
     `output_field` in `convert_field_output`" → type from the
     `output_field` through `scalar_route` (seam relocated so filters agree),
-    nullability `GeneratedField.null or output_field.null`; "`Meta.exclude`
-    is the only escape" is false today → the escapes are exclusion, an
-    annotation-only override, or a consumer `SCALAR_MAP` entry (the raise
-    text itself offers the last).
+    nullability `GeneratedField.null or output_field.null`; the escapes row
+    adds, for an unregistered output class, a consumer `SCALAR_MAP` entry.
   - 1477 (scope): the description also lands on the model and form input
     fields (accepted widening) and a truthy non-text `help_text` is refused.
   - 1481 (DoD): "fails at type creation" and "live coverage proves the
@@ -1768,7 +1793,7 @@ schema cannot express or an import-time refusal the live schema cannot load.
     unpublishable member names) — accepted widening against 🍓.
   - 1491 and 1492 (files_touched): 1492 names `mutations/resolvers.py`,
     which no slice changes (the guard fires before `_assign_m2m` is ever
-    reached), and omit most of what the four open slices change. Amend to
+    reached), and omit most of what Slices 1 to 4 change. Amend to
     `utils/relations.py`, `mutations/sets.py`, `forms/inputs.py`,
     `rest_framework/inputs.py` (Slice 1); `utils/relations.py`,
     `types/converters.py`, `filters/sets.py`, `filters/base.py`,
@@ -1783,13 +1808,6 @@ schema cannot express or an import-time refusal the live schema cannot load.
     `output_field`" is right for 🍓 (its `field_to_check` hands
     `is_optional` the `output_field`) but not for this package, which also
     honors the `GeneratedField`'s own `null` (the either-flag rule).
-  - 1500 (why_it_matters): "two type-creation failures a migrant cannot
-    work around (`through=`, `GeneratedField`)" → the `through=` failure is
-    request-time (the `"__all__"` leaf on a write that sends the relation a
-    non-empty list; excluding the relation from the mutation avoids it),
-    and a `GeneratedField` has three escapes (exclusion, an annotation-only
-    override, a `SCALAR_MAP` entry); restate as two declarations that fail
-    as written.
   - 1501 (dependencies_note): "card `055`'s four-DRY-axes file list covers …
     every file this card touches except `types/converters.py`" is false:
     beyond `types/converters.py`, this card touches
@@ -1811,8 +1829,8 @@ schema cannot express or an import-time refusal the live schema cannot load.
     "`052` touches every file in this card's WP list except
     `types/converters.py`" is quantified over card `055`'s list and false
     both ways (`types/converters.py` is not on that list and is the file
-    this card changes most; most of the list, such as `orders/sets.py`,
-    `sets_mixins.py`, `keyset.py`, `optimizer/*` and `types/relay.py`, this
+    this card changes most; much of the list, such as `orders/sets.py`,
+    `sets_mixins.py` and `types/relay.py`, this
     card never touches), and its "so it cannot precede them" reads as
     whole-card where its own Risks entry gates only Slice 5 on this card
     (card `053` alone holds all of card `055`'s slices, per `CardItem`
@@ -1831,13 +1849,12 @@ schema cannot express or an import-time refusal the live schema cannot load.
   gates only its Slice 5 on this card, and its Status shows C13, B3, C11
   and D1–D3 already landed on shared seams. Preferred answer: each slice of this card rebases
   onto whatever `055` has landed when it starts; the later of two colliding
-  items carries the other's change: whatever B5 folds into
-  `_attach_generated_resolvers` (055 Slice 2) must carry the `description=`
-  parameter both attachers gain (this card's Slice 3) if they are among
-  what it folds, or this card threads it through the fold if the fold
-  lands first; C10's column-conversion sharing (055 Slice 3) and the
-  description kwargs in `build_mutation_input` / `forms/inputs.py` (this
-  card's Slice 3) likewise; C8's `iter_relation_path` in
+  items carries the other's change: B5's one attacher,
+  `types/resolvers.py::_attach_generated_resolvers` (055 Slice 2), is in the
+  tree, so this card's Slice 3 adds the `description=` parameter to it; C10's
+  column-conversion sharing (055 Slice 3) and the description kwargs in
+  `build_mutation_input` / `forms/inputs.py` (this card's Slice 3) collide,
+  so whichever lands second carries the other; C8's `iter_relation_path` in
   `utils/relations.py` (055 Slice 3) shares a module with
   `required_through_columns` (this card's Slice 1) but no function;
   `spec-055` Decision 11's file-overlap clause is corrected in Slice 5
@@ -1951,7 +1968,7 @@ schema cannot express or an import-time refusal the live schema cannot load.
 - [ ] Items 5 and 6 verified against the tree: the key-map matrix, its three
       live rows and the `PAGINATION_INVALID` pin all pass.
 - [ ] `CardItem` 1475, 1476, 1477, 1481, 1482, 1483, 1484, 1491, 1492,
-      1496, 1500, 1501, 1502 and 1504 and `CardReference` 129 and 146
+      1496, 1501, 1502 and 1504 and `CardReference` 129 and 146
       amended in the kanban DB to the shipped wording and re-rendered; card
       `055` carries the row flagging the SDL-visible `help_text` change;
       `spec-055` Decision 11's file-overlap clause and "cannot precede them"

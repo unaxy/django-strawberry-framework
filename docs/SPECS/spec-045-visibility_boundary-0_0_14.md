@@ -447,7 +447,7 @@ post-sidecar result seal.
 
 ## Test plan
 
-The seal / row-survival matrix (maintainer-invoked gates only, per `AGENTS.md`):
+The seal / row-survival matrix (run in full only in GitHub Actions, per `AGENTS.md`):
 
 - [`tests/utils/test_querysets.py`][queryset-tests] — the shared seal suite:
   shape defects, the clone's class and state, pending related-manager filters,

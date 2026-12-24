@@ -26,7 +26,7 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 - [`Meta.primary`][glossary-metaprimary] — the multi-`DjangoType`-per-model design whose [`TypeRegistry`][registry-typeregistry] keying convention this subsystem respects per [Decision 9](#decision-9--input-class-namespace-vs-typeregistry-and-lifecycle).
 - [`ConfigurationError`][glossary-configurationerror] — raised at type-creation, finalization and apply time for a non-`OrderSet` `Meta.orderset_class`, unresolvable `RelatedOrder` targets, invalid order paths, a `RelatedOrder` whose `field_name` is not a path of relations or whose target is bound to a type its hop cannot scope by, owner-model mismatches, multi-owner conflicts, and orphan helper references — see [Error shapes](#error-shapes).
 - [`AggregateSet`][glossary-aggregateset] / [`get_child_queryset`][glossary-get_child_queryset] — planned Layer-3 sidecars that will reuse the architecture; [`apply_cascade_permissions`][glossary-apply_cascade_permissions] — the shipped cascade helper a `get_queryset` hook can call.
-- [`FieldSet`][glossary-fieldset] / [`Meta.fields_class`][glossary-metafields_class] — planned Layer-3 sidecar; orthogonal to ordering (field selection vs ordering).
+- [`FieldSet`][glossary-fieldset] / [`Meta.fields_class`][glossary-metafields_class] — planned Layer-3 sidecar; orthogonal to ordering (field-level behavior vs ordering).
 
 Foundational invariants and cross-cutting surfaces — all defined in [`docs/GLOSSARY.md`][glossary]:
 
@@ -907,7 +907,7 @@ Resolvers call `apply_sync` on ordersets no type is wired to, and one wired orde
 ## Out of scope (explicitly tracked elsewhere)
 
 - **Aggregation** ([`AggregateSet`][glossary-aggregateset], [`RelatedAggregate`][glossary-relatedaggregate], [`Meta.aggregate_class`][glossary-metaaggregate_class], [`get_child_queryset`][glossary-get_child_queryset]) — planned Layer-3 sidecar reusing Layers 1–4 of the pipeline.
-- **Field selection** ([`FieldSet`][glossary-fieldset], [`Meta.fields_class`][glossary-metafields_class]) — planned; orthogonal to ordering (field selection gates result shape, ordering arranges result order).
+- **Field-level behavior** ([`FieldSet`][glossary-fieldset], [`Meta.fields_class`][glossary-metafields_class]) — planned; orthogonal to ordering (field-level gates and overrides decide whether a field resolves and what it returns, ordering arranges result order).
 - **Search fields** ([`Meta.search_fields`][glossary-metasearch_fields]) — planned; refuses the filter subsystem's `LOOKUP_PREFIXES` prefixes (spec-062 Decision 5).
 - **Permissions cascade** ([`apply_cascade_permissions`][glossary-apply_cascade_permissions], [Per-field permission hooks][glossary-per-field-permission-hooks]) — their own cards; the cascade composes with the `check_*_permission` gates through `get_queryset` per [Decision 8](#decision-8--cooperation-with-filtering-get_queryset-and-the-optimizer).
 - **`DjangoConnectionField`** ([`DjangoConnectionField`][glossary-djangoconnectionfield]), **`DjangoNodeField`** ([`DjangoNodeField`][glossary-djangonodefield]), **`DjangoConnection`** ([`DjangoConnection`][glossary-djangoconnection]) and [Connection-aware optimizer planning][glossary-connection-aware-optimizer-planning] — their own specs; the connection field consumes this subsystem's factory output for its `orderBy:` argument.

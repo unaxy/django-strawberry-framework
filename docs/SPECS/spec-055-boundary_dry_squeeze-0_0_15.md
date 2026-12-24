@@ -61,16 +61,23 @@ convert/normalize pair walks one kind table through
 `resolve_effective_fields`), C12 (no underscore alias re-exports in
 `optimizer/`), B1 (as `ActiveInputPermissionMixin` +
 `SetInputTraversal`), B3 (`relation_id_scalar`, `name_set_input_type_name`),
-B4's `open_write_pipeline`, B5's `require_subclass` /
+B2's metaclass merge (`write_mixins.py::DjangoMutationMetaclass`) and
+logic-operator flatten (`filters/inputs.py::LogicOperatorDescriptor`),
+B4's `open_write_pipeline`, substituted-row helper
+(`utils/write_transaction.py::reject_substituted_row`), pre_save guard
+(`utils/write_transaction.py::make_cross_alias_save_guard`) and resolver
+entries (`mutations/resolvers.py::make_resolver_entry`), B5's `require_subclass` /
 the `(name, depth)`-keyed fragment visit in
 `optimizer/extension.py::_walk_cache_relevant_vars` / the sidecar gate in
-`_validate_meta`, and D1–D3.
+`_validate_meta` / the schema-config accessor
+(`utils/typing.py::schema_config_from_info`) / the Relay-Node gate
+(`types/base.py::_require_relay_shape`) /
+`types/resolvers.py::_attach_generated_resolvers`, and D1–D3.
 Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
 extras block), `PermissionClassesMixin`, `coerce_pks`,
-`strawberry_schema_config`, `validate_relay_page_bound`,
+`validate_relay_page_bound`,
 `keyset_context_for`, `slot_child_selections`, `iter_relation_path`,
-`install_input_namespace`, `_graphql_surface_names`, `_relay_node_gate`,
-and `_attach_generated_resolvers`. Slice 1 A0's re-baseline covers the
+`install_input_namespace`, and `_graphql_surface_names`. Slice 1 A0's re-baseline covers the
 checklist itself, not only the line totals.
 Five slices: Slice 1 (**boundary hardening**: optimizer surface promotion,
 `import-linter` contracts wired into CI/pre-commit, packaging extras),
@@ -138,8 +145,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   [Live-first coverage mandate][glossary-live-first-coverage-mandate] — the
   release and test disciplines Slice 5 and the test plan follow.
 - [Cookbook parity][glossary-cookbook-parity] — the constraint that decides
-  whether dead query-side delegates may be deleted or must be kept as
-  documented surface ([Risks](#risks-and-open-questions)).
+  whether a query-side delegate with no package-internal caller may be
+  deleted or must be kept as documented surface; none exists
+  ([Risks](#risks-and-open-questions)).
 
 ## Slice checklist
 
@@ -158,11 +166,13 @@ independently verifiable; the weight is breadth, not depth.
   - [ ] **A2 first** (it makes A1's contracts satisfiable): promote the
         optimizer's inward-facing API. `optimizer/__init__.py` re-exports the
         deliberate cross-boundary surface (the `_context` names consumed by
-        `types/resolvers.py`; the `extension` symbols consumed by
-        `mutations/resolvers.py` and `connection.py`; `plans.resolver_key`
-        / `plans.runtime_path_from_info`; the `nested_planner` / `plans` /
-        `selections` symbols `connection.py` consumes; the `predicates`
-        symbols `filters/sets.py` consumes; `FieldMeta`; `OptimizerHint`)
+        `types/resolvers.py` and `connection.py`; the `extension` symbols
+        consumed by `mutations/resolvers.py` and `connection.py`;
+        `plans.resolver_key` / `plans.runtime_path_from_info`; the `plans` /
+        `selections` symbols `connection.py` consumes;
+        `plans.has_random_term`, which `list_field.py` consumes; the
+        `predicates` symbols `filters/sets.py`, `filters/base.py` and
+        `orders/sets.py` consume; `FieldMeta`; `OptimizerHint`)
         with a docstring naming it the package-internal contract. Retarget
         the consumer files; no behavior change.
   - [ ] **A1**: add `import-linter` to `[dependency-groups].dev`; configure
@@ -177,8 +187,8 @@ independently verifiable; the weight is breadth, not depth.
 - [ ] **Slice 2 — Mechanical DRY batch (WP-B, ~450–550 lines)**
   - [ ] B1 query-side delegate absorption (built as
         `ActiveInputPermissionMixin` in `sets_mixins.py` + the
-        `SetInputTraversal` descriptor in `utils/input_values.py`; dead-delegate
-        deletion pending the cookbook-parity check in
+        `SetInputTraversal` descriptor in `utils/input_values.py`; no
+        dead delegate is left to delete, see
         [Risks](#risks-and-open-questions)).
   - [ ] B2 write-side sets (`PermissionClassesMixin`, metaclass merge,
         and/or/not flatten).
@@ -187,10 +197,10 @@ independently verifiable; the weight is breadth, not depth.
   - [ ] B4 resolvers micro batch (`coerce_pks`, substituted-row helper,
         `open_write_pipeline`, shared pre_save cross-alias guard, kwargs
         resolver entries).
-  - [ ] B5 root/optimizer/types small batch (`strawberry_schema_config`,
+  - [ ] B5 root/optimizer/types small batch (`schema_config_from_info`,
         `validate_relay_page_bound`, `keyset_context_for`, the `(name, depth)`-keyed fragment visit in
         `optimizer/extension.py::_walk_cache_relevant_vars`,
-        `_graphql_surface_names`, `_relay_node_gate`, the sidecar gate in `_validate_meta`,
+        `_graphql_surface_names`, `_require_relay_shape`, the sidecar gate in `_validate_meta`,
         `_attach_generated_resolvers`, relay node-default routing,
         `require_subclass`).
 - [ ] **Slice 3 — Structural DRY batch (WP-C, ~500–600 lines)**
@@ -257,15 +267,19 @@ duplication that makes every cross-cutting change cost more than it should.
 
 - The optimizer imports `registry`, `keyset`, `exceptions`,
   `extensions/operation_state.py` (the per-operation binding base its
-  extension derives from), and nine `utils` modules (`conf` only via
-  function-local deferred imports in `nested_fetch.py` /
-  `single_parent_fetch.py`; `types/` only under `TYPE_CHECKING` plus one
-  function-local import of `types/definition.py::_class_has_custom_id_resolver`
-  in `walker.py`); in the other direction `types/resolvers.py` imports the
-  private `_context` module, `mutations/resolvers.py` and `connection.py`
-  import optimizer internals through `extension` (and `connection.py` also
-  `nested_planner` / `plans` / `selections`), and `filters/sets.py` imports
-  `predicates`. No mechanical check guards any of this.
+  extension derives from), ten `utils` modules, `conf` (in
+  `nested_fetch.py`, `single_parent_fetch.py` and `nested_planner.py`) and
+  `types/` (`walker.py` imports
+  `types/definition.py::_class_has_custom_id_resolver` and
+  `types/relay.py::implements_relay_node`; `extension.py` imports
+  `types/definition.py::DjangoTypeDefinition`), all at module level;
+  `walker.py` also imports `relay.py::_node_id_slot` function-locally; in the other direction `types/resolvers.py` and `connection.py`
+  import the private `_context` module, `mutations/resolvers.py` and
+  `connection.py` import optimizer internals through `extension`,
+  `connection.py`, `types/resolvers.py` and `list_field.py` import `plans`,
+  `connection.py` imports `selections`, `types/base.py` imports `field_meta`
+  and `hints`, and `filters/sets.py`, `filters/base.py` and `orders/sets.py`
+  import `predicates`. No mechanical check guards any of this.
 - Soft dependencies (DRF, channels, cryptography, debug-toolbar) are guarded
   at runtime by `require_optional_module` but not advertised as pip extras.
 - Prior DRY work already landed the big shared spines: the write pipeline
@@ -274,9 +288,10 @@ duplication that makes every cross-cutting change cost more than it should.
   selection-walking home (`optimizer/selections.py`). The 32 candidates in
   this spec are what four fresh audits found still duplicated **after** those
   passes — plus the audits' verified-and-rejected ledger.
-- The per-file DRY review cycle (workflow `docs/dry/DRY.md`, one
-  `docs/dry/dry-<ver>.md` record per release) is independent: it reviews one
-  file at a time; this card is the cross-file strategic pass. Neither blocks
+- The recurring DRY review cycle (workflow `docs/dry/DRY.md`, records under
+  `docs/dry/`) is independent: it reviews one responsibility family at a
+  time across the whole package; this card is the strategic pass over the
+  four audited axes. Neither blocks
   the other.
 - Card `DONE-044-0.0.14`
   ([`DjangoDebugExtension`][glossary-djangodebugextension]) shipped in the
@@ -369,12 +384,13 @@ and — via
 `utils/querysets.py` — the mutation write pipeline
 (`utils/write_transaction.py`); (b) the optimizer's input contract IS the
 type system (`optimizer/walker.py` plans via `registry.get_definition`,
-which returns `types/definition.py::DjangoTypeDefinition` objects only
-[`finalize_django_types`][glossary-finalize_django_types]-built types
-produce), so no external consumer could feed it; (c) reverse coupling is
-wide and partly private (`types/resolvers.py` imports `optimizer._context`;
-`mutations/resolvers.py` and `connection.py` import `optimizer.extension`,
-and `connection.py` also `nested_planner`, `plans`, `selections` internals);
+which returns the `types/definition.py::DjangoTypeDefinition` objects
+collected when a [`DjangoType`][glossary-djangotype] class is
+created), so no external consumer could feed it; (c) reverse coupling is
+wide and partly private (`types/resolvers.py` and `connection.py` import
+`optimizer._context`; `mutations/resolvers.py` and `connection.py` import
+`optimizer.extension`, and `connection.py` also `plans` and `selections`
+internals);
 (d) ecosystem precedent
 is uniformly against it — strawberry-django's optimizer was absorbed FROM a
 separate package (strawberry-django-plus, 2023, ~8x perf gain credited to
@@ -409,11 +425,15 @@ Contracts (initial set):
    `types`, `mutations`, `forms`, `filters`, `orders`, `rest_framework`,
    `connection`, `auth`, `extensions`, `middleware`, `testing`. (Allowed by
    omission: `registry`, `keyset`, `exceptions`, `conf`, `utils`, the root
-   logger.) Two existing edges collide with this list and must be
-   sanctioned or removed before the contract is green:
-   `optimizer/extension.py`'s module-level import of
-   `extensions/operation_state.py`, and `optimizer/walker.py`'s
-   function-local import of `types/definition.py::_class_has_custom_id_resolver`.
+   logger.) Five existing module-level edges collide with this list and must be
+   sanctioned or removed before the contract is green: the imports of
+   `extensions/operation_state.py` in `optimizer/extension.py` and
+   `optimizer/_context.py`, `optimizer/extension.py`'s import of
+   `types/definition.py::DjangoTypeDefinition`, and `optimizer/walker.py`'s
+   imports of `types/definition.py::_class_has_custom_id_resolver` and
+   `types/relay.py::implements_relay_node`. `optimizer/walker.py` also
+   imports `relay.py::_node_id_slot` function-locally; the root `relay`
+   module is on neither list.
 2. **Private-module protection** (`forbidden`): no module outside
    `django_strawberry_framework.optimizer` imports
    `django_strawberry_framework.optimizer._context` (generalize to
@@ -432,26 +452,27 @@ Contracts (initial set):
 4. **`utils` independence** (`forbidden`): `django_strawberry_framework.utils`
    imports no feature subpackage (`exceptions`, the root `resource_policy`
    module — `utils/connections.py` imports `effective_bound` /
-   `policy_from_info` at module level — and stdlib/Django only), with
+   `policy_from_info` at module level — the root `conf` and `registry` modules, also imported at module level,
+   and stdlib/Django only), with
    exactly two sanctioned function-local deferred imports whitelisted via
-   the
-   contract's `ignore_imports` — both exist to break real import cycles, not
-   as boundary leaks:
-   (i) `utils/querysets.py::related_visibility_queryset` does
-   `from ..registry import registry` (deferred because `registry` imports
-   `utils` at module load);
-   (ii) `utils/write_values.py::type_check_relation_id` does
-   `from ..relay import GlobalIDDecode, decode_model_global_id` inside the
-   Relay-target branch (deferred because `relay` imports `utils.querysets`
-   at module level — cycle documented at the call site).
+   the contract's `ignore_imports` — both import the root `relay` module and
+   exist to break a real import cycle, not as boundary leaks (`relay` imports
+   `utils.querysets` at module level; the cycle is documented at
+   `utils/write_values.py::type_check_relation_id`):
+   (i) `utils/write_values.py::type_check_relation_id`, inside the
+   Relay-target branch;
+   (ii) `utils/write_values.py::decode_visible_relation_ids`.
+   One existing module-level edge collides with the contract and must be
+   sanctioned or removed before it is green: `utils/permissions.py`'s import
+   of `types/definition.py::DjangoTypeDefinition`.
    `FieldError` / `NON_FIELD_ERROR_KEY` are defined in `utils/errors.py`
    itself (`FieldError` re-exported by the `mutations` package and the package
    root), so the shared error
    constructors import nothing from `mutations`.
    TYPE_CHECKING-only upward imports (`utils/write_transaction.py` ->
-   `mutations`;
-   `utils/input_values.py`, `utils/querysets.py` -> `filters` / `orders`;
-   `utils/querysets.py`, `utils/inputs.py` -> `types`; `utils/inputs.py`,
+   `write_mixins`; `utils/querysets.py` -> `filters` / `orders`;
+   `utils/querysets.py`, `utils/inputs.py`, `utils/permissions.py`,
+   `utils/write_values.py` -> `types`; `utils/inputs.py`,
    `utils/permissions.py` -> `sets_mixins`) are covered by the
    type-checking-import exclusion (see Risks).
 
@@ -468,15 +489,22 @@ optimizer's declared package-internal contract, re-exported from
 consumer inventory to cover: the `_context` names
 (`active_strictness`, `fk_id_elision_keys`, `planned_resolver_keys`,
 `relation_is_optimizer_scoped`, `stashed_strictness`) used by
-`types/resolvers.py`;
+`types/resolvers.py`, and `_context.planned_window` used by `connection.py`;
 `plans.resolver_key` / `plans.runtime_path_from_info`;
+`plans.has_random_term` (used by `list_field.py`);
 `extension.apply_connection_optimization` (used by `mutations/resolvers.py`
-and `connection.py`) and `extension.mutation_payload_child_selections`
-(used by `mutations/resolvers.py`); the `nested_planner` / `plans` /
-`selections` symbols `connection.py` uses; `predicates.correlated_inner_root` / `predicates.related_rows_exist` (used
-by `filters/sets.py`), `predicates.visible_row_exists` /
-`predicates.visible_value` (used by `orders/sets.py`) and
-`predicates.visible_value_path` (used by `connection.py`), with
+and `connection.py`), `extension.apply_connection_optimization_async` and
+`extension._raw_resolve_info` (used by `connection.py`) and
+`extension.mutation_payload_child_selections`
+(used by `mutations/resolvers.py`); the `plans` / `selections` symbols
+`connection.py` uses; `predicates.correlated_inner_root`,
+`predicates.related_rows_exist`, `predicates.correlates_related_rows`,
+`predicates.refuse_rebound_annotations`,
+`predicates.resolving_filtered_relations` and
+`predicates._enforces_reference` (used by `filters/sets.py`),
+`predicates.carries_field` (used by `filters/base.py`) and
+`predicates.visible_row_exists` / `predicates.visible_value` /
+`predicates.correlates_joined_rows` (used by `orders/sets.py`), with
 `tests/filters/test_sets.py` and `tests/optimizer/test_predicates.py`
 importing the module directly (the latter including the private `_condition_names`, which stays outside the contract);
 `field_meta.FieldMeta`; `hints.OptimizerHint`; the optimizer `logger`. Pure re-export + retarget; no
@@ -564,12 +592,13 @@ sweeps (and future maintainer-agents) do not re-flag them:
   (the descriptor key exists only after the build).
 - `keyset.py::split_order_ref` vs `plans.py::order_entry_name_and_direction`
   (loud config error vs soft fallback — documented).
-- `filters/sets.py::FilterSet.filter_queryset`'s three logic branches (the
-  combinators genuinely differ: `&=`, grouped `|=`, `~`).
+- The separate `compose` callables of the three
+  `filters/inputs.py::LogicOperatorDescriptor` constants, applied in one loop
+  by `filters/sets.py::FilterSet.filter_queryset` (the combinators genuinely
+  differ: `&`, grouped `|`, `~`).
 - The `initial_queryset(target_type)` visibility-seed non-candidate
-  (defined in `utils/querysets.py`, consumed by `forms/resolvers.py` /
-  `mutations/resolvers.py` / `optimizer/walker.py` / `types/resolvers.py` /
-  `types/relay.py`; `FilterSet`'s own seed runs through
+  (defined in `utils/querysets.py`, consumed by `mutations/resolvers.py` /
+  `types/relay.py` / `utils/querysets.py::related_visibility_queryset`; `FilterSet`'s own seed runs through
   `apply_type_visibility_sync/_async` — the owner model may be a
   subclass).
 - The `meta.__dict__` vs MRO-`getattr` asymmetry in `_validate_meta`
@@ -708,7 +737,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 `name_set_input_type_name` (`utils/inputs.py`), `coerce_pks` +
 `open_write_pipeline` + the substituted-row helper
 (`utils/write_transaction.py` / `mutations/resolvers.py`),
-`strawberry_schema_config` (`utils/typing.py`), `validate_relay_page_bound`
+`schema_config_from_info` (`utils/typing.py`), `validate_relay_page_bound`
 (`utils/connections.py`), `keyset_context_for` (`keyset.py`),
 `slot_child_selections` (`optimizer/selections.py`), `iter_relation_path`
 (`utils/relations.py`), the budgeted-walk primitive (`utils/`),
@@ -725,7 +754,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   `super(DjangoConnection, cls)` reaches `ListConnection` for generated
   subclasses (spec-032 pins; through-schema tests exist).
 - **C12 churn**: deleting the walker/extension underscore aliases retargets
-  imports across all three test trees — mechanical but wide; do it as its
+  imports across the package tests (`tests/`) — mechanical but wide; do it as its
   own commit.
 - **D2 test doubles**: tests pin the raw-field fallback shape
   (`SimpleNamespace` fields) — the FieldMeta-ized fallback map needs those
@@ -742,9 +771,9 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   non-column override attr is a bind-time `ConfigurationError`.
   `_model_decode_step` reverses FK attrs via the bind-time Django-field
   index.
-- **B1 dead-delegate deletion** is gated on the cookbook-parity check (see
-  Risks): if the delegates are documented consumer surface, they are
-  absorbed (single implementation, kept methods) instead of deleted.
+- **B1 dead delegates**: none exist; every method on
+  `sets_mixins.py::ActiveInputPermissionMixin` has a package-internal
+  caller (see Risks).
 - **ASCII-only in `.py`**; trailing-comma layout; ruff format+check after
   every edit; symbol-qualified doc references re-swept for every renamed
   symbol.
@@ -752,7 +781,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 ## Test plan
 
 - **Gate**: the full suite green under `fail_under = 100` at every slice
-  boundary (run only at maintainer-invoked gates per `AGENTS.md`); reconcile
+  boundary (run only in GitHub Actions per `AGENTS.md`); reconcile
   the working-tree state with the maintainer before using the suite as this
   card's gate (concurrent sessions).
 - **Behavior changes get NEW coverage first** (the
@@ -785,11 +814,11 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 
 ## Risks and open questions
 
-- **Sequencing behind the rest of the `0.0.15` line**: cards 052 and 053
-  land first on this card's `0.0.15` line (the board records dependency
+- **Sequencing behind the rest of the `0.0.15` line**: cards 052, 053 and
+  054 land first on this card's `0.0.15` line (the board records dependency
   edges on each, and on the Done card 050; card 053's debug extraction is
   the one this card's Slice 1 contract wording and Slice 5 cut both
-  assume). This card must not start Slice 5 until both have wrapped.
+  assume). This card must not start Slice 5 until all three have wrapped.
   Preferred answer: begin Slices 1–2 only after card 053 wraps
   (they are cheap to hold and the contract wording depends on it); Slice 5
   is then the joint `0.0.15` cut for the line
@@ -797,13 +826,10 @@ symbol before closing each item): `ActiveInputPermissionMixin`
   Fallback: if the queue stalls and the maintainer re-orders the cards,
   the joint-cut ownership follows whichever lands last, and contract 3's
   `extensions` wording reverts to the pre-extraction (hard-import) shape.
-- **Cookbook-parity status of the dead query-side delegates**: several
-  `FilterSet`/`OrderSet` permission delegates have zero package-internal
-  callers but may be intentional documented surface
-  ([Cookbook parity][glossary-cookbook-parity]). Preferred answer: delete
-  (they are underscore-prefixed and internal-shaped); fallback: absorb into
-  the mixin and keep the methods as thin documented wrappers. Resolve with
-  the maintainer at Slice 2 execution.
+- **Cookbook-parity status of the query-side permission delegates**: every
+  method on `sets_mixins.py::ActiveInputPermissionMixin` has a
+  package-internal caller, so B1 has no dead delegate to delete or to keep
+  as documented surface ([Cookbook parity][glossary-cookbook-parity]).
 - **C2 coverage**: the plain-form path runs inside the alias guard
   (Decision 6); the open item is coverage: verify the guarded path has
   live-tier coverage, adding it per Decision 6 if not.
@@ -820,7 +846,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- The per-file DRY review cycle (`docs/dry/DRY.md`) — continues
+- The recurring DRY review cycle (`docs/dry/DRY.md`) — continues
   independently.
 - Any package split or new distribution — rejected, Decision 1.
 - Test-tree DRY, docstring-volume reduction, and process/ceremony changes —
@@ -839,8 +865,9 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 - [ ] `lint-imports` runs green in CI and pre-commit with the four contracts
       of Decision 3; no `optimizer._*` import exists outside `optimizer/`.
 - [ ] `optimizer/__init__.py` declares the package-internal contract;
-      `types/resolvers.py`, `mutations/resolvers.py`, `connection.py` and
-      `filters/sets.py` import only through it.
+      every package module
+      [Decision 4](#decision-4--promote-the-optimizers-inward-facing-api)
+      names as a consumer imports only through it.
 - [ ] The four extras install and resolve in isolated venvs.
 - [ ] Every Slice 2–4 candidate is either landed or recorded
       rejected-with-reason in this spec; the Decision 8 ledger is preserved.

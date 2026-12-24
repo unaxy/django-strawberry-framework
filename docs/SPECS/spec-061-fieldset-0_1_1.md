@@ -76,7 +76,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   ([Decision 7](#decision-7--metadepends_on-is-an-explicit-declaration-auto-introspection-rejected)).
 - [`Meta.optimizer_hints`][glossary-metaoptimizer-hints] /
   [`OptimizerHint`][glossary-optimizerhint] — shipped; the existing
-  consumer-side projection-widening precedent `Meta.depends_on` mirrors.
+  consumer-side planning precedent `Meta.depends_on` mirrors: the consumer
+  states the intent on `Meta` and the planner honors it.
 - [`ConfigurationError`][glossary-configurationerror] — shipped; the raise
   type for every finalize-time validation this spec adds.
 - [`Meta.aggregate_class`][glossary-metaaggregate-class] /
@@ -93,10 +94,12 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 - [`FieldError` envelope][glossary-fielderror-envelope] — shipped; named for
   contrast only (mutation-side errors; field denial uses `GraphQLError`, not
   the envelope).
-- [Schema audit][glossary-schema-audit] — shipped; `_audit_field_surface` (Python
-  surface, finalize) and `schema.py::_refuse_field_name_collisions` (GraphQL
-  names, per schema build) are the collision-check precedents computed-field
-  transplant extends.
+- [Schema audit][glossary-schema-audit] — shipped; named for contrast only
+  (`check_schema` reports unregistered relation targets and compares no field
+  names). The collision-check precedents computed-field transplant extends are
+  `types/finalizer.py::_synthesize_relation_connections` (Python names,
+  finalize) and `schema.py::_refuse_field_name_collisions` (GraphQL names, per
+  schema build).
 
 ---
 
@@ -129,8 +132,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   FieldSet + OrderSet, FieldSet + `apply_cascade_permissions`. This slice
   activates the already-staged FieldSet classes in
   `examples/fakeshop/apps/products/fields.py` and owns the stale-comment sweep
-  that activation implies: retire every pre-renumber `TODO-BETA-046-0.1.1`
-  fieldset comment in `apps/products/schema.py` (7 occurrences); the sibling
+  that activation implies: retire every `spec-061`
+  fieldset placeholder comment in `apps/products/schema.py`; the sibling
   search / aggregate comments stay for cards 062 / 064.
 - [ ] **Slice 5 — docs + version cut + card wrap.** GLOSSARY status flips
   (DB + regen), `docs/README.md` / `README.md` / `GOAL.md` / `TODAY.md`
@@ -199,7 +202,8 @@ example and `django-graphene-filters`'
 - The optimizer's per-type plan carries `only_fields`
   (`optimizer/plans.py #"only_fields: Sequence[str] = field("`) applied as
   `queryset.only(*names)`; `Meta.optimizer_hints` is the shipped
-  consumer-side projection-widening surface.
+  consumer-side planning surface: a hint chooses how a selected relation is
+  fetched and cannot name a column for the type's own projection.
 - Upstream, the full surface exists and is verified readable at
   `~/projects/django-graphene-filters`:
   `django_graphene_filters/fieldset.py::AdvancedFieldSet` +
@@ -267,7 +271,9 @@ example and `django-graphene-filters`'
 `graphene-django`'s cookbook layer via
 `django-graphene-filters` (there is no `strawberry-graphql-django`
 counterpart to reconcile — its field-level story is per-field
-`strawberry.Private` / hand-authored resolvers, not a declarative sidecar).
+permission extensions (`IsAuthenticated`, `HasPerm`, `HasSourcePerm`,
+`HasRetvalPerm` and others) and hand-authored resolvers, not a declarative
+sidecar).
 Borrowed, engine-adapted, and deliberately diverged:
 
 - **Borrowed verbatim** — the three-declaration contract and its discovery
@@ -412,7 +418,8 @@ read the mappings and never re-discover methods by name. `Meta.model` is
 required on concrete consumer subclasses (the abstract `FieldSet` base
 itself carries none); a missing/non-model `Meta.model` raises
 [`ConfigurationError`][glossary-configurationerror] at class-creation time,
-matching the `FilterSet` fail-at-declaration posture rather than upstream's
+earlier than `FilterSet`, which refuses a missing `Meta.model` at
+`finalize_django_types()` when a type names the set, and unlike upstream's
 silent skip.
 
 *Alternative rejected:* declaration objects
@@ -468,15 +475,16 @@ phase-2.5 window alongside `filterset_binder` / `orderset_binder`
 (after primary-type state settles, before `strawberry.Schema(...)`). It
 reuses `types/finalizer.py::_bind_set_owner_common` for the owner-binding
 skeleton (wire `fields_class._owner_definition`, validate owner model
-matches `Meta.model`, reject double-wiring) and runs the family's own
+is or derives from `Meta.model`, and hand a second owner to the family's own
+check, which lets owners share a FieldSet per Decision 6) and runs the family's own
 subpasses: per-type declaration-surface audit, computed-field transplant,
 resolver wrapping.
 
 It does **not** route through
 `types/finalizer.py::_bind_sidecar_sets` / `_SidecarBindingSpec`.
-That driver's subpass sequence is factory-shaped — expand (input-class
-construction), orphan-audit against a helper ledger, materialize input
-classes as module globals. The FieldSet family generates **no input types**
+That driver's subpass sequence is factory-shaped — expand (each set's
+declarations and related targets), orphan-audit against a helper ledger,
+build the input classes and materialize them as module globals. The FieldSet family generates **no input types**
 and has **no helper-reference ledger** (there is no `fieldset_input_type`
 helper for a consumer to orphan against); forcing it through the spec
 object would mean null-object `expand` / `materialize` / `factory_cls`
@@ -506,13 +514,13 @@ installed as the field's resolver. Validation is fail-closed, all raising
 [`ConfigurationError`][glossary-configurationerror] at finalize time:
 
 1. A computed-field annotation with **no** matching `resolve_<field>` on the
-   FieldSet raises (upstream merely documents "must be declared on the
-   ObjectType"; the framework can enforce it because it owns the
-   transplant).
+   FieldSet raises (upstream mounts such a field and serves it with its
+   default attribute resolver).
 2. A computed-field name colliding with the owning type's existing field
    surface (model-backed, consumer-authored, or relation-synthesized)
-   raises — routed through the same surface audit family as
-   `types/finalizer.py::_audit_field_surface`, with a collision on the
+   raises — read off `types/finalizer.py::_field_surface_names`, the reader the
+   name guard in `types/finalizer.py::_synthesize_relation_connections` uses,
+   with a collision on the
    GraphQL name refused per schema by
    `schema.py::_refuse_field_name_collisions`.
 3. A computed field paired with a `check_<field>_permission` gate is legal —
@@ -524,8 +532,9 @@ attachment passes treat it exactly like a consumer-authored field on the
 type body.
 
 *Alternative rejected:* requiring the consumer to declare the annotation on
-the `DjangoType` body and only the resolver on the FieldSet (upstream's
-split). Rejected: it splits one logical declaration across two classes; the
+the `DjangoType` body and only the resolver on the FieldSet (the split in
+upstream's design doc; upstream's code mounts the FieldSet's own declarations
+on the node type). Rejected: it splits one logical declaration across two classes; the
 cookbook shape (`GOAL.md` `fields.py`) puts the annotation on the FieldSet,
 and the framework's finalizer owns the type surface pre-schema, so the
 transplant is safe and single-sourced.
@@ -557,7 +566,8 @@ The FieldSet declares which model columns its overrides read via
 `Meta.depends_on = {"resolve_<field>": ("col", ...)}` — keyed by method
 name, valued by concrete-column tuples (the card's pre-pinned shape,
 preserved verbatim). At bind time the declarations are normalized to a map
-from managed field name to its concrete-column tuple. The optimizer merges
+from managed field name to a `FieldDependencyPlan` (spec-060 Decision 8), and
+the merge below reads `plan.columns`. The optimizer merges
 only the dependencies for managed fields present in the current selection
 into the type's plan `only_fields`
 (`optimizer/plans.py #"only_fields: Sequence[str] = field("`), so an override reading
@@ -571,9 +581,10 @@ The card's alternative — "auto-introspection if reliably available" — is
 **rejected**: overrides are arbitrary Python; static `root.<attr>` analysis
 misses indirection (helper functions like the cookbook's `_resolve_date`,
 `getattr`, comprehensions) and produces false confidence exactly where it
-matters. A missing `depends_on` entry is correctness-preserving — Django
-transparently fetches the deferred column with one extra query — so the
-contract is a *performance* contract, not a safety gate, and an explicit
+matters. On the synchronous executor a missing `depends_on` entry is
+correctness-preserving: Django fetches the deferred column with one extra
+query per row. On the asynchronous executor Django refuses that load inside
+the event loop, so the field answers an error. Either way an explicit
 declaration with an honest failure mode beats a lying inference. Validation:
 `depends_on` keys must name discovered `resolve_<field>` methods and values
 must name concrete columns of `Meta.model`; violations raise
@@ -607,9 +618,8 @@ cascade-hidden row — the hidden row produces no node at all, so there is no
 path for a field-level `errors` entry to attach to. (On *surviving* rows,
 denial is visible by design per
 [Decision 3](#decision-3--denial-raises-redaction-returns--no-deny-value-table);
-the card's "null fields and denials look identical" phrasing is about
-hidden rows, and the glossary's pinned framing — "a field denial never
-leaks the existence of a cascade-hidden row" — is the operative contract.)
+the no-existence-leak contract, which the card and the glossary state too,
+is about cascade-hidden rows.)
 
 Independence of layers (upstream's five-layer table, ours minus the
 unshipped aggregate layer): a field with a FieldSet read gate remains
@@ -660,7 +670,7 @@ coroutine and bypassed.
 |---|---|---|
 | 1 | `django_strawberry_framework/fieldset/__init__.py`, `fieldset/base.py`, `tests/fieldset/test_base.py` | `FieldSet` + `FieldSetMetaclass`: declaration discovery (gates / overrides / computed annotations, inheritance-aware) into field-name → gate and field-name → override mappings, `Meta.model` + `Meta.depends_on` validation, `ConfigurationError` paths; unit tests one-to-one |
 | 2 | `fieldset/factories.py`, `types/finalizer.py` (`_bind_fieldsets`, phase-2.5 call), `types/base.py` (key promotion + `fields_class` value validation), `types/definition.py` (slot populator docs), `tests/fieldset/test_factories.py`, `tests/types/…` | Owner binding via `_bind_set_owner_common`, wrapper cascade construction from the field-name → callable mappings (no method-name lookup at wrap time), FieldSet-managed-name skip in `_attach_generated_resolvers`, promotion out of `DEFERRED_META_KEYS`, idempotent rerun marking |
-| 3 | `fieldset/factories.py`, `types/finalizer.py`, `optimizer/plans.py` (or the plan-construction seam that merges per-type extra columns), `tests/fieldset/test_depends_on.py`, `tests/optimizer/…` | Computed-field transplant + fail-closed audits (Decision 5), selection-sensitive `depends_on` map → `only_fields` merge (Decision 7) |
+| 3 | `fieldset/factories.py`, `types/finalizer.py`, `optimizer/plans.py` (or the plan-construction seam that merges per-type extra columns), `tests/fieldset/test_depends_on.py`, `tests/optimizer/…` | Computed-field transplant + fail-closed audits (Decision 5), selection-sensitive `depends_on` → `FieldDependencyPlan` map, its `columns` merged into `only_fields` (Decision 7) |
 | 4 | `examples/fakeshop/apps/products/fields.py` (activate the already-staged FieldSet classes — repoint the `AdvancedFieldSet` base to `FieldSet`; not a new file), fakeshop schema wiring, `examples/fakeshop/test_query/test_fieldset*.py`, `tests/fieldset/test_composability.py` | Live HTTP: tiered visibility / redaction / denial / computed field across the four user tiers; composability with `FilterSet` / `OrderSet` / cascade |
 | 5 | `docs/GLOSSARY.md` (DB + regen), `docs/README.md`, `docs/TREE.md` (regen), `README.md`, `GOAL.md`, `TODAY.md`, `KANBAN.md`/`KANBAN.html` (DB + regen), `CHANGELOG.md`, `django_strawberry_framework/__init__.py` | Status flips, new `Meta.depends_on` glossary entry, `0.1.1` entry + version triplet, card wrap |
 
@@ -669,7 +679,7 @@ coroutine and bypassed.
 - `types/finalizer.py::_bind_set_owner_common` — the owner-binding skeleton;
   `_bind_fieldsets` MUST reuse it rather than re-deriving owner validation
   (Decision 4).
-- `types/finalizer.py::_audit_field_surface` /
+- `types/finalizer.py::_field_surface_names` /
   `schema.py::_refuse_field_name_collisions` family — computed-field
   collision checks route through the existing surface-audit machinery, not a
   parallel name check (Decision 5).
@@ -683,8 +693,9 @@ coroutine and bypassed.
   every new finalize-time raise uses the uniform error family.
 - Upstream-shape reuse ledger: `django_graphene_filters/mixins.py::get_concrete_field_names` has no
   direct import (upstream is not a dependency); its role — concrete-field
-  enumeration for gate validation — is filled by the package's existing
-  model-introspection helpers used by `Meta.fields` resolution; do not write
+  enumeration for gate validation — is filled by
+  `utils/relations.py::is_stored_column` over the model's fields, the column
+  test the order family's `"__all__"` sweep reads; do not write
   a third field-lister.
 
 ## Edge cases and constraints
@@ -712,8 +723,9 @@ coroutine and bypassed.
   Worst case (1000 rows × 3 managed fields = 3000 method calls) is
   documented as negligible-but-real, upstream's own benchmark note.
 - **Optimizer interplay with `only()`.** Without `depends_on`, an override
-  reading an unprojected column costs one deferred-fetch query per row —
-  correctness preserved, N+1 reintroduced. The docs make `depends_on` the
+  reading an unprojected column costs one deferred-fetch query per row on
+  the synchronous executor (N+1 reintroduced) and answers an error on the
+  asynchronous one, where Django refuses the load inside the event loop. The docs make `depends_on` the
   loud, first-class fix (Decision 7). FieldSet wrapping must not disturb
   [FK-id elision][glossary-fk-id-elision] or
   [connection-aware optimizer planning][glossary-connection-aware-optimizer-planning]
@@ -773,8 +785,9 @@ Live (`examples/fakeshop/test_query/`, per the
    year precision on the wire.
 8. Redaction: non-staff reads `isPrivate` as `false` with **no** `errors`
    entry; staff reads the real value.
-9. Denial: anonymous query selecting `updatedDate` gets `null` + an
-   `errors` entry with the gate's message; authenticated gets data.
+9. Denial: anonymous query selecting `updatedDate` gets an `errors` entry
+   with the gate's message and, since the field is `DateTime!`, a `null` at
+   its nearest nullable ancestor (Decision 3); authenticated gets data.
 10. Computed field: `displayName` resolves for authenticated, `null` for
    anonymous; query-count assertion proving `depends_on` kept it
    deferred-fetch-free under the optimizer.

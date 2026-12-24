@@ -587,7 +587,7 @@ through `django_strawberry_framework/connection.py::_connection_type_for` and, w
 opts into `totalCount`,
 `django_strawberry_framework/connection.py::_build_total_count_connection`), into its
 argument table, into both pipelines, and into the resolve-time total order
-(`django_strawberry_framework/connection.py::_finalize_queryset`, whose model and `cursor_field`
+(`django_strawberry_framework/connection.py::_ordered_for_window`, whose model and `cursor_field`
 both come from it). The keyset vocabulary is fixed at class generation from that definition
 (`django_strawberry_framework/keyset.py::declared_cursor_state_for_definition`), so the class
 carries the default (declared) vocabulary its cursors mint and decode under; a page ordered
@@ -1107,7 +1107,7 @@ An active `orderBy` or `Meta.ordering` may contain ties. The list field preserve
 declared terms and does not append primary key. This is intentionally weaker than
 `DjangoConnectionField`, whose positional cursor contract requires a deterministic total order
 and obtains one in
-[`django_strawberry_framework/connection.py::_finalize_queryset`][connection].
+[`django_strawberry_framework/connection.py::_ordered_for_window`][connection].
 
 That gap is a contract limit, named here once so the rest of this document, the docstring, the
 glossary, and the tests use the same words for it. What the field delivers is **ordered

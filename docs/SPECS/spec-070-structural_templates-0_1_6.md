@@ -63,7 +63,7 @@ normalizes, `RowIdentityProof` is the vocabulary the window gate enforces,
 `FieldDependencyPlan` feeds the template's dependency graph, and the
 operation memo is the request-local tier the template binding reuses.
 Card `060`'s spec explicitly "prepares the structural/bound split the
-sibling card ships" ([`spec-060`][spec-060] Decision 8 posture); this card
+sibling card ships" ([`spec-060`][spec-060], the Plan cache entry of its Key glossary references); this card
 is that sibling.
 
 Permission caveat: [`AGENTS.md`][agents] prohibits `CHANGELOG.md` edits
@@ -163,7 +163,7 @@ its glossary entries fold in with that card's shipping slice.
   (consume the plan map, retire the legacy key) is recorded on that card,
   flip the card + regenerate the board. Leave README shipped-surface
   wording, GOAL/TODAY release status, `CHANGELOG.md`, and the version
-  quintet untouched — all owned by the explain card's `0.1.6` joint cut.
+  triplet untouched — all owned by the explain card's `0.1.6` joint cut.
 
 ## Problem statement
 
@@ -197,7 +197,8 @@ stable audit are allowed to build on today's internals:
   plans by the selected operation's printed AST plus reachable fragments,
   relevant directive/nested-pagination variable values from the whole
   operation, target model, root response path with its fields' object types,
-  and origin type. Safe but
+  origin type, whether each nested sidecar variable is supplied, the
+  operation's effective connection cap, and the executing schema's token. Safe but
   whole-operation-coarse: aliasing a root or embedding the same subtree in a
   larger document produces a different key.
 - `optimizer/walker.py::_plan_prefetch_relation` detects a target type with
@@ -262,7 +263,8 @@ stable audit are allowed to build on today's internals:
 
 The hard constraints are a floor and a ceiling: after card `060` (this card
 consumes its vocabulary) and before the explain card (whose design assumes
-the single context plan this card deletes and which must render the plan
+the single context plan this card supersedes but does not delete, and which
+must render the plan
 map). Within that window the card seats at `070`, immediately ahead of
 explain — the tightest satisfying seat.
 The `0.1.4`/`0.1.5` cards neither feed nor consume this work and ship ahead
@@ -272,7 +274,7 @@ Two non-Done cards then share `0.1.6`: this card and explain
 (`TODO-BETA-071-0.1.6`). Explain renders what this card publishes — natural
 joint-cut partners. Explain lands last, so per the
 [joint version cut][glossary-joint-version-cut] rule the explain card's
-final slice owns the version quintet, `CHANGELOG.md`, and all release-state
+final slice owns the version triplet, `CHANGELOG.md`, and all release-state
 prose; this spec's Slice 5 ships none of it.
 
 ### Decision 2 — Structural/bound split; no request value in any structural object
@@ -333,8 +335,9 @@ A template is keyed by exactly:
 
 Explicitly excluded from the key: unrelated operation text, unrelated
 variables, the root response alias, request-bound visibility, the database
-alias. The store keys on registry/schema epoch like every cross-request
-cache in the package; capacity and eviction policy are measured in Slice 2
+alias. The store keys on registry/schema epoch, as the plan cache keys on the
+executing schema's token
+(`django_strawberry_framework/optimizer/extension.py::_SchemaCacheRecord`); capacity and eviction policy are measured in Slice 2
 against the existing 256-cap/evict-quarter behavior and pinned then (open
 question below).
 

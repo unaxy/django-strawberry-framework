@@ -24,8 +24,10 @@ sequence:
    extraction [`spec-053`][spec-053], `054` the `get_queryset` relation
    info, `055` boundary+DRY squeeze
    [`spec-055`][spec-055]; `050` and `051` are Done), the `0.0.16` line (`056`
-   conversion registry, `057` federation), and `058` doc-debt discharge solo
-   at `0.0.17`.
+   conversion registry, `057` federation), and the `0.0.17` line
+   (`058` doc-debt discharge, `079` the nested-connection fetch-strategy
+   spec, `080` the mutation write-pipeline spec, `081` the spec-archive
+   script).
 2. **Run the parity audit.** Build a source-complete inventory against pinned
    ⚛️ (`graphene-django`) and 🍓 (`strawberry-graphql-django`) revisions,
    then disposition every finding as `DONE`, explicitly deferred, or
@@ -112,8 +114,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 - [Live-first coverage mandate][glossary-live-first-coverage-mandate],
   [Strictness mode][glossary-strictness-mode],
   [Plan cache][glossary-plan-cache],
-  [Schema audit][glossary-schema-audit] — verification-tier vocabulary the
-  test plan cites.
+  [Schema audit][glossary-schema-audit] — verification-tier vocabulary; the
+  test plan cites the first.
 - [Cookbook parity][glossary-cookbook-parity],
   [Single-upstream parity][glossary-single-upstream-parity] — the two
   parity disciplines the Slice 1 audit applies.
@@ -127,8 +129,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   [`Meta.choice_enum_names`][glossary-metachoice_enum_names] — the beta-line
   (`0.1.x`) surfaces this card explicitly does NOT ship; the doc flips must
   keep them `planned`.
-- [`ConfigurationError`][glossary-configurationerror] — cited by the
-  alpha-constraint re-wording work (the surviving constraints raise it).
+- [`ConfigurationError`][glossary-configurationerror] — the
+  package's typed refusal; the known surviving `alpha constraint` is a deferred
+  check, so nothing raises it there.
 
 ## Slice checklist
 
@@ -141,7 +144,7 @@ is a distinct gate.
         `DONE-013-0.0.4` … `DONE-044-0.0.14` range (plus `DONE-024-0.0.7`,
         `DONE-045-0.0.14` and `058`), the 0.0.14-line security cards
         `DONE-046` … `DONE-049` the body omits, AND cards `050`–`055`
-        (`0.0.15`) and `056`–`057` (`0.0.16`)
+        (`0.0.15`), `056`–`057` (`0.0.16`) and `079`–`081` (`0.0.17`)
         ([Decision 2](#decision-2--the-gating-set-is-the-whole-alpha-queue-not-the-cards-stale-done-range)).
         If any is not `DONE`, this card stops here.
   - [ ] Run the parity-disposition audit
@@ -165,7 +168,7 @@ is a distinct gate.
         the newest row (Django `latest` on Python 3.14, with `6.1.*` rows
         on 3.12/3.13)
         ([Decision 5](#decision-5--matrix-verification-rides-the-existing-ci-matrix-plus-isolated-venvs)).
-  - [ ] `uv run pytest` green with package coverage at 100%
+  - [ ] The dispatched run's `coverage` job green at 100%
         (`fail_under = 100`), `uv run ruff format .` and
         `uv run ruff check --fix .` clean — the board's release-readiness
         checklist discharged item by item.
@@ -173,7 +176,7 @@ is a distinct gate.
   - [ ] `README.md`, `docs/README.md`, `docs/GLOSSARY.md`, `docs/TREE.md`
         cross-checked against the actual shipped surface: every `shipped`
         marker names a real, tested capability; every `planned` marker names
-        a live beta card; the README top-level export list matches
+        a live beta card; the `docs/GLOSSARY.md` "Public exports" list covers
         `django_strawberry_framework/__init__.py::__all__`.
   - [ ] GLOSSARY edits go through the glossary **DB** + re-render
         (`scripts/build_glossary_md.py`), never hand-edits; `docs/TREE.md`
@@ -189,7 +192,7 @@ is a distinct gate.
   - [ ] Flip the milestone-status prose: `README.md` "Status" section,
         `GOAL.md`'s `0.1.0` beta milestone line and `TODAY.md`'s
         alpha-column pointer, the `CHANGELOG.md` Versioning block's `0.1.0`
-        row, and the GLOSSARY status-legend / package-version lines.
+        row, and the GLOSSARY status legend and "Alpha-quality" wording.
   - [ ] Advance the board's `## Progress to 1.0.0` section — via the kanban
         DB + `scripts/build_kanban_md.py` / `build_kanban_html.py` regen,
         never a hand edit of the generated exports.
@@ -239,7 +242,7 @@ to happen once, in order, with evidence.
 ## Current state
 
 - The package's newest released cut is `0.0.14`; `__version__` reads
-  `0.0.15` for the open development line. Seven Alpha cards remain ahead of
+  `0.0.15` for the open development line. Ten Alpha cards remain ahead of
   this one, across three
   [joint-version-cut][glossary-joint-version-cut] lines: `0.0.15` — `052`
   (parity-gap closure), `053` (the
@@ -250,12 +253,14 @@ to happen once, in order, with evidence.
   the cut (`050`, `DjangoListField` arguments, and `051`, input field naming,
 are Done); `0.0.16` — `056`
   (conversion registry) and `057` (federation, owns the cut); `0.0.17` —
-  `058` (doc-debt discharge) solo. All are sequenced before this card —
+  `058` (doc-debt discharge), `079` and `080` (owning specs for the
+  nested-connection fetch-strategy seam and the mutation write pipeline) and
+  `081` (the spec-archive script). All are sequenced before this card —
   three alpha patches stand between `0.0.14` and this card's `0.1.0`.
 - The card body's Definition-of-done range ("every other Alpha card
   `DONE-013-0.0.4` through `DONE-044-0.0.14` plus `DONE-024-0.0.7` and
   `DONE-045-0.0.14`", plus `058` by name) omits `DONE-046` … `DONE-049` and
-  cards 050–057 — a card-text gap this spec resolves by Decision 2 and
+  cards 050–057 and 079–081 — a card-text gap this spec resolves by Decision 2 and
   records in [Risks](#risks-and-open-questions).
 - The supported matrix per `pyproject.toml`: Python `>=3.10`
   (classifiers 3.10–3.14), `Django>=5.2.20` (classifiers 5.2 / 6.0 / 6.1),
@@ -276,12 +281,14 @@ are Done); `0.0.16` — `056`
   `0.0.x` patch entry gated behind the maintainer-permission rule, and the
   open line carries a `## [0.0.15] - Unreleased` heading. The
   `## [0.0.14]` entry covers cards `DONE-041` … `DONE-049`,
-  marking 046's and 048's intentional alpha wire breaks **BREAKING**.
+  marking eight breaks **BREAKING**, 047's `"connection"` relation default
+  and 048's removed file/image `path` among them; 046's required
+  `django_application` stands unmarked under `Added`.
 - The two upstream parity audits (the ⚛️ `graphene-django` audit and the 🍓
   `strawberry-graphql-django` audit) produced the card set that became the
   alpha queue; the "Alpha cards must claim upstream parity" board decision
-  requires each shipped card to ground its claim in a specific
-  upstream `path::symbol`. The original source inventories, stable finding
+  requires each Alpha card that ships a consumer-facing capability to
+  ground its claim in a specific upstream `path::symbol`. The original source inventories, stable finding
   IDs, and audited revisions are not preserved as one immutable release
   artifact. Board cards can prove the disposition of findings they contain,
   not the absence of a finding dropped before card creation; Slice 1 must
@@ -391,7 +398,7 @@ was not actually done.
 
 **Decision**: the Slice 1 gate is "**every other Alpha card is `DONE`**" —
 concretely cards `052`–`055` (`0.0.15`), `056`–`057` (`0.0.16`), and `058`
-(`0.0.17`), in addition to the card body's enumerated `DONE-013-0.0.4` …
+and `079`–`081` (`0.0.17`), in addition to the card body's enumerated `DONE-013-0.0.4` …
 `DONE-044-0.0.14` (plus `DONE-024-0.0.7` and `DONE-045-0.0.14`) range, the
 0.0.14-line security cards `DONE-046` … `DONE-049`, `DONE-050` and `DONE-051`, all of
 which are already satisfied.
@@ -407,7 +414,7 @@ board column conflict with each other; this Decision resolves toward the
 column and the conflict is recorded in [Risks](#risks-and-open-questions).
 
 **Alternative rejected**: cutting `0.1.0` ahead of the `0.0.15`–`0.0.17`
-lines and re-versioning cards 052–058 onto the `0.1.x` line — they are
+lines and re-versioning cards 052–058 and 079–081 onto the `0.1.x` line — they are
 parity and maintainability cards, not beta features; renumbering the queue
 costs more than holding the milestone until the alpha line drains, and the
 maintainer sequenced them into alpha deliberately (extraction before the
@@ -416,7 +423,7 @@ boundary card, docs-debt discharge last, all before beta).
 ### Decision 3 — Lone card at `0.1.0` — the release slice owns the version cut
 
 This card is the **only** non-Done card at `0.1.0`: its
-nearest alpha-queue neighbor is `0.0.17` (card 058 solo, owning that cut,
+nearest alpha-queue neighbor is `0.0.17` (cards 058 and 079–081, 058 owning that cut,
 behind the `0.0.16` and `0.0.15` lines), and the next column starts
 the `0.1.x` beta line. So Slice 5 carries the version triplet —
 `django_strawberry_framework/__init__.py::__version__` (the single version
@@ -448,13 +455,13 @@ deliverables**, not afterthoughts:
   `alpha constraint` itself is updated or retired to match. All via the
   glossary DB + re-render.
 - **`## Progress to 1.0.0`**: the board section advances (Alpha row to
-  57/57, overall percentage recomputed) — via the kanban DB + regen.
+  100%, overall percentage recomputed) — via the kanban DB + regen.
 - **Milestone-status prose**: `README.md`'s "Status" section
   ("`0.0.15`, alpha, single maintainer") becomes the beta framing;
   `GOAL.md`'s `0.1.0` milestone line, `TODAY.md`'s alpha-column pointer and
   the `CHANGELOG.md` Versioning block's `0.1.0` row read as reached;
-  the GLOSSARY's "Current package version / Alpha-quality" line becomes the
-  beta line.
+  the "Alpha-quality" wording on the GLOSSARY's package-version line becomes
+  the beta wording.
 - **The trove classifier**: `Development Status :: 3 - Alpha` →
   `Development Status :: 4 - Beta` in `pyproject.toml` `classifiers` — the
   one place the published index itself encodes the milestone. (`4 - Beta` is
@@ -472,7 +479,7 @@ and rot silently when skipped.
 `.github/workflows/django.yml`, which runs every row including the pinned
 floor (`Django==5.2.20` / Python 3.10 / `strawberry-graphql==0.328.0`) and
 the sharded `FAKESHOP_SHARDED=1` variants — and (b) two local spot-checks in
-**isolated** venvs (`uv venv /tmp/... && uv pip install --python <path>`):
+**isolated** venvs (`uv venv <scratch>/... && uv pip install --python <path>`):
 the floor row and the newest row (Django `latest` on Python 3.14; the
 `6.1.*` rows require
 Python ≥ 3.12). The shared `.venv` is never mutated for matrix testing —
@@ -528,7 +535,7 @@ shipped** (expected to be `0.0.17`, after the `0.0.15` / `0.0.16` /
 the last shipped alpha patch". The `0.0.14` cards `DONE-045` …
 `DONE-049` (sealed visibility boundary, transport security, resource
 policy, secure output defaults, dependency + CI hardening) carry their
-intentional wire breaks (046's and 048's) into `Changed`. Breaking
+intentional breaks (046's, 047's and 048's) into `Changed`. Breaking
 wire-format changes
 that shipped mid-alpha (the `0.0.6` `PositiveBigIntegerField` → [`BigInt`][glossary-bigint-scalar]
 switch, the `0.0.9` model-anchored `GlobalID` default, the `0.0.11`
@@ -555,8 +562,8 @@ and the published files carry PEP 740 attestations naming
 up to that boundary (the triplet edits, `uv build`, the built-artifact smoke
 check, the commands per [`CONTRIBUTING.md`][contributing]'s publish flow) and
 stops. This follows the repo's standing authorization rules
-([`AGENTS.md`][agents]: no commits without an explicit ask, never
-branch/tag without authorization). Post-publish, the agent-side verification
+([`AGENTS.md`][agents]: only the maintainer pushes, and agents never
+create or switch branches without authorization). Post-publish, the agent-side verification
 resumes: an isolated-venv `pip install django-strawberry-framework==0.1.0`
 must import cleanly with no extras installed and report
 `__version__ == "0.1.0"`.
@@ -573,7 +580,7 @@ delta is the triplet):
 
 | Slice | Work | Files touched | Risk profile |
 |---|---|---|---|
-| 1 | Queue gate + parity disposition ledger + stale-skip sweep | this spec (ledger); none in-package | LOW — read-only audit; blockers stop the card |
+| 1 | Queue gate + parity disposition ledger + stale-skip sweep | the sibling audit artifact (ledger); none in-package | LOW — read-only audit; blockers stop the card |
 | 2 | Full-matrix CI dispatch + isolated floor/ceiling venv runs + release-readiness checklist | none (verification only) | MEDIUM — a red row blocks the cut |
 | 3 | Doc status cross-check | `README.md`, `docs/README.md`, `docs/GLOSSARY.md` (DB+regen), `docs/TREE.md` (regen) | LOW — doc-only |
 | 4 | Milestone chores + the CHANGELOG `0.1.0` entry | GLOSSARY DB+regen, kanban DB+regen, `README.md`, `GOAL.md`, `TODAY.md`, `pyproject.toml` (classifier), `CHANGELOG.md` | MEDIUM — permission-gated file; generated-file discipline |
@@ -622,7 +629,7 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   a typo fails at publish time, so the built wheel's metadata is checked
   before the maintainer pushes the tag.
 - **Isolated-venv discipline**: matrix and smoke installs never touch the
-  shared `.venv` (`uv pip install --python /tmp/<venv>/bin/python`); the
+  shared `.venv` (`uv pip install --python <scratch>/<venv>/bin/python`); the
   Django 6.x rows require Python ≥ 3.12.
 - **ASCII-only applies to `.py` sources**; the doc flips may keep existing
   typography. Ruff format/check run after any edit that touches Python
@@ -639,8 +646,8 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   `(Python, Django, Strawberry)` row, single-DB and sharded — plus the two
   isolated-venv spot rows. Package coverage at 100% (`fail_under = 100`).
 - **Gate 2 (Slice 2)**: the board's release-readiness checklist executed
-  item by item: version sites match, README matches
-  `__init__.py::__all__`, docs agree on shipped/planned state, no stale
+  item by item: version sites match, README status
+  matches actual top-level exports, docs agree on shipped/planned state, no stale
   skipped tests, mirrored tests for all source modules, `ruff format` /
   `ruff check` clean.
 - **Gate 3 (Slice 5)**: built-artifact verification — `uv build`, then in an
@@ -649,15 +656,15 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   `__version__ == "0.1.0"`, and one minimal `DjangoType` +
   [`finalize_django_types`][glossary-finalize_django_types] schema build.
   Post-publish, the same smoke against the PyPI artifact.
-- **Suite-run discipline**: per [`AGENTS.md`][agents], full-suite runs
-  happen at the maintainer-invoked gates above, not after every edit.
+- **Suite-run discipline**: per [`AGENTS.md`][agents], the full suite and
+  the coverage gate run only in GitHub Actions; local runs are targeted.
 
 ## Doc updates
 
 - Slice 3 (truthfulness pass): `README.md`, `docs/README.md`,
   `docs/GLOSSARY.md` (DB + re-render), `docs/TREE.md` (regen).
 - Slice 4 (the milestone set): `docs/GLOSSARY.md` `alpha constraint`
-  dispositions + status legend + package-version row (DB + re-render);
+  dispositions + status legend + "Alpha-quality" wording (DB + re-render);
   `README.md` Status section; `GOAL.md` / `TODAY.md` / `CHANGELOG.md`
   Versioning milestone references; `KANBAN.md` / `KANBAN.html`
   `## Progress to 1.0.0` (DB + regen); `pyproject.toml` classifiers;
@@ -670,7 +677,7 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
 
 - **Card-text gap (gating range)**: the card's DoD enumerates
   `DONE-013`–`DONE-045` plus `058` and omits `DONE-046`–`DONE-049` and cards
-  050–057. This spec resolves it toward the board-column intent
+  050–057 and 079–081. This spec resolves it toward the board-column intent
   (Decision 2) — the conflict is recorded here because the card conflicts
   with the board's own column framing and with [`spec-055`][spec-055]'s
   sequencing decisions rather than with repo docs. Preferred answer: gate
@@ -703,11 +710,13 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
 
 ## Out of scope (explicitly tracked elsewhere)
 
-- The remaining alpha work — list-field arguments (050), parity-gap
+- The remaining alpha work — parity-gap
   closure (052), the debug extraction (053, [`spec-053`][spec-053]), the
-  boundary/DRY squeeze (055, [`spec-055`][spec-055]), the conversion
-  registry (056), federation (057), and the doc-debt discharge (058); this
-  card gates
+  `get_queryset` relation info (054), the boundary/DRY squeeze (055,
+  [`spec-055`][spec-055]), the conversion
+  registry (056), federation (057), the doc-debt discharge (058), the
+  fetch-strategy and mutation write-pipeline owning specs (079, 080), and the
+  spec-archive script (081); this card gates
   on them and absorbs none of their scope.
 - The beta feature line: graph substrate + [`FieldSet`][glossary-fieldset]
   (`0.1.1`),
@@ -717,7 +726,7 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
   (`0.1.3`), redaction tier + stable enum naming (`0.1.4`),
   fakeshop activation + Layer-3 HTTP tests
   (`0.1.5`), structural templates + optimizer explain mode (`0.1.6`), the
-  filter-key namespace + schema-named generated input fields (`0.1.7`),
+  filter-key namespace (`0.1.7`),
   and migration guides + the adversarial suite (`0.1.8`).
 - The API freeze and stable cut-over — `TODO-STABLE-075-1.0.0`.
 - The [Cross-subsystem invariants][glossary-cross-subsystem-invariants]
@@ -730,7 +739,7 @@ plus `import_spec_terms` for this spec's own term hygiene at card wrap.
       `DONE-013-0.0.4` … `DONE-044-0.0.14` range (plus `DONE-024-0.0.7` and
       `DONE-045-0.0.14`) and the 0.0.14-line security cards `DONE-046` …
       `DONE-049` verified, AND cards `050`–`055` (`0.0.15`), `056`–`057`
-      (`0.0.16`), and `058` (`0.0.17`) shipped (Decision 2).
+      (`0.0.16`), and `058` and `079`–`081` (`0.0.17`) shipped (Decision 2).
 - [ ] The parity artifact pins both upstream revisions and assigns a stable
       ID to every source finding; the one-to-one disposition ledger marks
       each `DONE`, `deferred`-with-reason, or `rejected`-with-decision, with

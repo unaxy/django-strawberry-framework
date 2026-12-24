@@ -112,15 +112,13 @@ new repository; Slices 2–3 land here).
         floors), publish workflow; `0.1.0` on PyPI.
 - [ ] **Slice 2 — the framework seam**
   - [ ] Delete `django_strawberry_framework/extensions/debug.py` and
-        `tests/extensions/test_debug.py`; sweep all three test trees for
+        `tests/extensions/test_debug.py`; sweep all four test trees for
         orphan imports. Known consumers beyond the deleted suite:
-        `tests/test_error_policy.py` (deep-submodule import a PEP 562
-        `__getattr__` does not satisfy — rewrite to the package path),
-        `tests/extensions/test_operation_state.py` (a parametrized row
-        importing `DjangoDebugExtension` through the package path),
+        `examples/fakeshop/test_query/test_error_policy_api.py` (the
+        error-policy composability row — stays, see Decision 5) and
         `examples/fakeshop/test_query/test_multi_db.py` (the per-alias
-        SQL-capture proof — stays, see Decision 5), and
-        `tests/test_ci_governance.py` (classifier fixture snippets).
+        SQL-capture proof — stays, see Decision 5); both import through the
+        package path the guarded seam keeps.
   - [ ] Add to `extensions/__init__.py` — beside its eager re-exports of
         the two hard-dependency extensions — the
         [`require_optional_module`][glossary-require_optional_module]-guarded
@@ -202,11 +200,10 @@ evidence — is exactly right for this module, on the same evidence standard.
   `examples/fakeshop/test_query/test_debug_extension_api.py` (live tier
   over the probe URLconf, driven by
   [`TestClient`][glossary-testclient]). Further consumers outside those two:
-  `tests/test_error_policy.py` (deep-submodule import, one composability
-  test), `tests/extensions/test_operation_state.py` (a parametrized
-  per-operation-isolation row), `examples/fakeshop/test_query/test_multi_db.py`
-  (the per-alias SQL-capture proof), and `tests/test_ci_governance.py`
-  (classifier fixtures).
+  `examples/fakeshop/test_query/test_error_policy_api.py` (the error-policy
+  composability row) and `examples/fakeshop/test_query/test_multi_db.py`
+  (the per-alias SQL-capture proof), both importing through
+  `django_strawberry_framework.extensions`.
 - The `strawberry-graphql>=0.328.0` floor lives in `[project].dependencies`;
   its comment names graphql-core 3.3's `Executor` (first in 0.328.0) as the
   reason and states that it includes the `first` + `before` page arithmetic
@@ -265,8 +262,8 @@ evidence — is exactly right for this module, on the same evidence standard.
 - The new package borrows FROM this package: `debug.py` and its suite move
   verbatim (authorship continuity; the spec-044 decisions remain the design
   record and the new README cites them by content, not by link).
-- The seam shape is borrowed from this package's own `rest_framework/`
-  discipline: import-time innocence, a
+- The seam shape is borrowed from this package's own `routers.py` and
+  package-root discipline: import-time innocence, a
   [`require_optional_module`][glossary-require_optional_module] guard with
   an install hint naming the extra, and the
   [PEP 562 lazy export][glossary-pep-562-lazy-export] pattern already used
@@ -284,8 +281,8 @@ New (this package):
 pip install django-strawberry-framework[debug]
 ```
 
-Unchanged (both of these work exactly as `0.0.14` documented, when the
-extra — or the new package directly — is installed):
+The first import is the one `0.0.14` documented and the second is new; both
+work when the extra — or the new package directly — is installed:
 
 ```python
 from django_strawberry_framework.extensions import DjangoDebugExtension
@@ -351,9 +348,9 @@ path), `conf.py::django_setting` and the `utils/_narrowing.py` reads (`list_of`,
 `read_attr`) are replaced by package-local equivalents — the new package cannot depend on the framework,
 so it vendors a minimal configuration-error class and value describer of
 its own. The moved suite's `pytest.raises(ConfigurationError, ...)`
-assertion retargets to the vendored class, and its six logger-identity
-assertions (`record.name == "django_strawberry_framework"` — four
-package-tier, two live-tier) retarget to the new namespace. The remaining
+assertion retargets to the vendored class, and its logger-identity
+assertions (`record.name == "django_strawberry_framework"`, in both the
+package tier and the live tier) retarget to the new namespace. The remaining
 coupling, `OperationState` / `_OperationBoundExtension` (which in turn
 import `utils/execution_mode.py`), is the
 per-operation isolation every framework extension shares; how the new
@@ -385,7 +382,7 @@ the extension; preserving it byte-for-byte makes the extraction invisible
 to consumers who install the extra. The lazy shape (not an eager
 try/except) keeps `import django_strawberry_framework.extensions`
 innocent when the soft dependency is absent — the same discipline as
-`rest_framework/`.
+`routers.py` and the package root's DRF names.
 
 **Alternatives rejected**: extra-only with the import path dropped
 (gratuitous breakage of a shipped path); pure removal with a README
@@ -418,17 +415,16 @@ Consumers outside that file are dispositioned separately:
 `examples/fakeshop/test_query/test_multi_db.py`'s per-alias SQL-capture
 proof **stays** (it proves the framework's multi-database aliasing, not the
 extension — its fixture imports through the package path the guarded seam
-keeps), `tests/test_error_policy.py`'s composability test rewrites its
-deep-submodule import to the package path, and
-`tests/extensions/test_operation_state.py`'s debug row follows wherever the
-operation-state base lands.
+keeps), and `examples/fakeshop/test_query/test_error_policy_api.py`'s
+composability row **stays** (it proves the framework's error masking beside a
+debug factory, and it imports through the same package path).
 
 **Rationale**: the behavior is now the new package's contract to test; this
 package's contract is the seam. Keeping behavior stand-ins here would
 violate the retire-the-stand-in discipline the
 [live-first coverage mandate][glossary-live-first-coverage-mandate] already
 enforces. Coverage: `fail_under = 100` is re-verified after the deletion —
-the rewritten `extensions/__init__.py` is fully covered by the absence
+the changed `extensions/__init__.py` is fully covered by the absence
 sentinel test plus the present-path live test (the dev group installs the
 new package, so the present path runs in CI).
 
@@ -491,7 +487,7 @@ card `055`'s joint cut (Decision 7).
 | Slice | Where | Work | Est. delta (this repo) | Risk profile |
 |---|---|---|---|---|
 | 1 | new repo | scaffold + verbatim move + package-import seams + harness + CI + publish `0.1.0` | 0 (additive elsewhere) | LOW — verbatim move, proven suite |
-| 2 | this repo | delete `debug.py` + package suite; guarded re-export; `[debug]` extra; absence + seam tests; probe slim | ~−2,000 lines | LOW-MED — coverage re-verify, orphan-import sweep |
+| 2 | this repo | delete `debug.py` + package suite; guarded re-export; `[debug]` extra; absence + seam tests; probe slim | net deletion: the module, its package suite and most of the live suite | LOW-MED — coverage re-verify, orphan-import sweep |
 | 3 | this repo | docs fold-in + card wrap (no version state) | docs only | mechanical breadth |
 
 Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
@@ -520,28 +516,29 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   three names in `__all__` (`DjangoDebugExtension`,
   `DjangoErrorPolicyExtension`, `DjangoResourcePolicyExtension`) and a
   module `__dir__` so tooling
-  sees the lazy name without importing the soft dependency (the established
-  PEP 562 shape). Dropping either security extension from `__all__` would
-  delete a shipped root export.
+  sees the lazy name without importing the soft dependency (PEP 562 defines
+  that hook too; `routers.py` and the package root define `__getattr__` alone). Dropping either security extension from `__all__` would
+  take a shipped name out of the subpackage's declared exports and its star
+  import; the package root imports both classes from their own submodules.
 - **Logger continuity**: the moved module logs under
   `"django_strawberry_debug"`, not the framework's logger namespace — the
   new README documents the logger name. The moved suite pins the OLD
-  namespace at six sites (`record.name == "django_strawberry_framework"`
-  four times in `tests/extensions/test_debug.py`, twice in the live tier, plus
+  namespace (`record.name == "django_strawberry_framework"` in
+  `tests/extensions/test_debug.py` and in the live tier, plus
   the `caplog.at_level` fixtures); every one retargets with the move
   (Decision 3).
 - **Post-`044` growth**: the module carries more than card `044` shipped —
-  the security cards (spec-047/048) added the resource-bound and masking
-  paths, and per-operation isolation moved its state onto
-  `extensions/operation_state.py`. Slice 1's verbatim move copies the file
+  it holds the fail-closed `settings.DEBUG` gate (spec-048 Decision 5) and
+  the payload caps (spec-048 Decision 6), and its state lives on the
+  per-operation binding base in `extensions/operation_state.py`. Slice 1's verbatim move copies the file
   **as it stands at execution**.
 - **ASCII-only in `.py`**; trailing-comma layout; ruff format+check after
   every edit; `path::QualifiedName` doc references swept when
-  `extensions/debug.py` disappears (GLOSSARY/TREE/dry-file docs, Slice 3).
+  `extensions/debug.py` disappears (GLOSSARY, TREE and the other specs, Slice 3).
 
 ## Test plan
 
-- **New repo (Slice 1)**: the moved 1,343-line suite green on the
+- **New repo (Slice 1)**: the moved package-tier suite green on the
   self-contained harness across the CI matrix; the suite IS the proof the
   move preserved behavior ([Decision 3](#decision-3--the-package-import-seams-are-the-only-code-changes)).
 - **This repo (Slice 2)**:
@@ -552,7 +549,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
     [Debug SQL row][glossary-debug-sql-row] from the optimized plan, and
     the import path `django_strawberry_framework.extensions`.
   - the full suite green under `fail_under = 100` after the deletion
-    (maintainer-invoked gates only, per `AGENTS.md`).
+    (run only in GitHub Actions, per `AGENTS.md`).
 - **Extras**: an isolated-venv install (never the shared `.venv`) of
   `django-strawberry-framework[debug]` resolves the new package and the
   import path works.
@@ -612,8 +609,8 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
       beside its eager hard-dep re-exports;
       `[debug]` extra + dev-group pin added; absence sentinel test + one
       live seam/composability test in place; probe scaffold slimmed; the
-      multi-db SQL-capture proof, the error-policy composability test and
-      the operation-state debug row rewired through the seam.
+      multi-db SQL-capture proof and the live error-policy composability row
+      green through the seam.
 - [ ] `pip install django-strawberry-framework[debug]` resolves in an
       isolated venv and
       `from django_strawberry_framework.extensions import DjangoDebugExtension`

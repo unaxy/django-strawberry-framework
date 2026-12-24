@@ -269,7 +269,7 @@ Each top-level item maps to one commit / PR.
   - [ ] `examples/fakeshop/test_query/README.md` indexes `test_transport_api.py` and states
         why its rows step outside the shared request harness.
   - [ ] Card flip to Done + `KANBAN.md` / `KANBAN.html` regeneration from the DB.
-  - [ ] No version quintet movement and no `CHANGELOG.md` edit
+  - [ ] No version triplet movement and no `CHANGELOG.md` edit
         ([Decision 15](#decision-15--the-version-bump-is-deferred-to-the-joint-cut)).
 
 ## Problem statement

@@ -89,7 +89,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   closest structural analogue for `Meta.edge_scopes` validation (two-stage,
   at type creation).
 - [`request_from_info`][glossary-request_from_info] — shipped; the only
-  supported way to reach the request from `info` (three context shapes);
+  supported way to reach the request from `info` (three Django context shapes
+  and Strawberry's Channels context);
   `graph.scope_key` builds on it.
 - [`SyncMisuseError`][glossary-syncmisuseerror] — shipped; the color-misuse
   error `edge_scopes` factories reuse.
@@ -164,12 +165,15 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   link correlation) and the `OrderSet` value helpers (`visible_row_exists`,
   `visible_value`, `visible_value_path`); nothing stays behind. The new
   module is an ORM leaf importing only Django, the package exceptions, and
-  its `utils/` siblings `utils/relations.py` (link columns) and
-  `utils/querysets.py` (`VisibleRowExists`), neither of which imports
+  its `utils/` siblings `utils/relations.py` (relation kinds and link fields),
+  `utils/querysets.py` (`VisibleRowExists`), `utils/_narrowing.py` and
+  `utils/typing.py`, none of which imports
   `optimizer/`, `filters/`, or `graph/` at module level.
-  `optimizer/predicates.py` stays as a re-export shim of every public name
-  so `filters/sets.py`, `orders/sets.py`, `connection.py`, and every
-  existing `optimizer/predicates.py::` symbol reference keep working
+  `optimizer/predicates.py` stays as a re-export shim of every name another
+  module imports from it (the private `_enforces_reference` included), so
+  `filters/sets.py`, `filters/base.py`, `orders/sets.py`,
+  `optimizer/plans.py`, `optimizer/field_meta.py`, and every existing
+  `optimizer/predicates.py::` symbol reference keep working
   (Decision 2; Slice 5 sweeps the references). Then `graph/predicates.py`:
   `any_of` / `all_of` / `not_` (zero-branch `any_of()` / `all_of()` raise
   [`ConfigurationError`][glossary-configurationerror] — an empty group is a
@@ -222,8 +226,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   request-bound sync factory returns a **`PredicatePlan` (or a `Q`,
   normalized)** that the framework compiles onto the child queryset via
   `graph.apply` at `optimizer/walker.py::_build_child_queryset`, with the
-  walker's `info` (`None` passes through as it does to target
-  visibility) — after
+  `strawberry.Info` target visibility receives
+  (`optimizer/walker.py::_hook_info`, which raises `OptimizerError` on a
+  walk with no resolve info) — after
   target visibility, narrow-only **by construction** — keeping the
   accessor-keyed prefetch cache the generated resolver already reads (no
   reserved `to_attr` for plain relations; the resolver trusts that cache
@@ -248,8 +253,9 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   live baselines must survive the `PredicatePlan` form), the
   `edge_scopes` declaration on `BookType.loans`, the R9 secondary Loan type
   + acceptance connection riding the existing `FAKESHOP_TEST_LOAN_CONNECTION`
-  flag (coordinated with card 062's planned
-  `DjangoConnectionField(LoanType)` so one card owns it), the R9 plan arm:
+  flag (coordinated with card 062, which searches through that flag's
+  existing `allLibraryLoansConnection`, a `DjangoConnectionField(LoanType)`,
+  so one card owns each fixture), the R9 plan arm:
   an `edge_scopes` declaration on a parent edge to `Loan` whose relation
   override targets the secondary Loan type, its factory returning a plan
   whose path re-enters `Loan` (Decision 6), live HTTP tests
@@ -337,7 +343,7 @@ of the first foundation card.
   a missed read is a recomputation at best and a divergent second plan at
   worst, so the precedent argues for the `ContextVar`, not against it.
 - **Subscriptions resolve fields after `on_execute` closes.** Strawberry's
-  `Schema._subscribe` exits the `executing()` extension bracket before
+  subscription path exits the `executing()` extension bracket before
   iterating results, so per-event resolution runs after any
   `on_execute`-installed state is reset; `consumers.py` ships that path.
 - **Two row-preserving `EXISTS` builders are shipped and proven**, both in
@@ -353,11 +359,16 @@ of the first foundation card.
     queryset by the result as `Exists`, one `EXISTS` term per active leaf;
     `filters/sets.py::FilterSet._apply_relation_leaf` negates an excluding
     relation-key leaf that walks no hop before its key over
-    `correlated_inner_root` as a bare `~Exists`.
+    `correlated_inner_root` as a bare `~Exists`;
+    `filters/sets.py::FilterSet._apply_walked_leaf` runs both parts of a
+    multiple-choice value mixing the null choice with other members inside it;
+    `filters/sets.py::FilterSet._reaches_alias` and
+    `filters/sets.py::FilterSet._alias_probe` test the row a
+    `FilteredRelation` alias joins inside it.
   - **Target-side** — `optimizer/predicates.py::related_rows_exist` builds
     the test FROM a given related queryset (the visible rows) and correlates
     it to the outer row on each link's own columns
-    (`utils/relations.py::relation_link`): the outer table is never
+    (`optimizer/predicates.py::_correlation_steps`): the outer table is never
     re-read, nothing the outer queryset applied is embedded, and a
     multi-link path nests one `EXISTS` per link (a many-to-many is two
     links through its join table; a `GenericRelation` link also carries its
@@ -371,7 +382,10 @@ of the first foundation card.
     annotation. Consumers: every declared `RelatedFilter` branch
     (`filters/sets.py::FilterSet._apply_related_constraints` through
     `filters/sets.py::_reaches_related`), every hop a walked flat
-    leaf folds outward through (`filters/sets.py::FilterSet._reaches_hop`,
+    leaf folds outward through but one over a `FilteredRelation` alias
+    (`filters/sets.py::FilterSet._reaches_hop`; the alias hop reads
+    outer-side, `filters/sets.py::FilterSet._reaches_alias` over
+    `correlated_inner_root`;
     declared hops with their explicit `queryset=` and intermediate visible
     rows, `filters/sets.py::FilterSet._via_rows`; undeclared hops with the
     rows the type registered for their model shows,
@@ -405,8 +419,11 @@ of the first foundation card.
 - **Strict path classification is shipped, for pure model paths only.**
   `django_strawberry_framework/utils/relations.py` classifies every relation
   kind, records the first multiplying hop and the complete chain; lookup
-  validation is a separate contract, and no fused path+lookup splitter
-  exists anywhere (`classify_path(Book, "title__icontains")` raises).
+  validation is a separate contract, and `classify_path` takes no
+  fused path+lookup (`classify_path(Book, "title__icontains")` raises). The
+  shipped splitter for one is `utils/querysets.py::split_lookup`, which divides
+  a filter argument over a `Query`, not a model, through Django's own
+  `Query.solve_lookup_type`.
 - **Cascade is forward-only by design.**
   `permissions.py::apply_cascade_permissions` walks concrete `ForeignKey` /
   one-to-one edges (`utils/relations.py::is_single_column_foreign_key` excludes reverse relations, M2M,
@@ -549,7 +566,7 @@ audience = graph.get_or_compute(
 # 2. Row-preserving graph predicates, composed inside the existing
 #    get_queryset visibility hook (no new hook is introduced). The plan is
 #    request-bound: built per request, never cached, never a cache key.
-class EventType(ModelType):
+class EventType(DjangoType):
     class Meta:
         model = Event
 
@@ -562,7 +579,7 @@ class EventType(ModelType):
             graph.same_related_row(
                 "schedules",
                 (
-                    # Path-relative: the compiler prefixes "schedules__".
+                    # Path-relative: applied unchanged to the visible "schedules" rows.
                     Q(block_id__in=audience.block_ids),
                     Q(rotation_id__in=audience.rotation_ids),
                 ),
@@ -577,7 +594,7 @@ class EventType(ModelType):
 # 3. Edge-specific child scoping, Meta-declared. The factory is sync, runs
 #    after target visibility, and returns a predicate the framework applies
 #    to the already-narrowed child queryset — narrow-only by construction.
-class BookType(ModelType):
+class BookType(DjangoType):
     class Meta:
         model = Book
         edge_scopes = {
@@ -600,8 +617,9 @@ after `TODO-ALPHA-059-0.1.0` and before `TODO-BETA-061-0.1.1`. Cards 061,
 062, 064, 071, and 074 consume it. **The amendment obligations live on those
 cards, not in this card's Slice 5** — if card 062 starts first, the private
 path-plan twin this substrate exists to prevent gets built anyway; each of
-the five carries a `Scope` item plus a `related` reference edge back to this
-card (and, on 071 and 074, to the sibling card `TODO-BETA-070-0.1.6`).
+the five carries a `Scope` item plus a reference edge back to this card (a
+`Dependency` on 061, 062 and 064, a `Related` edge on 071 and 074, which also
+carry a `Dependency` on the sibling card `TODO-BETA-070-0.1.6`).
 **Rejected:** letting each Layer 3
 card ship private path/visibility/identity machinery (the divergence this
 spec catalogues); deferring the substrate past the `1.0.0` API freeze
@@ -617,10 +635,11 @@ registry. That rule is buildable only because Slice 3 **relocates the
 row-preserving primitives to
 `django_strawberry_framework/utils/predicates.py`** — both `EXISTS` builders
 and the `OrderSet` value helpers, in an ORM leaf whose package imports are
-the exceptions module and its `utils/` siblings `utils/relations.py` and
-`utils/querysets.py` — leaving `optimizer/predicates.py` as a re-export shim
-so `filters/sets.py`, `orders/sets.py`, `connection.py`, and every existing
-symbol reference keep working. Without the move,
+the exceptions module and its `utils/` siblings `utils/relations.py`,
+`utils/querysets.py`, `utils/_narrowing.py` and `utils/typing.py` — leaving `optimizer/predicates.py` as a re-export shim
+so `filters/sets.py`, `filters/base.py`, `orders/sets.py`,
+`optimizer/plans.py`, `optimizer/field_meta.py`, and every existing symbol
+reference keep working. Without the move,
 `graph/ -> optimizer.predicates` executes
 `optimizer/__init__ -> extension -> graph` (a hard import cycle, since
 Slice 1 makes the extension a `graph/` consumer); and because
@@ -743,7 +762,8 @@ Every correlated branch — `related(path, Q)` and
 `utils/predicates.py::related_rows_exist` (relocated from
 `optimizer/predicates.py` in Slice 3, which keeps a re-export shim —
 Decision 2): the restriction every declared `RelatedFilter` branch and
-every walked flat filter leaf already use, and the one search's relational
+every walked flat filter leaf's hops, one over a `FilteredRelation` alias
+aside, already use, and the one search's relational
 arms are specified onto ([search spec][spec-062] Decision 12), measured on
 PostgreSQL 16
 ([`tests/test_predicate_pg_explain.py`][row-preserving-pg],
@@ -809,7 +829,8 @@ each pinned because the naive alternative is silently wrong:
   [`ConfigurationError`][glossary-configurationerror] naming the recourse —
   never a raw Django error from a consumer-facing builder. `info` is the
   resolver `info` the caller holds (the hook's own argument;
-  `_build_child_queryset`'s for an edge scope, `None` included) and is
+  for an edge scope, the `strawberry.Info` `optimizer/walker.py::_hook_info`
+  builds for target visibility, never `None`) and is
   handed unchanged to every hop hook. Every hop's rows
   are read on `queryset.db`, so the whole test compiles on the input's
   database alias. `graph.apply` is sync and meets an async-only hop hook
@@ -985,13 +1006,20 @@ a factory ignoring its input and returning `Loan.objects.all()` re-widens
 what the target's `get_queryset` hid (privilege escalation), and no seal —
 integrity, model, routing — can prove a returned queryset is a subset of
 its input. Predicate composition removes the entire class: the framework
-only ever *filters* the visibility-scoped queryset it already holds. Both plan-time consumers flow through that one builder — the
-plain `Prefetch` (`walker.py::_plan_prefetch_relation`) and the
+only ever *filters* the visibility-scoped queryset it already holds. Four plan-time consumers flow through that one builder — the
+plain `Prefetch` (`walker.py::_plan_prefetch_relation`), the
 nested-connection window (`nested_planner.py`'s injected
-`build_child_queryset` callable) — so composing there covers both. The
+`build_child_queryset` callable), a hinted `Prefetch` onto a target with a
+`get_queryset` of its own (`walker.py::_scoped_hint_prefetch`) and the seal
+over a consumer `Prefetch` (`walker.py::_record_prefetch_seal`) — so
+composing there covers those four. A hinted `Prefetch` onto a target with no
+`get_queryset` of its own is installed outside the builder (as given, except
+that a combined queryset is rewritten as its primary-key set or refused), so
+the no-fail-open rule below binds it separately. The
 composed child queryset lands in the ordinary accessor-keyed `Prefetch` the
 walker already emits — **no reserved `to_attr` for plain relations**: the
-generated resolver reads `_prefetched_objects_cache[accessor_name]`, and
+generated resolver reads `_prefetched_objects_cache` under the relation's
+prefetch-cache name, and
 `optimizer/walker.py::_apply_hint` already rejects `to_attr` prefetches on
 generated relations because rows landed there are invisibly bypassed by
 per-row lazy loads. The `_dst_` reserved namespace (with the `$`
@@ -1012,12 +1040,13 @@ No path may fail open:
   `_build_child_queryset` — `connection.py::_build_relation_connection_resolver`
   seeds from the parent relation manager and re-applies target visibility
   itself — so the edge scope is applied a **second** time on that path,
-  immediately after `connection.py`'s own `apply_type_visibility_sync`
-  call, from the owner definition the resolver closes over;
+  immediately after `connection.py`'s own target-visibility call on each
+  color (`apply_type_visibility_sync` in `connection.py::_pipeline_sync`,
+  `apply_type_visibility_async` in `connection.py::_pipeline_async`), from the owner definition the resolver closes over;
 - on the generated **list-relation resolver's cache-miss branch**
   (`types/resolvers.py::_make_relation_resolver`'s fall-through — reached
-  with the optimizer off, under `OptimizerHint.SKIP`, after consumer-wins
-  prefetch stripping, or via the `relation_shapes` list recourse), the
+  with the optimizer off, under `OptimizerHint.SKIP`, or after consumer-wins
+  prefetch stripping), the
   resolver applies target visibility **and then** the edge scope — and both
   compose **before** the raw-list row bound:
   `resource_policy.py::bounded_rows` bounds by *slicing* (a `QuerySet`
@@ -1036,12 +1065,13 @@ No path may fail open:
   colors — the factory is sync and returns a plan, the compile is
   color-matched, `graph.apply` on the sync arm and
   `await graph.apply_async` on the async arm, so a plan whose hops reach
-  an async-only type still works on the `relation_shapes = "list"`
-  recourse path — and extends the path to an edge-scoped relation whose target
-  declares no `get_queryset`. `relation_shapes = "list"` is the *documented
-  recourse* for async-visibility targets locked out of nested connections —
-  a sync-only scoped path would raise `SyncMisuseError` on exactly the types
-  sent there and delete the escape hatch;
+  an async-only type still works there — and extends the path to an edge-scoped relation whose target
+  declares no `get_queryset`. An unplanned list relation awaits an
+  `async def` target `get_queryset` under `await schema.execute`, as an
+  unplanned `<field>Connection` does (for a relation the optimizer plans, the
+  walker refuses that hook at plan time on both executors) — a sync-only
+  scoped path would raise `SyncMisuseError` on a read that works without the
+  scope;
 - the **accessor-keyed prefetch cache is untrusted on a scoped edge.**
   The optimizer's consumer-wins reconciliation refuses a consumer
   `prefetch_related` over an edge-scoped accessor with a typed error at
@@ -1083,13 +1113,16 @@ No path may fail open:
 Factories are **sync-only in `0.1.1`** (an `async def` factory raises
 [`SyncMisuseError`][glossary-syncmisuseerror], the shipped color-misuse
 error — sync factories compose without change inside the async list
-resolver arm, whose compile is `graph.apply_async`); the walker and the
-per-parent fallback pipeline are sync and compile with `graph.apply`,
-handing it the `info` they already pass to target visibility; the
+resolver arm, whose compile is `graph.apply_async`); the walker is
+sync and compiles with `graph.apply`; the per-parent fallback pipeline is
+colored per call (`connection.py::_relation_pipeline`) and compiles in the
+color of its own target-visibility call, `graph.apply` on the sync arm and
+`await graph.apply_async` on the async arm; each hands the compile the
+`info` it already passes to target visibility; the
 `graph.apply` output passes the same
-[sealed visibility boundary][glossary-sealed-execution-queryset] with the
-same allow-sliced posture as the
-target-visibility helpers. Strictness
+[sealed visibility boundary][glossary-sealed-execution-queryset] under the
+seal policy (`utils/querysets.py::_SealPolicy`) of the
+target-visibility call it follows. Strictness
 resolver keys publish only after successful attachment — planning failure
 stays visible. [`apply_cascade_permissions`][glossary-apply_cascade_permissions]
 keeps its forward-only contract. `BACKLOG.md`'s
@@ -1174,10 +1207,12 @@ the provenance comment block in `types/base.py` gains the entry.
 Validation follows the shipped
 [`Meta.relation_shapes`][glossary-metarelation_shapes] two-stage pattern at
 **type creation**: dict shape and callable check in `_validate_meta`, then
-unknown / excluded / non-relation / single-valued / consumer-authored field
-names through the shared `_selected_meta_targets` helper in
-`__init_subclass__` (value-agnostic — `set(edge_scopes)` maps in with no
-signature change), raising
+unknown / excluded field names through the shared `_selected_meta_targets`
+helper (value-agnostic — `set(edge_scopes)` maps in with no signature
+change) and non-relation / single-valued / consumer-authored names in the
+key's own validator, as
+`types/base.py::_validate_relation_shape_targets` checks them, both from
+`__init_subclass__`, raising
 [`ConfigurationError`][glossary-configurationerror] with the standard
 unknown-fields formatting. Stage 1 carries **no** Relay-Node gate (unlike
 `relation_shapes` — edge scoping is orthogonal to Relay shape); the
@@ -1233,11 +1268,15 @@ ownership partition applies.
   re-export shim) and no third. The target-side
   `utils/predicates.py::related_rows_exist` serves every test built from a
   related queryset — every `PredicatePlan` branch, every declared
-  `RelatedFilter` branch, every walked flat-leaf hop, every search arm. The
+  `RelatedFilter` branch, every walked flat-leaf hop but one over a
+  `FilteredRelation` alias, every search arm. The
   outer-side `utils/predicates.py::correlated_inner_root` serves a caller that
-  replays a filter invocation written against the outer model inside the
-  subquery — the routed flat leaf and the excluding relation-key leaf; the
-  compiler never calls it. The `OrderSet` value helpers (`visible_row_exists`,
+  filters the outer model again inside the subquery — the routed flat leaf,
+  the excluding relation-key leaf, a walked multiple-choice value mixing the
+  null choice with other members
+  (`filters/sets.py::FilterSet._apply_walked_leaf`), and the tests over a
+  `FilteredRelation` alias (`filters/sets.py::FilterSet._reaches_alias`,
+  `filters/sets.py::FilterSet._alias_probe`); the compiler never calls it. The `OrderSet` value helpers (`visible_row_exists`,
   `visible_value`) stay the only order-side visibility test. The FilterSet
   applicators (`_apply_flat_leaves`, `_apply_related_constraints`) are
   precedent, not the reuse target.
@@ -1297,7 +1336,8 @@ ownership partition applies.
   `get_queryset` is refused (Non-goals).
 - **Hop hooks see the caller's `info`.** The compiler passes the `info`
   given to `graph.apply` / `graph.apply_async` to every hop hook unchanged
-  (`None` included on an edge scope the walker builds without one); a hop
+  (on an edge scope, the `strawberry.Info` the walker hands target
+  visibility); a hop
   hook built on the memo (`graph.get_or_compute(info, ...)`) therefore
   shares the operation scope with the plan's author.
 - **An async-only hop hook needs the async compile.** `graph.apply` meets
@@ -1332,7 +1372,8 @@ ownership partition applies.
 
 The twelve reproductions this spec is organized around are indexed here so
 every `R<n>` reference in this document resolves against this document. R2–R6
-and R9 are this card's acceptance surface; R1, R7, R8, and R10 belong to the
+and R9 are this card's acceptance surface, except the arms the bullets below
+leave to cards 061, 062, and 064; R1, R7, R8, and R10 belong to the
 sibling card (R8's *characterization baseline* lands here with Slice 2); R11
 is optional and non-gating; R12 is consumer-repository work.
 
@@ -1340,10 +1381,10 @@ is optional and non-gating; R12 is consumer-repository work.
 | --- | --- | --- | --- |
 | R1 | Five-root structural cache isolation | Each root produces one explain entry; a selection or argument change invalidates only its own subtree; aliasing a root needs no new structural template; a repeat request hits every template | sibling |
 | R2 | Operation dependency isolation | One compute per operation with request-local hits; a second request recomputes; viewer, tenant, and DB alias never share; a failing or cancelled factory leaves no poisoned entry; sync and async agree | this card |
-| R3 | Root visibility versus edge visibility | A visible root leaves a hidden child unselectable, unable to qualify search, and unable to contribute to a count; staff policy sees both; parent count does not change query count | this card |
+| R3 | Root visibility versus edge visibility | A visible root leaves a hidden child unselectable, unable to qualify search, and unable to contribute to a count; staff policy sees both; parent count does not change query count | this card (edge selection); search and count arms: cards 062 / 064 |
 | R4 | Same-related-row authorization | Sequential filters false-positive across two different rows; one same-row predicate does not qualify the root; the relation alias is shared inside one correlated body; negation keeps its quantifier | this card |
 | R5 | Custom predicate cardinality | A raw `Q` over a to-many path fans out, and `.distinct()` masks it while retaining outer joins; the predicate plan returns one row, puts no child table in the root alias map, and adds no `DISTINCT` | this card |
-| R6 | Computed dependency batching | A computed field over related rows runs no per-parent, per-child, or deferred-column query; count is constant across parent counts; omitting the field omits its queries | this card |
+| R6 | Computed dependency batching | A computed field over related rows runs no per-parent, per-child, or deferred-column query; count is constant across parent counts; omitting the field omits its queries | this card (dependency normalization); live computed field: card 061 |
 | R7 | Ordered nested connection batching | Parent count does not change child query count; per-parent windows and `totalCount`; cursors replay; argument-divergent aliases batch separately; strictness reports no planned edge | sibling |
 | R8 | Row-identity window gate | The classifier misses a multiplying join (the baseline); strict targets raise a targeted unproven-row-identity error and non-strict fall back; no automatic `DISTINCT`; correlated `EXISTS` restores a proven window plan | sibling (baseline here, Slice 2) |
 | R9 | Exact-owner root-model re-entry | An `EdgeScope` plan on a parent edge targeting a secondary type, compiled outside any target hook, applies *that* type's visibility to the hop re-entering its model; re-entry is by table (`_meta.concrete_model`), so an owner typed over a proxy answers for a hop reaching the concrete model; registry primary lookup is not substituted; structural identities differ by exact owner type; the same re-entering plan inside the secondary type's own hook is refused; the filter side's bound-type re-entry is the parity row | this card |
@@ -1488,8 +1529,10 @@ version triplet stay untouched (Decision 10).
   sidecar-class fallback in Decision 11 is the escape hatch; adding it later
   is compatible.
 - **Fixture collision with card 062.** Card 062's spec plans
-  `LoanType.Meta.search_fields` and a `DjangoConnectionField(LoanType)`
-  acceptance surface over the same library schema this card extends; 062
+  `LoanType.Meta.search_fields`, searched through the existing
+  acceptance-only `allLibraryLoansConnection` (a
+  `DjangoConnectionField(LoanType)` under `FAKESHOP_TEST_LOAN_CONNECTION`),
+  over the same library schema this card extends; 062
   already assumes a `LoanType` visibility hook exists, which this card
   creates. One card must own each shared fixture — this spec claims the
   visibility hook and the R9 secondary-type surface, and the card-062

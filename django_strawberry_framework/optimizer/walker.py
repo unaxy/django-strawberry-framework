@@ -267,15 +267,14 @@ def _build_child_queryset(
     plan-time prefetch visibility uses the SAME sync routing the resolver
     surfaces do: an async-only related ``get_queryset`` surfaces a clean
     ``SyncMisuseError`` here (the optimizer walker is sync; a coroutine would
-    otherwise leak into ``OptimizationPlan.apply``) - consistent with the
-    connection field's documented "nested async ``get_queryset`` ->
-    ``relation_shapes = list``" recourse. The base queryset is the one Django
-    reads the relation through, keyed on ``field.related_model`` (NOT
-    ``initial_queryset`` of the target type), so a planned child reads the rows the
-    unplanned path reads: a many-side relation (reverse FK, many-to-many, generic
-    relation) reads through a related manager, which subclasses the target's
-    default manager class, so its child seeds from that manager
-    (``utils/querysets.py::base_queryset``); a single-valued relation's descriptor
+    otherwise leak into ``OptimizationPlan.apply``) whatever shape the relation
+    takes; the recourse is a sync hook (``_WALKER_ASYNC_RECOURSE``). The base
+    queryset is the one Django reads the relation through, keyed on
+    ``field.related_model`` (NOT ``initial_queryset`` of the target type), so a
+    planned child reads the rows the unplanned path reads: a many-side relation
+    (reverse FK, many-to-many, generic relation) reads through a related manager,
+    which subclasses the target's default manager class, so its child seeds from
+    that manager (``utils/querysets.py::base_queryset``); a single-valued relation's descriptor
     loads its row through ``_base_manager``, so its child seeds from every row, in
     the default manager's class (``utils/querysets.py::related_queryset``,
     ``types/resolvers.py::_visible_related_object``). It carries no explicit

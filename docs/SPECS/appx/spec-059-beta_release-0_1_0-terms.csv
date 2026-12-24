@@ -44,5 +44,5 @@ Cross-subsystem invariants,cross-subsystem-invariants,1.0.0-scoped goals the bet
 `AggregateSet`,aggregateset,beta-line 0.1.3 surface kept planned
 `Meta.aggregate_class`,metaaggregate_class,beta-line 0.1.3 key kept planned
 `Meta.choice_enum_names`,metachoice_enum_names,beta-line 0.1.4 key kept planned
-`ConfigurationError`,configurationerror,raise type of surviving constraints
+`ConfigurationError`,configurationerror,typed refusal; the known surviving constraint is a deferred check that does not raise it
 `BigInt`,bigint-scalar,named in the Decision 7 wire-break callout

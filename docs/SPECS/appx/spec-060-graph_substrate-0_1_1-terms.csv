@@ -16,7 +16,7 @@ Plan cache,plan-cache,cross-request cache request values must stay out of
 Strictness mode,strictness-mode,edge plans publish keys only after attachment
 Multi-database cooperation,multi-database-cooperation,memo keys carry the database alias
 `FilterSet`,filterset,row-preserving leaf strategy owner
-`RelatedFilter`,relatedfilter,parent-PK-subquery sibling strategy
+`RelatedFilter`,relatedfilter,target-side EXISTS precedent over each hop's visible rows
 `finalize_django_types`,finalize_django_types,phase-2.5 seam for Meta.edge_scopes target-dependent residue
 `DjangoType`,djangotype,owning surface for exact-owner identity
 `DjangoConnectionField`,djangoconnectionfield,connection surface consuming the substrate

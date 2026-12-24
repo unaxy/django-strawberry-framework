@@ -6,7 +6,7 @@ term,anchor,notes
 `DjangoModelFormMutation`,djangomodelformmutation,ModelForm flavor riding shared skeleton
 `SerializerMutation`,serializermutation,serializer flavor; conversion spine stays separate (C10)
 `DjangoType`,djangotype,type system whose definitions feed the optimizer
-`finalize_django_types`,finalize_django_types,builds DjangoTypeDefinition; Decision 1 evidence
+`finalize_django_types`,finalize_django_types,finalizes the collected DjangoTypeDefinition objects the optimizer reads
 `DjangoOptimizerExtension`,djangooptimizerextension,optimizer entry point; boundary work
 `OptimizerHint`,optimizerhint,part of promoted optimizer surface (Decision 4)
 Connection-aware optimizer planning,connection-aware-optimizer-planning,D1 territory
@@ -31,7 +31,7 @@ Relation handling,relation-handling,relation decoder D3
 Relay Node integration,relay-node-integration,relation_id_scalar B3
 `Ordering`,ordering,orders input leaf
 `ConfigurationError`,configurationerror,raise type for hoisted validators
-Joint version cut,joint-version-cut,shares 0.0.15 with cards 050-053; this card lands last and owns the release cut
+Joint version cut,joint-version-cut,shares 0.0.15 with cards 050-054; this card lands last and owns the release cut
 Live-first coverage mandate,live-first-coverage-mandate,test plan discipline
-Cookbook parity,cookbook-parity,dead-delegate deletion gate (Risks)
+Cookbook parity,cookbook-parity,decides whether a delegate with no package-internal caller may be deleted; none exists (Risks)
 `DjangoDebugExtension`,djangodebugextension,spec-044 ships it; spec-053 extracts it - both sequencing dependencies

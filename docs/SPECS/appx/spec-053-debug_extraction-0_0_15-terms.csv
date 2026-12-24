@@ -12,7 +12,7 @@ Debug-toolbar middleware,debug-toolbar-middleware,the framework-coupled sibling 
 Soft dependency,soft-dependency,the seam class extensions/ joins (Decision 4)
 Hard dependency,hard-dependency,contrast term for the seam discussion
 `require_optional_module`,require_optional_module,the guard for the re-export (Decision 4)
-PEP 562 lazy export,pep-562-lazy-export,shape of the rewritten extensions/__init__.py
+PEP 562 lazy export,pep-562-lazy-export,shape of the DjangoDebugExtension re-export extensions/__init__.py gains beside its eager ones
 Probe URLconf,probe-urlconf,live-tier scaffold slimmed to one seam proof (Decision 5)
 `TestClient`,testclient,drives the remaining live-tier seam test
 Graphene debug migration,graphene-debug-migration,parity story now routed through the extra

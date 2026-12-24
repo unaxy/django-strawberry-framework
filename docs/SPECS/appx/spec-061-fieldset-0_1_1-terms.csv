@@ -18,8 +18,8 @@ Relay Node integration,relay-node-integration,wrapping applies identically under
 `get_queryset` visibility hook,get_queryset-visibility-hook,row-level visibility orthogonal to field-level behavior
 `DjangoOptimizerExtension`,djangooptimizerextension,the planner Meta.depends_on feeds
 `only()` projection,only-projection,the projection Meta.depends_on widens (Decision 7)
-`Meta.optimizer_hints`,metaoptimizer_hints,shipped consumer-side projection-widening precedent
-`OptimizerHint`,optimizerhint,shipped consumer-side projection-widening precedent
+`Meta.optimizer_hints`,metaoptimizer_hints,shipped consumer-side planning precedent Meta.depends_on mirrors; names relations and no columns
+`OptimizerHint`,optimizerhint,shipped per-relation planning directive; the declaration precedent for Meta.depends_on
 FK-id elision,fk-id-elision,must stay undisturbed for unmanaged fields
 Connection-aware optimizer planning,connection-aware-optimizer-planning,must stay undisturbed for unmanaged fields
 `ConfigurationError`,configurationerror,raise type for every new finalize-time validation
@@ -32,5 +32,5 @@ Joint version cut,joint-version-cut,last-lander rule making this slice the 0.1.1
 Cookbook parity,cookbook-parity,borrowing discipline for the recipes/fields.py migration claim
 Single-upstream parity,single-upstream-parity,borrowing posture: graphene-django cookbook line only
 `FieldError` envelope,fielderror-envelope,contrast only: mutation envelope vs read-side GraphQLError denial
-Schema audit,schema-audit,_audit_field_surface precedent for computed-field collision checks
+Schema audit,schema-audit,contrast only: check_schema reports unregistered relation targets and compares no field names
 Definition-order independence,definition-order-independence,why binding defers to the finalizer (Decision 4)

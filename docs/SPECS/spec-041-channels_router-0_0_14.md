@@ -132,8 +132,10 @@ used throughout the spec:
   helper returns for that shape
   ([`utils/permissions.py::ChannelsRequestAdapter`][utils-permissions]): a wrapper exposing `.user` / `.session` /
   `.scope` from the ASGI scope — reached through `consumer.scope` or directly,
-  depending on which consumer supplied the context — and delegating every other
-  attribute to the wrapped request, so consumer hooks keep the full request
+  depending on which consumer supplied the context — reading `.headers` /
+  `.COOKIES` / `.path` / `.method` off Django's own `ASGIRequest` over that
+  scope, answering `.consumer` with the Channels consumer, and delegating every
+  other attribute to the wrapped request, so consumer hooks keep the full request
   contract under Channels.
 - [Joint version cut][glossary-joint-version-cut] — why no slice here bumps the
   version: one bump covers cards `041` to `044`, and the joint cut owns it
