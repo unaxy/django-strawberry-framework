@@ -2735,6 +2735,35 @@ def test_optimizer_hints_refuse_a_prefetch_seed_the_relation_cannot_serve(
 
 
 @pytest.mark.parametrize(
+    ("seed", "kind"),
+    [
+        pytest.param(lambda: Branch.objects, "Manager", id="manager"),
+        pytest.param(lambda: [Branch()], "list", id="list"),
+    ],
+)
+def test_optimizer_hints_refuse_a_prefetch_seed_that_is_not_a_queryset(
+    seed: Callable[[], object],
+    kind: str,
+) -> None:
+    """A hinted ``Prefetch`` whose seed is not a ``QuerySet`` fails at build, naming its kind.
+
+    Django builds the prefetched rows from the seed's model; a manager or a
+    list has no model to read, so the seed check refuses it with the same
+    typed error as a wrong-model seed instead of crashing on ``query``.
+    """
+    prefetch = Prefetch("branch", queryset=ProxyBranch.objects.all())
+    object.__setattr__(prefetch, "queryset", seed())
+    with pytest.raises(ConfigurationError) as excinfo:
+        _ = _hinted_prefetch_type(BranchNote, "branch", lambda: prefetch)
+
+    assert str(excinfo.value) == (
+        "OptimizerHint.prefetch(obj) on HintedType.branch: the hinted "
+        "Prefetch('branch') queryset must be a QuerySet instance; got "
+        f"{kind}. Pass a queryset over ProxyBranch (or a proxy model of it)."
+    )
+
+
+@pytest.mark.parametrize(
     ("model", "field", "prefetch"),
     [
         pytest.param(
@@ -2928,6 +2957,54 @@ class PEP563ForeignDottedType(DjangoType):
     assert pep563_type.__annotations__["name"] == "Aliases.auto"
     finalize_django_types()
     assert get_object_definition(pep563_type) is not None
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 14),
+    reason="PEP 649 deferred annotations are Python 3.14+",
+)
+def test_deferred_bare_forward_annotations_do_not_block_class_creation() -> None:
+    """Bare annotations naming later-defined classes do not force evaluation at creation.
+
+    On Python 3.14+ annotations are deferred, so the bare spelling (no
+    quotes, no ``from __future__ import annotations``) is the native
+    forward-reference idiom: ``sibling`` names a class defined below the
+    type, and ``name: auto`` deliberately leaves ``auto`` unimported so it
+    too is only a forward reference at creation. Reading the annotations
+    eagerly raised ``NameError`` from the read itself; the deferred read
+    leaves both unresolved, synthesis still recognizes the ``auto``, the
+    quoted relay ``id`` still passes its guard, and finalization succeeds
+    once ``LaterDefined`` exists.
+    """
+    namespace = _exec_pep563_module(
+        """
+from django_strawberry_framework import DjangoType
+from strawberry import relay
+
+from apps.products.models import Category
+
+
+class DeferredAnnotationsType(DjangoType):
+    sibling: LaterDefined
+    name: auto
+    id: "relay.NodeID[int]"
+
+    class Meta:
+        model = Category
+        fields = ("id", "name")
+        interfaces = (relay.Node,)
+
+
+class LaterDefined:
+    pass
+""",
+        "test_base_deferred_annotations",
+    )
+    deferred_type = namespace["DeferredAnnotationsType"]
+    assert "sibling" in deferred_type.__annotations__
+    assert deferred_type.__annotations__["name"] is str
+    finalize_django_types()
+    assert get_object_definition(deferred_type) is not None
 
 
 @_PEP563_AUTO_SPELLINGS

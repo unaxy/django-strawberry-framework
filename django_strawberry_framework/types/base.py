@@ -62,7 +62,7 @@ from strawberry.relay.types import NodeIDPrivate
 from strawberry.types.auto import StrawberryAuto
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
-from typing_extensions import override
+from typing_extensions import Format, get_annotations, override
 
 from django_strawberry_framework.conf import RELAY_GLOBALID_STRATEGY_KEY
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -77,6 +77,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_dict,
     is_list,
+    is_queryset,
     is_str,
     is_text_atom,
     is_tuple,
@@ -444,13 +445,49 @@ def _validate_globalid_callable(subject: str, value: Callable[..., object]) -> N
 _NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")
 
 
-def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
-    r"""Return True when ``cls.__annotations__['id']`` is ``relay.NodeID[...]``.
+def _own_annotations(cls: type[object]) -> dict[str, object]:
+    """Return ``cls``'s own annotations as a new dict, without forcing deferred evaluation.
 
-    Reads ``cls.__annotations__`` directly - no ``typing.get_type_hints``
-    call. The result does not depend on whether other annotations on the
-    class resolve (an unrelated forward reference on a sibling attribute
-    cannot mask the ``id`` annotation; pinned by
+    The plain ``cls.__annotations__`` read evaluates every annotation (VALUE
+    format). On Python 3.14+ annotations are deferred (PEP 649), so one naming
+    a not-yet-defined class - the bare later-defined sibling the deferred
+    idiom exists for - raises ``NameError`` from the read itself, at class
+    creation, although Strawberry resolves annotations lazily and would only
+    need the name defined by finalize/schema-build time. The ``NameError``
+    fallback reads in FORWARDREF format instead: resolvable annotations come
+    back evaluated, unresolvable ones as ``ForwardRef`` objects carrying
+    their source string, which the string-form checks (``_annotation_string``)
+    read. On older interpreters the plain read cannot raise this way (values
+    were stored eagerly), so every currently-working path is byte-identical.
+    """
+    try:
+        return dict(cls.__annotations__)
+    except NameError:
+        return dict(get_annotations(cls, format=Format.FORWARDREF))
+
+
+def _annotation_string(annotation: object) -> str | None:
+    """Return an annotation's string form: a ``str``'s plain text, or a forward reference's argument.
+
+    ``None`` for every non-string form (resolved types, ``Annotated[...]``
+    objects), which the callers inspect as objects instead.
+    """
+    if isinstance(annotation, typing.ForwardRef):
+        return annotation.__forward_arg__
+    if is_str(annotation):
+        return introspection.text(annotation)
+    return None
+
+
+def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
+    r"""Return True when the class's own ``id`` annotation is ``relay.NodeID[...]``.
+
+    Reads the own-annotations snapshot (``_own_annotations``) - no
+    ``typing.get_type_hints`` call. The result does not depend on whether
+    other annotations on the class resolve (an unrelated forward reference
+    on a sibling attribute cannot mask the ``id`` annotation: the snapshot
+    read evaluates what it can and leaves the rest as forward references;
+    pinned by
     ``tests/types/test_definition_order.py::test_consumer_id_resolved_relay_nodeid_with_unresolved_sibling_annotation_is_accepted``),
     and the function's behavior is identical on every supported Python
     version (``typing.get_type_hints`` handles nested forward references
@@ -476,16 +513,17 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
        ``Annotated`` form and the sugar collapse to the same shape: matched
        when ``typing.get_args`` holds a ``NodeIDPrivate`` instance.
 
-    Precondition: ``"id" in cls.__annotations__``. The only call site
+    Precondition: ``"id"`` is among the class's own annotations. The only call site
     (the Relay-id collision guard in ``DjangoType.__init_subclass__``)
     already gates on ``has_id_annotation`` before invoking this function,
     so the subscript below cannot ``KeyError`` from real flow. A future
     caller that violates the precondition gets a loud ``KeyError`` rather
     than a misleading ``False`` return.
     """
-    raw = cls.__annotations__["id"]
-    if is_str(raw):
-        return bool(_NODEID_STRING_RE.search(introspection.text(raw)))
+    raw = _own_annotations(cls)["id"]
+    text = _annotation_string(raw)
+    if text is not None:
+        return bool(_NODEID_STRING_RE.search(text))
     if typing.get_origin(raw) is not Annotated:
         return False
     args: tuple[object, ...] = typing.get_args(raw)
@@ -514,7 +552,8 @@ def _is_auto_annotation(annotation: object) -> bool:
 
     Recognized: the ``StrawberryAuto`` instance, ``strawberry.auto``, the package's
     own ``auto`` (``Annotated[object, StrawberryAuto()]``), the string ``"auto"``, and
-    the string ``"strawberry.auto"``.
+    the string ``"strawberry.auto"``. A forward reference carrying either string
+    (the deferred fallback's unresolved form, ``_own_annotations``) counts the same.
 
     The instance form is what a plain consumer module stores in
     ``cls.__annotations__``. Under ``from __future__ import annotations``
@@ -547,7 +586,8 @@ def _is_auto_annotation(annotation: object) -> bool:
         and _AUTO_MARKER in typing.get_args(annotation)[1:]
     ):
         return True
-    return is_str(annotation) and introspection.text(annotation) in ("auto", "strawberry.auto")
+    text = _annotation_string(annotation)
+    return text is not None and text in ("auto", "strawberry.auto")
 
 
 class DjangoType:
@@ -614,7 +654,8 @@ class DjangoType:
         )
 
         field_map = {f.name: FieldMeta.from_django_field(f, model) for f in fields}
-        consumer_annotations = dict(cls.__annotations__)
+        own_annotations = _own_annotations(cls)
+        consumer_annotations = dict(own_annotations)
         # ``field: auto`` is the "declare-but-infer" marker (the fifth corner of the
         # override surface): the field is written as a class annotation for
         # readability / IDE visibility / co-location with sibling overrides, but its
@@ -705,7 +746,7 @@ class DjangoType:
         )
         if relay_shaped:
             has_id_assignment = isinstance(class_namespace(cls).get("id"), StrawberryField)
-            has_id_annotation = "id" in cls.__annotations__
+            has_id_annotation = "id" in own_annotations
             if has_id_assignment:
                 raise ConfigurationError(
                     f"{type_name}: cannot override the id field on a "
@@ -1494,10 +1535,18 @@ def _validate_optimizer_hints(
         if target is None:
             continue
         concrete = _concrete_or_none(target)
+        seed = prefetch.queryset
+        if not is_queryset(seed):
+            raise ConfigurationError(
+                f"OptimizerHint.prefetch(obj) on {type_name}.{key}: the hinted "
+                f"Prefetch({lookup!r}) queryset must be a QuerySet instance; got "
+                f"{introspection.kind(seed)}. Pass a queryset over {target.__name__} "
+                "(or a proxy model of it).",
+            )
         # Django builds a prefetch's rows from its queryset's ``Query.model`` and hands them to
         # the relation as they are: the seed serves it only when its model is the target or a
         # proxy of it, and both the public ``QuerySet.model`` and ``Query.model`` must pass.
-        for row_model in (prefetch.queryset.query.model, prefetch.queryset.model):
+        for row_model in (seed.query.model, seed.model):
             if not (
                 is_class(row_model)
                 and issubclass(row_model, target)
