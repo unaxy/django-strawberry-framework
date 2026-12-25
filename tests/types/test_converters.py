@@ -2517,6 +2517,110 @@ def test_selected_column_with_explicit_empty_choices_is_refused(
                 fields = ("computed",)
 
 
+def test_array_element_with_explicit_empty_choices_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected array column refuses an explicit empty choice list on its element.
+
+    ``base_field`` is where an array's choices live, so its empty declaration is the
+    same explicit-empty refusal a plain column raises; the write-side pairs read
+    (``choice_column_pairs``) already refuses it.
+    """
+    patch_array_field(monkeypatch)
+
+    class ArrayEmptyElementOwner(models.Model):
+        arr = FakeArrayField(models.CharField(max_length=5, choices=[]))
+
+        class Meta:
+            managed = False
+            app_label = "test_arrayfield"
+
+    message = (
+        "ArrayEmptyElementOwner.arr declares choices but the sequence is empty; choices must "
+        "be a non-empty flat sequence of (value, label) pairs."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+
+        @definition_raises
+        class ArrayEmptyElementOwnerType(DjangoType):
+            class Meta:
+                model = ArrayEmptyElementOwner
+                fields = ("arr",)
+
+
+def test_array_outer_with_explicit_empty_choices_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected array column refuses an explicit empty choice list on the outer field."""
+    patch_array_field(monkeypatch)
+
+    class ArrayEmptyOuterOwner(models.Model):
+        arr = FakeArrayField(models.IntegerField(), choices=[])
+
+        class Meta:
+            managed = False
+            app_label = "test_arrayfield"
+
+    message = (
+        "ArrayField on ArrayEmptyOuterOwner.arr declares choices on the outer field; "
+        "outer-array choices are ambiguous at the GraphQL boundary. Declare choices on "
+        "base_field for an element-level enum, or leave the field out with Meta.fields / "
+        "Meta.exclude (a FilterSet's ArrayFilter can still filter it)."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+
+        @definition_raises
+        class ArrayEmptyOuterOwnerType(DjangoType):
+            class Meta:
+                model = ArrayEmptyOuterOwner
+                fields = ("arr",)
+
+
+def test_hstore_with_explicit_empty_choices_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected HStore column refuses an explicit empty choice list."""
+    monkeypatch.setattr(converters, "_HSTORE_FIELD_CLS", FakeHStoreField)
+
+    class HStoreEmptyChoicesOwner(models.Model):
+        data = FakeHStoreField(choices=[])
+
+        class Meta:
+            managed = False
+            app_label = "test_hstorefield"
+
+    message = (
+        "HStoreField on HStoreEmptyChoicesOwner.data declares choices; "
+        "HStore stores a dict[str, str | None] with no enum-able shape at the "
+        "GraphQL boundary. Drop the choices declaration or model the constrained "
+        "shape with a separate field."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+
+        @definition_raises
+        class HStoreEmptyChoicesOwnerType(DjangoType):
+            class Meta:
+                model = HStoreEmptyChoicesOwner
+                fields = ("data",)
+
+
+def test_non_read_array_element_empty_choices_stay_scalar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the read-output flag, an element's empty declaration still reads as ``list[str]``."""
+    patch_array_field(monkeypatch)
+
+    class ArrayEmptyElementScalarOwner(models.Model):
+        arr = FakeArrayField(models.CharField(max_length=5, choices=[]))
+
+        class Meta:
+            managed = False
+            app_label = "test_arrayfield"
+
+    field = _concrete_field(ArrayEmptyElementScalarOwner, "arr")
+    assert convert_scalar(field, "OwnerType") == list[str]
+
+
 @pytest.mark.parametrize(
     ("outer_null", "output_null", "expected"),
     [

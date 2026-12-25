@@ -802,7 +802,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
           rather than a generic unknown-key error.
         - **unknown ``Meta`` key** - the typo guard over
           ``_ALLOWED_PLAIN_FORM_META_KEYS`` (no ``operation``, no ``model``).
-        - **missing ``form_class``** - a clean error naming the key.
         - **``form_class`` is a ``forms.ModelForm``** - rejected before the general
           ``forms.Form`` subclass check,
           naming ``DjangoModelFormMutation`` as the correct base (the targeted
@@ -813,8 +812,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
           two-base split).
         - **``form_class`` not a ``forms.Form``** - the general type gate after the
           targeted ``ModelForm`` reject, via ``require_subclass``.
-        - **``fields`` + ``exclude`` both supplied / bare-string / duplicate /
-          unknown-name** - via ``resolve_effective_form_fields``.
         - **``permission_classes``** - validated + normalized by the shared
           ``_validate_permission_classes`` with ``unset_default=(DenyAll,)``: a
           model-less form cannot inherit the model-permission default, so an unset
@@ -927,8 +924,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         Bind builds one ``<FormClass>Input`` with the ``FORM`` operation shape.
         Declared requiredness applies except that the exact ``NullBooleanField``
         is optional without a column. The create-required guard checks any dropped
-        required form field. ``_cached_build_form_input`` reuses one class for the
-        same form, operation shape, effective field names and basis content.
+        required form field.
 
         ``primary_type`` is the shared seam signature every flavor's
         ``build_input`` carries so ONE drain (``bind_write_declarations``) can

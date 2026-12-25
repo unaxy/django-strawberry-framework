@@ -2199,10 +2199,9 @@ def DjangoConnectionField(  # noqa: N802 - PascalCase for graphene-django parity
 ) -> DjangoConnection[NodeType]:
     """Build a Relay connection field over a Relay-Node-shaped ``DjangoType``.
 
-    The declared return type is the value the field resolves to, not the object
-    returned: at run time this returns a ``StrawberryField``. The annotation states
-    the resolved value, as ``strawberry.field``'s own overloads do, so a consumer's
-    class-body ``items: DjangoConnection[T] = DjangoConnectionField(T)`` type-checks.
+    The annotation states the resolved value, as ``strawberry.field``'s own overloads
+    do, so a consumer's class-body ``items: DjangoConnection[T] = DjangoConnectionField(T)``
+    type-checks.
 
     Meta-only derivation (spec-030 Decision 5): the ``filter:`` / ``orderBy:`` arguments
     come from the type's ``Meta.filterset_class`` / ``Meta.orderset_class``, the

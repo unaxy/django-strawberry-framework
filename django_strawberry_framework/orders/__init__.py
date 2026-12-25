@@ -93,12 +93,7 @@ class OrderInput(Generic[_OrderSetT]):
     """
 
     def __class_getitem__(cls, orderset_class: object) -> object:
-        """Return the ``order_input_type(orderset_class)`` annotation.
-
-        Raises:
-            TypeError: ``orderset_class`` is not an ``OrderSet`` subclass.
-
-        """
+        """Return the ``order_input_type(orderset_class)`` annotation."""
         return _order_input_annotation(orderset_class, helper_spelling="OrderInput[...]")
 
 

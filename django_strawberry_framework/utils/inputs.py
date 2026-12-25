@@ -1139,10 +1139,8 @@ def normalize_field_name_sequence(
 
     Text atoms, unordered containers and string entries are recognised by their
     real class; a value ``iter()`` cannot iterate (its ``TypeError``, one the value's
-    own ``__iter__`` raises included) takes the readable-sequence rejection. The
-    iterator ``iter()`` returns is the consumer's and runs untouched: whatever it
-    raises, a ``TypeError`` included, propagates. A text atom
-    (``utils/_narrowing.py::is_text_atom``: text, a bytes-like value, or a lazy
+    own ``__iter__`` raises included) takes the readable-sequence rejection. A text
+    atom (``utils/_narrowing.py::is_text_atom``: text, a bytes-like value, or a lazy
     translation ``Promise`` such as ``gettext_lazy("name")``) takes the
     bare-string refusal naming the ``label`` slot, never one name per character
     (or one byte integer per entry). A ``SimpleLazyObject`` whole value is judged

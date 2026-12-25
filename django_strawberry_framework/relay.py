@@ -901,10 +901,8 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
 ) -> object:
     """Build the root ``nodes(ids: [ID!]!)`` batch Relay refetch field.
 
-    The declared return type is the value the field resolves to, not the object
-    returned: at run time this returns a ``StrawberryField``. The overloads state
-    the resolved value, as ``strawberry.field``'s own overloads do, so a
-    consumer's class-body ``nodes: list[T | None] = DjangoNodesField(T)`` or
+    The overloads state the resolved value, as ``strawberry.field``'s own overloads
+    do, so a consumer's class-body ``nodes: list[T | None] = DjangoNodesField(T)`` or
     ``nodes: list[relay.Node | None] = DjangoNodesField()`` type-checks.
 
     Input order is preserved; positional ``null`` is reserved for

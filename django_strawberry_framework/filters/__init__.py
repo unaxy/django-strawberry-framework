@@ -120,12 +120,7 @@ class FilterInput(Generic[_FilterSetT]):
     """
 
     def __class_getitem__(cls, filterset_class: object) -> object:
-        """Return a descriptor equal to the call form's annotation.
-
-        Raises:
-            TypeError: ``filterset_class`` is not a ``FilterSet`` subclass.
-
-        """
+        """Return a descriptor equal to the call form's annotation."""
         return _filter_input_annotation(filterset_class, helper_spelling="FilterInput[...]")
 
 

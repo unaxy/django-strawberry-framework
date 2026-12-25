@@ -114,8 +114,7 @@ def orderset_binder(helper_ledger: set[type[OrderSet]]) -> Callable[[], None]:
     """Return the order family's phase-2.5 bind over ``helper_ledger``.
 
     The bind checks ``OrderInput[...]`` and ``order_input_type(...)`` references for a
-    wired owner and publishes generated classes in ``orders.inputs``. A loaded family
-    enters the driver even when it has only helper references.
+    wired owner and publishes generated classes in ``orders.inputs``.
     """
     return partial(
         _bind_sidecar_sets,

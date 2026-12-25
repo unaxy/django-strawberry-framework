@@ -805,9 +805,7 @@ def initial_queryset(type_cls: type[DjangoType]) -> models.QuerySet[models.Model
     ``model_for(type_cls)`` so the model lookup stays single-sited; every
     surface that needs a fresh unevaluated base queryset for a registered TYPE
     shares this one source (the model-keyed seed underneath is
-    :func:`base_queryset`). Callers are responsible for ``type_cls`` being a
-    registered ``DjangoType``; a missing definition surfaces as a raw
-    ``AttributeError``.
+    :func:`base_queryset`).
     """
     return base_queryset(model_for(type_cls))
 

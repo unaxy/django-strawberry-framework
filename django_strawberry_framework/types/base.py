@@ -1790,11 +1790,9 @@ def _validate_relation_shape_targets(
 
     Check order mirrors the sibling: unknown -> excluded -> per-name checks
     (non-relation / single-valued / consumer-authored), iterating keys sorted
-    for deterministic messages. The unknown path routes through
-    ``_refuse_unknown_fields`` so its consumer-visible shape matches the
-    ``Meta.fields`` / ``Meta.exclude`` / ``Meta.optimizer_hints`` typo guards.
-    Cardinality is read from ``FieldMeta.is_many_side`` (the same single-source
-    classifier the generated relation resolvers and the Phase-2.5 synthesis
+    for deterministic messages. Cardinality is read from ``FieldMeta.is_many_side``
+    (the same single-source classifier the generated relation resolvers and the
+    Phase-2.5 synthesis
     key on), so the validator and the synthesis can never disagree about which
     relations are connection-eligible.
 

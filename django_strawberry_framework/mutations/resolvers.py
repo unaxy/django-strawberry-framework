@@ -1321,10 +1321,8 @@ def _model_write_step(
     ``ValidationError`` into the envelope), then the M2M ``.set(...)`` assignment
     (the same two mappings). ``specs`` are the request's published specs
     (``utils/inputs.py::published_input_specs``) every error of the step is keyed through, beside
-    ``mutation_cls``'s bind-time Django-field index. Returns the saved instance (the skeleton's
-    ``refetch_optimized`` re-fetches it by pk under the optimizer plan) or a
-    ``StepFailure`` on a validation / write failure. ``instance`` (the located
-    update row, ``None`` for create) selects the save mode: a create INSERTs the
+    ``mutation_cls``'s bind-time Django-field index. ``instance`` (the located update
+    row, ``None`` for create) selects the save mode: a create INSERTs the
     ``decoded`` target (``save_new_row``: a concurrently committed row under a
     client-assigned key is the ``constraint`` envelope, never overwritten), an update
     UPDATEs it (``save_located_row`` inside ``forced_save_or_field_errors``: a located

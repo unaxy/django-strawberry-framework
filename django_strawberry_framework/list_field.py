@@ -598,11 +598,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 ) -> list[_TargetT]:
     """Build a non-Relay ``list[T]`` root Query field bound to a ``DjangoType``.
 
-    The declared return type is the value the field resolves to, not the object
-    returned: at run time this returns a ``StrawberryField``. The annotation states
-    the resolved value, as ``strawberry.field``'s own overloads do, so a consumer's
-    class-body ``rows: list[T] = DjangoListField(T)`` (or ``list[T] | None``)
-    type-checks.
+    The annotation states the resolved value, as ``strawberry.field``'s own overloads
+    do, so a consumer's class-body ``rows: list[T] = DjangoListField(T)`` (or
+    ``list[T] | None``) type-checks.
 
     Outer nullability comes from the class-attribute annotation: ``list[T]`` renders
     ``[T!]!`` and ``list[T] | None`` renders ``[T!]``. The default resolver pulls

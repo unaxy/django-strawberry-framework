@@ -23,11 +23,7 @@ if TYPE_CHECKING:
 
 
 def _require_callable_wrapper(wrapper: object) -> None:
-    """Refuse a non-callable ``wrapper`` with the ``TypeError`` the wrap site documents.
-
-    The annotation is the contract; this is the boundary for a caller with no type
-    checker, per GOAL.md "Trust boundary" configuration validation.
-    """
+    """Refuse a non-callable ``wrapper`` with the ``TypeError`` the wrap site documents."""
     if not callable(wrapper):
         raise TypeError("safe_wrap_connection_method() received a non-callable wrapper")
 

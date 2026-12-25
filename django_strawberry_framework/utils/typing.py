@@ -457,8 +457,7 @@ def peel_strawberry_containers(
     ``(1, ID)``. Checking ``StrawberryContainer`` protects concrete leaf classes
     that expose an unrelated ``of_type`` attribute.
 
-    A leaf at exactly ``MAX_TYPE_WRAPPER_DEPTH`` layers succeeds. A longer chain
-    raises ``RuntimeError``. The same cap terminates cycles.
+    A longer chain raises ``RuntimeError``. The same cap terminates cycles.
     """
     peeled: _T | StrawberryType | type[object] = strawberry_type
     depth = 0

@@ -2004,8 +2004,7 @@ def _refuse_method_without_form_field(
     unbound: an ``AllValuesMultipleFilter`` reads the per-request ``model`` to build its
     field, so unbound it builds none, and over a column its element is the column's while the
     form field built per request validates each value before the method runs. With no model
-    field and no form field, nothing types the value. The refusal names the filter as
-    declared (``_declaration_of``).
+    field and no form field, nothing types the value.
     """
     method = read_attr(filter_instance, "method", None)
     if (
@@ -2041,10 +2040,9 @@ def _refuse_widget_reading_other_keys(
     django-filter's ``RangeWidget`` on a ``NumericRangeFilter``'s ``RangeField``, a consumer
     ``MultiValueField``'s, a ``SplitArrayWidget``) does not read that key. A
     ``SelectDateWidget`` falls back to that key when its year, month and day are not all sent,
-    so the value binds whole and the filter is accepted. The refusal names the filter as declared
-    (``_declaration_of``). A filter whose form field builds nothing unbound
-    (``_declared_form_field``) is not read here, nor a model-choice filter (django-filter's
-    ``QuerySetRequestMixin``) whose ``queryset`` is callable or unset, as
+    so the value binds whole and the filter is accepted. A filter whose form field
+    builds nothing unbound (``_declared_form_field``) is not read here, nor a
+    model-choice filter (django-filter's ``QuerySetRequestMixin``) whose ``queryset`` is
     ``filters/base.py::model_choice_model`` reads it: a callable one is called
     with the request, which the schema build has none of, and an unset one builds no field
     (its set refuses it when it publishes, ``filters/base.py::refuse_querysetless_choice``,

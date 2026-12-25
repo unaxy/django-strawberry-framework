@@ -776,9 +776,8 @@ def refuses_numeric_format(connection: BaseDatabaseWrapper, values: Iterable[obj
     included: ``numeric_in`` keeps the written scale. A zero has no digit before the
     point whatever its exponent (``numeric_in`` gives a zero weight 0), so only its
     scale and its written exponent's own bound hold it (``0E+1000000`` binds as ``0``,
-    ``0E-16384`` is refused). A list or tuple among ``values``
-    is one list parameter, whose elements are read at any nesting depth. Every other
-    value, and every value on any other backend, is not read. SQLite is not asked since it
+    ``0E-16384`` is refused). A list or tuple among ``values`` is one list parameter,
+    whose elements are read at any nesting depth. SQLite is not asked since it
     refuses no spelling at the bind: Django binds the decimal as its text, which the
     ``NUMERIC`` column compares as a double, so a value past a double's range or precision
     compares as the nearest double (zero, an infinity, or the double a longer spelling
@@ -805,9 +804,8 @@ def refuses_integer_range(
     ``binds_integer`` for ``element_field``, so a member past the range
     the backend stores for the element's type is refused: Django holds an element to that
     range nowhere, and the driver (SQLite's, past 64 bits) or the server (PostgreSQL's
-    ``::integer[]`` cast) would refuse it at the query. A list or tuple among ``values``
-    is one list parameter, whose elements are read at any nesting depth. A ``bool`` and
-    every other value are not read.
+    ``::integer[]`` cast) would refuse it at the query. A ``bool`` and every other value
+    are not read.
     """
     return any(
         isinstance(value, int)

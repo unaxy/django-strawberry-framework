@@ -3096,10 +3096,9 @@ class GlobalIDFilter(Filter):
     away; the default `forms.Field` inherited through `django_filters.Filter.field_class`
     is used. Its cleaning passes the input through without CharField's text coercion.
 
-    Accepts both raw `str` and `strawberry.relay.GlobalID` objects per
-    spec-027-filters-0_0_8.md #"Accepts both raw". Validates the decoded `type_name` against the
-    strategy-aware accepted set (resolved through the parent filterset's bound owner's
-    `related_target_for(field_name)`, or the owner itself when the filter targets the
+    Validates the decoded `type_name` against the strategy-aware accepted set (resolved
+    through the parent filterset's bound owner's `related_target_for(field_name)`, or the
+    owner itself when the filter targets the
     own PK; a `field_name` starting at a `FilteredRelation` alias of the queryset it
     filters resolves as the relation the alias joins) per spec-031 Decision 13; a
     mismatch raises `GraphQLError("GlobalID type mismatch...")` before any queryset

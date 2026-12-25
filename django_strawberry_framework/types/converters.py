@@ -622,7 +622,7 @@ def convert_scalar(
             ``Meta.required_overrides``. Array elements keep their own
             ``base_field.null``.
         reject_empty_choices: Apply the enum builder's empty-choice validation
-            to a mapped read-output scalar. A generated scalar uses the
+            to a read-output column on every arm. A generated scalar uses the
             ``GeneratedField``'s own choice declaration.
 
     Raises:
@@ -670,20 +670,20 @@ def convert_scalar(
     # outer override.
     if isinstance(route, ArrayRoute):
         refuse_nested_array(field, route.element)
-        if field.choices:
+        if field.choices or (reject_empty_choices and field.choices is not None):
             raise ConfigurationError(
                 f"ArrayField on {_field_label(field)} declares choices on the outer "
                 "field; outer-array choices are ambiguous at the GraphQL boundary. Declare choices "
                 "on base_field for an element-level enum, or leave the field out with Meta.fields "
                 "/ Meta.exclude (a FilterSet's ArrayFilter can still filter it).",
             )
-        inner = convert_scalar(route.element, type_name)
+        inner = convert_scalar(route.element, type_name, reject_empty_choices=reject_empty_choices)
         result = GenericAlias(list, (inner,))
         return result | None if effective_null else result
     # HStore stores ``dict[str, str | None]`` with no enum-able GraphQL shape,
     # so outer ``choices`` are rejected before returning ``JSON``.
     if isinstance(route, HStoreRoute):
-        if field.choices:
+        if field.choices or (reject_empty_choices and field.choices is not None):
             raise ConfigurationError(
                 f"HStoreField on {_field_label(field)} declares choices; "
                 f"HStore stores a dict[str, str | None] with no enum-able shape at the "

@@ -796,11 +796,9 @@ def _logout_prologue(
        ``__name__`` - the pinned ``"Not authorized to logout Session."`` string);
     3. resolve the ``{ ok, errors }`` payload class without mutating the session.
 
-    Returns ``(request, transport, payload_cls)``. This is sync-only so BOTH the
-    native sync body and the native async body (inside its one ``sync_to_async``
-    boundary) reuse it without duplicating the state machine. ``require_session`` is
-    called for its rejection side effect; its return is unused because logout's
-    durability is the native flush, not a resolver-side save.
+    Returns ``(request, transport, payload_cls)``. ``require_session`` is called for
+    its rejection side effect; its return is unused because logout's durability is
+    the native flush, not a resolver-side save.
     """
     request, transport, _session = _transport_prologue(
         info,
@@ -903,19 +901,12 @@ async def _channels_logout(
 def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, object]) -> object:
     """Run the native SYNC logout body: prologue, then the transport critical section.
 
-    Handles Django HTTP under synchronous execution directly, and a directly-invoked
-    Strawberry ``SyncGraphQLHTTPConsumer`` (a classified Channels HTTP scope) through
-    a SINGLE ``async_to_sync`` bridge at the private transport boundary (the
-    one permitted sync->async hop; an async Channels consumer instead awaits the
-    native async body). The package router serves no HTTP at all (spec-046
-    Decision 2 gives HTTP to the consumer's own Django ASGI application), so a
-    Channels HTTP scope reaches here only from a consumer the project mounted
-    itself. ``ok`` is ``true`` only
-    when an authenticated actor existed under the lock before teardown, and an
-    already-anonymous logout returns ``{ok: false, errors: []}`` after still flushing
-    any residual session data (idempotent teardown with an observational result). A
-    Channels WebSocket cannot reach the sync body (the router's WS consumer is async),
-    but is routed through the same bridge for completeness.
+    ``ok`` is ``true`` only when an authenticated actor existed under the lock before
+    teardown, and an already-anonymous logout returns ``{ok: false, errors: []}``
+    after still flushing any residual session data (idempotent teardown with an
+    observational result). A Channels WebSocket cannot reach the sync body (the
+    router's WS consumer is async), but is routed through the same bridge for
+    completeness.
     """
     request, transport, payload_cls = _logout_prologue(holder_cls, info)
     # ``sessions.classify_transport`` returns ``DJANGO_HTTP`` only for an ``HttpRequest``
@@ -951,14 +942,10 @@ async def _logout_resolve_body_async(
 ) -> object:
     """Run the native ASYNC logout body: bridge Django HTTP, await Channels natively.
 
-    A Django ``HttpRequest`` under async execution stays inside the existing
-    thread-sensitive sync boundary (``sync_to_async`` around the sync body
-    exactly once - the same bridge the other auth fields use). A classified Channels
-    scope (HTTP, or a server-side-engine WebSocket) runs the all-sync prologue (gate +
-    capability + payload class) inside ONE sync boundary, then awaits the native
-    ``channels.auth.logout`` teardown - no nested ``async_to_sync``. The transport
-    classification runs on the event loop (pure, no ORM), so it never trips
-    ``SynchronousOnlyOperation``.
+    A classified Channels scope (HTTP, or a server-side-engine WebSocket) runs the
+    all-sync prologue (gate + capability + payload class) inside ONE sync boundary,
+    then awaits the native ``channels.auth.logout`` teardown - no nested
+    ``async_to_sync``.
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
     if sessions.classify_transport(request) is sessions.Transport.DJANGO_HTTP:

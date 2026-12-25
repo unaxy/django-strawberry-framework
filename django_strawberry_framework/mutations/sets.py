@@ -313,11 +313,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
           ``@strawberry.input`` type, or field names diverging from the generated
           scheme.
 
-        ``permission_classes`` + ``select_for_update`` are validated by
-        ``model_backed_permission_and_lock`` (the ``DjangoModelPermission``
-        default when unset, plus the ``FOR UPDATE`` lock). A bad permission
-        entry is rejected here at class creation rather than as a request-time
-        ``TypeError`` / ``AttributeError`` inside ``check_permission``
+        A bad permission entry is rejected here at class creation rather than as a
+        request-time ``TypeError`` / ``AttributeError`` inside ``check_permission``
         (spec-036 Decision 15 - the write-auth seam; the enforcement runs in
         the resolver).
         """
