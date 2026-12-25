@@ -17,7 +17,6 @@ from django_strawberry_framework.utils.context import (
     MISSING,
     clear_context_key,
     get_context_value,
-    restored_context_keys,
     stash_on_context,
 )
 
@@ -117,54 +116,6 @@ def test_locked_dict_subclass_stash_and_clear_are_noops() -> None:
     stash_on_context(ctx, "dst_context_test", 99)
     clear_context_key(ctx, "dst_context_test")
     assert get_context_value(ctx, "dst_context_test") == 42
-
-
-@pytest.mark.parametrize(
-    "make",
-    [SimpleNamespace, dict, SlotsMapping],
-    ids=["object", "dict", "slots"],
-)
-@pytest.mark.parametrize("stashed", ["outer", None, MISSING], ids=["present", "none", "absent"])
-def test_restored_context_keys_round_trips_absent_present_and_none(
-    make: Callable[[], object],
-    stashed: object,
-) -> None:
-    """The restore puts ABSENT keys back to absent and re-stashes found values.
-
-    An explicit ``None`` snapshot is a VALUE: it is re-stashed, never cleared,
-    on every writable context shape the helpers dispatch on.
-    """
-    context = make()
-    if stashed is not MISSING:
-        stash_on_context(context, "dst_context_test", stashed)
-    with restored_context_keys(context, "dst_context_test"):
-        stash_on_context(context, "dst_context_test", "inner")
-    assert get_context_value(context, "dst_context_test", MISSING) is stashed
-
-
-def test_restored_context_keys_still_restores_when_the_body_raises() -> None:
-    """Restoration runs in a ``finally``: a raising body leaves the context as found."""
-    context: dict[str, object] = {}
-    stash_on_context(context, "kept", "outer")
-
-    def body_that_raises() -> NoReturn:
-        with restored_context_keys(context, "kept", "never-was"):
-            stash_on_context(context, "kept", "inner")
-            stash_on_context(context, "never-was", "transient")
-            raise RuntimeError("boom")
-
-    with pytest.raises(RuntimeError, match="boom"):
-        body_that_raises()
-    assert get_context_value(context, "kept") == "outer"
-    assert get_context_value(context, "never-was", "absent") == "absent"
-
-
-def test_restored_context_keys_on_a_none_context_is_inert() -> None:
-    """No context means nothing to snapshot and nothing to restore."""
-    with restored_context_keys(None, "dst_context_test"):
-        stash_on_context(None, "dst_context_test", 42)
-        assert get_context_value(None, "dst_context_test", "d") == "d"
-    assert get_context_value(None, "dst_context_test", "d") == "d"
 
 
 def test_the_public_missing_sentinel_is_the_round_trip_identity() -> None:

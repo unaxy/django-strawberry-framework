@@ -484,9 +484,8 @@ def _check_nonzero_offset_guard(
         and queryset.ordered
     )
     source = selected_order(queryset.query, queryset.model)[0]
-    # Grouping suppresses the model default as it suppresses ``QuerySet.ordered``: an
-    # aggregate query does not carry the model's row order.
-    model_default = source == "model_default" and not queryset.query.group_by
+    # Django drops the model default from a grouped query, which ``ordered`` reports.
+    model_default = source == "model_default" and queryset.ordered
     if (not has_active_input and not model_default) or has_random_term(None, queryset):
         raise _order_required_error(info, args_record.offset, orderset_class)
 

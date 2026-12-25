@@ -1615,7 +1615,9 @@ def _ordered_for_window(
     qs = normalize_order_direction(qs, cursor_field, target_model)
     applied = selected_order(qs.query, target_model)[1]
     ordered = effective_connection_order(cursor_field, qs.query, target_model)
-    if ordered != applied:
+    # Django drops ``Meta.ordering`` from a grouped query, so an order already total is
+    # written out there too.
+    if ordered != applied or not qs.ordered:
         qs = qs.order_by(*ordered)
     return qs
 

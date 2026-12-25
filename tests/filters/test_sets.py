@@ -145,6 +145,7 @@ from django_strawberry_framework.filters.base import (
     RelationPkMultipleFilter,
     _filterset_walked_lookup,
     _GlobalIDMultipleChoiceField,
+    _integer_compared_column,
     membership_in_filter_class,
 )
 from django_strawberry_framework.filters.inputs import (
@@ -168,7 +169,6 @@ from django_strawberry_framework.filters.sets import (
     _leaf_eligibility,
     _lookups_for_field,
     _normalize_policy_entry,
-    _queryset_integer_column,
     _release_is_audited,
     filter_generation_provenance,
 )
@@ -9046,7 +9046,7 @@ def test_a_queryset_path_comparing_no_integer_field_holds_nothing(
         .query
     )
     filter_instance = django_filters.NumberFilter(field_name=field_name, lookup_expr=lookup_expr)
-    assert _queryset_integer_column(filter_instance, query) is None
+    assert _integer_compared_column(filter_instance, query) is None
 
 
 def test_a_queryset_reverse_alias_compares_the_native_last_join_key() -> None:
@@ -9055,7 +9055,7 @@ def test_a_queryset_reverse_alias_compares_the_native_last_join_key() -> None:
         kids=dj_models.FilteredRelation("children"),
     ).query
     leaf = django_filters.NumberFilter(field_name="kids", lookup_expr="exact")
-    assert _queryset_integer_column(leaf, query) is scalar_models.ScalarSpecimen._meta.pk
+    assert _integer_compared_column(leaf, query) is scalar_models.ScalarSpecimen._meta.pk
 
 
 def test_a_queryset_alias_of_a_multi_column_link_holds_nothing() -> None:
@@ -9067,7 +9067,7 @@ def test_a_queryset_alias_of_a_multi_column_link_holds_nothing() -> None:
     """
     query = library_models.ShelfLabel.objects.alias(sh=dj_models.FilteredRelation("shelf")).query
     filter_instance = django_filters.NumberFilter(field_name="sh", lookup_expr="exact")
-    assert _queryset_integer_column(filter_instance, query) is None
+    assert _integer_compared_column(filter_instance, query) is None
 
 
 @pytest.mark.django_db

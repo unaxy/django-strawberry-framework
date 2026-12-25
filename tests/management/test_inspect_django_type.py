@@ -282,7 +282,8 @@ def test_inspect_array_rows_name_the_array_arm_and_each_element_label(
     """An ``ArrayField`` row names the array arm and, inside it, its element's own label.
 
     A choices ``base_field`` reads ``choice enum`` inside the list, and a plain one names
-    the ``SCALAR_MAP`` row the element converts through.
+    the ``SCALAR_MAP`` row the element converts through. A required list reads ``no (list)``,
+    as a to-many relation's row does.
     """
     patch_array_field(monkeypatch)
 
@@ -302,6 +303,7 @@ def test_inspect_array_rows_name_the_array_arm_and_each_element_label(
     assert registry.get(TaggedShelf) is TaggedShelfType
     finalize_django_types()
     text = _inspect_text("TaggedShelfType")
+    assert " no (list) " in _connection_row(text, "tags")
     assert _connection_row(text, "tags").endswith("ArrayField -> list[SCALAR_MAP[CharField]]")
     assert _connection_row(text, "grades").endswith("ArrayField -> list[choice enum]")
 

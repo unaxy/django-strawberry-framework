@@ -237,11 +237,10 @@ from .base import (
     _bound_lookup_operand,
     _builds_consumer_predicate,
     _class_filter,
+    _cleaned_value_column,
     _ColumnCleanedFilter,
-    _compared_columns,
     _compares_target_annotation,
     _declared_field_name,
-    _django_prepares,
     _ElementField,
     _filterset_lookup_operand,
     _filterset_walked_lookup,
@@ -3171,13 +3170,12 @@ def _held_integer_value(
     filter it runs, ``_projected_terminal``) whose lookup is Django's own and prepares its
     value through an integer column, an integer transform's output or an integer
     ``ArrayField``'s elements (``filters/base.py::_integer_compared_column``, which reads a
-    path its model names no field for over the queryset its ``FilterSet`` was handed), or,
-    on a path only the queryset it is applied to resolves (a consumer ``filter_queryset``
-    annotating before it filters), through an integer annotation, a column past a
-    ``FilteredRelation`` alias, that alias's target key or an integer transform of either
-    (``_queryset_integer_column``), receives each ``Decimal`` its form cleaned past the
-    range the database it runs on (the queryset it is applied to, or a projected copy's
-    child filter set's) stores for that field as the integer one past the same end
+    path its model names no field for over the queryset its ``FilterSet`` was handed, and one
+    that queryset does not hold either over the queryset the filter is applied to: a consumer
+    ``filter_queryset`` annotating before it filters), receives each ``Decimal`` its form
+    cleaned past the range the database it runs on (the queryset it is applied to, or a
+    projected copy's child filter set's) stores for that field as the integer one past the
+    same end
     (``utils/errors.py::integer_past_range``), in a scalar and at any depth of a list or
     tuple (an ``in`` member, a ``range`` bound, an array element).
     django-filter caps a ``NumberFilter``'s decimal only from above, at ``1e50``, so
@@ -3207,11 +3205,8 @@ def _held_integer_value(
             require_instance(read_attr(terminal, "parent"), FilterSet).queryset,
             is_queryset,
         )
-    column = (
-        _integer_compared_column(terminal)
-        if _bound_lookup_operand(terminal).field is not None
-        else _queryset_integer_column(terminal, source.query)
-    )
+    resolved = _bound_lookup_operand(terminal).field is not None
+    column = _integer_compared_column(terminal, None if resolved else source.query)
     if column is None:
         return value
     return held_past_integer_range(connections[source.db], column, value)
@@ -3251,45 +3246,6 @@ def _bind_ask_terminal_source(
     if source is None:
         source = related_queryset(_hop_model(hop), using=queryset.db)
     return chain.terminal, source
-
-
-def _queryset_integer_column(filter_instance: Filter, query: Query) -> ModelField | None:
-    """Return the integer field a filter only its queryset resolves compares values of, else ``None``.
-
-    Split as Django's ``Query.build_filter`` splits the filter argument over ``query``
-    (``utils/querysets.py::split_lookup``): a path naming an annotation or alias the
-    queryset holds, or crossing a ``FilteredRelation`` alias to a column, starts from that
-    expression or column, and the transforms and lookup left over are walked from it as
-    ``Query.build_lookup`` walks them (``utils/relations.py::_walk_lookup_expr``), so the
-    field is the output of the lookup's left-hand side: an integer annotation's own, or a
-    ``year`` of a date annotation's ``IntegerField``; a relation (a ``FilteredRelation``
-    alias compared as itself) answers its ``target_field``, the column Django's related
-    lookups prepare a value through. ``None`` for a path Django refuses or a remainder no
-    walk accepts (``FieldError``, ``LookupValidationError``), a lookup that is not Django's
-    own preparing its value through the field (``filters/base.py::_django_prepares``:
-    ``iexact``, ``contains``, ``regex``, ``isnull``, a project lookup), a relation
-    with no single target column, and an output that is no ``IntegerField``. The lookup is
-    the filter's declared one, so a ``RangeFilter`` declaring one that prepares nothing
-    answers ``None`` here and holds its bounds itself (``filters/base.py::RangeFilter.filter``).
-    The value held is the one ``FilterSet._clean_late_comparisons`` cleaned over the same
-    queryset, so a list or range value reaching here is already of the field's kind.
-    """
-    operand = _query_lookup_operand(
-        query,
-        _declared_field_name(filter_instance),
-        filter_instance.lookup_expr,
-    )
-    if operand is None or operand.field is None or not _django_prepares(operand.lookup):
-        return None
-    field = operand.field
-    # The same last-join target fields the handed-query comparison uses. A reverse
-    # relation is a ForeignObjectRel, not a concrete Field; no one column is returned
-    # for a multi-column join.
-    columns = _compared_columns(filter_instance, field)
-    if len(columns) != 1:
-        return None
-    output = columns[0]
-    return output if isinstance(output, models.IntegerField) else None
 
 
 def _holds_decimal(value: object) -> bool:
@@ -3990,20 +3946,15 @@ class FilterSet(
             _ = self._install_source_comparison(filter_instance, filter_instance.field)
             _ = self._install_source_comparison(filter_instance, owned)
 
-    def _comparison_declaring_class(self, filter_instance: Filter) -> type[FilterSet]:
-        """Return the consumer class that declared the final projected filter."""
-        owner = self
-        current = filter_instance
-        while (projection := _expansion_record(current)) is not None and projection.holds_in(
-            type(owner),
-        ):
-            child = owner._projection_child(
-                projection.filterset,
-                type(owner)._projection_hop(projection),
-            )
-            current = child._filter_named(projection.name)
-            owner = child
-        return type(owner)
+    @classmethod
+    def _leaf_declared_on(cls, filter_instance: Filter) -> tuple[type[FilterSet], Filter]:
+        """Return the set declaring ``filter_instance``, a leaf of this set, and the filter there.
+
+        ``_leaf_declaration``'s answer: an expansion's copy, projected or rebound, is the
+        child filter its target set declares, any other leaf this set's own.
+        """
+        declaration = _leaf_declaration(filter_instance, cls)
+        return require_class(declaration.filterset, FilterSet), declaration.declared
 
     def _install_source_comparison(self, filter_instance: Filter, owned: forms.Field) -> bool:
         """Ask the actual final Query and declaring consumer's django-filter policy.
@@ -4037,20 +3988,22 @@ class FilterSet(
         )
         if operand is None or operand.field is None:
             return False
-        column = operand.field
-        leaf, depth = array_leaf_field(column)
         element = isinstance(owned, _ElementField) or (
             isinstance(owned, RangeField) and not _runs_shipped_filter(terminal)
         )
-        field = comparison_form_field(
-            self._comparison_declaring_class(filter_instance),
-            require(leaf if element and depth else column, is_concrete_field),
-            _bound_field_name(terminal),
+        column = _cleaned_value_column(
+            terminal,
+            operand.field,
+            element=element,
+            query=source.query,
         )
+        if column is None:
+            return False
+        field = comparison_form_field(type(self), filter_instance, column)
         if field is None:
             return False
         if isinstance(owned, _ElementField):
-            owned._set_comparison(field, terminal, operand, depth)
+            owned._set_comparison(field, terminal, operand, array_leaf_field(operand.field)[1])
             return True
         if isinstance(owned, RangeField):
             owned.bound_field = field

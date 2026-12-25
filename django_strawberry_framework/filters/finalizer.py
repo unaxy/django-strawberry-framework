@@ -17,8 +17,7 @@ from django_strawberry_framework.types.finalizer import (
     _format_orphan_sets_error,
     _SidecarBindingSpec,
 )
-from django_strawberry_framework.utils._narrowing import is_class, read_attr
-from django_strawberry_framework.utils.permissions import DeclaredHop
+from django_strawberry_framework.utils.permissions import DeclaredHop, _set_model
 
 from .base import (
     ENCODE_ONLY_GLOBALID_STRATEGIES,
@@ -59,8 +58,8 @@ def _refuse_unregistered_related_target(
     Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
     for the same misconfiguration, so the two surfaces read as one contract.
     """
-    child_model = read_attr(read_attr(child_filterset, "_meta", None), "model", None)
-    target = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
+    child_model = _set_model(child_filterset)
+    target = "<unresolved>" if child_model is None else child_model.__qualname__
     raise ConfigurationError(
         f"Cannot finalize Django types: FilterSet "
         f"{owner.__qualname__} declares RelatedFilter "

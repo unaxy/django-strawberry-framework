@@ -506,14 +506,12 @@ def walk_declared_relation_path(
     renamed branch (``visible_shelves = RelatedFilter(ShelfFilter,
     field_name="shelves")``) still resolves; a set declares each relation once
     (``sets_mixins.py::collect_related_declarations``), so no two declarations
-    claim one relation. A declaration whose target set carries a ``_meta.model`` (a
-    filter set) over a multi-table-inheritance descendant of the model its
+    claim one relation. A declaration whose target set is over a
+    multi-table-inheritance descendant of the model its
     ``field_name`` reaches also matches that path continued down the parent links
     (``descendant_relation_path_of``: ``venue__lendingdesk__selfservedesk`` for
     ``venue`` into a set over ``SelfServeDesk``), the longer spelling winning where
-    the path spells it; an ``OrderSet`` carries none, so its declared hops keep their
-    spelling (``orders/sets.py::OrderSet._scoped_hops`` counts the declared
-    segments). A declaration whose ``field_name`` spans several ORM
+    the path spells it. A declaration whose ``field_name`` spans several ORM
     segments (``target_version__milestone``) is one hop and wins over a shorter
     overlapping declaration (``target_version``); a set where a path through
     the shorter branch continues into the longer one is refused when it
@@ -655,8 +653,18 @@ def descendant_relation_path_of(
 
 
 def _set_model(holder: object) -> type[models.Model] | None:
-    """Return the ``Meta.model`` a set class, set instance or hop face carries, else ``None``."""
-    model: object = getattr(getattr(holder, "_meta", None), "model", None)
+    """Return the model a set class, set instance or hop face is over, else ``None``.
+
+    The one read of a set's model for both families: a filter set's ``Meta.model``, off the
+    ``_meta`` django-filter's metaclass keeps, and an ``OrderSet``'s off its ``Meta``, or
+    where it declares none the model of the type it is bound to.
+    """
+    options: object = getattr(holder, "_meta", None)
+    if options is None:
+        options = getattr(holder, "Meta", None)
+        if getattr(options, "model", None) is None:
+            options = set_bound_definition(holder)
+    model: object = getattr(options, "model", None)
     return model if isinstance(model, type) else None
 
 

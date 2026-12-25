@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 275 to do.
+Progress: 0 done, 279 to do.
 
 ## From dry-0_0_15_3
 
@@ -65,6 +65,16 @@ Progress: 0 done, 275 to do.
   `NestedSerializerConfig`'s) `fields` still requires a list or tuple
 - [ ] 104. CHANGELOG entry for item 101: a `ModelForm` field named by a foreign key's column (`category_id`) may be
   omitted on an update, as its input says: it cleans the row's stored key instead of failing `required`
+- [ ] 111. CHANGELOG entry for item 105: a flat `orderBy` term naming a declared relation (`shelfBranch`), or spelling the
+  parent links down to a multi-table child, fires the target `OrderSet`'s `check_<field>_permission` its nested form
+  fires, instead of ordering by the column unchecked
+- [ ] 112. CHANGELOG entry for item 106: a connection whose `get_queryset` annotates an aggregate pages in the model's
+  `Meta.ordering` when that ordering ends on a unique column, where it ran with no `ORDER BY`
+- [ ] 113. CHANGELOG entry for item 107: a flat copy of a target set's `ListFilter`, `ArrayFilter` or `RangeFilter`
+  cleans its values by that set's `Meta.filter_overrides`, as the nested form does, and one over a `FilteredRelation`
+  alias compares the alias's key: a matching key answers its rows and an unknown one answers none instead of
+  `FILTER_INVALID`
+- [ ] 114. CHANGELOG entry for item 109: `inspect_django_type` prints `no (list)` for a required list column
 - [ ] 85. CHANGELOG entry for items 51 and 52: a dotted `FilterSet` `Meta.fields` key ending on the set model's pk is
   that row's plain column filter (Int, every lookup) instead of a GlobalID own-pk filter, and a dotted relation key
   whose leaf shares a name with another relation on the set's model takes its own relation's target type

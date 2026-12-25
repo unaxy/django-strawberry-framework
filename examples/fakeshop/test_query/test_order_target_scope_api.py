@@ -11,7 +11,8 @@ as a missing one, and staff sees it. An explicit empty ``field_name`` is refused
 naming the path, and an omitted one orders through the relation the declaration is named
 for. A wired set's hop whose target set is keyed on a multi-table-inheritance descendant
 of the reached model builds and orders through a relation only that descendant declares,
-continuing the hop down the parent links.
+continuing the hop down the parent links. A flat term naming a declared relation itself, or
+spelling those parent links out, fires the gates its nested twin fires.
 """
 
 import pytest
@@ -24,6 +25,7 @@ from django.db import connection
 from django.db.models import QuerySet
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
+from graphql import GraphQLError
 from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
 from strawberry.types import Info
 from typing_extensions import override
@@ -568,4 +570,162 @@ def test_a_direct_order_whose_field_name_is_omitted_orders_by_the_declaration_na
     _seed_shelved_books()
     assert _post(_declaration_name_schema(), "{ declaredName { title } }") == {
         "data": {"declaredName": [{"title": "Zulu"}, {"title": "Alpha"}]},
+    }
+
+
+def _denied(_self: object, _request: object) -> None:
+    raise GraphQLError("Ordering by this column is not allowed.")
+
+
+def _gated_key_schema() -> DjangoSchema:
+    """Serve books and tickets whose flat order terms reach a column its target set denies.
+
+    ``shelf__branch`` names the ``branch`` relation itself, its nested twin the branch's
+    ``id``. ``SelfServeDesk`` descends from the ``Venue`` that ``venue`` reaches, so
+    ``venue__lendingdesk__selfservedesk__kiosk_code`` is ``desk: {kioskCode}`` spelled out;
+    ``DeskOrder`` declares its model and ``ModellessDeskOrder`` takes the one it is served for.
+    """
+
+    class BranchOrder(OrderSet):
+        check_id_permission = _denied
+
+        class Meta:
+            model = models.Branch
+            fields = ["id", "name"]
+
+    class ShelfOrder(OrderSet):
+        branch = RelatedOrder(BranchOrder)
+
+        class Meta:
+            model = models.Shelf
+            fields = ["code"]
+
+    class BookOrder(OrderSet):
+        shelf = RelatedOrder(ShelfOrder)
+
+        class Meta:
+            model = models.Book
+            fields = ["title", "shelf__branch"]
+
+    class DeskOrder(OrderSet):
+        check_kiosk_code_permission = _denied
+
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ["kiosk_code", "name"]
+
+    class ModellessDeskOrder(OrderSet):
+        check_kiosk_code_permission = _denied
+
+        class Meta:
+            fields = ["kiosk_code", "name"]
+
+    class TicketOrder(OrderSet):
+        desk = RelatedOrder(DeskOrder, field_name="venue")
+
+        class Meta:
+            model = models.RepairTicket
+            fields = [
+                "venue__lendingdesk__selfservedesk__kiosk_code",
+                "venue__lendingdesk__selfservedesk__name",
+            ]
+
+    class ModellessTicketOrder(OrderSet):
+        desk = RelatedOrder(ModellessDeskOrder, field_name="venue")
+
+        class Meta:
+            model = models.RepairTicket
+            fields = [
+                "venue__lendingdesk__selfservedesk__kiosk_code",
+                "venue__lendingdesk__selfservedesk__name",
+            ]
+
+    class GatedBook(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            orderset_class = BookOrder
+
+    class GatedTicket(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+            primary = True
+            orderset_class = TicketOrder
+
+    class ModellessGatedTicket(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+            orderset_class = ModellessTicketOrder
+
+    class ModellessDesk(DjangoType):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("kiosk_code",)
+            orderset_class = ModellessDeskOrder
+
+    @strawberry.type
+    class Query:
+        books: list[GatedBook] = DjangoListField(GatedBook)
+        tickets: list[GatedTicket] = DjangoListField(GatedTicket)
+        modelless_tickets: list[ModellessGatedTicket] = DjangoListField(ModellessGatedTicket)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[ModellessDesk], config=strawberry_config())
+
+
+_DESK_LINKS = "venueLendingdeskSelfservedesk"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "selection",
+    [
+        pytest.param("books(orderBy: [{ shelfBranch: ASC }]) { title }", id="relation-key"),
+        pytest.param(
+            "books(orderBy: [{ shelf: { branch: { id: ASC } } }]) { title }",
+            id="relation-key-nested",
+        ),
+        pytest.param(
+            f"tickets(orderBy: [{{ {_DESK_LINKS}KioskCode: ASC }}]) {{ code }}",
+            id="parent-links",
+        ),
+        pytest.param(
+            "tickets(orderBy: [{ desk: { kioskCode: ASC } }]) { code }",
+            id="parent-links-nested",
+        ),
+        pytest.param(
+            f"modellessTickets(orderBy: [{{ {_DESK_LINKS}KioskCode: ASC }}]) {{ code }}",
+            id="parent-links-into-a-model-less-set",
+        ),
+        pytest.param(
+            "modellessTickets(orderBy: [{ desk: { kioskCode: ASC } }]) { code }",
+            id="parent-links-into-a-model-less-set-nested",
+        ),
+    ],
+)
+def test_a_flat_term_fires_the_target_gate_its_nested_twin_fires(selection: str) -> None:
+    """A column ``check_<field>_permission`` denies is denied under both spellings."""
+    payload = _post(_gated_key_schema(), f"{{ {selection} }}")
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Ordering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "term",
+    [f"{_DESK_LINKS}Name: ASC", "desk: { name: ASC }"],
+    ids=["spelled-out", "nested"],
+)
+@pytest.mark.parametrize("root", ["tickets", "modellessTickets"])
+def test_a_term_spelling_the_parent_links_orders_as_its_nested_twin(root: str, term: str) -> None:
+    """The spelled-out path crosses three joins for one declared hop, and orders by its column."""
+    for code, name in (("first", "Zulu"), ("second", "Alpha")):
+        desk = models.SelfServeDesk.objects.create(name=name, kiosk_code=code)
+        _ = models.RepairTicket.objects.create(code=code, venue=desk)
+    assert _post(_gated_key_schema(), f"{{ {root}(orderBy: [{{ {term} }}]) {{ code }} }}") == {
+        "data": {root: [{"code": "second"}, {"code": "first"}]},
     }

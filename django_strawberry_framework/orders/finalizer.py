@@ -17,9 +17,8 @@ from django_strawberry_framework.types.finalizer import (
     _format_orphan_sets_error,
     _SidecarBindingSpec,
 )
-from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import read_attr, require
-from django_strawberry_framework.utils.permissions import declared_relation_text
+from django_strawberry_framework.utils._narrowing import require
+from django_strawberry_framework.utils.permissions import _set_model, declared_relation_text
 from django_strawberry_framework.utils.relations import (
     descendant_relation_path,
     is_model_class,
@@ -86,8 +85,7 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
         for name, related in orderset_cls.related_orders.items():
             relation = declared_relation_text(name, related)
             target = related.orderset
-            # The target's ``Meta.model``, read as ``orders/sets.py::_order_join_path`` reads it.
-            target_model = introspection.mro_attr(read_attr(target, "Meta", None), "model")
+            target_model = _set_model(target)
             continued = (
                 descendant_relation_path(descended, relation, target_model)
                 if descended is not None and is_model_class(target_model)

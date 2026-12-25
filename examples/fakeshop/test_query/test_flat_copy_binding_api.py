@@ -29,6 +29,9 @@ reverse key, a many-to-many and a scoped second hop, flat, nested, under ``not``
 queryset, request=...).qs``. One pinned by ``.using()`` to an alias the request does not read is
 refused with a ``ConfigurationError`` naming the declaration and both aliases, flat, nested, under
 ``not``, on the sync and async views and through a raw ``.qs``, before any book row is read.
+
+A flat copy of a ``ListFilter`` cleans each member as the set declaring it does: by that set's
+``Meta.filter_overrides``, and on a ``FilteredRelation`` alias by the key the alias compares.
 """
 
 from collections.abc import Callable, Mapping
@@ -39,8 +42,9 @@ import strawberry
 from apps.library import models
 from asgiref.sync import sync_to_async
 from django import forms
+from django.core.exceptions import ValidationError
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import FilteredRelation, Model, QuerySet, TextField
 from django.http import HttpRequest, QueryDict
 from django.test.utils import CaptureQueriesContext
 from django_filters import (
@@ -75,7 +79,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.filters import FilterSet, RelatedFilter
+from django_strawberry_framework.filters import FilterSet, ListFilter, RelatedFilter
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
     is_queryset,
@@ -1304,3 +1308,99 @@ def test_a_raw_head_refuses_its_declarations_alias_before_cleaning_and_on_retry(
     assert payload == {"data": {"prepareRawHead": [refusal, refusal]}}, payload
     statements = captured_sql(sql)
     assert tables_named(statements, *app_tables()) == [], statements
+
+
+def _refuse_reserved(value: str) -> None:
+    if value == "reserved":
+        raise ValidationError("This title is reserved.")
+
+
+def _reserving(_field: object) -> dict[str, object]:
+    return {"validators": [_refuse_reserved]}
+
+
+def _list_copy_schema() -> DjangoSchema:
+    """Serve loans filtered through ``book``, whose set alone declares list filters and a policy."""
+
+    class ListedBookFilter(FilterSet):
+        titles = ListFilter(field_name="title", lookup_expr="in")
+        on_shelf = ListFilter(field_name="on_shelf", lookup_expr="in")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+            filter_overrides = {TextField: {"filter_class": CharFilter, "extra": _reserving}}
+
+    class ListedLoanFilter(FilterSet):
+        book = RelatedFilter(ListedBookFilter, field_name="book")
+
+        class Meta:
+            model = models.Loan
+            fields = {"note": ["exact"]}
+
+    class ListedBook(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            filterset_class = ListedBookFilter
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Book],
+            info: object,
+            **kwargs: object,
+        ) -> QuerySet[models.Book]:
+            return queryset.alias(on_shelf=FilteredRelation("shelf"))
+
+    class ListedLoan(DjangoType):
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+            interfaces = (relay.Node,)
+            filterset_class = ListedLoanFilter
+
+    @strawberry.type
+    class Query:
+        loans: DjangoConnection[ListedLoan] = DjangoConnectionField(ListedLoan)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[ListedBook], config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", ["flat", "nested"])
+def test_a_flat_list_copy_cleans_its_members_as_its_nested_twin(spelling: str) -> None:
+    """Each member meets the declaring set's validator, and an alias's members its target key.
+
+    A key no shelf holds answers no row under either spelling, so neither tells it from a
+    shelf without a loan.
+    """
+    branch = models.Branch.objects.create(name="List branch")
+    shelf = models.Shelf.objects.create(code="L-1", branch=branch)
+    book = models.Book.objects.create(title="Listed", shelf=shelf)
+    patron = models.Patron.objects.create(name="Reader")
+    _ = models.Loan.objects.create(book=book, patron=patron, note="kept")
+    schema = _list_copy_schema()
+
+    def post(name: str, members: list[str]) -> JSONObject:
+        leaf = {"in": members}
+        flat = f"book{name[0].upper()}{name[1:]}"
+        with _MOUNT.serving(schema):
+            return graphql_payload(
+                "query ($filter: ListedLoanFilterInputType) "
+                "{ loans(filter: $filter) { edges { node { note } } } }",
+                variables={
+                    "filter": {flat: leaf} if spelling == "flat" else {"book": {name: leaf}},
+                },
+                url="/graphql-flat-binding/",
+            )
+
+    kept: JSONObject = {"data": {"loans": {"edges": [{"node": {"note": "kept"}}]}}}
+    missing: JSONObject = {"data": {"loans": {"edges": []}}}
+    assert post("titles", ["Listed"]) == kept
+    refused = post("titles", ["reserved"])
+    assert json_str(refused, "errors", 0, "extensions", "code") == "FILTER_INVALID", refused
+    assert post("onShelf", [str(shelf.pk)]) == kept
+    assert post("onShelf", ["0"]) == missing

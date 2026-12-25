@@ -446,6 +446,58 @@ def test_connection_resolver_composition_order() -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("ordering", "expected"),
+    [
+        pytest.param(["-id"], ["Bravo", "Alpha"], id="descending-key"),
+        pytest.param(["name"], ["Alpha", "Bravo"], id="unique-column"),
+    ],
+)
+def test_a_grouped_get_queryset_pages_in_the_models_order(
+    monkeypatch: pytest.MonkeyPatch,
+    ordering: list[str],
+    expected: list[str],
+) -> None:
+    """A hook annotating an aggregate leaves the pages in ``Meta.ordering``, already total.
+
+    Django drops the model's ordering from a grouped query, so the connection writes it out.
+    """
+    for name in ("Charlie", "Alpha", "Bravo"):
+        _ = Category.objects.create(name=name)
+    monkeypatch.setattr(Category._meta, "ordering", ordering)
+
+    class GroupedCategory(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: models.QuerySet[Category],
+            info: object,
+            **kwargs: object,
+        ) -> models.QuerySet[Category]:
+            return queryset.annotate(item_count=models.Count("items"))
+
+    schema = _field_schema(GroupedCategory)
+    with CaptureQueriesContext(connection) as captured:
+        result = _post(schema, "{ items(first: 2) { edges { node { name } } } }")
+
+    assert result.errors is None
+    assert result.data is not None
+    names = [json_str(edge, "node", "name") for edge in json_list(result.data, "items", "edges")]
+    assert names == expected
+    assert [
+        "GROUP BY" in query["sql"] and "ORDER BY" in query["sql"]
+        for query in captured.captured_queries
+        if "products_category" in query["sql"]
+    ] == [True]
+
+
+@pytest.mark.django_db
 def test_relay_max_results_cap() -> None:
     """A consumer relay_max_results setting refuses an oversized page and accepts its limit."""
     services.seed_data(2)

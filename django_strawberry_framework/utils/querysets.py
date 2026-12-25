@@ -449,6 +449,10 @@ def selected_order(
     caller's model rather than ``query.get_meta()``, so a connection's
     plan-time and resolve-time orders derive from one model read.
 
+    A grouped query (``annotate(n=Count(...))``) compiles no ``"model_default"`` terms:
+    they are still answered, since they name the order the rows are meant to have, and a
+    caller needing them in the SQL asks ``QuerySet.ordered`` and writes them out.
+
     Read under the forward flag: a ``.reverse()``'d query (``standard_ordering``
     False) compiles each of these terms flipped.
     """

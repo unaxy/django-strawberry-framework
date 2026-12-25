@@ -3,17 +3,15 @@
 Each selected Django field has a row with the field name and class, the resolved
 GraphQL type, nullability, and the converter label.
 
-Generated scalar types and nullability come from the finalized Strawberry field,
-including configured scalar nullability overrides. The shared
+Every type and nullability comes from the finalized Strawberry field, configured
+nullability overrides included. The shared
 ``types/converters.py::scalar_route`` supplies scalar converter labels. Generated
 file and image labels name the Python output class selected by
 ``convert_field_output``. The GraphQL type column uses the schema's naming
 configuration.
 
-A generated relation uses its finalized Strawberry field for the type and relation
-metadata for nullability. A connection-only relation uses the recorded sibling's
-finalized Strawberry field. A consumer annotation or ``strawberry.field`` override
-uses its finalized Strawberry field type. Strawberry's schema converter builds
+A connection-only relation uses the recorded sibling's finalized Strawberry field.
+Strawberry's schema converter builds
 each type and graphql-core prints it; a leaf the converter has no scalar for prints
 its declared name. The command raises ``CommandError`` when Strawberry still
 reports ``UNRESOLVED``. A private consumer field normally
@@ -330,8 +328,8 @@ class Command(BaseCommand):
     ) -> tuple[str, str, str]:
         """Build the row for a generated relation.
 
-        Use the finalized Strawberry field for the type and use ``FieldMeta`` for
-        the relation kind and the nullability cell. When the connection synthesizer
+        Use the finalized Strawberry field for the type and the nullability cell and
+        ``FieldMeta`` for the relation kind. When the connection synthesizer
         removes a connection-only relation's list annotation, use the finalized
         Strawberry field for the sibling recorded in
         ``definition.relation_connections``. The row retains the original Django
@@ -347,14 +345,15 @@ class Command(BaseCommand):
                 # published field raises ``TypeError``.
                 field_type = require(_strawberry_field_type(definition, generated), _is_published)
                 converter = f"relation: {label} (connection-only)"
-                return render_type(field_type), _consumer_nullable(field_type), converter
-        graphql_type = render_type(_strawberry_field_type(definition, field.name))
+                return render_type(field_type), _field_nullable(field_type), converter
+        field_type = _strawberry_field_type(definition, field.name)
+        graphql_type = render_type(field_type)
         if kind == "forward_single" and not is_single_column_foreign_key(field):
             # A forward ``ForeignObject`` that is not a ``ForeignKey`` joins on
             # its link's carrier columns, not on a column of its own.
             label = "forward ForeignObject"
         converter = f"relation: {label}"
-        nullable = "no (list)" if field_meta.is_many_side else _yes_no(value=field_meta.nullable)
+        nullable = _field_nullable(field_type)
         return graphql_type, nullable, converter
 
     @staticmethod
@@ -366,7 +365,7 @@ class Command(BaseCommand):
         """Build the row for a scalar field, reading nullability from the finalized field."""
         field_type = _strawberry_field_type(definition, field.name)
         graphql_type = render_type(field_type)
-        nullable = _yes_no(value=isinstance(field_type, StrawberryOptional))
+        nullable = _field_nullable(field_type)
         # Name the Python output class from the finalized field. The schema's
         # name converter can give that class a different GraphQL name.
         if _field_output_type_for(field) is not None:
@@ -402,7 +401,7 @@ class Command(BaseCommand):
                 "annotation's module scope, then re-run.",
             )
         graphql_type = render_type(field_type)
-        nullable = _consumer_nullable(field_type)
+        nullable = _field_nullable(field_type)
         converter = _consumer_converter_label(definition, field.name)
         return graphql_type, nullable, converter
 
@@ -427,11 +426,6 @@ def _is_published(field_type: object) -> TypeIs[object]:
     return field_type is not _NOT_PUBLISHED
 
 
-def _yes_no(*, value: bool) -> str:
-    """Render a boolean as the ``yes`` / ``no`` nullability-column token."""
-    return "yes" if value else "no"
-
-
 def _scalar_route_label(field: "ConcreteField") -> str:
     """Name the ``convert_scalar`` arm that converted ``field``, from ``scalar_route``.
 
@@ -453,12 +447,12 @@ def _scalar_route_label(field: "ConcreteField") -> str:
     return "choice enum" if route.choices else f"SCALAR_MAP[{introspection.name(route.key)}]"
 
 
-def _consumer_nullable(field_type: object) -> str:
+def _field_nullable(field_type: object) -> str:
     """Map a finalized Strawberry field type to the nullability-column token.
 
     A ``StrawberryOptional`` (including ``list[T] | None``, whose top wrapper is
     the optional) is nullable ``yes``; a non-optional ``StrawberryList`` is
-    ``no (list)`` to match the relation-row convention; any other leaf is ``no``.
+    ``no (list)``, a to-many relation's and a list column's alike; any other leaf is ``no``.
     """
     if isinstance(field_type, StrawberryOptional):
         return "yes"

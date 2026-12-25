@@ -1109,30 +1109,50 @@ def _column_form_field(
     model_field = _bound_lookup_operand(filter_instance, query).field
     if model_field is None:
         return None
+    column = _cleaned_value_column(filter_instance, model_field, element=element)
+    return None if column is None else comparison_form_field(type(parent), filter_instance, column)
+
+
+def _cleaned_value_column(
+    filter_instance: Filter,
+    operand_field: ModelField,
+    *,
+    element: bool,
+    query: Query | None = None,
+) -> ModelField | None:
+    """Return the column one value ``filter_instance`` compares on ``operand_field`` is cleaned as.
+
+    The one reading for a leaf read where it is bound (``_column_form_field``) and one read
+    over the rows its walk reaches (``filters/sets.py::FilterSet._install_source_comparison``,
+    whose terminal runs over ``query``): an array's innermost element column under
+    ``element``, a relation's one compared column, any other field itself
+    (``_compared_value_column``).
+    """
     if element:
-        leaf, depth = array_leaf_field(model_field)
+        leaf, depth = array_leaf_field(operand_field)
         if depth:
-            model_field = require(leaf, is_concrete_field)
-    column = _compared_value_column(filter_instance, model_field)
-    if column is None:
-        return None
-    return comparison_form_field(type(parent), column, _bound_field_name(filter_instance))
+            operand_field = require(leaf, is_concrete_field)
+    return _compared_value_column(filter_instance, operand_field, query=query)
 
 
 def comparison_form_field(
     filterset_cls: type[BaseFilterSet],
+    filter_instance: Filter,
     model_field: ModelField,
-    field_name: str | None,
 ) -> Field | None:
     """Return the form field django-filter's own ``gte`` filter for ``model_field`` builds.
 
-    The filter is the one ``filterset_cls`` selects without the package ``FilterSet``'s own
-    ``filter_for_lookup`` override (``FilterSet._upstream_filter_for_lookup``); any other
-    django-filter ``FilterSet`` is asked through its own ``filter_for_lookup``. Built on
-    ``field_name`` with the params django-filter pairs with the class. ``None`` for a field
-    django-filter builds no filter for.
+    The filter is the one the set declaring ``filter_instance`` selects without the package
+    ``FilterSet``'s own ``filter_for_lookup`` override
+    (``FilterSet._upstream_filter_for_lookup``): ``filterset_cls``, which holds the leaf, or
+    for a ``RelatedFilter`` expansion's copy the target set that declares it
+    (``FilterSet._leaf_declared_on``), so a flat leaf cleans its value as its nested twin does.
+    Any other django-filter ``FilterSet`` is asked through its own ``filter_for_lookup``.
+    Built on the path Django walks for the declaration, with the params django-filter pairs
+    with the class. ``None`` for a field django-filter builds no filter for.
     """
     if issubclass(filterset_cls, _filter_set_class()):
+        filterset_cls, filter_instance = filterset_cls._leaf_declared_on(filter_instance)
         filter_class, params = filterset_cls._upstream_filter_for_lookup(model_field, "gte")
     else:
         filter_class, params = filterset_cls.filter_for_lookup(
@@ -1141,6 +1161,7 @@ def comparison_form_field(
         )
     if filter_class is None:
         return None
+    field_name = _filterset_walked_lookup(filterset_cls, filter_instance)[0]
     return require_instance(
         object_result(filter_class, field_name=field_name, **params),
         Filter,
@@ -2070,8 +2091,10 @@ def _integer_compared_column(
     (``iexact``, a text pattern, ``regex``, ``isnull``: Django hands the value on as it is;
     a project lookup, which owns what its value means), where no walk resolved one, and
     where that is no ``IntegerField`` or no one column (a filter bound to no
-    ``FilterSet``, a path naming no field). The actual ``query`` is read for a
-    scoped terminal whose synthetic parent has no queryset of its own.
+    ``FilterSet``, a path naming no field). ``query``, when given, is the query of the rows
+    the filter is applied to, which alone holds a path a scoped terminal's synthetic parent
+    or the set's own queryset does not: an integer annotation a consumer ``filter_queryset``
+    adds, a ``FilteredRelation`` alias's target key, a column past one.
     """
     operand = (
         _query_lookup_operand(query, *_bound_walked_lookup(filter_instance))
@@ -2084,7 +2107,7 @@ def _integer_compared_column(
         or not (isinstance(filter_instance, RangeFilter) or _django_prepares(operand.lookup))
     ):
         return None
-    column = _compared_value_column(filter_instance, operand.field)
+    column = _compared_value_column(filter_instance, operand.field, query=query)
     if column is None:
         return None
     leaf, _depth = array_leaf_field(column)
@@ -3553,6 +3576,7 @@ def _compared_value_column(
     field: ModelField,
     *,
     compares_itself: bool | None = None,
+    query: Query | None = None,
 ) -> ModelField | None:
     """Return the column one value ``filter_instance`` compares on ``field`` is a value of.
 
@@ -3572,15 +3596,21 @@ def _compared_value_column(
     not the relation), and for a ``method=`` filter, whose method receives the value and
     applies no lookup of the filter's to the relation. ``compares_itself``, when given, is
     whether the lookup applies to the relation itself, read by a caller holding no bound
-    filter (``refuse_unresolvable_lookup``, over a fresh query of the model).
+    filter (``refuse_unresolvable_lookup``, over a fresh query of the model); ``query``,
+    when given, is the query of the rows the filter is applied to, asked in place of the
+    parent's.
     """
     if not field.is_relation:
         return field
     if read_attr(filter_instance, "method", None) is not None:
         return None
     if compares_itself is None:
-        field_name = _bound_field_name(filter_instance)
-        compares_itself = _bound_lookup_lhs_path(filter_instance, field_name) == field_name
+        field_name, lookup_expr = _bound_walked_lookup(filter_instance)
+        compares_itself = field_name == (
+            _bound_lookup_lhs_path(filter_instance, field_name)
+            if query is None
+            else _query_lookup_lhs_path(query, field_name, lookup_expr)
+        )
     if not compares_itself:
         return None
     columns = _compared_columns(filter_instance, field)

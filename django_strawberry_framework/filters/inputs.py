@@ -925,11 +925,7 @@ def _column_cleaned_scalar(
         or not holds_values_as_given(value_field)
     ):
         return None
-    form_field = comparison_form_field(
-        filterset_cls,
-        value_field,
-        _filterset_walked_lookup(filterset_cls, filter_instance)[0],
-    )
+    form_field = comparison_form_field(filterset_cls, filter_instance, value_field)
     if form_field is None or not _typed_by_cleaning_form(
         filter_instance,
         value_field,
@@ -996,11 +992,7 @@ def _form_cleaned_value_field(
         return None if typed else value_field
     if value_field is _filterset_model_field(filterset_cls, filter_instance):
         return value_field
-    upstream = comparison_form_field(
-        filterset_cls,
-        value_field,
-        _filterset_walked_lookup(filterset_cls, filter_instance)[0],
-    )
+    upstream = comparison_form_field(filterset_cls, filter_instance, value_field)
     if not form_fields or upstream is None:
         return value_field
     compared = _scalar_from_form_field(upstream)

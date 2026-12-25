@@ -66,6 +66,7 @@ from django_strawberry_framework.utils.inputs import (
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.permissions import (
+    _set_model,
     declared_relation_text,
     set_bound_type,
     walk_declared_relation_path,
@@ -186,19 +187,13 @@ def _require_scoped_order_target(
 _ALLOWED_ORDERSET_META_KEYS: frozenset[str] = frozenset({"model", "fields", "exclude"})
 
 
-def _order_join_path(
-    model: type[models.Model],
-    hop: DeclaredHop,
-    *,
-    continue_to_target: bool,
-) -> str:
-    """Read the declaration's path, optionally reaching into its descendant target set."""
+def _order_join_path(model: type[models.Model], hop: DeclaredHop) -> str:
+    """Read the declaration's path from ``model``, continued to its descendant target set."""
     relation = declared_relation_text(hop.declared_attr, hop.related_obj)
-    if continue_to_target:
-        target = introspection.mro_attr(getattr(hop.target, "Meta", None), "model")
-        if is_model_class(target):
-            return descendant_relation_path(model, relation, target)
-    return relation
+    target = _set_model(hop.target)
+    return (
+        descendant_relation_path(model, relation, target) if is_model_class(target) else relation
+    )
 
 
 class OrderSetMetaclass(type):
@@ -525,7 +520,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         hops, rest = walk_declared_relation_path(cls, field_path)
         paths: list[str] = []
         for hop in hops:
-            path = _order_join_path(model, hop, continue_to_target=True)
+            path = _order_join_path(model, hop)
             reached = relation_path_target(model, path)
             if reached is None:
                 return field_path
@@ -606,8 +601,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         joins = leading_relation_hops(model, field_path)
         if not joins:
             return ()
-        source_path = field_path if declared_path is None else declared_path
-        declared, _remainder = walk_declared_relation_path(cls, source_path)
+        segments = field_path.split(LOOKUP_SEP)
+        declared, _remainder = walk_declared_relation_path(cls, declared_path or field_path)
         # The set each join is walked from (its re-entry root) and, for the join a
         # declaration ends on, that declaration, whose target set's bound type the
         # join answers for when ``_require_scoped_order_target`` accepts it.
@@ -617,12 +612,12 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         start = 0
         for hop in declared:
             source_model = model if start == 0 else joins[start - 1].target_model
-            relation = _order_join_path(
-                source_model,
-                hop,
-                continue_to_target=source_path != field_path,
-            )
+            relation = _order_join_path(source_model, hop)
             end = start + len(relation.split(LOOKUP_SEP))
+            if LOOKUP_SEP.join(segments[start:end]) != relation:
+                # The path spells the hop as declared, short of its descendant target.
+                relation = declared_relation_text(hop.declared_attr, hop.related_obj)
+                end = start + len(relation.split(LOOKUP_SEP))
             roots.update(dict.fromkeys(range(start, end), root))
             root = set_bound_type(hop.target)
             ends[end - 1] = (hop, relation)
@@ -643,7 +638,6 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
             types.append(
                 scope or relation_target_type(join.target_model, root=roots.get(position, root)),
             )
-        segments = field_path.split(LOOKUP_SEP)
         reached = model
         joined: list[str] = []
         scoped: list[tuple[str, type[DjangoType], ModelField]] = []
