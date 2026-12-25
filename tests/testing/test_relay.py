@@ -227,6 +227,71 @@ def test_global_id_for_a_plain_class_raises() -> None:
     )
 
 
+def test_global_id_for_instance_probe_raises_typed_refusal() -> None:
+    """An instance passed where its class belongs refuses typed, never via its repr.
+
+    A bare instance (fields never set) carries a dataclass ``repr`` that reads the
+    unset fields and raises ``AttributeError``; the refusal must name the probe by
+    kind instead of detonating on its representation.
+    """
+    # Probe through untyped aliases: the runtime refusal for values the annotations
+    # rightly exclude is the point; no suppression growth buys that here.
+    mint_untyped: Callable[..., str] = global_id_for
+    node_type = _make_node_type("CategoryNode", primary=True)
+    finalize_django_types()
+    bare = object.__new__(node_type)
+    with pytest.raises(ConfigurationError) as excinfo:
+        mint_untyped(bare, 1)
+    assert excinfo.type is ConfigurationError
+    assert "a CategoryNode instance is not a registered DjangoType subclass" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "bad_schema",
+    [
+        "nope",
+        7,
+        object(),
+        type("Query", (), {}),
+    ],
+    ids=[
+        "str",
+        "int",
+        "object",
+        "class",
+    ],
+)
+def test_global_id_for_non_schema_schema_raises_typed_refusal(bad_schema: object) -> None:
+    """``schema=`` that is no strawberry Schema publishes nothing and refuses typed."""
+    mint_untyped: Callable[..., str] = global_id_for
+    node_type = _make_node_type("CategoryNode", strategy="type")
+    finalize_django_types()
+    with pytest.raises(
+        ConfigurationError,
+        match="is not published as a Relay-Node object type by the given schema",
+    ):
+        mint_untyped(node_type, 1, schema=bad_schema)
+
+
+@pytest.mark.parametrize(
+    "bad_schema",
+    ["nope", type("Query", (), {})],
+    ids=["str", "class"],
+)
+def test_decode_global_id_non_schema_schema_raises_typed_refusal(bad_schema: object) -> None:
+    """``schema=`` that is no strawberry Schema refuses typed on the decode side too.
+
+    ``decode_global_id`` reaches this refusal through
+    ``types/relay.py::node_definition_for_published_name`` (its ``schema``
+    parameter is widened to ``object`` for exactly this probe), so the guard is
+    pinned at that owner seam.
+    """
+    _make_node_type("CategoryNode", strategy="type")
+    finalize_django_types()
+    with pytest.raises(ConfigurationError, match="schema= must be a strawberry Schema"):
+        types_relay.node_definition_for_published_name(bad_schema, "CategoryNode")
+
+
 def test_global_id_for_rejects_stale_definitions() -> None:
     """Only a type the active registry holds may mint a GlobalID."""
     type_cls = _make_node_type("CategoryNode")

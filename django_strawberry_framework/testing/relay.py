@@ -50,6 +50,20 @@ if TYPE_CHECKING:
 __all__ = ["decode_global_id", "global_id_for"]
 
 
+def _describe_probe(type_cls: object) -> str:
+    """Name a refused ``type_cls`` probe for the refusal message without repr-ing it.
+
+    A class reads by its ``repr`` (the historical message). Anything else is named
+    by kind instead of value: an *instance* of a ``DjangoType`` passed where its
+    class belongs can carry a ``repr`` that reads unset fields and raises, which
+    would detonate this refusal with a raw ``AttributeError`` instead of the
+    promised ``ConfigurationError``.
+    """
+    if isinstance(type_cls, type):
+        return repr(type_cls)
+    return f"a {type(type_cls).__name__} instance"
+
+
 def global_id_for(
     type_cls: type[object],
     id: object,  # noqa: A002 - the GraphQL argument name
@@ -66,7 +80,7 @@ def global_id_for(
     definition = registry.get_definition(type_cls)
     if definition is None:
         raise ConfigurationError(
-            f"global_id_for: {type_cls!r} is not a registered "
+            f"global_id_for: {_describe_probe(type_cls)} is not a registered "
             "DjangoType subclass; "
             "pass the DjangoType class whose emitted id you want to mint.",
         )

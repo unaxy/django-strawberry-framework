@@ -41,6 +41,7 @@ from django.db import models
 from graphql import GraphQLObjectType, get_named_type, is_type_sub_type_of
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
+from strawberry.schema import Schema
 from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.types.cast import TYPE_CAST_ATTRIBUTE, get_strawberry_type_cast
 
@@ -72,7 +73,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from graphql import GraphQLType
-    from strawberry.schema import Schema
     from strawberry.types import Info
     from strawberry.utils.await_maybe import AwaitableOrValue
 
@@ -555,7 +555,7 @@ def _registered_node_definition(origin: object) -> DjangoTypeDefinition | None:
     return definition
 
 
-def _published_node_name_table(schema: Schema) -> dict[type, str]:
+def _published_node_name_table(schema: object) -> dict[type, str]:
     """Return ``schema``'s ``{Relay-Node DjangoType: published name}`` table.
 
     Reads the schema converter's type map: the name a client of this schema sees
@@ -567,6 +567,12 @@ def _published_node_name_table(schema: Schema) -> dict[type, str]:
     lifetime; every entry that is not a Relay-Node ``DjangoType`` object type is
     skipped.
     """
+    if not isinstance(schema, Schema):
+        # A non-``Schema`` probe (the ``schema=`` of the public testing helpers is
+        # consumer-supplied) publishes nothing: answer the empty table unmemoized
+        # (a weak key cannot be taken for most probes) and let each caller refuse
+        # with its own typed ``ConfigurationError``.
+        return {}
     memoized = _published_node_names.get(schema)
     if memoized is not None:
         return memoized
@@ -592,7 +598,7 @@ def published_node_type_name(schema: Schema, type_cls: type[object]) -> str | No
     return _published_node_name_table(schema).get(type_cls)
 
 
-def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeDefinition:
+def node_definition_for_published_name(schema: object, name: str) -> DjangoTypeDefinition:
     """Return the Relay-Node ``DjangoTypeDefinition`` a type-name slot names in ``schema``.
 
     The reverse half of the ``type``-strategy naming authority, and the
@@ -627,6 +633,11 @@ def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeD
             publishes under another name.
 
     """
+    if not isinstance(schema, Schema):
+        raise ConfigurationError(
+            f"decode_global_id: schema= must be a strawberry Schema, got "
+            f"{introspection.kind(schema)}; pass the schema whose emitted id you are decoding.",
+        )
     published = schema.get_type_by_name(name)
     if published is None:
         definition = registry.definition_for_graphql_name(name)
