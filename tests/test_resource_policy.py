@@ -1859,6 +1859,52 @@ def test_an_exact_queryset_still_carries_the_row_bound_into_sql(
 
 
 @pytest.mark.django_db
+def test_a_plain_manager_bounds_as_its_queryset(
+    arm_resource_budget: Callable[[object, ResourcePolicy], None],
+) -> None:
+    """A manager a resolver produced coerces through its queryset and keeps the LIMIT."""
+    seed_data(6)
+    context: dict[str, object] = {}
+    info = SimpleNamespace(context=context)
+    arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
+    rows = bounded_rows(Category.objects, info)
+    assert type(rows) is QuerySet
+    assert rows.query.high_mark == 2
+    assert len(list(rows)) == 2
+
+
+@pytest.mark.django_db
+def test_a_related_manager_keeps_its_parent_filter_under_the_bound(
+    arm_resource_budget: Callable[[object, ResourcePolicy], None],
+) -> None:
+    """The related manager's own filter survives coercion: only its parent's rows bound."""
+    seed_data(6)
+    context: dict[str, object] = {}
+    info = SimpleNamespace(context=context)
+    arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
+    category = require_instance(Category.objects.order_by("pk").first(), Category)
+    expected = category.items.count()
+    rows = list(bounded_rows(category.items, info))
+    assert len(rows) == min(expected, 2)
+    assert all(row.category_id == category.pk for row in rows)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_plain_manager_bounds_as_its_queryset_when_awaited(
+    arm_resource_budget: Callable[[object, ResourcePolicy], None],
+) -> None:
+    """The awaited seam coerces a manager in a worker and bounds it as its queryset."""
+    await sync_to_async(seed_data)(6)
+    context: dict[str, object] = {}
+    info = SimpleNamespace(context=context)
+    arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
+    rows = await bounded_rows_async(Category.objects, info)
+    assert type(rows) is QuerySet
+    assert rows.query.high_mark == 2
+    assert len(await sync_to_async(list)(rows)) == 2
+
+
+@pytest.mark.django_db
 def test_a_project_queryset_class_keeps_the_row_bound_in_sql(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:

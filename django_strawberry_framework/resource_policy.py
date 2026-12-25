@@ -57,7 +57,7 @@ from dataclasses import dataclass, fields, replace
 from itertools import islice
 from typing import TYPE_CHECKING, ClassVar, TypeGuard, TypeVar, overload
 
-from django.db.models import Model, QuerySet
+from django.db.models import Manager, Model, QuerySet
 from graphql import GraphQLError
 
 from .conf import resource_policy_setting
@@ -67,7 +67,7 @@ from .utils._narrowing import is_queryset, iter_of, read_attr, require_instance
 from .utils.context import MISSING, clear_context_key, get_context_value, stash_on_context
 from .utils.errors import coded_error_extensions
 from .utils.policies import resolve_policy
-from .utils.querysets import is_async_only_iterable
+from .utils.querysets import is_async_only_iterable, manager_queryset_async, normalize_query_source
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Generator, Iterable, Mapping
@@ -844,7 +844,9 @@ def _windowed_rows(
 
     ``[start:stop]`` is reached for a built-in sequence (``list``, ``tuple``,
     ``str``, ``bytes``, ``bytearray``) and for a ``QuerySet``, whose slice is what
-    pushes ``LIMIT`` into SQL. Every other shape - a mapping, a bare iterable, a
+    pushes ``LIMIT`` into SQL. A manager reaching this seam is coerced
+    through ``utils/querysets.py::normalize_query_source`` first, so it
+    bounds as its queryset. Every other shape - a mapping, a bare iterable, a
     relation accessor's sequence proxy - is bounded by COUNTING through
     ``islice`` into a list this package built, and a zero-width window on such a
     shape is the empty list.
@@ -865,6 +867,9 @@ def _windowed_rows(
     limit = _raw_list_bound(info, declared, trusted=trusted)
     if result is None:
         return None
+    # A manager is a collection resolver's own return shape: coerced through the
+    # one seam every resolver surface shares, so it bounds as its queryset.
+    result = normalize_query_source(result)[0]
     by_slice = _bounds_by_its_own_slice(result)
     if offset is None and requested_limit is None:
         return result[:limit] if by_slice else list(islice(iter_of(result), limit))
@@ -893,6 +898,14 @@ def bounded_rows(
     *,
     trusted: bool = False,
 ) -> QuerySet[_ModelT, _RowT] | list[_RowT]: ...
+@overload
+def bounded_rows(
+    result: Manager[_ModelT],
+    info: object,
+    declared: int | None = None,
+    *,
+    trusted: bool = False,
+) -> QuerySet[_ModelT, _ModelT] | list[_ModelT]: ...
 @overload
 def bounded_rows(
     result: Iterable[_RowT],
@@ -939,7 +952,10 @@ def bounded_rows(
     ``list``, ``tuple``, ``str``, ``bytes`` or ``bytearray`` is sliced, and every
     other shape - a mapping, a bare iterable - is counted into a fresh list
     instead. A ``QuerySet`` of a project's own class is sliced too, so it keeps the
-    SQL ``LIMIT`` a counted truncation would lose. The slice answers in the
+    SQL ``LIMIT`` a counted truncation would lose. A manager a collection
+    resolver produced (``Model.objects``, a related manager) is coerced
+    through its queryset by the one seam every resolver surface shares, so it
+    bounds exactly as that queryset does. The slice answers in the
     sliced value's own type, except on a
     queryset whose rows are already fetched: there ``QuerySet.__getitem__``
     answers from the rows it holds, so the window comes back as a ``list``. A
@@ -999,6 +1015,10 @@ async def _windowed_rows_async(
     ``_windowed_rows`` and are bounded there on its terms.
     """
     if not is_async_only_iterable(result):
+        # A manager coerces through its queryset in a worker, never on the
+        # event loop: its ``all()`` can query (the same reason every async
+        # resolver surface coerces there first).
+        result = await manager_queryset_async(result)
         return _windowed_rows(
             result,
             info,
@@ -1061,6 +1081,14 @@ async def bounded_rows_async(
 ) -> QuerySet[_ModelT, _RowT] | list[_RowT]: ...
 @overload
 async def bounded_rows_async(
+    result: Manager[_ModelT],
+    info: object,
+    declared: int | None = None,
+    *,
+    trusted: bool = False,
+) -> QuerySet[_ModelT, _ModelT] | list[_ModelT]: ...
+@overload
+async def bounded_rows_async(
     result: Iterable[_RowT] | AsyncIterable[_RowT],
     info: object,
     declared: int | None = None,
@@ -1090,7 +1118,9 @@ async def bounded_rows_async(
     bounded prefix before returning the result to GraphQL. Synchronous
     iterables (including Django ``QuerySet`` objects, which expose both
     protocols) stay on ``bounded_rows`` so lazy querysets retain their SQL
-    ``LIMIT`` instead of being materialized through the async iterator.
+    ``LIMIT`` instead of being materialized through the async iterator. A
+    manager takes that same fall-back after coercion through its queryset in
+    a worker, never on the event loop.
 
     When the prefix ends early, or iteration fails, the iterator is closed.
 

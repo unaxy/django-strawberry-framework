@@ -626,6 +626,10 @@ class _AuthorityQuery:
         return list(bounded_rows(["a", "b", "c"], info, None))
 
     @strawberry.field
+    def manager_rows(self, info: strawberry.Info) -> list[str]:
+        return [category.name for category in bounded_rows(products_models.Category.objects, info)]
+
+    @strawberry.field
     def take(self, payload: OpaqueValue = _NO_OPAQUE_VALUE) -> str:
         return str(payload)
 
@@ -4449,6 +4453,19 @@ def test_a_scalar_argument_within_the_bound_reaches_its_parser(source: str) -> N
     assert payload["data"] == {"take": str(members)}
     assert _scalar_parses
     assert all(parsed == members for parsed in _scalar_parses)
+
+
+@pytest.mark.django_db
+def test_a_manager_returned_through_bounded_rows_is_bounded_live() -> None:
+    """A resolver handing ``bounded_rows`` the manager itself bounds as its queryset.
+
+    The schema's ``max_list_rows`` is 1 here, so three seeded categories answer
+    exactly one name - the manager coerced and bounded, never detonated raw.
+    """
+    seed_data(3)
+    payload = _post("/rp-authority/", "{ managerRows }", {})
+    _no_rejection(payload)
+    assert len(json_list(payload, "data", "managerRows")) == 1
 
 
 def test_a_literal_in_an_unselected_operation_is_refused_before_its_scalar_parses_it() -> None:

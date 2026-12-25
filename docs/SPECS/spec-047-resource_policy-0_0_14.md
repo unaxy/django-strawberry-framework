@@ -703,8 +703,11 @@ coordinates are checked against.
 - **What truncates follows from what the value IS**, never from whether a subscript
   happened to answer. A `list`, `tuple`, `str`, `bytes` or `bytearray`, and any
   `QuerySet` (a project's own class included, so it keeps its SQL `LIMIT`), is sliced;
-  every other shape (a mapping, a bare iterable) is counted through `islice` into a list
-  the package built, so an unsliceable value does not escape the bound.
+  a manager a resolver produced is coerced through its queryset by the one seam every
+  resolver surface shares (`utils/querysets.py::normalize_query_source`, in a worker on
+  the async seam) and bounds as that queryset; every other shape (a mapping, a bare
+  iterable) is counted through `islice` into a list the package built, so an
+  unsliceable value does not escape the bound.
 - **Ordering against the visibility hook is a correctness constraint, not a preference.**
   The bound is applied AFTER
   [`get_queryset`][glossary-get_queryset-visibility-hook] and after the consumer-resolver
