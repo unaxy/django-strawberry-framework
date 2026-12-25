@@ -45,13 +45,14 @@ ring, the cyclic diamond and the two-parent MTI child are shapes no fakeshop
 app carries (a cycle in an acceptance app would change every cascade its
 types compose). The acyclic diamond and the ``_Ct*`` hook-return battery
 (a target, an MTI child of it, a non-null key into it and an unrelated table)
-are shapes fakeshop does carry (``Edition.publisher`` / ``publisher_2``;
-``Venue`` / ``LendingDesk`` / ``RepairTicket.venue``). Tests that only
+are shapes fakeshop does carry (``Entry`` reaching ``Category`` through
+``Item`` and ``Property``; ``Venue`` / ``LendingDesk`` /
+``RepairTicket.venue``). Tests that only
 inspect the COMPOSED query assert on ``str(qs.query)`` / ``qs.db`` directly.
 The multi-DB pin is ``FAKESHOP_SHARDED``-gated (the ``shard_b`` alias only
 exists under that env var) and does not run under a bare ``uv run pytest``.
 
-The mutation update/delete lookup-scoping pin (spec-036) is NOT homed here; a
+The mutation update/delete lookup-scoping pin (spec-036 Decision 10) is NOT homed here; a
 hidden row must read as not-found with no existence leak, and that is pinned at
 ``test_products_api.py::test_update_item_anonymous_on_hidden_private_row_is_not_found_before_any_auth_signal``.
 """
@@ -201,8 +202,7 @@ def _cascade_only(
 ) -> models.QuerySet[models.Model]:
     """Cascade and nothing else - the pure re-entrant hook shape.
 
-    Shared by the cycle fixtures (ring / diamond / self) and the transitive-chain
-    tests.
+    Shared by the ring and the two diamond fixtures.
     """
     return apply_cascade_permissions(cls, qs, info)
 
@@ -210,7 +210,7 @@ def _cascade_only(
 # =============================================================================
 # Cascade foundation (per spec-034 Decision 5 / 9 / 10): recursive
 # graphs fail closed with a path-rich error; traversal state is immutable and
-# token-reset on every root, edge, and nested application.
+# every installed frame is token-reset.
 # =============================================================================
 
 
@@ -343,8 +343,8 @@ def test_longer_cycle_renders_full_path() -> None:
 def test_cyclic_diamond_fails_closed() -> None:
     """A diamond whose sink cascades back to the source raises on either branch.
 
-    Fakeshop's one converging graph (``Printing`` reaching ``Publisher`` directly and through
-    ``Edition``) never closes back into its source, and a cyclic one would make every cascading
+    No converging graph in fakeshop (``Entry`` reaching ``Category`` through ``Item`` and
+    ``Property`` is one) closes back into its source, and a cyclic one would make every cascading
     type on it raise; this synthetic graph alone pins that
     ``django_strawberry_framework/permissions.py::apply_cascade_permissions`` raises on the first
     branch that re-enters the source rather than after walking both.
@@ -740,16 +740,16 @@ def test_cascadable_edge_metadata_scan_is_cached() -> None:
 def test_multi_db_subquery_pinned_to_caller_alias() -> None:
     """A ``.using("shard_b")`` caller pins every cascade subquery to ``"shard_b"`` (spec-034 Decision 8).
 
-    Assert (via the composed subquery's ``.db``) that the cascade subquery binds to
-    the caller's EXPLICIT alias - the ``.using(...)`` routing the root carries (an
-    unrouted root composes unrouted subqueries instead:
+    Assert (via the ``.db`` of the queryset the target hook receives) that the
+    cascade subquery binds to the caller's EXPLICIT alias - the ``.using(...)``
+    routing the root carries (an unrouted root composes unrouted subqueries instead:
     ``test_unrouted_root_composes_unrouted_subqueries``). Built on the
     ``tests/optimizer/test_multi_db.py`` in-test alias pattern;
     ``FAKESHOP_SHARDED``-gated, so it does not run under a bare ``uv run pytest``.
     The edge is ``apps/products/models.py::Item.category``.
     """
     # Capture the alias the cascade actually hands the target hook. The walk builds
-    # the RHS base as ``base_queryset(related_model, using=<root's explicit alias>)``, so
+    # the RHS base as ``related_queryset(related_model, using=<root's explicit alias>)``, so
     # the queryset the hook receives carries the load-bearing alias. Observing that
     # REAL RHS - rather than reconstructing a fresh ``.using(result.db)`` queryset in
     # the assertion, which would still pass against a broken default-alias build - is
@@ -830,8 +830,8 @@ def test_identity_hook_targets_compose_every_target_row(
     entry = services.seed_cascade_identity_chain()["entry"]
 
     result = apply_cascade_permissions(entry_type, Entry.objects.all(), _INFO)
-    # Both registered targets compose (Item and Property; Category's type is
-    # unregistered here so the transitive edge contributes nothing).
+    # Both registered targets compose (Item and Property). An identity hook does not
+    # cascade, so neither target's own ``category`` edge is walked.
     assert str(result.query).count("IN (SELECT") == 2
     # ...at zero added round-trips: one SELECT evaluates the whole shape, and the
     # identity subqueries (every target row) preserve every row.
@@ -861,8 +861,8 @@ def test_two_edge_cascade_issues_a_single_filter_call() -> None:
     """A 2-edge cascade composes both conditions through one ``.filter`` call.
 
     The walk accumulates the per-edge ``Q`` objects and narrows once after the
-    loop, so the earlier edges' subqueries are cloned exactly once instead of
-    once per further edge. The composed SQL stays pinned by
+    loop, so the narrowing clones the outer query once instead of once per
+    edge. The composed SQL stays pinned by
     ``test_identity_hook_targets_compose_every_target_row``.
     """
     _make_type("CountItemType", Item)  # identity defaults - composition only
@@ -1547,22 +1547,22 @@ def test_hook_return_rejections_fail_closed(hook: _Hook, match: str) -> None:
     Every shape that would compose a wrong or wrong-database membership predicate
     is a loud ``ConfigurationError`` at composition time - never a silent
     mis-narrowing or a backend-dependent evaluation error. Pure composition: the
-    raise fires before any SQL, so no tables are needed. The shape /
-    concrete-table / explicit-alias rejections come from the SHARED visibility
-    boundary (``utils/querysets.py``), rendered through the cascade's per-edge
-    error seam, which carries the path-rich prose asserted here; the
-    SQL-composability rejections are cascade-local. A ``Manager`` return is outside
-    this battery - the boundary coerces it
-    (``test_hook_manager_return_is_coerced``). The combined / grouped /
-    extra-shadow shapes are the ones where re-projecting to the target column
-    would change SEMANTICS, not just the selected column: a combinator is walked
+    raise fires before any SQL, so no tables are needed. The non-queryset,
+    wrong-table, sliced, distinct and combined rejections come from the SHARED
+    visibility boundary (``utils/querysets.py``), rendered through the cascade's
+    per-edge error seam; the grouped, shadowed and re-aliased ones are
+    cascade-local (the root here is unrouted, where the boundary keeps a hook's
+    own routing). A ``Manager`` return is outside this battery - the boundary
+    coerces it (``test_hook_manager_return_is_coerced``). A combinator is walked
     as its primary-key set, which cannot keep a ``union(all=True)``'s duplicates
     or an intersection computed over a ``.values(...)`` projection instead of
     the primary key (the served shapes are live in
-    ``examples/fakeshop/test_query/test_combined_visibility_api.py``);
-    ``.values(...)`` on a grouped queryset changes the GROUP BY (widening the
-    visible set); and under a shadowing ``extra(select=...)`` alias it selects
-    the raw-SQL expression instead of the model column.
+    ``examples/fakeshop/test_query/test_combined_visibility_api.py``). The
+    grouped / extra-shadow shapes are the ones where re-projecting to the target
+    column would change SEMANTICS, not just the selected column:
+    ``.values(...)`` on a grouped queryset changes the GROUP BY (which can widen
+    the visible set), and under a shadowing ``extra(select=...)`` alias it
+    selects the raw-SQL expression instead of the model column.
     ``test_annotation_alias_shadow_cannot_bypass_visibility`` proves the
     real-row leak the annotate-shadow rejection closes.
     """
@@ -1592,10 +1592,11 @@ def test_unpinned_hook_return_is_repinned_to_root_alias() -> None:
     Under the shared boundary's alias contract a hook that builds a fresh
     queryset (``Model.objects.filter(...)``, ``_db`` unset) does not trip a
     cross-database rejection when the root runs on a non-default alias - the
-    result is normalized onto the root alias with ``.using(...)``. Only an
-    EXPLICITLY divergent ``.using(...)`` fails closed (the ``"alias"`` row in
-    the rejection battery). Alias-state only - the alias never resolves a
-    connection, so no secondary database (and no table) is needed.
+    result is normalized onto the root alias with ``.using(...)``. A return
+    explicitly routed elsewhere fails closed
+    (``test_routed_hook_return_off_a_pinned_root_fails_closed``). Alias-state
+    only - the alias never resolves a connection, so no secondary database (and
+    no table) is needed.
     """
     parent_type = _register_ct_pair(
         lambda _cls, _qs, _info: _CtTarget.objects.filter(name="visible"),
@@ -1605,7 +1606,9 @@ def test_unpinned_hook_return_is_repinned_to_root_alias() -> None:
         _CtParent.objects.all().using("bogus_alias"),
         _INFO,
     )
-    assert result.db == "bogus_alias"
+    # ``str`` compiles on the default alias, where Django refuses a subquery bound to another.
+    with pytest.raises(ValueError, match="across different databases"):
+        _ = str(result.query)
     assert _cascade_state.get() is None
 
 
@@ -1742,6 +1745,18 @@ def test_routed_hook_return_under_unrouted_root_fails_closed() -> None:
         r"cascade is unrouted",
     ):
         apply_cascade_permissions(parent_type, _CtParent.objects.all(), _INFO)
+    assert _cascade_state.get() is None
+
+
+def test_routed_hook_return_off_a_pinned_root_fails_closed() -> None:
+    """Under a pinned root, a hook return routed elsewhere raises and names the root's alias."""
+    parent_type = _register_ct_pair(_hook_off_alias)
+    with pytest.raises(
+        ConfigurationError,
+        match=r"on alias 'bogus_alias' for the cascade subquery on _CtParent\.target, but the "
+        r"root cascade is pinned to 'default'",
+    ):
+        apply_cascade_permissions(parent_type, _CtParent.objects.using("default"), _INFO)
     assert _cascade_state.get() is None
 
 
@@ -2052,7 +2067,7 @@ def test_fields_unhashable_entry_raises_configuration_error() -> None:
 def test_fields_non_string_entry_raises_configuration_error() -> None:
     """``fields=[1]`` raises a clear "must be field-name strings" error, not a confusing name diff.
 
-    Before the string check, ``set([1]) - cascadable`` surfaced "[1] ... are not
+    Without the string check, ``set([1]) - cascadable`` would surface "[1] ... are not
     cascadable" - implying ``1`` is a (misspelled) field name. The dedicated string
     check names the real contract instead.
     """
@@ -2256,7 +2271,7 @@ def test_self_referential_fields_scoping_breaks_recursion() -> None:
 
 @pytest.mark.django_db
 def test_isnull_disjunct_only_on_nullable_edges() -> None:
-    """The ``__isnull=True`` disjunct composes for nullable edges ONLY.
+    """The ``Q(<edge>=None)`` disjunct composes for nullable edges ONLY.
 
     ``Entry.item`` / ``Entry.property`` are non-nullable: the composed SQL
     carries the bare membership tests with no vacuous ``IS NULL`` branch. The

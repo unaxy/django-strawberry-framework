@@ -41,15 +41,17 @@ depends on:
   needs one declares it in its hook. Only an edge whose target model has no
   registered type is outside the visibility contract.
 - **Hook returns are validated, then normalized.** The root source must be a
-  ``QuerySet`` over the root type's concrete table. A target hook may return
-  a ``QuerySet`` or a ``Manager``, which is converted through ``.all()``
-  before validation. The hook queryset must be over the edge target's concrete
-  table (proxy / concrete siblings are compatible; unrelated models and MTI child
-  querysets are not),
-  without a filter on a window function value (the refusal names the
-  ``pk__in`` remedy), without a field-specific ``distinct(...)`` (likewise),
-  unsliced (a ``union()`` etc. arrives as its primary-key set), ungrouped (no aggregate
-  ``annotate`` / ``values()`` grouping), and without an ``annotate(...)`` or
+  ``QuerySet`` over the root type's concrete table, unsliced and without a
+  filter on a window function value; a ``union()`` etc. is walked as its
+  primary-key set, or refused when that set would change its rows. A target
+  hook may return a ``QuerySet`` or a ``Manager``, which is converted through
+  ``.all()`` before validation. The hook queryset must be over the edge
+  target's concrete table (proxy / concrete siblings are compatible; unrelated
+  models and MTI child querysets are not), without a filter on a window
+  function value (the refusal names the ``pk__in`` remedy), without a
+  field-specific ``distinct(...)`` (likewise), unsliced (a ``union()`` etc. is
+  served or refused as at the root), ungrouped (no aggregate ``annotate`` /
+  ``values()`` grouping), and without an ``annotate(...)`` or
   ``extra(select=...)`` alias shadowing the target column. Re-projection is
   only sound where ``.values(...)`` changes the selected column, not the
   query's semantics. The annotation-alias check is security-critical: Django
@@ -130,10 +132,11 @@ from .utils.lazy import unwrap_lazy_object
 # (spec-034 Decision 10). The runner is also the shared sealed visibility boundary:
 # it owns the hook-result shape / concrete-table / alias contract (Manager
 # coercion, the shape checks, a fresh clone of the hook's return, alias pinned at
-# construction, explicit cross-alias rejection), rendered through the cascade's
-# per-edge error seam (``_edge_error_renderer``); only the RE-PROJECTION battery --
-# the rejections that exist because the cascade calls ``.values(...)`` -- stays
-# cascade-local.
+# construction, explicit cross-alias rejection), its defect codes rendered through the
+# cascade's per-edge error seam (``_edge_error_renderer``). Two checks stay cascade-local: the
+# RE-PROJECTION battery (the rejections that exist because the cascade calls
+# ``.values(...)``) and the refusal of an explicitly routed return under an unrouted
+# root, whose routing the boundary keeps.
 from .utils.querysets import (
     _CASCADE_SEAL_POLICY,
     _COMBINED_WHAT,
@@ -198,7 +201,9 @@ class _TraversalState:
 # frame's token is reset in a ``finally``, including if a consumer hook raises.
 # The permitted zero-edge re-entry installs no frame. In the async variant
 # asgiref copies the context to the worker, then restores the resulting
-# context to the awaiting task after the walk's token resets.
+# context to the awaiting task after the walk's token resets, or while the walk
+# still runs when the task is cancelled: ``aapply_cascade_permissions`` puts the
+# pre-call state back then.
 _cascade_state: ContextVar[_TraversalState | None] = ContextVar("_cascade_state", default=None)
 
 
@@ -339,8 +344,7 @@ def _root_error_renderer(
     shape / concrete-table / composability contract but words its
     defaults for ``apply_type_visibility``. The consumer never called that
     function -- they called this one, from inside their own ``get_queryset`` --
-    so the cascade keeps its own prose (and its own recourse) on every source
-    defect.
+    so this seam attributes every defect the seal reports to this call.
 
     The cascade seals under ``_CASCADE_SEAL_POLICY``: ``require_model_rows``
     off (a ``.values()`` root is the cascade's supported input, exactly as it is
@@ -350,7 +354,8 @@ def _root_error_renderer(
     error); a combinator is walked as its primary-key set, which takes
     ``.filter(...)``, and a combinator that set would change fails closed. The
     reachable codes are therefore ``type``, ``table``, ``sliced``, ``windowed`` and
-    ``combined``.
+    ``combined``, worded here, and ``prefetch``, which ``_defect_message`` words
+    for every site.
     """
 
     def _render(code: str, detail: str) -> str:
@@ -395,7 +400,8 @@ def _edge_error_renderer(
 
     The boundary owns the hook-result shape / concrete-table / alias /
     composability checks (``utils/querysets.py::_normalized_visibility_result``);
-    this seam keeps the cascade's path-rich per-edge prose on those failures.
+    this seam keeps the cascade's path-rich per-edge prose on those failures, but for
+    a ``Manager`` whose ``all()`` returns no ``QuerySet``, which the coercion words.
     The ``type`` / ``table`` / ``alias`` / ``sliced`` wordings are the
     cascade's established strings, ``combined``, ``windowed`` and ``distinct_on`` share
     the boundary's texts (``_COMBINED_WHAT`` / ``_WINDOWED_WHAT`` /
@@ -403,8 +409,9 @@ def _edge_error_renderer(
     under ``_CASCADE_SEAL_POLICY``, whose ``require_model_rows=False`` means the
     boundary never raises the ``projection`` code here - a ``.values()`` return
     is the cascade's supported input, not a defect - while its
-    ``reject_sliced`` surfaces the sliced shape, and the seal's combinator rewrite
-    the combined shapes ``_validated_target_subquery`` cannot re-project.
+    ``reject_sliced`` surfaces the sliced shape. The seal refuses a combinator
+    whose primary-key set would change its rows, under every policy. ``_walk``
+    renders the ``alias`` wording itself for an unrouted root.
     """
 
     def _render(code: str, detail: str) -> str:
@@ -474,20 +481,21 @@ def _validated_target_subquery(
     """Validate a hook return's SQL composability and normalize it to the edge's target column.
 
     The hook return becomes the RHS of ``Q(<edge>__in=...)`` -- a row-visibility
-    predicate -- so every shape that would compare the wrong column fails
-    closed here, before composition. The shared visibility boundary
+    predicate -- so a shape that would compare the wrong column is re-projected
+    to the right one or fails closed here, before composition. The shared visibility boundary
     (``utils/querysets.py::_normalized_visibility_result``, reached through
     ``apply_type_visibility_sync`` with the cascade's error renderer) already
-    owns the shape / concrete-table / alias contract, and its
-    ``_CASCADE_SEAL_POLICY`` owns the two composability answers that are not
-    re-projection-specific (``sliced`` refused; a combinator rewritten to its
-    primary-key set, or refused as ``combined`` when that set would change its
-    rows): by the time a return reaches this function it is a real ``QuerySet``
+    owns the shape / concrete-table contract, the alias contract of a pinned
+    root, and the composability answers that are not re-projection-specific: it
+    refuses ``sliced`` under ``_CASCADE_SEAL_POLICY`` and, under every policy,
+    ``windowed`` and ``distinct_on``, and it rewrites a combinator to its
+    primary-key set, or refuses it as ``combined`` when that set would change
+    its rows. ``_walk`` refuses an explicitly routed return under an unrouted
+    root. By the time a return reaches this function it is a real ``QuerySet``
     on the target's concrete table, on the root's explicit alias, unsliced,
-    unwindowed, without ``DISTINCT ON`` and never a combinator. What stays
-    cascade-local is the RE-PROJECTION battery, the rejections with no boundary
-    analogue because they exist only because this function calls
-    ``.values(...)``. The accepted queryset is re-projected to
+    unwindowed, without ``DISTINCT ON`` and never a combinator. What this
+    function adds is the RE-PROJECTION battery, the rejections that exist only
+    because it calls ``.values(...)``. The accepted queryset is re-projected to
     ``.values(field.target_field.attname)`` so the membership test always
     binds the FK's actual target column: a consumer ``.values(...)`` /
     ``.values_list(...)`` projection is overridden rather than trusted, and a
@@ -497,7 +505,7 @@ def _validated_target_subquery(
     Re-projection is only sound where ``.values(...)`` merely changes the
     selected column. Shapes where it changes *semantics* are rejected instead
     of "repaired": a grouped queryset (aggregate ``annotate`` / ``values()``
-    grouping) would gain a different ``GROUP BY``, silently widening the
+    grouping) would gain a different ``GROUP BY``, which can widen the
     visible set; an ``extra(select={...})`` or ``annotate(...)`` alias shadowing
     the target column would make ``.values(...)`` select the alias expression, not
     the model column. The combined-queryset case is answered one layer up, in the
@@ -597,23 +605,27 @@ def apply_cascade_permissions(
             A bare string raises (spec-034 Decision 9).
 
     Raises:
-        ConfigurationError: a malformed ``queryset`` (non-``QuerySet`` /
-            wrong concrete table / sliced -- the walk
-            narrows by ``.filter(...)``, which Django refuses
-            after a slice -- or a combinator whose primary-key set would change
-            its rows); a bare-string ``fields=``
-            or a ``fields=``
-            name that is unknown, non-cascadable, or an unsupported forward
-            relation; a full walk over a model carrying an unsupported forward
-            relation (``GenericForeignKey`` / ``ForeignObject`` -- preflighted before
-            any hook runs); a cascade cycle (fail-closed, path-rich); a nested
+        ConfigurationError: a ``queryset`` that is not a ``QuerySet``, is over
+            another concrete table, is sliced (the walk narrows by
+            ``.filter(...)``, which Django refuses after a slice), filters on a
+            window function's value, is a combinator whose primary-key set would
+            change its rows, or is explicitly routed off an open write
+            pipeline's alias; a ``fields=`` that is a bare string, is not
+            iterable, or holds a non-string entry or a name that is unknown,
+            non-cascadable, or an unsupported forward relation; a full walk over
+            a model carrying an unsupported forward relation
+            (``GenericForeignKey`` / ``ForeignObject`` -- preflighted before any
+            hook runs); a cascade cycle (fail-closed, path-rich); a nested
             application's prepared source with an alias differing from the
             outer root's explicit alias (including ``None``); a hook return
             explicitly routed off that alias, including under an unrouted root
             (an unrouted return under a pinned root is repinned to it); a hook
-            return that is not an unsliced, ungrouped, non-``distinct(...)``,
-            non-column-shadowing queryset over the edge target's concrete table,
-            or that filters on a window function's value.
+            return that is not an unsliced, ungrouped, non-column-shadowing
+            queryset over the edge target's concrete table, that adds a
+            field-specific ``distinct(...)``, that filters on a window function's
+            value, or that is a combinator whose primary-key set would change its
+            rows; a ``Prefetch`` child, on ``queryset`` or on a hook return, that
+            the visibility boundary refuses.
         SyncMisuseError: a target type's ``get_queryset`` is ``async def``. The
             async twin ``aapply_cascade_permissions`` wraps this same sync walk, so
             it raises identically -- the recourse is to make the target hook sync,
@@ -622,13 +634,13 @@ def apply_cascade_permissions(
     """
     model = model_for(cls)
     # The root runs through the shared visibility source check before the walk
-    # narrows it, so a shape ``.filter(...)`` cannot narrow fails as a typed
-    # configuration error rather than mid-walk. The cascade's own renderer keeps
-    # the source defects attributed to THIS call, and
-    # ``_CASCADE_SEAL_POLICY`` states the cascade's whole contract in one place:
-    # a ``.values()`` root is supported input, a sliced root (which ``.filter(...)``
-    # cannot narrow) is rejected by the seal itself rather than by a second battery
-    # after it, and a combined root arrives as its primary-key set, which it can.
+    # narrows it, so a refused shape fails as a typed configuration error rather
+    # than mid-walk. The cascade's own renderer keeps the seal's defects
+    # attributed to THIS call. ``_CASCADE_SEAL_POLICY`` makes a
+    # ``.values()`` root supported input and keeps the seal's refusal of a sliced
+    # one, which ``.filter(...)`` cannot narrow. Under every policy the seal refuses
+    # a windowed root and serves a combined one as its primary-key set, or refuses
+    # it when that set would change its rows.
     sealed, root_alias = _prepared_visibility_source(
         cls,
         queryset,
@@ -737,8 +749,8 @@ def _walk(
         if field.null:
             condition |= Q(**{field.name: None})
         conditions.append(condition)
-    # One `.filter` call: a per-edge call would re-clone the earlier edges'
-    # subqueries on every iteration, so compose once after the walk.
+    # One `.filter` call: each call clones the whole outer query, so compose once
+    # after the walk instead of once per edge.
     if conditions:
         queryset = queryset.filter(*conditions)
     return queryset
