@@ -3581,6 +3581,45 @@ def test_a_nearer_type_that_declines_a_row_leaves_it_to_its_parents_type() -> No
     assert payload == _answers("VenuePlace"), payload
 
 
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_nearer_type_with_no_predicate_leaves_it_to_its_parents_type() -> None:
+    """A nearer ``is_type_of = None`` holds no predicate, so its row answers as the parent type."""
+    venue_type = _place_type("VenuePlace", models.Venue)
+    desk_type = make_django_type(
+        "DeskPlace",
+        models.LendingDesk,
+        ("id", "name"),
+        meta_extra={"interfaces": (relay.Node, _Place)},
+        namespace_extra={"is_type_of": None},
+    )
+    schema = _places_schema([venue_type, desk_type], [_place_rows()["desk"]])
+
+    payload = _branch_reads(schema, _PLACE_READS, "sync")
+
+    assert payload == _answers("VenuePlace"), payload
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_type_declaring_no_predicate_completes_at_its_own_position() -> None:
+    """A type declaring ``is_type_of = None`` completes its rows at its own object position."""
+    venue_type = make_django_type(
+        "PlainVenuePlace",
+        models.Venue,
+        ("id", "name"),
+        node=False,
+        namespace_extra={"is_type_of": None},
+    )
+    schema = _answering_schema(venue_type, [_place_rows()["venue"]], [venue_type])
+
+    payload = _branch_reads(schema, "{ places { __typename name } }", "sync")
+
+    assert payload == {
+        "data": {"places": [{"__typename": "PlainVenuePlace", "name": "Hall"}]},
+    }, payload
+
+
 def _answering_schema(position: type, rows: list[object], types: list[type]) -> DjangoSchema:
     """Answer ``rows`` at one ``position``, under a schema publishing ``types``."""
     finalize_django_types()

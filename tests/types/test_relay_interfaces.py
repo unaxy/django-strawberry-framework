@@ -24,8 +24,10 @@ from django.db import connection
 from django.db.models import CompositePrimaryKey, Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from django.utils.functional import SimpleLazyObject
+from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
+from strawberry.types.base import get_object_definition
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, conf, finalize_django_types, strawberry_config
@@ -378,6 +380,28 @@ def test_consumer_declared_is_type_of_is_preserved() -> None:
 
     assert CustomNode.__dict__["is_type_of"] is consumer_is_type_of
     assert CustomNode.__dict__["is_type_of"](Category(), None) is False
+
+
+def test_a_declared_is_type_of_none_holds_no_installed_predicate() -> None:
+    """A consumer-declared ``is_type_of = None`` is Strawberry's unset spelling.
+
+    Finalization leaves the definition's ``is_type_of`` untouched (``None``), so
+    the schema converter keeps its unset semantics instead of a refetch-route
+    wrapper calling ``None`` on every completed row.
+    """
+    none_declared = make_django_type(
+        "NoneDeclared",
+        Category,
+        ("id", "name"),
+        node=False,
+        namespace_extra={"is_type_of": None},
+    )
+
+    finalize_django_types()
+
+    assert class_namespace(none_declared)["is_type_of"] is None
+    definition = get_object_definition(none_declared, strict=True)
+    assert read_attr(definition, "is_type_of", None) is None
 
 
 # ---------------------------------------------------------------------------
