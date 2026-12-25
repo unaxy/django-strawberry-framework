@@ -101,6 +101,8 @@ from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_iterable,
     is_list_or_tuple,
+    is_mapping,
+    is_set_or_frozenset,
     is_text_atom,
     optional_annotation,
 )
@@ -937,10 +939,13 @@ def _unpack_choice_entry(entry: object, *, source_label: str) -> tuple[object, o
     or a lazy translation ``Promise``) is malformed even at length two, where
     unpacking would read its two characters (or byte integers) as a pair; every
     ``Promise`` counts whatever result class it wraps, so a ``lazy(..., tuple)``
-    entry is refused too. A ``SimpleLazyObject`` entry is judged as the object it
+    entry is refused too. A mapping or an unordered set is malformed the same
+    way, where unpacking would read its two keys, or its two members in hash
+    order, as the pair. A ``SimpleLazyObject`` entry is judged as the object it
     stands for (``utils/lazy.py::unwrap_lazy_object``).
     """
-    malformed = is_text_atom(unwrap_lazy_object(entry))
+    unwrapped = unwrap_lazy_object(entry)
+    malformed = is_text_atom(unwrapped) or is_mapping(unwrapped) or is_set_or_frozenset(unwrapped)
     value: object = None
     label: object = None
     if not malformed:

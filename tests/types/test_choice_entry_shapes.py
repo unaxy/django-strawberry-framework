@@ -4,10 +4,13 @@
 entry as its ``(value, label)`` pair. An entry that is not iterable at all is the
 same malformed declaration as a short or long pair and gets the same typed
 refusal, raised before any unpacking is attempted. A text atom (text, bytes-like,
-or a lazy translation string) is malformed even at length two.
+or a lazy translation string) is malformed even at length two, and so is a mapping
+or an unordered set, whose unpacking would read its keys or its members as the pair.
 """
 
 from __future__ import annotations
+
+from collections import OrderedDict, UserDict
 
 import pytest
 from django.utils.functional import SimpleLazyObject, lazy
@@ -51,6 +54,30 @@ def test_two_character_text_entry_is_a_malformed_choice(entry: object) -> None:
     integers). A lazy translation string walks its text the same way, a ``SimpleLazyObject`` is
     read as the object it stands for, and every lazy ``Promise`` is text whatever result class
     it wraps, so a lazy tuple is refused with it.
+    """
+    with pytest.raises(ConfigurationError, match="declares a malformed choice"):
+        build_enum_from_choices([entry], "ChoiceEntryShapeEnum", source_label="probe")
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param({"value": "a", "label": "A"}, id="dict-value-label"),
+        pytest.param({"a": 1, "A": 2}, id="dict-accidental-pair"),
+        pytest.param(OrderedDict([("a", 1), ("A", 2)]), id="ordered-dict-pair-shaped"),
+        pytest.param(UserDict(a=1, A=2), id="user-dict"),
+        pytest.param({"a", "A"}, id="set"),
+        pytest.param(frozenset({"a", "A"}), id="frozenset"),
+        pytest.param(SimpleLazyObject(lambda: {"a": 1, "A": 2}), id="simple-lazy-dict"),
+    ],
+)
+def test_mapping_or_unordered_choice_entry_is_a_malformed_choice(entry: object) -> None:
+    """A mapping or set entry is refused, never unpacked into a pair from its keys or members.
+
+    Unpacking a two-key mapping would read its keys as ``(value, label)`` (a
+    ``{"value": ..., "label": ...}`` declaration building a member whose value is
+    the literal ``"value"``), and unpacking a two-member set would read its
+    members in hash order, so either member could become the value.
     """
     with pytest.raises(ConfigurationError, match="declares a malformed choice"):
         build_enum_from_choices([entry], "ChoiceEntryShapeEnum", source_label="probe")
