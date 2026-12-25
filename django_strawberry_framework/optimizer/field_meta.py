@@ -89,6 +89,8 @@ class FieldMeta:
             parent link that is not its own key (a multi-table child's second
             parent) is listed. Source-carried links and links targeting only the
             source key store ``()`` here.
+        joinable: ``False`` for a reverse one-to-one whose JOIN Django does not
+            answer with the related row's own columns (``_joins_own_columns``).
         auto_created: Django's auto-created flag. ``True`` for reverse
             descriptors and concrete MTI parent links.
         accessor_name: The attribute name relation rows are reached
@@ -136,6 +138,7 @@ class FieldMeta:
     fk_id_elision_eligible: bool = False
     link_carrier_attnames: tuple[str, ...] = ()
     source_target_attnames: tuple[str, ...] = ()
+    joinable: bool = True
     auto_created: bool = False
     accessor_name: str | None = None
     concrete: bool = False
@@ -182,30 +185,13 @@ class FieldMeta:
         the rows are those of the model holding the link's target columns.
         """
         is_relation = bool(field.is_relation)
-        field_name = field.name
         kind = relation_kind(field)
         link = relation_link(field) if is_relation else RelationLink()
-        # A source-carried link's target column (a forward relation's, a reverse
-        # ``GenericRel``'s related pk) comes from the link itself: Django's
-        # single-target ``target_field`` accessor raises on a multi-column
-        # ``ForeignObject``, which has no single target column (``None`` here).
-        # Other shapes use Django's ``target_field`` where available.
-        target_field: object
-        if is_source_carried_relation_kind(kind) and link.targets:
-            target_field = link.targets[0] if len(link.targets) == 1 else None
-        else:
-            target_field = read_attr(field, "target_field", None)
         # Trusted, not checked: a Django relation's ``related_model`` is a model class,
         # or ``None`` for a relation with no single target model.
         related_model = cast("type[models.Model] | None", read_attr(field, "related_model", None))
-        target_pk_name = related_model._meta.pk.name if related_model is not None else None
-        target_field_name = optional_instance(read_attr(target_field, "name", None), str)
         is_m2m = relation_bool(field, "many_to_many")
-        is_o2m = relation_bool(field, "one_to_many")
-        is_o2o = relation_bool(field, "one_to_one")
         attname = optional_instance(read_attr(field, "attname", None), str)
-        auto_created = relation_bool(field, "auto_created")
-        concrete = relation_bool(field, "concrete")
         # Django stamps ``attname`` with the RELATION NAME on fields that store
         # no column of their own. Django 6.1 does that while carrying
         # ``concrete = False`` (forward ``ManyToManyField``, ``GenericRelation``,
@@ -216,8 +202,6 @@ class FieldMeta:
         # projects the link columns through ``source_link_attnames``.
         if is_relation and (getattr(field, "concrete", None) is False or is_m2m):
             attname = None
-        content_type_field_name = relation_name(field, "content_type_field_name")
-        object_id_field_name = relation_name(field, "object_id_field_name")
 
         # Cardinality-gated nullable rule - see ``nullable`` field docstring above for the full rationale.
         if is_many_side_relation_kind(kind):
@@ -243,23 +227,20 @@ class FieldMeta:
                 target.attname for target in link.targets if not _loads_as_key(target, model)
             )
 
-        accessor_name = instance_accessor(field)
-
         return cls(
-            name=field_name,
+            name=field.name,
             is_relation=is_relation,
             many_to_many=is_m2m,
-            one_to_many=is_o2m,
-            one_to_one=is_o2o,
+            one_to_many=relation_bool(field, "one_to_many"),
+            one_to_one=relation_bool(field, "one_to_one"),
             nullable=nullable,
             related_model=related_model,
             attname=attname,
-            target_pk_name=target_pk_name,
+            target_pk_name=related_model._meta.pk.name if related_model is not None else None,
             fk_id_elision_eligible=(
                 attname is not None
                 and related_model is not None
-                and target_pk_name is not None
-                and target_field_name == target_pk_name
+                and link.targets == (related_model._meta.pk,)
                 and kind == "forward_single"
                 # A composite target pk is a tuple the single-column ``attname`` cannot
                 # match, so elision fails closed for it.
@@ -270,11 +251,16 @@ class FieldMeta:
             ),
             link_carrier_attnames=link_carrier_attnames,
             source_target_attnames=source_target_attnames,
-            auto_created=auto_created,
-            accessor_name=accessor_name,
-            concrete=concrete,
-            content_type_field_name=content_type_field_name,
-            object_id_field_name=object_id_field_name,
+            joinable=(
+                kind != "reverse_one_to_one"
+                or related_model is None
+                or _joins_own_columns(link, related_model, model or field.model)
+            ),
+            auto_created=relation_bool(field, "auto_created"),
+            accessor_name=instance_accessor(field),
+            concrete=relation_bool(field, "concrete"),
+            content_type_field_name=relation_name(field, "content_type_field_name"),
+            object_id_field_name=relation_name(field, "object_id_field_name"),
         )
 
 
@@ -295,6 +281,26 @@ def _generic_key_attnames(field: object, model: type[models.Model] | None) -> tu
         is_model_class,
     )
     return (require(owner._meta.get_field(ct_field), is_concrete_field).attname, fk_field)
+
+
+def _joins_own_columns(
+    link: RelationLink,
+    related: type[models.Model],
+    row: type[models.Model],
+) -> bool:
+    """Return whether Django's JOIN of a reverse one-to-one answers the related row's own columns.
+
+    ``select_related`` never reads a column ``related`` inherits from a model ``row`` also is or
+    inherits from (``SQLCompiler.get_default_columns``). It copies those columns off the source row
+    when ``related`` is a subclass of ``row`` (``SQLCompiler.get_related_selections``), which is right
+    along the parent link, where both rows are one object, and another object's values along any other
+    one-to-one. For any other ``related`` it leaves them deferred, one query per row. The parent
+    link is matched by name: ``parents`` can hold an abstract base's own copy of the field.
+    """
+    if not any(issubclass(row, parent) for parent in related._meta.all_parents):
+        return True
+    parent_links = {field.name for field in related._meta.parents.values() if field is not None}
+    return issubclass(related, row) and link.carriers[0].name in parent_links
 
 
 def _loads_as_key(column: ConcreteField, model: type[models.Model] | None) -> bool:

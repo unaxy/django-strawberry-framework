@@ -118,6 +118,8 @@ class OptimizerHint:
         force_select: Request ``select_related`` when planning an ordinary
             single-valued relation. Selecting a many-valued ordinary
             relation with this hint raises ``ConfigurationError`` at plan time.
+            A target type with a ``get_queryset`` hook, or a JOIN Django misreads
+            (``optimizer/field_meta.py::_joins_own_columns``), is prefetched instead.
         force_prefetch: Request ``prefetch_related`` in ordinary relation
             planning. A nested connection selects its own fetch backend.
         prefetch_obj: A specific ``django.db.models.Prefetch`` instance

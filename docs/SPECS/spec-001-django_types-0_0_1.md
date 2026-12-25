@@ -360,7 +360,7 @@ The first spec should not treat N+1 as a later enhancement; it is part of the fo
 
 The cardinality rules the type system is planned against:
 
-forward FK / forward OneToOne / reverse OneToOne -> `select_related`
+forward FK / forward OneToOne / reverse OneToOne -> `select_related` (a reverse OneToOne Django's JOIN misreads -> `prefetch_related`, `spec-002-optimizer-0_0_2.md`)
 
 reverse FK -> `prefetch_related`
 

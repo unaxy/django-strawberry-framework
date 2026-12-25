@@ -10,7 +10,10 @@ three ways, the two-column child link is both required and nullable, and the
 M2M through table joins both sides on non-pk unique columns. A multi-table child
 of two parents reaches its second parent's key only through a parent link that
 is not its own key, and a reverse FK and a reverse M2M onto that parent read it;
-``second_parent_tables`` creates and seeds those tables.
+``second_parent_tables`` creates and seeds those tables. A multi-table family whose members
+also hold one-to-ones onto their own parent model, a grandparent and a sibling has the
+columns two relatives share in one table, read for two rows; ``second_link_tables`` creates
+those tables.
 ``app_label = "products"`` names an installed app so Django wires the reverse
 relations into ``_meta.get_fields()``;
 ``managed = False`` keeps ``migrate`` from touching their tables, which
@@ -270,6 +273,62 @@ class LnkRightTag(_LnkUnmanaged):
     name: _Text = models.TextField()
 
 
+class LnkSite(_LnkUnmanaged):
+    """The root of a multi-table family whose members also link to one another."""
+
+    name: _Text = models.TextField()
+
+
+class LnkHall(LnkSite):
+    """A child with a second one-to-one onto its own parent model, beside its parent link."""
+
+    note: _Text = models.TextField()
+    twin: models.OneToOneField[LnkSite, LnkSite] = models.OneToOneField(
+        LnkSite,
+        on_delete=models.CASCADE,
+        related_name="twin_hall",
+    )
+
+
+class LnkAnnex(LnkHall):
+    """A grandchild with a one-to-one onto its grandparent model."""
+
+    far: models.OneToOneField[LnkSite, LnkSite] = models.OneToOneField(
+        LnkSite,
+        on_delete=models.CASCADE,
+        related_name="far_annex",
+    )
+
+
+class LnkKiosk(LnkSite):
+    """A child with a one-to-one onto its sibling ``LnkHall``."""
+
+    stock: _Text = models.TextField()
+    hall: models.OneToOneField[LnkHall, LnkHall] = models.OneToOneField(
+        LnkHall,
+        on_delete=models.CASCADE,
+        related_name="kiosk",
+    )
+
+
+class _LnkSiteLink(_LnkUnmanaged):
+    """An abstract base declaring the parent link of a child it is mixed into."""
+
+    site: models.OneToOneField[LnkSite, LnkSite] = models.OneToOneField(
+        LnkSite,
+        on_delete=models.CASCADE,
+        parent_link=True,
+        related_name="booth",
+    )
+
+    class Meta(_LnkUnmanaged.Meta):
+        abstract = True
+
+
+class LnkBooth(_LnkSiteLink, LnkSite):
+    """A child whose parent link comes from an abstract base beside its parent model."""
+
+
 _MODELS = (
     LnkParent,
     LnkTag,
@@ -363,3 +422,45 @@ def second_parent_tables(connection: BaseDatabaseWrapper) -> Generator[None, Non
         with connection.schema_editor() as editor:
             for model in reversed(created):
                 editor.delete_model(model)
+
+
+@contextlib.contextmanager
+def second_link_tables(connection: BaseDatabaseWrapper) -> Generator[None, None, None]:
+    """Create the ``LnkSite`` family's tables, one site no other row links to in them.
+
+    ``add_linked_sites`` adds the linked rows. Callers run under
+    ``@pytest.mark.django_db(transaction=True)``, as ``link_fixture_tables`` callers do.
+    """
+    family = (
+        LnkSite,
+        LnkHall,
+        LnkAnnex,
+        LnkKiosk,
+        LnkBooth,
+    )
+    with connection.schema_editor() as editor:
+        for model in family:
+            editor.create_model(model)
+    try:
+        _ = LnkSite.objects.create(name="site alone")
+        yield
+    finally:
+        with connection.schema_editor() as editor:
+            for model in reversed(family):
+                editor.delete_model(model)
+
+
+def add_linked_sites(numbers: range) -> None:
+    """Add, for each number, a site with its twin hall, that hall's kiosk, its far annex, a booth."""
+    for number in numbers:
+        _ = LnkBooth.objects.create(name=f"booth {number}")
+        site = LnkSite.objects.create(name=f"site {number}")
+        hall = LnkHall.objects.create(name=f"hall {number}", note=f"note {number}", twin=site)
+        _ = LnkKiosk.objects.create(name=f"kiosk {number}", stock=f"stock {number}", hall=hall)
+        spare = LnkSite.objects.create(name=f"spare {number}")
+        _ = LnkAnnex.objects.create(
+            name=f"annex {number}",
+            note=f"annex note {number}",
+            twin=spare,
+            far=site,
+        )

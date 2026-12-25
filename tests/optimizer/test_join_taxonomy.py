@@ -19,7 +19,6 @@ from apps.products.models import Category, Item
 from django.db.models import Field, ForeignKey, ForeignObjectRel
 
 from django_strawberry_framework.optimizer.join_taxonomy import (
-    WINDOWABLE_RELATION_KINDS,
     LateralJoinShape,
     RelationJoinDescriptor,
     classify_relation_join,
@@ -37,22 +36,6 @@ def _as_field(stand_in: object) -> "ModelField":
     # basedpyright: a stand-in field carrying only the slots the code under test reads;
     # classify_relation_join types the parameter as ModelField
     return stand_in  # pyright: ignore[reportReturnType]
-
-
-def test_windowable_relation_kinds_is_classifier_membership_set() -> None:
-    """The exported kind set is the classifier's sole windowable-kind vocabulary."""
-    assert (
-        frozenset(
-            {
-                "many",
-                "reverse_many_to_one",
-                "reverse_one_to_one",
-                "generic",
-            },
-        )
-        == WINDOWABLE_RELATION_KINDS
-    )
-    assert "forward_single" not in WINDOWABLE_RELATION_KINDS
 
 
 def test_reverse_fk_classifies_direct_fk() -> None:

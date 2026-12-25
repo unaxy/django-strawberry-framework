@@ -14,6 +14,10 @@ too. A two-column link has no single partition expression and resolves per paren
 A forward hop loads its own carriers and, on the Prefetch path, every target column
 of the link.
 
+A multi-table child can hold a one-to-one onto a model it shares inherited columns with.
+Django's JOIN reads those columns off the source row, or not at all, for every such link but
+the parent link, so the optimizer prefetches the related row and keeps the parent link's JOIN.
+
 Fakeshop does not publish every link direction and cardinality exercised here, so
 the test-local models of
 ``tests/optimizer/_link_models.py`` stand in on a holder HTTP mount. Each row compares
@@ -25,20 +29,24 @@ relation's ``isnull`` filter tests the stored carriers instead of joining a pare
 A serializer create over fakeshop's ``ShelfLabel`` writes such a link through its carriers.
 """
 
+import datetime as dt
 from collections.abc import Callable, Iterator
 
 import pytest
 import strawberry
 from apps.library import models
+from asgiref.sync import sync_to_async
 from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
+    RecordCompiledSql,
     SchemaMount,
     assert_graphql_success,
     captured_sql,
     json_str,
+    response_json,
     statement_counts,
 )
 from rest_framework import serializers
@@ -63,27 +71,34 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import is_dict, is_list, is_str, require
 from tests._idioms import ModelSerializerBase, PingQuery, is_object_dict, is_object_list, saved_pk
 from tests.optimizer._link_models import (
+    LnkAnnex,
     LnkBoth,
     LnkColumnChild,
+    LnkHall,
+    LnkKiosk,
     LnkOptionalPairChild,
     LnkPairChild,
     LnkParent,
     LnkRight,
     LnkRightNote,
     LnkRightTag,
+    LnkSite,
     LnkSlugChild,
     LnkTag,
+    add_linked_sites,
     link_fixture_tables,
+    second_link_tables,
     second_parent_tables,
 )
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
-_MOUNT = SchemaMount(__name__, "graphql-link/")
+_MOUNT = SchemaMount(__name__, "graphql-link/", async_route="graphql-link-async/")
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -949,6 +964,269 @@ def test_a_create_of_a_two_parent_child_makes_its_own_row_in_each_parent() -> No
         refused = _MOUNT.payload(schema, linked)
         assert "lnkrightPtrId" in json_str(refused, "errors", 0, "message")
         assert not LnkBoth.objects.filter(name="e").exists()
+
+
+_SiteSource = Callable[[QuerySet[LnkSite]], QuerySet[LnkSite]]
+
+
+def _plain_rows(rows: QuerySet[LnkSite]) -> QuerySet[LnkSite]:
+    return rows
+
+
+def _own_join(rows: QuerySet[LnkSite]) -> QuerySet[LnkSite]:
+    return rows.select_related("twin_hall")
+
+
+def _own_join_through_it(rows: QuerySet[LnkSite]) -> QuerySet[LnkSite]:
+    return rows.select_related("twin_hall__kiosk")
+
+
+def _site_family_schema(
+    *,
+    optimizer: bool = True,
+    source: _SiteSource = _plain_rows,
+    hints: dict[str, OptimizerHint] | None = None,
+) -> DjangoSchema:
+    """Mount the site family; ``source`` is the consumer's own shaping of the ``sites`` rows."""
+    registry.clear()
+    site_type = make_django_type(
+        "LnkSiteType",
+        LnkSite,
+        (
+            "id",
+            "name",
+            "twin_hall",
+            "far_annex",
+            "lnkhall",
+        ),
+        node=False,
+        meta_extra={"optimizer_hints": hints or {}},
+    )
+    hall_type = make_django_type(
+        "LnkHallType",
+        LnkHall,
+        (
+            "id",
+            "name",
+            "note",
+            "twin",
+            "kiosk",
+        ),
+        node=False,
+    )
+    make_django_type(
+        "LnkAnnexType",
+        LnkAnnex,
+        (
+            "id",
+            "name",
+            "note",
+            "twin",
+        ),
+        node=False,
+    )
+    make_django_type("LnkKioskType", LnkKiosk, ("id", "name", "stock"), node=False)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        def _sites(self) -> QuerySet[LnkSite]:
+            return source(LnkSite.objects.filter(name__startswith="site"))
+
+        def _hall_sites(self) -> QuerySet[LnkSite]:
+            return LnkSite.objects.filter(name__startswith="hall")
+
+        def _halls(self) -> QuerySet[LnkHall]:
+            return LnkHall.objects.filter(name__startswith="hall")
+
+        sites: object = strawberry.field(resolver=_sites, graphql_type=list[site_type])
+        hall_sites: object = strawberry.field(resolver=_hall_sites, graphql_type=list[site_type])
+        halls: object = strawberry.field(resolver=_halls, graphql_type=list[hall_type])
+
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+#: One document per link between relatives: the tables its statements read from, in order, and
+#: the row it answers for one number. ``second_link`` and ``grandparent`` read a subclass of
+#: the row's model over a link that is not its parent link, ``sibling`` a model that is no
+#: subclass of it, ``below_a_join`` and ``below_a_prefetch`` the same links one level down.
+_FAMILY_LINKS: dict[str, tuple[str, list[str], Callable[[int], JSONObject]]] = {
+    "second_link": (
+        "{ rows: sites { name twinHall { name note } } }",
+        ["products_lnksite", "products_lnkhall"],
+        lambda n: {"name": f"site {n}", "twinHall": {"name": f"hall {n}", "note": f"note {n}"}},
+    ),
+    "grandparent": (
+        "{ rows: sites { name farAnnex { name note twin { name } } } }",
+        ["products_lnksite", "products_lnkannex"],
+        lambda n: {
+            "name": f"site {n}",
+            "farAnnex": {
+                "name": f"annex {n}",
+                "note": f"annex note {n}",
+                "twin": {"name": f"spare {n}"},
+            },
+        },
+    ),
+    "sibling": (
+        "{ rows: halls { name kiosk { name stock } } }",
+        ["products_lnkhall", "products_lnkkiosk"],
+        lambda n: {"name": f"hall {n}", "kiosk": {"name": f"kiosk {n}", "stock": f"stock {n}"}},
+    ),
+    "below_a_join": (
+        "{ rows: halls { twin { name farAnnex { name } } } }",
+        ["products_lnkhall", "products_lnkannex"],
+        lambda n: {"twin": {"name": f"site {n}", "farAnnex": {"name": f"annex {n}"}}},
+    ),
+    "below_a_prefetch": (
+        "{ rows: sites { twinHall { name kiosk { name } } } }",
+        ["products_lnksite", "products_lnkhall", "products_lnkkiosk"],
+        lambda n: {"twinHall": {"name": f"hall {n}", "kiosk": {"name": f"kiosk {n}"}}},
+    ),
+    "parent_link": (
+        "{ rows: hallSites { name lnkhall { name note } } }",
+        ["products_lnksite"],
+        lambda n: {"name": f"hall {n}", "lnkhall": {"name": f"hall {n}", "note": f"note {n}"}},
+    ),
+}
+_EACH_FAMILY_LINK = pytest.mark.parametrize("link", list(_FAMILY_LINKS))
+
+
+def _tables_read(statements: list[str]) -> list[str]:
+    """The table each statement over the family reads its rows from, in statement order."""
+    return [
+        sql.split(" FROM ", 1)[1].split('"')[1] for sql in statements if '"products_lnk' in sql
+    ]
+
+
+def _linked_rows(data: object) -> list[object]:
+    """The answered rows, without the site no other row links to."""
+    lone = [{"name": "site alone", "twinHall": None}, {"name": "site alone", "farAnnex": None}]
+    return [row for row in _list_at(data, "rows") if row not in [*lone, {"twinHall": None}]]
+
+
+@pytest.mark.django_db(transaction=True)
+@_EACH_FAMILY_LINK
+def test_a_link_between_multi_table_relatives_answers_the_related_row(link: str) -> None:
+    """Each link serves the related row's own inherited columns, in as many statements at any size.
+
+    The parent link keeps its JOIN: there the two rows are one object. Every other link is one
+    batched prefetch, and the answers are the optimizer-off ones. ``strictness="raise"`` reports
+    nothing.
+    """
+    document, tables, row = _FAMILY_LINKS[link]
+    with second_link_tables(connection):
+        schema = _site_family_schema()
+        add_linked_sites(range(2))
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(schema, document)
+            assert _tables_read(captured_sql(captured)) == tables
+        assert _linked_rows(data) == [row(0), row(1)]
+
+        add_linked_sites(range(2, 6))
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(schema, document)
+            assert _tables_read(captured_sql(captured)) == tables
+        assert _linked_rows(data) == [row(number) for number in range(6)]
+        assert data == _post(_site_family_schema(optimizer=False), document)
+
+
+@pytest.mark.django_db(transaction=True)
+@_EACH_FAMILY_LINK
+async def test_async_link_between_multi_table_relatives_answers_the_related_row(
+    link: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view serves the same rows in the same statements, with no lazy load in the loop."""
+    document, tables, row = _FAMILY_LINKS[link]
+    family = second_link_tables(connection)
+    await sync_to_async(family.__enter__)()
+    try:
+        await sync_to_async(add_linked_sites)(range(3))
+        schema = await sync_to_async(_site_family_schema)()
+        statements = record_compiled_sql()
+        with _MOUNT.serving(schema):
+            result = await AsyncTestClient().query(document, url="/graphql-link-async/")
+        data = response_json(result.response)["data"]
+    finally:
+        await sync_to_async(family.__exit__)(None, None, None)
+    assert _linked_rows(data) == [row(number) for number in range(3)]
+    assert _tables_read(statements) == tables
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("source", "hints"),
+    [
+        pytest.param(_own_join, None, id="own-join"),
+        pytest.param(_own_join_through_it, None, id="own-join-through-it"),
+        pytest.param(_plain_rows, {"twin_hall": OptimizerHint.select_related()}, id="hint"),
+    ],
+)
+def test_a_join_asked_for_on_a_second_link_is_served_by_the_prefetch(
+    source: _SiteSource,
+    hints: dict[str, OptimizerHint] | None,
+) -> None:
+    """A consumer's own ``select_related`` and the hint give way to the prefetch of the row."""
+    document, tables, row = _FAMILY_LINKS["second_link"]
+    with second_link_tables(connection):
+        add_linked_sites(range(3))
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(_site_family_schema(source=source, hints=hints), document)
+    assert _linked_rows(data) == [row(0), row(1), row(2)]
+    assert _tables_read(captured_sql(captured)) == tables
+
+
+@pytest.mark.django_db
+def test_a_parent_link_off_a_proxy_loads_the_inherited_columns_with_the_child() -> None:
+    """Off a proxy of the parent Django's JOIN leaves the inherited columns out, so it is prefetched."""
+    make_django_type("LendingDeskType", models.LendingDesk, ("name", "window_count"), node=False)
+    open_venue_type = make_django_type(
+        "OpenVenueType",
+        models.OpenVenue,
+        ("name", "lendingdesk"),
+        node=False,
+    )
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"rows": list[open_venue_type]},
+                "rows": DjangoListField(open_venue_type),
+            },
+        ),
+    )
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=query_cls,
+        config=strawberry_config(),
+        extensions=[lambda: extension],
+    )
+    for number in range(3):
+        models.LendingDesk.objects.create(
+            name=f"desk {number}",
+            window_count=number,
+            opened_on=dt.date(2024, 1, 1),
+        )
+    with CaptureQueriesContext(connection) as captured:
+        data = _post(schema, "{ rows { name lendingdesk { name windowCount } } }")
+    assert data == {
+        "rows": [
+            {
+                "name": f"desk {number}",
+                "lendingdesk": {"name": f"desk {number}", "windowCount": number},
+            }
+            for number in range(3)
+        ],
+    }
+    assert len([sql for sql in captured_sql(captured) if '"library_venue"' in sql]) == 2
 
 
 class _ShelfLabelSerializer(ModelSerializerBase[models.ShelfLabel]):

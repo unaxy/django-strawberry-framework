@@ -53,6 +53,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.relations import (
     RelationKind,
     is_single_column_foreign_key,
+    is_source_carried_relation_kind,
     m2m_through_link_fields,
     relation_kind,
     relation_link,
@@ -68,17 +69,6 @@ class LateralJoinShape(enum.Enum):
     DIRECT_FK = "direct_fk"
     THROUGH_TABLE = "through_table"
     UNSUPPORTED = "unsupported"
-
-
-# Candidate kinds for windowed prefetch. Each also needs a resolved partition.
-WINDOWABLE_RELATION_KINDS: frozenset[RelationKind] = frozenset(
-    {
-        "many",
-        "reverse_many_to_one",
-        "reverse_one_to_one",
-        "generic",
-    },
-)
 
 
 @dataclass(frozen=True)
@@ -163,8 +153,8 @@ def classify_relation_join(field: ModelField) -> RelationJoinDescriptor:
     child fields for a generic relation.
     """
     kind = relation_kind(field)
-    is_m2m = kind == "many"
-    windowable = kind in WINDOWABLE_RELATION_KINDS
+    # Candidate kinds for windowed prefetch. Each also needs a resolved partition.
+    windowable = not is_source_carried_relation_kind(kind)
     parent_link_field = None
     through_child_field = None
     content_type_column = None
@@ -178,7 +168,7 @@ def classify_relation_join(field: ModelField) -> RelationJoinDescriptor:
         parent_join_columns = (partition,)
         content_type_column = _generic_child_attname(field, "content_type_field_name")
         lateral_shape = LateralJoinShape.DIRECT_FK
-    elif is_m2m:
+    elif kind == "many":
         partition = _partition_expr(field)
         # Django keys the attach on the through table's source columns
         # (``ManyRelatedManager.get_prefetch_querysets``); the related row adds only its pk.

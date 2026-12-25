@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 288 to do.
+Progress: 0 done, 289 to do.
 
 ## From dry-0_0_15_3
 
@@ -1520,6 +1520,11 @@ Progress: 0 done, 288 to do.
   did, with the relation selected or not. That hook now runs inside the cascade and must meet its rules: an `async def`
   one raises `SyncMisuseError`, and one that cascades back raises the cycle error naming it; `fields=` is the way out
   of both. A relation with no such annotation is unchanged
+- [ ] 1207. CHANGELOG entry: a one-to-one between a multi-table child and its own parent model (`twin =
+  OneToOneField(Place, related_name="twin_of")` on a child of `Place`) answered `twinOf` with the parent row's `id` and
+  `name`. The optimizer now prefetches every reverse one-to-one whose JOIN Django misreads, which also ends one query
+  per row, and the async error, for a one-to-one onto a sibling child or read off a proxy. A `Prefetch` with a queryset
+  of your own on such a relation now decides what is loaded below it, as on any prefetched relation
 
 <!-- LINK DEFINITIONS -->
 

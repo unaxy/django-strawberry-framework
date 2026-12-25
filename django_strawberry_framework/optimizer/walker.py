@@ -516,6 +516,7 @@ def _walk_selections(
             (hint is not None and hint.force_prefetch)
             or _target_has_custom_get_queryset(target_definition)
             or django_field.is_many_side
+            or not django_field.joinable
         ):
             _plan_prefetch_relation(
                 sel,
@@ -849,10 +850,11 @@ def _apply_hint(
     refuses ``force_select`` on a many-side relation. Every other hint returns
     ``False`` to the caller's cardinality dispatch, which reads
     ``force_prefetch`` itself; a ``force_select`` on a single relation selects
-    there unless the target's custom ``get_queryset`` downgrades it. An empty
-    ``OptimizerHint()`` enters ordinary cardinality dispatch with no override.
-    ``OptimizerHint.__post_init__`` already rejects conflicting flag
-    combinations, so the priority order is documentation, not collision arbitration.
+    there unless the target's custom ``get_queryset`` or a JOIN Django misreads
+    (``FieldMeta.joinable``) downgrades it. An empty ``OptimizerHint()`` enters ordinary
+    cardinality dispatch with no override. ``OptimizerHint.__post_init__`` already
+    rejects conflicting flag combinations, so the priority order is documentation,
+    not collision arbitration.
 
     ``consumer_assigned`` marks a relation whose resolver the consumer
     supplied (``definition.consumer_assigned_relation_fields``) - the one

@@ -20,6 +20,7 @@ from apps.library.models import (
     Genre,
     LendingDesk,
     MembershipCard,
+    OpenVenue,
     Patron,
     PatronProfile,
     RepairTicket,
@@ -27,6 +28,8 @@ from apps.library.models import (
     Venue,
 )
 from apps.products.models import Category, Item
+from django.db import connection, models
+from django.test.utils import CaptureQueriesContext
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.optimizer import field_meta
@@ -34,17 +37,25 @@ from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.selections import PYTHON_NAME_ATTR
 from django_strawberry_framework.optimizer.walker import _resolve_field_map, plan_optimizations
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import pickle_roundtrip
 from tests._relation_fixtures import RpCompositeParent
 
 from ._link_models import (
+    LnkAnnex,
+    LnkBooth,
     LnkBoth,
     LnkColumnChild,
+    LnkHall,
+    LnkKiosk,
     LnkPairChild,
     LnkParent,
     LnkRight,
+    LnkSite,
     LnkSlugChild,
     LnkTag,
+    add_linked_sites,
+    second_link_tables,
 )
 
 if TYPE_CHECKING:
@@ -810,3 +821,73 @@ def test_from_django_field_stamps_m2m_through_source_targets(
     assert meta.link_carrier_attnames == ()
     assert meta.source_target_attnames == source_targets
     assert meta.source_link_attnames == source_targets
+
+
+def _related_columns(
+    rows: models.QuerySet[models.Model],
+    accessor: str,
+    related: type[models.Model],
+) -> list[dict[str, object]]:
+    """Every column of the related row each of ``rows`` reaches through ``accessor``."""
+    attnames = [field.attname for field in related._meta.concrete_fields]
+    reached = [read_attr(row, accessor) for row in rows]
+    return [{name: read_attr(one, name) for name in attnames} for one in reached]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "row",
+        "name",
+        "related",
+        "joinable",
+    ),
+    [
+        pytest.param(LnkSite, "lnkhall", LnkHall, True, id="parent-link"),
+        pytest.param(LnkSite, "booth", LnkBooth, True, id="parent-link-off-an-abstract-base"),
+        pytest.param(LnkSite, "twin_hall", LnkHall, False, id="second-link"),
+        pytest.param(LnkSite, "far_annex", LnkAnnex, False, id="grandparent"),
+        pytest.param(LnkHall, "lnkannex", LnkAnnex, True, id="second-level-parent-link"),
+        pytest.param(LnkHall, "kiosk", LnkKiosk, False, id="sibling"),
+    ],
+)
+def test_joinable_is_what_djangos_own_join_answers(
+    row: type[models.Model],
+    name: str,
+    related: type[models.Model],
+    *,
+    joinable: bool,
+) -> None:
+    """``joinable`` holds exactly where plain ``select_related`` reads the related row in full.
+
+    Django's JOIN of the other links answers with another row's columns or loads them per row,
+    so a Django whose JOIN reads them right fails here and the prefetch can go.
+    """
+    with second_link_tables(connection):
+        add_linked_sites(range(2))
+        linked = row._default_manager.filter(**{f"{name}__isnull": False})
+        expected = _related_columns(linked, name, related)
+        with CaptureQueriesContext(connection) as captured:
+            joined = _related_columns(linked.select_related(name), name, related)
+    assert len(expected) >= 2
+    assert (joined == expected and len(captured) == 1) is joinable
+    assert FieldMeta.from_django_field(row._meta.get_field(name), row).joinable is joinable
+
+
+@pytest.mark.parametrize(
+    ("row", "name", "joinable"),
+    [
+        pytest.param(OpenVenue, "lendingdesk", False, id="parent-link-off-a-proxy"),
+        pytest.param(LnkHall, "twin", True, id="forward"),
+        pytest.param(LnkAnnex, "lnkhall_ptr", True, id="forward-parent-link"),
+        pytest.param(Patron, "card", True, id="unrelated-models"),
+    ],
+)
+def test_joinable_off_the_shared_columns(
+    row: type[models.Model],
+    name: str,
+    *,
+    joinable: bool,
+) -> None:
+    """A forward relation and unrelated models always join; a proxy's child never does."""
+    assert FieldMeta.from_django_field(row._meta.get_field(name), row).joinable is joinable
