@@ -976,7 +976,7 @@ def _scoped_hint_prefetch(
 
     - a lookup naming the relation itself carries that queryset. The seal also serves a
       combined one as its primary-key set and fails a sliced or windowed one closed,
-      because the hook narrows what it is handed;
+      because the hook narrows what it is handed; a ``DISTINCT ON`` the hint carries is served;
     - a lookup below the relation carries the rows of its last hop, another relation's.
       The relation's own rows are the generated ones, planned as an entry ahead of the
       hinted lookup, which is reconciled with the hook's own lookups like a planned

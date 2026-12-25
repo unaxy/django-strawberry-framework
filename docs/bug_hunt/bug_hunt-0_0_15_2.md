@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 701 done, 2 to do. The CHANGELOG entries filed here moved to
+Progress: 702 done, 1 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4376,15 +4376,19 @@ Progress: 701 done, 2 to do. The CHANGELOG entries filed here moved to
 - [x] 1054. closed as out of scope: a `RelatedFilter(queryset=...)` over a to-many relation is slow on SQLite (4,000
   parents and 18,000 children: 4.0 s, 15 ms without it) because SQLite's planner picks the key lookup over the parent's
   index; the rows are right and no contract row states a cost there
+- [x] 1052. refused, by the maintainer's ruling: a `get_queryset` hook that adds `distinct("field")` (PostgreSQL's
+  `DISTINCT ON`) raises `ConfigurationError` on every surface, sync and async, naming the fields and the `pk__in` remedy.
+  The database picks those rows after every filter, so each filter a surface added could show or match a row the hook
+  hides, and an unlocked relation id could link one. `utils/querysets.py::_normalized_visibility_result` compares the
+  hook result's `distinct_fields` with its source's; a cascade edge gives the same text, and its own check in
+  `permissions.py` is gone. Still served: a `DISTINCT ON` the source already carries, plain `distinct()`, and a `union()`
+  with a `DISTINCT ON` branch. Not covered: a resolver that calls the hook by hand and filters or returns its rows. An
+  independent check compared 6,472 PostgreSQL requests with the tree before it. Pinned by
+  `examples/fakeshop/test_query/test_window_visibility_api.py` and
+  `tests/utils/test_querysets.py::test_both_runners_serve_a_distinct_on_the_hook_did_not_add`. CHANGELOG entry: item 1055
 
 ## To do: found along the way
 
-- [ ] 1052. A `get_queryset` hook using `DISTINCT ON` lets a nested filter match rows it hides, on PostgreSQL: with
-  `order_by("branch_id", "-pk").distinct("branch_id")` (the newest shelf of each branch), `shelves: {some: {code: {exact:
-  "old"}}}` finds a branch by its hidden older shelf, since the filter is added before `DISTINCT ON` picks its rows.
-  `none` and `every` answer wrongly for the same reason. `utils/querysets.py` refuses a hook that filters by a window
-  function for this reason, and `permissions.py` refuses the shape in a cascade; this path lets it through. Older than
-  item 729
 - [ ] 1053. `not: {...}` over a large table times out on PostgreSQL: `filters/sets.py::FilterSet._q_for_branch` answers
   `Q(pk__in=...)`, and PostgreSQL reruns its negation, a `NOT IN`, once per row when the subquery is too large to hash in
   `work_mem` (300,000 rows: past 20 s). A correlated `NOT EXISTS` over the row's own key, the form `every` uses, avoids it.

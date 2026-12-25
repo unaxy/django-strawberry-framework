@@ -47,11 +47,10 @@ depends on:
   table (proxy / concrete siblings are compatible; unrelated models and MTI child
   querysets are not),
   without a filter on a window function value (the refusal names the
-  ``pk__in`` remedy),
+  ``pk__in`` remedy), without a field-specific ``distinct(...)`` (likewise),
   unsliced (a ``union()`` etc. arrives as its primary-key set), ungrouped (no aggregate
-  ``annotate`` / ``values()`` grouping), without field-specific
-  ``distinct(...)``, and without an ``annotate(...)`` or ``extra(select=...)``
-  alias shadowing the target column. Re-projection is
+  ``annotate`` / ``values()`` grouping), and without an ``annotate(...)`` or
+  ``extra(select=...)`` alias shadowing the target column. Re-projection is
   only sound where ``.values(...)`` changes the selected column, not the
   query's semantics. The annotation-alias check is security-critical: Django
   blocks a bare ``annotate(id=Value(pk))`` but permits
@@ -138,6 +137,7 @@ from .utils.lazy import unwrap_lazy_object
 from .utils.querysets import (
     _CASCADE_SEAL_POLICY,
     _COMBINED_WHAT,
+    _DISTINCT_ON_WHAT,
     _WINDOWED_WHAT,
     SyncMisuseError,
     _defect_message,
@@ -397,8 +397,9 @@ def _edge_error_renderer(
     composability checks (``utils/querysets.py::_normalized_visibility_result``);
     this seam keeps the cascade's path-rich per-edge prose on those failures.
     The ``type`` / ``table`` / ``alias`` / ``sliced`` wordings are the
-    cascade's established strings, ``combined`` and ``windowed`` share the
-    boundary's texts (``_COMBINED_WHAT`` / ``_WINDOWED_WHAT``). The cascade runs
+    cascade's established strings, ``combined``, ``windowed`` and ``distinct_on`` share
+    the boundary's texts (``_COMBINED_WHAT`` / ``_WINDOWED_WHAT`` /
+    ``_DISTINCT_ON_WHAT``). The cascade runs
     under ``_CASCADE_SEAL_POLICY``, whose ``require_model_rows=False`` means the
     boundary never raises the ``projection`` code here - a ``.values()`` return
     is the cascade's supported input, not a defect - while its
@@ -445,6 +446,12 @@ def _edge_error_renderer(
                     model=introspection.name(field.related_model),
                     detail=detail,
                 ),
+                "distinct_on": f"{name}.get_queryset returned a queryset for the cascade "
+                f"subquery on {edge} that "
+                + _DISTINCT_ON_WHAT.format(
+                    model=introspection.name(field.related_model),
+                    detail=detail,
+                ),
                 "alias": (
                     f"{name}.get_queryset returned a queryset on alias "
                     f"{detail!r} for the cascade subquery on "
@@ -477,7 +484,7 @@ def _validated_target_subquery(
     primary-key set, or refused as ``combined`` when that set would change its
     rows): by the time a return reaches this function it is a real ``QuerySet``
     on the target's concrete table, on the root's explicit alias, unsliced,
-    unwindowed and never a combinator. What stays
+    unwindowed, without ``DISTINCT ON`` and never a combinator. What stays
     cascade-local is the RE-PROJECTION battery, the rejections with no boundary
     analogue because they exist only because this function calls
     ``.values(...)``. The accepted queryset is re-projected to
@@ -491,24 +498,15 @@ def _validated_target_subquery(
     selected column. Shapes where it changes *semantics* are rejected instead
     of "repaired": a grouped queryset (aggregate ``annotate`` / ``values()``
     grouping) would gain a different ``GROUP BY``, silently widening the
-    visible set; a field-specific ``distinct(...)`` would keep different rows;
-    an ``extra(select={...})`` or ``annotate(...)`` alias shadowing the target
-    column would make ``.values(...)`` select the alias expression, not the
-    model column. The combined-queryset case is answered one layer up, in the
+    visible set; an ``extra(select={...})`` or ``annotate(...)`` alias shadowing
+    the target column would make ``.values(...)`` select the alias expression, not
+    the model column. The combined-queryset case is answered one layer up, in the
     seal, because a combinator also blocks the cascade's ``.filter(...)``
     narrowing at the root: the seal hands the cascade the combinator's
     primary-key set, whose ``.values(...)`` re-projection binds one column of
     one table, and refuses a combinator whose row set that rewrite would
     change.
     """
-    if target_qs.query.distinct_fields:
-        raise ConfigurationError(
-            f"{introspection.name(target_type)}.get_queryset returned a queryset with "
-            f"field-specific distinct({', '.join(map(repr, target_qs.query.distinct_fields))}) "
-            f"for the cascade subquery on {introspection.name(field.model)}.{field.name}; "
-            f"the cascade re-projects the subquery to the edge's target column, "
-            f"which would change which rows DISTINCT ON keeps.",
-        )
     if target_qs.query.group_by is not None:
         raise ConfigurationError(
             f"{introspection.name(target_type)}.get_queryset returned a grouped "

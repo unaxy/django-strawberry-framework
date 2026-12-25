@@ -1,4 +1,4 @@
-"""Live GraphQL HTTP tests for a ``get_queryset`` hook whose rows a window function's value keeps.
+"""Live GraphQL HTTP tests for a ``get_queryset`` hook that keeps rows by a window or ``DISTINCT ON``.
 
 A hook may keep rows by a filter on a window function
 (``rows.annotate(rank=Window(RowNumber(), partition_by=..., order_by=...)).filter(rank=1)``,
@@ -18,11 +18,20 @@ window the hook selects but never compares, and a windowed ``union()`` branch, a
 The remedy it names, ranking in a subquery
 (``queryset.filter(pk__in=<ranked rows>.values("pk"))``), is served on each surface as the
 ranked rows narrowed by the request, with and without the optimizer.
+
+A hook may also keep one row per value with ``rows.order_by("shelf_id", "-pk")`` and
+``.distinct("shelf_id")``. The database picks those rows after every ``WHERE``, so a filter a
+surface adds would pick rows the hook hides. The boundary refuses that result on the same
+surfaces, before any SQL reads the hooked rows, and names the same subquery remedy. It
+compares the result with the source: a ``DISTINCT ON`` a consumer ``resolver=`` queryset
+already carries passes through the hook and is served, and so are a plain ``distinct()`` and
+a ``union()`` with a ``DISTINCT ON`` branch. SQLite has no ``DISTINCT ON``, so the rows that
+execute one run on PostgreSQL alone.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 import pytest
 import strawberry
@@ -31,10 +40,12 @@ from apps.library import schema as library_schema
 from apps.library.filters_genre import GenreFilter
 from asgiref.sync import sync_to_async
 from config import schema as project_schema
+from django.db import connection
 from django.db.models import F, Model, Prefetch, QuerySet, Window
 from django.db.models.functions import RowNumber, Substr
 from django.db.models.lookups import Exact
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -92,6 +103,36 @@ def _post(query: str, *, optimizer: bool, variables: JSONObject | None = None) -
     return response_json(response)
 
 
+def _post_editions(
+    resolver: Callable[[], QuerySet[models.Edition]],
+    query: str,
+    *,
+    optimizer: bool,
+) -> JSONObject:
+    """Post to a schema whose ``editions`` list field reads ``resolver``'s queryset."""
+
+    def _resolve(_root: object, _info: strawberry.Info) -> QuerySet[models.Edition]:
+        return resolver()
+
+    @strawberry.type
+    class Query:
+        editions: list[library_schema.EditionType] = DjangoListField(
+            library_schema.EditionType,
+            resolver=_resolve,
+        )
+
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+    with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
+        response = post_graphql(query, url="/graphql-test/")
+    assert response.status_code == 200
+    return response_json(response)
+
+
 async def _post_async(query: str, variables: JSONObject | None) -> JSONObject:
     """Post to the shipped schema over its async view."""
     with _MOUNT.serving(project_schema.schema, **_ERROR_POLICY_PASS_THROUGH):
@@ -132,6 +173,11 @@ def _ranked_but_compared_inline(rows: QuerySet[_M], column: str) -> QuerySet[_M]
     """A selected window that is never compared, beside an inline ``Window`` that is."""
     window = Window(RowNumber(), order_by=[F(column).asc()])
     return rows.annotate(window_rank=window).filter(Exact(window, 1))
+
+
+def _newest_per_value(rows: QuerySet[_M], column: str) -> QuerySet[_M]:
+    """The newest row of each value of ``column``, picked by ``DISTINCT ON``."""
+    return rows.order_by(column, "-pk").distinct(column)
 
 
 @dataclass(frozen=True)
@@ -185,6 +231,43 @@ def _refusal(subject: str, model: str, detail: str) -> str:
     )
 
 
+def _distinct_on_refusal(subject: str, model: str, column: str) -> str:
+    """The ``distinct_on`` refusal text, after the surface's own ``subject``."""
+    return (
+        f"{subject} keeps one row per value of distinct('{column}'), a DISTINCT ON the database "
+        "applies after the query's other filters, so each filter the surface adds (a Relay id, "
+        "a filter argument, a cursor, a relation) would change which rows it keeps and serve "
+        f"rows the hook hides. Pick the rows from {model}.objects in a subquery instead: return "
+        f"queryset.filter(pk__in={model}.objects.order_by(...).distinct('{column}')"
+        '.values("pk")). An annotation named in distinct(...) does not survive .values("pk"); '
+        "keep the first row of a Window ranking in that subquery instead."
+    )
+
+
+class _Body(Protocol):
+    """A hook body over the rows and column it is given."""
+
+    def __call__(self, rows: QuerySet[_M], column: str, /) -> QuerySet[_M]: ...
+
+
+@dataclass(frozen=True)
+class _Refused:
+    """A hook body no surface can narrow, and its refusal for a subject, model and column."""
+
+    body: _Body
+    refusal: Callable[[str, str, str], str]
+
+
+_REFUSED = {
+    "windowed": _Refused(
+        _first_per_initial,
+        lambda subject, model, _column: _refusal(subject, model, _WINDOW_RANK),
+    ),
+    "distinct-on": _Refused(_newest_per_value, _distinct_on_refusal),
+}
+_EACH_REFUSED = pytest.mark.parametrize("kind", list(_REFUSED))
+
+
 def _messages(payload: JSONObject) -> set[str]:
     return {json_str(error, "message") for error in json_list(payload, "errors")}
 
@@ -193,8 +276,10 @@ def _install(
     monkeypatch: pytest.MonkeyPatch,
     type_name: str,
     body: Callable[[QuerySet[Model], strawberry.Info[object, object]], QuerySet[Model]],
+    *,
+    coroutine: bool = False,
 ) -> None:
-    """Make ``type_name``'s ``get_queryset`` return ``body(queryset, info)``."""
+    """Make ``type_name``'s ``get_queryset`` return ``body(queryset, info)``, or await to it."""
 
     def _hook(
         cls: type[DjangoType],
@@ -205,7 +290,18 @@ def _install(
         del cls, kwargs
         return body(queryset, info)
 
-    monkeypatch.setattr(read_attr(library_schema, type_name), "get_queryset", classmethod(_hook))
+    async def _async_hook(
+        cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        info: strawberry.Info[object, object],
+    ) -> QuerySet[Model]:
+        return _hook(cls, queryset, info)
+
+    monkeypatch.setattr(
+        read_attr(library_schema, type_name),
+        "get_queryset",
+        classmethod(_async_hook if coroutine else _hook),
+    )
 
 
 def _install_shape(
@@ -298,6 +394,22 @@ def _seed_desks() -> None:
         models.CirculationDesk.objects.create(name=word, branch=branch, shelf=shelf)
 
 
+def _seed_editions() -> None:
+    for house, words in (("House", _WORDS[:4]), ("Annex", _WORDS[4:])):
+        publisher = models.Publisher.objects.create(name=house, house_code=house)
+        for word in words:
+            models.Edition.objects.create(isbn_13=word, imprint=word, publisher=publisher)
+
+
+def _written_state() -> list[object]:
+    """What the surfaces' mutations could write."""
+    return [
+        sorted(models.Book.objects.values_list("title", flat=True)),
+        sorted(models.Book.genres.through.objects.values_list("book_id", "genre_id")),
+        sorted(models.Edition.objects.values_list("pk", flat=True)),
+    ]
+
+
 def _book_id(word: str) -> str:
     return global_id_for(library_schema.BookType, models.Book.objects.get(title=word).pk)
 
@@ -308,7 +420,11 @@ def _genre_id(name: str) -> str:
 
 @dataclass(frozen=True)
 class _Surface:
-    """One surface reading ``type_name``'s hook over ``column``: its seed and request."""
+    """One surface reading ``type_name``'s hook over ``column``: its seed and request.
+
+    ``loads_by_key``: with no optimizer Django's descriptor loads the related row by its key
+    before the hook is asked about it.
+    """
 
     type_name: str
     model: str
@@ -316,6 +432,7 @@ class _Surface:
     seed: Callable[[], None]
     query: str
     variables: Callable[[], JSONObject] | None = None
+    loads_by_key: bool = False
 
 
 _SURFACES = {
@@ -374,6 +491,7 @@ _SURFACES = {
         "code",
         _seed_venues,
         "{ allLibraryVenues { name leadTicket { code } } }",
+        loads_by_key=True,
     ),
     "node": _Surface(
         "BookType",
@@ -382,6 +500,22 @@ _SURFACES = {
         _seed_books,
         "query ($id: ID!) { node(id: $id) { ... on BookType { title } } }",
         lambda: {"id": _book_id("Aurora")},
+    ),
+    "nodes": _Surface(
+        "BookType",
+        "Book",
+        "title",
+        _seed_books,
+        "query ($id: ID!) { nodes(ids: [$id]) { ... on BookType { title } } }",
+        lambda: {"id": _book_id("Aurora")},
+    ),
+    "forward-fk": _Surface(
+        "ShelfType",
+        "Shelf",
+        "code",
+        _seed_shelved_books,
+        "{ allLibraryBooks { shelf { code } } }",
+        loads_by_key=True,
     ),
     "related-filter": _Surface(
         "BookType",
@@ -424,6 +558,13 @@ _SURFACES = {
         }""",
         lambda: {"id": _book_id("Zed")},
     ),
+    "mutation-delete": _Surface(
+        "EditionType",
+        "Edition",
+        "imprint",
+        _seed_editions,
+        'mutation { deleteEdition(id: "Zed") { result { imprint } } }',
+    ),
     "mutation-relation": _Surface(
         "GenreType",
         "Genre",
@@ -441,36 +582,55 @@ _SURFACES = {
 
 @_OPTIMIZER
 @pytest.mark.parametrize("surface", list(_SURFACES))
+@_EACH_REFUSED
 @pytest.mark.django_db
-def test_windowed_hook_is_refused_on_every_surface(
+def test_a_hook_no_surface_can_narrow_is_refused_on_every_surface(
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
     surface: str,
     *,
     optimizer: bool,
 ) -> None:
-    """Each surface answers a windowed hook with the ``windowed`` refusal, and writes nothing."""
+    """Each surface refuses the hook by name, runs none of its rows' SQL and writes nothing."""
+    refused = _REFUSED[kind]
     chosen = _SURFACES[surface]
     chosen.seed()
-    titles = sorted(models.Book.objects.values_list("title", flat=True))
-    genres = sorted(models.Book.genres.through.objects.values_list("book_id", "genre_id"))
+    before = _written_state()
+    variables = chosen.variables() if chosen.variables is not None else None
     _install(monkeypatch, "VenueType", lambda queryset, _info: queryset)
-    _install_shape(monkeypatch, chosen.type_name, "annotated", chosen.column)
+    _install(monkeypatch, chosen.type_name, lambda qs, _info: refused.body(qs, chosen.column))
 
-    payload = _post(
-        chosen.query,
-        optimizer=optimizer,
-        variables=chosen.variables() if chosen.variables is not None else None,
-    )
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(chosen.query, optimizer=optimizer, variables=variables)
 
     assert _messages(payload) == {
-        _refusal(
+        refused.refusal(
             f"{chosen.type_name}.get_queryset returned a queryset that",
             chosen.model,
-            _WINDOW_RANK,
+            chosen.column,
         ),
     }
-    assert sorted(models.Book.objects.values_list("title", flat=True)) == titles
-    assert sorted(models.Book.genres.through.objects.values_list("book_id", "genre_id")) == genres
+    hooked = f'FROM "library_{chosen.model.lower()}"'
+    reads = [entry["sql"] for entry in captured if hooked in entry["sql"]]
+    assert bool(reads) is (chosen.loads_by_key and not optimizer), reads
+    assert _written_state() == before
+
+
+@pytest.mark.django_db
+def test_a_distinct_on_refusal_is_masked_for_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the default error policy the client reads the masked error, not the configuration."""
+    _seed_books()
+    _install(monkeypatch, "BookType", lambda qs, _info: _newest_per_value(qs, "shelf_id"))
+
+    response = post_graphql(
+        "query ($id: ID!) { node(id: $id) { ... on BookType { title } } }",
+        variables={"id": _book_id("Aurora")},
+    )
+
+    payload = response_json(response)
+    assert _messages(payload) == {"An unexpected error occurred."}
+    assert json_at(payload, "data", "node") is None
+    assert json_str(payload, "errors", 0, "extensions", "correlationId")
 
 
 @_OPTIMIZER
@@ -586,24 +746,62 @@ def test_a_selected_window_annotation_no_filter_compares_is_served(
 
 
 @_OPTIMIZER
+@_EACH_REFUSED
 @pytest.mark.django_db
-def test_a_windowed_cascade_target_is_refused_naming_the_edge(
+def test_a_cascade_target_no_surface_can_narrow_is_refused_naming_the_edge(
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
     *,
     optimizer: bool,
 ) -> None:
-    """``CirculationDeskType``'s cascade over ``shelf`` refuses a windowed ``ShelfType`` hook."""
+    """``CirculationDeskType``'s cascade over ``shelf`` refuses the ``ShelfType`` hook."""
+    refused = _REFUSED[kind]
     _seed_desks()
-    _install_shape(monkeypatch, "ShelfType", "annotated", "code")
+    _install(monkeypatch, "ShelfType", lambda qs, _info: refused.body(qs, "code"))
 
     payload = _post("{ allLibraryCirculationDesks { name } }", optimizer=optimizer)
 
     assert _messages(payload) == {
-        _refusal(
+        refused.refusal(
             "ShelfType.get_queryset returned a queryset for the cascade subquery on "
             "CirculationDesk.shelf that",
             "Shelf",
-            _WINDOW_RANK,
+            "code",
+        ),
+    }
+
+
+@_OPTIMIZER
+@pytest.mark.parametrize("cascade_first", [True, False], ids=["cascade-first", "distinct-first"])
+@pytest.mark.django_db
+def test_a_cascading_hook_that_adds_distinct_on_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    cascade_first: bool,
+    optimizer: bool,
+) -> None:
+    """A hook that cascades and applies ``DISTINCT ON``, in either order, is refused by its result."""
+    _seed_desks()
+
+    def _body(queryset: QuerySet[Model], info: strawberry.Info[object, object]) -> QuerySet[Model]:
+        rows = queryset if cascade_first else _newest_per_value(queryset, "branch_id")
+        narrowed = apply_cascade_permissions(
+            library_schema.CirculationDeskType,
+            rows,
+            info,
+            fields=["branch", "shelf"],
+        )
+        return _newest_per_value(narrowed, "branch_id") if cascade_first else narrowed
+
+    _install(monkeypatch, "CirculationDeskType", _body)
+
+    payload = _post("{ allLibraryCirculationDesks { name } }", optimizer=optimizer)
+
+    assert _messages(payload) == {
+        _distinct_on_refusal(
+            "CirculationDeskType.get_queryset returned a queryset that",
+            "CirculationDesk",
+            "branch_id",
         ),
     }
 
@@ -727,46 +925,148 @@ def test_a_windowed_filter_apply_sync_result_is_refused_naming_the_method(
     }
 
 
-def _windowed_genres_resolver(_root: object, _info: strawberry.Info) -> QuerySet[Model]:
-    return _first_three(models.Genre.objects.all(), "name")
-
-
 @_OPTIMIZER
 @pytest.mark.django_db
 def test_a_windowed_resolver_source_is_refused_before_the_hook_runs(*, optimizer: bool) -> None:
     """The source a consumer resolver hands ``GenreType``'s visibility is sealed and refused."""
-    _seed_genres()
+    _seed_editions()
 
-    @strawberry.type
-    class Query:
-        genres: list[library_schema.GenreType] = DjangoListField(
-            library_schema.GenreType,
-            resolver=_windowed_genres_resolver,
-        )
-
-    extension = DjangoOptimizerExtension()
-    schema = DjangoSchema(
-        query=Query,
-        config=strawberry_config(),
-        extensions=[lambda: extension] if optimizer else [],
+    payload = _post_editions(
+        lambda: _first_three(models.Edition.objects.all(), "imprint"),
+        "{ editions { imprint } }",
+        optimizer=optimizer,
     )
 
-    with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
-        response = post_graphql("{ genres { name } }", url="/graphql-test/")
-
-    assert _messages(response_json(response)) == {
+    assert _messages(payload) == {
         _refusal(
-            "apply_type_visibility for GenreType got a source queryset that",
-            "Genre",
+            "apply_type_visibility for EditionType got a source queryset that",
+            "Edition",
             _WINDOW_RANK,
         ),
     }
 
 
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_hook_that_changes_its_sources_distinct_on_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    optimizer: bool,
+) -> None:
+    """A source's own ``DISTINCT ON`` does not cover other fields the hook puts in its place."""
+    _seed_editions()
+    _install(monkeypatch, "EditionType", lambda qs, _info: _newest_per_value(qs, "imprint"))
+
+    payload = _post_editions(
+        lambda: _newest_per_value(models.Edition.objects.all(), "publisher_id"),
+        "{ editions { imprint } }",
+        optimizer=optimizer,
+    )
+
+    assert _messages(payload) == {
+        _distinct_on_refusal(
+            "EditionType.get_queryset returned a queryset that",
+            "Edition",
+            "imprint",
+        ),
+    }
+
+
+@_OPTIMIZER
+@pytest.mark.pg
+@pytest.mark.parametrize(
+    ("hidden", "served"),
+    [
+        pytest.param(None, ["Quill", "Zed"], id="default-hook"),
+        pytest.param("Quill", ["Circe", "Zed"], id="filtering-hook"),
+    ],
+)
+@pytest.mark.django_db
+def test_a_resolver_sources_own_distinct_on_is_served_through_the_hook(
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: str | None,
+    served: list[str],
+    *,
+    optimizer: bool,
+) -> None:
+    """A resolver's ``distinct("publisher_id")`` picks one edition per house from the rows the hook keeps."""
+    _seed_editions()
+    if hidden is not None:
+        _install(monkeypatch, "EditionType", lambda qs, _info: qs.exclude(imprint=hidden))
+
+    payload = _post_editions(
+        lambda: _newest_per_value(models.Edition.objects.all(), "publisher_id"),
+        "{ editions { imprint } }",
+        optimizer=optimizer,
+    )
+
+    assert "errors" not in payload, payload
+    names = [json_str(edition, "imprint") for edition in json_list(payload, "data", "editions")]
+    assert sorted(names) == served
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_plain_distinct_hook_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    optimizer: bool,
+) -> None:
+    """``distinct()`` with no field drops only equal rows, so a filter argument narrows it."""
+    _seed_books()
+    _install(
+        monkeypatch,
+        "GenreType",
+        lambda qs, _info: qs.filter(books__title__in=["Aurora", "Binti", "Circe"]).distinct(),
+    )
+
+    payload = _post(
+        """{ allLibraryGenresConnection(filter: { name: { iContains: "s" } }) {
+               totalCount edges { node { name } } } }""",
+        optimizer=optimizer,
+    )
+
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", "allLibraryGenresConnection") == {
+        "totalCount": 1,
+        "edges": [{"node": {"name": "Spec"}}],
+    }
+
+
+@_OPTIMIZER
+@pytest.mark.pg
+@pytest.mark.django_db
+def test_a_union_with_a_distinct_on_branch_is_served_as_its_primary_key_set(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    optimizer: bool,
+) -> None:
+    """The branch picks its rows inside the union's own subquery, so a filter only narrows them."""
+    _seed_books()
+    _install(
+        monkeypatch,
+        "BookType",
+        lambda qs, _info: qs.filter(title="Binti").union(_newest_per_value(qs, "shelf_id")),
+    )
+
+    payload = _post(
+        """query ($hidden: ID!, $kept: ID!) {
+          hidden: node(id: $hidden) { ... on BookType { title } }
+          kept: node(id: $kept) { ... on BookType { title } }
+        }""",
+        optimizer=optimizer,
+        variables={"hidden": _book_id("Aurora"), "kept": _book_id("Zed")},
+    )
+
+    assert "errors" not in payload, payload
+    assert json_object(payload, "data") == {"hidden": None, "kept": {"title": "Zed"}}
+
+
 def _unlocked_book_schema(
-    windowed: str,
+    hooked: str,
+    body: _Body,
 ) -> tuple[DjangoSchema, type[DjangoType], type[DjangoType]]:
-    """A ``Meta.select_for_update = False`` book update; ``windowed`` names the type whose hook ranks."""
+    """A ``select_for_update = False`` book update; ``hooked`` names the type whose hook is ``body``."""
 
     class UnlockedGenreType(DjangoType):
         @classmethod
@@ -776,7 +1076,7 @@ def _unlocked_book_schema(
             queryset: QuerySet[models.Genre],
             info: strawberry.Info,
         ) -> QuerySet[models.Genre]:
-            return _first_three(queryset, "name") if windowed == "genre" else queryset
+            return body(queryset, "name") if hooked == "genre" else queryset
 
         class Meta:
             model = models.Genre
@@ -791,7 +1091,7 @@ def _unlocked_book_schema(
             queryset: QuerySet[models.Book],
             info: strawberry.Info,
         ) -> QuerySet[models.Book]:
-            return _first_per_initial(queryset, "title") if windowed == "book" else queryset
+            return body(queryset, "title") if hooked == "book" else queryset
 
         class Meta:
             model = models.Book
@@ -815,25 +1115,27 @@ def _unlocked_book_schema(
     return schema, UnlockedBookType, UnlockedGenreType
 
 
+@_EACH_REFUSED
 @pytest.mark.parametrize(
-    ("windowed", "subject", "model"),
+    ("hooked", "model", "column"),
     [
-        pytest.param("book", "UnlockedBookType.get_queryset", "Book", id="locate"),
-        pytest.param("genre", "UnlockedGenreType.get_queryset", "Genre", id="relation-ids"),
+        pytest.param("book", "Book", "title", id="locate"),
+        pytest.param("genre", "Genre", "name", id="relation-ids"),
     ],
 )
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
-def test_an_unlocked_update_refuses_a_windowed_hook_and_writes_nothing(
-    windowed: str,
-    subject: str,
+def test_an_unlocked_update_refuses_a_hook_no_surface_can_narrow_and_writes_nothing(
+    kind: str,
+    hooked: str,
     model: str,
+    column: str,
 ) -> None:
     """``Meta.select_for_update = False`` locates and decodes relation ids through the same seal."""
     _seed_books()
-    titles = sorted(models.Book.objects.values_list("title", flat=True))
-    genres = sorted(models.Book.genres.through.objects.values_list("book_id", "genre_id"))
-    schema, book_type, genre_type = _unlocked_book_schema(windowed)
+    before = _written_state()
+    refused = _REFUSED[kind]
+    schema, book_type, genre_type = _unlocked_book_schema(hooked, refused.body)
     variables: JSONObject = {
         "id": global_id_for(book_type, models.Book.objects.get(title="Zed").pk),
         "genres": [global_id_for(genre_type, models.Genre.objects.get(name="Myth").pk)],
@@ -849,31 +1151,53 @@ def test_an_unlocked_update_refuses_a_windowed_hook_and_writes_nothing(
         )
 
     assert _messages(response_json(response)) == {
-        _refusal(f"{subject} returned a queryset that", model, _WINDOW_RANK),
+        refused.refusal(
+            f"Unlocked{model}Type.get_queryset returned a queryset that",
+            model,
+            column,
+        ),
     }
-    assert sorted(models.Book.objects.values_list("title", flat=True)) == titles
-    assert sorted(models.Book.genres.through.objects.values_list("book_id", "genre_id")) == genres
+    assert _written_state() == before
 
 
-@pytest.mark.parametrize("surface", ["connection-filter", "node", "walked-leaf"])
+@pytest.mark.parametrize(
+    ("surface", "coroutine"),
+    [
+        pytest.param("connection-filter", False, id="connection-filter-sync-hook"),
+        pytest.param("node", False, id="node-sync-hook"),
+        pytest.param("walked-leaf", False, id="walked-leaf-sync-hook"),
+        pytest.param("connection-filter", True, id="connection-filter-async-hook"),
+        pytest.param("node", True, id="node-async-hook"),
+    ],
+)
+@_EACH_REFUSED
 @pytest.mark.django_db(transaction=True)
-async def test_windowed_hook_is_refused_over_the_async_view(
+async def test_a_hook_no_surface_can_narrow_is_refused_over_the_async_view(
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
     surface: str,
+    *,
+    coroutine: bool,
 ) -> None:
-    """The async view refuses a windowed hook with the same text."""
+    """The async view refuses a sync and an ``async def`` hook with the same text."""
+    refused = _REFUSED[kind]
     chosen = _SURFACES[surface]
     await sync_to_async(chosen.seed)()
     variables = await sync_to_async(chosen.variables)() if chosen.variables is not None else None
-    _install_shape(monkeypatch, chosen.type_name, "annotated", chosen.column)
+    _install(
+        monkeypatch,
+        chosen.type_name,
+        lambda qs, _info: refused.body(qs, chosen.column),
+        coroutine=coroutine,
+    )
 
     payload = await _post_async(chosen.query, variables)
 
     assert _messages(payload) == {
-        _refusal(
+        refused.refusal(
             f"{chosen.type_name}.get_queryset returned a queryset that",
             chosen.model,
-            _WINDOW_RANK,
+            chosen.column,
         ),
     }
 
@@ -1005,3 +1329,70 @@ def test_the_named_remedy_pages_a_keyset_connection_through_the_windowed_rows(
         for page in (first, second)
     ]
     assert pages == [["Babel", "Ancillary"], ["Aurora"]]
+
+
+#: The newest book of each shelf is Zed, Circe or Quill; Aurora is an older one of Zed's shelf.
+_NEWEST_BOOKS = {
+    "node": _Remedied(
+        "BookType",
+        "shelf_id",
+        _seed_books,
+        _REMEDIED["node"].query,
+        {"hidden": None, "kept": {"title": "Zed"}},
+    ),
+    "related-filter": _Remedied(
+        "BookType",
+        "shelf_id",
+        _seed_books,
+        """{ hidden: allLibraryShelves(filter: { books: { some: { title: { exact: "Aurora" } } } }) {
+               code }
+             kept: allLibraryShelves(filter: { books: { some: { title: { exact: "Zed" } } } }) {
+               code } }""",
+        {"hidden": [], "kept": [{"code": "A-1"}]},
+    ),
+    "connection-filter": _Remedied(
+        "BookType",
+        "shelf_id",
+        _seed_books,
+        """{ allLibraryGenres(filter: { name: { exact: "Spec" } }) {
+               hidden: booksConnection(filter: { title: { exact: "Aurora" } }) {
+                 edges { node { title } } }
+               kept: booksConnection(filter: { title: { exact: "Zed" } }) {
+                 edges { node { title } } } } }""",
+        {
+            "allLibraryGenres": [
+                {"hidden": {"edges": []}, "kept": {"edges": [{"node": {"title": "Zed"}}]}},
+            ],
+        },
+    ),
+}
+
+
+@_OPTIMIZER
+@pytest.mark.pg
+@pytest.mark.parametrize("surface", list(_NEWEST_BOOKS))
+@pytest.mark.django_db
+def test_the_named_remedy_keeps_the_rows_distinct_on_hides_out(
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+    *,
+    optimizer: bool,
+) -> None:
+    """The refusal's own spelling, ``DISTINCT ON`` in a ``pk__in`` subquery, hides the older rows."""
+    chosen = _NEWEST_BOOKS[surface]
+    chosen.seed()
+    _install(
+        monkeypatch,
+        chosen.type_name,
+        lambda qs, _info: qs.filter(
+            pk__in=_newest_per_value(models.Book.objects.all(), chosen.column).values("pk"),
+        ),
+    )
+    variables: JSONObject | None = None
+    if surface == "node":
+        variables = {"hidden": _book_id("Aurora"), "kept": _book_id("Zed")}
+
+    payload = _post(chosen.query, optimizer=optimizer, variables=variables)
+
+    assert "errors" not in payload, payload
+    assert _sorted(json_object(payload, "data")) == _sorted(chosen.expected)

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 279 to do.
+Progress: 0 done, 280 to do.
 
 ## From dry-0_0_15_3
 
@@ -1365,6 +1365,14 @@ Progress: 0 done, 279 to do.
   (`shelves__some__code`), a set declaring its own `<relation>_is_null` beside that to-one branch fails at schema build,
   each to-many hop spends two levels of `max_depth` / `max_value_depth`, and SQLite refuses a chain of about seven `every`
   hops. The README's "Migrating nested filters" holds the before and after
+- [ ] 1055. CHANGELOG entry (breaking) for item 1052: a `get_queryset` hook that adds `distinct("field")` (PostgreSQL's
+  `DISTINCT ON`) raises `ConfigurationError` on every surface, naming the fields and the remedy:
+  `queryset.filter(pk__in=Model.objects.order_by(...).distinct("field").values("pk"))`. The database picks those rows
+  after every filter, so `node` / `nodes`, connection and nested filters, forward relations, keyset pages and nested
+  connections could show or match rows the hook hides, and with `Meta.select_for_update = False` a relation-id input could
+  link one. A hook that fed only root lists, offset pages, `totalCount`, or updates and deletes answered correctly and now
+  gets the error. Plain `distinct()`, a `DISTINCT ON` branch of a `union()`, and one a `resolver=` queryset already carries
+  are still served
 
 ## From dry-0_0_15
 

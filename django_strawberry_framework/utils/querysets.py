@@ -31,7 +31,8 @@ that is not a ``QuerySet``, a queryset over another table, a sliced query a
 surface would recompose onto, a projection where model rows are required, a
 queryset routed off the resolution's alias, a query that filters by a window
 function's value, and a ``Prefetch`` child, at any depth, over a model its
-relation does not target, routed off that alias or filtering by a window. A
+relation does not target, routed off that alias or filtering by a window. A hook's
+result is also refused for a ``DISTINCT ON`` its source did not carry. A
 ``union()`` / ``intersection()`` / ``difference()`` is served as the set of
 primary keys it selects, rewritten as a ``pk__in`` membership test the
 recomposing surfaces can narrow; a combinator with a branch over another model,
@@ -2042,7 +2043,9 @@ def _seal_or_defect(
     ``projection`` / ``combined`` / ``windowed`` / ``prefetch`` / ``alias`` are the one
     vocabulary every message-building site shares (a new code owes an arm at every site
     that can reach it; ``prefetch`` carries its whole clause and ``_defect_message``
-    renders it for every site). The checks run in this order:
+    renders it for every site). ``distinct_on`` belongs to that vocabulary and is not
+    checked here: it compares a hook's result with its source, so
+    ``_normalized_visibility_result`` finds it. The checks run in this order:
 
     - ``type`` -- not a ``QuerySet`` at all.
     - ``table`` -- the queryset's model, or a combinator branch's, is not the
@@ -2205,6 +2208,16 @@ _WINDOWED_WHAT = (
     "Rank {model}.objects in a subquery instead: return queryset.filter(pk__in=<{model}"
     '.objects ranked>.values("pk")), whose ranks no row a surface hands the hook can change.'
 )
+# The clause every site renders for the ``distinct_on`` defect.
+_DISTINCT_ON_WHAT = (
+    "keeps one row per value of distinct({detail}), a DISTINCT ON the database applies after "
+    "the query's other filters, so each filter the surface adds (a Relay id, a filter "
+    "argument, a cursor, a relation) would change which rows it keeps and serve rows the "
+    "hook hides. Pick the rows from {model}.objects in a subquery instead: return "
+    "queryset.filter(pk__in={model}.objects.order_by(...).distinct({detail})"
+    '.values("pk")). An annotation named in distinct(...) does not survive .values("pk"); '
+    "keep the first row of a Window ranking in that subquery instead."
+)
 
 
 def _window_filter_detail(query: sql.Query) -> str:
@@ -2319,6 +2332,8 @@ def _visibility_result_error(
                 ),
                 "windowed": f"{name}.get_queryset returned a queryset that "
                 + _WINDOWED_WHAT.format(model=model_name, detail=detail),
+                "distinct_on": f"{name}.get_queryset returned a queryset that "
+                + _DISTINCT_ON_WHAT.format(model=model_name, detail=detail),
                 "projection": (
                     f"{name}.get_queryset returned a {detail} projection; the "
                     f"visibility contract composes over {model_name} model rows, not a "
@@ -2485,6 +2500,7 @@ def _normalized_visibility_result(
     *,
     model: type[models.Model] | None = None,
     policy: _SealPolicy[object] = _DEFAULT_SEAL_POLICY,
+    source_distinct: tuple[str, ...] = (),
 ) -> models.QuerySet[models.Model, object]:
     """Normalize a ``get_queryset`` hook result into a composable, correctly-routed queryset.
 
@@ -2507,6 +2523,15 @@ def _normalized_visibility_result(
     alias the hook's own ``_db`` is preserved. Normalization composes lazy query
     state only and executes zero SQL.
 
+    ``source_distinct`` is the ``distinct_fields`` of the source the hook was given,
+    read before it ran. A sealed result with other ``distinct_fields`` is the
+    ``distinct_on`` defect: ``DISTINCT ON`` picks its rows after every ``WHERE``, so a
+    filter the surface adds would pick rows the hook hides. The rows it picks also
+    depend on the source rows, which differ by surface, so it is refused, not served as
+    a primary-key set. The source's own ``DISTINCT ON`` (a resolver's, a ``Prefetch``
+    queryset's) is not a visibility rule and passes; so do a plain ``distinct()`` and a
+    combinator with a ``DISTINCT ON`` branch, which the seal serves as its primary-key set.
+
     The clone of a custom hook's result is marked as ``type_cls``'s
     (``_queryset_private.py::mark_scoped``), with the rows it yields, so a generated
     resolver can tell rows this hook scoped from rows anything else loaded.
@@ -2521,6 +2546,10 @@ def _normalized_visibility_result(
     sealed = _seal_or_defect(result, model, required_alias, policy)
     if sealed[1] is not None:
         raise _visibility_result_error(type_cls, model, required_alias, sealed[1], render_error)
+    distinct = sealed[0].query.distinct_fields
+    if distinct and distinct != source_distinct:
+        defect = ("distinct_on", ", ".join(map(repr, distinct)))
+        raise _visibility_result_error(type_cls, model, required_alias, defect, render_error)
     if introspection.mro_attr(type_cls, "_is_default_get_queryset", default=False) is not True:
         mark_scoped(sealed[0], type_cls)
     return sealed[0]
@@ -2605,6 +2634,7 @@ def apply_type_visibility_sync(
         model=model,
         policy=policy,
     )
+    source_distinct = queryset.query.distinct_fields
     result = type_cls.get_queryset(queryset, info)
     result = reject_async_in_sync_context(
         result,
@@ -2624,6 +2654,7 @@ def apply_type_visibility_sync(
         render_error,
         model=model,
         policy=policy,
+        source_distinct=source_distinct,
     )
 
 
@@ -2973,6 +3004,7 @@ async def apply_type_visibility_async(
         model=model,
         policy=policy,
     )
+    source_distinct = queryset.query.distinct_fields
     hook = type_cls.get_queryset
     # ``_is_default_get_queryset`` is stamped at class creation
     # (``DjangoType.has_custom_get_queryset`` reads it): the identity default does no I/O.
@@ -3001,6 +3033,7 @@ async def apply_type_visibility_async(
         render_error,
         model=model,
         policy=policy,
+        source_distinct=source_distinct,
     )
 
 

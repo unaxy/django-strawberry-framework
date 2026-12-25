@@ -3375,6 +3375,60 @@ def test_apply_type_visibility_sync_serves_a_combined_result_as_its_pk_set() -> 
     assert [row.name for row in instances_of(Category, second_only)] == [second]
 
 
+def _identity_hook(
+    _cls: type,
+    queryset: models.QuerySet[Item],
+    _info: object,
+) -> models.QuerySet[Item]:
+    return queryset
+
+
+def _filtering_hook(
+    _cls: type,
+    queryset: models.QuerySet[Item],
+    _info: object,
+) -> models.QuerySet[Item]:
+    return queryset.filter(is_private=False)
+
+
+def _union_with_a_distinct_on_branch_hook(
+    _cls: type,
+    queryset: models.QuerySet[Item],
+    _info: object,
+) -> models.QuerySet[Item]:
+    return queryset.distinct("category").union(queryset.filter(is_private=False))
+
+
+@pytest.mark.parametrize(
+    ("hook", "source_fields", "kept"),
+    [
+        pytest.param(None, ("category",), ("category",), id="default-hook"),
+        pytest.param(_identity_hook, ("category",), ("category",), id="identity-hook"),
+        pytest.param(_filtering_hook, ("category",), ("category",), id="filtering-hook"),
+        pytest.param(_union_with_a_distinct_on_branch_hook, (), (), id="union-branch"),
+    ],
+)
+async def test_both_runners_serve_a_distinct_on_the_hook_did_not_add(
+    hook: Callable[[type, models.QuerySet[Item], object], models.QuerySet[Item]] | None,
+    source_fields: tuple[str, ...],
+    kept: tuple[str, ...],
+) -> None:
+    """A source's ``distinct(*fields)`` passes its hook, and a union drops its branch's.
+
+    Lazy query state only: SQLite has no ``DISTINCT ON``, so the rows are pinned on PostgreSQL in
+    ``examples/fakeshop/test_query/test_window_visibility_api.py``.
+    """
+    ItemHookType = _declared_type(Item, "ItemHookType", hook)
+    source = Item.objects.distinct(*source_fields) if source_fields else Item.objects.all()
+
+    served = [
+        apply_type_visibility_sync(ItemHookType, source, None, async_recourse=TEST_ASYNC_RECOURSE),
+        await apply_type_visibility_async(ItemHookType, source, info=None),
+    ]
+
+    assert [queryset.query.distinct_fields for queryset in served] == [kept, kept]
+
+
 @pytest.mark.parametrize("combinator", ["union", "intersection", "difference"])
 def test_list_relation_child_policy_serves_every_combinator_shape(combinator: str) -> None:
     """The plain-list child seal serves union, intersection, and difference alike.

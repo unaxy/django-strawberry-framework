@@ -791,7 +791,9 @@ For a request carrying any non-null list argument, the color-specific queryset p
    rejects an already-sliced queryset before the consumer hook runs, and its result seal
    rejects a hook-returned sliced queryset before later ordering or pagination. Both seals
    reject a queryset that filters by a window function's value (the `windowed` defect,
-   naming the remedy: rank `<Model>.objects` in a `pk__in` subquery). A combined
+   naming the remedy: rank `<Model>.objects` in a `pk__in` subquery). A hook result that adds
+   a field-specific `distinct(...)` to its source is refused too (`distinct_on`); a source's
+   own is served. A combined
    queryset (`union`, `intersection`, or `difference`) is served at both seals as the set of
    primary keys it selects (built by
    `django_strawberry_framework/utils/querysets.py::_pk_membership_query_or_defect`), so the
@@ -830,7 +832,8 @@ For a request carrying any non-null list argument, the color-specific queryset p
    The seal's defect codes have one canonical ordering every message site shares and the
    checks run in: `type`, `table`, `routing` (only under a frozen routing record),
    `evaluated`, `sliced`, `projection`, `combined`, `windowed`, `alias`, `prefetch`. Routing is
-   therefore compared before the clone. `prefetch` refuses a `Prefetch` child over a model its
+   therefore compared before the clone. `distinct_on` follows them and is found only in a hook
+   result, compared with its source. `prefetch` refuses a `Prefetch` child over a model its
    relation does not target, routed off the effective alias, or filtering by a window function's
    value; every site can reach it, and
    `django_strawberry_framework/utils/querysets.py::_defect_message` words it for all of them, so

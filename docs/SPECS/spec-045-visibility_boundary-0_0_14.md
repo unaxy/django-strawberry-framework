@@ -44,7 +44,8 @@ A single documentation slice.
   - [ ] Numbered security decisions (below) covering the contract: the clone of
         the hook's source and result, the shape check, no identity fast path,
         alias threading, queryset-shape rejections (a window comparison
-        included), the typed error contract, and the threat model.
+        and a hook's `DISTINCT ON` included), the typed error contract, and the threat
+        model.
   - [ ] This spec `docs/SPECS/spec-045-visibility_boundary-0_0_14.md` and its
         companions `*-terms.csv` and `*-rationale.md`.
   - [ ] The new glossary entries imported via the fakeshop glossary DB and
@@ -327,6 +328,19 @@ a relation on its queryset, so a field that starts from the loaded relation (a
 connection resolved per parent, a consumer resolver returning `patron.loans.all()`)
 hands them to the seal, and that read selects its own pages.
 
+A hook result whose `distinct_fields` are set and differ from those of the source the
+hook was given fails closed on every surface (`distinct_on` defect), naming the fields and
+the remedy (`queryset.filter(pk__in=Model.objects.order_by(...).distinct(...).values("pk"))`):
+the database applies `DISTINCT ON` after every `WHERE`, so a surface's own narrowing would
+pick rows the hook hides. The rows it picks depend on its source rows as a window's do, so it
+too is refused rather than rewritten. The comparison is with the source because only what the
+hook adds is a visibility rule: a consumer resolver's or `Prefetch` queryset's own
+`DISTINCT ON` passes through the hook and is served, and so does a post-sidecar result's,
+which no hook returned. The check reads the sealed result, so a `DISTINCT ON` branch is served
+with its union; plain `distinct()` sets no `distinct_fields` and is served. The remedy covers
+model fields only: `.values("pk")` drops an annotation that `distinct(...)` names, so the
+message names a `Window` ranking in the subquery for that shape.
+
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"is_sliced" (slice /
 projection rejections);
@@ -334,8 +348,9 @@ projection rejections);
 #"elif query.where.contains_over_clause",
 [`utils/querysets.py::_window_filter_detail`][querysets] and
 [`utils/querysets.py::_with_prefetch_children_served`][querysets] (the window
-rejection); [`utils/querysets.py::_foreign_combined_model`][querysets] (the
-branch-table check);
+rejection); [`utils/querysets.py::_normalized_visibility_result`][querysets] (the
+`DISTINCT ON` rejection, on both runners);
+[`utils/querysets.py::_foreign_combined_model`][querysets] (the branch-table check);
 [`utils/querysets.py::_pk_membership_query_or_defect`][querysets] and
 [`utils/querysets.py::_combined_lost_property`][querysets] (the combinator rewrite
 and its refusals); [`utils/querysets.py::_is_carried_order_term`][querysets] and
@@ -350,11 +365,12 @@ and the nested-connection gate
 `test_wrong_model_hook_result_fails_closed`,
 `test_mti_child_hook_result_fails_closed`,
 `test_values_projection_result_fails_closed_on_read_surface`,
-`test_combined_query_branch_over_another_model_fails_closed`;
+`test_combined_query_branch_over_another_model_fails_closed`,
+`test_both_runners_serve_a_distinct_on_the_hook_did_not_add`;
 [`examples/fakeshop/test_query/test_combined_visibility_api.py`][combined-visibility-tests]
 for every combinator shape over HTTP;
 [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
-for the window rejection on every surface and its remedy.
+for the window and `DISTINCT ON` rejections on every surface and their remedies.
 
 **Deliberation.** The rejected copy-through of a combinator and the reason a
 cross-model branch is refused rather than rewritten are recorded in the
@@ -367,8 +383,10 @@ cross-model branch is refused rather than rewritten are recorded in the
 `OperationalError`, `TypeError`, `AttributeError`, or unclosed coroutine). The
 seal's defect codes are `type`, `table`, `routing`, `evaluated`, `sliced`,
 `projection`, `combined`, `windowed` and `alias`, checked in that order (`prefetch`
-last). `routing` and `evaluated` are reached only by the post-sidecar result seal
-(spec-050's surface); the `get_queryset` surfaces render the other eight codes: seven
+last). A hook result that passes the seal is then checked against its source for
+`distinct_on`, which no other result or source reaches. `routing` and `evaluated` are
+reached only by the post-sidecar result seal
+(spec-050's surface); the `get_queryset` surfaces render the other nine codes: eight
 with bespoke consumer-facing wording, and `prefetch` with the one clause
 every site shares. Each message-building site dispatches
 exhaustively through `_defect_message`, so a code with no arm at a site
@@ -429,7 +447,7 @@ walk are recorded in the [rationale companion][rationale].
 
 The defect-code table the shared checker emits for a `get_queryset` result, in
 the order [Decision 6](#decision-6--typed-configurationerror-fail-closed-error-contract)
-states, each rendered by [`utils/querysets.py::_visibility_result_error`][querysets]
+states (`distinct_on` is checked after the seal's own codes), each rendered by [`utils/querysets.py::_visibility_result_error`][querysets]
 (or the caller's `render_error` seam). The seal's `routing` and `evaluated` codes
 sit between `table` and `sliced` in that order and are rendered only by the
 post-sidecar result seal.
@@ -442,6 +460,7 @@ post-sidecar result seal.
 | `projection` | non-`ModelIterable` row iterable on a model-row surface | "composes over `<Model>` model rows, not a `.values()` / `.values_list()` (or custom-iterable) projection" |
 | `combined` | a combinator whose primary-key set cannot represent its rows (duplicates, branch annotations / `extra(select=...)` / `.values()` / `select_for_update`, outer `.values()` / ordering by a lookup, transform or other expression / slice) | "serves a combined queryset as the set of `<Model>` primary keys it selects ... cannot be reduced to that set without changing its rows" |
 | `windowed` | an uncombined query whose `where` compares a window function (an annotated, aliased or inline `Window`) | "filters by a window function's value (its window annotations: `'<annotation>'` / an inline Window expression) ... Rank `<Model>`.objects in a subquery instead: return queryset.filter(pk__in=<`<Model>`.objects ranked>.values("pk"))" |
+| `distinct_on` | a result whose `distinct_fields` are set and differ from its source's | "keeps one row per value of distinct(`'<field>'`), a DISTINCT ON the database applies after the query's other filters ... Pick the rows from `<Model>`.objects in a subquery instead: return queryset.filter(pk__in=`<Model>`.objects.order_by(...).distinct(`'<field>'`).values("pk"))" |
 | `alias` | a return routed off an alias that differs from the pinned resolution | "cannot re-route a pinned resolution. Remove the `.using(...)` call." |
 | `prefetch` | a `Prefetch` child whose concrete model is neither its relation target's concrete model nor a subclass of it, or one routed off the effective alias, or one comparing a window function | "prefetch `'<path>'` queryset is over `<Model>` rows, but the `'<path>'` relation targets `<Model>` rows" / "is routed to alias" |
 
@@ -468,7 +487,10 @@ The seal / row-survival matrix (run in full only in GitHub Actions, per `AGENTS.
 - [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
   — the `windowed` refusal on every read and write surface (optimizer on and off,
   async), at every message site, a sliced windowed hook, the served controls (a
-  windowed `union()` branch, a selected but uncompared window) and the remedy.
+  windowed `union()` branch, a selected but uncompared window) and the remedy; the
+  `distinct_on` refusal on the same surfaces with its masked client error, the served
+  controls (plain `distinct()`, a resolver source's own `DISTINCT ON`, a `DISTINCT ON`
+  `union()` branch) and, on PostgreSQL, its remedy.
 - `django_strawberry_framework/utils/querysets.py` sits inside the repository's
   `fail_under = 100` coverage gate, so every branch the decisions above add is
   covered or the gate fails.
@@ -501,6 +523,9 @@ These are deliberate constraints of the contract above, not defects:
   a window function fails closed on every surface (Decision 5); rank the model's
   own rows (`Model.objects`) in a `pk__in` subquery instead, so the rank does not
   depend on the rows a surface hands the hook.
+- **`DISTINCT ON` in a hook is refused, not served.** A return that adds
+  `distinct(*fields)` to its source fails closed on every surface (Decision 5); pick the
+  rows from `Model.objects` in a `pk__in` subquery instead.
 - **A hook's return keeps nothing it fetched.** The clone reads its rows again,
   so a hook that evaluates its return pays for the discarded rows in one extra
   query (Decision 3).
@@ -514,7 +539,8 @@ These are deliberate constraints of the contract above, not defects:
 - [ ] Numbered security decisions authored (above) covering the contract: the
       clone of the hook's source and result, the shape check, no identity fast
       path, alias threading, queryset-shape rejections (a window comparison
-      included), the typed error contract, and the threat model.
+      and a hook's `DISTINCT ON` included), the typed error contract, and the threat
+      model.
 - [ ] Spec `docs/SPECS/spec-045-visibility_boundary-0_0_14.md` authored with its
       companions `*-terms.csv` and `*-rationale.md`.
 - [ ] The new glossary entries imported via the fakeshop glossary DB and
