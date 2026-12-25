@@ -90,7 +90,7 @@ from apps.scalars.models import ScalarSpecimen
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
-from django.db import models
+from django.db import models, transaction
 from django.db.models import Manager
 from django.http import HttpRequest
 from django.utils.functional import SimpleLazyObject, lazy
@@ -131,6 +131,7 @@ from django_strawberry_framework.utils.relations import is_single_column_foreign
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
     async_identity_hook,
+    hidden_while_waited_on,
     is_object_dict,
     model_tables,
     saved_pk,
@@ -794,6 +795,39 @@ def test_multi_db_subquery_pinned_to_caller_alias() -> None:
     assert received_dbs == ["shard_b"]
 
 
+@pytest.mark.skipif(
+    os.environ.get("FAKESHOP_SHARDED") != "1",
+    reason="moving a cascaded root needs the FAKESHOP_SHARDED 'shard_b' alias (settings.py)",
+)
+@pytest.mark.django_db(databases=["default", "shard_b"])
+def test_a_pinned_root_moved_to_another_alias_after_a_nullable_cascade_answers_there() -> None:
+    """A cascade composed of ``EXISTS`` alone follows its root; an ``__in`` refuses the move.
+
+    Django refuses an ``__in`` query pinned to another alias than the statement's and reads no
+    alias off an ``EXISTS`` (spec-034 Decision 8).
+    """
+    _make_type(
+        "MovedTicketType",
+        RepairTicket,
+        get_queryset=lambda _cls, qs, _info: qs.exclude(code__startswith="VOID-"),
+    )
+    venue_type = _make_type("MovedVenueType", Venue)
+    ticket_type = _make_type("MovedTicketRootType", RepairTicket, primary=False)
+    finalize_django_types()
+    for alias in ("default", "shard_b"):
+        for code in ("T-1", "VOID-1"):
+            venue = Venue.objects.using(alias).create(name=f"{alias} {code}")
+            venue.lead_ticket = RepairTicket.objects.using(alias).create(code=code, venue=venue)
+            venue.save()
+
+    venues = apply_cascade_permissions(venue_type, Venue.objects.using("default"), _INFO)
+    tickets = apply_cascade_permissions(ticket_type, RepairTicket.objects.using("default"), _INFO)
+
+    assert [venue.name for venue in venues.using("shard_b")] == ["shard_b T-1"]
+    with pytest.raises(ValueError, match="Subqueries aren't allowed across different databases"):
+        list(tickets.using("shard_b"))
+
+
 # --- the rest of the cascade-foundation contract -----------------------------
 
 
@@ -1388,10 +1422,10 @@ def test_to_field_edge_compares_target_column() -> None:
 
     ``apps/library/models.py::PatronProfile.favorite_genre`` is keyed by
     ``Genre.name``, so the normalization projects ``field.target_field.attname``
-    (``name``) and even a hook that explicitly projected the pk narrows by the
-    correct column. ``PatronProfile.patron`` targets an unregistered model and
-    is skipped. No shipped ``GenreType`` hook exists, so no request composes
-    this edge.
+    (``name``), the column the nullable edge's ``EXISTS`` reads, and even a hook that
+    explicitly projected the pk narrows by the correct column. ``PatronProfile.patron``
+    targets an unregistered model and is skipped. No shipped ``GenreType`` hook exists, so
+    no request composes this edge.
     """
     visible = Genre.objects.create(name="ok")
     hidden = Genre.objects.create(name="hx")
@@ -1411,14 +1445,81 @@ def test_to_field_edge_compares_target_column() -> None:
     _profiles_by_genre(visible=visible, hidden=hidden, attack_code="drops")
 
     result = apply_cascade_permissions(profile_type, PatronProfile.objects.all(), _INFO)
-    # The subquery selects the ``name`` column, not ``id``; whether the ``U0``
+    # The key test reads the ``name`` column, not ``id``; whether the ``U0``
     # alias is quoted depends on the Django version, so either spelling matches.
     assert re.search(
-        r'"favorite_genre_id" IN \(SELECT "?U0"?\."name" AS "name"',
+        r'EXISTS\(SELECT .*"?U0"?\."name" = \("library_patronprofile"\."favorite_genre_id"\)',
         str(result.query),
     )
     assert sorted(result.values_list("postal_code", flat=True)) == ["keeps"]
     assert PatronProfile.objects.get(postal_code="keeps") in result
+
+
+def _lead_ticket_world(hook: _Hook) -> tuple[type[DjangoType], Venue, RepairTicket]:
+    """Venues led by a ``VOID-`` ticket, a shown one and none, whose ticket type runs ``hook``.
+
+    Returns the venue type, the venue on the shown ticket and the ``VOID-`` ticket.
+    """
+    _make_type("LtTicketType", RepairTicket, get_queryset=hook)
+    venue_type = _make_type("LtVenueType", Venue)
+    finalize_django_types()
+    shown, hidden, _unled = (
+        Venue.objects.create(name=name) for name in ("shown", "hidden", "unled")
+    )
+    shown.lead_ticket = RepairTicket.objects.create(code="T-1", venue=shown)
+    void = RepairTicket.objects.create(code="VOID-1", venue=hidden)
+    hidden.lead_ticket = void
+    shown.save()
+    hidden.save()
+    return venue_type, shown, void
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("of", [(), ("self",)], ids=["every-table", "of-self"])
+def test_a_nullable_edge_over_locked_target_rows_keeps_the_membership_test(
+    of: tuple[str, ...],
+) -> None:
+    """A hook returning ``select_for_update()`` rows composes an ``IN``, never an ``EXISTS``.
+
+    The subquery's ``FOR UPDATE`` locks the rows it returns: every visible target for an
+    ``IN``, the named ones alone for an ``EXISTS``.
+    """
+    venue_type, _shown, _void = _lead_ticket_world(
+        lambda _cls, qs, _info: qs.exclude(code__startswith="VOID-").select_for_update(of=of),
+    )
+
+    result = apply_cascade_permissions(venue_type, Venue.objects.all(), _INFO)
+
+    sql = str(result.query)
+    assert '"library_venue"."lead_ticket_id" IN (SELECT' in sql, sql
+    assert "EXISTS" not in sql, sql
+    assert sorted(result.values_list("name", flat=True)) == ["shown", "unled"]
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("action", ["lock", "update"])
+def test_a_row_repointed_at_a_hidden_target_while_its_lock_waited_is_dropped(action: str) -> None:
+    """A cascaded root that waits for a row's lock tests the key the row holds after the wait.
+
+    Another connection points the venue at the ``VOID-`` ticket and commits once this one
+    waits: PostgreSQL re-reads the row and the edge's test with it, so neither a
+    ``select_for_update()`` nor an ``update()`` over the cascade reaches it.
+    """
+    venue_type, shown, void = _lead_ticket_world(
+        lambda _cls, qs, _info: qs.exclude(code__startswith="VOID-"),
+    )
+    rows = apply_cascade_permissions(venue_type, Venue.objects.filter(name="shown"), _INFO)
+    assert rows.count() == 1
+
+    with hidden_while_waited_on(Venue, saved_pk(shown), lead_ticket=void), transaction.atomic():
+        reached = (
+            len(rows.select_for_update()) if action == "lock" else rows.update(name="reached")
+        )
+
+    assert reached == 0
+    shown.refresh_from_db()
+    assert (shown.name, shown.lead_ticket) == ("shown", void)
 
 
 def _hook_returns_list(

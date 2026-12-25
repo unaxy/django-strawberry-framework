@@ -17,6 +17,11 @@ A logical arm is planned as a join, whatever its size: ``not`` as an anti-join o
 union (``optimizer/predicates.py::row_among_any``). A subplan in its place is the shape
 PostgreSQL reruns once per outer row when the arm is too large to hash.
 
+A cascade's nullable edge, where the target's hook holds no query of its own, is an ``EXISTS``
+beside its null test (``optimizer/predicates.py::link_among``), which PostgreSQL probes or
+hashes: an ``IN`` there whose rows are too many to hash in ``work_mem`` is a materialized
+subplan scanned per outer row.
+
 Live HTTP pins the emitted SQL and payloads; rungs 1-3 cannot observe
 ``EXPLAIN (ANALYZE, BUFFERS)`` actual-row counts, which is not a GraphQL wire
 shape. Each row asserts the top plan node's ACTUAL rows equal the production
@@ -33,7 +38,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from apps.library import filters as library_filters
-from apps.library.models import Book, Branch, Loan, Patron, Shelf
+from apps.library.models import Book, Branch, Loan, Patron, RepairTicket, Shelf, Venue
+from apps.library.schema import VenueType
 from apps.scalars import filters as scalar_filters
 from apps.scalars.models import ScalarSpecimen
 from django.db import connection as db_connection
@@ -42,6 +48,7 @@ from django.db.models.sql.compiler import SQLCompiler
 from django.http import HttpRequest
 from schema_reload import reload_all_project_schemas
 
+from django_strawberry_framework import apply_cascade_permissions
 from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
@@ -274,3 +281,24 @@ def test_explain_plans_a_logical_arm_as_a_join(
     assert "SubPlan" not in plan, plan
     assert ("Anti Join" in plan) is (operator == "not"), plan
     assert top_actual_rows == len(titles)
+
+
+def test_explain_never_rescans_a_cascades_nullable_edge_too_large_to_hash() -> None:
+    """The visible targets outgrow ``work_mem``, and no plan node holds them for a rescan."""
+    size = 6000
+    yard = Venue.objects.create(name="yard")
+    tickets = RepairTicket.objects.bulk_create(
+        RepairTicket(code=f"{'VOID-' if index % 100 == 0 else 'T-'}{index}", venue=yard)
+        for index in range(size)
+    )
+    Venue.objects.bulk_create(Venue(name="led", lead_ticket=ticket) for ticket in tickets)
+    with db_connection.cursor() as cursor:
+        cursor.execute("ANALYZE library_venue, library_repairticket")
+        cursor.execute("SET LOCAL work_mem = '64kB'")
+    qs = apply_cascade_permissions(VenueType, Venue.objects.all(), None)
+
+    plan, top_actual_rows = _top_actual_rows(qs)
+
+    assert "SubPlan" in plan, plan
+    assert "Materialize" not in plan, plan
+    assert top_actual_rows == size - size // 100 + 1

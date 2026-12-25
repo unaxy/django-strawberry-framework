@@ -5,6 +5,8 @@ holds. ``{ loose { id } }`` over such a key keeps the join FK-id elision skips, 
 value naming no row answers ``null``, as ``{ loose { id name } }`` and the unoptimized schema
 answer, and a value naming a row answers that row's id; a plain or a Relay target, sync and
 async. An id-only selection over an enforced key still elides to one statement with no join.
+A cascade over such a key drops the row whose stored value names no target row, as it drops one
+on a hidden target.
 """
 
 from __future__ import annotations
@@ -17,15 +19,24 @@ from django.db import connection
 from django.db import models as db_models
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, graphql_payload, response_json
+from graphql_client import (
+    JSONObject,
+    RecordCompiledSql,
+    SchemaMount,
+    graphql_payload,
+    response_json,
+)
 from strategy_schemas import make_django_type
 from strawberry.types.base import StrawberryList
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoListField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    aapply_cascade_permissions,
+    apply_cascade_permissions,
     finalize_django_types,
     strawberry_config,
 )
@@ -236,3 +247,76 @@ def test_an_id_only_relation_over_an_enforced_key_is_read_off_the_source_row() -
         assert len(holder_reads) == 1, statements
         assert "JOIN" not in holder_reads[0].upper(), statements
         assert _naming(statements, "loose_key_target") == [], statements
+
+
+def _answer(schema: DjangoSchema, query: str, mode: str) -> JSONObject:
+    """The sync or async view's payload for ``query``."""
+    if mode == "async":
+        return asyncio.run(_post_async(schema, query))
+    return _post(schema, query)[0]
+
+
+def _hide_the_hidden(
+    _cls: type[DjangoType],
+    queryset: QuerySet[db_models.Model],
+    _info: object,
+) -> QuerySet[db_models.Model]:
+    return queryset.exclude(name="hidden")
+
+
+@pytest.mark.parametrize("relation", ["loose", "loose_one"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_cascade_over_a_nullable_unenforced_key_drops_a_key_naming_no_row(
+    relation: str,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Rows on a visible target and rows on none stay; a hidden and a missing target drop theirs."""
+
+    def cascade(
+        cls: type[DjangoType],
+        queryset: QuerySet[db_models.Model],
+        info: object,
+    ) -> object:
+        run = aapply_cascade_permissions if mode == "async" else apply_cascade_permissions
+        return run(cls, queryset, info, fields=[relation])
+
+    with model_tables(LooseKeyTarget, LooseKeyHolder):
+        _ = _seed()
+        hidden = LooseKeyTarget.objects.create(name="hidden")
+        _ = LooseKeyHolder.objects.create(name="on hidden", loose=hidden, loose_one=hidden)
+        _ = LooseKeyHolder.objects.create(name="unlinked")
+        _ = make_django_type(
+            "CascadeTargetType",
+            LooseKeyTarget,
+            ("id",),
+            node=False,
+            namespace_extra={"get_queryset": classmethod(_hide_the_hidden)},
+        )
+        holder_type = make_django_type(
+            "CascadeHolderType",
+            LooseKeyHolder,
+            ("id", "name"),
+            node=False,
+            namespace_extra={"get_queryset": classmethod(cascade)},
+        )
+        finalize_django_types()
+        query = strawberry.type(
+            type(
+                "Query",
+                (),
+                {
+                    "__annotations__": {"holders": list[holder_type]},
+                    "holders": DjangoListField(holder_type),
+                },
+            ),
+        )
+        schema = DjangoSchema(query=query, config=strawberry_config())
+        document = "{ holders { name } }"
+
+        recorded = record_compiled_sql()
+
+        payload = _answer(schema, document, mode)
+
+        assert payload == {"data": {"holders": [{"name": "kept"}, {"name": "unlinked"}]}}
+        assert len(recorded) == 1, recorded

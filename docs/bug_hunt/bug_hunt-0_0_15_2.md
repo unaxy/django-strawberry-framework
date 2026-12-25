@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 704 done, 1 to do. The CHANGELOG entries filed here moved to
+Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4409,14 +4409,28 @@ Progress: 704 done, 1 to do. The CHANGELOG entries filed here moved to
   of raw SQL that keeps a row which stopped matching, as since item 1053. On SQLite an `or` page takes up to about 40 % longer at 300,000 rows. Pinned by
   `examples/fakeshop/test_query/test_filter_logic_customization_api.py::test_or_keeps_a_row_it_waited_for` and
   `::test_or_keeps_every_row_its_arms_hold`. The CHANGELOG entry of item 1053 (item 1056) covers it
+- [x] 1057. fixed for a target hook that neither cascades nor holds another query: a nullable edge of the outermost
+  cascade is an `EXISTS` over the visible target rows beside its null test (`optimizer/predicates.py::link_among`,
+  called by `permissions.py::_walk`), where PostgreSQL reran the `IN` under `OR` once per row past about 262,000 visible
+  rows. At 300,000 rows one edge counts in about 0.6 s and pages in about 1 ms, where the count passed a 6 s timeout. A
+  hook that cascades, holds a query (a permission table's `pk__in`, a correlated or ranked subquery, a union) or returns
+  `select_for_update()` rows keeps the `IN` throughout and can still time out there: as an `EXISTS` a permission-table
+  count at 10,000 rows went from 8 to 104 ms, and one row by primary key through a cascading hook from 11 to 211 ms at
+  50,000. Below that size the `EXISTS` can be slower: a count up to about eleven times over three edges whose hooks read
+  their own columns, up to about eighteen where the hook joins other tables (13 to 234 ms at 10,000 rows for three
+  edges), and up to about six for a filter through a relation into a type whose hook cascades (18 to 110 ms at 50,000);
+  spec-034 Decision 7 states each. A root pinned to one database, cascaded over `EXISTS` edges alone and then moved to
+  another answers there instead of Django's refusal (Decision 8). Two rounds of independent checks compared random
+  cascades and lock waits with the tree before it: the same rows on SQLite and PostgreSQL. The last narrowing, to the
+  outermost cascade, came after them and is checked by its SQL, identical to that tree's wherever the hook cascades or
+  holds a query. Pinned by
+  `examples/fakeshop/test_query/test_library_inheritance_api.py::test_a_cascades_nullable_edge_is_an_exists_unless_its_hook_holds_a_query`
+  and `tests/test_predicate_pg_explain.py::test_explain_never_rescans_a_cascades_nullable_edge_too_large_to_hash`.
+  CHANGELOG entry: item 1059
 
 ## To do: found along the way
 
-- [ ] 1057. `apply_cascade_permissions` over a nullable foreign key times out on a large PostgreSQL table: `permissions.py`
-  adds `condition |= Q(**{field.name: None})`, so the edge is `fk IN (visible) OR fk IS NULL`, and PostgreSQL reruns an `IN`
-  under `OR` once per row when its rows are too many to hash in `work_mem` (300,000 editions and publishers: past 15 s). The
-  same test as a correlated `EXISTS` took 230 ms on a plain queryset; it was not tried in the cascade code. Found while
-  fixing item 1053
+Nothing open.
 
 <!-- LINK DEFINITIONS -->
 

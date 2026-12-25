@@ -60,16 +60,17 @@ depends on:
   aggregate), which would otherwise re-project to the injected constant and
   let a row pointing at a hidden target survive.
   The accepted queryset is re-projected to ``.values(target_field.attname)``
-  so the ``__in`` comparison always binds the FK's actual target column --
+  so the membership test always binds the FK's actual target column --
   a consumer ``.values("name")`` / ``.values_list(...)`` projection (or a
   ``ForeignKey(to_field=...)`` edge fed a pk projection) cannot compare the
   wrong column.
 - **One database.** The root alias is the root queryset's EXPLICIT alias (its
   ``.using(...)`` routing, or the active write pipeline's alias), never the
-  router's answer to ``queryset.db``: each ``__in`` subquery compiles inline on
+  router's answer to ``queryset.db``: each subquery compiles inline on
   whatever connection the outer query finally runs on, and Django refuses only
-  an inner query whose explicit alias differs from that connection. A pinned
-  root seeds every edge base on its alias. An unrouted root (``None``) leaves
+  an ``__in`` whose explicit alias differs from that connection (never an ``EXISTS``:
+  a cascade of those alone follows a root moved to another alias after the walk). A
+  pinned root seeds every edge base on its alias. An unrouted root (``None``) leaves
   manager routing in effect. A nested application's prepared source must
   match the outer root's explicit alias, including ``None``. An unrouted
   hook return under a pinned root is repinned to that alias. An explicitly
@@ -91,8 +92,9 @@ depends on:
   are skipped.
 - **Nullable edges only get the null disjunct.** ``| Q(<edge>=None)`` (Django's null
   test of the link, which a target column named ``isnull`` cannot shadow as it shadows
-  ``<edge>__isnull``) is added only when the Django field is nullable; a non-nullable
-  edge composes the bare membership test.
+  ``<edge>__isnull``) is added only when the Django field is nullable. The
+  outermost walk tests such an edge by ``optimizer/predicates.py::link_among``, an
+  ``EXISTS`` where the hook's rows hold no query; every other edge is an ``__in``.
 
 The per-edge target-hook invocation is delegated to
 ``utils/querysets.py::apply_type_visibility_sync`` so the package has ONE place
@@ -120,6 +122,7 @@ from django.db import models
 from django.db.models import Q
 
 from .exceptions import ConfigurationError
+from .optimizer.predicates import link_among
 from .registry import registry
 from .utils import introspection
 from .utils._narrowing import is_str, is_text_atom
@@ -236,7 +239,7 @@ def _edge_plan(model: type[models.Model]) -> _EdgePlan:
     This is the single definition of "cascadable edge" -- the full walk, the
     ``fields=`` validator, and the preflight all key off this plan, so scope
     cannot drift. The edge test is ``utils/relations.py::is_single_column_foreign_key``:
-    a cascade edge is one ``__in`` subquery over one column, the same one-column
+    a cascade edge is one membership test over one column, the same one-column
     contract the optimizer's correlated fetch links gate on. MTI ``<parent>_ptr``
     parent links pass it (a hidden MTI parent must hide its child row, so the
     parent link cascades like any other O2O edge); reverse relations, M2M,
@@ -480,7 +483,7 @@ def _validated_target_subquery(
 ) -> models.QuerySet[models.Model, dict[str, object]]:
     """Validate a hook return's SQL composability and normalize it to the edge's target column.
 
-    The hook return becomes the RHS of ``Q(<edge>__in=...)`` -- a row-visibility
+    The hook return becomes the rows of the edge's membership test -- a row-visibility
     predicate -- so a shape that would compare the wrong column is re-projected
     to the right one or fails closed here, before composition. The shared visibility boundary
     (``utils/querysets.py::_normalized_visibility_result``, reached through
@@ -584,7 +587,7 @@ def apply_cascade_permissions(
     target model row, the ones the edge's descriptor loads (seeded on the root
     call's explicit DB alias when pinned, otherwise leaving manager routing in
     effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
-    ``| Q(<edge>=None)`` when the edge is nullable) into ``queryset``.
+    ``| Q(<edge>=None)`` when the edge is nullable, or its ``EXISTS`` form) into ``queryset``.
     Edges whose target model has no registered type are skipped -- there is no
     visibility policy to apply. Returns a fresh instance of ``queryset``'s own
     class, same model and row type (a project ``QuerySet`` subclass in, that
@@ -745,10 +748,12 @@ def _walk(
                 _edge_error_renderer(target_type, field, state.alias)("alias", routed),
             )
         subquery = _validated_target_subquery(target_type, target_qs, field)
-        condition = Q(**{f"{field.name}__in": subquery})
-        if field.null:
-            condition |= Q(**{field.name: None})
-        conditions.append(condition)
+        condition = (
+            link_among(field, subquery)
+            if field.null and not state.path
+            else Q(**{f"{field.name}__in": subquery})
+        )
+        conditions.append(condition | Q(**{field.name: None}) if field.null else condition)
     # One `.filter` call: each call clones the whole outer query, so compose once
     # after the walk instead of once per edge.
     if conditions:

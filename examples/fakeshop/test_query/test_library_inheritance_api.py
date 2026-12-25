@@ -17,6 +17,10 @@ query shape, off the SQL the request emitted:
   ``VenueType`` cascades over the nullable key (a venue with no lead ticket
   stays visible, one whose lead ticket is hidden does not) and
   ``RepairTicketType`` does not cascade back, so the walk never re-enters.
+- The SQL of a cascade's edges on a private schema, sync and async: a nullable edge is an
+  ``EXISTS`` over the target column its key stores (a ``to_field`` key too), beside its null
+  test; a required edge, a nullable one whose hook holds a query of its own (a permission
+  table's rows, a ranking, a cascade), and every edge of a cascade inside a hook, is an ``IN``.
 - Proxies with a filtering default manager: ``allLibraryOpenVenues`` is the
   ``OpenVenue`` manager's rows, and a ``BranchSignage`` row declared to the
   ``VisibleBranch`` proxy is hidden when ``VisibleBranchType``'s hook hides its
@@ -96,7 +100,8 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db import models as db_models
-from django.db.models import Model, QuerySet
+from django.db.models import F, Model, QuerySet, Window
+from django.db.models.functions import RowNumber
 from django.db.models.signals import pre_save
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -124,7 +129,7 @@ from graphql_client import (
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
-from typing_extensions import override
+from typing_extensions import Self, override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -488,10 +493,10 @@ def test_nullable_lead_ticket_cycle_cascades_one_way() -> None:
 
     ``VenueType`` cascades over ``lead_ticket``: ``Shed``, whose lead ticket is
     withdrawn, is hidden; ``Depot``, which has no lead ticket, stays visible
-    through the ``IS NULL`` disjunct a nullable edge adds. ``RepairTicketType``
-    does not cascade back over ``venue``, so the request resolves instead of
-    raising the cycle error, and ``leadTicket { venue }`` walks the cycle back
-    to its own venue.
+    through the ``IS NULL`` disjunct a nullable edge adds beside its ``EXISTS``.
+    ``RepairTicketType`` does not cascade back over ``venue``, so the request
+    resolves instead of raising the cycle error, and ``leadTicket { venue }``
+    walks the cycle back to its own venue.
     """
     annex = models.Venue.objects.create(name="Annex")
     models.Venue.objects.create(name="Depot")
@@ -520,6 +525,8 @@ def test_nullable_lead_ticket_cycle_cascades_one_way() -> None:
     root_sql = sql[0]
     assert _select_list(root_sql).endswith('"library_venue"."lead_ticket_id"'), root_sql
     assert '"library_venue"."lead_ticket_id" IS NULL' in root_sql, root_sql
+    assert "EXISTS(SELECT" in root_sql, root_sql
+    assert "IN (SELECT" not in root_sql, root_sql
 
 
 @pytest.mark.django_db
@@ -954,6 +961,239 @@ def test_signage_branch_through_a_hooked_branch_type_resolves_every_branch(
         "library_branchsignage": 1,
         "library_branch": branch_reads,
     }, recorded
+
+
+class _TicketsNarrowingAgain(QuerySet[models.RepairTicket]):
+    """A project class whose own ``filter`` drops ticket ``T-1`` as well."""
+
+    @override
+    def filter(self, *args: object, **kwargs: object) -> Self:
+        return super().filter(*args, **kwargs).exclude(code="T-1")
+
+
+def _hide_void_tickets(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    return queryset.exclude(code__startswith="VOID-")
+
+
+def _void_tickets_hidden_by_a_project_class(
+    _cls: type[DjangoType],
+    _queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[models.RepairTicket]:
+    return _TicketsNarrowingAgain(models.RepairTicket).exclude(code__startswith="VOID-")
+
+
+def _first_ticket_per_venue(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    rank = Window(RowNumber(), partition_by=F("venue"), order_by=F("code").asc())
+    first = models.RepairTicket.objects.alias(rank=rank).filter(rank=1)
+    return queryset.filter(pk__in=first.exclude(code__startswith="VOID-").values("pk"))
+
+
+def _tickets_another_table_grants(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    grants = models.Venue.objects.exclude(name__endswith="Void")
+    return queryset.filter(pk__in=grants.values("lead_ticket"))
+
+
+def _hide_closed_venues(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    return queryset.exclude(name__startswith="Closed")
+
+
+def _hide_city_less_branches(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    return queryset.exclude(city="")
+
+
+class _Edge(NamedTuple):
+    """A root's cascade: the hook of each target type, the edge's SQL and the rows it keeps.
+
+    ``exists`` and ``members`` count the statement's ``EXISTS`` and ``IN`` subqueries; the
+    kiosk root's last ``IN`` is its own parent link to ``Venue``.
+    """
+
+    root: type[Model]
+    label: str
+    targets: dict[type[Model], Callable[..., object]]
+    sql: str
+    exists: int
+    members: int
+    kept: list[str]
+
+
+_LEAD_TICKET = '= ("library_venue"."lead_ticket_id")'
+_LEAD_TICKET_MEMBER = '"library_venue"."lead_ticket_id" IN (SELECT'
+#: Every venue, kiosks included, but the two a ``VOID-`` ticket leads.
+_LED_VENUES = [
+    "Closed",
+    "Kiosk Closed",
+    "Kiosk Shown",
+    "Kiosk Unled",
+    "Shown",
+    "Unled",
+]
+_EDGES = {
+    "nullable": _Edge(
+        root=models.Venue,
+        label="name",
+        targets={models.RepairTicket: _hide_void_tickets},
+        sql=_LEAD_TICKET,
+        exists=1,
+        members=0,
+        kept=_LED_VENUES,
+    ),
+    "to-field": _Edge(
+        root=models.InterlibraryLoan,
+        label="title",
+        targets={models.Branch: _hide_city_less_branches},
+        sql='= ("library_interlibraryloan"."lender_id")',
+        exists=1,
+        members=0,
+        kept=["from none", "from shown"],
+    ),
+    "project-class": _Edge(
+        root=models.Venue,
+        label="name",
+        targets={models.RepairTicket: _void_tickets_hidden_by_a_project_class},
+        sql=_LEAD_TICKET,
+        exists=1,
+        members=0,
+        kept=_LED_VENUES,
+    ),
+    "permission-table": _Edge(
+        root=models.Venue,
+        label="name",
+        targets={models.RepairTicket: _tickets_another_table_grants},
+        sql=_LEAD_TICKET_MEMBER,
+        exists=0,
+        members=2,
+        kept=_LED_VENUES,
+    ),
+    "ranked": _Edge(
+        root=models.Venue,
+        label="name",
+        targets={models.RepairTicket: _first_ticket_per_venue},
+        sql=_LEAD_TICKET_MEMBER,
+        exists=0,
+        members=2,
+        kept=_LED_VENUES,
+    ),
+    "nullable-over-required": _Edge(
+        root=models.SelfServeDesk,
+        label="name",
+        targets={models.RepairTicket: _cascade_hook, models.Venue: _hide_closed_venues},
+        sql=_LEAD_TICKET_MEMBER,
+        exists=0,
+        members=3,
+        kept=["Kiosk Shown", "Kiosk Unled", "Kiosk Void"],
+    ),
+    "required-over-nullable": _Edge(
+        root=models.KioskFault,
+        label="note",
+        targets={models.SelfServeDesk: _cascade_hook, models.RepairTicket: _hide_void_tickets},
+        sql='."lead_ticket_id" IN (SELECT',
+        exists=0,
+        members=2,
+        kept=["on Kiosk Closed", "on Kiosk Shown", "on Kiosk Unled"],
+    ),
+}
+
+
+def _seed_edges() -> None:
+    """Venues, kiosks and their faults led by a shown, a void, a closed venue's and no ticket.
+
+    One loan each from a branch with a city, from one without and from none.
+    """
+    for name, code in (
+        ("Shown", "T-1"),
+        ("Void", "VOID-1"),
+        ("Closed", "T-2"),
+        ("Unled", None),
+    ):
+        venue = models.Venue.objects.create(name=name)
+        ticket = code and models.RepairTicket.objects.create(code=code, venue=venue)
+        venue.lead_ticket = ticket or None
+        venue.save()
+        kiosk = models.SelfServeDesk.objects.create(
+            name=f"Kiosk {name}",
+            lead_ticket=ticket or None,
+            kiosk_code=name,
+        )
+        models.KioskFault.objects.create(kiosk=kiosk, note=f"on Kiosk {name}")
+    for name, city in (("shown", "Metro"), ("hidden", "")):
+        lender = models.Branch.objects.create(name=name, city=city, isil=f"X-{name}")
+        models.InterlibraryLoan.objects.create(title=f"from {name}", lender=lender)
+    models.InterlibraryLoan.objects.create(title="from none")
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("shape", list(_EDGES))
+def test_a_cascades_nullable_edge_is_an_exists_unless_its_hook_holds_a_query(
+    *,
+    mode: str,
+    shape: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """One statement keeps the rows whose keys name a visible target or none.
+
+    A project class's own ``filter`` never narrows the hook's rows again (it would drop
+    ``Shown``).
+    """
+    _seed_edges()
+    edge = _EDGES[shape]
+    for model, hook in edge.targets.items():
+        make_django_type(
+            f"Edge{model.__name__}Node",
+            model,
+            ("id",),
+            node=False,
+            namespace_extra={"get_queryset": classmethod(hook)},
+        )
+    cascade = _async_cascade_hook if mode == "async" else _cascade_hook
+    listed = make_django_type(
+        "EdgeRootNode",
+        edge.root,
+        ("id", edge.label),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(cascade)},
+    )
+    finalize_django_types()
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"__annotations__": {"listed": list[listed]}, "listed": DjangoListField(listed)},
+        ),
+    )
+    recorded = record_compiled_sql()
+
+    payload = _branch_reads(DjangoSchema(query=query), f"{{ listed {{ {edge.label} }} }}", mode)
+
+    assert "errors" not in payload, payload
+    rows = json_list(payload, "data", "listed")
+    assert sorted(json_str(row, edge.label) for row in rows) == edge.kept, payload
+    (sql,) = recorded
+    assert edge.sql in sql, sql
+    assert (sql.count("EXISTS(SELECT"), sql.count(" IN (SELECT")) == (edge.exists, edge.members)
 
 
 class _OverriddenText(CharFilter):

@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 283 to do.
+Progress: 0 done, 284 to do.
 
 ## From dry-0_0_15_3
 
@@ -1385,6 +1385,16 @@ Progress: 0 done, 283 to do.
   combines or uses `DISTINCT ON` still runs as `NOT IN`, and an `or` arm using raw SQL (`extra()`, `RawSQL`) or over a
   composite-key model is still tested on its own. An `or` arm whose raw SQL names the model's table inside a `Func`
   template, a `FilteredRelation` condition or `Meta.ordering` gets slower on a large table: name the column with `F()`
+- [ ] 1059. CHANGELOG entry for item 1057: on PostgreSQL `apply_cascade_permissions` over a nullable foreign key no
+  longer times out once more than about 262,000 target rows are visible, when the target's hook filters by columns and
+  joins alone. The edge runs as an `EXISTS` beside its null test; the rows are unchanged. A hook that cascades, holds
+  another query (a permission table's `pk__in`, a correlated or ranked subquery, a `union()`) or returns
+  `select_for_update()` rows still runs as an `IN` and keeps the limit. On smaller tables a count can be slower: up to
+  about eighteen times where the hook joins other tables (13 to 234 ms), which `jit = off` levels, and up to about six
+  times for a filter through a relation into a type whose hook cascades (18 to 110 ms), which it does not; that filter's
+  pages are mostly faster, except when nothing matches. A queryset pinned with `.using("default")`, cascaded over such
+  `EXISTS` keys alone and then moved with `.using("other")` now answers from `other` instead of raising Django's
+  cross-database error
 
 ## From dry-0_0_15
 

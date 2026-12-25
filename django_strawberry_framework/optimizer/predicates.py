@@ -42,6 +42,8 @@ value of the outer row, over joins of its own.
 ``row_among`` and ``row_among_any`` test the outer row itself against rows of its own
 model, for the ``not`` and ``or`` a filter input composes
 (``filters/inputs.py::LogicOperatorDescriptor``), in the form PostgreSQL plans as a join.
+``link_among`` tests the row a forward key names against rows of the key's target, for the
+nullable edge of an outermost cascade (``permissions.py::_walk``), beside its null test.
 
 Implementation invariant: the INNER queryset built here is correlated with
 ``OuterRef`` and compiles inside the outer statement - it must never execute
@@ -210,6 +212,24 @@ def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
     ):
         return Q(pk__in=rows.values("pk"))
     return Q(Exists(rows.filter(pk=OuterRef("pk"))))
+
+
+def link_among(link: ForeignKeyField, rows: QuerySet[models.Model, object]) -> Q:
+    """Return "``link`` names one of ``rows``", for a test that stands under ``OR``.
+
+    ``rows`` are of the link's target model and select its target column. ``EXISTS`` over them by
+    that column, where PostgreSQL scans an ``IN`` too large to hash in ``work_mem`` once per outer
+    row. Rows holding a query of their own (a hook that cascades), which PostgreSQL would price or
+    run once per outer row, and ``FOR UPDATE`` rows, of which it would lock only the named ones,
+    stay Django's ``__in``. So does every edge of a nested cascade, which never asks: the ``IN``
+    around it computes its rows whole. The key test is Django's own ``filter``, since the rows'
+    class's could narrow them again.
+    """
+    held = (node for node, _whole in _held_nodes(rows.query) if node is not rows.query)
+    if rows.query.select_for_update or any(isinstance(node, Query) for node in held):
+        return Q(**{f"{link.name}__in": rows})
+    keyed: QuerySet[models.Model] = QuerySet(model=rows.model, query=rows.query)
+    return Q(Exists(keyed.filter(**{link.target_field.attname: OuterRef(link.name)})))
 
 
 #: Arms one ``UNION ALL`` takes: SQLite's ``SQLITE_MAX_COMPOUND_SELECT``.

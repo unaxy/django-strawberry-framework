@@ -793,7 +793,7 @@ def is_single_column_foreign_key(field: object) -> TypeGuard[ForeignKeyField]:
     The ``column`` check guards the single-column contract against a
     ``ForeignKey`` shape whose value is not one concrete column. Every consumer
     that joins, casts, or filters on ``.column`` / ``.attname`` /
-    ``.target_field`` as ONE column (the visibility cascade's ``__in`` edge, the
+    ``.target_field`` as ONE column (the visibility cascade's edge, the
     lateral and single-parent fetch link) gates on this predicate.
     """
     return isinstance(field, models.ForeignKey) and getattr(field, "column", None) is not None
