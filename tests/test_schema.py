@@ -10,8 +10,9 @@ Consumer-visible policy enforcement and masking live in
 
 from __future__ import annotations
 
+import asyncio
 import inspect
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -23,9 +24,10 @@ import strawberry
 from apps.library.models import Branch, Shelf
 from apps.scalars.models import ScalarSpecimen
 from django import forms
+from django.conf import settings as django_settings
 from django.db.models import Model
 from django_filters import CharFilter
-from graphql import FieldNode, NameNode
+from graphql import FieldNode, GraphQLError, NameNode
 from graphql.execution import Executor
 from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.executor import CollectedErrors
@@ -276,6 +278,162 @@ def test_schema_policy_resolution_and_validation() -> None:
 
     with pytest.raises(ConfigurationError):
         DjangoSchema(query=DummyQuery, error_policy={"enabled": "invalid"})
+
+
+class _RaisingResolutionFactory:
+    """An extension factory that fails when an operation resolves its entries."""
+
+    def __call__(self) -> SchemaExtension:
+        """Fail resolution the way consumer code fails."""
+        raise RuntimeError("resolution-secret")
+
+
+class _RaisingInitExtension(SchemaExtension):
+    """An extension class whose construction fails at resolution."""
+
+    def __init__(self) -> None:
+        """Fail before any hook can run."""
+        super().__init__()
+        raise RuntimeError("init-secret")
+
+
+class _FlakyResolutionFactory:
+    """A factory that resolves once, then fails from the next operation on."""
+
+    def __init__(self) -> None:
+        """Start with a clean resolution record."""
+        self.calls = 0
+
+    def __call__(self) -> SchemaExtension:
+        """Resolve the first operation, then fail like a runtime state change."""
+        self.calls += 1
+        if self.calls > 1:
+            raise RuntimeError("resolution-secret")
+        return SchemaExtension()
+
+
+def _assert_masked_resolution(result: ExecutionResult) -> None:
+    """Name the one masked shape a resolution failure reaches the client as."""
+    assert result.data is None
+    assert result.errors is not None
+    assert len(result.errors) == 1
+    error = result.errors[0]
+    assert error.message == "An unexpected error occurred."
+    assert set(error.extensions or {}) == {"correlationId"}
+    assert "secret" not in str(error)
+
+
+def test_a_raising_extension_factory_is_masked_on_execute_sync() -> None:
+    """Strawberry resolves entries before its lifecycle, so the schema masks the escape."""
+    schema = DjangoSchema(query=DummyQuery, extensions=[_RaisingResolutionFactory()])
+    result = schema.execute_sync("{ hello }")
+    _assert_masked_resolution(result)
+
+
+def test_a_raising_extension_class_init_is_masked_on_execute_sync() -> None:
+    """A class entry is constructed at resolution, on the same masked seam."""
+    schema = DjangoSchema(query=DummyQuery, extensions=[_RaisingInitExtension])
+    result = schema.execute_sync("{ hello }")
+    _assert_masked_resolution(result)
+    assert "init-secret" not in str(result.errors)
+
+
+@pytest.mark.asyncio
+async def test_a_raising_extension_factory_is_masked_on_execute() -> None:
+    """The async entry point masks a resolution escape exactly as the sync one does."""
+    schema = DjangoSchema(query=DummyQuery, extensions=[_RaisingResolutionFactory()])
+    result = await schema.execute("{ hello }")
+    _assert_masked_resolution(result)
+
+
+@pytest.mark.asyncio
+async def test_a_raising_extension_factory_is_one_masked_stream_frame() -> None:
+    """A stream setup escape becomes one masked frame, never a bare exception."""
+    schema = DjangoSchema(query=DummyQuery, extensions=[_RaisingResolutionFactory()])
+    frames = [frame async for frame in await schema.stream("{ hello }")]
+    assert len(frames) == 1
+    frame = frames[0]
+    assert isinstance(frame, ExecutionResult)
+    _assert_masked_resolution(frame)
+
+
+@pytest.mark.asyncio
+async def test_a_raising_extension_factory_is_one_masked_subscribe_frame() -> None:
+    """``subscribe`` rides ``stream``, so its setup escape is the same one frame."""
+
+    @strawberry.type
+    class _Subscription:
+        @strawberry.subscription
+        async def count(self) -> AsyncIterator[int]:
+            yield 1
+
+    schema = DjangoSchema(
+        query=DummyQuery,
+        subscription=_Subscription,
+        extensions=[_RaisingResolutionFactory()],
+    )
+    frames = [frame async for frame in await schema.subscribe("subscription { count }")]
+    assert len(frames) == 1
+    _assert_masked_resolution(frames[0])
+
+
+def test_a_factory_that_fails_only_at_runtime_is_masked_from_that_operation_on() -> None:
+    """A factory healthy at startup masks, rather than escapes, once it starts failing."""
+    schema = DjangoSchema(query=DummyQuery, extensions=[_FlakyResolutionFactory()])
+    first = schema.execute_sync("{ hello }")
+    assert first.data == {"hello": "world"}
+    assert not first.errors
+    _assert_masked_resolution(schema.execute_sync("{ hello }"))
+
+
+def test_resolution_failure_still_escapes_under_debug(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``DEBUG`` is the documented pass-through: development keeps the real exception."""
+    monkeypatch.setattr(django_settings, "DEBUG", True)
+    schema = DjangoSchema(query=DummyQuery, extensions=[_RaisingResolutionFactory()])
+    with pytest.raises(RuntimeError, match="resolution-secret"):
+        schema.execute_sync("{ hello }")
+
+
+def test_resolution_failure_still_escapes_when_the_policy_is_disabled() -> None:
+    """An opted-out deployment owns its masking, so the escape stays an escape."""
+    schema = DjangoSchema(
+        query=DummyQuery,
+        extensions=[_RaisingResolutionFactory()],
+        error_policy={"enabled": False},
+    )
+    with pytest.raises(RuntimeError, match="resolution-secret"):
+        schema.execute_sync("{ hello }")
+
+
+def test_a_deliberate_graphql_error_from_resolution_still_escapes() -> None:
+    """A ``GraphQLError`` is written for the client and travels unchanged."""
+
+    class _DeliberateFactory:
+        def __call__(self) -> SchemaExtension:
+            raise GraphQLError("written for the client")
+
+    schema = DjangoSchema(query=DummyQuery, extensions=[_DeliberateFactory()])
+    with pytest.raises(GraphQLError, match="written for the client"):
+        schema.execute_sync("{ hello }")
+
+
+@pytest.mark.asyncio
+async def test_cancellation_of_execute_is_not_masked_as_a_resolution_failure() -> None:
+    """A cancelled operation stays cancelled; the escape seam never answers it."""
+
+    @strawberry.type
+    class _ParkingQuery:
+        @strawberry.field
+        async def park(self) -> str:
+            await asyncio.Event().wait()
+            return "unreachable"  # pragma: no cover
+
+    schema = DjangoSchema(query=_ParkingQuery)
+    task = asyncio.create_task(schema.execute("{ park }"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 #: A root mutation field's execution path, for the windows that forward it upstream.

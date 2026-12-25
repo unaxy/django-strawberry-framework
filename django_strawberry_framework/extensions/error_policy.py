@@ -35,7 +35,7 @@ construction: a result the teardown already masked carries errors whose
 deliberate and leaves alone, so nothing is masked or logged twice. A streamed
 operation has no returned result: while masking is active, a plain exception
 that escapes the stream before its first frame becomes one frame built by
-``schema.py::DjangoSchema._masked_stream_escape`` through that same return seam,
+``schema.py::DjangoSchema._masked_escape`` through that same return seam,
 and any other exception that escapes a stream ends it with no error entry.
 
 One masking implementation, three places it is applied, and none of them

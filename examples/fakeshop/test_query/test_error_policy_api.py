@@ -368,6 +368,11 @@ def _hook_exception() -> RuntimeError:
     return RuntimeError(_SENSITIVE)
 
 
+def _failing_resolution_factory() -> SchemaExtension:
+    """Fail when an operation resolves the schema's extension entries."""
+    raise _hook_exception()
+
+
 #: What a hook raising a ``GraphQLError`` says. Deliberate, client-facing, and
 #: therefore the one hook failure that travels unchanged.
 _DELIBERATE_HOOK_MESSAGE = "This hook message was written for the client."
@@ -497,6 +502,10 @@ HOOK_OFF_MOUNTS = {"sync": "/ep-hook-off/", "async": "/ep-hook-off-async/"}
 #: The ``graphql-sse`` mounts of the failing consumer extension, policy on and off.
 STREAM_HOOK_MOUNT = "/ep-hook-sse/"
 STREAM_HOOK_OFF_MOUNT = "/ep-hook-sse-off/"
+
+#: Where the extension-resolution-failure mounts live, per view color, and the stream twin.
+RESOLUTION_MOUNTS = {"sync": "/ep-resolution/", "async": "/ep-resolution-async/"}
+RESOLUTION_STREAM_MOUNT = "/ep-resolution-sse/"
 
 
 @strawberry.type
@@ -750,6 +759,18 @@ urlpatterns = [
     ),
     path(HOOK_MOUNTS["sync"].lstrip("/"), _probe_view(extensions=[_HookFailure])),
     path(HOOK_MOUNTS["async"].lstrip("/"), _probe_async_view(extensions=[_HookFailure])),
+    path(
+        RESOLUTION_MOUNTS["sync"].lstrip("/"),
+        _probe_view(extensions=[_failing_resolution_factory]),
+    ),
+    path(
+        RESOLUTION_MOUNTS["async"].lstrip("/"),
+        _probe_async_view(extensions=[_failing_resolution_factory]),
+    ),
+    path(
+        RESOLUTION_STREAM_MOUNT.lstrip("/"),
+        _probe_stream_view(extensions=[_failing_resolution_factory]),
+    ),
     path(
         HOOK_OFF_MOUNTS["sync"].lstrip("/"),
         _probe_view(extensions=[_HookFailure], error_policy={"enabled": False}),
@@ -1554,6 +1575,68 @@ def test_an_exception_from_a_consumer_hook_is_masked_like_a_resolver_exception(
     assert _SENSITIVE not in body, body
     assert "tenant-42" not in body, body
     assert "RuntimeError" not in body, body
+
+
+#: The two transports for the extension-resolution rows.
+RESOLUTION_COLORS = ("sync", "async")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("color", RESOLUTION_COLORS, ids=RESOLUTION_COLORS)
+def test_an_extension_resolution_failure_is_masked_like_a_hook_failure(color: str) -> None:
+    """A factory failing at resolution is masked, not raised out of the view.
+
+    Strawberry resolves ``extensions=`` entries before its operation lifecycle
+    builds any result, so no hook ever runs: the schema answers the failure
+    itself, with the same one masked entry a hook failure carries.
+    """
+    body, payload = _hook_request(color, mount=RESOLUTION_MOUNTS[color])
+    _masked_error(payload)
+    assert payload["data"] is None, payload
+    assert _SENSITIVE not in body, body
+    assert "RuntimeError" not in body, body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("color", RESOLUTION_COLORS, ids=RESOLUTION_COLORS)
+def test_the_resolution_correlation_id_reaches_the_server_log(
+    caplog: pytest.LogCaptureFixture,
+    color: str,
+) -> None:
+    """One resolution failure is masked once and logged once, under one id."""
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    _, payload = _hook_request(color, mount=RESOLUTION_MOUNTS[color])
+    correlation_id = json_str(_masked_error(payload), "extensions", "correlationId")
+
+    records = _package_error_records(caplog)
+    assert len(records) == 1, caplog.records
+    record = records[0]
+    assert correlation_id in record.getMessage()
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], RuntimeError)
+    assert str(record.exc_info[1]) == _SENSITIVE
+    assert record.exc_info[2] is not None  # the traceback the operator needs
+
+
+@pytest.mark.django_db
+def test_a_resolution_failure_before_a_streamed_operations_first_frame_is_masked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stream setup resolves entries before ``_stream``; its failure is one frame."""
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    received = bytearray()
+    asyncio.run(drain_sse_stream(RESOLUTION_STREAM_MOUNT, "{ fine }", received))
+    body = received.decode()
+
+    assert _SENSITIVE not in body, body
+    payloads = sse_next_payloads(body)
+    assert len(payloads) == 1, body
+    payload = payloads[0]
+    assert payload["data"] is None, payload
+    correlation_id = json_str(_masked_error(payload), "extensions", "correlationId")
+    records = _package_error_records(caplog)
+    assert len(records) == 1, caplog.records
+    assert correlation_id in records[0].getMessage()
 
 
 @pytest.mark.django_db

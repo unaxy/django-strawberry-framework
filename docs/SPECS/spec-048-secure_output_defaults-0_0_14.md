@@ -933,7 +933,7 @@ its identity and correlation id.
 
 For streams, `extensions/operation_state.py::_ResumedStream` forwards `asend`, `athrow`
 and `aclose` to the source. With masking active, if a plain exception escapes while
-producing the first frame, `schema.py::DjangoSchema._masked_stream_escape` builds one
+producing the first frame, `schema.py::DjangoSchema._masked_escape` builds one
 `PreExecutionError` through `_masked_return`. This frame skips `on_stream_result`.
 An escaping `GraphQLError`, an exception after the first frame or an exception under
 a pass-through policy propagates to the caller and ends the stream without a new error

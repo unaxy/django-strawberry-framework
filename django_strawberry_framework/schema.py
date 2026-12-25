@@ -209,6 +209,25 @@ def _window_drained() -> None:
     """Do nothing: queued behind a window, it completes once the window has returned."""
 
 
+async def _single_frame(result: StrawberryExecutionResult) -> StreamResult:
+    """Yield ``result`` once: the one frame answering a stream setup failure."""
+    yield result
+
+
+class _ResolutionError(Exception):
+    """An ``extensions=`` entry failing as an operation resolves it.
+
+    Marked at resolution so the entry points answer exactly this failure while
+    failures building the extensions runner or binding its state keep
+    propagating, as ``extensions/operation_state.py`` pins them.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        """Hold ``error``, the consumer failure this mark answers for."""
+        super().__init__(str(error))
+        self.error: Exception = error
+
+
 class DjangoMutationExecutionContext(CompletionExecutionContext):
     """Generated-mutation execution context.
 
@@ -434,10 +453,15 @@ class DjangoSchema(strawberry.Schema):
     **Hook failures on ``execute`` and ``execute_sync``.** Strawberry builds the
     error result after the extension teardowns finish. :meth:`_masked_return`
     applies the same policy to that result and leaves already-masked errors
-    alone. A plain ``strawberry.Schema`` lacks this final check.
+    alone. A plain ``strawberry.Schema`` lacks this final check. An exception
+    escaping extension resolution - an ``extensions=`` factory or class entry
+    failing before Strawberry builds a result - is answered by
+    :meth:`_masked_escape` on the same terms, and a cancelled ``execute`` is
+    never answered that way: cancellation propagates as raised.
 
-    **Streams.** With masking active, :meth:`_masked_stream_escape` turns a
-    plain exception escaping before the first frame into one masked frame.
+    **Streams.** With masking active, :meth:`_masked_escape` turns a plain
+    exception escaping before the first frame into one masked frame, including
+    one escaping ``stream`` setup itself, before ``_stream`` is entered.
     Once a frame has been delivered, an escaping exception ends the stream
     without an additional error entry.
 
@@ -616,10 +640,21 @@ class DjangoSchema(strawberry.Schema):
         executor is driving this operation, the runner reads it out of this list, and
         ``get_extensions(sync=True)`` is ``execute_sync`` alone - that flag, not the
         ambient event loop, names the executor (``utils/execution_mode.py``).
+
+        A failure resolving a consumer entry is marked ``_ResolutionError``
+        here, so the entry points answer exactly it - Strawberry resolves
+        entries before its lifecycle builds a result - while failures building
+        the runner or binding its state keep propagating unmarked.
         """
+        try:
+            resolved = super().get_extensions(sync=sync)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            raise _ResolutionError(error) from error
         return [
             DjangoErrorPolicyExtension(),
-            *super().get_extensions(sync=sync),
+            *resolved,
             DjangoResourcePolicyExtension(),
             _OperationModeMarker(OperationMode.SYNC if sync else OperationMode.ASYNC),
         ]
@@ -668,16 +703,25 @@ class DjangoSchema(strawberry.Schema):
         has already unwound over an execution context whose ``result`` was still
         ``None``. No extension can reach that result, because none is still
         running when it is built - so the schema masks the value it hands back.
+        A resolution failure - an ``extensions=`` factory or class entry raising
+        before that lifecycle starts - builds no result for this seam to mask,
+        so :meth:`_masked_escape` answers it here instead.
         """
-        result = super().execute_sync(
-            query,
-            variable_values,
-            context_value,
-            root_value,
-            operation_name,
-            allowed_operation_types,
-            operation_extensions,
-        )
+        try:
+            result = super().execute_sync(
+                query,
+                variable_values,
+                context_value,
+                root_value,
+                operation_name,
+                allowed_operation_types,
+                operation_extensions,
+            )
+        except _ResolutionError as failure:
+            masked = self._masked_escape(failure.error)
+            if masked is None:
+                raise failure.error from None
+            return masked
         return self._masked_return(result)
 
     @override
@@ -700,17 +744,24 @@ class DjangoSchema(strawberry.Schema):
         nothing and the leak is identical. Streamed operations are not masked
         here: each frame ``Schema.stream`` yields is masked by the extension's
         ``on_stream_result``, and a frame for an exception that escapes the
-        stream is built by :meth:`_masked_stream_escape`.
+        stream is built by :meth:`_masked_escape`. A resolution failure is
+        answered as on :meth:`execute_sync`; cancellation never is.
         """
-        result = await super().execute(
-            query,
-            variable_values,
-            context_value,
-            root_value,
-            operation_name,
-            allowed_operation_types,
-            operation_extensions,
-        )
+        try:
+            result = await super().execute(
+                query,
+                variable_values,
+                context_value,
+                root_value,
+                operation_name,
+                allowed_operation_types,
+                operation_extensions,
+            )
+        except _ResolutionError as failure:
+            masked = self._masked_escape(failure.error)
+            if masked is None:
+                raise failure.error from None
+            return masked
         return self._masked_return(result)
 
     def _masked_return(self, result: StrawberryExecutionResult) -> StrawberryExecutionResult:
@@ -761,16 +812,54 @@ class DjangoSchema(strawberry.Schema):
             if isinstance(extensions_runner, DjangoExtensionsRunner)
             else contextlib.nullcontext
         )
-        return _ResumedStream(upstream, resume, self._masked_stream_escape)
+        return _ResumedStream(upstream, resume, self._masked_escape)
 
-    def _masked_stream_escape(self, error: Exception) -> StrawberryExecutionResult | None:
-        """Return the frame for ``error`` escaping a stream before its first frame, or ``None``.
+    @override
+    async def stream(
+        self,
+        query: str | None,
+        variable_values: dict[str, object] | None = None,
+        context_value: object = None,
+        root_value: object = None,
+        operation_name: str | None = None,
+        operation_extensions: dict[str, object] | None = None,
+        allowed_operation_types: Iterable[OperationType] | None = None,
+    ) -> StreamResult:
+        """Stream the operation, answering a setup failure with one masked frame.
+
+        Upstream resolves the extension entries before ``_stream`` is entered,
+        so a factory or class entry failing there escapes before any frame
+        exists. While masking is active that failure becomes the one masked
+        frame :meth:`_masked_escape` builds; a ``GraphQLError``, a pass-through
+        policy and cancellation propagate as raised. ``subscribe`` comes
+        through here, so one override covers both.
+        """
+        try:
+            return await super().stream(
+                query=query,
+                variable_values=variable_values,
+                context_value=context_value,
+                root_value=root_value,
+                operation_name=operation_name,
+                operation_extensions=operation_extensions,
+                allowed_operation_types=allowed_operation_types,
+            )
+        except _ResolutionError as failure:
+            masked = self._masked_escape(failure.error)
+            if masked is None:
+                raise failure.error from None
+            return _single_frame(masked)
+
+    def _masked_escape(self, error: Exception) -> StrawberryExecutionResult | None:
+        """Return the masked result for ``error`` escaping before any result exists, or ``None``.
 
         While masking is active, a plain exception becomes one masked pre-execution
-        frame, the shape :meth:`execute` returns for an exception escaping a hook.
+        result, the shape :meth:`execute` returns for an exception escaping a hook.
         ``None`` - the exception propagates as raised - for a ``GraphQLError`` and
-        under a pass-through policy, where a converted frame would carry the
-        exception's own message.
+        under a pass-through policy, where a converted result would carry the
+        exception's own message. Cancellation is never answered here: resolution
+        marking refuses to wrap it, and the entry points answer only marked
+        failures.
         """
         if isinstance(error, GraphQLError) or not masking_is_active(self._error_policy):
             return None
