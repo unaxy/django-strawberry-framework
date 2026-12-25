@@ -258,6 +258,93 @@ def test_modelserializer_non_model_meta_model_raises_at_class_creation() -> None
                 operation = "create"
 
 
+def _abstract_and_concrete_things() -> tuple[type[models.Model], type[models.Model]]:
+    """An abstract model and its concrete subclass for the abstract-model gate."""
+
+    class AbstractThing(models.Model):
+        name: _Char = models.CharField(max_length=10)
+
+        class Meta:
+            app_label = "test_rest_framework_sets_abstract"
+            abstract = True
+
+    class ConcreteThing(AbstractThing):
+        """Concrete subclass: no ``Meta`` of its own, so ``abstract`` is not inherited."""
+
+    return AbstractThing, ConcreteThing
+
+
+def _serializer_over(model_cls: type[models.Model]) -> type[ModelSerializerBase[models.Model]]:
+    """A ``ModelSerializer`` over ``model_cls`` declaring only ``name``."""
+
+    class ThingSer(ModelSerializerBase[model_cls]):
+        class Meta:
+            model = model_cls
+            fields = ("name",)
+
+    return ThingSer
+
+
+def test_modelserializer_over_abstract_model_raises_at_class_creation() -> None:
+    """An abstract ``Meta.model`` is a typed refusal, never DRF's raw ``ValueError``.
+
+    DRF's ``ModelSerializer.get_fields()`` raises ``ValueError`` for an abstract
+    model during schema discovery; the concrete-model gate runs before discovery
+    so the declaration fails as ``ConfigurationError`` at class creation.
+    """
+    abstract_model, _concrete_model = _abstract_and_concrete_things()
+
+    with pytest.raises(ConfigurationError, match=r"Meta\.model AbstractThing is abstract"):
+
+        @definition_raises
+        class CreateThing(SerializerMutation):
+            class Meta:
+                serializer_class = _serializer_over(abstract_model)
+                operation = "create"
+
+
+def test_concrete_subclass_of_abstract_model_is_accepted() -> None:
+    """A concrete subclass of an abstract model satisfies the concrete-model gate."""
+    _abstract_model, concrete_model = _abstract_and_concrete_things()
+
+    class CreateThing(SerializerMutation):
+        class Meta:
+            serializer_class = _serializer_over(concrete_model)
+            operation = "create"
+
+    assert CreateThing._mutation_meta.model is concrete_model
+
+
+def test_nested_serializer_over_abstract_model_raises_at_class_creation() -> None:
+    """An opted-in nested serializer over an abstract model is refused at class creation.
+
+    The nested level is checked before its ``.fields`` are read, so DRF's raw
+    abstract-model ``ValueError`` never escapes the ownership walk either.
+    """
+    abstract_model, _concrete_model = _abstract_and_concrete_things()
+    child_cls = _serializer_over(abstract_model)
+
+    class RootSer(ModelSerializerBase[product_models.Item]):
+        child = child_cls()
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "child")
+
+        @override
+        def create(self, validated_data: dict[str, object]) -> NoReturn:
+            raise AssertionError("the abstract-model check reads no override; nothing calls it")
+
+    with pytest.raises(ConfigurationError, match="nested serializer path 'child'"):
+
+        @definition_raises
+        class CreateThing(SerializerMutation):
+            class Meta:
+                serializer_class = RootSer
+                operation = "create"
+                nested_fields = {"child": NestedSerializerConfig()}
+
+
 def test_serializer_class_accepted_as_known_key() -> None:
     """A valid declaration stores its serializer class, model, and operation in the snapshot."""
     serializer_cls = _item_serializer()
@@ -982,6 +1069,44 @@ def test_meta_injected_field_still_in_input_raises_at_class_creation() -> None:
                 operation = "create"
                 injected_fields = ("name",)  # `name` is NOT narrowed out of the input
                 permission_classes = []
+
+
+@pytest.mark.parametrize("with_opt_in", [False, True], ids=["without-opt-in", "with-opt-in"])
+def test_injected_nested_serializer_field_raises_at_class_creation(*, with_opt_in: bool) -> None:
+    """A nested serializer field in ``Meta.injected_fields`` is refused at class creation.
+
+    The bind resolves injected specs through the flat field converter, which
+    refuses nested fields, so an injected nested field could never materialize
+    (and the converter's remedy would name the ``Meta.nested_fields`` opt-in the
+    declaration may already carry). The refusal lands at class creation naming
+    the injected slot, with or without the opt-in declared.
+    """
+
+    class ChildSer(serializers.Serializer[object]):
+        name = serializers.CharField()
+
+    class RootSer(ModelSerializerBase[product_models.Item]):
+        child = ChildSer()
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "child")
+
+        @override
+        def create(self, validated_data: dict[str, object]) -> NoReturn:
+            raise AssertionError("the injected-fields check reads no override; nothing calls it")
+
+    meta_ns: dict[str, object] = {
+        "serializer_class": RootSer,
+        "operation": "create",
+        "fields": ("name",),
+        "injected_fields": ("child",),
+    }
+    if with_opt_in:
+        meta_ns["nested_fields"] = {"child": NestedSerializerConfig()}
+    meta = type("Meta", (), meta_ns)
+    with pytest.raises(ConfigurationError, match="cannot accept injected data"):
+        _ = type("CreateThing", (SerializerMutation,), {"Meta": meta})
 
 
 def _profile_serializer(*names: str) -> type[ModelSerializerBase[library_models.PatronProfile]]:
