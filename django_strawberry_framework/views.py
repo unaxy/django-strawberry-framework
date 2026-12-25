@@ -1132,10 +1132,10 @@ def _evaluate_request_user(user: object) -> None:
     Reading ``is_authenticated`` - the attribute every Django user, anonymous
     included, defines - evaluates the proxy in place rather than replacing it with
     ``await request.auser()``: ``request.user`` keeps its identity, and the separate
-    cache behind ``request.auser`` stays unprimed. That matters on Django 5.2, whose
-    synchronous ``login`` replaces ``request.user`` but not ``request.auser``: a
-    primed cache would keep answering the pre-login anonymous actor for the rest of
-    the request. An exception from the evaluation itself (a session or user store
+    cache behind ``request.auser`` stays unprimed. That matters before Django 6.1, whose
+    synchronous ``login`` replaces ``request.user`` but not ``request.auser``: after a
+    project's own call of it, a primed cache would keep answering the pre-login actor for
+    the rest of the request. An exception from the evaluation itself (a session or user store
     outage) propagates.
     """
     _ = getattr(user, "is_authenticated", None)

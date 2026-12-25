@@ -2018,7 +2018,9 @@ def _signed_in_request(store: SessionBase) -> HttpRequest:
 async def test_a_failed_login_leaves_both_accessors_on_one_actor_object() -> None:
     """``request.user`` and ``request.auser()`` answer one object, which no response shows.
 
-    That both are anonymous once a login or logout fails is live in
+    What the two answer after a login or logout is live in
+    ``test_auth_api.py::test_both_actor_accessors_answer_the_actor_a_mutation_leaves``, and
+    that both are anonymous once one fails in
     ``test_auth_api.py::test_async_session_delete_failure_leaves_both_actor_accessors_anonymous``.
     """
     await _acreate_users(1)
@@ -2032,7 +2034,7 @@ async def test_a_failed_login_leaves_both_accessors_on_one_actor_object() -> Non
 
 @pytest.mark.django_db
 def test_failed_login_adds_no_async_accessor_to_a_request_without_one() -> None:
-    """A request no authentication middleware prepared gets ``user`` alone."""
+    """A request with ``user`` alone, as a test builds it, keeps ``user`` alone."""
     create_users(1)
     schema = _login_logout_schema()
     request = _request_with_store(_ExplicitSaveRaises())
@@ -2040,6 +2042,23 @@ def test_failed_login_adds_no_async_accessor_to_a_request_without_one() -> None:
     assert res.errors is not None
     assert isinstance(request.user, AnonymousUser)
     assert not hasattr(request, "auser")
+
+
+@pytest.mark.django_db
+def test_login_and_logout_add_no_accessor_to_a_request_without_one() -> None:
+    """A request no authentication middleware prepared gets neither accessor, as in Django."""
+    create_users(1)
+    schema = _login_logout_schema()
+    request = _request_with_store(DBSessionStore())
+    del request.user
+    login_res = _login_exec(schema, request)
+    assert login_res.errors is None
+    assert SESSION_KEY in request.session
+    assert not {"user", "auser"} & vars(request).keys()
+    logout_res = schema.execute_sync(_LOGOUT_Q, context_value=request)
+    assert logout_res.errors is None
+    assert SESSION_KEY not in request.session
+    assert not {"user", "auser"} & vars(request).keys()
 
 
 # --- WebSocket login rejection (before authenticate) --------------------------

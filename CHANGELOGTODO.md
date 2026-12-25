@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 286 to do.
+Progress: 0 done, 287 to do.
 
 ## From dry-0_0_15_3
 
@@ -1510,6 +1510,9 @@ Progress: 0 done, 286 to do.
   related queryset read after the prefetch could follow another request's database. With one database, a relation's
   ordered or filtered connection selected beside its list could fail with "changed database routing intent" on a
   threaded server. Each request now runs its own copy of those prefetches
+- [ ] 1205. CHANGELOG entry: on Django 5.2 and 6.0, `request.auser()` kept answering the previous user after a
+  successful `login` or `logout` mutation when it had been awaited earlier in the request, so an async `get_queryset`
+  could filter `login`'s own payload by the wrong user. Both accessors now answer the new actor
 
 <!-- LINK DEFINITIONS -->
 

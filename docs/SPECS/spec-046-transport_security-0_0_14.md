@@ -916,9 +916,10 @@ the actor before its first `await`, runs on the event loop, where that read rais
 proxy once, through `django_strawberry_framework/views.py::_evaluate_request_user` in one
 asgiref `sync_to_async` worker, after the
 body boundary and before CSRF and execution. It evaluates the proxy in place, by reading
-`is_authenticated`, rather than assigning `await request.auser()`: Django 5.2's synchronous
-`login` replaces `request.user` but not `request.auser`, so a primed `auser` cache would keep
-answering the pre-login actor for the rest of a request that ran `login`. A request without
+`is_authenticated`, rather than assigning `await request.auser()`: before Django 6.1 the
+synchronous `login` replaces `request.user` but not `request.auser`, so a primed `auser` cache
+would keep answering the pre-login actor for the rest of a request in which a project called
+it (the package's own `login` field sets both, [`spec-040`][spec-040] Decision 11). A request without
 `AuthenticationMiddleware` has no `user` and skips the worker; a failure inside the evaluation
 (a session or user store outage) propagates. The sync view needs no counterpart, because its
 resolvers already run in a sync context.

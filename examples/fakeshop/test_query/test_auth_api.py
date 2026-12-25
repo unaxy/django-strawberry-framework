@@ -11,10 +11,11 @@ permission-gate coverage lives in ``tests/auth/`` on isolated throwaway schemas
 (the documented placement exception for genuinely-unreachable-live behavior).
 Async colour of login/register uses a ``/graphql-async/`` mount in this module,
 and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
-request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount
-reports, as response headers, the actor ``request.user`` and ``request.auser()``
-answer once the operation is over, and ``/graphql-actor/`` its sync twin reports
-``request.user``. ``SESSION_ENGINE`` naming this module serves its
+request itself (or ``{"request": request}``). A ``/graphql-async-actor/`` mount and
+its sync twin ``/graphql-actor/`` await ``request.auser()`` before the operation and
+report, as response headers, the actor ``request.user`` and ``request.auser()`` answer
+once it is over; ``OwnAsyncAccessorMiddleware`` gives the request a project's own
+``auser``. ``SESSION_ENGINE`` naming this module serves its
 ``SessionStore``, whose ``delete`` raises.
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
@@ -40,7 +41,7 @@ import pytest
 import strawberry
 from apps.accounts import schema as accounts_schema
 from apps.products.services import TEST_USER_PASSWORD, create_users
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from config import schema as config_schema
 from django.contrib.auth import BACKEND_SESSION_KEY, SESSION_KEY
 from django.contrib.auth import signals as auth_signals
@@ -70,6 +71,7 @@ from graphql_client import (
 )
 from graphql_client import assert_graphql_success as _graphql_data
 from graphql_client import post_graphql as _post_graphql
+from strategy_schemas import make_django_type
 from strawberry import relay
 from typing_extensions import TypedDict, Unpack, override
 
@@ -1297,10 +1299,15 @@ def test_login_and_logout_face_djangos_real_csrf_check() -> None:
     assert accepted_logout.json()["data"]["logout"]["ok"] is True
 
 
-_CURRENT: dict[str, object | None] = {"schema": None}
+_CURRENT: dict[str, DjangoSchema | None] = {"schema": None}
 
 
 _async_shipped_graphql_view = async_schema_view(lambda: config_schema.schema)
+
+
+def _holder_or_shipped_schema() -> strawberry.Schema:
+    """The holder schema a test set, else the shipped one."""
+    return _CURRENT["schema"] or config_schema.schema
 
 
 class _RequestContextView(AsyncDjangoGraphQLView[object, object]):
@@ -1322,13 +1329,13 @@ async def _request_context_graphql_view(request: HttpRequest) -> HttpResponseBas
 
 @wraps(_async_shipped_graphql_view)
 async def _actor_reporting_graphql_view(request: HttpRequest) -> HttpResponseBase:
-    """The shipped async view inside project code that reads the actor around it.
+    """The async view inside project code that reads the actor around it.
 
     ``request.auser()`` is awaited before the operation, so its per-request cache holds
     the caller, and both accessors' answers after the operation go out as headers.
     """
     await request.auser()
-    response = await _async_shipped_graphql_view(request)
+    response = await async_schema_view(_holder_or_shipped_schema)(request)
     response["X-User"] = request.user.get_username()
     response["X-Async-User"] = (await request.auser()).get_username()
     return response
@@ -1343,10 +1350,11 @@ def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
 
 @wraps(DjangoGraphQLView.as_view())
 def _sync_actor_reporting_graphql_view(request: HttpRequest) -> HttpResponseBase:
-    """The shipped sync view inside project code that reads ``request.user`` around it."""
-    assert request.user.is_authenticated
+    """The sync twin of ``_actor_reporting_graphql_view``, over the shipped schema."""
+    async_to_sync(request.auser)()
     response = DjangoGraphQLView.as_view(schema=config_schema.schema)(request)
     response["X-User"] = request.user.get_username()
+    response["X-Async-User"] = async_to_sync(request.auser)().get_username()
     return response
 
 
@@ -1592,12 +1600,21 @@ async def test_async_request_context_logs_in_and_out_on_the_django_session(
     assert json_at(logout_payload, "data", "logout") == {"ok": True, "errors": []}
 
 
+#: The variables of every document the actor-reporting mounts serve; a server ignores the
+#: ones a document does not declare.
+_ACTOR_VARIABLES = {
+    "u": "staff_1",
+    "p": TEST_USER_PASSWORD,
+    "d": {"username": "actor_reg", "email": "actor@example.com", "password": _STRONG_PASSWORD},
+}
+
+
 async def _actors_after(query: str, client: AsyncClient) -> tuple[JSONObject, str, str]:
     """POST ``query`` to the actor-reporting mount: payload, ``user`` name, ``auser()`` name."""
     with override_settings(ROOT_URLCONF=__name__):
         result = await AsyncTestClient(client=client).query(
             query,
-            variables={"u": "staff_1", "p": TEST_USER_PASSWORD} if query == _LOGIN else None,
+            variables=_ACTOR_VARIABLES,
             assert_no_errors=False,
             url="/graphql-async-actor/",
         )
@@ -1723,19 +1740,219 @@ def test_logout_session_delete_failure_is_an_error_and_leaves_the_request_anonym
         response = _post_graphql(_LOGOUT, client=client, url="/graphql-actor/")
 
     assert response_json(response) == _refused(_LOGOUT, "logout", "session delete failed")
-    assert response["X-User"] == ""
+    assert (response["X-User"], response["X-Async-User"]) == ("", "")
     assert Session.objects.filter(session_key=key).exists()
 
 
+_LOGIN_FIELD = "login(username: $u, password: $p){ node{ username } }"
+
+#: Documents that move the actor or leave it: the signed-in caller, the document, and the
+#: actor of the rest of the request. Django 6.1's own ``login`` / ``logout`` move both
+#: accessors, so a success there passes without the package's own setting: these rows and the
+#: three tests below them guard it before 6.1 alone, but for the logout receiver's row.
+_ACTOR_MOVES = pytest.mark.parametrize(
+    ("caller", "query", "actor"),
+    [
+        pytest.param(None, _LOGIN, "staff_1", id="login-from-anonymous"),
+        pytest.param("regular_1", _LOGIN, "staff_1", id="login-over-another-user"),
+        pytest.param("staff_1", _LOGIN, "staff_1", id="login-over-the-same-user"),
+        pytest.param("regular_1", _LOGOUT, "", id="logout"),
+        pytest.param(None, _LOGOUT, "", id="logout-anonymous"),
+        pytest.param(
+            "regular_1",
+            f"mutation($u: String!, $p: String!){{ logout{{ ok }} {_LOGIN_FIELD} }}",
+            "staff_1",
+            id="logout-then-login",
+        ),
+        pytest.param(
+            "regular_1",
+            f"mutation($u: String!, $p: String!){{ {_LOGIN_FIELD} logout{{ ok }} }}",
+            "",
+            id="login-then-logout",
+        ),
+        pytest.param("regular_1", _REGISTER, "regular_1", id="register"),
+    ],
+)
+
+
+def _force_login(client: Client | AsyncClient, caller: str | None) -> None:
+    """Sign the seeded ``caller`` in on ``client``; ``None`` leaves it anonymous."""
+    if caller is not None:
+        client.force_login(User.objects.get(username=caller))
+
+
+@pytest.mark.django_db
+@_ACTOR_MOVES
+def test_both_actor_accessors_answer_the_actor_a_mutation_leaves(
+    caller: str | None,
+    query: str,
+    actor: str,
+) -> None:
+    """``request.user`` and ``request.auser()`` answer one actor after each auth mutation."""
+    create_users(1)
+    client = Client()
+    _force_login(client, caller)
+    with override_settings(ROOT_URLCONF=__name__):
+        response = _post_graphql(
+            query,
+            client=client,
+            variables=_ACTOR_VARIABLES,
+            url="/graphql-actor/",
+        )
+    payload = response_json(response)
+    assert "errors" not in payload, payload
+    assert (response["X-User"], response["X-Async-User"]) == (actor, actor)
+
+
 @pytest.mark.django_db(transaction=True)
-async def test_async_login_success_leaves_both_actor_accessors_on_the_user() -> None:
-    """A signed-in caller logging in again is still the actor of the rest of the request."""
+@_ACTOR_MOVES
+async def test_async_both_actor_accessors_answer_the_actor_a_mutation_leaves(
+    caller: str | None,
+    query: str,
+    actor: str,
+) -> None:
+    """The async view's twin of the row above."""
     await sync_to_async(create_users)(1)
     client = AsyncClient()
-    await client.aforce_login(await User.objects.aget(username="staff_1"))
-    payload, user, async_user = await _actors_after(_LOGIN, client)
+    await sync_to_async(_force_login)(client, caller)
+    payload, user, async_user = await _actors_after(query, client)
     assert "errors" not in payload, payload
-    assert (user, async_user) == ("staff_1", "staff_1")
+    assert (user, async_user) == (actor, actor)
+
+
+class OwnAsyncAccessorMiddleware:
+    """Gives the request a project's own ``auser``, whose answer never changes.
+
+    Named as a settings string (``test_query/`` is on ``pythonpath``), after Django's own.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]) -> None:
+        """Keep the next handler in the chain."""
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        async def auser() -> User:
+            return User(username="own-accessor")
+
+        request.auser = auser
+        return self.get_response(request)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("query", "actor"),
+    [
+        pytest.param(_LOGIN, "staff_1", id="login"),
+        pytest.param(_LOGOUT, "", id="logout"),
+        pytest.param(_REGISTER, "own-accessor", id="register"),
+    ],
+)
+async def test_async_login_and_logout_replace_a_projects_own_async_accessor(
+    query: str,
+    actor: str,
+) -> None:
+    """A login or logout replaces whichever ``auser`` the request has, as Django 6.1 does."""
+    await sync_to_async(create_users)(1)
+    with override_settings(
+        MIDDLEWARE=[*middleware(), "test_auth_api.OwnAsyncAccessorMiddleware"],
+    ):
+        payload, _user, async_user = await _actors_after(query, AsyncClient())
+    assert "errors" not in payload, payload
+    assert async_user == actor
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("query", "signal", "actor"),
+    [
+        pytest.param(_LOGIN, auth_signals.user_logged_in, "staff_1", id="login"),
+        pytest.param(_LOGOUT, auth_signals.user_logged_out, "regular_1", id="logout"),
+    ],
+)
+async def test_an_auth_signal_receiver_reads_one_actor_from_both_accessors(
+    query: str,
+    signal: Signal,
+    actor: str,
+) -> None:
+    """A login's receiver reads who logged in from either accessor, a logout's who logged out."""
+    await sync_to_async(create_users)(1)
+    client = AsyncClient()
+    await sync_to_async(_force_login)(client, "regular_1")
+    seen: list[tuple[str, str]] = []
+
+    async def _read(*, request: HttpRequest, **_kwargs: object) -> None:
+        seen.append((request.user.get_username(), (await request.auser()).get_username()))
+
+    signal.connect(_read)
+    try:
+        payload, _user, _async_user = await _actors_after(query, client)
+    finally:
+        signal.disconnect(_read)
+    assert "errors" not in payload, payload
+    assert seen == [(actor, actor)]
+
+
+async def _groups_of_the_async_actor(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Group],
+    info: strawberry.Info[object, object],
+    **_kwargs: object,
+) -> QuerySet[Group]:
+    """A visibility hook showing the groups of whoever ``request.auser()`` answers."""
+    request = read_attr(info.context, "request")
+    assert isinstance(request, HttpRequest)
+    viewer = await request.auser()
+    return queryset.filter(user__username=viewer.get_username())
+
+
+def _viewer_groups_schema() -> DjangoSchema:
+    """Throwaway login schema whose user type lists its groups through that hook.
+
+    Shipped ``UserType`` has no relation field, so no shipped login payload runs a hook.
+    """
+    registry.clear()
+    make_django_type(
+        "ViewerGroup",
+        Group,
+        ("name",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_groups_of_the_async_actor)},
+    )
+    make_django_type("ViewerUser", User, ("username", "groups"), node=False)
+
+    @strawberry.type
+    class Query:
+        me = current_user()
+
+    @strawberry.type
+    class Mutation:
+        login = login_mutation()
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, mutation=Mutation, error_policy={"enabled": False})
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("caller", [None, "regular_1"], ids=["anonymous", "another-user"])
+async def test_a_login_payloads_async_visibility_hook_reads_the_new_actor(
+    caller: str | None,
+) -> None:
+    """``request.auser()`` awaited by a hook under ``login``'s payload is who just logged in."""
+    await sync_to_async(_seed_staff_in_group)()
+    client = AsyncClient()
+    await sync_to_async(_force_login)(client, caller)
+    _CURRENT["schema"] = await sync_to_async(_viewer_groups_schema)()
+    try:
+        payload, _user, _async_user = await _actors_after(
+            "mutation($u: String!, $p: String!){ login(username: $u, password: $p){ "
+            "result{ username groups{ name } } } }",
+            client,
+        )
+    finally:
+        _CURRENT["schema"] = None
+    assert payload == {
+        "data": {"login": {"result": {"username": "staff_1", "groups": [{"name": "g1"}]}}},
+    }
 
 
 @pytest.mark.django_db(transaction=True)

@@ -598,18 +598,19 @@ def _login_authenticate(
     return request, transport, session, payload_cls, slot, user
 
 
-def _anonymize_django_request(request: HttpRequest) -> None:
-    """Make ``request.user`` and ``request.auser()`` answer one ``AnonymousUser``.
+def _set_request_actor(request: HttpRequest, actor: _User | AnonymousUser) -> None:
+    """Make ``request.user`` and ``request.auser()`` answer ``actor``.
 
     ``AuthenticationMiddleware`` installs the two accessors with separate caches, and
-    Django's own ``login`` may already have replaced both, so a failed login or logout
-    resets both. A request without ``auser`` (no such middleware) gets ``user`` alone.
+    before Django 6.1 the synchronous ``login`` / ``logout`` replace ``request.user``
+    alone; from 6.1 on only a failure needs this. An accessor the request does not have is
+    not added. Adapted from Django 6.1's ``auth._set_auth_user`` (BSD; LICENSE.django).
     """
-    actor = AnonymousUser()
-    request.user = actor
+    if hasattr(request, "user"):
+        request.user = actor
     if hasattr(request, "auser"):
 
-        async def auser() -> AnonymousUser:
+        async def auser() -> _User | AnonymousUser:
             return actor
 
         request.auser = auser
@@ -622,7 +623,8 @@ def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
     anonymous->auth, ``flush`` for a different / hash-mismatched user), selects the
     backend from ``user.backend`` (never a framework second lookup), writes the auth
     keys, assigns ``request.user``, rotates CSRF, and fires ``user_logged_in`` (which
-    updates ``user.last_login``). The explicit ``request.session.save()`` then makes
+    updates ``user.last_login``); both actor accessors are set before it, so a receiver
+    reads the new actor from either. The explicit ``request.session.save()`` then makes
     a store failure a GraphQL execution error BEFORE any success payload; the
     ``modified`` flag is deliberately left set so ``SessionMiddleware`` still saves
     and emits the rotated cookie (clearing it would suppress the cookie transition
@@ -640,11 +642,12 @@ def _django_http_login_establish(request: HttpRequest, user: _User) -> None:
     holds no asyncio lock - the lock is Channels-scope-only.
     """
     try:
+        _set_request_actor(request, user)
         auth.login(request, user)
         request.session.save()
     except BaseException as primary:  # incl. asyncio.CancelledError: compensate + re-raise
         try:
-            _anonymize_django_request(request)
+            _set_request_actor(request, AnonymousUser())
             request.session.flush()
         except Exception:  # noqa: BLE001 - cleanup failure must not mask the primary
             raise primary  # noqa: B904 - cleanup failure chains via __context__ (PEP 3134)
@@ -919,17 +922,17 @@ def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, o
         # Django's native ``logout`` fires ``user_logged_out``, then ``request.session.flush()``
         # (``clear()`` + ``delete()``: the durable invalidation, no resolver-side save), then
         # assigns ``request.user = AnonymousUser()``; it runs unconditionally, including for an
-        # anonymous request carrying residual session data. On ANY failure (a raising
-        # ``user_logged_out`` receiver before flush, a store outage during ``flush`` /
-        # ``delete``) the local actor is made anonymous and the error propagates - never a
-        # false ``{ok: true}``. No asyncio lock: the scope lock is Channels-scope-only.
+        # anonymous request carrying residual session data. Both actor accessors are made
+        # anonymous after it, on success and on ANY failure (a raising ``user_logged_out``
+        # receiver before flush, a store outage during ``flush`` / ``delete``), and an error
+        # propagates - never a false ``{ok: true}``. No asyncio lock: the scope lock is
+        # Channels-scope-only.
         http_request = require_instance(request, HttpRequest)
         _ok, payload = _logout_observation(http_request, payload_cls)
         try:
             auth.logout(http_request)
-        except BaseException:  # incl. asyncio.CancelledError: anonymize, then re-raise
-            _anonymize_django_request(http_request)
-            raise
+        finally:
+            _set_request_actor(http_request, AnonymousUser())
         return payload
 
     channels_request = require_instance(request, ChannelsRequestAdapter)
@@ -1399,18 +1402,13 @@ def bind_auth_mutations() -> None:
                 "surface has a user type to return.",
             )
 
-    login_holder = by_surface.get("login")
-    if login_holder is not None:
-        login_holder._primary_type = primary
-        payload_cls = build_payload_type("Login", object_type=primary)
-        materialize_mutation_input_class(payload_cls.__name__, payload_cls)
-        login_holder._payload_type_name = payload_cls.__name__
-
-    logout_holder = by_surface.get("logout")
-    if logout_holder is not None:
-        payload_cls = build_payload_type("Logout", object_type=None)
-        materialize_mutation_input_class(payload_cls.__name__, payload_cls)
-        logout_holder._payload_type_name = payload_cls.__name__
+    for surface, name, object_type in (("login", "Login", primary), ("logout", "Logout", None)):
+        holder = by_surface.get(surface)
+        if holder is not None:
+            holder._primary_type = object_type
+            payload_cls = build_payload_type(name, object_type=object_type)
+            materialize_mutation_input_class(payload_cls.__name__, payload_cls)
+            holder._payload_type_name = payload_cls.__name__
 
     current_user_holder = by_surface.get("current_user")
     if current_user_holder is not None:

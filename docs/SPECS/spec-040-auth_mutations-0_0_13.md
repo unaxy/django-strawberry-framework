@@ -470,8 +470,11 @@ bind that materializes the auth payloads.
   token surface has no upstream analog in either reference package and belongs to
   [`BACKLOG.md`][backlog] if ever.
 - **Password-change / password-reset mutations.** No upstream analog in
-  `strawberry_django/auth/` (or graphene-django); a consumer composes
-  them from [`DjangoMutation`][glossary-djangomutation].
+  `strawberry_django/auth/` (or graphene-django); a consumer composes a password change
+  from a [`SerializerMutation`][glossary-serializermutation] whose serializer calls
+  `set_password` and then Django's `update_session_auth_hash(request, user)`, which keeps the
+  caller signed in. A [`DjangoMutation`][glossary-djangomutation] over the user model stores
+  the `password` it is sent, unhashed.
 - **A package-provided `UserType`.** The consumer declares their own
   [`DjangoType`][glossary-djangotype] over `get_user_model()` (their field
   selection, their visibility hook); the package resolves it through the registry
@@ -1708,8 +1711,7 @@ failure is an execution error **before** the success payload, leaving `modified`
 `SessionMiddleware` still emits the rotated cookie; Channels' `login` does not persist
 the keys it writes, so an explicit `await session.asave()` is the durability step there;
 and Channels' `logout` flushes durably on its own, so no save is added to it. Every
-post-authentication failure is fail-closed on both paths — the actor is made anonymous
-(on Django HTTP `request.user` and `request.auser()` answer the same anonymous object),
+post-authentication failure is fail-closed on both paths — the actor is made anonymous,
 partially established durable state is flushed, and the original error is re-raised with
 an ordinary cleanup failure chained through `__context__` (a cancellation or process-level
 exception raised by the cleanup propagates itself, with the original error as its
@@ -1717,6 +1719,14 @@ exception raised by the cleanup propagates itself, with the original error as it
 clean-state claim the teardown did not reach. A `logout` teardown failure makes the local
 actor anonymous where possible and propagates — never `{ok: true}`; a failure before the
 flush (a raising `user_logged_out` receiver) leaves the durable session intact.
+
+On Django HTTP `request.user` and `request.auser()` answer one actor for the rest of the
+request, after a success as after a failure. `AuthenticationMiddleware` gives the two
+separate caches, and before Django 6.1 the synchronous `login` / `logout` replace
+`request.user` alone, so `auth/mutations.py::_set_request_actor` sets both, adding neither
+to a request that lacks it. `login` sets them before Django's call, so a `user_logged_in`
+receiver reads the new actor from either, as does code the session rotation runs; `logout`
+sets them after it, so a `user_logged_out` receiver still reads who logged out.
 
 **One lock, and it is scope-owned.** Same-scope Channels session mutation, persistence
 and compensation are serialized under a single per-scope `asyncio.Lock` stored on the
@@ -2152,6 +2162,11 @@ auth test hand-rolls a `User` outside the seed helper.
   `user_logged_in` receiver leaves the caller anonymous with no session; a raising
   `user_logged_out` receiver is an error that keeps the durable session, and after either one
   `request.user` and `request.auser()` are both anonymous for the rest of the request;
+- the two accessors after a success, `request.auser()` awaited before the operation, over the
+  sync and the async view: `login` (anonymous, over another user, over the same user),
+  `logout`, both in one document in either order, and `register`, which moves neither; a
+  consumer's own `request.auser` replaced; what each signal's receiver reads; and `login`'s
+  payload under an `async def get_queryset` that awaits `request.auser()`;
 - the post-login `last_login` on the payload object (sync and async), behind the
   default-off `FAKESHOP_TEST_USER_LAST_LOGIN` flag that otherwise keeps `UserType`
   at its identity trio;

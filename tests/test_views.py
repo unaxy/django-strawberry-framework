@@ -407,8 +407,8 @@ async def test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_ause
     view's own evaluation: without it ``load_actor`` never runs. The thread
     identity pins that the session and user lookup leaves the event loop, and the
     untouched ``auser`` pins that the view evaluates the proxy in place instead of
-    priming ``request.auser``'s cache, which Django 5.2's synchronous ``login``
-    does not refresh.
+    priming ``request.auser``'s cache, which the synchronous ``login`` before
+    Django 6.1 does not refresh.
     """
     loop_thread = threading.get_ident()
     evaluating_threads: list[int] = []
