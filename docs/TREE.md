@@ -563,7 +563,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_registry.py              # TypeRegistry and finalization tests for lookups, primaries, lifecycle callbacks, retries, and reset.
 ├── test_relation_fixtures.py     # The composite relation fixture drops its unmanaged tables after use.
 ├── test_relay_connection.py      # Relation-connection construction, registry lifecycle and private window-state tests.
-├── test_relay_node_field.py      # Package Relay refetch construction, identity, cache and exception-class contracts.
+├── test_relay_node_field.py      # Package Relay refetch construction, identity, write-decode and exception-class contracts.
 ├── test_resource_policy.py       # ``ResourcePolicy`` construction, narrowing, threading, and walker edge cases.
 ├── test_review_changed_python_diffs.py  # Repo-tooling tests for the commit-vs-HEAD stripped diff helper.
 ├── test_review_inspect.py        # Repo-tooling tests for the static review inspector ``scripts/review_inspect.py``.
@@ -985,7 +985,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_registry.py              # TypeRegistry and finalization tests for lookups, primaries, lifecycle callbacks, retries, and reset.
 ├── test_relation_fixtures.py     # The composite relation fixture drops its unmanaged tables after use.
 ├── test_relay_connection.py      # Relation-connection construction, registry lifecycle and private window-state tests.
-├── test_relay_node_field.py      # Package Relay refetch construction, identity, cache and exception-class contracts.
+├── test_relay_node_field.py      # Package Relay refetch construction, identity, write-decode and exception-class contracts.
 ├── test_resource_policy.py       # ``ResourcePolicy`` construction, narrowing, threading, and walker edge cases.
 ├── test_review_changed_python_diffs.py  # Repo-tooling tests for the commit-vs-HEAD stripped diff helper.
 ├── test_review_inspect.py        # Repo-tooling tests for the static review inspector ``scripts/review_inspect.py``.

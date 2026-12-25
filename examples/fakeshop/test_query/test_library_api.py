@@ -1855,12 +1855,15 @@ def _loan_nodes_document(positions: tuple[int, ...]) -> str:
 _EVERY_LOAN_POSITION = tuple(range(len(_LOAN_FETCH_MODE_PATRONS)))
 
 #: The ``nodes(ids:)`` refetches of the seeded loans, as (loan positions requested, the
-#: patron statements under ``FETCH_ONE``): every loan once, and the first loan twice.
-#: Each requested position resolves to its own row, so ``FETCH_ONE`` loads one patron per
-#: position; ``FETCH_PEERS`` loads every position's patron in one statement.
+#: fetch mode a ``get_queryset`` hook sets or ``None`` for no hook, the patron statements).
+#: A repeated id is one row at each of its positions, so Django's default ``FETCH_ONE``
+#: loads one patron per loan however often its id is repeated; ``FETCH_PEERS`` loads every
+#: loan's patron in one statement.
 _LOAN_NODES_FETCH_MODE_CASES = [
     pytest.param(_EVERY_LOAN_POSITION, None, 3, id="fetch-one-each-loan"),
-    pytest.param((*_EVERY_LOAN_POSITION, 0), None, 4, id="fetch-one-duplicate-id"),
+    pytest.param((*_EVERY_LOAN_POSITION, 0), None, 3, id="fetch-one-duplicate-id"),
+    pytest.param((0,) * 5, None, 1, id="fetch-one-one-id-five-times"),
+    pytest.param((0,) * 50, None, 1, id="fetch-one-one-id-fifty-times"),
     pytest.param(_EVERY_LOAN_POSITION, "FETCH_PEERS", 1, id="fetch-peers-each-loan"),
     pytest.param((*_EVERY_LOAN_POSITION, 0), "FETCH_PEERS", 1, id="fetch-peers-duplicate-id"),
 ]
@@ -1880,11 +1883,11 @@ def test_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mode(
 ) -> None:
     """``nodes(ids:)`` serves the hook's ``FETCH_PEERS`` rows as peers of each other.
 
-    The field stamps a copy of each row ``resolve_nodes`` returns; the copies of one
-    loan statement's rows share one peers list, so the first position's lazy
-    ``patron`` load fetches every position's patron in one statement, a repeated id
-    included. Without the hook (Django's default ``FETCH_ONE``, the control) each
-    position loads its own patron.
+    The rows of the default ``resolve_nodes`` are routed as they were loaded, so one
+    loan statement's rows still share one peers list and the first position's lazy
+    ``patron`` load fetches every loan's patron in one statement. Without the hook
+    (Django's default ``FETCH_ONE``, the control) each loan loads its own patron,
+    once however often its id is repeated.
     """
     _seed_loan_patron_graph()
     with override_settings(
@@ -1924,9 +1927,9 @@ async def test_async_library_loan_nodes_refetch_keeps_the_get_queryset_fetch_mod
 ) -> None:
     """The async executor's ``nodes(ids:)`` serves the hook's rows as peers too.
 
-    Over ``/graphql-async/`` the gathering coroutine stamps each ``resolve_nodes``
-    group as the sync field does, so ``FETCH_PEERS`` loads every position's patron in
-    one statement and ``FETCH_ONE`` one per position.
+    Over ``/graphql-async/`` the gathering coroutine routes each ``resolve_nodes``
+    group as the sync field does, so ``FETCH_PEERS`` loads every loan's patron in one
+    statement and ``FETCH_ONE`` one per loan, however often its id is repeated.
     """
     await sync_to_async(_seed_loan_patron_graph)()
     with override_settings(
@@ -1951,7 +1954,7 @@ def test_library_loan_nodes_refetch_fetch_raise_blocks_every_position(
 ) -> None:
     """A hook's ``FETCH_RAISE`` refuses each refetched row's lazy relation load.
 
-    The stamped copies keep the rows' fetch mode, so every position's unplanned
+    The refetched rows keep the hook's fetch mode, so every position's unplanned
     ``patron`` read raises Django's ``FieldFetchBlocked``: the client gets one masked
     error per position, the server log carries each original exception, and no
     patron statement runs.
@@ -13516,9 +13519,9 @@ def test_nodes_batch_mixed_types_order_and_null() -> None:
     Five ids interleaved: a genre, a WELL-FORMED missing-pk genre id, an
     uncoercible ``library.genre:abc`` literal, a visible book, and a book in
     ``repair`` circulation that ``BookType.get_queryset`` hides from anonymous
-    callers. Anonymously the last four holes are positional ``null``s. Re-posting
-    the SAME document as staff fills only the last one and leaves the missing-pk
-    and uncoercible holes empty, which is what separates them: a hidden row reads
+    callers. Anonymously the missing, uncoercible and hidden ids are positional
+    ``null``s. Re-posting the SAME document as staff fills only the hidden one and
+    leaves the other two empty, which is what separates them: a hidden row reads
     as absent only to a caller who cannot see it, and a batch must never leak
     that distinction by shifting positions. The uncoercible literal never poisons
     the batch ``pk__in``.
@@ -13564,7 +13567,7 @@ def test_nodes_batch_mixed_types_order_and_null() -> None:
 
 @pytest.mark.django_db
 def test_nodes_duplicates_and_empty_live() -> None:
-    """Duplicate ids resolve per position; ``ids: []`` returns ``[]`` and reads no row.
+    """Every position of a repeated id is answered; ``ids: []`` returns ``[]`` and reads no row.
 
     The empty batch has nothing to group by type, so it must short-circuit
     before any per-type fetch: a genre row exists, and no query touches its

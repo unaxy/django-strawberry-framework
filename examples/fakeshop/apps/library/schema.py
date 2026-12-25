@@ -1819,8 +1819,8 @@ class Query:
 
     # Root Relay refetch fields (spec-032 Decision 12), imported from the
     # package public surface. The annotations are the supported
-    # nullable-by-contract spellings (Decision 5: resolve_node dispatches
-    # required=False unconditionally).
+    # nullable-by-contract spellings (Decision 5: both fields dispatch
+    # ``required=False`` unconditionally).
     node: relay.Node | None = DjangoNodeField()
     nodes: list[relay.Node | None] = DjangoNodesField()
     genre: GenreType | None = DjangoNodeField(GenreType)

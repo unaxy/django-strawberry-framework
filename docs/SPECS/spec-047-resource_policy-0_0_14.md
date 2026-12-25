@@ -839,11 +839,11 @@ deadline is a seam the deadline does not cover:
   shape passes through, so the plain and `totalCount` connections cannot diverge, placed
   after the `first` + `last` guard so a malformed pagination request still answers with its
   own error;
-- `relay.py::DjangoNodeField` / `DjangoNodesField` — before the decode, which is the step
-  that makes a visibility-scoped query inevitable (after the empty-`ids` short circuit, so
+- `relay.py::DjangoNodeField` / `DjangoNodesField` — before the decode, which is the first
+  step toward a visibility-scoped query (after the empty-`ids` short circuit, so
   a request that asks for nothing is never refused for it);
 - `types/relay.py::_resolve_nodes_default` — the `resolve_nodes` default installed on every
-  Relay `DjangoType` (a single id reaches it through Strawberry's own `Node.resolve_node`),
+  Relay `DjangoType` (a single id reaches it as a batch of one),
   ahead of the execution-mode branch so one check covers both modes. The package refetch
   fields call it after their own check, but Strawberry's own `relay.node()` field and a
   consumer's `GlobalID.resolve_node` reach it directly, so it carries the check itself;

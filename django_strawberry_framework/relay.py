@@ -53,8 +53,8 @@ A plain ``strawberry.Schema`` builds it, and its queries answer only refusals:
 an id of any type but ``GenreType`` gets the wrong-node-type ``GraphQLError``
 and a ``GenreType`` id is ``GLOBALID_INVALID``, before any query.
 
-The encode/decode internals stay in ``types/relay.py`` (spec-031 Decision 11
-reserved this top-level module for the root fields).
+``types/relay.py`` encodes and decodes the ids. The write side's typed-id decode
+(``decode_model_global_id``) lives here, on the fields' id-slot rule (spec-032 Decision 11).
 
 Engine note (spec-032 Edge cases): Strawberry only registers schema types it
 can reach. A schema whose *only* root field is the interface-typed bare
@@ -65,7 +65,6 @@ for a type it does not reach is ``GLOBALID_INVALID``.
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import inspect
 import weakref
@@ -281,10 +280,9 @@ def _node_id_slot(
 ) -> tuple[str, ModelField | None]:
     """Resolve a Relay type's id slot to ``(id_attr, get_field result or None)``.
 
-    The single statement of "which model attribute backs the GlobalID id slot"
-    shared by the READ coercer (``_coerce_pk_or_none``, which needs the field to
-    coerce against) and the WRITE pk-mapper (``_resolve_real_pks_batched``, which
-    needs the attr name to filter on plus its concreteness):
+    The single statement of "which model attribute backs the GlobalID id slot",
+    read by ``_coerce_pk_or_none`` and the write decode here, the ``resolve_nodes``
+    default, the GlobalID filters and the optimizer's ``id`` projection:
     ``resolved_type.resolve_id_attr()`` names the slot - the literal ``"pk"``
     maps to ``model._meta.pk``, any other value resolves through
     ``model._meta.get_field`` - and the three non-concrete shapes each take
@@ -396,9 +394,9 @@ class GlobalIDDecode(Enum):
     """The outcome code of a typed ``GlobalID`` decode.
 
     A non-raising classification the caller maps to its own error surface
-    (``FieldError`` on ``id`` / relation ``FieldError`` / ``GraphQLError``), so the
-    decode + model-check + pk-coercion contract is single-sourced while the error
-    shape stays caller-specific.
+    (a ``FieldError`` on ``id`` or on the relation field), so the decode +
+    model-check + pk-coercion contract is single-sourced while the error shape
+    stays caller-specific.
     """
 
     OK = "ok"
@@ -408,10 +406,10 @@ class GlobalIDDecode(Enum):
 
 
 class DecodeOk(NamedTuple):
-    """The ``GlobalIDDecode.OK`` result of ``decode_model_global_id``.
+    """The ``GlobalIDDecode.OK`` result of a write decode.
 
-    ``pk`` is the primary-key value mapped from the decoded NodeID attribute by
-    ``_resolve_real_pks_batched``.
+    ``pk`` is a primary-key value from ``decode_model_global_id``, and the coerced
+    id-slot value, not yet mapped to a primary key, from ``_decode_and_coerce``.
     ``resolved_type`` is the decoded ``DjangoType``.
     """
 
@@ -421,7 +419,7 @@ class DecodeOk(NamedTuple):
 
 
 class DecodeRefusal(NamedTuple):
-    """A refused result of ``decode_model_global_id``: every status but ``OK``.
+    """A refused write decode: every status but ``OK``.
 
     ``pk`` is ``None``; ``resolved_type`` is the decoded ``DjangoType`` when decode
     itself succeeded (``None`` when ``DECODE_FAILED``).
@@ -436,7 +434,7 @@ class DecodeRefusal(NamedTuple):
     resolved_type: type[_RelayDjangoType] | None
 
 
-#: The structured result of ``decode_model_global_id``, told apart by ``status``.
+#: The structured result of both write decodes, told apart by ``status``.
 DecodeResult = DecodeOk | DecodeRefusal
 
 
@@ -473,11 +471,11 @@ def _decode_and_coerce(
     ``UNCOERCIBLE_PK``: a write finds its row by a column, and the id's text taken as
     a primary key could name another row.
 
-    Returns a :class:`DecodeResult` whose ``pk`` is the COERCED id-attr value -
-    NOT yet the real primary key - when ``status is GlobalIDDecode.OK`` (the
-    caller maps it through ``_resolve_real_pks_batched``,
-    where a value matching no row becomes ``UNCOERCIBLE_PK``); every other
-    status is final.
+    Returns a :class:`DecodeResult` whose ``pk`` is the COERCED id-slot value when
+    ``status is GlobalIDDecode.OK``. The caller maps it to the real primary key through
+    ``_resolve_real_pks_batched``, which passes a ``"pk"`` slot's value on without a
+    query and gives ``None`` for any other slot's value that matches no row. Every
+    other status is final.
     """
     try:
         resolved_type, node_id = decode_global_id(value, schema=schema)
@@ -506,8 +504,8 @@ def _resolve_real_pks_batched(
     the primary key of the last fetched row holding the requested field
     value by ``identity_key``, matching ``types/relay.py::_order_nodes``. Both
     paths order by pk when the queryset has no order. An unmatched value maps to
-    ``None`` and the caller reports ``UNCOERCIBLE_PK``. Callers apply the
-    visibility check downstream.
+    ``None``, which the caller refuses. Callers apply the visibility check
+    downstream.
     """
     results: list[object] = [None] * len(pending)
     groups: dict[tuple[type[_RelayDjangoType], str, ModelField | None], list[int]] = {}
@@ -537,17 +535,18 @@ def decode_model_global_id(
     *,
     schema: Schema | None = None,
 ) -> DecodeResult:
-    """Decode a typed GlobalID for a model and return its lookup status.
+    """Decode a typed ``GlobalID`` to a primary-key value of ``expected_model``, or a refusal.
 
     The optional executing ``schema`` supplies the published names used by the
-    ``type`` strategy. The decoded model must match ``expected_model``. The id
-    slot is coerced through ``_coerce_pk_or_none`` and a non-pk model field is
-    resolved through ``_resolve_real_pks_batched`` on the active write
-    pipeline's alias when one is bound.
+    ``type`` strategy. The decoded model must be ``expected_model``. The id slot is
+    coerced through ``_coerce_pk_or_none``. Any slot other than ``"pk"``, such as the
+    column a ``relay.NodeID`` names, is then mapped to the row's primary key through
+    ``_resolve_real_pks_batched``, on the active write pipeline's alias when one is bound.
 
-    A decode failure, a different model, a key that identifies no row, or a NodeID
-    without a model field returns a ``GlobalIDDecode`` status for the caller to translate.
-    Coercion and database exceptions outside the decode call can propagate.
+    A decode failure, a different model, an uncoercible key, a slot that names no model
+    field, or a mapped value no row holds returns a refused ``GlobalIDDecode`` status for the
+    caller to translate. A ``"pk"`` slot's key is returned without asking whether its row
+    exists. An exception the coercion or the lookup raises propagates.
 
     The batched set decoder uses the same query-free ``_decode_and_coerce``
     step, followed by ``_resolve_real_pks_batched``.
@@ -562,7 +561,7 @@ def decode_model_global_id(
     return DecodeOk(GlobalIDDecode.OK, real_pk, resolved_type)
 
 
-def _validate_node_target(target_type: type[object], *, field: str) -> type[DjangoType]:
+def _validate_node_target(target: type[object] | None, *, field: str) -> type[DjangoType] | None:
     """Run the four shared target guards plus the Relay-Node-shaped fifth guard.
 
     Thin wrapper over ``list_field.py::_validate_relay_djangotype_target`` -- the
@@ -570,10 +569,12 @@ def _validate_node_target(target_type: type[object], *, field: str) -> type[Djan
     A refetch field has no ``resolver=`` seam, so ``None``
     is passed; ``field`` is interpolated into the messages so each factory
     (``DjangoNodeField`` / ``DjangoNodesField``) names itself. Returns the validated
-    registered ``DjangoType`` the target resolved to.
+    registered ``DjangoType`` the target resolved to, or ``None`` for the bare form's ``None``.
     """
+    if target is None:
+        return None
     return _validate_relay_djangotype_target(
-        target_type,
+        target,
         None,
         field=field,
         relay_error_message=(
@@ -612,7 +613,7 @@ def _check_and_stamp_nodes(
     node_ids: Sequence[str],
     path: object,
 ) -> list[object]:
-    """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then stamp the group at ``path``.
+    """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then route its rows at ``path``.
 
     ``_interleave`` indexes each result by its within-group position, so a
     consumer ``resolve_nodes`` override that returns an unordered, shrunk, or
@@ -648,37 +649,39 @@ def _check_and_stamp_nodes(
             "input-ordered and 1:1 with node_ids (None for missing) - the "
             "_resolve_nodes_default / _order_nodes shape.",
         )
-    return _stamp_nodes(resolved_type, result, path)
+    if not uses_default_resolve_nodes(resolved_type):
+        return _stamp_nodes(resolved_type, result, path)
+    # The default's own query loaded these rows for this field, so none is an object a consumer
+    # returned; a repeated id is one row at each of its positions.
+    for row in result:
+        if row is not None:
+            route_refetched_row(row, resolved_type, path)
+    return result
 
 
 def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object, path: object) -> object:
-    """Route a fetched node instance to the decode-resolved ``DjangoType`` at the field's ``path``.
+    """Route a node a consumer override returned to the decode-resolved type at ``path``.
 
     Without a route, the installed ``is_type_of`` predicate can accept several
     Relay types that share one model. The route selects the type named by the
     GlobalID where the refetch field at ``path`` completes the row, and replaces
     any consumer cast on the copy (``types/relay.py::route_refetched_row``).
 
-    ``None`` (hidden/missing/uncoercible -> ``null``) passes through. Model
-    instances are shallow-copied before stamping so a consumer that reuses
-    the same ORM object in another field or request cannot retain the route
-    of the earlier refetch. The copy keeps the row's fetch mode but not
-    its ``FETCH_PEERS`` peers (``ModelState.__getstate__`` drops the weak
-    references), so the ``nodes`` field stamps a whole ``resolve_nodes`` group
-    through ``_stamp_nodes``, which links the copies to each other. A consumer
-    ``resolve_node(s)`` override may return a non-model object that rejects
-    attribute writes (``__slots__``); the route is best-effort there - such
-    objects fall back to the ``isinstance`` behavior. A Django lazy proxy (a ``resolve_node``
-    override returning ``request.user``) is unwrapped first, so the row it
-    stands for is the one copied and stamped, never the shared proxied object.
+    ``None`` passes through. An instance of the type's model is shallow-copied
+    before stamping, so the consumer's own instance is never routed. The copy
+    keeps the row's fetch mode but not its ``FETCH_PEERS`` peers
+    (``ModelState.__getstate__`` drops the weak references); ``_stamp_nodes``
+    links the copies of rows that were peers to each other. Any other object is
+    routed itself, if it takes the attribute. A Django lazy proxy (a ``resolve_node``
+    override returning ``request.user``) is unwrapped first, so the row it stands
+    for is copied like any other.
     """
     if node is None:
         return node
     node = unwrap_lazy_object(node)
     if isinstance(node, model_for(resolved_type)):
         node = copy.copy(node)
-    with contextlib.suppress(AttributeError):
-        route_refetched_row(node, resolved_type, path)
+    route_refetched_row(node, resolved_type, path)
     return node
 
 
@@ -687,15 +690,13 @@ def _stamp_nodes(
     rows: Iterable[object],
     path: object,
 ) -> list[object]:
-    """Stamp one ``resolve_nodes`` group's rows at ``path``, keeping ``FETCH_PEERS`` batching.
+    """Stamp a ``resolve_nodes`` override's rows at ``path``, keeping ``FETCH_PEERS`` batching.
 
-    An iteration under a fetch mode that tracks peers gives every row it yields
-    one shared list of weak references to those rows, so a deferred-field or
-    relation load on one row loads it for all of them in one query
-    (``django/db/models/query.py::ModelIterable.__iter__``); Django sets that
-    list on no other row. A shallow copy loses its peer list. Copies of rows
-    that shared a list get a fresh list of weak references to those copies, in
-    result order. Rows with no original peer list and rows returned without a
+    Rows Django built together under a fetch mode that tracks peers share one list
+    of weak references to each other, so a deferred-field or relation load on one
+    loads it for all of them in one query. A shallow copy loses that list. Copies
+    of rows that shared a list get a fresh list of weak references to those copies,
+    in result order. Rows with no original peer list and rows returned without a
     copy keep their existing state.
     """
     stamped: list[object] = []
@@ -795,11 +796,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     consumer's class-body ``node: T | None = DjangoNodeField(T)`` or
     ``node: relay.Node | None = DjangoNodeField()`` type-checks.
     """
-    pinned = (
-        None
-        if target_type is None
-        else _validate_node_target(target_type, field="DjangoNodeField")
-    )
+    pinned = _validate_node_target(target_type, field="DjangoNodeField")
     # Validate the directives BEFORE the declaration ledger is appended: a
     # rejected construction must not leave a phantom entry behind the finalize-time
     # no-Node-types check. See ``utils/directives.py::validated_field_directives`` -
@@ -912,7 +909,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     the WHOLE field - the ``[Node]!`` non-null nulls the enclosing ``data``
     (Decision 5). Every id decodes before any type check, so a malformed id
     answers ahead of an earlier unpublished, unreturnable or wrong-type one.
-    Duplicate ids resolve per position. Each dispatched type group calls
+    Every position of a repeated id is answered. Each dispatched type group calls
     ``resolve_nodes`` once (Decision 4).
 
     A consumer ``resolve_nodes`` override returns an input-ordered iterable with
@@ -924,11 +921,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     awaitable of the iterable. The sync executor refuses an awaitable with
     ``SyncMisuseError``.
     """
-    pinned = (
-        None
-        if target_type is None
-        else _validate_node_target(target_type, field="DjangoNodesField")
-    )
+    pinned = _validate_node_target(target_type, field="DjangoNodesField")
     # Same validation and same ordering rationale as ``DjangoNodeField``'s.
     directives = validated_field_directives("DjangoNodesField", directives)
     _node_fields_declared.append("DjangoNodesField")

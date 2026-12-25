@@ -3757,7 +3757,7 @@ def test_a_passed_deadline_stops_a_raw_list_before_it_reaches_the_database() -> 
 
 @pytest.mark.django_db
 def test_a_passed_deadline_stops_a_relay_refetch_before_any_id_is_decoded() -> None:
-    """The Relay refetch seam: a decode is what makes the query inevitable."""
+    """The Relay refetch seam: the check runs ahead of the decode."""
     seed_data(1)
     with CaptureQueriesContext(connection) as captured:
         payload = _post("/rp-deadline/", _NODES, {"ids": ["x"]})

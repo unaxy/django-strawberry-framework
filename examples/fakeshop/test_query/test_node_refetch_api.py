@@ -6,10 +6,11 @@ routing over two types for one model (a refetched row reached again through a re
 whatever type the relation returns, answers as the same walk from a root field does,
 the id routes a type declaring its own ``is_type_of`` too, and under ``type+model`` a
 secondary's type-name id runs that type's ``get_queryset`` while the model-label id it
-emits runs the primary's), shared-row consumer overrides,
-custom NodeID columns, canonical key spellings, iterable override returns and
-deferred-column peer loads. Every valid ordinary id is emitted over HTTP or minted with
-global_id_for; alternate spellings and uncoercible literals are deliberate input probes.
+emits runs the primary's), shared-row consumer overrides, a model whose rows take no
+new attribute, custom NodeID columns, canonical key spellings, iterable override
+returns and deferred-column peer loads. Every valid ordinary id is emitted over HTTP or
+minted with global_id_for; alternate spellings and uncoercible literals are deliberate
+input probes.
 Two NodeID limits are pinned as they answer: the id emitted for a blank NodeID column value
 is refused ``GLOBALID_INVALID`` like any empty node id, and a NodeID naming a model property
 is emitted while the default refetch's filter on that name raises Django's ``FieldError``,
@@ -36,8 +37,8 @@ another type under a plain ``strawberry.Schema``), for its visible, hidden and m
 rows and an uncoercible literal alike, before any key read, read routing or hook.
 
 An ``async def`` consumer ``resolve_node`` / ``resolve_nodes`` or ``get_queryset``
-under the sync view is refused with its sync-misuse message, never a null row or
-an invalid-id error; the exception classes stay in ``tests/test_relay_node_field.py``.
+under the sync view is refused with its sync-misuse message, never a ``null`` without an
+error or an invalid-id error; the exception classes stay in ``tests/test_relay_node_field.py``.
 ``node(id:)`` reads one id through a type's ``resolve_nodes`` under the batch field's
 guards (a return not 1:1 with the id is the named configuration error, an ``async def``
 override under the sync view is refused naming ``resolve_nodes``), unless the type
@@ -731,6 +732,117 @@ def test_refetch_type_hints_leave_a_shared_primary_row_dispatchable(*, lazy: boo
             "primary": {"name": row.name, "__typename": "PrimaryNode"},
         },
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+async def test_one_row_two_overrides_return_answers_as_each_id_names(executor: str) -> None:
+    """One object two types' ``resolve_nodes`` overrides return answers as the type each id names.
+
+    Both types' ids stand in one ``nodes`` field, so the two answers are read from the same
+    object's copies, and the object itself is left as the overrides hold it.
+    """
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    held = dict(vars(row))
+
+    def _resolve_nodes(
+        _cls: type[DjangoType],
+        *,
+        info: strawberry.Info[object, object],
+        node_ids: Iterable[str],
+        required: bool = False,
+    ) -> list[Category]:
+        del info, required
+        return [row for _ in node_ids]
+
+    primary, secondary = (
+        make_django_type(
+            name,
+            Category,
+            ("id", "name"),
+            meta_extra={"globalid_strategy": "type", "primary": name == "PrimaryNode"},
+            namespace_extra={"resolve_nodes": classmethod(_resolve_nodes)},
+        )
+        for name in ("PrimaryNode", "SecondaryNode")
+    )
+    schema = await sync_to_async(_schema_with)(
+        "nodes",
+        list[relay.Node | None],
+        DjangoNodesField(),
+        extra_types=(primary, secondary),
+    )
+    primary_id = global_id_for(primary, saved_pk(row))
+    secondary_id = global_id_for(secondary, saved_pk(row))
+    payload = await _post_for(executor)(
+        schema,
+        "query ($ids: [ID!]!) { nodes(ids: $ids) { id __typename } }",
+        variables={"ids": [secondary_id, primary_id, secondary_id]},
+    )
+    assert payload == {
+        "data": {
+            "nodes": [
+                {"id": secondary_id, "__typename": "SecondaryNode"},
+                {"id": primary_id, "__typename": "PrimaryNode"},
+                {"id": secondary_id, "__typename": "SecondaryNode"},
+            ],
+        },
+    }
+    assert vars(row) == held
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+async def test_a_model_whose_rows_refuse_new_attributes_still_refetches(executor: str) -> None:
+    """A row the default ``resolve_nodes`` loads is answered though it takes no route.
+
+    The proxy's rows accept their columns and Django's state alone, so the route is refused
+    under ``node`` and ``nodes`` alike and the type's own ``is_type_of`` names the row.
+    """
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    own = {"_state", *(field.attname for field in Category._meta.concrete_fields)}
+    refused: list[str] = []
+
+    def _refuse_new(self: Model, name: str, value: object) -> None:
+        if name not in own:
+            refused.append(name)
+            raise AttributeError(name)
+        Model.__setattr__(self, name, value)
+
+    closed_category = type(
+        "ClosedCategory",
+        (Category,),
+        {
+            "__module__": __name__,
+            "__setattr__": _refuse_new,
+            "Meta": type("Meta", (), {"app_label": "products", "proxy": True}),
+        },
+    )
+    closed_node = make_django_type("ClosedNode", closed_category, ("id", "name"))
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+        nodes: list[relay.Node | None] = DjangoNodesField()
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config(), types=[closed_node])
+    payload = await _post_for(executor)(
+        schema,
+        """
+        query ($id: ID!) {
+          node(id: $id) { __typename ... on ClosedNode { name } }
+          nodes(ids: [$id, $id]) { __typename ... on ClosedNode { name } }
+        }
+        """,
+        variables={"id": global_id_for(closed_node, saved_pk(row))},
+    )
+    answer = {"__typename": "ClosedNode", "name": row.name}
+    assert payload == {"data": {"node": answer, "nodes": [answer, answer]}}
+    assert len(refused) == 3, refused
 
 
 @pytest.mark.django_db
@@ -1740,7 +1852,7 @@ def _upstream_node_schema() -> tuple[DjangoSchema, type[DjangoType]]:
 async def test_default_resolvers_under_upstream_fields_keep_uncoercible_id_holes(
     executor: str,
 ) -> None:
-    """Strawberry's own root fields hand raw IDs to both framework defaults, sync and async."""
+    """Strawberry's own root fields hand raw IDs to the ``resolve_nodes`` default, sync and async."""
     await sync_to_async(services.seed_data)(1)
     schema, node_type = _upstream_node_schema()
     row = await Category.objects.order_by("pk").afirst()

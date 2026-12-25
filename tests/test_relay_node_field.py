@@ -1,18 +1,18 @@
-"""Package Relay refetch construction, identity, cache and exception-class contracts.
+"""Package Relay refetch construction, identity, write-decode and exception-class contracts.
 
 Consumer refetch over HTTP lives in
 ``examples/fakeshop/test_query/test_library_api.py`` (shipped model-label
 refetch) and ``examples/fakeshop/test_query/test_node_refetch_api.py`` (consumer
-type-name routing, the hook a ``type+model`` type-name id reads, shared rows and
-lazy proxies, custom NodeID columns, alternate primary-key spellings and override
-return contracts).
+type-name routing, the hook a ``type+model`` type-name id reads, shared rows, lazy
+proxies, rows that take no new attribute, custom NodeID columns, alternate
+primary-key spellings and override return contracts).
 
 This module owns construction/finalize refusal (``DjangoSchema``'s check of a
-typed field's annotation against its target included), class cache and private
-decoder status, stamp identity, original_error exception classes, helper return
+typed field's annotation against its target included), the write-side id decode's
+statuses, stamp identity, original_error exception classes, helper return
 shapes and public-export identity. The private stamping tests ask the type's
-Strawberry ``is_type_of`` about the stamped copy and the original ORM row at the stamp's
-response path and at another one; the required-node test inspects the
+Strawberry ``is_type_of`` about the stamped copy, at the stamp's response path and at
+another one, and about the original ORM row; the required-node test inspects the
 original model exception hidden by the GraphQL error envelope. Refetch over key
 shapes no fakeshop model carries (an unhashable comma-list key, a decimal key
 SQLite stores as a float, naive datetime keys in the default time zone) runs
@@ -102,23 +102,12 @@ def _make_node_type(
     return node_type
 
 
-def _schema_with(
-    field_name: str,
-    annotation: object,
-    field_value: object,
-    *,
-    extra_types: Iterable[type] = (),
-) -> strawberry.Schema:
-    """Build an in-process schema exposing one root field built by a factory.
-
-    ``extra_types`` feeds ``strawberry.Schema(types=[...])`` - the documented
-    engine constraint for a schema whose only root field is interface-typed
-    (concrete types are otherwise unreachable from the schema walk).
-    """
+def _schema_with(field_name: str, annotation: object, field_value: object) -> strawberry.Schema:
+    """Build an in-process schema exposing one root field built by a factory."""
     namespace = {"__annotations__": {field_name: annotation}, field_name: field_value}
     query_cls = strawberry.type(type("Query", (), namespace))
     finalize_django_types()
-    return strawberry.Schema(query=query_cls, config=strawberry_config(), types=list(extra_types))
+    return strawberry.Schema(query=query_cls, config=strawberry_config())
 
 
 _CATEGORY_QUERY = "query ($id: ID!) { category(id: $id) { name } }"
@@ -240,10 +229,10 @@ def test_node_type_hint_from_a_lazy_resolve_node_return_does_not_poison_the_row(
 def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
     """``None`` rides through; an attribute-rejecting return stays unstamped.
 
-    ``None`` is the hidden/missing/uncoercible -> ``null`` contract; a bare
+    ``None`` is an override's answer for a row it does not have; a bare
     ``object()`` stands in for a consumer ``resolve_node(s)`` override
     returning a ``__slots__``-style object that rejects attribute writes -
-    the stamp is best-effort and such returns keep the isinstance fallback.
+    the stamp is best-effort and each type's own ``is_type_of`` answers for such returns.
     """
 
     class CategoryNode(DjangoType):
@@ -269,10 +258,11 @@ def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
 def test_decode_model_global_id_resolves_custom_node_id_to_real_pk() -> None:
     """Write-side decode maps a custom NodeID value to the REAL pk, not the attr value.
 
-    ``decode_model_global_id`` feeds every WRITE consumer (update/delete
-    ``locate_instance``'s ``get(pk=...)``, the relation ``pk__in`` visibility query,
-    and FK / M2M assignment), all of which treat ``result.pk`` as an actual primary
-    key. For a consumer ``id: relay.NodeID[str]`` over the non-pk ``name`` column,
+    ``decode_model_global_id`` reads an update's or delete's ``id`` and a form's or
+    serializer's single relation id, and both callers treat ``result.pk`` as an actual
+    primary key. (Every other GlobalID relation id takes the same decode with its real-pk
+    lookups batched, in ``utils/write_values.py::decode_visible_relation_ids``.)
+    For a consumer ``id: relay.NodeID[str]`` over the non-pk ``name`` column,
     the decoded value is the ``name`` string; handing that to a ``pk=`` lookup
     targets the wrong column. The value resolves to ``row.pk`` here.
     """
@@ -350,8 +340,8 @@ def test_coerce_pk_or_none_passes_raw_string_for_non_field_node_id() -> None:
     """A NodeID over a non-model-field attr skips coercion and passes the raw string.
 
     ``_coerce_pk_or_none`` keys on ``resolve_id_attr()``; when that names no
-    concrete model field (``FieldDoesNotExist``) it cannot coerce, so it
-    returns the literal unchanged rather than crashing.
+    model field (``FieldDoesNotExist``) it cannot coerce, so it returns the
+    literal unchanged rather than crashing.
     """
 
     class SlugNode(DjangoType):
@@ -369,12 +359,12 @@ def test_coerce_pk_or_none_passes_raw_string_for_non_field_node_id() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Private value-based reorder and required-node exception causes
+# The exception behind an uncoercible id at Strawberry's own required node field
 # ---------------------------------------------------------------------------
 
 
 def _strawberry_node_schema() -> strawberry.Schema:
-    """A schema whose root fields are Strawberry's own ``relay.node()`` over the defaults."""
+    """A schema whose root fields are Strawberry's own ``relay.node()`` over the package default."""
 
     class CategoryNode(DjangoType):
         class Meta:
@@ -952,9 +942,9 @@ def test_sync_node_path_builds_no_owner_name(monkeypatch: pytest.MonkeyPatch) ->
     """Sync node(s) success paths skip the error-only owner-name build.
 
     ``reject_async_in_sync_context`` reads ``owner`` only on the raise path, so
-    both sync resolvers guard the ``introspection.name`` call with ``isawaitable``: one
-    sync single refetch plus one sync batch refetch build zero owner names. The
-    spy is scoped to this module's own ``introspection`` reference (other subsystems
+    ``relay.py::_sync_checked_nodes``, which both fields run, builds it for an awaitable
+    alone: one sync single refetch plus one sync batch refetch build zero owner names.
+    The spy replaces ``relay.py``'s ``introspection`` reference alone (other subsystems
     name eagerly on their own paths), and the ``SyncMisuseError`` rows still pin
     the raise path.
     """

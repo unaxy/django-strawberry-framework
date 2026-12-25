@@ -213,12 +213,13 @@ def route_refetched_row(row: object, type_cls: type, path: object) -> None:
     union resolvers of the Strawberry releases that read casts) honor it at
     every position completing the row, a relation leading back to it
     included. A ``strawberry.cast`` already on ``row`` is removed, so the
-    route decides at ``path``. Raises ``AttributeError`` for an object that
-    rejects attribute writes.
+    route decides at ``path``. An object that rejects attribute writes keeps no
+    route and is answered by each type's own ``is_type_of``.
     """
     with contextlib.suppress(AttributeError):
         delattr(row, TYPE_CAST_ATTRIBUTE)
-    setattr(row, _REFETCH_ROUTE, _RefetchRoute(type_cls, path))
+    with contextlib.suppress(AttributeError):
+        setattr(row, _REFETCH_ROUTE, _RefetchRoute(type_cls, path))
 
 
 def route_is_type_of(type_cls: type[DjangoType], definition: StrawberryObjectDefinition) -> None:
@@ -980,9 +981,9 @@ def decode_global_id(
       with the same code, a decoded type the executing schema does not publish
       (``require_published_node``) or the field does not return
       (``require_returned_node``);
-    - the write-side typed-id primitive
-      ``django_strawberry_framework/relay.py::decode_model_global_id``, shared by
-      the mutation flavors and the relation ``<field>_id`` decode;
+    - the write side's typed-id decode,
+      ``django_strawberry_framework/relay.py::_decode_and_coerce``, which
+      ``decode_model_global_id`` and the batched relation-id decode run;
     - the public re-export ``testing/relay.py::decode_global_id``.
 
     Because those callers feed it arbitrary client-controlled input, every

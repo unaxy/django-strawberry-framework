@@ -66,7 +66,7 @@ Relation fields may point at target types declared earlier or later; `finalize_d
 
 ### Relay Node
 
-Add `Meta.interfaces = (relay.Node,)` to declare a Relay-node-shaped type; the package wires `id: ID!`, three `resolve_*` defaults (a single id reaches `resolve_nodes` through Strawberry's own `Node.resolve_node`), and `is_type_of` injection with no decorators on your class.
+Add `Meta.interfaces = (relay.Node,)` to declare a Relay-node-shaped type; the package wires `id: ID!`, three `resolve_*` defaults (a single id reaches `resolve_nodes` as a batch of one, unless the type declares its own `resolve_node`), and `is_type_of` injection with no decorators on your class.
 
 ```python
 from strawberry import relay
