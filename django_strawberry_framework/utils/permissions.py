@@ -15,11 +15,8 @@ It depends on neither family package (it operates on a duck-typed ``cls`` that
 exposes the per-family permission methods), so both can import it without a
 cycle -- same contract as ``utils/connections.py`` / ``utils/inputs.py``.
 
-``walk_declared_relation_path`` reads a flat relation path as the declared
-branch chain it spells. The flat-path gates fire along it, and
-``filters/sets.py::FilterSet`` applies each hop's target visibility along the same
-chain, so authorization and row scoping never disagree about which branches a
-flat leaf walks.
+``walk_declared_relation_path`` reads a flat relation path as the declared branch chain it
+spells; the gates and ``filters/sets.py::FilterSet``'s row scoping both follow that chain.
 """
 
 from __future__ import annotations
@@ -456,8 +453,7 @@ RelationHop: TypeAlias = DeclaredHop | UndeclaredHop
 def declared_relation_text(name: str, declaration: object) -> str:
     """Use the declaration name only when the ORM accessor is omitted.
 
-    An explicit empty path must reach validation unchanged. Render lazy
-    accessors once, just as their plain string spellings would be read.
+    An explicit empty path must reach validation unchanged; a lazy accessor is rendered once.
     """
     field_name: object = getattr(declaration, "field_name", None)
     return introspection.text(name if field_name is None else field_name)
@@ -501,53 +497,38 @@ def walk_declared_relation_path(
 ) -> tuple[tuple[RelationHop, ...], tuple[str, ...]]:
     """Read a flat ``source_path`` as the declared branch chain it spells, plus the rest.
 
-    The one reading of a flat relation path (``category__name``,
-    ``entries__property__category__name``) as its nested twin
-    (``category: {name: ...}``): the flat-path permission gates fire along these
-    hops (``relation_path_gates``) and a flat filter leaf applies each
-    hop's target visibility along them
-    (``filters/sets.py::FilterSet._flat_leaf_walk``), so both see the same chain.
+    The one reading of a flat relation path (``category__name``) as its nested twin
+    (``category: {name: ...}``): the permission gates fire along these hops
+    (``relation_path_gates``) and a flat filter leaf applies each hop's target visibility
+    along them (``filters/sets.py::FilterSet._flat_leaf_walk``), so both see the same chain.
 
-    Each hop is resolved against the current set's declared related collection
-    (``related_filters`` / ``related_orders``, the ``related_attr`` of
-    ``owning_cls._permission``; the walk moves only to sets of its family) by matching a declaration's
-    ``field_name`` -- the ORM accessor, NOT the public attribute name, read as the
-    text it renders so a lazy ``field_name`` matches as its plain spelling does, both read
-    by each field's own name (``utils/relations.py::field_named_path``) so ``shelf_id``
-    walks the branch on ``shelf`` -- so a
-    renamed branch (``visible_shelves = RelatedFilter(ShelfFilter,
-    field_name="shelves")``) still resolves; a set declares each relation once
-    (``sets_mixins.py::collect_related_declarations``), so no two declarations
-    claim one relation. A declaration whose target set is over a
-    multi-table-inheritance descendant of the model its
-    ``field_name`` reaches also matches that path continued down the parent links
-    (``descendant_relation_path_of``: ``venue__lendingdesk__selfservedesk`` for
-    ``venue`` into a set over ``SelfServeDesk``), the longer spelling winning where
-    the path spells it. A declaration whose ``field_name`` spans several ORM
-    segments (``target_version__milestone``) is one hop and wins over a shorter
-    overlapping declaration (``target_version``); a set where a path through
-    the shorter branch continues into the longer one is refused when it
-    expands (``sets_mixins.py::reject_captured_branches``), so every path a
-    branch spells reads that branch, as its nested twin does. A relation-key path
-    (``shelf``, ``shelf__branch``: nothing after a declared relation) consumes
-    that last relation as a hop too and leaves an empty remainder. The walk
-    stops at the first segment no declaration claims, and after a hop whose
-    target does not resolve to a class; the unconsumed segments are returned as
-    the remainder, a path relative to the deepest hop's target.
+    Each hop is matched on a declaration's ``field_name`` (the ORM accessor, NOT the public
+    attribute name) in the current set's related collection (``related_attr`` of
+    ``owning_cls._permission``; the walk moves only to sets of its family). Path and
+    ``field_name`` are read by each field's own name (``utils/relations.py::field_named_path``),
+    so ``shelf_id`` walks the branch on ``shelf``. A set declares each relation once
+    (``sets_mixins.py::collect_related_declarations``), so no two declarations claim one. A
+    declaration whose target set is over a multi-table-inheritance descendant of the model
+    reached also matches the path continued down the parent links
+    (``descendant_relation_path_of``), the longer spelling winning where the path spells it.
+    A ``field_name`` of several segments (``target_version__milestone``) is one hop and wins
+    over a shorter overlapping declaration (``target_version``); a set where a path through
+    the shorter continues into the longer is refused when it expands
+    (``sets_mixins.py::reject_captured_branches``). A relation-key path (``shelf``) consumes
+    its last relation as a hop too and leaves an empty remainder. The walk stops at the first
+    segment no declaration claims, and after a hop whose target does not resolve to a class;
+    the segments left are returned as the remainder, relative to the deepest hop's target.
 
-    ``undeclared=True`` is the visibility reading: past the last declared hop the
-    walk goes on through every relation segment of the model reached, one
-    undeclared hop each (``UndeclaredHop``), until a segment that is not a relation.
-    A relation reaching the table of the set the undeclared hops start from
+    ``undeclared=True`` is the visibility reading: past the last declared hop the walk goes on
+    through every relation segment of the model reached, one ``UndeclaredHop`` each. A relation
+    reaching the table (``_meta.concrete_model``) of the set the undeclared hops start from
     answers for the type that set is bound to
-    (``utils/querysets.py::relation_target_type``): same table is the same
-    ``_meta.concrete_model``, so a proxy and its concrete model share one, while
-    a multi-table-inheritance parent and child do not. A path whose first segment
-    is a ``FilteredRelation`` alias of the queryset walked (``aliases``: each alias to
-    its ``relation_name``, as ``Query._filtered_relations`` holds them) walks that
-    alias first, as one undeclared hop over the relations it joins
-    (``UndeclaredHop.alias``), then on from its target. The gates read the declared
-    walk alone: an undeclared hop has no branch gate.
+    (``utils/querysets.py::relation_target_type``): a proxy shares its concrete model's, a
+    multi-table-inheritance parent and child do not. A path starting at a ``FilteredRelation``
+    alias of the queryset walked (``aliases``: each alias to its ``relation_name``, as
+    ``Query._filtered_relations`` holds them) walks that alias first, as one undeclared hop
+    over the relations it joins (``UndeclaredHop.alias``). The gates read the declared walk
+    alone: an undeclared hop has no branch gate.
     """
     related_attr = owning_cls._permission.traversal.related_attr
     target_attr = owning_cls._permission.target_attr
@@ -590,20 +571,16 @@ def walk_declared_relation_path(
         if resolved is None:
             return tuple(hops), segments[index:]
         current_cls = resolved
-    # Past the declared hops, the hops are ``utils/relations.py::leading_relation_hops``'s
-    # over the rest of the path, so each reaches the model Django's join reaches. A ``pk``
-    # segment names the primary key, a relation on a model keyed by one (a one-to-one
-    # primary key, a multi-table-inheritance child), recorded under that field's name. A
-    # set with no ``Meta.model`` has no relation to walk.
+    # Past the declared hops, each hop reaches the model Django's join reaches
+    # (``utils/relations.py::leading_relation_hops``). A ``pk`` segment on a model keyed by a
+    # relation is that relation, recorded under its field's name.
     model = _set_model(current_cls) if undeclared else None
     if model is not None:
         root = set_bound_type(current_cls)
         owner: type[object] | None = current_cls
         if index == 0 and segments and segments[0] in aliases:
-            # The alias is one hop over the relations it joins. Django joins an alias only
-            # over a path of relations (``Query.add_filtered_relation`` resolves its
-            # ``relation_name``), so every one classifies; one that does not is refused
-            # rather than walked unscoped.
+            # The alias is one hop over the relations it joins. Django joins an alias only over
+            # a path of relations, so one that does not classify is refused, never unscoped.
             alias = segments[0]
             relations, spelled = _alias_spelling(alias, aliases)
             relation = LOOKUP_SEP.join(relations)
@@ -657,14 +634,12 @@ def descendant_relation_path_of(
 ) -> str:
     """Return the ORM path a declaration's relation reaches its target set's rows by, from ``owner``.
 
-    ``field_name``, continued down the parent links to the target set's model where that
-    model is a multi-table-inheritance descendant of the one ``field_name`` reaches
+    ``field_name``, continued down the parent links to a target set over a
+    multi-table-inheritance descendant of the model it reaches
     (``utils/relations.py::descendant_relation_path``: ``venue`` into a set over
-    ``SelfServeDesk`` reads ``venue__lendingdesk__selfservedesk``). A flat path may spell
-    the branch either way (``walk_declared_relation_path``), and a ``RelatedFilter``'s
-    flat copy of a target filter carries the continued path
-    (``filters/sets.py::_expand_related_filter``), the one Django resolves from
-    ``owner``'s model. ``field_name`` alone for a set or target with no model.
+    ``SelfServeDesk`` reads ``venue__lendingdesk__selfservedesk``), the path a flat copy of a
+    target filter carries (``filters/sets.py::_expand_related_filter``). ``field_name`` alone
+    for a set or target with no model.
     """
     target_cls: object = getattr(related_obj, target_attr, None)
     model = _set_model(owner)
@@ -677,9 +652,8 @@ def descendant_relation_path_of(
 def _set_model(holder: object) -> type[models.Model] | None:
     """Return the model a set class, set instance or hop face is over, else ``None``.
 
-    The one read of a set's model for both families: a filter set's ``Meta.model``, off the
-    ``_meta`` django-filter's metaclass keeps, and an ``OrderSet``'s off its ``Meta``, or
-    where it declares none the model of the type it is bound to.
+    A filter set's is off the ``_meta`` django-filter's metaclass keeps, an ``OrderSet``'s off
+    its ``Meta``, or where that declares none, off the type it is bound to.
     """
     options: object = getattr(holder, "_meta", None)
     if options is None:
@@ -693,17 +667,13 @@ def _set_model(holder: object) -> type[models.Model] | None:
 def set_bound_definition(set_cls: object) -> DjangoTypeDefinition | None:
     """Return the definition of the ``DjangoType`` a set class is bound to, ``None`` when unbound.
 
-    The one read of the owner slot ``types/finalizer.py::_bind_set_owner_common``
-    writes and ``registry.clear()`` drops: the class's OWN ``_owner_definition``,
-    never one inherited from a base set. A subclass of a bound set is a separate
-    set (the multi-owner refusal's remedy), so until a ``DjangoType`` wires it, it
-    is unbound like any other unwired set and answers for no owner of its base.
-    ``None`` too for anything that is not a class (a ``RelatedFilter(None)``
-    placeholder's target).
+    The one read of the owner slot ``types/finalizer.py::_bind_set_owner_common`` writes and
+    ``registry.clear()`` drops: the class's OWN ``_owner_definition``, never a base set's. A
+    subclass of a bound set is a separate set (the multi-owner refusal's remedy), unbound until
+    a ``DjangoType`` wires it. ``None`` too for anything that is not a class (a
+    ``RelatedFilter(None)`` placeholder's target).
     """
-    # The binder is the one writer of a class's own slot and stores a ``DjangoTypeDefinition``;
-    # the set bases' own ``None`` is the unbound default. Anything else in the slot is a
-    # defect, refused rather than read as an owner.
+    # Anything in the slot but the binder's definition or the bases' ``None`` is a defect, refused.
     if not is_class(set_cls):
         return None
     return optional_instance(
@@ -741,10 +711,9 @@ def alias_relation_path(alias: str, aliases: Mapping[str, str]) -> str:
     """Return the path of model relations the ``FilteredRelation`` alias ``alias`` joins.
 
     ``aliases`` maps each alias of a queryset to its ``relation_name``
-    (``filters/base.py::_query_aliases``); an alias whose ``relation_name`` starts at an
-    alias defined before it reads that alias's own relations (``_alias_spelling``), as
-    Django's ``Query.names_to_path`` does: ``vbranch`` over ``vshelf__branch``, where
-    ``vshelf`` joins ``shelf``, is ``shelf__branch``.
+    (``filters/base.py::_query_aliases``). An alias over an earlier alias reads that one's
+    relations: ``vbranch`` over ``vshelf__branch``, where ``vshelf`` joins ``shelf``, is
+    ``shelf__branch``, as Django's ``Query.names_to_path`` reads it.
     """
     return LOOKUP_SEP.join(_alias_spelling(alias, aliases)[0])
 
@@ -756,27 +725,18 @@ def relation_path_gates(
 ) -> tuple[tuple[type[object], str], ...]:
     """Return the ``(set class, gate path)`` pairs the nested twin of a flat ``source_path`` fires.
 
-    A flat leaf (``categoryName`` -> source path ``category__name``, a deep
-    ``entriesPropertyCategoryName``, a declared filter whose ``field_name`` is
-    ``books__title``) constrains the SAME column as its nested twin
-    (``category: {name: ...}``), whose gates are those of each set it passes
-    through. Along the hops ``walk_declared_relation_path`` reads: each walked
-    branch gate on its owner, keyed on the PUBLIC attr so it matches the
-    ``check_<branch>_permission`` the nested form fires; then the last
-    resolved target set's gate for the path the walk leaves there, the gate path
-    the twin's leaf on that set carries (``name``; ``property__name`` for a
-    remainder crossing an undeclared relation). A relation-key path leaves
-    nothing, and its twin filters the target's own key (``shelves: {some: {id: ...}}``),
-    so the target gates are those of every name the target model holds its key under
-    (``utils/relations.py::row_key_names``: ``id`` and each parent link for a
-    multi-table-inheritance child). A set past the first is asked the path left on it
-    as written and by each field's own name (``_named_gates``): ``shelf__pk`` fires
-    ``pk`` and ``id`` on the shelf set, ``shelf__branch_id`` its ``branch_id`` gate and
-    its ``branch`` branch's. A key that is itself a relation (a one-to-one key) goes on
-    through the target set's branch on it, once per set (``_keyed``), as
-    ``profile: {patron: {id: ...}}`` does for ``profile``. A path whose
-    first relation segment no declaration claims names no gate here and no
-    target set is guessed: the owner's own gate stays the authorization point.
+    A flat leaf (``categoryName`` over ``category__name``, a declared filter whose
+    ``field_name`` is ``books__title``) constrains the SAME column as its nested twin
+    (``category: {name: ...}``), so it fires the gates of each set the twin passes through:
+    each branch ``walk_declared_relation_path`` crosses, on its owner under the PUBLIC attr,
+    then the last target set's gate for the path left there (``name``; ``property__name``
+    across an undeclared relation), as written and by each field's own name (``_named_gates``:
+    ``shelf__pk`` fires ``pk`` and ``id``). A relation-key path leaves nothing, so it fires
+    every name the target model holds its key under (``utils/relations.py::row_key_names``).
+    A key that is itself a relation goes on through the target set's branch on it, once per set
+    (``_keyed``), as ``profile: {patron: {id: ...}}`` does for ``profile``. A path whose first
+    relation no declaration claims names no gate here: the owner's own gate stays the
+    authorization point.
     """
     hops, remainder = walk_declared_relation_path(owning_cls, source_path)
     gates: list[tuple[type[object], str]] = []
@@ -815,9 +775,8 @@ def flat_path_gates(
     owning_cls: type[ActiveInputPermissionMixin],
     gate_path: str,
 ) -> tuple[tuple[type[object], str], ...]:
-    """Return the gates a leaf gated on the ORM path ``gate_path`` fires beyond that path's own.
+    """Return the gates a leaf gated on ``gate_path`` fires beyond that path's own.
 
-    The gates of the same column under its fields' own names (``_named_gates``: ``shelf``
-    for ``shelf_id``, ``id`` for ``pk``), then its nested twin's (``relation_path_gates``).
+    Those of its fields' own names (``_named_gates``), then ``relation_path_gates``'s.
     """
     return (*_named_gates(owning_cls, gate_path), *relation_path_gates(owning_cls, gate_path))

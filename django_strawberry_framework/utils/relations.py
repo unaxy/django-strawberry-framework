@@ -1191,11 +1191,9 @@ def holds_row_primary_key(field: ModelField, model: type[models.Model]) -> bool:
 
 
 def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
-    """Return every field name of ``model`` that holds its rows' primary key.
+    """Return every field name of ``model`` holding its rows' key (``holds_row_primary_key``).
 
-    The primary key's own name, and for a multi-table-inheritance child each ancestor key
-    its parent links store (``holds_row_primary_key``), the root's first:
-    ``("id", "venue_ptr", "lendingdesk_ptr")`` for ``SelfServeDesk``.
+    ``("id", "venue_ptr", "lendingdesk_ptr")`` for the multi-table child ``SelfServeDesk``.
     """
     held = [field.name for field in model._meta.fields if holds_row_primary_key(field, model)]
     return tuple(dict.fromkeys((*held, model._meta.pk.name)))
@@ -1204,10 +1202,9 @@ def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
 def field_named_path(model: type[models.Model], path: str) -> str:
     """Return the ORM ``path`` from ``model`` with each segment spelled by its field's own name.
 
-    Django reads two more spellings of a field: ``pk`` for the primary key and a forward
-    relation's ``attname`` (``shelf_id``). ``shelf_id`` is ``shelf`` and ``shelf__pk`` is
-    ``shelf__id``. Segments past the last field the path names (a transform, a key path, a
-    queryset alias) are kept, so the answer has one segment per segment of ``path``.
+    Django also reads ``pk`` and a forward relation's ``attname``: ``shelf_id`` is ``shelf``,
+    ``shelf__pk`` is ``shelf__id``. Segments past the last field named (a transform, a key
+    path, a queryset alias) are kept, one segment for each of ``path``.
     """
     segments = path.split(LOOKUP_SEP)
     reached: object = model
@@ -1224,10 +1221,7 @@ def field_named_path(model: type[models.Model], path: str) -> str:
 
 
 def field_name_paths(model: type[models.Model], path: str) -> tuple[str, ...]:
-    """Return ``field_named_path``'s spelling of ``path``, once per name a final ``pk`` stands for.
-
-    ``pk`` is the row's key, so it is every name ``row_key_names`` lists on the model it ends on.
-    """
+    """Return ``field_named_path``'s ``path``, a final ``pk`` once per ``row_key_names`` name."""
     head, _sep, last = path.rpartition(LOOKUP_SEP)
     owner = relation_path_target(model, head) if head else model
     if last != "pk" or owner is None:

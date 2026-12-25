@@ -1020,11 +1020,9 @@ class ActiveInputPermissionMixin:
         field_paths, related_branches = cls._active_permission_targets(fields)
         for field_path in field_paths:
             invoke_permission_method(bare, field_path, request, fired=class_fired)
-            # A flat relation-traversal leaf (``category__name``) must ALSO fire the
-            # target set's gate chain its nested twin (``category: {name}``) fires, or
-            # the flat spelling silently bypasses the target gate. A gate path that
-            # is a declared name, not an ORM path, walks nothing: whatever its leaf's
-            # ORM path walks, ``_permission_walk_gates`` fires below.
+            # A flat relation-traversal leaf (``category__name``) ALSO fires the gate chain
+            # of its nested twin (``category: {name}``), or it bypasses the target gate. A
+            # declared name is no ORM path: ``_permission_walk_gates`` fires its leaf's below.
             if cls._gate_path_spells_relations(field_path):
                 for gate_cls, gate_path in flat_path_gates(cls, field_path):
                     _fire_gate_on_class(gate_cls, gate_path, request, fired=_fired)
