@@ -38,11 +38,17 @@ from weakref import WeakKeyDictionary
 
 from django.apps import apps
 from django.db import models
-from graphql import GraphQLObjectType, get_named_type, is_type_sub_type_of
+from graphql import (
+    GraphQLObjectType,
+    GraphQLType,
+    get_named_type,
+    is_abstract_type,
+    is_type_sub_type_of,
+)
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.schema import Schema
-from strawberry.types.base import StrawberryObjectDefinition
+from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
 from strawberry.types.cast import TYPE_CAST_ATTRIBUTE, get_strawberry_type_cast
 
 from django_strawberry_framework.conf import relay_globalid_strategy_setting
@@ -67,12 +73,15 @@ from django_strawberry_framework.utils.querysets import (
     initial_queryset,
     model_for,
 )
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import (
+    definition_backref,
+    object_result,
+    strawberry_schema_from_info,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
-    from graphql import GraphQLType
     from strawberry.types import Info
     from strawberry.utils.await_maybe import AwaitableOrValue
 
@@ -117,6 +126,10 @@ def install_is_type_of(type_cls: type[DjangoType]) -> None:
     runtime (spec-015 Decision 6,
     spec-015-relay_interfaces-0_0_5.md #"injection (Decision-1 borrow) is added").
 
+    A row of a model's subclass (a multi-table child, a proxy) is accepted too,
+    unless an interface or union position holds a type over a model nearer the
+    row's class (``_nearer_type_accepts``), which answers whatever the order asked.
+
     A ``strawberry.cast(SomeType, obj)`` mark takes precedence over the
     isinstance fallback, as in upstream's branch: the type answers ``True``
     exactly when it is the cast type. The mark names the one ``DjangoType`` a
@@ -136,14 +149,44 @@ def install_is_type_of(type_cls: type[DjangoType]) -> None:
         return
     model = model_for(type_cls)
 
-    def is_type_of(obj: object, _info: object) -> bool:
+    def is_type_of(obj: object, info: object) -> bool:
         obj = unwrap_lazy_object(obj)
         type_cast = get_strawberry_type_cast(obj)
         if type_cast is not None:
             return type_cast is type_cls
-        return isinstance(obj, (type_cls, model))
+        if not isinstance(obj, model):
+            return isinstance(obj, type_cls)
+        return type(obj) is model or not _nearer_type_accepts(obj, model, info)
 
     type_cls.is_type_of = is_type_of
+
+
+def _nearer_type_accepts(row: models.Model, model: type[models.Model], info: object) -> bool:
+    """Return whether a possible type over a model nearer ``row``'s class than ``model`` accepts it.
+
+    The completing field's return type tells an interface or union position from
+    an object one, which has one candidate and completes any subclass row as it.
+    Nearer is earlier in the row class's MRO, which orders two concrete parents
+    too. A nearer type is asked its own ``is_type_of``, so one a refetch route or
+    a consumer-declared predicate turns away hides no farther type. No type
+    leaves a row at an interface declaring Strawberry's ``resolve_type``: that
+    method names the type, and graphql-core then asks the named type alone.
+    """
+    position = get_named_type(require_instance(read_attr(info, "return_type"), GraphQLType))
+    if not is_abstract_type(position) or (
+        read_attr(definition_backref(position), "resolve_type", None) is not None
+    ):
+        return False
+    schema = require_instance(strawberry_schema_from_info(info), Schema)
+    published = _published_type_name_table(schema)
+    lineage = row.__class__.__mro__
+    return any(
+        candidate in published
+        and node_type_returned_by(schema, position, published[candidate])
+        and call_method(get_object_definition(candidate, strict=True), "is_type_of", row, info)
+        for nearer in lineage[: lineage.index(model)]
+        for candidate in registry.types_for(nearer)
+    )
 
 
 class _RefetchRoute(NamedTuple):
@@ -539,12 +582,12 @@ def encode_typename(
     return definition.graphql_type_name
 
 
-#: ``{Relay-Node DjangoType: published GraphQL name}`` per executable schema,
+#: ``{DjangoType: published GraphQL name}`` per executable schema,
 #: built once per schema from the names Strawberry published (each already
 #: passed through that schema's ``NameConverter`` at build) and dropped with the
 #: schema. Keyed per schema because one process-global registry can serve
 #: several schemas whose converters spell one class differently.
-_published_node_names: WeakKeyDictionary[Schema, dict[type, str]] = WeakKeyDictionary()
+_published_type_names: WeakKeyDictionary[Schema, dict[type, str]] = WeakKeyDictionary()
 
 
 def _registered_node_definition(origin: object) -> DjangoTypeDefinition | None:
@@ -555,8 +598,8 @@ def _registered_node_definition(origin: object) -> DjangoTypeDefinition | None:
     return definition
 
 
-def _published_node_name_table(schema: object) -> dict[type, str]:
-    """Return ``schema``'s ``{Relay-Node DjangoType: published name}`` table.
+def _published_type_name_table(schema: object) -> dict[type, str]:
+    """Return ``schema``'s ``{DjangoType: published name}`` table.
 
     Reads the schema converter's type map: the name a client of this schema sees
     as ``__typename``, and the one Strawberry's ``Node.resolve_typename`` puts in
@@ -564,8 +607,7 @@ def _published_node_name_table(schema: object) -> dict[type, str]:
     consumer code that already ran at schema build, so the published map is
     read back the way ``utils/typing.py::published_argument`` reads an
     argument's wire name. Built on first use and memoized for the schema's
-    lifetime; every entry that is not a Relay-Node ``DjangoType`` object type is
-    skipped.
+    lifetime; every entry that is not a ``DjangoType`` object type is skipped.
     """
     if not isinstance(schema, Schema):
         # A non-``Schema`` probe (the ``schema=`` of the public testing helpers is
@@ -573,17 +615,17 @@ def _published_node_name_table(schema: object) -> dict[type, str]:
         # (a weak key cannot be taken for most probes) and let each caller refuse
         # with its own typed ``ConfigurationError``.
         return {}
-    memoized = _published_node_names.get(schema)
+    memoized = _published_type_names.get(schema)
     if memoized is not None:
         return memoized
     table: dict[type, str] = {}
     for published_name, concrete in schema.schema_converter.type_map.items():
         definition = concrete.definition
         if isinstance(definition, StrawberryObjectDefinition) and (
-            _registered_node_definition(definition.origin) is not None
+            registry.get_definition(definition.origin) is not None
         ):
             table[definition.origin] = published_name
-    _published_node_names[schema] = table
+    _published_type_names[schema] = table
     return table
 
 
@@ -595,7 +637,8 @@ def published_node_type_name(schema: Schema, type_cls: type[object]) -> str | No
     ``schema``. ``None`` when ``schema`` publishes no Relay-Node object type for
     the class (it is unreachable from that schema's roots).
     """
-    return _published_node_name_table(schema).get(type_cls)
+    published = _published_type_name_table(schema).get(type_cls)
+    return published if issubclass(type_cls, relay.Node) else None
 
 
 def node_definition_for_published_name(schema: object, name: str) -> DjangoTypeDefinition:

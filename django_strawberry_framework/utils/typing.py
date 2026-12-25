@@ -65,6 +65,7 @@ if TYPE_CHECKING:
         GraphQLInputFieldMap,
         GraphQLInputObjectType,
         GraphQLInterfaceType,
+        GraphQLNamedType,
         GraphQLObjectType,
         GraphQLResolveInfo,
         GraphQLScalarType,
@@ -134,6 +135,7 @@ else:
 __all__ = (
     "MAX_TYPE_WRAPPER_DEPTH",
     "call_forwarded",
+    "definition_backref",
     "graphql_fields",
     "graphql_input_fields",
     "graphql_type_of",
@@ -297,11 +299,13 @@ def published_python_name(
     declares ``edges`` / ``first`` by Python name). ``None`` for an entry
     Strawberry did not convert, such as graphql-core's introspection meta-fields.
     """
-    python_name = read_attr(_definition_backref(owner), "python_name", None)
+    python_name = read_attr(definition_backref(owner), "python_name", None)
     return python_name if isinstance(python_name, str) else None
 
 
-def _definition_backref(owner: "GraphQLField | GraphQLArgument | GraphQLInputField") -> object:
+def definition_backref(
+    owner: "GraphQLField | GraphQLArgument | GraphQLInputField | GraphQLNamedType",
+) -> object:
     """Return the Strawberry definition Strawberry filed on ``owner``, or ``None``."""
     extensions: Mapping[str, object] = owner.extensions
     return extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
@@ -314,7 +318,7 @@ def wrapped_resolver(field: "GraphQLField | None") -> object:
     ``DEFINITION_BACKREF``: the function a package field factory stamps with its
     marker. ``None`` for a missing field or one with no resolver.
     """
-    backref = None if field is None else _definition_backref(field)
+    backref = None if field is None else definition_backref(field)
     return read_attr(read_attr(backref, "base_resolver", None), "wrapped_func", None)
 
 

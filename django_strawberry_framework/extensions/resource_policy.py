@@ -119,7 +119,6 @@ from graphql.utilities.type_info import TypeInfo, TypeInfoVisitor
 from strawberry.file_uploads import Upload
 from strawberry.relay import GlobalID
 from strawberry.scalars import ID
-from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import override
 
@@ -147,6 +146,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.inputs import RELATION_MULTI
 from django_strawberry_framework.utils.typing import (
+    definition_backref,
     graphql_fields,
     graphql_input_fields,
     graphql_type_of,
@@ -798,8 +798,7 @@ def _bound_scalar(graphql_schema: GraphQLSchema, python_type: object) -> GraphQL
     published = graphql_schema.get_type(definition.name)
     if published is None:
         return None
-    backref = mapping_get(published.extensions, GraphQLCoreConverter.DEFINITION_BACKREF)
-    return published if backref is definition else None
+    return published if definition_backref(published) is definition else None
 
 
 def _declares_node_ids(argument_def: GraphQLArgument | None) -> bool:

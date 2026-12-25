@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 282 to do.
+Progress: 0 done, 283 to do.
 
 ## From dry-0_0_15_3
 
@@ -1486,6 +1486,10 @@ Progress: 0 done, 282 to do.
   repeated under a to-many order, as under a column order: use `distinct()` or `pk__in` in the hook to return it once.
   Over a link with no database index (a key declared `db_index=False`, the columns of a `ForeignObject`, a generic
   relation's `object_id`) such an order is much slower than before; index the link
+- [ ] 1202. CHANGELOG entry: a multi-table child or proxy row answers as its own type under an interface or union. The
+  possible type whose model is nearest the row's class now wins; the parent's type won when it was listed first.
+  `strawberry.cast` and an interface's own `resolve_type` still decide first. The child type's columns are read off the
+  row, so one the resolver deferred with `.only()` now loads per row, and raises under async execution
 
 <!-- LINK DEFINITIONS -->
 

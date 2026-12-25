@@ -70,6 +70,9 @@ query shape, off the SQL the request emitted:
 - A create through a multi-table child whose parent is keyed by the client: both rows are
   INSERTed with no UPDATE tried on either table, and a parent row a competing writer keyed
   after the uniqueness check is the ``constraint`` envelope, never overwritten and adopted.
+- Rows at an interface, ``relay.Node``, union or connection position: a venue, its proxy, a
+  desk and a kiosk answer as the possible type over the nearest model, in either type
+  order; ``strawberry.cast`` decides otherwise, and an object position takes a child row.
 - Write-input requiredness: ``Book.archive_genres`` (``editable=False``) is
   absent from both generated ``Book`` inputs, and ``MediaSpecimen``'s optional
   file columns are optional through the ``blank`` arm and the ``null`` arm
@@ -77,10 +80,12 @@ query shape, off the SQL the request emitted:
 """
 
 import asyncio
+import copy
 import datetime
 import re
 from collections.abc import Callable, Generator
-from typing import NamedTuple, TypeVar
+from types import UnionType
+from typing import Annotated, NamedTuple, TypeVar
 
 import pytest
 import strawberry
@@ -3111,3 +3116,376 @@ def test_a_child_create_never_adopts_a_parent_row_a_competing_writer_keyed_first
     # The competing venue's INSERT, then the create's own, which the taken key refuses.
     assert _family_writes(sql) == ['INSERT "live_keyedvenue"', 'INSERT "live_keyedvenue"']
     assert keyed_desk.stored() == ([], [])
+
+
+@strawberry.interface
+class _Place:
+    """The interface each place type below lists beside ``relay.Node``."""
+
+    name: str
+
+
+#: The place types by published name, each with the model it is declared over.
+_PLACE_MODELS: dict[str, type[models.Venue]] = {
+    "VenuePlace": models.Venue,
+    "OpenVenuePlace": models.OpenVenue,
+    "DeskPlace": models.LendingDesk,
+    "KioskPlace": models.SelfServeDesk,
+}
+
+
+def _place_type(name: str, model: type[Model], **meta: object) -> type[DjangoType]:
+    return make_django_type(
+        name,
+        model,
+        ("id", "name"),
+        meta_extra={"interfaces": (relay.Node, _Place), **meta},
+    )
+
+
+def _place_rows() -> dict[str, models.Venue]:
+    """One saved row of each class, by name, read back as that class."""
+    opened = datetime.date(2020, 1, 1)
+    for name, model in (
+        ("Hall", models.Venue),
+        ("Desk", models.LendingDesk),
+        ("Kiosk", models.SelfServeDesk),
+    ):
+        model.objects.create(name=name, opened_on=opened)
+    return {
+        "venue": models.Venue.objects.get(name="Hall"),
+        "proxy": models.OpenVenue.objects.get(name="Hall"),
+        "desk": models.LendingDesk.objects.get(name="Desk"),
+        "deferred desk": models.LendingDesk.objects.only("window_count").get(name="Desk"),
+        "kiosk": models.SelfServeDesk.objects.get(name="Kiosk"),
+    }
+
+
+def _places_schema(
+    types: list[type[DjangoType]],
+    rows: list[object],
+    *,
+    optimizer: bool = True,
+) -> DjangoSchema:
+    """Answer ``rows`` at interface, ``relay.Node``, union and connection positions."""
+
+    def node_rows() -> list[object]:
+        return rows
+
+    # The connection reads its node type off this annotation; the rows are model instances.
+    node_rows.__annotations__["return"] = list[relay.Node]
+
+    members: type | UnionType = types[0]
+    for member in types[1:]:
+        members |= member
+    annotations = {
+        "places": list[_Place],
+        "nodes": list[relay.Node],
+        "either": list[Annotated[members, strawberry.union("AnyPlace")]],
+    }
+    namespace: dict[str, object] = {
+        name: strawberry.field(resolver=lambda: rows, graphql_type=annotation)
+        for name, annotation in annotations.items()
+    }
+    namespace["paged"] = relay.connection(relay.ListConnection[relay.Node], resolver=node_rows)
+    finalize_django_types()
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=strawberry.type(type("Query", (), namespace)),
+        types=types,
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+
+
+_PLACE_READS = """{
+  places { __typename }
+  nodes { __typename }
+  either { ... on Node { __typename } }
+  paged { edges { node { __typename } } }
+}"""
+
+
+def _answers(*typenames: str) -> JSONObject:
+    rows: list[object] = [{"__typename": name} for name in typenames]
+    return {
+        "data": {
+            "places": rows,
+            "nodes": rows,
+            "either": rows,
+            "paged": {"edges": [{"node": row} for row in rows]},
+        },
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["parent-first", "child-first"])
+@pytest.mark.parametrize(
+    ("declared", "answers"),
+    [
+        pytest.param(
+            (
+                "VenuePlace",
+                "OpenVenuePlace",
+                "DeskPlace",
+                "KioskPlace",
+            ),
+            (
+                "VenuePlace",
+                "OpenVenuePlace",
+                "DeskPlace",
+                "DeskPlace",
+                "KioskPlace",
+            ),
+            id="a-type-per-class",
+        ),
+        pytest.param(
+            ("VenuePlace", "DeskPlace"),
+            (
+                "VenuePlace",
+                "VenuePlace",
+                "DeskPlace",
+                "DeskPlace",
+                "DeskPlace",
+            ),
+            id="no-proxy-or-kiosk-type",
+        ),
+        pytest.param(
+            ("VenuePlace", "KioskPlace"),
+            (
+                "VenuePlace",
+                "VenuePlace",
+                "VenuePlace",
+                "VenuePlace",
+                "KioskPlace",
+            ),
+            id="no-middle-type",
+        ),
+    ],
+)
+def test_an_abstract_position_answers_the_type_nearest_the_rows_own_class(
+    *,
+    mode: str,
+    optimizer: bool,
+    reverse: bool,
+    declared: tuple[str, ...],
+    answers: tuple[str, ...],
+) -> None:
+    """A row answers as the possible type over the nearest model, in either type order.
+
+    The rows are a venue, its proxy, a desk, a desk with deferred columns and a kiosk.
+    """
+    rows: list[object] = list(_place_rows().values())
+    names = declared[::-1] if reverse else declared
+    types = [_place_type(name, _PLACE_MODELS[name]) for name in names]
+
+    payload = _branch_reads(_places_schema(types, rows, optimizer=optimizer), _PLACE_READS, mode)
+
+    assert payload == _answers(*answers), payload
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("reverse", [False, True], ids=["primary-first", "secondary-first"])
+def test_a_cast_picks_between_two_types_on_one_model_and_over_the_nearest(
+    *,
+    mode: str,
+    reverse: bool,
+) -> None:
+    """Two types on one model are equally near: ``strawberry.cast`` says which answers.
+
+    A cast also answers a desk as its parent's type, which the nearest rule never does.
+    """
+    desk = _place_rows()["desk"]
+    declared: list[tuple[str, type[Model], dict[str, object]]] = [
+        ("VenuePlace", models.Venue, {}),
+        ("DeskPlace", models.LendingDesk, {"primary": True}),
+        ("StaffDeskPlace", models.LendingDesk, {}),
+    ]
+    made = {
+        name: _place_type(name, model, **meta)
+        for name, model, meta in (declared[::-1] if reverse else declared)
+    }
+    names = ("StaffDeskPlace", "DeskPlace", "VenuePlace")
+    rows: list[object] = [strawberry.cast(made[name], copy.copy(desk)) for name in names]
+
+    payload = _branch_reads(_places_schema(list(made.values()), rows), _PLACE_READS, mode)
+
+    assert payload == _answers(*names), payload
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_nearer_type_that_declines_a_row_leaves_it_to_its_parents_type() -> None:
+    """A nearer type's own ``is_type_of`` is asked, so one that declines hides no row."""
+
+    def decline(_cls: type[DjangoType], _obj: object, _info: object) -> bool:
+        return False
+
+    venue_type = _place_type("VenuePlace", models.Venue)
+    desk_type = make_django_type(
+        "DeskPlace",
+        models.LendingDesk,
+        ("id", "name"),
+        meta_extra={"interfaces": (relay.Node, _Place)},
+        namespace_extra={"is_type_of": classmethod(decline)},
+    )
+    schema = _places_schema([venue_type, desk_type], [_place_rows()["desk"]])
+
+    payload = _branch_reads(schema, _PLACE_READS, "sync")
+
+    assert payload == _answers("VenuePlace"), payload
+
+
+def _answering_schema(position: type, rows: list[object], types: list[type]) -> DjangoSchema:
+    """Answer ``rows`` at one ``position``, under a schema publishing ``types``."""
+    finalize_django_types()
+    field = strawberry.field(resolver=lambda: rows, graphql_type=list[position])
+    return DjangoSchema(
+        query=strawberry.type(type("Query", (), {"places": field})),
+        types=types,
+        error_policy={"enabled": False},
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("published", [True, False], ids=["outside-the-interface", "unpublished"])
+def test_a_nearer_type_the_position_cannot_return_leaves_a_row_to_its_parents_type(
+    *,
+    mode: str,
+    published: bool,
+) -> None:
+    """A registered desk type answers no desk where the position, or the schema, lacks it."""
+    venue_type = _place_type("VenuePlace", models.Venue)
+    desk_type = make_django_type(
+        "DeskPlace",
+        models.LendingDesk,
+        ("id", "name"),
+        meta_extra={"interfaces": (relay.Node,) if published else (relay.Node, _Place)},
+    )
+    types: list[type] = [venue_type, desk_type] if published else [venue_type]
+    schema = _answering_schema(_Place, [_place_rows()["desk"]], types)
+
+    payload = _branch_reads(schema, "{ places { __typename name } }", mode)
+
+    assert (schema.get_type_by_name("DeskPlace") is not None) is published
+    assert payload == {
+        "data": {"places": [{"__typename": "VenuePlace", "name": "Desk"}]},
+    }, payload
+
+
+@strawberry.interface
+class _ChosenPlace:
+    """An interface that names its rows' type by Strawberry's own ``resolve_type``."""
+
+    name: str
+
+    @classmethod
+    def resolve_type(
+        cls,
+        _row: object,
+        _info: object,
+        _interface: object,
+    ) -> str:
+        return "VenuePlace"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_an_interfaces_own_resolve_type_names_the_type_of_a_child_row(mode: str) -> None:
+    """The type ``resolve_type`` names takes the desk, though the desk has a type there."""
+    types: list[type] = [
+        make_django_type(name, model, ("name",), meta_extra={"interfaces": (_ChosenPlace,)})
+        for name, model in (("VenuePlace", models.Venue), ("DeskPlace", models.LendingDesk))
+    ]
+    schema = _answering_schema(_ChosenPlace, [_place_rows()["desk"]], types)
+
+    payload = _branch_reads(schema, "{ places { __typename name } }", mode)
+
+    assert payload == {
+        "data": {"places": [{"__typename": "VenuePlace", "name": "Desk"}]},
+    }, payload
+
+
+def _fault_kiosk(root: strawberry.Parent[models.KioskFault]) -> models.SelfServeDesk:
+    return root.kiosk
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("size", [1, 4])
+@pytest.mark.parametrize("reverse", [False, True], ids=["parent-first", "child-first"])
+def test_a_relation_published_as_an_interface_answers_the_nearest_type(
+    *,
+    mode: str,
+    size: int,
+    reverse: bool,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """``KioskFault.kiosk`` typed as an interface answers the kiosk, in one statement per table.
+
+    A field typed as the parent's own object type still takes the kiosk as a venue.
+    """
+    for number in range(size):
+        kiosk = models.SelfServeDesk.objects.create(name=f"Kiosk {number}", kiosk_code="K")
+        models.KioskFault.objects.create(kiosk=kiosk, note=f"Fault {number}")
+    names = ["VenuePlace", "DeskPlace", "KioskPlace"]
+    types = {
+        name: _place_type(name, _PLACE_MODELS[name])
+        for name in (names[::-1] if reverse else names)
+    }
+    fault_type = make_django_type(
+        "FaultNode",
+        models.KioskFault,
+        ("id", "note", "kiosk"),
+        node=False,
+        namespace_extra={
+            "__annotations__": {"kiosk": _Place},
+            "venue": strawberry.field(
+                resolver=_fault_kiosk,
+                graphql_type=types["VenuePlace"],
+            ),
+        },
+    )
+    finalize_django_types()
+    query = type(
+        "Query",
+        (),
+        {"__annotations__": {"faults": list[fault_type]}, "faults": DjangoListField(fault_type)},
+    )
+    extension = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=strawberry.type(query),
+        types=list(types.values()),
+        extensions=[lambda: extension],
+        error_policy={"enabled": False},
+    )
+    recorded = record_compiled_sql()
+
+    payload = _branch_reads(
+        schema,
+        "{ faults { note kiosk { __typename name } venue { __typename name } } }",
+        mode,
+    )
+
+    assert payload == {
+        "data": {
+            "faults": [
+                {
+                    "note": f"Fault {number}",
+                    "kiosk": {"__typename": "KioskPlace", "name": f"Kiosk {number}"},
+                    "venue": {"__typename": "VenuePlace", "name": f"Kiosk {number}"},
+                }
+                for number in range(size)
+            ],
+        },
+    }, payload
+    assert len(recorded) == 1, recorded

@@ -39,7 +39,7 @@ from django_strawberry_framework.types.base import (
 )
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relay import (
-    _published_node_name_table,
+    _published_type_name_table,
     _resolve_id_attr_default,
     _resolve_nodes_default,
     apply_interfaces,
@@ -3343,8 +3343,8 @@ def test_published_name_table_is_per_schema_and_built_once() -> None:
         category_node,
         "1",
     )
-    assert _published_node_name_table(prefixed) is _published_node_name_table(prefixed)
-    assert _published_node_name_table(prefixed) == {category_node: "ApiCategoryNode"}
+    assert _published_type_name_table(prefixed) is _published_type_name_table(prefixed)
+    assert _published_type_name_table(prefixed) == {category_node: "ApiCategoryNode"}
 
 
 @pytest.mark.django_db

@@ -157,6 +157,15 @@ field returning a Django model would otherwise hit once a type gains an interfac
 precedence rule for the three `resolve_*` defaults matches strawberry-django, so migrating consumers are
 not surprised.
 
+**Rejected: the plain `isinstance(row, model)` test at interface and union positions.** Strawberry and
+graphql-core take the first possible type whose `is_type_of` answers true, and a multi-table child is an
+instance of its parent's model, so a child would answer as its parent's type whenever the parent is
+asked first, with no error. An exact-class test there would refuse a child or a proxy that has no type
+of its own at the position.
+
+**Rejected: a `resolve_type` on the interface or union.** The consumer owns both, and Strawberry installs
+its own resolver on each; `is_type_of` is the one hook both resolvers and an object position ask.
+
 ## Decision 7: optimizer and projection invariants
 
 Spec: [Decision 7][spec-015-decision-7].

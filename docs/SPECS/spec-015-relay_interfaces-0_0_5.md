@@ -30,6 +30,7 @@ Each top-level item maps to one of the five steps in the "Implementation plan" s
   - [ ] `install_is_type_of` helper in `django_strawberry_framework/types/relay.py`
   - [ ] Invoke from `DjangoType.__init_subclass__` (`django_strawberry_framework/types/base.py::DjangoType.__init_subclass__`) for every `DjangoType` subclass
   - [ ] Preserve consumer-declared `is_type_of` (do not overwrite when present)
+  - [ ] At an interface or union position, leave a subclass row to the possible type over the model nearest its class
   - [ ] Test: `test_is_type_of_injected_for_all_djangotypes`
 - [ ] Slice 3: primary-key annotation suppression
   - [ ] In `_build_annotations` (`django_strawberry_framework/types/base.py::_build_annotations`), drop the synthesized annotation of the non-relation column holding the row's primary key for a Relay-shaped type — [`Meta.interfaces`][glossary-metainterfaces] carrying `relay.Node` (or any interface subclassing it), or direct `relay.Node` inheritance (Decision 2)
@@ -307,6 +308,9 @@ The new `Meta.interfaces` consumer-override contract is:
 - `resolve_id_attr` / `resolve_id` / `resolve_nodes` declared anywhere in the consumer's MRO above `relay.Node` take precedence over framework defaults via the stored-function identity test, matching strawberry-django's semantics so migration from that package does not surprise consumers.
 - Setting `interfaces = ()` or omitting the key changes nothing: Decision 4's validation makes the empty/absent case a true no-op, the primary-key suppression step included.
 - `is_type_of` injection (Decision-1 borrow) is added unconditionally for every `DjangoType`, not only Relay-declared ones. If the consumer declares their own `is_type_of` we do not overwrite it, matching `strawberry_django/type.py::_process_type #"is_type_of"`; the discriminator here is `cls.__dict__` membership, not the stored-function test, so an `is_type_of` inherited from a base (one installed on a parent `DjangoType` included) does not count as declared on the class, and the class gets its own.
+- The injected `is_type_of` accepts a row of the type's model or of any subclass of it: a multi-table child or a proxy completes at a field typed as its parent's `DjangoType`. At an interface or union position several possible types can accept one row, and the one whose model is nearest the row's own class answers, whatever order the types are declared or listed in: a type declines the row when another type possible at that position, over a model earlier in the row class's MRO, accepts it (`django_strawberry_framework/types/relay.py::_nearer_type_accepts`). A child with no type at the position answers as its nearest parent's. The completing field's return type tells the two positions apart. A nearer type is asked its own `is_type_of`, a consumer-declared one included, so a type that declines a row hides no other. A consumer-declared `is_type_of` answers for its own type as written. It returns a `bool`, as Strawberry declares it: an `async` one is not supported, since a parent type's check and Strawberry's union resolver read its answer without awaiting it. An interface that declares Strawberry's own `resolve_type` names the type itself, and the named type accepts the row whatever nearer types the interface has.
+- The answering type's columns are read off the row the resolver returned. A column the resolver deferred (`.only()`, `.defer()`) loads per row, as any deferred column does, and raises Django's `SynchronousOnlyOperation` under async execution.
+- `strawberry.cast(SomeType, row)` decides ahead of the nearest rule, and is how a resolver picks between two types on one model, which are equally near: uncast, the first one asked answers (union member order, or the schema's order of an interface's types).
 
 Why unconditional injection was chosen over Relay-only injection is in the [rationale companion][spec-015-rationale].
 ### Decision 7: optimizer and projection invariants
@@ -354,6 +358,10 @@ def install_is_type_of(type_cls: type) -> None:
     """Borrow strawberry-django's ``is_type_of`` virtual subclass behavior."""
 
 
+def _nearer_type_accepts(row: models.Model, model: type[models.Model], info: object) -> bool:
+    """Return whether a possible type over a model nearer ``row``'s class than ``model`` accepts it."""
+
+
 def _check_composite_pk_for_relay_node(type_cls: type) -> None:
     """Raise ``ConfigurationError`` for a composite pk with no non-``pk`` ``NodeID`` escape."""
 
@@ -385,7 +393,7 @@ The slice is five steps, each naming the symbols it owns.
    No other slot on `DjangoTypeDefinition`: Decision 3 relies on Strawberry's `NodeID` annotation rather than a per-type `id_attr` Meta key, so the slot would be dead state.
 
 2. **`is_type_of` injection**
-   - `install_is_type_of` in `django_strawberry_framework/types/relay.py`, invoked from `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` for every `DjangoType` subclass (Relay or not, per Decision 6) that does not declare its own `is_type_of`. Port of `strawberry_django/type.py::_process_type #"is_type_of"`.
+   - `install_is_type_of` in `django_strawberry_framework/types/relay.py`, invoked from `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` for every `DjangoType` subclass (Relay or not, per Decision 6) that does not declare its own `is_type_of`. Port of `strawberry_django/type.py::_process_type #"is_type_of"`, with the nearest-model rule of Decision 6 at interface and union positions (`_nearer_type_accepts`).
 
 3. **Primary-key annotation suppression**
    - `django_strawberry_framework/types/base.py::_build_annotations`: when the class is Relay-shaped per Decision 2's predicate, the synthesized annotation of the non-relation column holding the row's primary key is dropped from the synthesized annotations dict. The selected-field list itself is unchanged so `FieldMeta` and the optimizer still see the pk as a connector column (Decision 7).
@@ -446,6 +454,7 @@ Relay Node behavior:
 - `test_node_id_annotation_overrides_default_id_attr` — annotating a non-pk column as `<column>: relay.NodeID[str]` wires Relay to it without overriding any classmethod.
 - `test_non_relay_interface_works` — declaring a plain `@strawberry.interface` works and skips the Relay-only injection.
 - `test_is_type_of_injected_for_all_djangotypes` — a `DjangoType` that declares no Relay interface still gets its own `is_type_of`, true for its model's rows and false for another model's; `test_consumer_declared_is_type_of_is_preserved` pins that a consumer-declared one is preserved.
+- `examples/fakeshop/test_query/test_library_inheritance_api.py::test_an_abstract_position_answers_the_type_nearest_the_rows_own_class` — a venue, its proxy, a desk and a kiosk (three levels of multi-table inheritance) answer as the nearest possible type at an interface, `relay.Node`, union and connection position, in both type orders, sync and async; `test_a_relation_published_as_an_interface_answers_the_nearest_type` pins a relation typed as an interface beside an object-typed field still taking the child row; `test_a_cast_picks_between_two_types_on_one_model_and_over_the_nearest` pins the cast; `test_a_nearer_type_that_declines_a_row_leaves_it_to_its_parents_type` pins a consumer-declared predicate on the nearer type; `test_a_nearer_type_the_position_cannot_return_leaves_a_row_to_its_parents_type` pins a nearer type outside the interface and one the schema does not publish; `test_an_interfaces_own_resolve_type_names_the_type_of_a_child_row` pins an interface that declares `resolve_type`.
 ### Schema-construction coverage (live)
 Two assertions, both earned over live `/graphql/` HTTP against the `library` app per the repository's live-first placement rule:
 
@@ -501,7 +510,7 @@ The slice is complete when all of the following are true:
 
 1. `"interfaces"` is in `ALLOWED_META_KEYS` (`django_strawberry_framework/types/base.py #"ALLOWED_META_KEYS: frozenset[str]"`), validated by `_validate_meta` per Decision 4, and stored on the `DjangoTypeDefinition.interfaces` slot at `django_strawberry_framework/types/definition.py::DjangoTypeDefinition #"interfaces: tuple[type[object], ...] = ()"`. The slice adds no other field to `DjangoTypeDefinition`.
 2. `finalize_django_types()` (`django_strawberry_framework/types/finalizer.py::finalize_django_types`) injects declared interfaces into `cls.__bases__` and runs the `relay.Node` resolver injection (Decision 3) before the `strawberry.type(cls, ...)` Phase 3 loop. A type that omits `Meta.interfaces` takes no base-injection step, and takes the Relay steps only when `relay.Node` is already in its MRO (Decision 5).
-3. Declaring `interfaces = (relay.Node,)` produces a working Relay-Node GraphQL type with `id: ID!`, the three injected `resolve_*` methods (Strawberry's own `resolve_node` delegating to the injected `resolve_nodes`), the `is_type_of` virtual subclass behavior, and consumer override support per Decision 6. The single-interface forms `interfaces = relay.Node` and `interfaces = (relay.Node)` normalize to the same stored tuple.
+3. Declaring `interfaces = (relay.Node,)` produces a working Relay-Node GraphQL type with `id: ID!`, the three injected `resolve_*` methods (Strawberry's own `resolve_node` delegating to the injected `resolve_nodes`), the `is_type_of` virtual subclass behavior (the type nearest the row's class at an interface or union position), and consumer override support per Decision 6. The single-interface forms `interfaces = relay.Node` and `interfaces = (relay.Node)` normalize to the same stored tuple.
 4. A Relay-shaped type over a composite-pk model raises `ConfigurationError` at finalization with a message that names the model and proposes a remediation path, unless the type declares an explicit `relay.NodeID[...]` annotation on an attribute other than `pk` (the message proposes the `id: relay.NodeID[...]` spelling), which the gate honors (Decision 2).
 5. Optimizer invariants in Decision 7 hold: `only()` includes the id column when the Relay GlobalID is selected, under whatever name the schema's `NameConverter` publishes for it, `resolve_id` does not trigger an avoidable lazy load, and a target type's Relay declaration does not change how relations to it are planned.
 6. Tests in `tests/types/test_relay_interfaces.py`, plus the rows in `tests/types/test_definition_order.py`, `tests/optimizer/test_walker.py`, `tests/test_registry.py`, `tests/utils/test_querysets.py`, `examples/fakeshop/test_query/test_library_api.py`, `examples/fakeshop/test_query/test_library_shapes_api.py`, `examples/fakeshop/test_query/test_globalid_filter_strategies_api.py`, `examples/fakeshop/test_query/test_products_visibility_api.py`, and `examples/fakeshop/test_query/test_products_api.py` listed in the Test plan all pass.

@@ -79,41 +79,6 @@ if TYPE_CHECKING:
             position_context: DeliveryGroupMap | None,
         ) -> AwaitableOrValue[list[object]]: ...
 
-    _ExecuteFields = Callable[
-        [
-            StrawberryGraphQLCoreExecutionContext,
-            GraphQLObjectType,
-            object,
-            Path | None,
-            GroupedFieldSet,
-            DeliveryGroupMap | None,
-        ],
-        AwaitableOrValue[dict[str, object]],
-    ]
-    _CompleteAsyncIteratorValue = Callable[
-        [
-            StrawberryGraphQLCoreExecutionContext,
-            _GraphQLOutputType,
-            FieldDetailsList,
-            GraphQLResolveInfo[object],
-            Path,
-            AsyncIterator[object],
-            DeliveryGroupMap | None,
-        ],
-        Awaitable[list[object]],
-    ]
-    _CompleteIterableValue = Callable[
-        [
-            StrawberryGraphQLCoreExecutionContext,
-            _GraphQLOutputType,
-            FieldDetailsList,
-            GraphQLResolveInfo[object],
-            Path,
-            Iterable[object],
-            DeliveryGroupMap | None,
-        ],
-        AwaitableOrValue[list[object]],
-    ]
 
 #: The execution context whose generated-mutation window is open; read by identity only.
 _owner: ContextVar[object | None] = ContextVar("completion_owner", default=None)
@@ -315,19 +280,13 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         position_context: "DeliveryGroupMap | None",
     ) -> "AwaitableOrValue[dict[str, object]]":
         """Execute the fields, joining siblings by ``_gather_with_cancel`` inside the window."""
+        execute_fields = super().execute_fields
         if self._owns_completion():
-            execute_fields: _ExecuteFields = _completion_method(
-                StrawberryGraphQLCoreExecutionContext.execute_fields,
-            )
-            return execute_fields(
+            execute_fields = functools.partial(
+                _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields),
                 self,
-                parent_type,
-                source_value,
-                path,
-                grouped_field_set,
-                position_context,
             )
-        return super().execute_fields(
+        return execute_fields(
             parent_type,
             source_value,
             path,
@@ -346,20 +305,13 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         position_context: "DeliveryGroupMap | None",
     ) -> list[object]:
         """Complete the iterator's items, joined as in ``execute_fields``."""
-        if not self._owns_completion():
-            return await _as_list_completion(super()).complete_async_iterator_value(
-                item_type,
-                field_details_list,
-                info,
-                path,
-                async_iterator,
-                position_context,
+        complete_async_iterator = _as_list_completion(super()).complete_async_iterator_value
+        if self._owns_completion():
+            complete_async_iterator = functools.partial(
+                _completion_method(_LIST_COMPLETION.complete_async_iterator_value),
+                self,
             )
-        complete_async_iterator: _CompleteAsyncIteratorValue = _completion_method(
-            _LIST_COMPLETION.complete_async_iterator_value,
-        )
         return await complete_async_iterator(
-            self,
             item_type,
             field_details_list,
             info,
@@ -379,20 +331,13 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
         position_context: "DeliveryGroupMap | None",
     ) -> "AwaitableOrValue[list[object]]":
         """Complete the items, joined as in ``execute_fields``."""
+        complete_iterable = _as_list_completion(super()).complete_iterable_value
         if self._owns_completion():
-            complete_iterable: _CompleteIterableValue = _completion_method(
-                _LIST_COMPLETION.complete_iterable_value,
-            )
-            return complete_iterable(
+            complete_iterable = functools.partial(
+                _completion_method(_LIST_COMPLETION.complete_iterable_value),
                 self,
-                item_type,
-                field_details_list,
-                info,
-                path,
-                items,
-                position_context,
             )
-        return _as_list_completion(super()).complete_iterable_value(
+        return complete_iterable(
             item_type,
             field_details_list,
             info,

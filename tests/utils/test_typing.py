@@ -46,6 +46,7 @@ def test_typing_exports_all() -> None:
     assert typing_module.__all__ == (
         "MAX_TYPE_WRAPPER_DEPTH",
         "call_forwarded",
+        "definition_backref",
         "graphql_fields",
         "graphql_input_fields",
         "graphql_type_of",
