@@ -73,7 +73,11 @@ Usage::
     # machine-readable result
     python scripts/check_trailing_commas.py --check --json [...]
 
-``paths`` may be files or directories; with none, the whole repo is scanned.
+``paths`` may be files or directories; with none, the current directory is scanned.
+Every path must lie inside the checkout that holds this script: its line length,
+exclusions and git-ignored set describe that tree alone, so a path outside it (a
+working copy's script started from another checkout) is an error and is never
+read or rewritten.
 A directory walk covers only what git would accept as content (tracked, plus
 untracked and not ignored), so a sweep never reads -- or rewrites -- ``.claude/``
 agent memory or any other ignored path; a file named explicitly on the command
@@ -1595,8 +1599,8 @@ class Selection:
     ``files`` are processed. ``skipped`` were named explicitly and dropped by an
     exclusion; ``excluded`` were reached by a directory walk and dropped by one;
     ``ignored`` were named explicitly with a suffix no rule covers; ``unmatched``
-    pairs a named path with why it contributed nothing (missing, or a directory
-    that yielded no checkable file).
+    pairs a named path with why it contributed nothing (outside the checkout,
+    missing, or a directory that yielded no checkable file).
     """
 
     files: list[Path] = field(default_factory=list)
@@ -1607,19 +1611,23 @@ class Selection:
 
 
 def select_files(paths: Sequence[str], suffixes: tuple[str, ...]) -> Selection:
-    """Resolve ``paths`` (default: the repo root) into a ``Selection``.
+    """Resolve ``paths`` (default: the current directory) into a ``Selection``.
 
     pre-commit passes staged paths, and its filters are looser than this script's,
     so it routinely hands over files that are dropped here. Returning them rather
     than swallowing them lets the caller say so: a silent skip reads exactly like a
-    clean pass. The same holds for a path that names nothing and a directory whose
-    walk comes back empty.
+    clean pass. The same holds for a path that names nothing, a directory whose
+    walk comes back empty, and a path outside ``REPO_ROOT``, whose files git's
+    answer for this checkout cannot tell from ignored ones.
     """
     selection = Selection()
     seen: set[Path] = set()
     for raw in paths or ["."]:
         root = Path(raw)
-        if root.is_dir():
+        if _repo_relative(root) is None:
+            selection.unmatched.append((raw, f"lies outside this script's checkout {REPO_ROOT}"))
+            candidates = []
+        elif root.is_dir():
             walked: list[Path] = []
             candidates = list(_walk(root, suffixes, walked))
             selection.excluded.extend(path for path in walked if path not in seen)
@@ -2084,7 +2092,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print one JSON result document on stdout instead of human output",
     )
-    _ = parser.add_argument("paths", nargs="*", help="files/dirs to process (default: whole repo)")
+    _ = parser.add_argument("paths", nargs="*", help="files/dirs to process (default: here)")
     args = parser.parse_args(argv, namespace=_Args())
     if args.diff and args.fix:
         parser.error("--diff writes nothing; it cannot be combined with --fix")

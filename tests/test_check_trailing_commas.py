@@ -301,6 +301,24 @@ def test_path_contributing_nothing_fails(
     assert _summary(captured.out).endswith("errors 1")
 
 
+@pytest.mark.parametrize("arguments", [[], ["."], ["docs/guide.md"]])
+def test_fix_refuses_a_path_outside_its_own_checkout(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+) -> None:
+    """A copy's script started from another checkout rewrites nothing there."""
+    outside = _write(repo, "docs/guide.md", "# Guide\n")
+    copy = _write(repo, "copy/pyproject.toml", "[tool.ruff]\nline-length = 99\n").parent
+    monkeypatch.setattr(ctc, "REPO_ROOT", copy)
+    assert ctc.main(["--fix", *arguments]) == 1
+    captured = capsys.readouterr()
+    named = arguments[0] if arguments else "."
+    assert f"{named}: lies outside this script's checkout {copy} -- NOT checked" in captured.err
+    assert outside.read_text(encoding="utf-8") == "# Guide\n"
+
+
 @pytest.mark.usefixtures("repo")
 def test_unsupported_suffix_is_ignored_not_failed(capsys: pytest.CaptureFixture[str]) -> None:
     """An existing file no rule covers is reported as ignored and does not fail the run."""
