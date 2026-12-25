@@ -5,12 +5,13 @@ and real target visibility. The relation-default holder preserves an independent
 universe, including a root with no shelf and one whose only shelf is hidden.
 
 Each operator tests a row against its arms inside the statement that reads the rows: ``and`` as
-a membership per arm, ``or`` as one membership in the arms' union, ``not`` as a ``NOT EXISTS``,
-or as a ``NOT IN`` over an arm whose rows are read together (a slice, a rank, a grouping, a set
-operation), whose answer a test on one row would change. An ``or`` arm of raw SQL, and every arm
-of a composite-key model, is a membership of its own.
+a membership per arm, ``or`` as one membership in the model's rows of the arms' union, ``not`` as
+a ``NOT EXISTS``, or as a ``NOT IN`` over an arm whose rows are read together (a slice, a rank, a
+grouping, a set operation), whose answer a test on one row would change. An ``or`` arm of raw SQL,
+and every arm of a composite-key model, is a membership of its own.
 """
 
+import re
 from collections.abc import Callable
 from itertools import cycle
 
@@ -18,7 +19,7 @@ import pytest
 import strawberry
 from apps.library import models
 from django.db import connection, transaction
-from django.db.models import Count, Exists, F, Model, OuterRef, QuerySet, Window
+from django.db.models import CharField, Count, Exists, F, Model, OuterRef, QuerySet, Window
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import RowNumber
 from django.test.utils import CaptureQueriesContext
@@ -35,11 +36,11 @@ from graphql_client import (
 )
 from strawberry.scalars import JSON
 from test_relation_filter_defaults_api import _expected, _holder, _post
-from typing_extensions import override
+from typing_extensions import Self, override
 
 from django_strawberry_framework import DjangoSchema, DjangoType, strawberry_config
 from django_strawberry_framework.filters import FilterSet, ListFilter, RelatedFilter
-from tests._idioms import model_tables, rows_node
+from tests._idioms import hidden_while_waited_on, model_tables, rows_node, saved_pk
 from tests._relation_fixtures import RpCompositeParent
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -488,11 +489,13 @@ def test_or_is_one_membership_in_the_union_of_its_arms(
     arms: list[JSONObject],
     titles: list[str],
 ) -> None:
-    """``or`` keeps a book either arm holds, once, through one ``IN`` over a ``UNION ALL``."""
+    """``or`` keeps a book either arm holds, once, through the books in one ``UNION ALL``."""
     _shelve_books()
     kept, sql = _ask({"or_": [*arms]})
     assert kept == titles
-    assert 'WHERE "library_book"."id" IN (' in sql, sql
+    assert 'WHERE "library_book"."id" IN (SELECT ' in sql, sql
+    # The union is read by the books' own key test, never by the outer statement's.
+    assert re.search(r'FROM "library_book" "?\w+"? WHERE "?\w+"?\."id" IN \(', sql), sql
     assert " UNION ALL " in sql, sql
     assert " OR " not in sql, sql
 
@@ -513,11 +516,12 @@ def test_or_is_one_membership_in_the_union_of_its_arms(
     ],
 )
 def test_or_of_one_constraining_arm_is_that_arm(arms: list[JSONObject], titles: list[str]) -> None:
-    """One arm needs no union; an inert arm beside it widens nothing."""
+    """One arm needs no union and no read of the books around it; an inert arm widens nothing."""
     _shelve_books()
     kept, sql = _ask({"or_": [*arms]})
     assert kept == titles
     assert " UNION ALL " not in sql, sql
+    assert sql.count("SELECT ") == 2, sql
 
 
 @pytest.mark.django_db
@@ -726,6 +730,170 @@ def test_a_write_reaches_the_kept_rows_behind_a_replica_router(
     assert _write_kept(way, where, using) == titles
 
 
+class _QuietRows(QuerySet[Model]):
+    """A project queryset whose ``filter`` also drops the rows titled ``quiet``."""
+
+    @override
+    def filter(self, *args: object, **kwargs: object) -> Self:
+        return super().filter(*args, **kwargs).exclude(title="quiet")
+
+
+class _Unmanaged(Model):
+    """Tables only ``model_tables`` makes; a model without a ``Meta`` of its own takes this one."""
+
+    class Meta:
+        abstract = True
+        app_label = "tests"
+        managed = False
+
+
+class _Volume(_Unmanaged):
+    """A model whose default manager reads through ``_QuietRows``."""
+
+    title: "CharField[str, str]" = CharField(max_length=20)
+
+    objects = _QuietRows.as_manager()
+
+    @override
+    def __str__(self) -> str:
+        return self.title
+
+
+class _BoxedVolume(_Volume):
+    """A volume that has a row in a table of its own beside the inherited one."""
+
+
+class _VolumeArms(FilterSet):
+    boxed = CharFilter(method="keep_boxed")
+
+    class Meta:
+        model = _Volume
+        fields = {"title": ["exact"]}
+
+    def keep_boxed(
+        self,
+        _rows: object,
+        _name: str,
+        value: str,
+    ) -> object:
+        """The boxed volumes titled ``value``, as rows of the child model."""
+        return _BoxedVolume._base_manager.filter(title=value)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "arms",
+    [
+        [{"title": {"exact": "plain"}}, {"title": {"exact": "quiet"}}],
+        [{"boxed": "boxed"}, {"title": {"exact": "plain"}}],
+        [{"title": {"exact": "plain"}}, {"boxed": "boxed"}],
+    ],
+    ids=["dropped-by-the-managers-filter", "child-model-first", "child-model-second"],
+)
+def test_or_keeps_every_row_its_arms_hold(arms: list[JSONObject]) -> None:
+    """The read around the union is of the outer model's rows, whatever its manager's ``filter``.
+
+    The rows filtered come from the base manager, which drops none, and an arm may hold rows of
+    a multi-table child, whose table lacks the other arms' volumes.
+    """
+    with model_tables(_Volume, _BoxedVolume):
+        for title in ("plain", "quiet", "other"):
+            _Volume._base_manager.create(title=title)
+        _BoxedVolume._base_manager.create(title="boxed")
+
+        def rows(info: strawberry.Info[object, object]) -> list[str]:
+            volumes = _Volume._base_manager.order_by("title")
+            return [str(row) for row in _VolumeArms.apply_sync({"or_": [*arms]}, volumes, info)]
+
+        query = type("Query", (), {"rows": strawberry.field(resolver=rows)})
+        schema = DjangoSchema(query=strawberry.type(query), config=strawberry_config())
+        with _MOUNT.serving(schema):
+            payload = graphql_payload("{ rows }", url="/graphql-filter-logic/")
+    held = ["plain", "quiet"] if "boxed" not in str(arms) else ["boxed", "plain"]
+    assert payload == {"data": {"rows": held}}, payload
+
+
+class _LoanArms(FilterSet):
+    """Loans by their note; no other table references one, so deleting them is one statement."""
+
+    class Meta:
+        model = models.Loan
+        fields = {"note": ["exact"]}
+
+
+#: The planner methods beside a nested loop over the arms' sorted keys.
+_OTHER_METHODS = (
+    "enable_hashjoin",
+    "enable_mergejoin",
+    "enable_hashagg",
+    "enable_seqscan",
+    "enable_material",
+    "enable_memoize",
+)
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("way", ["lock", "update", "delete"])
+@pytest.mark.parametrize(
+    "arms",
+    [
+        [{"note": {"exact": "first"}}, {"note": {"exact": "held"}}],
+        [{"not_": {"note": {"exact": "other"}}}, {"note": {"exact": "first"}}],
+    ],
+    ids=["columns", "not"],
+)
+def test_or_keeps_a_row_it_waited_for(arms: list[JSONObject], way: str) -> None:
+    """A lock, an update and a delete through ``or`` keep a row another transaction was changing.
+
+    PostgreSQL tests such a row again once the other transaction commits. In a nested loop over
+    a ``UNION ALL`` read directly, that second test keeps only the row the union yields first,
+    so the held row here is a later one, changed in a column no arm reads.
+    """
+    shelf = models.Shelf.objects.create(branch=models.Branch.objects.create(name="b"), code="s")
+    book = models.Book.objects.create(title="lent", shelf=shelf)
+    _first, held, _other = (
+        models.Loan.objects.create(
+            book=book,
+            patron=models.Patron.objects.create(name=note),
+            note=note,
+        )
+        for note in ("first", "held", "other")
+    )
+    moved = models.Patron.objects.create(name="moved")
+
+    def write(info: strawberry.Info[object, object]) -> list[str]:
+        kept = _LoanArms.apply_sync({"or_": [*arms]}, models.Loan.objects.all(), info)
+        with transaction.atomic():
+            if way == "lock":
+                return sorted(loan.patron.name for loan in kept.select_for_update())
+            written = kept.update(note="written") if way == "update" else kept.delete()[0]
+            return [f"{written} rows"]
+
+    schema = DjangoSchema(
+        query=_Fine,
+        mutation=strawberry.type(
+            type("Mutation", (), {"write": strawberry.mutation(resolver=write)}),
+        ),
+        config=strawberry_config(),
+    )
+    with connection.cursor() as cursor:
+        for method in _OTHER_METHODS:
+            cursor.execute(f"SET {method} = off")
+    try:
+        with (
+            hidden_while_waited_on(models.Loan, saved_pk(held), patron=moved),
+            _MOUNT.serving(schema),
+        ):
+            payload = graphql_payload("mutation { write }", url="/graphql-filter-logic/")
+    finally:
+        with connection.cursor() as cursor:
+            for method in _OTHER_METHODS:
+                cursor.execute(f"RESET {method}")
+    kept = ["first", "moved"] if way == "lock" else ["2 rows"]
+    assert payload == {"data": {"write": kept}}, payload
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("arms", [501, 750])
 def test_or_answers_more_arms_than_one_union_takes(arms: int) -> None:
@@ -737,8 +905,8 @@ def test_or_answers_more_arms_than_one_union_takes(arms: int) -> None:
     kept, sql = _ask({"or_": [_ALPHA, *absent, _X]})
     assert kept == ["Alpha", "Delta"]
     assert sql.count(" UNION ALL ") == arms - 2, sql
-    # A union takes a plain arm as it is, not one subquery down.
-    assert sql.count("SELECT ") == arms + 1, sql
+    # The outer statement, one read of the books per union, and each plain arm as it is.
+    assert sql.count("SELECT ") == 1 + 2 + arms, sql
     assert sql.count(" OR ") == 1, sql
 
 

@@ -743,11 +743,16 @@ def _await_a_lock_waiter() -> None:
     pytest.fail("no backend waited on the held row lock")
 
 
-def _hide_while_a_reader_waits(model: type[Model], pk: object, held: threading.Event) -> None:
-    """On this thread's connection, mark a row private and commit once another backend waits on it."""
+def _hide_while_a_reader_waits(
+    model: type[Model],
+    pk: object,
+    held: threading.Event,
+    change: dict[str, object],
+) -> None:
+    """On this thread's connection, ``change`` a row and commit once another backend waits on it."""
     try:
         with transaction.atomic():
-            model._base_manager.filter(pk=pk).update(is_private=True)
+            model._base_manager.filter(pk=pk).update(**change)
             held.set()
             _await_a_lock_waiter()
     finally:
@@ -755,15 +760,22 @@ def _hide_while_a_reader_waits(model: type[Model], pk: object, held: threading.E
 
 
 @contextmanager
-def hidden_while_waited_on(model: type[Model], pk: object) -> Generator[None]:
+def hidden_while_waited_on(model: type[Model], pk: object, **change: object) -> Generator[None]:
     """Run the body while another connection holds ``pk``'s row and hides it once the body waits.
 
+    ``change`` is the update that hides it, ``is_private=True`` when none is named.
     PostgreSQL only, under ``@pytest.mark.django_db(transaction=True)``: the row must be
     committed for the second connection to lock it.
     """
     held = threading.Event()
     with ThreadPoolExecutor(max_workers=1) as other:
-        hiding = other.submit(_hide_while_a_reader_waits, model, pk, held)
+        hiding = other.submit(
+            _hide_while_a_reader_waits,
+            model,
+            pk,
+            held,
+            change or {"is_private": True},
+        )
         assert held.wait(10)
         yield
         hiding.result()

@@ -59,7 +59,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, OuterRef, Q, When
+from django.db.models import (
+    Case,
+    Exists,
+    F,
+    FilteredRelation,
+    ForeignKey,
+    OuterRef,
+    Q,
+    QuerySet,
+    When,
+)
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression, Col, RawSQL, ResolvedOuterRef
 from django.db.models.fields.reverse_related import ForeignObjectRel
@@ -83,7 +93,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import queryset_db
-from django_strawberry_framework.utils.querysets import VisibleRowExists, related_queryset
+from django_strawberry_framework.utils.querysets import VisibleRowExists
 from django_strawberry_framework.utils.relations import (
     is_model_class,
     m2m_through_link_fields,
@@ -98,7 +108,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
     from django.db import models
-    from django.db.models import QuerySet
 
     from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField, ModelField
 
@@ -203,37 +212,45 @@ def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
 _MAX_UNION_ARMS = 500
 
 
-def row_among_any(row_sets: Sequence[QuerySet[models.Model, object]], *, using: str | None) -> Q:
-    """Return "the outer row is one of the rows any of ``row_sets`` holds", at least one set.
+def row_among_any(
+    row_sets: Sequence[QuerySet[models.Model, object]],
+    *,
+    outer: QuerySet[models.Model, object],
+) -> Q:
+    """Return "the row of ``outer`` is one any of ``row_sets`` holds", at least one set.
 
-    ``using`` is ``row_among``'s. One ``pk__in`` over the sets' ``UNION ALL``, which PostgreSQL
-    plans as a semi-join: it plans none for an ``IN`` under ``OR``, and reruns a subquery there
-    too large to hash in ``work_mem`` once per outer row. A set a compound statement does not
-    take as it is (a slice, a ``DISTINCT ON``, a ``FOR UPDATE``) is read one subquery down, and
-    so are rows pinned otherwise than the outer ones, which Django refuses there when they are
-    another database's. A set that stands apart (``_stands_apart``) is a ``pk__in`` of its own.
+    One ``pk__in`` over the model's rows in the sets' ``UNION ALL``, which PostgreSQL plans as a
+    semi-join: it plans none for an ``IN`` under ``OR``, and reruns a subquery there too large to
+    hash in ``work_mem`` once per outer row. A set a compound statement does not take as it is (a
+    slice, a ``DISTINCT ON``, a ``FOR UPDATE``) is read one subquery down, and so are rows pinned
+    to another alias than ``outer``, which Django refuses there when they are another database's.
+    A set that stands apart (``_stands_apart``) and a set alone are each a ``pk__in`` of their own.
     """
+    using = queryset_db(outer)
+    # The model of ``outer``, since a set may hold a child model's rows, and Django's own class,
+    # since a project queryset's ``filter`` may drop rows.
+    model_rows: QuerySet[models.Model] = QuerySet(model=outer.model, using=using)
     condition = Q()
     arms: list[QuerySet[models.Model, object]] = []
     for rows in row_sets:
         query, keys = rows.query, rows.values("pk")
-        if _stands_apart(rows):
+        if len(row_sets) == 1 or _stands_apart(rows):
             condition |= Q(pk__in=keys)
             continue
         if (
-            queryset_db(rows) != using
+            queryset_db(rows) not in (None, using)
             or query.is_sliced
             or query.distinct_fields
             or query.select_for_update
         ):
-            # ``using(None)`` leaves the rows to the router, whatever the model's manager pins.
-            seed = related_queryset(rows.model).using(using)
-            keys = seed.filter(pk__in=keys).values("pk")
+            keys = model_rows.filter(pk__in=keys).values("pk")
         # Before Django 6.1 a compound statement keeps its arms' orderings, which SQLite refuses.
         arms.append(keys.order_by())
     for start in range(0, len(arms), _MAX_UNION_ARMS):
         first, *rest = arms[start : start + _MAX_UNION_ARMS]
-        condition |= Q(pk__in=first.union(*rest, all=True))
+        # Not read directly: PostgreSQL's check of a row whose lock it waited for would skip it.
+        union = first.union(*rest, all=True)
+        condition |= Q(pk__in=model_rows.filter(pk__in=union).values("pk"))
     return condition
 
 

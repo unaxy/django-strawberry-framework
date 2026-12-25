@@ -374,13 +374,14 @@ def test_logic_operator_composition_semantics() -> None:
     branches = library_models.Branch.objects.all()
     arms = [branches.filter(name="a"), branches.filter(city="b")]
 
-    both = str(branches.filter(LOGIC_OP_AND.compose(arms, None)).query)
+    both = str(branches.filter(LOGIC_OP_AND.compose(arms, branches)).query)
     assert both.count(" IN (SELECT ") == 2, both
 
-    either = str(branches.filter(LOGIC_OP_OR.compose(arms, None)).query)
-    assert either.count(" IN (") == either.count(" UNION ALL ") == 1, either
+    either = str(branches.filter(LOGIC_OP_OR.compose(arms, branches)).query)
+    assert either.count(" IN (") == 2, either
+    assert either.count(" UNION ALL ") == 1, either
 
-    neither = str(branches.filter(LOGIC_OP_NOT.compose(arms[:1], None)).query)
+    neither = str(branches.filter(LOGIC_OP_NOT.compose(arms[:1], branches)).query)
     assert "NOT (EXISTS(SELECT " in neither, neither
 
 

@@ -87,6 +87,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
+from django_strawberry_framework.utils._queryset_private import queryset_db
 from django_strawberry_framework.utils.input_values import (
     is_inactive_value,
     iter_input_items,
@@ -248,15 +249,17 @@ class LogicOperatorDescriptor:
     Encapsulates the Python attribute name, wire name, cardinality (sequence vs
     single-element), and composition in a single immutable record. ``compose`` turns the
     rows of the operator's constraining arms, at least one, into the ``Q`` that keeps a row
-    of the queryset they are read on, given the alias that queryset is pinned to (``None``:
-    the router's choice): ``and`` is one ``pk__in`` per arm, ``or`` one ``pk__in`` over the
-    arms a union takes, ``not`` a ``NOT EXISTS``.
+    of the queryset it is given: ``and`` is one ``pk__in`` per arm, ``or`` one ``pk__in`` over
+    the arms a union takes, ``not`` a ``NOT EXISTS``.
     """
 
     python_attr: str
     wire_name: str
     is_sequence: bool
-    compose: Callable[[Sequence[models.QuerySet[models.Model, object]], str | None], models.Q]
+    compose: Callable[
+        [Sequence[models.QuerySet[models.Model, object]], models.QuerySet[models.Model, object]],
+        models.Q,
+    ]
 
     def arm_key(self, index: int) -> str:
         """Return the key arm ``index`` of this operator carries in a filter error.
@@ -273,7 +276,7 @@ LOGIC_OP_AND = LogicOperatorDescriptor(
     python_attr="and_",
     wire_name="and",
     is_sequence=True,
-    compose=lambda arms, _using: functools.reduce(
+    compose=lambda arms, _outer: functools.reduce(
         models.Q.__and__,
         (models.Q(pk__in=rows.values("pk")) for rows in arms),
     ),
@@ -283,14 +286,14 @@ LOGIC_OP_OR = LogicOperatorDescriptor(
     python_attr="or_",
     wire_name="or",
     is_sequence=True,
-    compose=lambda arms, using: row_among_any(arms, using=using),
+    compose=lambda arms, outer: row_among_any(arms, outer=outer),
 )
 
 LOGIC_OP_NOT = LogicOperatorDescriptor(
     python_attr="not_",
     wire_name="not",
     is_sequence=False,
-    compose=lambda arms, using: ~row_among(arms[0], using=using),
+    compose=lambda arms, outer: ~row_among(arms[0], using=queryset_db(outer)),
 )
 
 LOGIC_OPERATORS: tuple[LogicOperatorDescriptor, ...] = (LOGIC_OP_AND, LOGIC_OP_OR, LOGIC_OP_NOT)

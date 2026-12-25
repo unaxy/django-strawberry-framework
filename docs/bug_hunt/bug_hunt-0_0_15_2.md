@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 703 done, 1 to do. The CHANGELOG entries filed here moved to
+Progress: 704 done, 1 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4398,6 +4398,17 @@ Progress: 703 done, 1 to do. The CHANGELOG entries filed here moved to
   queries with the tree before it on SQLite, PostgreSQL and Django 5.2: the final change returns the same rows. Pinned by
   `examples/fakeshop/test_query/test_filter_logic_customization_api.py` and
   `tests/test_predicate_pg_explain.py::test_explain_plans_a_logical_arm_as_a_join`. Filed 1057. CHANGELOG entry: item 1056
+- [x] 1058. fixed: on PostgreSQL a lock, an update or a delete through a filter's `or` could leave out a matching row it had
+  waited for another transaction to change, since item 1053. PostgreSQL tests such a row again after the wait, and in a
+  nested loop over the arms' `UNION ALL` that test kept only the row the union yields first.
+  `optimizer/predicates.py::row_among_any` now reads the model's rows in that union, so every such row is kept: 0 of 843
+  combinations of filter, planner setting and statement differ from the tree before item 1053, where 98 did. The extra read
+  uses the filtered queryset's model and Django's own queryset class, so a narrowing manager or an arm of a multi-table
+  child's rows loses nothing; since item 1053 a plain read also lost rows of a sliced, locked or `DISTINCT ON` arm over such
+  a manager. An independent check compared 7,600 lock waits and 7,500 plain reads: one wait differs, a `not` around an `or`
+  of raw SQL that keeps a row which stopped matching, as since item 1053. On SQLite an `or` page takes up to about 40 % longer at 300,000 rows. Pinned by
+  `examples/fakeshop/test_query/test_filter_logic_customization_api.py::test_or_keeps_a_row_it_waited_for` and
+  `::test_or_keeps_every_row_its_arms_hold`. The CHANGELOG entry of item 1053 (item 1056) covers it
 
 ## To do: found along the way
 

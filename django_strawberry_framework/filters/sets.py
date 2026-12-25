@@ -9073,7 +9073,7 @@ class FilterSet(
         Each arm is the rows of a sibling ``cls(data=child_data, queryset=queryset)``
         instantiation, and its operator tests a row's primary key against them
         (``LogicOperatorDescriptor.compose``): ``and`` is one ``pk__in`` per arm, ``or`` one
-        ``pk__in`` over the arms' ``UNION ALL``
+        ``pk__in`` over the model's rows in the arms' ``UNION ALL``
         (``optimizer/predicates.py::row_among_any``), ``not`` a ``NOT EXISTS``
         (``optimizer/predicates.py::row_among``). This method returns its input BY IDENTITY
         when no leaf and no logical key constrained anything. The sibling reuses the parent's already
@@ -9112,7 +9112,7 @@ class FilterSet(
                 arms.setdefault(op, []).append(rows)
         q = models.Q()
         for op, op_arms in arms.items():
-            q &= op.compose(op_arms, queryset_db(qs))
+            q &= op.compose(op_arms, qs)
         # An empty ``Q`` is the identity: the input queryset comes back BY IDENTITY when
         # no leaf and no logical key constrained anything, so ``_rows_for_branch`` can tell
         # an arm that applied nothing from one that matched every row.
