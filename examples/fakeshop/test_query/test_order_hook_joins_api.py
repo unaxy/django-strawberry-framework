@@ -417,7 +417,7 @@ class _KeptFolders(Manager["_Folder"]):
 class _Folder(Model):
     """A folder whose base manager drops the archived ones, as a soft delete does."""
 
-    title: "CharField[str, str]" = CharField(max_length=20)
+    title: "CharField[str | int, str]" = CharField(max_length=20)
     archived: "BooleanField[bool, bool]" = BooleanField(default=False)
     genres: "ManyToManyField[models.Genre, Model]" = ManyToManyField(
         models.Genre,
