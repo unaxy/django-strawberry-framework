@@ -644,6 +644,39 @@ def test_orderset_meta_exclude_refuses_a_declaration_it_cannot_apply(shape: str)
     assert message in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    ("meta", "message"),
+    [
+        pytest.param(
+            {"model": Model, "fields": ["title"], "exclude": ["nope"]},
+            "OrderSet ExcludeOrder.Meta.exclude names unknown fields: ['nope']. "
+            "Available: ['title']. Exclude only a field of Model or a Meta.fields entry.",
+            id="listed-root-model",
+        ),
+        pytest.param(
+            {"model": Model, "fields": "__all__", "exclude": ["id"]},
+            "OrderSet ExcludeOrder.Meta.exclude names unknown fields: ['id']. "
+            "Available: []. Exclude only a field of Model or a Meta.fields entry.",
+            id="sweep-root-model",
+        ),
+    ],
+)
+def test_orderset_meta_exclude_over_the_model_root_refuses_typed(
+    meta: dict[str, object],
+    message: str,
+) -> None:
+    """``Meta.model = Model`` carries no ``_meta``, so exclude names check against ``fields`` alone.
+
+    The root model is a model class with no fields to exclude against: every
+    name that is no ``Meta.fields`` entry is unknown, refused with the same
+    typed wording as a misspelt field instead of a raw ``AttributeError``
+    reading the missing ``_meta``.
+    """
+    with pytest.raises(ConfigurationError) as excinfo:
+        _order_class(meta).get_fields()
+    assert str(excinfo.value) == message
+
+
 def _shelf_code_order(name: str = "ShelfCodeOrder") -> type[OrderSet]:
     """Return a ``Shelf`` order set named ``name`` a ``RelatedOrder`` branch can target."""
     built = type(

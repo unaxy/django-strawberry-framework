@@ -1444,3 +1444,83 @@ def test_a_lazy_proxy_lookup_is_refused_naming_it_unevaluated() -> None:
         match="entries must be lookup-name strings; got Simple",
     ):
         sm.require_lookup_names(_LazyShelfFilter, "code", [_unevaluated("exact")])
+
+
+def test_reject_unknown_exclude_names_root_model_has_no_legal_fields() -> None:
+    """The abstract Django root is a model class carrying no ``_meta`` to check against.
+
+    ``reject_unknown_exclude_names`` reads the legal names from the model's
+    metadata, so the root model answers with the listed entries alone: an
+    unlisted name is refused typed, an empty or listed-only exclude passes,
+    and a declared name is still refused first. An abstract subclass does
+    carry ``_meta`` and checks against its fields as before.
+    """
+
+    class _Probe:
+        pass
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        sm.reject_unknown_exclude_names(
+            _Probe,
+            ["nope"],
+            subject="OrderSet",
+            model=Model,
+            listed=["title"],
+            declared=[],
+            declared_kind="RelatedOrder branches",
+        )
+    assert str(excinfo.value).endswith(
+        "names unknown fields: ['nope']. Available: ['title']. "
+        "Exclude only a field of Model or a Meta.fields entry.",
+    )
+
+    sm.reject_unknown_exclude_names(
+        _Probe,
+        [],
+        subject="OrderSet",
+        model=Model,
+        listed=[],
+        declared=[],
+        declared_kind="RelatedOrder branches",
+    )
+    sm.reject_unknown_exclude_names(
+        _Probe,
+        ["title"],
+        subject="OrderSet",
+        model=Model,
+        listed=["title"],
+        declared=[],
+        declared_kind="RelatedOrder branches",
+    )
+    with pytest.raises(ConfigurationError, match="names declared RelatedOrder branches"):
+        sm.reject_unknown_exclude_names(
+            _Probe,
+            ["shelves"],
+            subject="OrderSet",
+            model=Model,
+            listed=[],
+            declared=["shelves"],
+            declared_kind="RelatedOrder branches",
+        )
+
+    abstract = library_models.TitledEntry
+    sm.reject_unknown_exclude_names(
+        _Probe,
+        ["title"],
+        subject="OrderSet",
+        model=abstract,
+        listed=[],
+        declared=[],
+        declared_kind="RelatedOrder branches",
+    )
+    with pytest.raises(ConfigurationError) as excinfo:
+        sm.reject_unknown_exclude_names(
+            _Probe,
+            ["nope"],
+            subject="OrderSet",
+            model=abstract,
+            listed=[],
+            declared=[],
+            declared_kind="RelatedOrder branches",
+        )
+    assert "Available: ['title']" in str(excinfo.value)

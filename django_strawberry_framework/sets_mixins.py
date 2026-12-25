@@ -720,7 +720,12 @@ def reject_unknown_exclude_names(
         )
     if not is_model_class(model):
         return
-    legal = {field.name for field in model._meta.get_fields()} | set(listed)
+    # ``models.Model`` itself is a model class carrying no ``_meta`` (no fields
+    # to exclude against), so the legal names are the listed entries alone.
+    if introspection.mro_attr(model, "_meta", None) is None:
+        legal = set(listed)
+    else:
+        legal = {field.name for field in model._meta.get_fields()} | set(listed)
     unknown = sorted(excluded_names - legal)
     if unknown:
         raise ConfigurationError(
