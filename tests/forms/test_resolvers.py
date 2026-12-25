@@ -66,6 +66,7 @@ from django_strawberry_framework.forms import resolvers as form_resolvers
 from django_strawberry_framework.forms.resolvers import (
     _decode_form_relation_multi,
 )
+from django_strawberry_framework.mutations.resolvers import StepFailure
 from django_strawberry_framework.optimizer.plans import OptimizationPlan
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
@@ -254,13 +255,16 @@ def test_decode_split_relation_lands_under_form_key_not_id_attr() -> None:
         category_id=global_id_for(CategoryT, saved_pk(cat)),
     )
     info = make_info(context=SimpleNamespace())
-    provided_data, provided_files, error = form_resolvers._decode_form_data(
+    decoded = form_resolvers._decode_form_data(
         CreateItem,
         data,
         info,
+        instance=None,
         specs=CreateItem._input_field_specs,
     )
-    assert error is None
+    assert not isinstance(decoded, StepFailure)
+    provided_data, provided_files, omitted = decoded
+    assert omitted == frozenset()
     # The form key is "category" (the form field name), NOT "category_id".
     assert provided_data["category"] == saved_pk(cat)
     assert "category_id" not in provided_data
@@ -302,13 +306,16 @@ def test_decode_split_upload_lands_in_files_never_data() -> None:
     assert input_cls is not None
     data = _keyword_constructor(input_cls)(label="L", attachment=upload, image=image)
     info = make_info(context=SimpleNamespace())
-    provided_data, provided_files, error = form_resolvers._decode_form_data(
+    decoded = form_resolvers._decode_form_data(
         CreateMedia,
         data,
         info,
+        instance=None,
         specs=CreateMedia._input_field_specs,
     )
-    assert error is None
+    assert not isinstance(decoded, StepFailure)
+    provided_data, provided_files, omitted = decoded
+    assert omitted == frozenset()
     assert set(provided_files) == {"attachment", "image"}
     assert "attachment" not in provided_data
     assert "image" not in provided_data
@@ -373,13 +380,16 @@ def test_decode_unwraps_choice_enum_to_raw_value() -> None:
     member = next(m for m in enum_cls if enum_value(m) == "available")
     data = input_cls(**{status_attr: member, "title": "T", "shelf_id": UNSET})
     info = make_info(context=SimpleNamespace())
-    provided_data, _files, error = form_resolvers._decode_form_data(
+    decoded = form_resolvers._decode_form_data(
         CreateBook,
         data,
         info,
+        instance=None,
         specs=CreateBook._input_field_specs,
     )
-    assert error is None
+    assert not isinstance(decoded, StepFailure)
+    provided_data, _files, omitted = decoded
+    assert omitted == frozenset()
     assert provided_data["circulation_status"] == "available"
 
 

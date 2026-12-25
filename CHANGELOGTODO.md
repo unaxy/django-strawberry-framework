@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 284 to do.
+Progress: 0 done, 285 to do.
 
 ## From dry-0_0_15_3
 
@@ -1500,6 +1500,11 @@ Progress: 0 done, 284 to do.
   possible type whose model is nearest the row's class now wins; the parent's type won when it was listed first.
   `strawberry.cast` and an interface's own `resolve_type` still decide first. The child type's columns are read off the
   row, so one the resolver deferred with `.only()` now loads per row, and raises under async execution
+- [ ] 1203. CHANGELOG entry: a `ModelForm` update no longer rewrites a many-to-many it was not given. An update that
+  omitted the field set the members read before the save again, removing any a `post_save` receiver or the form's own
+  `save()` had linked. The relation is now written only when the request or the consumer's code gives it a value, as in
+  the model and serializer flavors. A declared field over a non-editable many-to-many is no longer emptied by an update
+  that omits it, nor is one the form declares `disabled` that Django gives no initial
 
 <!-- LINK DEFINITIONS -->
 

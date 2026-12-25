@@ -217,6 +217,13 @@ composition `036` proves.
   instance's `save` with `force_update=True` for the call). Rejected: not Django API,
   it breaks an override that passes its own `force_insert` / `update_fields`, and it
   forces every save of the instance in the window, an override's second save included.
+- **Removing an omitted many-to-many from `cleaned_data` before `form.save_m2m()`.**
+  Rejected: a form's own `save_m2m` or `_save_m2m` that reads the field there would raise
+  `KeyError`. Naming the relation in the form's `Meta.exclude` for the call is the test
+  Django's `_save_m2m` already makes, and `cleaned_data` stays whole.
+- **Comparing the members instead of the cleaned object.** Rejected: a `clean_<field>` that
+  answers the stored members on purpose would read as no value, and what the save's own code
+  linked would stay beside them.
 - **One `form.save()` for every create.** Rejected for a create over a client-assigned
   key, whose INSERT must be forced (Decision 8 step 5). A create whose key Django assigns
   or defaults keeps it: `form.save()` (commit=True) already runs `save_m2m()` internally,

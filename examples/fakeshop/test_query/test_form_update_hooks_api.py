@@ -19,6 +19,10 @@ these hooks.
   not. A field object a ``get_form`` hook shares between requests is enabled again however
   the write ends, one the consumer disabled stays disabled, and one object under two names is
   a ``ConfigurationError``.
+- A many-to-many an update omits is written only when consumer code gives it a value:
+  what the form's own ``save()`` or a signal receiver adds stays; a ``clean_<field>``,
+  form ``clean()``, ``save()`` or ``initial`` value is written, one naming the stored
+  members included.
 - Under a form prefix, a consumer's own ``add_prefix`` included, the data and the files a hook
   binds are each re-keyed on their own, only while they hold no prefixed key; a key no field
   names stays as bound, and a mapping the hook keeps is never changed.
@@ -28,35 +32,45 @@ from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias
 from urllib.parse import urlencode
 
 import pytest
+from apps.library import models as library_models
 from django import forms
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, models
+from django.db.models.signals import post_save
 from django.http import QueryDict
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils.datastructures import MultiValueDict
 from form_rows import WRITTEN, FormRowMount, row_form, row_model, row_schema, stored_rows
-from graphql_client import JSONObject
+from graphql_client import JSONObject, captured_sql, table_reads
 from typing_extensions import Never, override
 
-from django_strawberry_framework import DjangoModelFormMutation
+from django_strawberry_framework import DjangoModelFormMutation, DjangoType
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     dict_of,
+    list_of,
     pk_of,
     read_attr,
+    require,
     require_instance,
 )
+from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._idioms import model_tables, with_null
 
 if TYPE_CHECKING:
     import strawberry
+
+    _RowForm: TypeAlias = "forms.ModelForm[models.Model]"
 
 pytestmark = [pytest.mark.usefixtures("private_registry"), pytest.mark.django_db(transaction=True)]
 
@@ -1320,3 +1334,481 @@ def test_update_omitting_one_of_two_field_objects_of_one_class_writes_the_other(
         )
         assert payload == _written("Old")
         assert stored_rows(model_class, "lo", "hi") == [(0, 20)]
+
+
+# ---------------------------------------------------------------------------
+# An omitted many-to-many
+# ---------------------------------------------------------------------------
+
+
+class _GenreKeys(forms.MultipleChoiceField):
+    """Genre keys as a list of text, whatever genres there are."""
+
+    def __init__(self) -> None:
+        super().__init__(required=False)
+
+    @override
+    def valid_value(self, value: object) -> bool:
+        return True
+
+
+def _genre_field(
+    *,
+    disabled: bool = False,
+    key: str | None = None,
+) -> forms.ModelMultipleChoiceField[library_models.Genre]:
+    """An optional choice of any genres, by ``key``."""
+    return forms.ModelMultipleChoiceField(
+        library_models.Genre.objects.all(),
+        required=False,
+        disabled=disabled,
+        to_field_name=key,
+    )
+
+
+def _genres(name: str) -> list[library_models.Genre]:
+    """The genres whose name starts with ``name``."""
+    return list(library_models.Genre.objects.filter(name__startswith=name))
+
+
+def _cleaned(form: forms.BaseForm) -> object:
+    """The value the form holds for ``genres``."""
+    return dict_of(form.cleaned_data)["genres"]
+
+
+def _chosen(_form: forms.BaseForm) -> list[library_models.Genre]:
+    """The genre named ``Chosen``, whatever the form holds."""
+    return _genres("Chosen")
+
+
+def _cleaned_copy(form: forms.BaseForm) -> list[object]:
+    """A list of the members the form holds for ``genres``."""
+    return list_of(_cleaned(form))
+
+
+def _save_with_django(form: _RowForm, *args: object, **kwargs: object) -> models.Model:
+    """The row Django's own ``ModelForm.save()`` returns for ``form``."""
+    save = require(read_attr(forms.ModelForm, "save"), callable)
+    return require_instance(call_forwarded(save, (form, *args), kwargs), models.Model)
+
+
+def _save_adding(form: _RowForm, *args: object, **kwargs: object) -> models.Model:
+    """A form ``save()`` that also links the genre named ``Added``."""
+    row = _save_with_django(form, *args, **kwargs)
+    _link_added(row)
+    return row
+
+
+def _save_dropping_the_field(form: _RowForm, *args: object, **kwargs: object) -> models.Model:
+    """A form ``save()`` that takes the field ``genres`` off the form."""
+    del form.fields["genres"]
+    return _save_with_django(form, *args, **kwargs)
+
+
+def _save_naming_the_stored(form: _RowForm, *args: object, **kwargs: object) -> models.Model:
+    """A form ``save()`` that gives ``genres`` the stored genres as its own value."""
+    form.cleaned_data["genres"] = _genres("Stored")
+    return _save_with_django(form, *args, **kwargs)
+
+
+def _clean_copying(form: forms.BaseForm) -> dict[object, object]:
+    """A form ``clean()`` that answers a copy of the cleaned data."""
+    return {**dict_of(form.cleaned_data)}
+
+
+def _clean_naming_the_stored(form: forms.BaseForm) -> dict[object, object]:
+    """A form ``clean()`` that gives ``genres`` the stored genres as its own value."""
+    return {**dict_of(form.cleaned_data), "genres": _genres("Stored")}
+
+
+def _initial_genres(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model,
+) -> dict[str, object]:
+    """A ``get_form_kwargs`` whose ``initial`` names the genre ``Chosen``."""
+    kwargs = DjangoModelFormMutation.get_form_kwargs(
+        self,
+        info,
+        data=data,
+        files=files,
+        instance=instance,
+    )
+    return {**kwargs, "initial": {"genres": _genres("Chosen")}}
+
+
+@contextmanager
+def _after_save(
+    model_class: type[models.Model],
+    receive: Callable[[models.Model], object],
+) -> Generator[None]:
+    """Hand ``receive`` each ``model_class`` row a save wrote, for the block."""
+
+    def receiver(instance: models.Model, **_kwargs: object) -> None:
+        _ = receive(instance)
+
+    post_save.connect(receiver, sender=model_class)
+    try:
+        yield
+    finally:
+        _ = post_save.disconnect(receiver, sender=model_class)
+
+
+def _link_added(row: models.Model) -> None:
+    """Link the genre named ``Added`` to ``row``."""
+    _ = call_method(read_attr(row, "genres"), "add", *_genres("Added"))
+
+
+def _refuse_saved(_row: models.Model) -> Never:
+    """Refuse a row that is already saved."""
+    raise ValidationError("Not this book.", code="refused")
+
+
+def _stored_book(members: int = 1) -> library_models.Book:
+    """A book of ``members`` stored genres, beside the genres ``Added`` and ``Chosen``."""
+    branch = library_models.Branch.objects.create(name="Central", city="Boston")
+    shelf = library_models.Shelf.objects.create(code="A-1", topic="Fiction", branch=branch)
+    book = library_models.Book.objects.create(title="Old", shelf=shelf)
+    for name in ("Added", "Chosen"):
+        _ = library_models.Genre.objects.create(name=name)
+    for index in range(members):
+        book.genres.add(library_models.Genre.objects.create(name=f"Stored {index}"))
+    return book
+
+
+def _publish_genre_keys() -> None:
+    """Register a primary type of ``Genre`` taking raw keys as ids."""
+    meta = type("Meta", (), {"model": library_models.Genre, "fields": ("id",)})
+    _ = type("GenreKeyed", (DjangoType,), {"Meta": meta})
+
+
+def _update_book(
+    book: library_models.Book,
+    attrs: Mapping[str, object],
+    sent: Mapping[str, object],
+    *,
+    hooks: Mapping[str, object] | None = None,
+    transport: str = "sync",
+) -> JSONObject:
+    """Update ``book`` by ``sent`` through a form of its title and genres declaring ``attrs``."""
+    _publish_genre_keys()
+    meta = type("Meta", (), {"model": library_models.Book, "fields": ("title", "genres")})
+    form_class = type("RowForm", (forms.ModelForm,), {"Meta": meta, **attrs})
+    schema = row_schema(library_models.Book, form_class, "update", hooks or {})
+    variables = {"id": str(pk_of(book)), "data": {"title": "New", **sent}}
+    return _MOUNT.post_over(transport, schema, _UPDATE, variables)
+
+
+def _names(book: library_models.Book) -> list[str]:
+    """The names of the genres stored for ``book``."""
+    return sorted(book.genres.values_list("name", flat=True))
+
+
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("members", [1, 3])
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        pytest.param({}, id="generated"),
+        pytest.param({"genres": _genre_field(key="name")}, id="name-keyed"),
+        pytest.param({"genres": _GenreKeys()}, id="key-list"),
+        pytest.param({"clean_genres": _cleaned}, id="clean-field-returning-its-value"),
+        pytest.param({"clean": _clean_copying}, id="clean-copying-the-data"),
+        pytest.param({"save": _save_dropping_the_field}, id="save-dropping-the-field"),
+    ],
+)
+def test_update_omitting_a_many_to_many_keeps_what_a_receiver_adds_to_it(
+    attrs: dict[str, object],
+    members: int,
+    transport: str,
+) -> None:
+    """A genre a ``post_save`` receiver links during the save stays beside the stored ones."""
+    book = _stored_book(members)
+    with _after_save(library_models.Book, _link_added):
+        payload = _update_book(book, attrs, {}, transport=transport)
+    assert payload == WRITTEN
+    assert _names(book) == ["Added", *(f"Stored {index}" for index in range(members))]
+
+
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_update_omitting_a_many_to_many_keeps_what_the_forms_save_adds_to_it(
+    transport: str,
+) -> None:
+    """A genre the form's own ``save()`` links stays linked."""
+    book = _stored_book()
+    payload = _update_book(book, {"save": _save_adding}, {}, transport=transport)
+    assert payload == WRITTEN
+    assert _names(book) == ["Added", "Stored 0"]
+
+
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("attrs", "hooks", "expected"),
+    [
+        pytest.param(
+            {"clean_genres": _chosen},
+            {},
+            ["Chosen"],
+            id="clean-field",
+        ),
+        pytest.param(
+            {"clean_genres": _cleaned_copy},
+            {},
+            ["Stored 0"],
+            id="clean-field-of-the-stored-members",
+        ),
+        pytest.param(
+            {"genres": _GenreKeys(), "clean_genres": _cleaned_copy},
+            {},
+            ["Stored 0"],
+            id="clean-field-of-the-stored-keys",
+        ),
+        pytest.param({"clean": _clean_naming_the_stored}, {}, ["Stored 0"], id="clean"),
+        pytest.param({"save": _save_naming_the_stored}, {}, ["Stored 0"], id="save"),
+        pytest.param({}, {"get_form_kwargs": _initial_genres}, ["Chosen"], id="initial"),
+    ],
+)
+def test_update_writes_a_many_to_many_value_consumer_code_gives_an_omitted_field(
+    attrs: dict[str, object],
+    hooks: dict[str, object],
+    expected: list[str],
+    transport: str,
+) -> None:
+    """A value consumer code gives the omitted genres is the complete membership.
+
+    It is written when it names the stored genres too, so the receiver's ``Added`` is
+    unlinked in every row, as it is when the request sends the list.
+    """
+    book = _stored_book()
+    with _after_save(library_models.Book, _link_added):
+        payload = _update_book(book, attrs, {}, hooks=hooks, transport=transport)
+    assert payload == WRITTEN
+    assert _names(book) == expected
+
+
+def test_update_sending_a_many_to_many_writes_exactly_the_list_sent() -> None:
+    """The client's list is the complete membership, whatever the save's own code linked."""
+    book = _stored_book()
+    sent = {"genres": [pk_of(genre) for genre in _genres("Chosen")]}
+    with _after_save(library_models.Book, _link_added):
+        payload = _update_book(book, {"save": _save_adding}, sent)
+    assert payload == WRITTEN
+    assert _names(book) == ["Chosen"]
+
+
+def test_updates_through_one_form_class_each_write_only_the_many_to_many_they_send() -> None:
+    """An update that omits the genres leaves the form class writing the list the next one sends.
+
+    One runs to its end inside the other's save, so the two forms of one class overlap.
+    """
+    book = _stored_book()
+    shelf = library_models.Shelf.objects.create(
+        code="A-2",
+        topic="Fiction",
+        branch=book.shelf.branch,
+    )
+    other = library_models.Book.objects.create(title="Old", shelf=shelf)
+    chosen = [pk_of(genre) for genre in _genres("Chosen")]
+    _publish_genre_keys()
+    meta = type("Meta", (), {"model": library_models.Book, "fields": ("title", "genres")})
+    form_class = type("RowForm", (forms.ModelForm,), {"Meta": meta})
+    schema = row_schema(library_models.Book, form_class, "update", {})
+
+    def update(row: models.Model, **sent: object) -> JSONObject:
+        variables = {"id": str(pk_of(row)), "data": {"title": "New", **sent}}
+        return _MOUNT.post_over("sync", schema, _UPDATE, variables)
+
+    assert update(book) == WRITTEN
+    assert update(other, genres=chosen) == WRITTEN
+    assert (_names(book), _names(other)) == (["Stored 0"], ["Chosen"])
+
+    inner: list[JSONObject] = []
+
+    def update_the_other(row: models.Model) -> None:
+        if row == book:
+            inner.append(update(other))
+            _link_added(book)
+
+    with _after_save(library_models.Book, update_the_other):
+        assert update(book, genres=chosen) == WRITTEN
+        assert update(book) == WRITTEN
+    assert inner == [WRITTEN, WRITTEN]
+    assert (_names(book), _names(other)) == (["Added", "Chosen"], ["Chosen"])
+
+
+def test_update_never_writes_the_many_to_many_of_a_field_the_consumer_disabled() -> None:
+    """A list sent for a disabled field is never read, and what the save's code links stays."""
+    book = _stored_book()
+    sent = {"genres": [pk_of(genre) for genre in _genres("Chosen")]}
+    with _after_save(library_models.Book, _link_added):
+        payload = _update_book(book, {"genres": _genre_field(disabled=True)}, sent)
+    assert payload == WRITTEN
+    assert _names(book) == ["Added", "Stored 0"]
+
+
+def test_update_hands_an_omitted_many_to_many_to_a_forms_own_save_m2m() -> None:
+    """A ``_save_m2m`` override reads the stored genres in ``cleaned_data`` and calls Django's.
+
+    Django's own writes nothing for them, so the receiver's genre stays.
+    """
+    seen: list[list[str]] = []
+    save_relations = require(read_attr(forms.ModelForm, "_save_m2m"), callable)
+
+    def save_m2m(form: _RowForm) -> None:
+        seen.append([str(read_attr(genre, "name")) for genre in _cleaned_copy(form)])
+        save_relations(form)
+
+    book = _stored_book()
+    with _after_save(library_models.Book, _link_added):
+        payload = _update_book(book, {"_save_m2m": save_m2m}, {})
+    assert payload == WRITTEN
+    assert seen == [["Stored 0"]]
+    assert _names(book) == ["Added", "Stored 0"]
+
+
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_update_refused_after_its_row_saved_keeps_an_omitted_many_to_many(transport: str) -> None:
+    """A receiver's refusal rolls back the row and the genre another receiver linked."""
+    book = _stored_book()
+    with (
+        _after_save(library_models.Book, _link_added),
+        _after_save(library_models.Book, _refuse_saved),
+    ):
+        payload = _update_book(book, {}, {}, transport=transport)
+    assert payload == _refused(_error(NON_FIELD_ERRORS, "Not this book.", "refused"))
+    book.refresh_from_db()
+    assert book.title == "Old"
+    assert _names(book) == ["Stored 0"]
+
+
+@pytest.mark.parametrize("members", [1, 4])
+def test_update_omitting_a_many_to_many_reads_it_three_times_and_writes_no_link(
+    members: int,
+) -> None:
+    """The initial, the field's lookup and the comparison before the save, at any size."""
+    book = _stored_book(members)
+    with CaptureQueriesContext(connection) as captured:
+        payload = _update_book(book, {}, {})
+    assert payload == WRITTEN
+    assert table_reads(captured_sql(captured), "library_genre", "library_book_genres") == {
+        "library_genre": 3,
+        "library_book_genres": 0,
+    }
+
+
+def _genre_rows(**options: object) -> type[models.Model]:
+    """A test-made row model whose ``genres`` many-to-many takes ``options``."""
+    for name in ("Added", "Stored 0"):
+        _ = library_models.Genre.objects.create(name=name)
+    _publish_genre_keys()
+    many = object_result(
+        models.ManyToManyField,
+        library_models.Genre,
+        related_name="+",
+        blank=True,
+        **options,
+    )
+    return row_model(genres=many)
+
+
+def _update_genre_row(row: models.Model, form_class: type[forms.BaseForm]) -> JSONObject:
+    """Update the title alone of ``row`` through ``form_class``."""
+    schema = row_schema(type(row), form_class, "update", {})
+    variables = {"id": str(pk_of(row)), "data": {"title": "New"}}
+    return _MOUNT.post_over("sync", schema, _UPDATE, variables)
+
+
+def test_update_omitting_a_many_to_many_leaves_its_through_rows_alone() -> None:
+    """Each link row keeps its own column, and the row the form's ``save()`` links stays.
+
+    The through model's ``rank`` has no default, so only the code linking a genre can give it.
+    """
+
+    def link(row: models.Model, name: str, rank: int) -> None:
+        [genre] = _genres(name)
+        create = require(read_attr(read_attr(row, "links"), "create"), callable)
+        _ = object_result(create, genre=genre, rank=rank)
+
+    def save(form: _RowForm, *args: object, **kwargs: object) -> models.Model:
+        saved = _save_with_django(form, *args, **kwargs)
+        link(saved, "Added", 9)
+        return saved
+
+    genre = library_models.Genre
+    for name in ("Added", "Stored 0"):
+        _ = genre.objects.create(name=name)
+    _publish_genre_keys()
+    model_class = row_model()
+    attrs = {
+        "__module__": __name__,
+        "row": models.ForeignKey(model_class, models.CASCADE, related_name="links"),
+        "genre": models.ForeignKey(genre, models.CASCADE, related_name="+"),
+        "rank": models.IntegerField(),
+        "Meta": type("Meta", (), {"app_label": "products", "managed": False}),
+    }
+    link_class = require(type("FormLink", (models.Model,), attrs), is_model_class)
+    through = object_result(
+        models.ManyToManyField,
+        genre,
+        through=link_class,
+        related_name="+",
+        blank=True,
+    )
+    _ = call_method(model_class, "add_to_class", "genres", through)
+    with model_tables(model_class, link_class):
+        row = model_class._base_manager.create(title="Old")
+        link(row, "Stored 0", 7)
+        assert _update_genre_row(row, row_form(model_class, save=save)) == WRITTEN
+        links = stored_rows(link_class, "genre__name", "rank")
+        assert links == [("Stored 0", 7), ("Added", 9)]
+
+
+@pytest.mark.parametrize(
+    ("field", "cleaned"),
+    [
+        pytest.param(_genre_field(), ["Stored 0"], id="omitted"),
+        pytest.param(_genre_field(disabled=True), [], id="disabled"),
+    ],
+)
+def test_update_omitting_a_field_over_a_non_editable_many_to_many_keeps_it(
+    field: forms.Field,
+    cleaned: list[str],
+) -> None:
+    """Django gives such a field no initial yet writes its relation, which the update keeps.
+
+    An omitted field cleans the stored genres; one the consumer disabled, Django's empty answer.
+    """
+    seen: list[str] = []
+
+    def clean(form: forms.BaseForm) -> None:
+        seen.extend(str(read_attr(genre, "name")) for genre in _cleaned_copy(form))
+
+    model_class = _genre_rows(editable=False)
+    form_class = row_form(model_class, genres=field, clean=clean)
+    with model_tables(model_class):
+        row = model_class._base_manager.create(title="Old")
+        _ = call_method(read_attr(row, "genres"), "add", *_genres("Stored"))
+        assert _update_genre_row(row, form_class) == WRITTEN
+        assert stored_rows(model_class, "title", "genres__name") == [("New", "Stored 0")]
+    assert seen == cleaned
+
+
+def test_create_omitting_a_many_to_many_saves_as_django_does() -> None:
+    """A create has no stored members: Django writes the empty list its field cleaned.
+
+    What a ``post_save`` receiver linked is unlinked again, as under a plain ``ModelForm``.
+    """
+    model_class = _genre_rows()
+    with model_tables(model_class):
+        with _after_save(model_class, _link_added):
+            payload = _MOUNT.create_row(
+                model_class,
+                row_form(model_class),
+                "sync",
+                {"title": "New"},
+            )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "genres") == [("New", None)]

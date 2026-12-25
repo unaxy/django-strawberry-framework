@@ -52,7 +52,7 @@ from django.db.models import (
 )
 from django.db.models.functions import Upper
 from django.db.models.query import ModelIterable
-from django.db.models.signals import post_init, pre_save
+from django.db.models.signals import post_init, post_save, pre_save
 from django.http import HttpRequest
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -17752,6 +17752,59 @@ def test_update_book_via_form_partial_update_preserves_m2m_over_http() -> None:
     assert book.title == "AfterFormTitle"
     # The OMITTED required M2M kept the row's members (not cleared).
     assert set(book.genres.values_list("pk", flat=True)) == {genre_one.pk, genre_two.pk}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("sent", "members"),
+    [
+        pytest.param(None, ["ReceiverAdded", "ReceiverStored"], id="omitted"),
+        pytest.param("ReceiverSent", ["ReceiverSent"], id="sent"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("field", "input_name"),
+    [
+        ("updateBookViaCustomInput", "BookPartialInput"),
+        ("updateBookViaForm", "BookGenresModelFormPartialInput"),
+        ("updateBookGenresViaSerializer", "BookGenresSerializerPartialInput"),
+    ],
+    ids=["model", "form", "serializer"],
+)
+def test_update_book_keeps_a_genre_a_receiver_adds_only_when_genres_is_omitted_over_http(
+    field: str,
+    input_name: str,
+    sent: str | None,
+    members: list[str],
+) -> None:
+    """A genre a ``post_save`` receiver links stays after a ``title``-only update, in every flavor.
+
+    A ``genres`` list the client sends is the complete membership instead.
+    """
+    genres = {
+        name: models.Genre.objects.create(name=name)
+        for name in ("ReceiverStored", "ReceiverAdded", "ReceiverSent")
+    }
+    book = models.Book.objects.create(title="ReceiverBefore", shelf=_seed_shelf())
+    book.genres.add(genres["ReceiverStored"])
+    data: dict[str, object] = {"title": "ReceiverAfter"}
+    if sent is not None:
+        data["genres"] = [global_id_for(library_schema.GenreType, genres[sent].pk)]
+
+    def link(instance: models.Book, **_kwargs: object) -> None:
+        instance.genres.add(genres["ReceiverAdded"])
+
+    post_save.connect(link, sender=models.Book)
+    try:
+        payload = _assert_graphql_success(
+            f"mutation($id: ID!, $d: {input_name}!){{ {field}(id:$id, data:$d){{ "
+            "node{ title } errors{ field messages } } }",
+            variables={"id": global_id_for(library_schema.BookType, book.pk), "d": data},
+        )
+    finally:
+        _ = post_save.disconnect(link, sender=models.Book)
+    assert json_at(payload, field) == {"node": {"title": "ReceiverAfter"}, "errors": []}
+    assert sorted(book.genres.values_list("name", flat=True)) == members
 
 
 @pytest.mark.django_db

@@ -92,7 +92,7 @@ and the form-specific invariants this module owns:
   bound ``files`` mapping is re-keyed under the prefix; one already holding a key the form
   reads is left as bound (``_bind_under_form_keys``), a multi-key widget field's whole
   value it holds under ``form.add_prefix(name)`` with none of the widget's part keys still
-  getting its parts beside it (``_bind_kept_parts``). A ``disabled`` field reads no data
+  getting its parts beside it (``_kept_whole_values``). A ``disabled`` field reads no data
   and is bound whole. A list longer than a ``SplitArrayWidget``'s ``size``, which the
   widget would truncate, is that field's ``max_length`` error before ``is_valid()``.
   Every later read or write of the bound values goes through the same keys
@@ -136,8 +136,10 @@ and the form-specific invariants this module owns:
   flavor stores on a ``blank=True`` column and Django's own form field cleans to there; a
   text column (``empty_strings_allowed``) keeps a ``""``, Django's empty value for it, and
   a model ``clean()``'s value is written.
-  An update keeps a ``disabled`` column's stored value, an omitted field's included,
-  sent or omitted: Django cleans the field's initial, the stored value, never a value
+  An update changes a column or relation only when the request or consumer code gave it a
+  value: a many-to-many nothing gave one is left to what the save's own code made of it
+  (``_save_update``), and a ``disabled`` column keeps its stored value, an omitted field's
+  included, sent or omitted: Django cleans the field's initial, the stored value, never a value
   bound for it, and a ``DateTimeInput`` / ``TimeInput`` presents a stored ``datetime`` /
   ``time`` there with its microseconds zeroed. A value a ``get_form`` hook binds, a
   ``clean_<field>`` or form ``clean()`` sets, or a model ``clean()`` sets for the field
@@ -200,7 +202,7 @@ fields its input omitted.
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from functools import partial
 from operator import attrgetter
 from typing import TYPE_CHECKING, Literal
@@ -230,6 +232,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_instance,
     is_list,
     is_list_or_tuple,
+    is_mapping,
     is_real_instance,
     list_of,
     pk_of,
@@ -299,7 +302,6 @@ if TYPE_CHECKING:
         Mapping,
         Sequence,
     )
-    from contextlib import AbstractContextManager
     from typing import Protocol, TypeAlias, TypeVar
 
     from strawberry.types import Info
@@ -317,7 +319,8 @@ if TYPE_CHECKING:
     # The form ``decode_step`` product: the form-keyed bound ``(data, files)`` pair and
     # the names of the declared fields an update's input omitted.
     _DecodedForm: TypeAlias = tuple[dict[str, object], dict[str, object], frozenset[str]]
-    _FieldCleaning: TypeAlias = dict[str, tuple[object, object]]
+    # Each observed field's cleaning: the value cleaned, a snapshot of the result, the result.
+    _FieldCleaning: TypeAlias = dict[str, tuple[object, object, object]]
 
     _FormT = TypeVar("_FormT", bound=forms.BaseForm)
     _FormT_co = TypeVar("_FormT_co", bound=forms.BaseForm, covariant=True)
@@ -545,9 +548,10 @@ def _decode_form_data(
     data: object,
     info: Info[object, object],
     *,
+    instance: models.Model | None,
     specs: Sequence[InputFieldSpec],
-) -> tuple[dict[str, object], dict[str, object], FieldError | None]:
-    """Decode the bound input dataclass into ``(provided_data, provided_files, error)``.
+) -> _DecodedForm | StepFailure:
+    """Run the form ``decode_step``: ``(provided_data, provided_files, omitted)``.
 
     Walks the provided input fields (``UNSET`` stripped) and, using the
     per-field reverse map ``specs`` (``mutation_cls._input_field_specs`` named as
@@ -563,7 +567,11 @@ def _decode_form_data(
     - ``FILE`` -> ``provided_files[target_name]`` (NEVER ``data=`` - a bound
       Django form reads uploads from ``files=``).
 
-    A relation decode ``FieldError`` short-circuits. The reverse-map build + the
+    ``omitted`` names the declared fields an update's input omitted; a create (no
+    ``instance``) and a plain form have none. The write step checks those names against the
+    actual bound form and disables eligible fields so Django validates their initials. A
+    relation decode ``FieldError`` short-circuits as the ``StepFailure`` the shared pipeline
+    maps into the error envelope before a form is bound. The reverse-map build + the
     ``UNSET``-strip walk + the kind dispatch are single-sited in
     ``utils/write_values.py::decode_provided_fields``; the SCALAR / RELATION /
     FILE store-into-dest handlers are the shared ``decode_field_handlers``
@@ -590,8 +598,14 @@ def _decode_form_data(
         scalar_handler=scalar_handler,
     )
     if error is not None:
-        return {}, {}, error
-    return provided_data, provided_files, None
+        return StepFailure([error])
+    if instance is None:
+        return provided_data, provided_files, frozenset()
+    return (
+        provided_data,
+        provided_files,
+        frozenset(form_fields) - provided_data.keys() - provided_files.keys(),
+    )
 
 
 def _form_errors_to_field_errors(
@@ -609,39 +623,6 @@ def _form_errors_to_field_errors(
     outside the input keeps its form name.
     """
     return validation_error_to_field_errors(ValidationError(errors), build_error_key_map(specs))
-
-
-def _modelform_decode_step(
-    mutation_cls: _FormMutationClass,
-    data: object,
-    info: Info[object, object],
-    *,
-    instance: models.Model | None,
-    specs: Sequence[InputFieldSpec],
-) -> _DecodedForm | StepFailure:
-    """Run the form ``decode_step``: decode the input, and name what an update omits.
-
-    On success, return the form-field-keyed data and files from ``_decode_form_data``
-    with the declared names an update omitted. Creates and plain forms have no omitted
-    names. The write step checks those names against the actual bound form and disables
-    eligible fields so Django validates their initials. On a decode failure, return
-    ``StepFailure`` for the shared pipeline to map into the error envelope before binding
-    a form.
-    """
-    provided_data, provided_files, decode_error = _decode_form_data(
-        mutation_cls,
-        data,
-        info,
-        specs=specs,
-    )
-    if decode_error is not None:
-        return StepFailure([decode_error])
-    if instance is None:
-        return provided_data, provided_files, frozenset()
-    omitted = (
-        frozenset(mutation_cls.get_form_fields()) - provided_data.keys() - provided_files.keys()
-    )
-    return provided_data, provided_files, omitted
 
 
 def _choice_key_identity(model: type[models.Model], key: str | None) -> object:
@@ -813,23 +794,6 @@ def _widget_parts(
         return error
 
 
-def _set_field_entries(
-    bound: MultiValueDict[str, object],
-    key: str,
-    parts: Mapping[str, object],
-    values: list[object],
-) -> None:
-    """Set one field's entries on ``bound``: ``values`` under ``key``, each part as its one entry.
-
-    A widget reading ``key`` alone reads ``values`` there (``get`` its last, ``getlist``
-    all of them); a multi-key widget's part overrides ``key`` when the widget reads it.
-    """
-    bound.setlist(key, values)
-    if list(parts) != [key]:
-        for part_key, part in parts.items():
-            bound.setlist(part_key, [part])
-
-
 def _bind_form_values(
     form: forms.BaseForm,
     values: Mapping[str, object],
@@ -845,28 +809,22 @@ def _bind_form_values(
     replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a ``get_form`` override
     binds, immutable or not) is copied and each value set as its list of values
     (``setlist``), since unpacking it into a ``dict`` would bind every other field's raw
-    value list; any other mapping is merged into a ``dict``. No ``values`` leaves the bound
-    mapping as it is.
+    value list. The copy is shallow, a mutable one of its own type (``QueryDict.copy()``
+    deep-copies every value, which a ``TemporaryUploadedFile`` refuses). Any other mapping is
+    merged into a ``dict``. No ``values`` leaves the bound mapping as it is.
     """
     if not values:
         return
     keyed = {form.add_prefix(name): value for name, value in values.items()}
-    bound = _merged_bindings(form.files if files else form.data, keyed)
-    setattr(form, "files" if files else "data", bound)
-
-
-def _merged_bindings(bound: Mapping[str, object], keyed: Mapping[str, object]) -> object:
-    """Return a copy of ``bound`` with each of ``keyed``'s values bound under its key.
-
-    A ``MultiValueDict`` is copied shallowly (``QueryDict.copy()`` deep-copies every value,
-    which a ``TemporaryUploadedFile`` refuses), a mutable copy of its own type.
-    """
+    attribute = "files" if files else "data"
+    bound = require(read_attr(form, attribute), is_mapping)
     if isinstance(bound, MultiValueDict):
         merged = copy.copy(bound)
         for key, value in keyed.items():
             merged.setlist(key, list(value) if is_list_or_tuple(value) else [value])
-        return merged
-    return {**bound, **keyed}
+        setattr(form, attribute, merged)
+    else:
+        setattr(form, attribute, {**bound, **keyed})
 
 
 def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationError]]:
@@ -898,7 +856,7 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
     one entry, so ``get`` answers it unchanged; ``form.files`` is re-keyed under the prefix
     alone. A ``data`` mapping kept as bound still gets the parts of a multi-key widget
     field whose whole value it holds under ``form.add_prefix(name)`` with none of its part
-    keys (``_bind_kept_parts``). A ``disabled`` field reads no data, so it is bound whole
+    keys (``_kept_whole_values``). A ``disabled`` field reads no data, so it is bound whole
     and never split. Nothing Django's form ``__init__`` derives from the bound data changes:
     ``is_bound`` reads only whether either mapping was passed.
 
@@ -906,37 +864,16 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
     than a ``SplitArrayWidget``'s ``size``, a datetime a ``SplitDateTimeWidget`` cannot split
     into the current time zone's wall clock), keyed by field name.
     """
-    moved = {name: keys for name in form.fields if (keys := _form_keys(form, name))}
+    moved = {
+        name: keys
+        for name in form.fields
+        if (keys := [key for key in _form_keys(form, name) if key != name])
+    }
     errors: dict[str, list[ValidationError]] = {}
-    data: Mapping[str, object] = form.data
-    if moved and _holds_bare_field_names(data, moved):
-        if isinstance(data, MultiValueDict):
-            rekeyed = data.copy()
-            rekeyed.clear()
-            for name in data:
-                if name not in moved:
-                    rekeyed.setlist(name, data.getlist(name))
-                    continue
-                parts = _widget_parts(form, name, _bound_value(data, name))
-                if isinstance(parts, ValidationError):
-                    errors[name] = [parts]
-                    continue
-                _set_field_entries(rekeyed, parts[0], parts[1], data.getlist(name))
-            form.data = rekeyed
-        else:
-            rekeyed_data: dict[str, object] = {}
-            for name, value in data.items():
-                if name not in moved:
-                    rekeyed_data[name] = value
-                    continue
-                parts = _widget_parts(form, name, value)
-                if isinstance(parts, ValidationError):
-                    errors[name] = [parts]
-                    continue
-                rekeyed_data.update({parts[0]: value, **parts[1]})
-            form.data = rekeyed_data
+    if moved and _holds_bare_field_names(form.data, moved):
+        _bind_parts(form, {name: name for name in form.data if name in moved}, errors)
     else:
-        _bind_kept_parts(form, errors)
+        _bind_parts(form, _kept_whole_values(form), errors)
     renamed = {name: key for name in form.fields if (key := form.add_prefix(name)) != name}
     # ``form.files`` is typed as a ``MultiValueDict``; the package and a ``get_form_kwargs``
     # pass a plain ``dict``, so the bound object is read untyped and narrowed.
@@ -948,32 +885,28 @@ def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationErro
     ):
         return errors
     if isinstance(files, MultiValueDict):
-        # Shallow, as ``_merged_bindings``: ``QueryDict.copy()`` deep-copies every
-        # value, which a ``TemporaryUploadedFile`` refuses.
-        rekeyed_files = copy.copy(form.files)
-        rekeyed_files.clear()
+        # Shallow, as ``_bind_form_values`` copies it.
+        rekeyed = copy.copy(form.files)
+        rekeyed.clear()
         for name in form.files:
-            rekeyed_files.setlist(renamed.get(name, name), form.files.getlist(name))
-        form.files = rekeyed_files
-        return errors
-    # A plain ``dict``'s items read each value as bound, never a value list: each becomes
-    # its key's one entry, so ``get`` answers it unchanged.
-    form.files = MultiValueDict(
-        {renamed.get(name, name): [value] for name, value in dict_items(form.files)},
-    )
+            rekeyed.setlist(renamed.get(name, name), form.files.getlist(name))
+    else:
+        # A plain ``dict``'s items read each value as bound, never a value list: each
+        # becomes its key's one entry, so ``get`` answers it unchanged.
+        rekeyed = MultiValueDict(
+            {renamed.get(name, name): [value] for name, value in dict_items(form.files)},
+        )
+    form.files = rekeyed
     return errors
 
 
 def _form_keys(form: forms.BaseForm, name: str) -> list[str]:
-    """Return the keys other than ``name`` the bound form reads its field ``name`` from.
+    """Return every key the bound form reads its field ``name`` from, or holds it whole under.
 
-    ``form.add_prefix(name)`` and every key the field's widget reads under it
-    (``_widget_keys``); empty for an unprefixed field whose widget reads its bare name
-    alone.
+    ``form.add_prefix(name)``, then every key the field's widget reads under it
+    (``_widget_keys``).
     """
-    key = form.add_prefix(name)
-    reads = dict.fromkeys([key, *_widget_keys(form, name)])
-    return [read for read in reads if read != name]
+    return [form.add_prefix(name), *_widget_keys(form, name)]
 
 
 def _widget_keys(form: forms.BaseForm, name: str) -> list[str]:
@@ -985,41 +918,57 @@ def _widget_keys(form: forms.BaseForm, name: str) -> list[str]:
     return widget_keys(read_attr(form.fields[name], "widget"), form.add_prefix(name))
 
 
-def _bind_kept_parts(form: forms.BaseForm, errors: dict[str, list[ValidationError]]) -> None:
-    """Bind the parts of each whole value a hook keyed itself under a multi-key widget's keys.
+def _kept_whole_values(form: forms.BaseForm) -> dict[str, str]:
+    """Name the fields whose whole value a hook keyed itself under a multi-key widget's keys.
 
     A mapping kept as bound (``_bind_under_form_keys``) may hold a multi-key widget field's
     whole value under ``form.add_prefix(name)`` and none of the keys the widget reads its
     parts from (a ``get_form_kwargs`` binding its own prefixed copy of the package's data):
-    those parts are bound beside it through ``_widget_parts``, so the widget reads the value
+    those parts are bound beside it (``_bind_parts``), so the widget reads the value
     sent. A field whose widget reads one key, a ``disabled`` field, and one already holding
-    any of its part keys are left as bound. A value the widget cannot read records its
-    error in ``errors`` and binds nothing.
+    any of its part keys are left as bound. Keyed by the key the value is bound under.
     """
+    return {
+        key: name
+        for name in form.fields
+        if (key := form.add_prefix(name)) in form.data
+        and (part_keys := {*_widget_keys(form, name)} - {key})
+        and not any(read in form.data for read in part_keys)
+    }
+
+
+def _bind_parts(
+    form: forms.BaseForm,
+    names: Mapping[str, str],
+    errors: dict[str, list[ValidationError]],
+) -> None:
+    """Move the value ``form.data`` holds under each key of ``names`` where that field reads it.
+
+    Whole under ``form.add_prefix(name)`` and in parts under its widget's keys
+    (``_widget_parts``), in a shallow copy that replaces the bound mapping. A widget reading
+    the one key of a ``MultiValueDict`` reads every value there (``get`` its last, ``getlist``
+    all of them); a multi-key widget's part overrides that key when the widget reads it. A
+    value the widget cannot read records its error in ``errors`` and is not bound.
+    """
+    if not names:
+        return
     bound: Mapping[str, object] = form.data
-    spread: dict[str, tuple[str, dict[str, object]]] = {}
-    for name in form.fields:
-        key = form.add_prefix(name)
-        part_keys = [read for read in _widget_keys(form, name) if read != key]
-        if not part_keys or key not in bound or any(read in bound for read in part_keys):
+    merged = copy.copy(bound) if isinstance(bound, MultiValueDict) else dict(bound)
+    for bound_key, name in names.items():
+        del merged[bound_key]
+        found = _widget_parts(form, name, _bound_value(bound, bound_key))
+        if isinstance(found, ValidationError):
+            errors[name] = [found]
             continue
-        parts = _widget_parts(form, name, _bound_value(bound, key))
-        if isinstance(parts, ValidationError):
-            errors[name] = [parts]
+        key, parts = found
+        if isinstance(bound, MultiValueDict) and isinstance(merged, MultiValueDict):
+            merged.setlist(key, bound.getlist(bound_key))
+            if list(parts) != [key]:
+                for part_key, part in parts.items():
+                    merged.setlist(part_key, [part])
         else:
-            spread[name] = parts
-    if not spread:
-        return
-    if isinstance(bound, MultiValueDict):
-        merged = bound.copy()
-        for key, parts in spread.values():
-            _set_field_entries(merged, key, parts, list_of(bound.getlist(key)))
-        form.data = merged
-        return
-    merged_data: dict[str, object] = dict(bound)
-    for _key, parts in spread.values():
-        merged_data.update(parts)
-    form.data = merged_data
+            merged.update({key: bound[bound_key], **parts})
+    form.data = merged
 
 
 def _holds_bare_field_names(bound: Container[object], moved: Mapping[str, Iterable[str]]) -> bool:
@@ -1164,10 +1113,7 @@ def _bound_form_or_field_errors(
     )
     # The keys the input's own fields are read from: never a hook's value for an omitted one.
     sent_keys = {
-        key
-        for name in sent_names
-        if name in form.fields
-        for key in (form.add_prefix(name), *_widget_keys(form, name))
+        key for name in sent_names if name in form.fields for key in _form_keys(form, name)
     }
     # An omitted file field nothing bound stays enabled; one Django's ``FileField`` does not
     # clean to the stored file keeps it where it cleans empty.
@@ -1195,24 +1141,16 @@ def _bound_form_or_field_errors(
     # A ``disabled`` field's column is restored, whether the input sent it.
     kept = omitted.union(field.name for field in stored)
     observed = {} if field_cleaning is None else field_cleaning
-    checks: AbstractContextManager[None] = (
-        _unstorable_values_kept_from_checks(
-            require_instance(form, _ModelFormAny),
-            kept,
-            stored,
-            observed,
-        )
-        if model_form
-        else nullcontext()
-    )
     # Django's ``changed_data`` is a ``cached_property``: a list read before the bind and
     # disabling above is dropped, so ``clean()`` reads one computed from the form it validates.
     _ = instance_state(form).pop("changed_data", None)
     if model_form:
-        with checks, _observe_field_cleaning(form, stored, observed):
+        row_form = require_instance(form, _ModelFormAny)
+        checks = _unstorable_values_kept_from_checks(row_form, kept, stored, observed)
+        with checks, _observe_field_cleaning(form, observed):
             valid = form.is_valid()
         if valid:
-            _keep_disabled_columns(form, stored, observed)
+            _keep_disabled_columns(row_form, stored, observed)
     else:
         valid = form.is_valid()
     if not valid:
@@ -1264,7 +1202,8 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     is the field's ``invalid_choice`` error, returned in the ``form.errors.as_data()`` shape.
     An initial its widget could not present (``utils/widgets.py::widget_entries``: a list
     longer than a ``SplitArrayWidget``'s ``size``) is that error instead, as a sent one is.
-    A field over an editable column (``forms/inputs.py::backing_column``) the
+    A field over an editable column, or over a non-editable M2M the save writes
+    (``_form_writes``; ``forms/inputs.py::backing_column``), the
     ``model_to_dict`` initial has no entry for (``Meta.fields`` / ``Meta.exclude`` keep the
     column out, or the field is named by a foreign key's ``attname``), with no initial of its
     own or the consumer's, gets the column's stored value as ``model_to_dict`` reads it;
@@ -1282,23 +1221,20 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
             "object, and one field object cannot serve two form fields: disabling the "
             f"omitted {name!r} would disable {other!r} too. Declare a field object for each.",
         )
-    instance = require_instance(read_attr(form, "instance"), models.Model)
+    form = require_instance(form, _ModelFormAny)
+    instance = form.instance
     column = backing_column(type(instance), name)
     # ``model_to_dict`` keys by field name, and only the columns ``Meta`` keeps.
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
-    if column is not None and column.editable and no_initial:
+    if column is not None and no_initial and (column.editable or _form_writes(form, column)):
         _put_initial(form, name, object_result(column.value_from_object, instance))
     # ``model_to_dict`` reads an M2M as its related rows; a field that is no model-choice
     # field reads keys, so it gets each row's key, as a sent value decodes to (``_form_key_of``).
     stored = form.initial.get(name)
-    if (
-        is_forward_many_to_many(column)
-        and is_list_or_tuple(stored)
-        and not is_instance(form_field, _MODEL_CHOICE_FIELD)
-    ):
-        key_of = _form_key_of(form_field, non_pk_relation_key_attname(column))
-        keys = [key_of(row) if is_instance(row, models.Model) else row for row in stored]
-        _put_initial(form, name, keys)
+    if is_forward_many_to_many(column) and is_list_or_tuple(stored):
+        members = _member_initial(form_field, column, stored)
+        if members is not stored:
+            _put_initial(form, name, members)
     # Django validates a disabled field with this same cached BoundField.initial.
     bound = form[name]
     initial = read_attr(bound, "initial")
@@ -1334,6 +1270,18 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
         instance_state(bound)["initial"] = form_key
     choice_error = _unrepresentable_choice(form_field, form_key, value=stored_key)
     return {} if choice_error is None else {name: [choice_error]}
+
+
+def _member_initial(
+    form_field: forms.Field,
+    column: _FieldAny,
+    members: Iterable[object],
+) -> Iterable[object]:
+    """Return an M2M's ``members`` as the initial ``form_field`` cleans: as given, or as keys."""
+    if is_instance(form_field, _MODEL_CHOICE_FIELD):
+        return members
+    key_of = _form_key_of(form_field, non_pk_relation_key_attname(column))
+    return [key_of(row) if is_instance(row, models.Model) else row for row in members]
 
 
 def _put_initial(form: forms.BaseForm, name: str, value: object) -> None:
@@ -1505,24 +1453,20 @@ def _form_value_snapshot(value: object) -> object:
 
 
 @contextmanager
-def _observe_field_cleaning(
-    form: forms.BaseForm,
-    stored: Mapping[_FieldAny, object],
-    observed: _FieldCleaning,
-) -> Generator[None]:
+def _observe_field_cleaning(form: forms.BaseForm, observed: _FieldCleaning) -> Generator[None]:
     """Observe the public ``Field.clean()`` calls Django makes during this form's validation.
 
-    Only values whose origin matters later are observed: kept columns and columns
+    Only values whose origin matters later are observed: a ``disabled`` field's, whose column
+    or relation an update may keep, and those of columns
     whose omitted or null input may need a null correction. Capture the input before a
     cleaner mutates it and the result before the form's own ``clean_<field>()`` or
     ``clean()`` can change it. The per-form field hooks are restored on every exit.
     """
-    names = {field.name for field in stored}
-    names.update(
+    names = [
         name
-        for name in form.fields
-        if (value := _bound_form_value(form, name)) is None or value is _UNBOUND
-    )
+        for name, field in form.fields.items()
+        if field.disabled or (value := _bound_form_value(form, name)) is None or value is _UNBOUND
+    ]
 
     def observe(
         name: str,
@@ -1534,7 +1478,7 @@ def _observe_field_cleaning(
             return call_forwarded(clean, args, kwargs)
         value = _form_value_snapshot(args[0] if args else kwargs.get("value"))
         result = call_forwarded(clean, args, kwargs)
-        observed[name] = (value, _form_value_snapshot(result))
+        observed[name] = (value, _form_value_snapshot(result), result)
         return result
 
     methods: list[tuple[dict[str, object], object]] = []
@@ -1603,18 +1547,24 @@ def _write_empty_values(
 
 
 def _form_writes(form: _ModelFormAny, column: _FieldAny) -> bool:
-    """Whether ``construct_instance`` may write ``column`` from the form's field of its name."""
+    """Whether Django may write ``column`` from the form's field of its name.
+
+    A column in ``construct_instance``; a many-to-many in ``_save_m2m``, which writes a
+    non-editable one too and reads an empty ``Meta.fields`` as naming every field.
+    """
     options = form._meta
+    many = is_forward_many_to_many(column)
+    named = (options.fields or None) if many else options.fields
     return (
         column.name in form.fields
-        and column.editable
-        and (options.fields is None or column.name in options.fields)
+        and (many or column.editable)
+        and (named is None or column.name in named)
         and (options.exclude is None or column.name not in options.exclude)
     )
 
 
 def _keep_disabled_columns(
-    form: forms.BaseForm,
+    form: _ModelFormAny,
     stored: Mapping[_FieldAny, object],
     observed: _FieldCleaning,
 ) -> None:
@@ -1636,9 +1586,7 @@ def _keep_disabled_columns(
     here: it cleans the omitted upload to the stored file, so an empty value is a
     ``clean_<field>``'s and is written.
     """
-    if not stored:
-        return
-    instance = require_instance(read_attr(form, "instance"), models.Model)
+    instance = form.instance
     for field, value in stored.items():
         form_field = form.fields[field.name]
         if not form_field.disabled:
@@ -1648,14 +1596,14 @@ def _keep_disabled_columns(
             if form.cleaned_data.get(field.name) in empty and held in empty:
                 setattr(instance, field.attname, value)
         elif (native := observed.get(field.name)) is not None:
-            source, cleaned = native
+            source, cleaned, _result = native
             if _is_stored_initial(
                 form,
                 form_field,
                 field.name,
                 value,
                 source,
-            ) and _holds_own_cleaning(form, instance, field, cleaned):
+            ) and _holds_own_cleaning(form, field, cleaned):
                 if field.is_relation and value is not None:
                     setattr(instance, field.attname, value)
                 else:
@@ -1690,12 +1638,7 @@ def _is_stored_initial(
     )
 
 
-def _holds_own_cleaning(
-    form: forms.BaseForm,
-    instance: models.Model,
-    field: _FieldAny,
-    native: object,
-) -> bool:
+def _holds_own_cleaning(form: _ModelFormAny, field: _FieldAny, native: object) -> bool:
     """Tell whether the row still holds only the field's observed cleaning.
 
     The form's cleaned value still matches what the field returned, and the row
@@ -1709,7 +1652,7 @@ def _holds_own_cleaning(
         return False
     if is_single_column_foreign_key(field) and isinstance(native, models.Model):
         cleaned = read_attr(native, field.target_field.attname)
-    held: object = field.value_from_object(instance)
+    held: object = field.value_from_object(form.instance)
     if held == cleaned:
         return True
     if cleaned in field.empty_values:
@@ -1856,8 +1799,11 @@ def _binds_nothing(form: forms.BaseForm, name: str, *, ignored: Container[str] =
     ``value_omitted_from_data``: ``CheckboxInput`` answers ``False`` for an absent key. A key
     in ``ignored`` does not count.
     """
-    keys = (form.add_prefix(name), *_widget_keys(form, name))
-    return not any(key in form.data or key in form.files for key in keys if key not in ignored)
+    return not any(
+        key in form.data or key in form.files
+        for key in _form_keys(form, name)
+        if key not in ignored
+    )
 
 
 def _coerced_null_fields(
@@ -1931,7 +1877,7 @@ def _coerced_null_fields(
         if native is None:
             continue
         if field.null:
-            if _holds_own_cleaning(form, instance, field, native[1]):
+            if _holds_own_cleaning(form, field, native[1]):
                 coerced_fields.append(field)
             continue
         if cleaned_data.get(name) == native[1]:
@@ -2021,12 +1967,56 @@ def _required_file_clears(form: forms.BaseForm) -> dict[str, list[ValidationErro
     return errors
 
 
+def _save_update(form: _ModelFormAny, observed: _FieldCleaning) -> None:
+    """Save the update's row, then each many-to-many the request or consumer code gave a value.
+
+    The rule ``_keep_disabled_columns`` keeps for a column: a ``disabled`` field (the consumer's,
+    or one the input omitted: ``_disable_omitted``) whose initial is the stored members, or that
+    has none (Django gives a non-editable relation's field none), and whose cleaned value is still
+    the object the field's own cleaning returned, unchanged, gives its relation no value.
+    ``form.save_m2m()`` would set the members read before the save again, undoing what the form's
+    ``save()``, the model's or a signal receiver did to the relation, so it runs with the relation
+    in the ``Meta.exclude`` of this form alone (a copy of the options the form class shares),
+    which Django's ``_save_m2m`` leaves out. ``cleaned_data`` keeps the value for an override of
+    either method. Any other initial, and any value a ``clean_<field>``, a form ``clean()`` or the
+    form's ``save()`` put in ``cleaned_data``, the stored members included, is written.
+    """
+
+    def untouched(field: _FieldAny) -> bool:
+        native = observed.get(field.name)
+        cleaned: object = form.cleaned_data.get(field.name)
+        return native is not None and cleaned is native[2] and cleaned == native[1]
+
+    def holds_no_consumer_initial(field: _FieldAny) -> bool:
+        form_field, bound = form.fields[field.name], observed[field.name][0]
+        if bound is None:
+            return True
+        members = list_of(object_result(field.value_from_object, form.instance))
+        stored = _member_initial(form_field, field, members)
+        return _is_stored_initial(form, form_field, field.name, stored, bound)
+
+    kept = [
+        field
+        for field in form.instance._meta.many_to_many
+        if _form_writes(form, field)
+        and form.fields[field.name].disabled
+        and untouched(field)
+        and holds_no_consumer_initial(field)
+    ]
+    save_located_row(form.save(commit=False))
+    options = copy.copy(form._meta)
+    options.exclude = [*(options.exclude or ()), *(f.name for f in kept if untouched(f))]
+    instance_state(form)["_meta"] = options
+    form.save_m2m()
+
+
 def _modelform_save_or_field_errors(
     form: _ModelFormAny,
     mutation_cls: type[DjangoModelFormMutation],
     *,
     creating: bool,
     specs: Sequence[InputFieldSpec],
+    field_cleaning: _FieldCleaning,
 ) -> list[FieldError] | None:
     """Run the form's save; map a save-time failure to the envelope else ``None``.
 
@@ -2104,8 +2094,7 @@ def _modelform_save_or_field_errors(
         with attempted_saves(backing_model_of(mutation_cls._mutation_meta)) as attempted:
             try:
                 if not creating:
-                    save_located_row(form.save(commit=False))
-                    form.save_m2m()
+                    _save_update(form, field_cleaning)
                 elif adds_by_update_first(form.instance):
                     save_new_row(form.save(commit=False))
                     form.save_m2m()
@@ -2230,26 +2219,18 @@ def _modelform_write_step(
         if bound[1] is not None:
             return StepFailure(bound[1])
         form: _ModelFormAny = bound[0]
-        kept_files = _required_file_clears(form)
-        if kept_files:
-            return StepFailure(_form_errors_to_field_errors(kept_files, specs))
         coerced_fields = _coerced_null_fields(form, field_cleaning, creating=instance is None)
-        refused_fields = [field for field in coerced_fields if not field.null]
-        if refused_fields:
-            return StepFailure(
-                _form_errors_to_field_errors(
-                    {
-                        field.name: [ValidationError(field.error_messages["null"], code="null")]
-                        for field in refused_fields
-                    },
-                    specs,
-                ),
-            )
-        for field in coerced_fields:
-            field.save_form_data(form.instance, None)
-        storability_errors = _unstorable_value_errors(form)
-        if storability_errors:
-            return StepFailure(_form_errors_to_field_errors(storability_errors, specs))
+        errors = _required_file_clears(form) or {
+            field.name: [ValidationError(field.error_messages["null"], code="null")]
+            for field in coerced_fields
+            if not field.null
+        }
+        if not errors:
+            for field in coerced_fields:
+                field.save_form_data(form.instance, None)
+            errors = _unstorable_value_errors(form)
+        if errors:
+            return StepFailure(_form_errors_to_field_errors(errors, specs))
         carrier_errors = _hidden_carrier_errors(form, decoded[0], info, specs)
         if carrier_errors:
             return StepFailure(carrier_errors)
@@ -2263,6 +2244,7 @@ def _modelform_write_step(
                 mutation_cls,
                 creating=instance is None,
                 specs=specs,
+                field_cleaning=field_cleaning,
             )
         if write_error is not None:
             return StepFailure(write_error)
@@ -2357,7 +2339,7 @@ def _run_form_pipeline_sync(
         info,
         data,
         id_,
-        decode_step=lambda instance: _modelform_decode_step(
+        decode_step=lambda instance: _decode_form_data(
             mutation_cls,
             data,
             info,

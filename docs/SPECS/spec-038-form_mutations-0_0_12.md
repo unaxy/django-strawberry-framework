@@ -1659,7 +1659,7 @@ whose own docstring pins it and which every write flavor rides.
    builder, wholly or partly, and is left alone, except that a multi-key widget field
    whose whole value it holds under `form.add_prefix(<field>)`, with none of the widget's
    part keys, gets those parts bound beside it (the same split and `size` refusal;
-   `django_strawberry_framework/forms/resolvers.py::_bind_kept_parts`). A `disabled`
+   `django_strawberry_framework/forms/resolvers.py::_kept_whole_values`). A `disabled`
    field reads no data (Django cleans its initial), so it is bound whole, never split nor
    refused. A `MultiValueDict` holding several values for a field (`setlist`, a `doseq`
    query string) is read as the list of them, one value as that value. Every later read or write of a bound
@@ -1690,7 +1690,8 @@ whose own docstring pins it and which every write flavor rides.
    in `data=` does **not** validate):
    - **`create`** — `data = provided_data`, `files = provided_files`, then
      `form_class(**get_form_kwargs(info, data=provided_data, files=provided_files))`.
-   - **`update` (the pinned partial-update contract)** — a bound `ModelForm`
+   - **`update` (the pinned partial-update contract)** — an update changes a column or a
+     relation only when the request, or the consumer's code, gave it a value. A bound `ModelForm`
      validates **every** field, so handing it only the provided fields would reject a
      valid partial update (missing-required) or clear omitted optional fields. So the
      resolver binds `data = provided_data` and `files = provided_files` (an explicit
@@ -1750,9 +1751,10 @@ whose own docstring pins it and which every write flavor rides.
        column keeps the stored value exactly. A declared field over an editable column
        `Meta.fields` / `Meta.exclude` keeps out of the `model_to_dict` initial, with no
        initial of its own or the consumer's, gets the column's stored value as
-       `model_to_dict` reads it. Each initial the resolver sets (that stored value, a single
-       relation's key under `to_field_name`) is reflected in the cached
-       `BoundField.initial` that Django's disabled-field cleaning reads. The resolver
+       `model_to_dict` reads it, and so does one over a non-editable many-to-many, which
+       `model_to_dict` leaves out and `save_m2m()` writes. Each initial the resolver sets
+       (that stored value, a single relation's key under `to_field_name`) is reflected in the
+       cached `BoundField.initial` that Django's disabled-field cleaning reads. The resolver
        refreshes an injected column's initial and updates a projected relation's
        already-resolved bound value.
      - **A file field is never disabled.** A file field is Decision 7's upload kind
@@ -1871,6 +1873,23 @@ whose own docstring pins it and which every write flavor rides.
      kept. It
      matches the `036` model-driven `PartialInput` contract (consistent partial-update
      UX across both mutation flavors), not graphene-django's full-update form.
+     - **A many-to-many nothing gave a value is not written.** `form.save_m2m()` sets each
+       relation to its cleaned value, and an omitted one's is the membership read before the
+       save, so writing it would undo what the save's own code (the form's `save()`, a model
+       `save()`, a `post_save` receiver) did to the relation. The package leaves such a
+       relation out of that call (`django_strawberry_framework/forms/resolvers.py::_save_update`):
+       a `disabled` field's, omitted or the consumer's, whose initial is the stored
+       membership, or that has none (Django gives the field of a non-editable relation none),
+       and whose `cleaned_data` still holds the very object the field's own
+       cleaning returned, unchanged. The form's options are copied for that call, so the form
+       class, which other requests share, keeps its own. Any other value is the consumer's and is the complete
+       membership, one naming the stored members included: what a `clean_<field>`, a form
+       `clean()` or the form's `save()` puts in `cleaned_data`, or an initial other than the
+       stored membership. `cleaned_data` keeps the stored members, so a form's own `save_m2m`
+       or `_save_m2m` reads them, and what it writes itself is its own. A value the request
+       sends is the complete membership, whatever the save's own code linked. A create has
+       no stored membership: it saves as Django does, and an omitted many-to-many is written
+       as the empty list its field cleans.
      - **Required extra (non-model) form fields.** An omitted model-backed field cleans
        its stored value, but a `ModelForm`'s extra declared field with no model
        column (a `confirm`, a captcha, an action flag) has **no stored value**. The
@@ -1909,9 +1928,9 @@ whose own docstring pins it and which every write flavor rides.
    UPDATE-then-INSERT (a client-assigned key,
    `django_strawberry_framework/mutations/resolvers.py::adds_by_update_first`), split
    the save the way Django's admin does: the form's `save()` is called with
-   `commit=False`, the package saves the row it returned and calls `form.save_m2m()`,
-   so work a `ModelForm.save()` override does only when committing does not run there
-   (an override that saves the instance itself under `commit=False` makes a plain
+   `commit=False`, the package saves the row it returned and calls `form.save_m2m()`
+   (on an update without the relations nothing gave a value, step 4), so work a
+   `ModelForm.save()` override does only when committing does not run there (an override that saves the instance itself under `commit=False` makes a plain
    `save()`). A create saves it as an INSERT through
    `django_strawberry_framework/mutations/resolvers.py::save_new_row`, whose
    `force_insert` the model's `save()` receives, per Django's override contract of
@@ -3554,9 +3573,17 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`tests/forms/test_resolvers.py::test_construction_hook_does_not_change_the_generated_input_class_identity`);
     one injecting `user` and one scoping a `ModelChoiceField.queryset` are live
     (`examples/fakeshop/test_query/test_products_api.py::test_create_stamped_item_via_form_get_form_kwargs_injects_user`,
-    `examples/fakeshop/test_query/test_form_construction_api.py::test_request_scoped_form_queryset_controls_relation_acceptance`); **partial-update
-    disabled omitted fields at the unit tier** — omitted scalar / FK / M2M preserved from
-    the located instance (an omitted FK keyed by the pk over `Book.shelf` cleans its stored
+    `examples/fakeshop/test_query/test_form_construction_api.py::test_request_scoped_form_queryset_controls_relation_acceptance`); **an omitted
+    many-to-many** — what a receiver or the form's `save()` links stays, sync and async, at
+    several sizes, by any key and through a custom through model
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_omitting_a_many_to_many_keeps_what_a_receiver_adds_to_it`,
+    `examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_omitting_a_many_to_many_leaves_its_through_rows_alone`),
+    a value consumer code gives it is written, the stored members included
+    (`examples/fakeshop/test_query/test_form_update_hooks_api.py::test_update_writes_a_many_to_many_value_consumer_code_gives_an_omitted_field`),
+    and the model and serializer flavors answer alike
+    (`examples/fakeshop/test_query/test_library_api.py::test_update_book_keeps_a_genre_a_receiver_adds_only_when_genres_is_omitted_over_http`);
+    **partial-update disabled omitted fields at the unit tier** — omitted scalar / FK / M2M
+    preserved from the located instance (an omitted FK keyed by the pk over `Book.shelf` cleans its stored
     pk, one keyed by another column than the stored `to_field` cleans the related row's
     key, a dangling one is `invalid_choice`), omitted file preserved via the bound form's
     `initial` and a hook's upload or clear key read, a consumer `initial=`, a hook's
