@@ -9479,7 +9479,7 @@ def test_filter_queryset_treats_inactive_arms_as_identity() -> None:
 def test_collect_nested_visibility_querysets_async_caps_recursion_depth() -> None:
     """``_collect_nested_visibility_querysets_async`` raises past ``_MAX_LOGIC_DEPTH``.
 
-    Third site of the shared ``_assert_logic_depth`` binding -- the async
+    Third site of the shared ``_check_permission_depth`` binding -- the async
     pre-walker enforces the same depth cap as ``_run_permission_checks`` and
     ``filter_queryset``, surfacing the identical typed error rather than
     silently bottoming out into a Python ``RecursionError``.

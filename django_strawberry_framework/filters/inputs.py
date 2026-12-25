@@ -474,7 +474,7 @@ def _unscalared_field_refusal(
     declaration = _declaration_of(filter_instance, filterset_cls)
     reads = "continues past" if crossed else "reads"
     subject = (
-        f"{_declaration_subject(declaration, filterset_cls)} {reads} "
+        f"{_declaration_subject(filter_instance, filterset_cls)} {reads} "
         f"{_field_label(model_field)}, a {introspection.kind(model_field)}"
     )
     if generated_issue == "file":
@@ -653,15 +653,13 @@ def _relation_identity_annotation(
         else ()
     )
     if len(columns) > 1:
-        declaration = _declaration_of(filter_instance, filterset_cls)
         raise ConfigurationError(
-            f"{_declaration_subject(declaration, filterset_cls)} names a relation "
+            f"{_declaration_subject(filter_instance, filterset_cls)} names a relation "
             f"{_linked_by_columns(len(columns))}",
         )
     if not columns:
-        declaration = _declaration_of(filter_instance, filterset_cls)
         raise ConfigurationError(
-            f"{_declaration_subject(declaration, filterset_cls)}, which is not a "
+            f"{_declaration_subject(filter_instance, filterset_cls)}, which is not a "
             "relation to a model on its FilterSet; name a relation key in Meta.fields, or "
             "filter the related row's own fields through a RelatedFilter.",
         )
@@ -885,9 +883,8 @@ def _refuse_kind_json_cannot_encode(
     )
     if not refused:
         return
-    declaration = _declaration_of(filter_instance, filterset_cls)
     raise ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} cleans "
+        f"{_declaration_subject(filter_instance, filterset_cls)} cleans "
         f"{', '.join(refused)}, which its JSONField cannot encode with no encoder; give the "
         "filter a form field cleaning text or a number (an IntegerField or FloatField "
         "field_class), a bare Filter or TypedFilter to compare the JSON value as sent, or an "
@@ -1292,13 +1289,13 @@ def _refuse_form_serving_no_value(
     form_kind = ", ".join(sorted({introspection.kind(form_field) for form_field in form_fields}))
     if not shipped:
         raise ConfigurationError(
-            f"{_declaration_subject(declaration, filterset_cls)} is published as "
+            f"{_declaration_subject(filter_instance, filterset_cls)} is published as "
             f"{_field_label(column)} bounds, but its range form cannot clean that kind "
             f"({form_kind}). Use a range form that cleans the column's kind, or give "
             "the callback a field_name that names no column.",
         )
     raise ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} is published as "
+        f"{_declaration_subject(filter_instance, filterset_cls)} is published as "
         f"{_field_label(column)} values, but its own form field ({form_kind}) and lookup "
         f"{declared.lookup_expr!r} answer no value of that column, so every value "
         "of its input would be refused or would constrain nothing (match every row); filter "
@@ -1382,10 +1379,9 @@ def _range_axis_scalar(filter_instance: Filter, filterset_cls: type[FilterSet]) 
     scalars = {_scalar_from_form_field(axis) for axis in _form_value_fields(filter_instance)}
     if len(scalars) == 1:
         return scalars.pop()
-    declaration = _declaration_of(filter_instance, filterset_cls)
     kinds = ", ".join(sorted(introspection.name(scalar) for scalar in scalars))
     raise ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} cleans its two "
+        f"{_declaration_subject(filter_instance, filterset_cls)} cleans its two "
         f"range axes as different kinds ({kinds}), and a range input carries one type for "
         "both bounds; give both axes form fields that clean one kind.",
     )
@@ -1406,7 +1402,7 @@ def _model_choice_identity_annotation(
     ``to_field_name`` are the ones read.
     """
     declaration = _declaration_of(filter_instance, filterset_cls)
-    subject = _declaration_subject(declaration, filterset_cls)
+    subject = _declaration_subject(filter_instance, filterset_cls)
     model = model_choice_model(declaration.filterset, declaration.declared)
     if model is None:
         if callable(read_attr(declaration.declared, "queryset", None)):
@@ -1472,11 +1468,9 @@ def _choice_enum_from_filter(
     return choice_enum
 
 
-def _declaration_subject(
-    declaration: _LeafDeclaration,
-    filterset_cls: type[FilterSet] | None,
-) -> str:
+def _declaration_subject(filter_instance: Filter, filterset_cls: type[FilterSet] | None) -> str:
     """Return ``<owner>: <Class> on '<field_name>'<route>``, a refusal's subject for a leaf."""
+    declaration = _declaration_of(filter_instance, filterset_cls)
     return (
         f"{declaration.owner(filterset_cls)}: {declaration.kind} on "
         f"{declaration.declared.field_name!r}{declaration.route}"
@@ -1498,7 +1492,6 @@ def _no_choices_refusal(
     column declares), or a column; only a column can take ``choices``, so only the element's
     and the column's reasons carry the advice to declare them.
     """
-    declaration = _declaration_of(filter_instance, filterset_cls)
     column = _filterset_model_field(filterset_cls, filter_instance)
     if model_field is None:
         reason, declare = "reads no model field", ""
@@ -1521,7 +1514,7 @@ def _no_choices_refusal(
         )
         declare = ""
     return ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} {reason}, so no choice enum types "
+        f"{_declaration_subject(filter_instance, filterset_cls)} {reason}, so no choice enum types "
         f"its input (the filter's own `choices` never feed the enum); {declare}filter the "
         "column through a non-choice filter (`CharFilter`, `NumberFilter`, "
         "`DateFromToRangeFilter`, its lookups in Meta.fields, or `CharFilter(method=...)` for "
@@ -1560,9 +1553,8 @@ def _refuse_choices_off_the_column(
     checked = [value for value in map(enum_value, choice_enum) if value not in EMPTY_VALUES]
     if not checked or any(form_field.valid_value(value) for value in checked):
         return
-    declaration = _declaration_of(filter_instance, filterset_cls)
     raise ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} publishes the choice enum of "
+        f"{_declaration_subject(filter_instance, filterset_cls)} publishes the choice enum of "
         f"{_field_label(model_field)}, but its own form field accepts none of that column's "
         "`choices`, so every value of its input would be refused (a `DateRangeFilter`'s "
         "fixed date-range keys are no column's choices); give the filter `choices` drawn "
@@ -1633,9 +1625,8 @@ def _unnameable_lookup_refusal(
     none. The same transform spelled in the ``field_name`` (``<column>__0``) is published
     under the filter's own name.
     """
-    declaration = _declaration_of(filter_instance, filterset_cls)
     return ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} "
+        f"{_declaration_subject(filter_instance, filterset_cls)} "
         f"publishes lookup {lookup!r}, which is no GraphQL field name. Spell an "
         "index or slice in field_name (`<column>__0`, `<column>__0_2`) and name the lookup "
         "in lookup_expr.",
@@ -1682,7 +1673,6 @@ def _array_column_refusal(
     (django-filter's own filter for a generated ``isnull``). Every other refused lookup's
     advice names the ``ArrayFilter`` lookups that take one array of the column's elements.
     """
-    declaration = _declaration_of(filter_instance, filterset_cls)
     applied = lookup if lookup is not None else getattr(filter_instance, "lookup_expr", None)
     if lookup is None and _filterset_lookup_operand(filterset_cls, filter_instance).null_test:
         remedy = (
@@ -1695,7 +1685,7 @@ def _array_column_refusal(
             "elements. Declare an ArrayFilter with one of those lookup_expr values."
         )
     return ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} "
+        f"{_declaration_subject(filter_instance, filterset_cls)} "
         f"has no input type for lookup {applied!r} on the ArrayField column "
         f"{_field_label(model_field)}: {remedy}",
     )
@@ -2068,7 +2058,7 @@ def _refuse_widget_reading_other_keys(
         else ""
     )
     raise ConfigurationError(
-        f"{_declaration_subject(declaration, filterset_cls)} publishes one "
+        f"{_declaration_subject(filter_instance, filterset_cls)} publishes one "
         f"value under its form-data key {_FORM_KEY}, but its form field's widget reads "
         f"{', '.join(keys)}, not that key. Declare a RangeFilter (the "
         "package's or django-filter's) for a two-bound range, or give the filter a form field "
@@ -2135,9 +2125,8 @@ def convert_filter_to_input_annotation(
     """
     _refuse_generated_filter_output(filter_instance, model_field, filterset_cls)
     if isinstance(filter_instance, LookupChoiceFilter):
-        declaration = _declaration_of(filter_instance, filterset_cls)
         raise ConfigurationError(
-            f"{_declaration_subject(declaration, filterset_cls)} filters by "
+            f"{_declaration_subject(filter_instance, filterset_cls)} filters by "
             "a value and a lookup read from two form-data keys, and no GraphQL input carries "
             "that pair. List the lookups in Meta.fields dict form (one input field per "
             "lookup), or keep the filter on a FilterSet the schema does not serve.",

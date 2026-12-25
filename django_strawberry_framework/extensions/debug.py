@@ -101,7 +101,7 @@ import math
 import threading
 import traceback
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 from typing import TYPE_CHECKING, TypedDict
 
@@ -257,10 +257,7 @@ class _CursorCaptureCoordinator:
                 )
                 database_connection.force_debug_cursor = True
             else:
-                self._active[database_connection] = _ActiveCapture(
-                    saved_force_debug_cursor=state.saved_force_debug_cursor,
-                    depth=state.depth + 1,
-                )
+                self._active[database_connection] = replace(state, depth=state.depth + 1)
         return _CaptureToken(database_connection)
 
     def release(self, token: _CaptureToken) -> None:
@@ -269,10 +266,7 @@ class _CursorCaptureCoordinator:
         with self._lock:
             state = self._active[database_connection]
             if state.depth > 1:
-                self._active[database_connection] = _ActiveCapture(
-                    saved_force_debug_cursor=state.saved_force_debug_cursor,
-                    depth=state.depth - 1,
-                )
+                self._active[database_connection] = replace(state, depth=state.depth - 1)
             else:
                 database_connection.force_debug_cursor = state.saved_force_debug_cursor
                 del self._active[database_connection]

@@ -462,34 +462,22 @@ def _decode_nested(
     data is handed to the parent serializer's ``create()`` / ``update()`` (which owns the write -
     the framework never auto-saves the nested relation).
     """
-    if value is None:
-        return None, None
-    if spec.kind == NESTED_MULTI:
-        decoded_items: list[dict[str, object] | None] = []
-        for index, item in enumerate(list_of(value)):
-            item_path = join_error_path(path_prefix, str(index))
-            if item is None:
-                decoded_items.append(None)
-                continue
-            item_data, error = _decode_input_object(
-                _nested_specs_of(spec),
-                item,
-                info,
-                path_prefix=item_path,
-            )
-            if error is not None:
-                return None, error
-            decoded_items.append(item_data)
-        return decoded_items, None
-    item_data, error = _decode_input_object(
-        _nested_specs_of(spec),
-        value,
-        info,
-        path_prefix=path_prefix,
-    )
-    if error is not None:
-        return None, error
-    return item_data, None
+
+    def _decode_one(item: object, path: str) -> tuple[object, FieldError | None]:
+        if item is None:
+            return None, None
+        decoded, error = _decode_input_object(_nested_specs_of(spec), item, info, path_prefix=path)
+        return (decoded if error is None else None), error
+
+    if value is None or spec.kind != NESTED_MULTI:
+        return _decode_one(value, path_prefix)
+    decoded_items: list[object] = []
+    for index, item in enumerate(list_of(value)):
+        decoded, error = _decode_one(item, join_error_path(path_prefix, str(index)))
+        if error is not None:
+            return None, error
+        decoded_items.append(decoded)
+    return decoded_items, None
 
 
 def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> list[FieldError]:
@@ -1301,28 +1289,9 @@ def _serializer_write_step(
     as the executing schema published them, which ``_run_serializer_pipeline_sync``
     reads once per request and hands to the decode step too.
     """
-    mutation_cls = type(mutation)
+    meta = type(mutation)._mutation_meta
     # Class validation gated ``Meta.serializer_class`` to a ``ModelSerializer`` subclass.
-    serializer_class = require(mutation_cls._mutation_meta.serializer_class, _is_serializer_class)
-    pipeline = require_write_pipeline()
-    alias = pipeline.alias
-    # The authorized pk is an IMMUTABLE snapshot captured by the pipeline skeleton
-    # immediately after the locate - BEFORE the permission hook could touch the
-    # mutable located instance (a live ``instance.pk`` read here would already be
-    # too late: a malicious permission method runs before this step). A direct
-    # (skeleton-less) invocation falls back to snapshotting at step entry - still
-    # before any of THIS step's hooks run.
-    authorized_pk = pipeline.authorized_pk
-    if authorized_pk is None and instance is not None:
-        authorized_pk = pk_of(instance)
-    # The frozen hook context every consumer hook receives INSTEAD of the live,
-    # mutable located instance: the operation kind, the
-    # pinned alias, and the authorized pk snapshot.
-    hook_context = SerializerHookContext(
-        operation=mutation_cls._mutation_meta.operation,
-        write_alias=alias,
-        instance_pk=authorized_pk,
-    )
+    serializer_class = require(meta.serializer_class, _is_serializer_class)
     # The witness wraps the ENTIRE consumer-controlled phase (the data/kwargs hooks,
     # ``is_valid()`` with its author validators, the save-kwargs hook, and ``save()``): every
     # actual write of the backing model is recorded for the update conflict check and the
@@ -1330,17 +1299,13 @@ def _serializer_write_step(
     # skeleton's ``pipeline_alias_guard``, which spans this step and the other phases from
     # the permission check until the pipeline resolver returns; the update locate and its
     # router re-check run before it.
-    model = backing_model_of(mutation_cls._mutation_meta)
-    with _write_witness(model) as witness:
+    with _write_witness(backing_model_of(meta)) as witness:
         return _guarded_serializer_write(
             mutation,
             info,
             instance,
             provided_data,
             serializer_class=serializer_class,
-            alias=alias,
-            authorized_pk=authorized_pk,
-            hook_context=hook_context,
             witness=witness,
             specs=specs,
         )
@@ -1435,9 +1400,6 @@ def _guarded_serializer_write(
     provided_data: dict[str, object],
     *,
     serializer_class: type[DRFSerializer],
-    alias: str,
-    authorized_pk: object,
-    hook_context: SerializerHookContext,
     witness: _Witness,
     specs: Sequence[InputFieldSpec],
 ) -> models.Model | StepFailure:
@@ -1449,14 +1411,30 @@ def _guarded_serializer_write(
 
     A save-time ``IntegrityError`` is diagnosed from the row the database refused, the
     backing-model row (the model's own, a proxy's or a multi-table child's) in
-    ``witness.attempted`` whose save raised it (``_attempted_row_integrity_errors``): each
-    input column that save writes and the row holds ``None`` on with ``null=False`` (a
-    ``ModelSerializer`` field DRF generates ``required=False`` over a ``blank=True``
-    column with no default, left out; a declared ``allow_null=True`` field sent ``null``)
-    answers the field-keyed ``null`` error the model and ``ModelForm`` flavors answer for
-    the same column; any other is the ``"__all__"`` ``constraint`` envelope. Create and
-    update alike.
+    ``witness.attempted`` whose save raised it (``_attempted_row_integrity_errors``).
+    Create and update alike.
     """
+    mutation_cls = type(mutation)
+    model = backing_model_of(mutation_cls._mutation_meta)
+    pipeline = require_write_pipeline()
+    alias = pipeline.alias
+    # The authorized pk is an IMMUTABLE snapshot captured by the pipeline skeleton
+    # immediately after the locate - BEFORE the permission hook could touch the
+    # mutable located instance (a live ``instance.pk`` read here would already be
+    # too late: a malicious permission method runs before this step). A direct
+    # (skeleton-less) invocation falls back to snapshotting at step entry - still
+    # before any of THIS step's hooks run.
+    authorized_pk = pipeline.authorized_pk
+    if authorized_pk is None and instance is not None:
+        authorized_pk = pk_of(instance)
+    # The frozen hook context every consumer hook receives INSTEAD of the live,
+    # mutable located instance: the operation kind, the
+    # pinned alias, and the authorized pk snapshot.
+    hook_context = SerializerHookContext(
+        operation=mutation_cls._mutation_meta.operation,
+        write_alias=alias,
+        instance_pk=authorized_pk,
+    )
     # The framework builds the authoritative serializer data ITSELF:
     # decoded client data + the ``Meta.injected_fields`` injection - a
     # ``get_serializer_kwargs`` override cannot replace or extend it. The hook gets a
@@ -1468,8 +1446,6 @@ def _guarded_serializer_write(
         hook_context=hook_context,
     )
     final_data = {**provided_data, **dict(injected)}
-    mutation_cls = type(mutation)
-    model = backing_model_of(mutation_cls._mutation_meta)
 
     def _rejected(errors: object) -> StepFailure:
         return StepFailure(serializer_errors_to_field_errors(errors, build_error_key_map(specs)))

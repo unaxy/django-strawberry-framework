@@ -3213,6 +3213,13 @@ def _held_integer_value(
     return held_past_integer_range(connections[source.db], column, value)
 
 
+def _hop_key(hop: RelationHop, alias: str) -> _HopKey | None:
+    """Return ``hop``'s key in a hop visibility map on ``alias``; ``None`` for one no type scopes."""
+    if isinstance(hop, UndeclaredHop):
+        return None if hop.scope is None else (hop.scope, alias)
+    return id(_filter_declaration(hop)[1]), alias
+
+
 def _bind_ask_terminal_source(
     filterset_instance: FilterSet,
     filter_instance: Filter,
@@ -3235,11 +3242,7 @@ def _bind_ask_terminal_source(
         return chain.terminal, queryset
     hop = chain.hops[-1]
     visible = filterset_instance._flat_hop_visibility
-    if isinstance(hop, UndeclaredHop):
-        key: _HopKey | None = None if hop.scope is None else (hop.scope, queryset.db)
-    else:
-        _owner, declaration = _filter_declaration(hop)
-        key = (id(declaration), queryset.db)
+    key = _hop_key(hop, queryset.db)
     cached = None if key is None or visible is None else visible.get(key)
     last_index = len(chain.hops) - 1
     owned = chain.owned_rows[last_index] if last_index < len(chain.owned_rows) else None
@@ -6522,17 +6525,10 @@ class FilterSet(
         child apply receives ``hop_visibility`` (``_hop_visibility``), so its own
         branches and flat leaves read the hops this request already derived.
 
-        The child ``apply_sync`` runs with ``run_permissions=False``: this
-        step only needs the child's filtered, visibility-scoped queryset,
-        and the child's ``check_<field>_permission`` gates are fired ONCE by
-        the top-level ``_run_permission_checks`` pass, which recurses into
-        every active related branch. Letting the derivation's child apply
-        ALSO fire them re-runs each nested gate once per enclosing level
-        (compounding with related-nesting depth) and breaks the documented
-        "the tree-composition/derivation paths deliberately do NOT re-run
-        permission checks" contract. Permission methods never mutate the
-        queryset, so skipping them here leaves the derived queryset
-        identical.
+        The child ``apply_sync`` runs with ``run_permissions=False`` (the reason is
+        ``apply_sync``'s): firing the gates here too would re-run each nested gate once
+        per enclosing level. Permission methods never mutate the queryset, so skipping
+        them here leaves the derived queryset identical.
 
         ``parent_db`` pins each child base to the parent request's database
         alias. ``_depth`` is the shared traversal budget:
@@ -6612,12 +6608,13 @@ class FilterSet(
         return result
 
     @classmethod
-    def _assert_logic_depth(cls, _depth: int) -> None:
+    @override
+    def _check_permission_depth(cls, _depth: int) -> None:
         """Fail closed when ``_depth`` passes this FilterSet's traversal budget.
 
         The FilterSet-side binding of the shared depth-cap check: every
-        enforcement site (``_iter_logic_arms``, ``_own_arms``,
-        ``_check_permission_depth``, ``filter_queryset``, ``apply_sync``,
+        enforcement site (``_iter_logic_arms``, ``_own_arms``, the permission
+        walk's hook of this name, ``filter_queryset``, ``apply_sync``,
         ``apply_async``) composes this binding, which composes
         ``utils/input_values.py::assert_set_traversal_depth`` with the
         logical-branch triple, so the ``>`` boundary, the budget
@@ -6661,7 +6658,7 @@ class FilterSet(
         (``_iter_logic_branches``). The one walk both arm pre-passes share
         (``apply_sync``'s and ``_collect_nested_visibility_querysets_async``).
         """
-        cls._assert_logic_depth(_depth)
+        cls._check_permission_depth(_depth)
         for op, children in cls._iter_logic_branches(input_value):
             for index, child_input in enumerate(children):
                 arm_path = _branch_key(_branch_path, op.arm_key(index))
@@ -6768,12 +6765,6 @@ class FilterSet(
         # ``registry.get`` owns the primary-first precedence, as it does for a
         # relation key's target in ``filter_for_lookup``.
         return registry.get(child_model)
-
-    @classmethod
-    @override
-    def _check_permission_depth(cls, _depth: int) -> None:
-        """Cap logical-branch nesting at ``_MAX_LOGIC_DEPTH``."""
-        cls._assert_logic_depth(_depth)
 
     @classmethod
     @override
@@ -7090,16 +7081,7 @@ class FilterSet(
         """Whether an async preclean owner still needs an await outside the sync worker."""
         visible = self._hop_visibility()
         alias = self._annotation_owner_alias()
-        for hop in hops:
-            if isinstance(hop, UndeclaredHop):
-                # A lookup key: a hop no type scopes (``scope`` ``None``) is never a map key.
-                key: tuple[int | type[DjangoType] | None, str] = (hop.scope, alias)
-            else:
-                _owner, declaration = _filter_declaration(hop)
-                key = (id(declaration), alias)
-            if key not in visible:
-                return True
-        return False
+        return any((key := _hop_key(hop, alias)) is None or key not in visible for hop in hops)
 
     def _finish_known_annotation_validation(
         self,
@@ -8395,7 +8377,7 @@ class FilterSet(
         if not is_dict(tree) or not tree:
             return
         cls = type(self)
-        cls._assert_logic_depth(self._logic_depth)
+        cls._check_permission_depth(self._logic_depth)
         for op, children in cls._iter_logic_branches(tree):
             for index, child_input in enumerate(children):
                 yield op, _branch_key(self._branch_path, op.arm_key(index)), child_input
@@ -8471,16 +8453,14 @@ class FilterSet(
     ) -> FilterSet:
         """Construct one logical sibling over the root rows and retain its actual form."""
         cls = type(self)
-        data, form_bindings = cls._normalize_bound_input(child_input)
         arm = cls._build_stashed_instance(
-            data,
+            cls._normalize_bound_input(child_input),
             rows,
             self.request,
             self._apply_info,
             self._nested_qs_by_branch_id,
             self._hop_visibility(),
             branch_path=path,
-            form_bindings=form_bindings,
         )
         arm._logic_depth = self._logic_depth + 1
         arm._absent_leaf_verdicts = self._absent_leaf_verdicts
@@ -9059,7 +9039,7 @@ class FilterSet(
         ``super().filter_queryset(queryset)`` call. This override then composes
         the tree-form ``and`` / ``or`` / ``not`` keys on top, one arm at a time
         (``_rows_for_branch``), each under its own path, after the ``_MAX_LOGIC_DEPTH`` cap
-        (``_assert_logic_depth``). An inactive arm (``None`` / ``strawberry.UNSET``) is
+        (``_check_permission_depth``). An inactive arm (``None`` / ``strawberry.UNSET``) is
         skipped and one that applies no constraint is left out of the composition, so an
         inactive ``or`` arm never widens past its real siblings; a filter set overriding
         django-filter's ``qs`` composes every arm as the rows its ``qs`` returns.
@@ -9228,16 +9208,14 @@ class FilterSet(
             if child_set._bind_asked_form is not form:
                 _ = child_set._finish_known_annotation_validation((), defer_bind=False)
         else:
-            data, form_bindings = cls._normalize_bound_input(child_input)
             child_set = cls._build_stashed_instance(
-                data,
+                cls._normalize_bound_input(child_input),
                 constrained,
                 self.request,
                 info,
                 nested,
                 hop_visibility,
                 branch_path=branch_path,
-                form_bindings=form_bindings,
             )
             child_set._logic_depth = depth
             child_set._absent_leaf_verdicts = (
@@ -9337,37 +9315,46 @@ class FilterSet(
         input_value: object,
         queryset: models.QuerySet[_M],
         info: object,
-        relation_rows: Iterable[_RelationRows],
+        nested_qs_by_branch_id: dict[int, list[_RelationRows]],
         hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
-    ) -> tuple[dict[str, object], object, models.QuerySet[_M], FilterFormBindings]:
-        """Return form data, request, constrained rows and widget bindings for both apply paths.
+        branch_path: str,
+    ) -> tuple[Self, models.QuerySet[_M]]:
+        """Build the root filterset of either apply path; return it with its constrained rows.
 
         Both apply paths normalize before resolving the request and applying
         related constraints. The constructed set then reads the same
         request-wide ``hop_visibility`` map.
         """
-        data, form_bindings = cls._normalize_bound_input(input_value)
+        bound_input = cls._normalize_bound_input(input_value)
         request = cls._request_from_info(info)
         constrained = cls._apply_related_constraints(
             queryset,
-            relation_rows,
+            nested_qs_by_branch_id[id(input_value)],
             info,
             request,
             hop_visibility,
         )
-        return data, request, constrained, form_bindings
+        instance = cls._build_stashed_instance(
+            bound_input,
+            constrained,
+            request,
+            info,
+            nested_qs_by_branch_id,
+            hop_visibility,
+            branch_path=branch_path,
+        )
+        return instance, constrained
 
     @classmethod
     def _build_stashed_instance(
         cls,
-        data: dict[str, object],
+        bound_input: tuple[dict[str, object], FilterFormBindings],
         constrained: models.QuerySet[_M],
         request: object,
         info: object,
         nested_qs_by_branch_id: dict[int, list[_RelationRows]] | None,
         flat_hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
         *,
-        form_bindings: FilterFormBindings,
         branch_path: str = "",
     ) -> Self:
         """Build a filterset over ``constrained`` and stash the per-request state it reads.
@@ -9379,6 +9366,7 @@ class FilterSet(
         ``branch_path`` as ``_branch_path`` so ``_validate_form_or_raise`` keys the
         form's errors under it. The root and logical siblings use the same construction.
         """
+        data, form_bindings = bound_input
         with _pipeline_built(
             cls,
             form_bindings,
@@ -9455,7 +9443,7 @@ class FilterSet(
         leaf of the request reads one derivation per declared hop
         (``_declared_hop_rows``).
         """
-        cls._assert_logic_depth(_depth)
+        cls._check_permission_depth(_depth)
         if run_permissions:
             cls._run_root_gates(input_value, info)
         hop_visibility = {} if _hop_visibility is None else _hop_visibility
@@ -9475,22 +9463,13 @@ class FilterSet(
                 cls._iter_logic_arms(input_value, _depth=_depth, _branch_path=_branch_path),
             )
         }
-        data, request, constrained, form_bindings = cls._apply_common_prelude(
+        filterset_instance, constrained = cls._apply_common_prelude(
             input_value,
             queryset,
             info,
-            nested_qs_by_branch_id[id(input_value)],
-            hop_visibility,
-        )
-        filterset_instance = cls._build_stashed_instance(
-            data,
-            constrained,
-            request,
-            info,
             nested_qs_by_branch_id,
             hop_visibility,
-            branch_path=_branch_path,
-            form_bindings=form_bindings,
+            _branch_path,
         )
         _ = filterset_instance._stage_known_annotation_validation(native_only=True, resolve=True)
         arms: dict[str, _ProbedArm] = {}
@@ -9539,11 +9518,11 @@ class FilterSet(
                hops await on ``queryset.db``: a constructor re-pointing
                ``self.queryset`` at another alias meets that same refusal.
             2. Inside a ``sync_to_async`` worker, normalize the
-               input and apply the related constraints via
+               input, apply the related constraints and build the root via
                ``_apply_common_prelude`` (shared with ``apply_sync``), which
                calls a callable ``RelatedFilter`` ``queryset=``: consumer code
                that may read the ORM.
-            3. Build the root and inspect its actual form for a missing automatic
+            3. Inspect the root's actual form for a missing automatic
                parser. Await that parser's source outside the worker when needed,
                then finish its one native clean.
                Build and native-clean every logical sibling the same way before
@@ -9558,16 +9537,11 @@ class FilterSet(
                ordinary resolved hops remain preawaited in step 1. All
                constructor, gate, form and ORM work stays in sync workers.
 
-        ``run_permissions`` defaults to ``True`` for consumer entry points;
-        the related-visibility derivation passes ``False`` so a nested child
-        filterset's gates fire only once, via the top-level pass (see
-        ``apply_sync`` / ``_derive_related_visibility_querysets_sync``).
-
-        ``_depth`` bounds related recursion, and the parent ``queryset.db`` alias
-        pins each child to that database. Those values, ``_branch_path`` and
-        ``_hop_visibility`` thread through the pre-walk as in ``apply_sync``.
+        The parent ``queryset.db`` alias pins each child to that database. It, ``_depth``,
+        ``_branch_path`` and ``_hop_visibility`` thread through the pre-walk, and
+        ``run_permissions`` reads, as in ``apply_sync``.
         """
-        cls._assert_logic_depth(_depth)
+        cls._check_permission_depth(_depth)
         if run_permissions:
             await sync_to_async(cls._run_root_gates)(input_value, info)
         flat_hop_visibility = {} if _hop_visibility is None else _hop_visibility
@@ -9582,22 +9556,13 @@ class FilterSet(
         )
 
         def constrained_stage() -> tuple[Self, models.QuerySet[_M], tuple[RelationHop, ...], bool]:
-            data, request, constrained, form_bindings = cls._apply_common_prelude(
+            instance, constrained = cls._apply_common_prelude(
                 input_value,
                 queryset,
                 info,
-                nested_qs_by_branch_id[id(input_value)],
-                flat_hop_visibility,
-            )
-            instance = cls._build_stashed_instance(
-                data,
-                constrained,
-                request,
-                info,
                 nested_qs_by_branch_id,
                 flat_hop_visibility,
-                branch_path=_branch_path,
-                form_bindings=form_bindings,
+                _branch_path,
             )
             needed, ready = instance._stage_known_annotation_validation(native_only=True)
             return instance, constrained, needed, ready

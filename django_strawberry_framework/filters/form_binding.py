@@ -451,34 +451,22 @@ class BindAskingFilterForm(forms.Form):
         route = self._field_cleaning_route()
         if route is None:
             return
-        if not route:
-            self._filter_asking_active = True
-            try:
-                clean()
-            finally:
-                self._filter_asking_active = False
-            # An unchanged bound form normally cleans no fields. A consumer's
-            # outer full_clean may nevertheless create a final active value
-            # after Django's early return; ask that value on this same form.
-            if (
-                self.is_bound
-                and read_attr(self, "cleaned_data", {})
-                and self._filter_asks.prepare_binding(self)
-            ):
-                self._finish_binding()
-            return
-        asks = self._filter_asks
-        refusals = self._text_refusals()
-        if refusals:
-            add_preflight_errors(self, refusals)
-            return
-        asks.prepare_comparisons(self)
+        if route:
+            refusals = self._text_refusals()
+            if refusals:
+                add_preflight_errors(self, refusals)
+                return
+            self._filter_asks.prepare_comparisons(self)
         self._filter_asking_active = True
         try:
             clean()
         finally:
             self._filter_asking_active = False
-        if asks.prepare_binding(self):
+        # An unchanged bound form normally cleans no fields. A consumer's
+        # outer full_clean may nevertheless create a final active value
+        # after Django's early return; ask that value on this same form.
+        asked = route or (self.is_bound and read_attr(self, "cleaned_data", {}))
+        if asked and self._filter_asks.prepare_binding(self):
             self._finish_binding()
 
     _filter_text_errors: Mapping[str, ValidationError] | None = None

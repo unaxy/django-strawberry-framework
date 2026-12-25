@@ -8,7 +8,7 @@ binds nothing. The shared subpass order is ``types/finalizer.py::_bind_sidecar_s
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.types.finalizer import (
@@ -48,17 +48,19 @@ def _expand_filterset(filterset_cls: type[FilterSet]) -> None:
     _ = filterset_cls._filter_table()
 
 
-def _refuse_unregistered_related_target(
+def _require_registered_related_target(
     owner: type[FilterSet],
     field_name: str,
-    child_filterset: type[FilterSet] | None,
-) -> NoReturn:
-    """Raise the registration refusal naming ``owner``'s ``field_name`` branch.
+    declaration: RelatedFilter,
+) -> None:
+    """Refuse ``owner``'s ``field_name`` branch when no type is registered for its target.
 
     Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
     for the same misconfiguration, so the two surfaces read as one contract.
     """
-    child_model = _set_model(child_filterset)
+    if owner._target_type_for_related_filter(declaration) is not None:
+        return
+    child_model = _set_model(declaration.filterset)
     target = "<unresolved>" if child_model is None else child_model.__qualname__
     raise ConfigurationError(
         f"Cannot finalize Django types: FilterSet "
@@ -106,8 +108,7 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
                 or head.filterset is None
             ):
                 continue
-            if filterset_cls._target_type_for_related_filter(head) is None:
-                _refuse_unregistered_related_target(filterset_cls, field_name, head.filterset)
+            _require_registered_related_target(filterset_cls, field_name, head)
         # A published leaf crossing a declared hop activates it exactly as a
         # flat copy does, although no head or copy publishes the branch: ask
         # every declared hop the runtime walk crosses. Heads and expansion
@@ -123,12 +124,7 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
                 if not isinstance(hop, DeclaredHop):
                     continue
                 owner, declaration = _filter_declaration(hop)
-                if owner._target_type_for_related_filter(declaration) is None:
-                    _refuse_unregistered_related_target(
-                        owner,
-                        hop.declared_attr,
-                        declaration.filterset,
-                    )
+                _require_registered_related_target(owner, hop.declared_attr, declaration)
         if not through:
             continue
         # A flat copy still walks this hop although no head publishes it: the
@@ -140,8 +136,7 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
         hop = parent.related_filters.get(branch)
         if hop is None or hop.filterset is None:
             continue
-        if parent._target_type_for_related_filter(hop) is None:
-            _refuse_unregistered_related_target(parent, branch, hop.filterset)
+        _require_registered_related_target(parent, branch, hop)
 
 
 def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
