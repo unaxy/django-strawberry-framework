@@ -142,27 +142,20 @@ class DjangoTypeDefinition:
           ``RELAY_GLOBALID_STRATEGY`` setting then the ``"model"`` default.
         - ``effective_globalid_strategy`` is the finalization-time encode/decode
           classification string (``"model"`` / ``"type"`` / ``"type+model"`` /
-          ``"callable"`` / ``"custom"``), distinct from the raw
-          ``globalid_strategy`` slot above (a raw callable value and the resolved
-          ``"callable"`` classification string are different things - spec-031
-          Decision 10). It is set exactly once by the
-          Phase-2.5 ``install_globalid_typename_resolver`` step
-          (``types/relay.py``), read by, among others, ``decode_global_id``,
-          the strategy-aware ``GlobalID`` filter and ``has_custom_id_resolver_for``,
-          and doubles as that step's
-          re-entrancy guard (a non-``None`` value means "already processed in a
-          prior partial finalize - skip"). ``None`` means "not a
-          framework-decodable Relay-Node type" (the install step runs for Relay
-          types only): decode rejects such a candidate (spec-031 Decision 8),
-          and the strategy-aware ``GlobalID`` filter fails closed on it too - a
-          known ``None`` on a resolved definition raises the coded
-          ``GLOBALID_UNVALIDATABLE`` error at request time
-          (``filters/base.py::_decode_and_validate_global_id``; the build-time
-          audit refuses only the encode-only strategies). The only surviving
-          node-id-only paths are those with no target definition - and
-          therefore no strategy - at all: no owner, an unbound set's own key,
-          or a path into a model no ``DjangoType`` exposes (spec-031
-          Decision 13).
+          ``"callable"`` / ``"custom"``), distinct from the raw ``globalid_strategy``
+          slot above (spec-031 Decision 10). It is set exactly once by the Phase-2.5
+          ``install_globalid_typename_resolver`` step (``types/relay.py``), read by,
+          among others, ``decode_global_id``, the strategy-aware ``GlobalID`` filter
+          and ``has_custom_id_resolver_for``, and doubles as that step's re-entrancy
+          guard (non-``None`` means already processed in a prior partial finalize).
+          ``None`` means "not a framework-decodable Relay-Node type" (the install step
+          runs for Relay types only): decode rejects such a candidate (spec-031
+          Decision 8), and the strategy-aware ``GlobalID`` filter fails closed on it
+          too - a known ``None`` raises ``GLOBALID_UNVALIDATABLE`` at request time
+          (``filters/base.py::_decode_and_validate_global_id``; the build-time audit
+          refuses only the encode-only strategies). The only surviving node-id-only
+          paths have no target definition at all: no owner, an unbound set's own key,
+          or a path into a model no ``DjangoType`` exposes (spec-031 Decision 13).
         - The optimizer and the GlobalID filter consult
           ``related_target_for`` for registered relation target metadata.
         - ``has_custom_id_resolver_for(pk_name, pk_is_relation=...)``
@@ -189,34 +182,20 @@ class DjangoTypeDefinition:
     consumer_assigned_relation_fields: frozenset[str] = frozenset()
     consumer_assigned_scalar_fields: frozenset[str] = frozenset()
     interfaces: tuple[type[object], ...] = ()
-    # ``interfaces`` is populated by ``_validate_meta``; consumed by
-    # ``finalize_django_types()`` as the finalizer's source of truth for
-    # base injection.
     filterset_class: type[FilterSet] | None = None
     orderset_class: type[OrderSet] | None = None
     fields_class: type[object] | None = None
     connection: dict[str, bool] | None = None
-    # Keyset-cursor opt-in (the spec-030 ``## Keyset cursors`` contract):
-    # the validated ``Meta.cursor_field`` order strings, or ``None`` for the
-    # default offset-cursor behavior. When set, every connection over this
-    # type is KEYSET-MODE: it orders by these columns, mints value-encoded
-    # signed cursors (``keyset.py``), and rejects offset cursors. Shape is
-    # validated at class creation (``types/base.py::_validate_cursor_field``);
-    # the column contract (local / concrete / non-nullable / unique terminal)
-    # at finalization (``keyset.validate_cursor_field_columns``).
+    # Keyset-cursor opt-in (spec-030): validated ``Meta.cursor_field`` orders or
+    # ``None`` (offset cursors); set means KEYSET-MODE. Shape validated at class
+    # creation (``types/base.py::_validate_cursor_field``), columns at finalization.
     cursor_field: tuple[str, ...] | None = None
-    # Per-relation shape declaration; values pre-normalized to
-    # {"list", "connection", "both"} (spec-032 Decision 7). See the
-    # invariants docstring above.
     relation_shapes: dict[str, str] | None = None
     relation_connections: dict[str, str] | None = None
     globalid_strategy: GlobalIDStrategy | None = None
-    # Finalization-set encode/decode classification (spec-031 Decision 10).
-    # Unlike the raw ``globalid_strategy`` slot above (populated at class
-    # creation), it is set exactly once by the Phase-2.5 typename resolver
-    # install (``types/relay.py::install_globalid_typename_resolver``) and
-    # doubles as its re-entrancy guard. ``None`` => not a framework-decodable
-    # Relay-Node type.
+    # Finalization classification (spec-031 Decision 10), set once by the Phase-2.5
+    # typename-resolver install as its re-entrancy guard; ``None`` means not a
+    # framework-decodable Relay-Node type. See the invariants docstring above.
     effective_globalid_strategy: str | None = None
     finalized: bool = False
     _related_target_cache: dict[str, tuple[DjangoTypeDefinition, ModelField] | None] = field(
@@ -229,11 +208,8 @@ class DjangoTypeDefinition:
         repr=False,
         compare=False,
     )
-    # Per-instance memoization of ``has_custom_id_resolver_for``. Values are
-    # keyed by (concrete model primary-key field name, whether that key is a
-    # relation), the two inputs the answer depends on, and include negative
-    # results; use membership checks instead of ``dict.get`` so ``False``
-    # remains a valid cached answer.
+    # ``has_custom_id_resolver_for`` memo keyed by (pk name, pk-is-relation);
+    # membership checks keep a cached ``False`` distinct from a miss.
     _custom_id_resolver_cache: dict[tuple[str, bool], bool] = field(
         default_factory=dict,
         repr=False,
@@ -294,13 +270,16 @@ class DjangoTypeDefinition:
     def published_relation_target(self, field_name: str) -> DjangoTypeDefinition | None:
         """Return the definition of the type ``origin`` publishes relation ``field_name`` as.
 
-        An annotation override may publish a relation as a secondary ``DjangoType`` of
-        its related model (``Meta.primary``). The relation serves that type's rows, so
-        its ``get_queryset``, field map and optimizer hints answer for the relation in
-        the generated resolver and in the optimizer's nested planning alike. Every
-        other relation answers with ``related_target_for``'s registered target, and so
-        does an override read before Strawberry has decorated ``origin``; the answer
-        is cached once the registry is finalized and ``origin`` is decorated.
+        An annotation override may publish a relation as a secondary ``DjangoType`` of its
+        related model (``Meta.primary``), including one declared over a proxy of that model
+        or over its concrete model when the relation targets a proxy: proxies share the
+        concrete model's table, so they answer for the same rows, while a multi-table
+        child or parent does not. The relation serves that type's rows, so its
+        ``get_queryset``, field map and optimizer hints answer for the relation in the
+        generated resolver and in the optimizer's nested planning alike. Every other
+        relation answers with ``related_target_for``'s registered target, and so does an
+        override read before Strawberry has decorated ``origin``; the answer is cached
+        once the registry is finalized and ``origin`` is decorated.
         """
         if field_name in self._published_target_cache:
             return self._published_target_cache[field_name]
@@ -320,7 +299,8 @@ class DjangoTypeDefinition:
             if isinstance(leaf, LazyType):
                 leaf = leaf.resolve_type()
             published = registry.get_definition(leaf)
-            if published is not None and published.model is target.model:
+            concrete_model = target.model._meta.concrete_model
+            if published is not None and published.model._meta.concrete_model is concrete_model:
                 target = published
         self._published_target_cache[field_name] = target
         return target

@@ -9,7 +9,8 @@ primary's rule, and staff, whom the secondary admits, reads every row. The optim
 plans the level below such a relation against the secondary's own fields, so a relation
 only the secondary publishes is fetched in the plan's statements, never lazily per row,
 and a connection only the secondary synthesizes is window-planned. A relation annotated
-through ``strawberry.lazy`` reads the secondary it names.
+through ``strawberry.lazy`` reads the secondary it names. A relation targeting a proxy
+model reads a secondary declared over its concrete model the same way.
 """
 
 import sys
@@ -46,6 +47,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
+from django_strawberry_framework.registry import registry
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -438,6 +440,116 @@ def test_a_lazily_annotated_relation_applies_the_secondary_rule(
             "books": [
                 {"title": "Kindred", "shelf": {"code": "A-1"}},
                 {"title": "Hidden", "shelf": None},
+            ],
+        },
+    }
+
+
+def _proxy_fk_schema(*, optimizer: bool) -> DjangoSchema:
+    """A proxy-targeted FK annotated to a concrete-model hiding secondary.
+
+    ``BranchNote.branch`` targets ``ProxyBranch``, so the registered target is a
+    type over the proxy. The annotation publishes the relation as the secondary
+    over the concrete ``Branch`` model instead: the two models share a table,
+    so the relation serves the secondary's rows.
+    """
+
+    class BranchHidingType(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name", "city")
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Branch],
+            info: Info,
+            **kwargs: object,
+        ) -> QuerySet[models.Branch]:
+            return queryset if _user_is_staff(info) else queryset.exclude(city="restricted")
+
+    class ProxyBranchType(DjangoType):
+        class Meta:
+            model = models.ProxyBranch
+            fields = ("id", "name", "city")
+
+    class BranchNoteType(DjangoType):
+        branch: BranchHidingType | None
+
+        class Meta:
+            model = models.BranchNote
+            fields = ("id", "body", "branch")
+
+    @strawberry.type
+    class Query:
+        notes: list[BranchNoteType] = DjangoListField(
+            BranchNoteType,
+            resolver=_in_key_order(models.BranchNote),
+        )
+
+    finalize_django_types()
+    assert registry.get(models.ProxyBranch) is ProxyBranchType
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+def _seed_proxy_fk_notes() -> None:
+    """One note per branch, each through the proxy the FK targets."""
+    central = models.Branch.objects.create(name="Central", city="Boston")
+    restricted = models.Branch.objects.create(name="Restricted", city="restricted")
+    models.BranchNote.objects.create(
+        body="n1",
+        branch=models.ProxyBranch.objects.get(pk=central.pk),
+    )
+    models.BranchNote.objects.create(
+        body="n2",
+        branch=models.ProxyBranch.objects.get(pk=restricted.pk),
+    )
+
+
+_PROXY_FK_QUERY = "{ notes { body branch { name } } }"
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_anonymous_proxy_fk_applies_the_concrete_secondary_rule(*, optimizer: bool) -> None:
+    """A proxy FK annotated to the concrete secondary hides the restricted branch."""
+    _seed_proxy_fk_notes()
+
+    payload = _post(_proxy_fk_schema(optimizer=optimizer), _PROXY_FK_QUERY)
+
+    assert payload == {
+        "data": {
+            "notes": [
+                {"body": "n1", "branch": {"name": "Central"}},
+                {"body": "n2", "branch": None},
+            ],
+        },
+    }
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_staff_proxy_fk_reads_every_branch_through_the_concrete_secondary(
+    *,
+    optimizer: bool,
+) -> None:
+    """Staff, whom the concrete secondary admits, reads every branch over the proxy FK."""
+    client = _staff_client()
+    _seed_proxy_fk_notes()
+
+    payload = _post(_proxy_fk_schema(optimizer=optimizer), _PROXY_FK_QUERY, client=client)
+
+    assert payload == {
+        "data": {
+            "notes": [
+                {"body": "n1", "branch": {"name": "Central"}},
+                {"body": "n2", "branch": {"name": "Restricted"}},
             ],
         },
     }
