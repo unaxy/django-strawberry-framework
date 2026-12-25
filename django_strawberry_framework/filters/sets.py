@@ -2446,7 +2446,7 @@ class _ProbedArm:
 
     ``FilterSet._probe_logic_arms`` builds ``instance`` from ``child_input``
     over ``rows`` (the rows the root set was built over), and
-    ``FilterSet._q_for_branch`` reuses it when it reaches the same input.
+    ``FilterSet._rows_for_branch`` reuses it when it reaches the same input.
     """
 
     child_input: object
@@ -3612,7 +3612,7 @@ class FilterSet(
     _MAX_LOGIC_DEPTH: ClassVar[int] = DEFAULT_SET_INPUT_TRAVERSAL_DEPTH
 
     # Depth hand-off channel for the tree-form logic recursion. Set on a
-    # sibling instance by `_q_for_branch` so `filter_queryset` can read
+    # sibling instance by `_rows_for_branch` so `filter_queryset` can read
     # the counter back across django-filter's `.qs` boundary (which we do
     # not own and cannot thread kwargs through). Declared here so the
     # attribute is discoverable to static analysis / `__slots__` / typing
@@ -3633,7 +3633,7 @@ class FilterSet(
 
     # Resolver-``info`` hand-off channel, threaded the same way as
     # `_logic_depth`: set by `apply_sync` / `apply_async` on the top-level
-    # instance and by `_q_for_branch` on each sibling so nested logical
+    # instance and by `_rows_for_branch` on each sibling so nested logical
     # branches can re-derive their `RelatedFilter` visibility across the
     # `.qs` boundary. Every type hook a walked leaf, a hop or a logical arm
     # reaches receives it. A set built outside the pipeline with a request
@@ -3650,7 +3650,7 @@ class FilterSet(
     # rows over its hop's visible rows (``_declared_hop_rows``, read from the
     # request-wide hop map; awaited on the async color, where the sync derive
     # would raise ``SyncMisuseError`` mid-``.qs`` for an async-only one).
-    # ``_q_for_branch`` then looks the arm up instead of deriving it again.
+    # ``_rows_for_branch`` then looks the arm up instead of deriving it again.
     # ``None`` for instances built outside the apply pipeline.
     _nested_qs_by_branch_id: dict[int, list[_RelationRows]] | None = None
 
@@ -3658,7 +3658,7 @@ class FilterSet(
     # declared hop's target (a ``ProjectedChildFilter``'s child, a walked leaf's
     # deepest target), one per child class and declared hop, built on first use by
     # ``_projection_child``. Per instance, so a request never sees another
-    # request's child and each ``_q_for_branch`` sibling builds its own.
+    # request's child and each ``_rows_for_branch`` sibling builds its own.
     _projection_children: dict[tuple[type[FilterSet], int], FilterSet] | None = None
 
     # The source rows the package installed when this projected child was built
@@ -3682,7 +3682,7 @@ class FilterSet(
     # alias>)`` (``_declared_hop_rows``). One map serves the whole request: a hop's
     # visibility does not depend on which branch, leaf or logical arm walks it, so
     # ``apply_sync`` / ``apply_async`` hand it to each nested branch's child apply
-    # (``_hop_visibility``) and ``_q_for_branch`` hands this instance's map to
+    # (``_hop_visibility``) and ``_rows_for_branch`` hands this instance's map to
     # every sibling it builds.
     # ``apply_async`` pre-fills it (``_derive_flat_hop_visibility_async``) so an
     # async-only ``get_queryset`` never runs inside the sync ``.qs`` read; the
@@ -3729,7 +3729,7 @@ class FilterSet(
     # another value there (a leaf a consumer ``__init__`` adds from the arm's
     # data, a consumer form ``clean``); ``apply_async`` then awaits the hops of
     # every leaf that constrains. The ``.qs`` read reuses those siblings
-    # (``_q_for_branch``), so it reads one verdict per leaf and value instead of
+    # (``_rows_for_branch``), so it reads one verdict per leaf and value instead of
     # running the leaf's filter to learn it again (``_apply_relation_leaf``).
     # Empty on an instance built outside the apply pipeline, whose ``.qs`` read
     # asks each absent leaf as it reaches it.
@@ -3737,7 +3737,7 @@ class FilterSet(
 
     # The logical-arm siblings the probe built (``_probe_logic_arms``), by arm path
     # (``_branch_key`` of ``LogicOperatorDescriptor.arm_key``): one map per request,
-    # shared by the root set and every arm. ``_q_for_branch`` reuses an arm's
+    # shared by the root set and every arm. ``_rows_for_branch`` reuses an arm's
     # sibling at the ``.qs`` read, so a consumer ``__init__`` and form ``clean`` run
     # once per arm. Empty on an instance built outside the apply pipeline.
     _probed_arms: Mapping[str, _ProbedArm] = MappingProxyType({})
@@ -5968,7 +5968,7 @@ class FilterSet(
           ``check_*`` gate never fires AND its predicate is dropped, silently
           widening the branch to an identity query.
         * **Wrong ELEMENT.** ``not: "name"``, ``or: ["name"]``, ``and: [42]`` --
-          a scalar where a filter input belongs. ``_q_for_branch`` normalizes
+          a scalar where a filter input belongs. ``_rows_for_branch`` normalizes
           each element through ``iter_input_items``, which returns ``None`` for
           a non-mapping / non-dataclass; the branch then contributes an empty
           ``Q()`` (match-all under ``not``) and, critically, ``check_*`` gates
@@ -6648,7 +6648,7 @@ class FilterSet(
         """Yield every ``and`` / ``or`` / ``not`` arm of ``input_value`` in tree order.
 
         Each arm comes as ``(child_input, arm_path, depth)``: the arm's input
-        object (the identity ``_q_for_branch`` later receives from
+        object (the identity ``_rows_for_branch`` later receives from
         ``filter_queryset``, preserved by ``_normalize_input``), its path
         from the request root (the arm segment ``filter_queryset``
         composes) and the depth of the set holding it. An arm is yielded before
@@ -6686,12 +6686,12 @@ class FilterSet(
         """Pre-walk the input and its logical branches and derive each one's visibility map.
 
         Returns a map keyed by ``id(child_input)`` -- the same Python object
-        identity ``_q_for_branch`` will later receive from
+        identity ``_rows_for_branch`` will later receive from
         ``filter_queryset`` (preserved by ``_normalize_input``, which
         copies the child dicts verbatim into ``self.data``) -- whose
         ``id(input_value)`` entry is the input's own branches' map, the one
         ``_apply_common_prelude`` constrains the set's rows by. ``apply_async``
-        calls this BEFORE the top-level ``.qs`` read; ``_q_for_branch``
+        calls this BEFORE the top-level ``.qs`` read; ``_rows_for_branch``
         consults the stash via the sibling instance's
         ``_nested_qs_by_branch_id`` and skips the sync derive that would
         otherwise raise ``SyncMisuseError`` mid-``.qs`` when a nested
@@ -6811,7 +6811,7 @@ class FilterSet(
         input into a structured GraphQL response.
 
         Classmethod-with-self-instance shape: ``apply_sync`` /
-        ``apply_async`` / ``_q_for_branch`` all reach this validator via
+        ``apply_async`` / ``_rows_for_branch`` all reach this validator via
         ``cls._validate_form_or_raise(filterset_instance)``. The method
         is declared a classmethod so subclasses can override the
         validation policy (e.g. inject custom GraphQL-error metadata)
@@ -9057,9 +9057,9 @@ class FilterSet(
         through the correlated ``EXISTS`` adapter -- NOT by an inherited
         ``super().filter_queryset(queryset)`` call. This override then composes
         the tree-form ``and`` / ``or`` / ``not`` keys on top, one arm at a time
-        (``_q_for_branch``), each under its own path, after the ``_MAX_LOGIC_DEPTH`` cap
+        (``_rows_for_branch``), each under its own path, after the ``_MAX_LOGIC_DEPTH`` cap
         (``_assert_logic_depth``). An inactive arm (``None`` / ``strawberry.UNSET``) is
-        skipped and one that applies no constraint composes as the empty ``Q()``, so an
+        skipped and one that applies no constraint is left out of the composition, so an
         inactive ``or`` arm never widens past its real siblings; a filter set overriding
         django-filter's ``qs`` composes every arm as the rows its ``qs`` returns.
 
@@ -9070,11 +9070,13 @@ class FilterSet(
         ``_normalize_input`` already emits the wire keys at the top level
         of ``self.data``.
 
-        Per-branch composition uses ``Q(pk__in=child_qs.values("pk"))``
-        against a sibling ``cls(data=child_data, queryset=queryset)``
-        instantiation, or the empty ``Q()`` for a branch that constrains nothing
-        (this method returns its input BY IDENTITY when no leaf and no logical key
-        constrained anything). The sibling reuses the parent's already
+        Each arm is the rows of a sibling ``cls(data=child_data, queryset=queryset)``
+        instantiation, and its operator tests a row's primary key against them
+        (``LogicOperatorDescriptor.compose``): ``and`` is one ``pk__in`` per arm, ``or`` one
+        ``pk__in`` over the arms' ``UNION ALL``
+        (``optimizer/predicates.py::row_among_any``), ``not`` a ``NOT EXISTS``
+        (``optimizer/predicates.py::row_among``). This method returns its input BY IDENTITY
+        when no leaf and no logical key constrained anything. The sibling reuses the parent's already
         visibility-scoped and ``RelatedFilter``-constrained queryset, so
         the visibility-before-filter ordering carries through to every recursive
         level by construction.
@@ -9089,7 +9091,7 @@ class FilterSet(
         # and an explicit ``distinct()`` are kept, and only the framework's own global
         # ``distinct()`` is what a routed leaf drops.
         qs = self._apply_flat_leaves(queryset)
-        # ``_logic_depth`` is stashed on instances built by ``_q_for_branch``; for the top-level
+        # ``_logic_depth`` is stashed on instances built by ``_rows_for_branch``; for the top-level
         # instance (constructed by ``apply_sync`` / ``apply_async``) it is unset and the counter
         # starts at 0. ``_apply_info`` is stashed the same way so nested branches can re-derive
         # their ``RelatedFilter`` visibility + constraints; a set built outside the apply pipeline
@@ -9097,33 +9099,33 @@ class FilterSet(
         # without one), so its arms scope as the request's actor sees them.
         # ``_nested_qs_by_branch_id`` is populated by ``apply_sync`` / ``apply_async``; when
         # present, every nested ``child_input`` already carries its derived visibility map keyed by
-        # ``id(child_input)`` so ``_q_for_branch`` skips the derive (on the async color, one that
+        # ``id(child_input)`` so ``_rows_for_branch`` skips the derive (on the async color, one that
         # would raise ``SyncMisuseError`` on an async-only target ``get_queryset``). The hop
         # visibility map is shared with every sibling the logic tree builds (one per request), and
-        # so is the map of the siblings the probe built (``_probed_arms``), which ``_q_for_branch``
+        # so is the map of the siblings the probe built (``_probed_arms``), which ``_rows_for_branch``
         # reuses; a sibling it builds afresh starts from this set's absent-leaf verdicts.
         hop_visibility = self._hop_visibility()
-        arms: dict[LogicOperatorDescriptor, list[models.Q]] = {}
+        arms: dict[LogicOperatorDescriptor, list[models.QuerySet[_M]]] = {}
         for op, path, child_input in self._own_arms():
-            arms.setdefault(op, []).append(
-                self._q_for_branch(qs, child_input, path, hop_visibility),
-            )
+            rows = self._rows_for_branch(qs, child_input, path, hop_visibility)
+            if rows is not None:
+                arms.setdefault(op, []).append(rows)
         q = models.Q()
         for op, op_arms in arms.items():
-            q &= op.compose(op_arms)
+            q &= op.compose(op_arms, queryset_db(qs))
         # An empty ``Q`` is the identity: the input queryset comes back BY IDENTITY when
-        # no leaf and no logical key constrained anything, so ``_q_for_branch`` can tell
+        # no leaf and no logical key constrained anything, so ``_rows_for_branch`` can tell
         # an arm that applied nothing from one that matched every row.
         return qs.filter(q) if q else qs
 
-    def _q_for_branch(
+    def _rows_for_branch(
         self,
         queryset: models.QuerySet[_M],
         child_input: object,
         branch_path: str,
         hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
-    ) -> models.Q:
-        """Materialize one nested-branch input into a ``pk__in`` ``Q`` (``Q()`` if inert).
+    ) -> models.QuerySet[_M] | None:
+        """Return the rows one nested-branch input keeps, or ``None`` when it constrains nothing.
 
         Re-applies this branch's ``RelatedFilter`` visibility scoping +
         constraints exactly as ``apply_sync`` does at the top level, THEN
@@ -9134,7 +9136,7 @@ class FilterSet(
         any deeper ``and`` / ``or`` / ``not`` keys the branch carries. A branch naming no
         related branch, whose filters return the rows the sibling holds or a queryset keeping
         every one of them (``_constrains_nothing``: a filter answering its value with
-        ``qs.distinct()``), constrained nothing and composes as ``Q()``.
+        ``qs.distinct()``), constrained nothing: ``None``, which no operator composes.
 
         The related re-application is essential: ``_normalize_input``
         STRIPS related-branch keys from the child's form data (the parent
@@ -9160,7 +9162,7 @@ class FilterSet(
         branches would lose the ``info`` needed to re-derive their related visibility
         (the recursion path crosses through django-filter's ``BaseFilterSet`` which we
         do not own and cannot pass kwargs through). ``_nested_qs_by_branch_id`` is
-        stashed on the sibling too so a deeper ``_q_for_branch`` call (via the
+        stashed on the sibling too so a deeper ``_rows_for_branch`` call (via the
         sibling's own ``filter_queryset``) can keep consulting the pre-derived map, and so
         is ``_flat_hop_visibility``, so
         the sibling's flat relation leaves read (and, under ``apply_async``, find
@@ -9248,8 +9250,8 @@ class FilterSet(
             _ = child_set._stage_known_annotation_validation(resolve=True)
         if introspection.overrides(type(child_set), filterset.BaseFilterSet, "qs"):
             # A consumer ``qs`` override (django-filter's seam) runs inside the arm as it
-            # does at the top level; its rows compose as ``pk__in`` like any other arm.
-            return models.Q(pk__in=child_set.qs.values("pk"))
+            # does at the top level; its rows compose like any other arm's.
+            return child_set.qs
         # The arm filters the rows its set holds, as django-filter's ``qs`` does: ``constrained``,
         # or what a consumer ``__init__`` made of it.
         rows = child_set.queryset
@@ -9257,12 +9259,12 @@ class FilterSet(
         if constrained is queryset and _constrains_nothing(child_qs, rows):
             # The arm applied no constraint at all (no active leaf, branch or nested
             # logical key, or only filters returning a queryset that keeps every row,
-            # ``qs.distinct()`` as well as ``qs``): it is Django's ``Q()`` identity, as
-            # strawberry-django's ``process_filters`` composes an empty arm and as
-            # ``exclude()`` / ``~Q()`` read it -- never ``pk__in=<every visible row>``,
-            # which ``not`` would invert to no rows and ``or`` would widen to every row.
-            return models.Q()
-        return models.Q(pk__in=child_qs.values("pk"))
+            # ``qs.distinct()`` as well as ``qs``): it composes as Django's ``Q()`` identity,
+            # as strawberry-django's ``process_filters`` composes an empty arm and as
+            # ``exclude()`` / ``~Q()`` read it -- never as every visible row, which ``not``
+            # would invert to no rows and ``or`` would widen to every row.
+            return None
+        return child_qs
 
     @classmethod
     def _apply_related_constraints(
@@ -9523,7 +9525,7 @@ class FilterSet(
                ``RelatedFilter`` branch's target ``get_queryset`` runs on the async
                path, into the request-wide hop map every later step reads
                (``_await_declared_hop_rows``), before the sync ``.qs`` read fans
-               into ``_q_for_branch``; without it, ``_q_for_branch``'s sync derive
+               into ``_rows_for_branch``; without it, ``_rows_for_branch``'s sync derive
                (or a flat leaf's first-use derive) would raise ``SyncMisuseError``
                mid-``.qs``. The same walk awaits, via
                ``_derive_flat_hop_visibility_async``, ordinary resolved declared

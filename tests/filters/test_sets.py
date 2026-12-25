@@ -6934,7 +6934,7 @@ def test_permission_checks_run_only_through_apply_entrypoint() -> None:
     Permission hooks fire from ``_run_permission_checks``, which
     ``apply_sync`` / ``apply_async`` invoke up-front (recursing into nested
     branches). The tree-composition path
-    (``filter_queryset`` -> ``_q_for_branch`` -> ``.qs``) deliberately does
+    (``filter_queryset`` -> ``_rows_for_branch`` -> ``.qs``) deliberately does
     NOT re-run permission checks -- it relies on that up-front call. This
     pins the contract: bypassing
     ``apply_*`` by constructing the filterset and reading ``.qs`` directly
@@ -9381,7 +9381,7 @@ def test_filter_queryset_caps_logic_recursion_depth() -> None:
     """``filter_queryset`` raises past ``_MAX_LOGIC_DEPTH`` before composing an arm.
 
     The depth guard is independent of the ``_run_permission_checks``
-    cap; this pins the ``filter_queryset`` / ``_q_for_branch`` arm.
+    cap; this pins the ``filter_queryset`` / ``_rows_for_branch`` arm.
     """
     CategoryFilter = _category_filter()
 
@@ -10609,8 +10609,8 @@ def test_collect_nested_visibility_querysets_async_rejects_malformed_logical_bra
 
 
 @pytest.mark.django_db
-def test_q_for_branch_falls_back_to_sync_derive_on_stash_miss() -> None:
-    """``_q_for_branch`` with a present-but-missing stash uses the sync-derive fallback.
+def test_rows_for_branch_falls_back_to_sync_derive_on_stash_miss() -> None:
+    """``_rows_for_branch`` with a present-but-missing stash uses the sync-derive fallback.
 
     Under ``apply_sync`` and ``apply_async`` the nested visibility map is pre-derived
     and threaded through ``_nested_qs_by_branch_id`` keyed by ``id(child_input)``. A
@@ -10631,16 +10631,26 @@ def test_q_for_branch_falls_back_to_sync_derive_on_stash_miss() -> None:
     filter_set = BranchFilter(data={}, queryset=library_models.Branch.objects.all())
     filter_set._apply_info = _make_info()
     filter_set._nested_qs_by_branch_id = {}  # present but empty -> stash miss -> sync fallback
-    q = filter_set._q_for_branch(library_models.Branch.objects.all(), child_input, "and.0", {})
-    assert isinstance(q, Q)
+    kept = library_models.Branch.objects.create(name="kept")
+    other = library_models.Branch.objects.create(name="other")
+    library_models.Shelf.objects.create(branch=kept, code="A")
+    library_models.Shelf.objects.create(branch=other, code="B")
+    rows = filter_set._rows_for_branch(
+        library_models.Branch.objects.all(),
+        child_input,
+        "and.0",
+        {},
+    )
+    assert rows is not None
+    assert list(rows) == [kept]
 
 
 @pytest.mark.django_db
-def test_q_for_branch_composes_arms_outside_the_pipeline() -> None:
+def test_rows_for_branch_composes_arms_outside_the_pipeline() -> None:
     """A set built outside the apply pipeline composes its arms with no pre-derived stash.
 
     No pre-pass ran, so the instance carries no ``_nested_qs_by_branch_id`` stash;
-    ``_q_for_branch`` derives each arm's (empty) branch map itself and the ``or``
+    ``_rows_for_branch`` derives each arm's (empty) branch map itself and the ``or``
     keeps the two branches its arms name.
     """
 

@@ -36,6 +36,10 @@ subquery instead. Its exact type is
 which models' rows that primary-key test reads as the joined rows, as
 ``correlates_related_rows`` answers it for ``related_rows_exist``.
 
+``row_among`` and ``row_among_any`` test the outer row itself against rows of its own
+model, for the ``not`` and ``or`` a filter input composes
+(``filters/inputs.py::LogicOperatorDescriptor``), in the form PostgreSQL plans as a join.
+
 Implementation invariant: the INNER queryset built here is correlated with
 ``OuterRef`` and compiles inside the outer statement - it must never execute
 independently. An evaluated OUTER queryset is still valid input (``.filter()``
@@ -57,11 +61,12 @@ from typing import TYPE_CHECKING, TypeVar
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, OuterRef, Q, When
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.expressions import BaseExpression, Col, ResolvedOuterRef
+from django.db.models.expressions import BaseExpression, Col, RawSQL, ResolvedOuterRef
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.query_utils import PathInfo, refs_expression
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
+from django.db.models.sql.where import ExtraWhere, WhereNode
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils._narrowing import (
@@ -77,7 +82,8 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.querysets import VisibleRowExists
+from django_strawberry_framework.utils._queryset_private import queryset_db
+from django_strawberry_framework.utils.querysets import VisibleRowExists, related_queryset
 from django_strawberry_framework.utils.relations import (
     is_model_class,
     m2m_through_link_fields,
@@ -89,7 +95,7 @@ from django_strawberry_framework.utils.relations import (
 from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from django.db import models
     from django.db.models import QuerySet
@@ -125,6 +131,110 @@ def correlated_inner_root(queryset: QuerySet[_M]) -> QuerySet[_M]:
         model._base_manager.using(queryset.db).filter(pk=OuterRef("pk")),
         queryset,
     )
+
+
+def _held_nodes(query: Query) -> Iterator[tuple[object, bool]]:
+    """Yield ``query`` and each node its rows depend on, at any depth, and if it is computed whole.
+
+    A query a planner computes whole reads rows beside the one a key test asks for, so the
+    test cannot narrow it: a slice, a ``DISTINCT ON``, a grouping, a window function. The
+    one-row limit Django gives the query an ``Exists`` holds is no such slice. Only in such a
+    query can an annotation or an ordering decide which rows it keeps.
+    """
+    pending: list[tuple[object, bool]] = [(query, False)]
+    while pending:
+        node, tested = pending.pop()
+        if isinstance(node, Query):
+            whole = bool(
+                (node.is_sliced and not tested)
+                or node.distinct_fields
+                or node.group_by is not None
+                or node.where.contains_over_clause,
+            )
+            yield node, whole
+            held = [node.where, *node.combined_queries]
+            if whole:
+                held += [*node.annotations.values(), *node.order_by]
+            pending.extend((part, False) for part in held)
+            continue
+        yield node, False
+        if isinstance(node, BaseExpression | WhereNode):
+            tested = isinstance(node, Exists)
+            pending.extend((part, tested) for part in list_of(node.get_source_expressions()))
+
+
+def _stands_apart(rows: QuerySet[models.Model, object]) -> bool:
+    """Whether ``rows`` is tested by a ``pk__in`` of its own, never inside a union.
+
+    Raw SQL (``extra()``, ``RawSQL``) may name the model's table, which in a subquery is the
+    outer row, so a union holding it is computed again for every outer row; SQL inside a ``Func``
+    template, a ``FilteredRelation`` condition or a ``Meta.ordering`` is not seen. A composite key's
+    ``IN`` Django 5.2 rewrites, where the database compares no tuples (SQLite), as a test
+    added to the subquery, which a union does not read.
+    """
+    return rows.model._meta.is_composite_pk or any(
+        isinstance(node, ExtraWhere | RawSQL)
+        or (whole and isinstance(node, Query) and bool(node.extra or node.extra_order_by))
+        for node, whole in _held_nodes(rows.query)
+    )
+
+
+def row_among(rows: QuerySet[models.Model, object], *, using: str | None) -> Q:
+    """Return "the outer row is one of ``rows``", rows of its own model, for a test that is negated.
+
+    ``using`` is the alias the outer queryset is pinned to, ``None`` when the router picks it.
+    ``EXISTS`` over ``rows`` by the outer row's key, whose ``NOT`` PostgreSQL plans as an
+    anti-join, where it reruns a ``NOT IN`` subquery too large to hash in ``work_mem`` once per
+    outer row. Rows a key test would change or recompute for every outer row (a set operation, a
+    query computed whole, ``_held_nodes``) stay Django's ``pk__in``, as do rows pinned to
+    another alias, which Django refuses there when they are another database's. Unpinned rows
+    are read wherever the outer statement runs.
+    """
+    if (
+        queryset_db(rows) not in (None, using)
+        or rows.query.combinator
+        or any(whole for _node, whole in _held_nodes(rows.query))
+    ):
+        return Q(pk__in=rows.values("pk"))
+    return Q(Exists(rows.filter(pk=OuterRef("pk"))))
+
+
+#: Arms one ``UNION ALL`` takes: SQLite's ``SQLITE_MAX_COMPOUND_SELECT``.
+_MAX_UNION_ARMS = 500
+
+
+def row_among_any(row_sets: Sequence[QuerySet[models.Model, object]], *, using: str | None) -> Q:
+    """Return "the outer row is one of the rows any of ``row_sets`` holds", at least one set.
+
+    ``using`` is ``row_among``'s. One ``pk__in`` over the sets' ``UNION ALL``, which PostgreSQL
+    plans as a semi-join: it plans none for an ``IN`` under ``OR``, and reruns a subquery there
+    too large to hash in ``work_mem`` once per outer row. A set a compound statement does not
+    take as it is (a slice, a ``DISTINCT ON``, a ``FOR UPDATE``) is read one subquery down, and
+    so are rows pinned otherwise than the outer ones, which Django refuses there when they are
+    another database's. A set that stands apart (``_stands_apart``) is a ``pk__in`` of its own.
+    """
+    condition = Q()
+    arms: list[QuerySet[models.Model, object]] = []
+    for rows in row_sets:
+        query, keys = rows.query, rows.values("pk")
+        if _stands_apart(rows):
+            condition |= Q(pk__in=keys)
+            continue
+        if (
+            queryset_db(rows) != using
+            or query.is_sliced
+            or query.distinct_fields
+            or query.select_for_update
+        ):
+            # ``using(None)`` leaves the rows to the router, whatever the model's manager pins.
+            seed = related_queryset(rows.model).using(using)
+            keys = seed.filter(pk__in=keys).values("pk")
+        # Before Django 6.1 a compound statement keeps its arms' orderings, which SQLite refuses.
+        arms.append(keys.order_by())
+    for start in range(0, len(arms), _MAX_UNION_ARMS):
+        first, *rest = arms[start : start + _MAX_UNION_ARMS]
+        condition |= Q(pk__in=first.union(*rest, all=True))
+    return condition
 
 
 def resolving_filtered_relations(

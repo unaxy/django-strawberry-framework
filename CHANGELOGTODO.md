@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 280 to do.
+Progress: 0 done, 281 to do.
 
 ## From dry-0_0_15_3
 
@@ -1373,6 +1373,12 @@ Progress: 0 done, 280 to do.
   link one. A hook that fed only root lists, offset pages, `totalCount`, or updates and deletes answered correctly and now
   gets the error. Plain `distinct()`, a `DISTINCT ON` branch of a `union()`, and one a `resolver=` queryset already carries
   are still served
+- [ ] 1056. CHANGELOG entry for item 1053: on PostgreSQL a filter's `not: {...}` or `or: [...]` over an arm of more than
+  about 262,000 rows no longer reruns that arm for every row and times out. `not` runs as `NOT EXISTS` and `or` as one
+  membership over the arms' union; the rows are unchanged. A `not` over a `method=` filter that slices, ranks, groups,
+  combines or uses `DISTINCT ON` still runs as `NOT IN`, and an `or` arm using raw SQL (`extra()`, `RawSQL`) or over a
+  composite-key model is still tested on its own. An `or` arm whose raw SQL names the model's table inside a `Func`
+  template, a `FilteredRelation` condition or `Meta.ordering` gets slower on a large table: name the column with `F()`
 
 ## From dry-0_0_15
 

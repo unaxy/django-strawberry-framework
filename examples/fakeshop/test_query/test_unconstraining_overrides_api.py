@@ -718,11 +718,11 @@ def test_a_method_joining_only_for_select_related_is_the_identity_whatever_it_jo
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("arm", ["or", "not"])
-def test_a_method_keeping_one_book_restricts_through_the_sql_membership(arm: str) -> None:
+def test_a_method_keeping_one_book_restricts_through_a_test_on_its_rows(arm: str) -> None:
     """A ``method=`` keeping one book restricts: ``not`` keeps the other book, ``or`` both.
 
-    The method's rows are a real constraint, so the arm composes through a ``pk IN (SELECT
-    ...)`` membership inside the one root statement.
+    The method's rows are a real constraint, so the arm composes as a test on them inside the
+    one root statement: ``or`` a ``pk IN (SELECT ...)`` membership, ``not`` a ``NOT EXISTS``.
     """
     _world()
     shape = _SHAPES["forward-key"]
@@ -737,7 +737,7 @@ def test_a_method_keeping_one_book_restricts_through_the_sql_membership(arm: str
     assert names == (["open-book", "secret-book"] if arm == "or" else ["secret-book"])
     sql = captured_sql(queries)
     assert table_reads(sql, *_WORLD_TABLES) == _root_only(shape.model), sql
-    assert " IN (SELECT " in sql[0], sql
+    assert (" IN (" if arm == "or" else " NOT (EXISTS(SELECT ") in sql[0], sql
 
 
 def _joined_label_shape() -> _Shape:

@@ -370,22 +370,18 @@ def test_logic_operator_descriptors_and_mappings() -> None:
 
 
 def test_logic_operator_composition_semantics() -> None:
-    """Each operator compose function builds the expected Django Q structure."""
-    q1 = models.Q(name="a")
-    q2 = models.Q(name="b")
+    """``and`` is a membership per arm, ``or`` one membership for all, ``not`` no matching row."""
+    branches = library_models.Branch.objects.all()
+    arms = [branches.filter(name="a"), branches.filter(city="b")]
 
-    # and_ compose
-    assert LOGIC_OP_AND.compose([]) == models.Q()
-    assert LOGIC_OP_AND.compose([q1]) == models.Q(name="a")
-    assert LOGIC_OP_AND.compose([q1, q2]) == (models.Q(name="a") & models.Q(name="b"))
+    both = str(branches.filter(LOGIC_OP_AND.compose(arms, None)).query)
+    assert both.count(" IN (SELECT ") == 2, both
 
-    # or_ compose
-    assert LOGIC_OP_OR.compose([]) == models.Q()
-    assert LOGIC_OP_OR.compose([q1, q2]) == (models.Q(name="a") | models.Q(name="b"))
+    either = str(branches.filter(LOGIC_OP_OR.compose(arms, None)).query)
+    assert either.count(" IN (") == either.count(" UNION ALL ") == 1, either
 
-    # not_ compose
-    assert LOGIC_OP_NOT.compose([]) == models.Q()
-    assert LOGIC_OP_NOT.compose([q1]) == ~models.Q(name="a")
+    neither = str(branches.filter(LOGIC_OP_NOT.compose(arms[:1], None)).query)
+    assert "NOT (EXISTS(SELECT " in neither, neither
 
 
 # ---------------------------------------------------------------------------

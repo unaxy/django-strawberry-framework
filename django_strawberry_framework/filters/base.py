@@ -353,7 +353,7 @@ def _match_none_queryset(filter_instance: Filter, qs: models.QuerySet[_M]) -> mo
     row: Django's own ``exclude(pk__in=[])``, whose ``WHERE`` it compiles away,
     never the input or a copy carrying the input's ``Query.where``, which the
     package reads as "applied no constraint" (``filters/sets.py::_constrains_nothing``,
-    read by ``FilterSet._q_for_branch`` and ``FilterSet._apply_relation_leaf``):
+    read by ``FilterSet._rows_for_branch`` and ``FilterSet._apply_relation_leaf``):
     ``not`` of it matches no rows.
     """
     return qs.exclude(pk__in=[]) if filter_instance.exclude else qs.none()
@@ -2788,7 +2788,7 @@ def _filter_schema(filter_instance: Filter) -> Schema | None:
 
     Read off the owning ``FilterSet``'s ``_apply_info`` - the resolver ``info``
     ``apply_sync`` / ``apply_async`` stash on the top-level instance and
-    ``_q_for_branch`` on every nested sibling - climbing from a relation leaf's
+    ``_rows_for_branch`` on every nested sibling - climbing from a relation leaf's
     child instance (``FilterSet._projection_child``), or from an undeclared hop's
     face (``filters/sets.py::_UndeclaredHopSet``) to the set walking it, to the
     instance that owns it, so the GlobalID type-name check validates against the

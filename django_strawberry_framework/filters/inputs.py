@@ -57,6 +57,7 @@ from strawberry import relay
 from django_strawberry_framework.conf import hide_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form_field_scalar
+from django_strawberry_framework.optimizer.predicates import row_among, row_among_any
 from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.relay import _node_id_slot
 from django_strawberry_framework.scalars import BigInt
@@ -245,13 +246,17 @@ class LogicOperatorDescriptor:
     """Authoritative descriptor for a filter logical operator.
 
     Encapsulates the Python attribute name, wire name, cardinality (sequence vs
-    single-element), and Django Q composition semantics in a single immutable record.
+    single-element), and composition in a single immutable record. ``compose`` turns the
+    rows of the operator's constraining arms, at least one, into the ``Q`` that keeps a row
+    of the queryset they are read on, given the alias that queryset is pinned to (``None``:
+    the router's choice): ``and`` is one ``pk__in`` per arm, ``or`` one ``pk__in`` over the
+    arms a union takes, ``not`` a ``NOT EXISTS``.
     """
 
     python_attr: str
     wire_name: str
     is_sequence: bool
-    compose: Callable[[list[models.Q]], models.Q]
+    compose: Callable[[Sequence[models.QuerySet[models.Model, object]], str | None], models.Q]
 
     def arm_key(self, index: int) -> str:
         """Return the key arm ``index`` of this operator carries in a filter error.
@@ -268,21 +273,24 @@ LOGIC_OP_AND = LogicOperatorDescriptor(
     python_attr="and_",
     wire_name="and",
     is_sequence=True,
-    compose=lambda branch_qs: functools.reduce(models.Q.__and__, branch_qs, models.Q()),
+    compose=lambda arms, _using: functools.reduce(
+        models.Q.__and__,
+        (models.Q(pk__in=rows.values("pk")) for rows in arms),
+    ),
 )
 
 LOGIC_OP_OR = LogicOperatorDescriptor(
     python_attr="or_",
     wire_name="or",
     is_sequence=True,
-    compose=lambda branch_qs: functools.reduce(models.Q.__or__, branch_qs, models.Q()),
+    compose=lambda arms, using: row_among_any(arms, using=using),
 )
 
 LOGIC_OP_NOT = LogicOperatorDescriptor(
     python_attr="not_",
     wire_name="not",
     is_sequence=False,
-    compose=lambda branch_qs: ~branch_qs[0] if branch_qs else models.Q(),
+    compose=lambda arms, using: ~row_among(arms[0], using=using),
 )
 
 LOGIC_OPERATORS: tuple[LogicOperatorDescriptor, ...] = (LOGIC_OP_AND, LOGIC_OP_OR, LOGIC_OP_NOT)

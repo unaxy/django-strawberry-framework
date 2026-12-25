@@ -12,6 +12,11 @@ pinned here:
   declared hop, each built from that hop's visible rows and correlated on the
   link columns (``optimizer/predicates.py::related_rows_exist``).
 
+A logical arm is planned as a join, whatever its size: ``not`` as an anti-join over its
+``NOT EXISTS`` (``optimizer/predicates.py::row_among``) and ``or`` as a join over its arms' one
+union (``optimizer/predicates.py::row_among_any``). A subplan in its place is the shape
+PostgreSQL reruns once per outer row when the arm is too large to hash.
+
 Live HTTP pins the emitted SQL and payloads; rungs 1-3 cannot observe
 ``EXPLAIN (ANALYZE, BUFFERS)`` actual-row counts, which is not a GraphQL wire
 shape. Each row asserts the top plan node's ACTUAL rows equal the production
@@ -241,3 +246,31 @@ def test_explain_analyze_buffers_shows_no_outer_fan_out_for_a_walked_leaf() -> N
         correlation='= ("library_loan"."book_id")',
         exists=len(_LOAN_HOPS),
     )
+
+
+@pytest.mark.parametrize(
+    ("operator", "arms", "titles"),
+    [
+        ("not", {"title": {"i_contains": "b1"}}, {"b0", *(f"b{index}" for index in range(2, 10))}),
+        (
+            "or",
+            [{"title": {"i_contains": "b1"}}, {"title": {"exact": "b2"}}],
+            {"b1", "b2", *(f"b{index}" for index in range(10, 20))},
+        ),
+    ],
+    ids=["not", "or"],
+)
+def test_explain_plans_a_logical_arm_as_a_join(
+    operator: str,
+    arms: object,
+    titles: set[str],
+) -> None:
+    """The arm joins the outer rows once: no subplan, and an anti-join for ``not``."""
+    _seed_library()
+    qs = _production_qs(library_filters.BookFilter, operator, Book.objects.all(), arms)
+    assert {book.title for book in Book.objects.filter(pk__in=qs.values("pk"))} == titles
+
+    plan, top_actual_rows = _top_actual_rows(qs)
+    assert "SubPlan" not in plan, plan
+    assert ("Anti Join" in plan) is (operator == "not"), plan
+    assert top_actual_rows == len(titles)

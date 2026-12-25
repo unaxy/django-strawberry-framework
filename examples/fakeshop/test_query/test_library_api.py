@@ -16976,11 +16976,11 @@ def test_nested_or_related_branch_constrains_parent_live() -> None:
     """A ``RelatedFilter`` nested in ``or`` constrains the parent over /graphql/.
 
     ``_normalize_input`` strips related-branch keys from a child branch's form
-    data, so without ``_q_for_branch`` re-deriving the related constraint,
+    data, so without ``_rows_for_branch`` re-deriving the related constraint,
     ``or: [{ shelves: { some: {...} } }]`` would silently widen to the whole parent set.
     Here only ``alpha`` owns a shelf matching ``code: "match"``; ``beta`` must
     NOT leak through, driving the real ``allLibraryBranches`` filter pipeline
-    (``apply_sync`` -> ``filter_queryset`` -> ``_q_for_branch`` ->
+    (``apply_sync`` -> ``filter_queryset`` -> ``_rows_for_branch`` ->
     ``_apply_related_constraints``) end to end over HTTP.
     """
     _seed_branch_with_shelf_codes("alpha", ("match",))
@@ -17034,7 +17034,7 @@ def test_related_filter_identical_direct_and_inside_logic_tree_live() -> None:
     """The same related branch answers identically direct and wrapped in ``and``.
 
     The direct path constrains via ``_apply_related_constraints`` while the
-    logic-tree path routes through ``_q_for_branch``; both build the same
+    logic-tree path routes through ``_rows_for_branch``; both build the same
     restriction subquery, so two aliases in ONE request - one
     direct, one wrapped in ``and`` - must return identical rows.
     """
@@ -17301,7 +17301,7 @@ def test_malformed_nested_branch_form_raises_filter_invalid_live() -> None:
     """A malformed filter nested inside ``and`` is validated per-branch, not dropped.
 
     The pipeline runs ``_validate_form_or_raise`` on every nested arm's instance
-    (``_probe_logic_arms``, which ``_q_for_branch`` then reuses), so a value
+    (``_probe_logic_arms``, which ``_rows_for_branch`` then reuses), so a value
     failing the ``email_must_have_at_sign`` validator inside an ``and`` branch
     surfaces ``FILTER_INVALID`` with the nested field error - rather than
     ``BaseFilterSet.qs`` silently falling through to an empty ``pk__in`` set. This differs from the top-level

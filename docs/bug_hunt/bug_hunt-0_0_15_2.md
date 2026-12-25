@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 702 done, 1 to do. The CHANGELOG entries filed here moved to
+Progress: 703 done, 1 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4386,13 +4386,26 @@ Progress: 702 done, 1 to do. The CHANGELOG entries filed here moved to
   independent check compared 6,472 PostgreSQL requests with the tree before it. Pinned by
   `examples/fakeshop/test_query/test_window_visibility_api.py` and
   `tests/utils/test_querysets.py::test_both_runners_serve_a_distinct_on_the_hook_did_not_add`. CHANGELOG entry: item 1055
+- [x] 1053. fixed, for `or` as well as `not`: on PostgreSQL both reran an arm estimated above about 262,000 rows once per
+  row. `not` is a `NOT EXISTS` with the key test inside the arm (`optimizer/predicates.py::row_among`) and `or` one
+  membership over its arms' `UNION ALL` (`::row_among_any`), which PostgreSQL joins: at 300,000 rows the counts take about
+  0.1 s and 0.5 s, where both passed a 6 s timeout. `filters/sets.py::FilterSet._rows_for_branch` (once `_q_for_branch`)
+  returns an arm's rows. An `or` arm holding raw SQL, and every `or` arm of a composite-key model, keeps a `pk__in` of its
+  own; an arm that slices, ranks, groups, combines or uses `DISTINCT ON`, or holds a query that does (a set operation
+  aside), stays a `NOT IN` under `not`. Those can still time out on a large table. An `or` arm naming its table in raw SQL
+  inside a `Func` template, a `FilteredRelation` condition or `Meta.ordering` is not recognized and got slower, which
+  spec-027 states. An `or` takes up to about twice as long at 50,000 rows. Two rounds of independent checks compared random
+  queries with the tree before it on SQLite, PostgreSQL and Django 5.2: the final change returns the same rows. Pinned by
+  `examples/fakeshop/test_query/test_filter_logic_customization_api.py` and
+  `tests/test_predicate_pg_explain.py::test_explain_plans_a_logical_arm_as_a_join`. Filed 1057. CHANGELOG entry: item 1056
 
 ## To do: found along the way
 
-- [ ] 1053. `not: {...}` over a large table times out on PostgreSQL: `filters/sets.py::FilterSet._q_for_branch` answers
-  `Q(pk__in=...)`, and PostgreSQL reruns its negation, a `NOT IN`, once per row when the subquery is too large to hash in
-  `work_mem` (300,000 rows: past 20 s). A correlated `NOT EXISTS` over the row's own key, the form `every` uses, avoids it.
-  Older than item 729
+- [ ] 1057. `apply_cascade_permissions` over a nullable foreign key times out on a large PostgreSQL table: `permissions.py`
+  adds `condition |= Q(**{field.name: None})`, so the edge is `fk IN (visible) OR fk IS NULL`, and PostgreSQL reruns an `IN`
+  under `OR` once per row when its rows are too many to hash in `work_mem` (300,000 editions and publishers: past 15 s). The
+  same test as a correlated `EXISTS` took 230 ms on a plain queryset; it was not tried in the cascade code. Found while
+  fixing item 1053
 
 <!-- LINK DEFINITIONS -->
 
