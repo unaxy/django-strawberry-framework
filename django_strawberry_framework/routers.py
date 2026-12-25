@@ -266,6 +266,24 @@ def require_channels() -> ModuleType:
     return require_optional_module("channels", install_hint=_CHANNELS_INSTALL_HINT)
 
 
+def _release_refused_application(application: object) -> bool:
+    """Release a refused non-callable seam result that is a real coroutine or future.
+
+    The refused value goes through the package's one awaitable disposal
+    (``utils/querysets.py::_dispose_sync_awaitable``): a coroutine is closed and a future
+    cancelled. A coroutine dropped un-awaited makes CPython emit an unraisable "never
+    awaited" RuntimeWarning at an unrelated moment, a hard error under ``-W error``. Both
+    tests read the real class, so a lazy proxy is never evaluated to decide the refusal;
+    anything else is disposed of by nobody. Shared by the factory branch and the subclass
+    branch, whose ``as_asgi`` result is validated the same way. Returns whether the refused
+    value was a coroutine, for the caller's message.
+    """
+    is_coroutine = is_real_instance(application, _COROUTINE)
+    if is_coroutine or is_real_instance(application, _FUTURE):
+        _dispose_sync_awaitable(application)
+    return is_coroutine
+
+
 def _factory_application(
     factory: _ApplicationFactory,
     *,
@@ -302,15 +320,7 @@ def _factory_application(
         return application
 
     received = introspection.describe(application)
-    # The refused value is released through the package's one awaitable disposal
-    # (``utils/querysets.py::_dispose_sync_awaitable``): a coroutine is closed and a future
-    # cancelled. A coroutine dropped un-awaited makes CPython emit an unraisable "never
-    # awaited" RuntimeWarning at an unrelated moment, a hard error under ``-W error``. Both
-    # tests read the real class, so a lazy proxy is never evaluated to decide the refusal;
-    # anything else is disposed of by nobody.
-    is_coroutine = is_real_instance(application, _COROUTINE)
-    if is_coroutine or is_real_instance(application, _FUTURE):
-        _dispose_sync_awaitable(application)
+    is_coroutine = _release_refused_application(application)
     addendum = _ASYNC_FACTORY_HINT if is_coroutine else ""
     raise ConfigurationError(
         f"{_FACTORY_CONTRACT_HINT}{addendum} The factory {introspection.describe(factory)} returned "
@@ -334,7 +344,10 @@ def _websocket_application(
     ``as_asgi(schema=schema)``; any other callable is a factory, invoked as
     ``factory(schema=schema)`` by ``_factory_application``, which validates both
     the calling convention and the returned application before it is mounted.
-    Everything else raises ``ConfigurationError``.
+    The subclass branch's own ``as_asgi`` result is validated the same way the
+    factory's is (callability is the floor, and a refused coroutine or future is
+    released through ``_release_refused_application``), so neither half of the seam
+    mounts an unvalidated value. Everything else raises ``ConfigurationError``.
 
     The class test comes first on purpose: a class IS callable, so testing
     ``callable`` first would route a non-consumer class into the factory branch
@@ -351,8 +364,18 @@ def _websocket_application(
             revalidation_window=revalidation_window,
         )
     if is_class(candidate):
+        # Spelled before the ``issubclass`` narrowing, whose generic unknowns the refusal
+        # message below does not need.
+        description = introspection.describe(candidate)
         if issubclass(candidate, base_consumer_class):
-            return candidate.as_asgi(schema=schema)
+            application = candidate.as_asgi(schema=schema)
+            if callable(application):
+                return application
+            _ = _release_refused_application(application)
+            raise ConfigurationError(
+                f"{_UNUSABLE_WEBSOCKET_CONSUMER_HINT} Got {description}, "
+                f"whose as_asgi(schema=schema) returned {introspection.describe(application)}.",
+            )
     elif callable(candidate):
         return _factory_application(candidate, schema=schema)
     raise ConfigurationError(

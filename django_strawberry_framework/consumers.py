@@ -1397,9 +1397,16 @@ def build_revalidating_consumer_class(
     # variables typed over the view's own ``Context`` / ``RootValue`` type variables,
     # which a read through the class leaves unbound, and the adapter as a factory.
     consumer_base: object = base_consumer_cls
-    transport_ws_handler_base = read_attr(base_consumer_cls, "graphql_transport_ws_handler_class")
-    graphql_ws_handler_base = read_attr(base_consumer_cls, "graphql_ws_handler_class")
-    websocket_adapter_base = read_attr(base_consumer_cls, "websocket_adapter_class")
+    # Read with a ``None`` default, like ``_declares_hooks`` reads its hooks: an absent
+    # attribute is the same non-conforming base as a present-but-bogus one, and must reach
+    # the typed refusal below instead of escaping as a bare ``AttributeError``.
+    transport_ws_handler_base = read_attr(
+        base_consumer_cls,
+        "graphql_transport_ws_handler_class",
+        None,
+    )
+    graphql_ws_handler_base = read_attr(base_consumer_cls, "graphql_ws_handler_class", None)
+    websocket_adapter_base = read_attr(base_consumer_cls, "websocket_adapter_class", None)
     if not (
         _is_consumer_base(consumer_base)
         and _is_transport_ws_handler_base(transport_ws_handler_base)

@@ -2205,6 +2205,88 @@ def test_a_factory_returning_a_non_application_fails_at_construction(
     assert f"returned {expected_tail}" in message
 
 
+@pytest.mark.parametrize(
+    ("returned", "expected_tail"),
+    [
+        pytest.param(None, "NoneType None", id="none"),
+        pytest.param(7, "int 7", id="non-callable-scalar"),
+    ],
+)
+def test_a_consumer_subclass_whose_as_asgi_returns_a_non_application_fails_at_construction(
+    returned: object,
+    expected_tail: str,
+) -> None:
+    """A subclass is mounted through its own ``as_asgi``, and that result is validated too.
+
+    The factory branch refuses a non-application result with a ``ConfigurationError`` naming
+    the seam, the factory, and the received value. The subclass branch mounted the returned
+    value unvalidated, so construction died inside ``re_path`` with Django's route error
+    ("view must be a callable or a list/tuple in the case of include()") naming neither. The
+    same mistake now refuses the same way on both halves of the seam: the accepted shapes,
+    the candidate, and what its ``as_asgi(schema=schema)`` returned.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+
+    def _as_asgi(cls: object, **_initkwargs: object) -> object:
+        del cls  # the mount under test needs no class state
+        return returned
+
+    # Built with ``type()`` so the deliberately broken ``as_asgi`` return is a runtime
+    # shape, not a static override a checker must type against upstream's signature.
+    broken_consumer = type(
+        "_BrokenConsumer",
+        (_graphql_ws_consumer(),),
+        {"as_asgi": classmethod(_as_asgi)},
+    )
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        _router(websocket_consumer_class=broken_consumer)
+
+    message = str(exc_info.value)
+    assert _UNUSABLE_CONSUMER_SUBSTRING in message
+    assert "as_asgi(schema=schema)" in message
+    assert f"returned {expected_tail}" in message
+
+
+def test_a_consumer_subclass_whose_as_asgi_returns_a_coroutine_is_refused_and_closed() -> None:
+    """An ``async def as_asgi`` override hands back a coroutine, refused and closed like a factory's.
+
+    A coroutine is not an ASGI application, and dropping it un-awaited makes CPython emit an
+    unraisable "never awaited" ``RuntimeWarning`` at an unrelated moment. The subclass branch
+    releases a refused coroutine through the same disposal the factory branch uses, so the
+    seam's return-half validation is one rule, not two.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    coroutines: list[CoroutineType[object, object, object]] = []
+
+    async def _async_as_asgi() -> Callable[[object, object, object], Awaitable[None]]:
+        return _valid_asgi_application
+
+    def _as_asgi(cls: object, **_initkwargs: object) -> object:
+        del cls  # the mount under test needs no class state
+        coroutine = _async_as_asgi()
+        coroutines.append(coroutine)
+        return coroutine
+
+    # ``type()`` again: the coroutine return is a runtime shape, not a static override.
+    async_consumer = type(
+        "_AsyncConsumer",
+        (_graphql_ws_consumer(),),
+        {"as_asgi": classmethod(_as_asgi)},
+    )
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        _router(websocket_consumer_class=async_consumer)
+
+    assert "returned coroutine" in str(exc_info.value)
+    [refused] = coroutines
+    assert refused.cr_frame is None, "the router must close the coroutine it refuses"
+
+
 def test_a_factory_returning_a_lazy_proxy_is_refused_unevaluated() -> None:
     """A lazy proxy is refused by its real class; deciding the refusal never evaluates it."""
     evaluated: list[object] = []

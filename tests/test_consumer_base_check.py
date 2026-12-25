@@ -88,3 +88,25 @@ def test_base_consumer_without_decode_json_is_refused(monkeypatch: pytest.Monkey
 
     with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
         cmod.build_revalidating_consumer_class(GraphQLWSConsumer)
+
+
+def test_base_without_the_handler_attributes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A base that does not carry the handler attributes at all gets the same typed refusal.
+
+    Present-but-bogus attributes trip the hook proof; absent attributes must reach that same
+    ``ConfigurationError`` naming the base, not escape the attribute reads as a bare
+    ``AttributeError``. This is the degraded-install shape the router's split error hints
+    describe: the consumer class imported, but it is not the consumer the factory derives from.
+    The attributes are deleted from whichever class in the MRO stores each one (the read the
+    factory performs then finds none), and ``monkeypatch`` restores them afterwards.
+    """
+    for name in (
+        "graphql_transport_ws_handler_class",
+        "graphql_ws_handler_class",
+        "websocket_adapter_class",
+    ):
+        holder = next(entry for entry in GraphQLWSConsumer.__mro__ if name in vars(entry))
+        monkeypatch.delattr(holder, name)
+
+    with pytest.raises(ConfigurationError, match="is not a Strawberry Channels GraphQLWSConsumer"):
+        cmod.build_revalidating_consumer_class(GraphQLWSConsumer)
