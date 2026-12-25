@@ -71,6 +71,7 @@ from apps.scalars import models as scalar_models
 from apps.scalars.models import MediaSpecimen, ScalarSpecimen
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
+from django.utils.functional import SimpleLazyObject
 from rest_framework import serializers
 from strawberry import relay
 from typing_extensions import override
@@ -903,6 +904,33 @@ def test_relation_bound_to_the_pk_alias_of_its_key_is_refused(
         resolve_serializer_field(field, model, "ProbeInput")
 
 
+def test_file_field_over_the_pk_alias_of_a_relation_key_is_refused() -> None:
+    """A ``FileField`` over ``pk`` where the primary key is a relation fails loud.
+
+    ``Options.get_field`` has no ``pk``, but the alias writes the key relation's
+    column: DRF hands ``pk=<uploaded file>`` to the create, which no key column
+    can hold. A scalar over the same alias keeps the model-less scalar path (it
+    writes the attname value); only the file kind is refused.
+    """
+    field = bound_fields(
+        _relation_field_serializer(
+            library_models.PatronProfile,
+            "attachment",
+            serializers.FileField(source="pk"),
+        )(),
+    )["attachment"]
+    message = _kind_mismatch_message(
+        "attachment",
+        "FileField",
+        "pk",
+        "PatronProfile.patron",
+        ("file", "scalar"),
+    )
+
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+        resolve_serializer_field(field, library_models.PatronProfile, "ProbeInput")
+
+
 def _categories() -> models.QuerySet[product_models.Category]:
     """The ``Category`` queryset a probe relation field validates against."""
     return product_models.Category.objects.all()
@@ -1059,6 +1087,15 @@ def _kind_mismatch_message(
             id="file-over-pk-column",
         ),
         pytest.param(
+            "upload",
+            lambda: serializers.FileField(source="pk"),
+            "FileField",
+            "pk",
+            "Item.id",
+            ("file", "scalar"),
+            id="file-over-pk-alias",
+        ),
+        pytest.param(
             "label",
             lambda: serializers.CharField(source="attachment"),
             "CharField",
@@ -1101,8 +1138,8 @@ def test_field_whose_kind_disagrees_with_its_column_is_refused(
     the declared field, so no write could store what it validates. The
     refusal names the field, its class, its ``source``, the column and both kinds, for a
     relation over a scalar or file column (``many=True`` included), a relation over the
-    scalar primary key by its name or the ``pk`` alias, a file field over a scalar column, and
-    any field but a ``FileField`` over a file column.
+    scalar primary key by its name or the ``pk`` alias, a file field over a scalar column
+    (by the ``pk`` alias included), and any field but a ``FileField`` over a file column.
     """
     register_products_types()
     field = bound_fields(_relation_field_serializer(product_models.Item, name, make_field())())[
@@ -3059,6 +3096,47 @@ def test_unbound_model_backed_field_is_treated_as_auto_generated() -> None:
     _attr, annotation, spec = resolve_serializer_field(field, product_models.Item, "X")
     assert spec.kind == SCALAR
     assert annotation is str
+
+
+def test_lazy_proxy_parent_keeps_consumer_declared_classification() -> None:
+    """A lazy-proxy ``parent`` still classifies the field through the wrapped serializer.
+
+    A consumer ``bind()`` override may wrap its parent in a ``SimpleLazyObject``;
+    DRF validates such a serializer fine, so the schema build must classify the
+    field by the wrapped serializer's declared fields (an agreeing declared
+    scalar resolves, a disagreeing one gets the agreement refusal) instead of
+    reading ``_declared_fields`` off the proxy class.
+    """
+    register_products_types()
+
+    class AgreeSer(ModelSerializerBase[product_models.Item]):
+        name = serializers.CharField()
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name",)
+
+    class DisagreeSer(ModelSerializerBase[product_models.Item]):
+        name = serializers.IntegerField()
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name",)
+
+    agreeing = bind_parentless(serializers.CharField(), "name")
+    # The parent slot directly: a typed assignment cannot name the proxy parent a
+    # consumer bind() override installs.
+    object.__setattr__(agreeing, "parent", SimpleLazyObject(AgreeSer))
+    assert serializer_converter._is_consumer_declared(agreeing) is True
+    _attr, annotation, spec = resolve_serializer_field(agreeing, product_models.Item, "X")
+    assert spec.kind == SCALAR
+    assert annotation is str
+
+    disagreeing = bind_parentless(serializers.IntegerField(), "name")
+    object.__setattr__(disagreeing, "parent", SimpleLazyObject(DisagreeSer))
+    assert serializer_converter._is_consumer_declared(disagreeing) is True
+    with pytest.raises(ConfigurationError, match="disagrees with the backing model column"):
+        resolve_serializer_field(disagreeing, product_models.Item, "X")
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")

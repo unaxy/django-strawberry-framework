@@ -122,6 +122,7 @@ from django_strawberry_framework.utils.inputs import (
     InputFieldSpec,
     predicted_input_field_name,
 )
+from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.relations import (
     non_pk_relation_key_attname,
     written_model_field,
@@ -985,9 +986,12 @@ def _is_consumer_declared(field: DRFField) -> bool:
     type(field.parent)._declared_fields``. An unbound field (no ``parent``) is treated as
     not-declared (the auto-generated default). This is the signal the type-override conflict
     policy uses to tell a consumer's EXPLICIT serializer contract from a
-    model-backed auto-generated field.
+    model-backed auto-generated field. A lazy-proxy parent (a consumer ``bind()``
+    override wrapping its parent) is unwrapped first: ``is_serializer`` answers for the
+    wrapped serializer, whose class declares the fields, while ``type(proxy)`` is the
+    proxy class, which declares none.
     """
-    parent: object = getattr(field, "parent", None)
+    parent: object = unwrap_lazy_object(getattr(field, "parent", None))
     if not is_serializer(parent):
         return False
     return field.field_name in declared_fields_of(type(parent))
@@ -1454,6 +1458,14 @@ def resolve_serializer_field(
         conversion = convert_serializer_field(field)
         kind = conversion.kind
         if kind == FILE:
+            # ``pk`` is the one source ``Options.get_field`` misses that still writes a
+            # model field (see the relation arm): a file field over the alias writes an
+            # uploaded file into the key column, so it is refused as a kind mismatch,
+            # as ``source="id"`` over the same scalar key is. A serializer-only file
+            # field (``written`` is ``None``) keeps the ``Upload`` path.
+            written = written_model_field(model, field.source or field_name) if model else None
+            if written is not None and model_column_write_kind(written) != FILE:
+                _reject_kind_mismatch(field, written, SCALAR)
             annotation = Upload
             python_attr = serializer_field_input_attr(field_name, kind)
         elif kind in (RELATION_SINGLE, RELATION_MULTI):
