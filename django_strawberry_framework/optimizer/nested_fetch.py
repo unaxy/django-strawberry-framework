@@ -76,7 +76,7 @@ it is schema-static and needs no plan-cache-key change.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, cast
 
@@ -448,11 +448,7 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
             if rows is not None:
                 self._result_cache: list[models.Model] | None = rows
         # The superclass call is a no-op on a populated cache except for the
-        # nested ``prefetch_related`` pass - which recognized rows need too
-        # (single-parent rows are usually already populated because the
-        # pristine child queryset carries the nested prefetches, in which case
-        # the pass skips them; the call stays load-bearing for the
-        # windowed-body fallback either way).
+        # nested ``prefetch_related`` pass, which recognized rows need too.
         super()._fetch_all()
 
 
@@ -583,13 +579,8 @@ class WindowedPrefetchStrategy:
         from .single_parent_fetch import SingleParentWindowQuerySet, single_parent_spec  # noqa: PLC0415 - import cycle
 
         spec = single_parent_spec(request)
-        if spec is None:
-            return attach_windowed_prefetch(request, plan)
-        return attach_windowed_prefetch(
-            request,
-            plan,
-            wrap=lambda queryset: SingleParentWindowQuerySet.rebind(queryset, spec),
-        )
+        wrap = partial(SingleParentWindowQuerySet.rebind, spec=spec) if spec else None
+        return attach_windowed_prefetch(request, plan, wrap=wrap)
 
 
 #: The shared default-strategy singleton (stateless, so one instance serves

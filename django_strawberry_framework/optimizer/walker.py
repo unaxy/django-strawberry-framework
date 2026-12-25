@@ -30,7 +30,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils._queryset_private import mark_scoped
+from django_strawberry_framework.utils._queryset_private import mark_scoped, unshared_lookups
 from django_strawberry_framework.utils.querysets import (
     _COMBINED_WHAT,
     _LIST_RELATION_CHILD_POLICY,
@@ -885,17 +885,17 @@ def _apply_hint(
             )
         # Validate the consumer-supplied Prefetch BEFORE mutating ``plan``:
         # ``_prefetch_hint_for_path`` may raise ``ConfigurationError`` for
-        # a missing lookup path or a lookup that does not target the
-        # hinted relation. Recording the resolver identity / non-cacheable
-        # flip before validation would leave the plan with phantom
-        # connector columns and resolver keys for a relation that was
-        # never actually planned, which any future caller catching
-        # ``ConfigurationError`` at this layer would consume. Compute the
-        # planned Prefetch first, mutate only on success.
+        # a lookup that does not target the hinted relation. Recording the
+        # resolver identity / non-cacheable flip before validation would
+        # leave the plan with phantom connector columns and resolver keys
+        # for a relation that was never actually planned, which any future
+        # caller catching ``ConfigurationError`` at this layer would
+        # consume. Compute the planned Prefetch first, mutate only on
+        # success, from a copy: ``Meta`` keeps the hint for every request.
         relation_path = f"{lookup_prefix}{instance_accessor(django_field)}"
         planned_prefetch, *below = _scoped_hint_prefetch(
             _prefetch_hint_for_path(
-                hint.prefetch_obj,
+                *unshared_lookups((hint.prefetch_obj,)),
                 django_name=django_name,
                 accessor=instance_accessor(django_field),
                 full_path=relation_path,
@@ -1058,12 +1058,7 @@ def _prefetch_hint_for_path(
     Accept a relative prefix by accessor or query name. Preserve any descendant
     segments and the rest of the supplied object (``_respelled_prefetch``).
     """
-    lookup: str | None = getattr(prefetch, "prefetch_through", None)
-    if lookup is None:
-        raise ConfigurationError(
-            f"OptimizerHint.prefetch(obj) on {type_name}.{django_name} "
-            "requires a Prefetch with a lookup path.",
-        )
+    lookup = prefetch.prefetch_through or ""
     if lookup == full_path or lookup.startswith(f"{full_path}__"):
         return prefetch
     for spelled in dict.fromkeys((accessor, django_name)):

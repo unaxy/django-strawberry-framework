@@ -216,7 +216,6 @@ class LateralWindowSpec:
     query_order_by: tuple[OrderEntry, ...]
     parent_link_field: ForeignKeyField
     parent_link_table: str
-    parent_link_column: str
     prefetch_value_aliases: tuple[str, ...]
     offset: int
     limit: int | None
@@ -268,7 +267,7 @@ def build_lateral_sql(
     """
     connection = connections[using]
     qn = connection.ops.quote_name
-    pid = f"{qn(LATERAL_PARENT_ALIAS)}.{qn(spec.parent_link_column)}"
+    pid = f"{qn(LATERAL_PARENT_ALIAS)}.{qn(spec.parent_link_field.column)}"
     window = qn(LATERAL_WINDOW_ALIAS)
     rn = f"{window}.{qn(WINDOW_ROW_NUMBER)}"
     adapt = spec.parent_link_field.get_db_prep_value
@@ -336,7 +335,7 @@ def build_lateral_sql(
         parent_relation = f"(VALUES {', '.join(f'({parent_param})' for _ in prepared_parent_ids)})"
     sql = (
         f"SELECT {', '.join(outer_select)}"  # noqa: S608 - quote_name identifiers, bound values
-        f" FROM {parent_relation} AS {qn(LATERAL_PARENT_ALIAS)}({qn(spec.parent_link_column)})"
+        f" FROM {parent_relation} AS {qn(LATERAL_PARENT_ALIAS)}({qn(spec.parent_link_field.column)})"
         f" CROSS JOIN LATERAL ({branch_sql}) {window}"
     )
     if where_sql:
@@ -461,7 +460,7 @@ def _recognize_lateral_fetch(
         return None
     if set(query.extra or ()) != set(spec.prefetch_value_aliases):
         return None
-    column, table = spec.parent_link_column, spec.parent_link_table
+    column, table = spec.parent_link_field.column, spec.parent_link_table
     planned = queryset._planned_parent_in(spec.query_order_by, column=column, table=table)
     if planned is None or tuple(planned[1]) != spec.planned_where:
         return None
@@ -675,7 +674,6 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         query_order_by=tuple(request.order_by),
         parent_link_field=parent_link_field,
         parent_link_table=parent_link_table,
-        parent_link_column=parent_link_field.column,
         prefetch_value_aliases=prefetch_value_aliases,
         offset=request.offset,
         limit=request.limit,

@@ -114,6 +114,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.finalizer import _record_relation_connection
 from django_strawberry_framework.utils._narrowing import (
+    instance_state,
     is_list,
     is_queryset,
     list_of,
@@ -2361,35 +2362,6 @@ def test_plan_tolerates_source_type_without_definition() -> None:
     assert plan.select_related == ("category",)
 
 
-def test_prefetch_hint_for_path_rejects_prefetch_without_lookup() -> None:
-    """``_prefetch_hint_for_path`` raises when the Prefetch carries no lookup path.
-
-    ``Prefetch`` always sets ``prefetch_through`` from its first positional arg,
-    so the ``None`` branch is reachable only when a malformed surrogate is
-    passed in.  A duck-typed object with ``prefetch_through is None`` surfaces
-    the defensive guard so the consumer learns about a missing lookup at plan
-    time, not as a silent missed prefetch downstream. The pin also covers the
-    ``type_name.field_name`` attribution so a future cosmetic refactor cannot
-    silently drop the type name from the error.
-    """
-    no_lookup = SimpleNamespace(prefetch_through=None, queryset=None, to_attr=None)
-
-    with pytest.raises(
-        ConfigurationError,
-        match=r"OptimizerHint\.prefetch\(obj\) on CategoryType\.items "
-        r"requires a Prefetch with a lookup path",
-    ):
-        _prefetch_hint_for_path(
-            # basedpyright: the lookup-less Prefetch surrogate is the hostile input under test;
-            # _prefetch_hint_for_path types the parameter as a Prefetch
-            no_lookup,  # pyright: ignore[reportArgumentType]
-            django_name="items",
-            accessor="items",
-            full_path="category__items",
-            type_name="CategoryType",
-        )
-
-
 def test_prefetch_hint_for_path_adapts_nested_lookup_under_parent() -> None:
     """A type-relative nested ``Prefetch`` lookup is rebased onto ``full_path``.
 
@@ -2444,16 +2416,19 @@ def test_prefetch_hint_for_path_rebases_a_prefetch_subclass_as_a_copy_of_itself(
     assert (explicit.prefetch_through, explicit.prefetch_to) == ("content_object", "held")
 
 
-def test_prefetch_hint_for_path_rejects_mismatched_lookup() -> None:
+@pytest.mark.parametrize("lookup", ["unrelated_relation", None])
+def test_prefetch_hint_for_path_rejects_mismatched_lookup(lookup: str | None) -> None:
     """A ``Prefetch`` lookup that does not target the hinted relation raises.
 
     The walker treats the hint as type-relative.  ``Prefetch("items", ...)`` on
     ``CategoryType.items`` is the simple case; ``Prefetch("items__entries", ...)``
     is the nested-adaptation case.  ``Prefetch("unrelated_relation", ...)``
     cannot be rebased onto the current ``full_path`` and is rejected so the
-    consumer learns about the misconfiguration at plan time.
+    consumer learns about the misconfiguration at plan time. Django builds a
+    ``Prefetch`` with no lookup at all, which names no relation either.
     """
     explicit = Prefetch("unrelated_relation", queryset=Entry.objects.all())
+    instance_state(explicit)["prefetch_through"] = lookup
 
     with pytest.raises(
         ConfigurationError,
@@ -5494,7 +5469,7 @@ def test_lateral_strategy_plans_a_lateral_queryset_through_the_walker() -> None:
         spec = entry.queryset._dst_lateral_spec
         assert spec is not None
         assert spec.parent_link_table == "library_book_genres"
-        assert spec.parent_link_column == "genre_id"
+        assert spec.parent_link_field.column == "genre_id"
         assert plan.planned_resolver_keys == ("GenreType.books@field.booksConnection",)
     finally:
         end_execution_frame(frame)

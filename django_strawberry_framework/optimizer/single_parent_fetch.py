@@ -52,6 +52,8 @@ from .plans import WINDOW_ROW_NUMBER
 if TYPE_CHECKING:
     from django.db import models
 
+    from django_strawberry_framework.utils.typing import ForeignKeyField
+
     from .plans import OrderEntry
 
 
@@ -59,26 +61,24 @@ if TYPE_CHECKING:
 class SingleParentWindowSpec:
     """Planned inputs and comparison values for the plain page query.
 
-    The pristine child queryset carries the projection and deeper prefetches
-    from before pagination. The fetch filters the child FK attname by the
-    declared target field value on the parent and reapplies the planned order
-    with ``order_by()``. The link's table and column identify Django's fetch-time
-    parent ``__in``. The bound includes an extra row when the plan requests a
-    next-page probe.
+    The pristine child queryset carries the joins and projection from before
+    pagination; the deeper prefetches are the wrapper's own, run over either body's
+    rows. The fetch filters the child FK attname by the declared target field value on
+    the parent and reapplies the planned order with ``order_by()``. The link's table and
+    column identify Django's fetch-time parent ``__in``. The bound includes an extra row
+    when the plan requests a next-page probe.
 
-    The planned ``select_related`` and ``(table, attname, column)`` projection let the
-    recognizer compare the prepared window with the pristine re-query, including
-    fields stored on a multi-table inheritance parent. A keyset first page
-    without a seek can use this spec.
+    The planned ``(table, attname, column)`` projection and the pristine queryset's
+    ``select_related`` let the recognizer compare the prepared window with the pristine
+    re-query, including fields stored on a multi-table inheritance parent. A keyset
+    first page without a seek can use this spec.
     """
 
     pristine_child_queryset: QuerySet[models.Model]
     order_by: tuple[OrderEntry, ...]
-    parent_link_attname: str
-    parent_link_column: str
+    parent_link_field: ForeignKeyField
     parent_link_table: str
     fetch_limit: int
-    select_related: bool | dict[str, object]
     select_projection: tuple[tuple[str, str, str], ...]
 
 
@@ -93,9 +93,7 @@ def single_parent_spec(request: NestedConnectionRequest) -> SingleParentWindowSp
     and iteration behavior. The join classifier must resolve a direct,
     single-column child ``ForeignKey`` for the plain filter.
     """
-    if request.keyset_seek is not None:
-        return None
-    if request.with_total_count or request.reverse:
+    if request.keyset_seek is not None or request.with_total_count:
         return None
     if type(request.child_queryset) is not QuerySet:
         return None
@@ -112,15 +110,12 @@ def single_parent_spec(request: NestedConnectionRequest) -> SingleParentWindowSp
     fetch_limit = range_plan.fetch_limit
     if not range_plan.plain_first_page or fetch_limit is None:
         return None
-    parent_link_field = join.parent_link_field
     return SingleParentWindowSpec(
-        pristine_child_queryset=request.child_queryset,
+        pristine_child_queryset=request.child_queryset.prefetch_related(None),
         order_by=tuple(request.order_by),
-        parent_link_attname=parent_link_field.attname,
-        parent_link_column=parent_link_field.column,
+        parent_link_field=join.parent_link_field,
         parent_link_table=request.child_queryset.model._meta.db_table,
         fetch_limit=fetch_limit,
-        select_related=request.child_queryset.query.select_related,
         select_projection=_select_projection(request.child_queryset),
     )
 
@@ -168,11 +163,11 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
     if set(query.annotations) != {WINDOW_ROW_NUMBER}:
         return None
     # The pristine child queryset must load the same related objects as the window.
-    if query.select_related != spec.select_related:
+    if query.select_related != spec.pristine_child_queryset.query.select_related:
         return None
     planned = queryset._planned_parent_in(
         spec.order_by,
-        column=spec.parent_link_column,
+        column=spec.parent_link_field.column,
         table=spec.parent_link_table,
     )
     if planned is None:
@@ -185,11 +180,11 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
         return None
     (pid,) = unique
     # ``.using`` honors the prefetch/router alias the fetch runs under; the
-    # pristine clone carries the same projection/nested prefetches the windowed
-    # body would, so the synthesized rows satisfy the same ``to_attr`` contract.
+    # pristine clone carries the same projection the windowed body would, so the
+    # synthesized rows satisfy the same ``to_attr`` contract.
     child_qs = spec.pristine_child_queryset.using(queryset.db)
     rows = list(
-        child_qs.filter(**{spec.parent_link_attname: pid}).order_by(*spec.order_by)[
+        child_qs.filter(**{spec.parent_link_field.attname: pid}).order_by(*spec.order_by)[
             : spec.fetch_limit
         ],
     )
@@ -203,7 +198,7 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
         "Optimizer: single-parent fast path fetched %d row(s) for parent %r via %s",
         len(rows),
         pid,
-        spec.parent_link_attname,
+        spec.parent_link_field.attname,
     )
     return rows
 

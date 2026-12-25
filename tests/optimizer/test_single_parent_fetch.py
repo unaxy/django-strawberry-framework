@@ -343,7 +343,7 @@ def test_fast_path_accepts_a_duplicated_single_parent_id() -> None:
 
 @pytest.mark.django_db
 def test_fast_path_populates_a_nested_prefetch() -> None:
-    """The pristine child clone carries nested prefetches, so two-level nesting resolves."""
+    """The wrapper's own nested prefetches run over the page query's rows, in one read of them."""
     shelf = _seed_shelf(["t1"])
     genre = Genre.objects.create(name="fiction")
     Book.objects.get(title="t1").genres.add(genre)

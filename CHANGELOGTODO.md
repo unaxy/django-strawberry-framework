@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 285 to do.
+Progress: 0 done, 286 to do.
 
 ## From dry-0_0_15_3
 
@@ -1505,6 +1505,11 @@ Progress: 0 done, 285 to do.
   `save()` had linked. The relation is now written only when the request or the consumer's code gives it a value, as in
   the model and serializer flavors. A declared field over a non-editable many-to-many is no longer emptied by an update
   that omits it, nor is one the form declares `disabled` that Django gives no initial
+- [ ] 1204. CHANGELOG entry: overlapping requests that read different databases could be served each other's related
+  rows, or fail with a `ValueError`, when they shared a cached optimizer plan or an `OptimizerHint.prefetch(...)`; a
+  related queryset read after the prefetch could follow another request's database. With one database, a relation's
+  ordered or filtered connection selected beside its list could fail with "changed database routing intent" on a
+  threaded server. Each request now runs its own copy of those prefetches
 
 <!-- LINK DEFINITIONS -->
 

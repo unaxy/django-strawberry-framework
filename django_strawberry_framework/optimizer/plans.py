@@ -709,17 +709,13 @@ def _flatten_select_related(sr: object) -> set[str]:
     return paths
 
 
-def _append_to_mutable(values: Sequence[_T], value: _T) -> None:
-    """Append to a plain mutable sequence; a finalized (tuple) field has no ``append``."""
-    if isinstance(values, MutableSequence):
-        values.append(value)
-        return
-    message = f"{introspection.kind(values)!r} object has no attribute 'append'"
-    raise AttributeError(message)
-
-
-def append_unique(values: Sequence[_T], value: _T) -> None:
-    """Append ``value`` to ``values`` if it is not already present.
+def append_unique(
+    values: Sequence[_T],
+    value: _T,
+    *,
+    key: Callable[[_T], object] | None = None,
+) -> None:
+    """Append ``value`` to ``values`` if none there equals it, or its ``key`` when given.
 
     Plan-shape mutator: lives next to ``OptimizationPlan`` so the dedupe
     discipline is a property of the plan list shape rather than a
@@ -730,8 +726,13 @@ def append_unique(values: Sequence[_T], value: _T) -> None:
     if isinstance(values, _IndexedList):
         values.append_unique(value)
         return
-    if value not in values:
-        _append_to_mutable(values, value)
+    if value in values if key is None else key(value) in map(key, values):
+        return
+    if isinstance(values, MutableSequence):
+        values.append(value)
+        return
+    message = f"{introspection.kind(values)!r} object has no attribute 'append'"
+    raise AttributeError(message)
 
 
 def append_unique_many(values: Sequence[_T], new_values: Iterable[_T]) -> None:
@@ -748,13 +749,7 @@ def append_prefetch_unique(values: Sequence[PrefetchLookup], prefetch: PrefetchL
     ``to_attr`` destinations. Generated duplicate selections merge before their
     child querysets are built.
     """
-    if isinstance(values, _IndexedList):
-        values.append_unique(prefetch)
-        return
-    lookup_path = _lookup_path(prefetch)
-    if any(_lookup_path(value) == lookup_path for value in values):
-        return
-    _append_to_mutable(values, prefetch)
+    append_unique(values, prefetch, key=_lookup_path)
 
 
 def _select_mask(model: type[models.Model], names: Iterable[str]) -> dict[object, object]:
@@ -2114,9 +2109,7 @@ def _diff_prefetch_related(
         # queryset; subsequent ``prefetch_related(*keep)`` rebuilds it
         # from the surviving consumer entries.  This is the documented
         # Django reset idiom for prefetch lookups.
-        new_queryset = queryset.prefetch_related(None)
-        if keep:
-            new_queryset = new_queryset.prefetch_related(*keep)
+        new_queryset = queryset.prefetch_related(None).prefetch_related(*keep)
 
     lookups = list(queryset_prefetch_lookups(new_queryset))
     carriers = _carriers_of_loaded_paths(new_queryset, joins) if new_prefetch else {}
@@ -2291,9 +2284,9 @@ def _sealed_consumer_prefetch(
         ),
         None,
     )
-    if seed is None:
-        return Prefetch(path, queryset=seal.seal(None, info))
-    if instance_state(seed).get("model") is not seal.model or seed.query.is_sliced:
+    if seed is not None and (
+        instance_state(seed).get("model") is not seal.model or seed.query.is_sliced
+    ):
         return None
     return Prefetch(path, queryset=seal.seal(seed, info))
 

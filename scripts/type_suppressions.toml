@@ -262,7 +262,6 @@
 "tests/optimizer/test_nested_index_advisory.py::_IdxMtiNote.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/optimizer/test_nested_index_advisory.py::_IdxMtiTag.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/optimizer/test_walker.py::test_child_builder_spends_the_passed_definition_not_a_class_reread" = { reportAssignmentType = 1 }
-"tests/optimizer/test_walker.py::test_prefetch_hint_for_path_rejects_prefetch_without_lookup" = { reportArgumentType = 1 }
 "tests/orders/test_base.py::test_related_order_gate_rejection_message_is_pinned.Owner" = { reportArgumentType = 1 }
 "tests/orders/test_base.py::test_related_order_rejects_factory_returning_non_class.Owner" = { reportArgumentType = 1 }
 "tests/orders/test_base.py::test_related_order_rejects_filterset_target.Owner" = { reportArgumentType = 1 }

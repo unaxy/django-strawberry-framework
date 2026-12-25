@@ -23,6 +23,7 @@ is a plain assignment at its caller.
 
 from __future__ import annotations
 
+import copy
 import copyreg
 import operator
 from functools import cache
@@ -31,7 +32,7 @@ from typing import TYPE_CHECKING, TypeGuard, TypeVar
 from django.db.models.query import ModelIterable
 from typing_extensions import override
 
-from ._narrowing import instance_state, is_class, is_queryset, read_attr, require
+from ._narrowing import instance_state, is_class, is_queryset, list_of, read_attr, require
 from .imports import import_attr_if_importable
 
 if TYPE_CHECKING:
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
 else:
     _ModelIterable = ModelIterable  # Django's class takes no subscript
 
+_LookupT = TypeVar("_LookupT", bound="PrefetchLookup")
 _QuerySetT = TypeVar("_QuerySetT", bound="models.QuerySet[models.Model, object]")
 
 
@@ -85,6 +87,27 @@ def queryset_prefetch_lookups(
     # basedpyright: django-stubs omits QuerySet._prefetch_related_lookups, reported as an
     # unknown attribute
     return queryset._prefetch_related_lookups  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+
+
+def unshared_lookups(lookups: Iterable[_LookupT]) -> tuple[_LookupT, ...]:
+    """Return ``lookups`` with each ``Prefetch``, at any depth, copied for one request.
+
+    Django writes the parent rows into the routing hints of a ``Prefetch`` queryset, a
+    dictionary its clones share, the one cached on each parent row included, and picks the
+    database from it for as long as those rows live. A ``Prefetch`` kept beyond a request (a
+    cached plan's, an ``OptimizerHint``'s) is therefore read only through this copy, whose
+    querysets (a ``GenericPrefetch`` holds one per model) are clones with hints of their own.
+    """
+    # Django clones the querysets of a ``Prefetch`` it copies (``Prefetch.__getstate__``).
+    copies = tuple(map(copy.copy, lookups))
+    for lookup in copies:
+        per_model = list_of(read_attr(lookup, "querysets", ()))
+        for queryset in (read_attr(lookup, "queryset", None), *per_model):
+            if is_queryset(queryset):
+                set_queryset_hints(queryset, dict(queryset_hints(queryset)))
+                nested = unshared_lookups(queryset_prefetch_lookups(queryset))
+                instance_state(queryset)["_prefetch_related_lookups"] = nested
+    return copies
 
 
 def clone_without_known_related_objects(queryset: _QuerySetT) -> _QuerySetT:

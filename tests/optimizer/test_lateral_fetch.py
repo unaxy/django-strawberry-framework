@@ -136,7 +136,7 @@ def test_spec_direct_fk_reverse_foreign_key() -> None:
     assert spec.db_table == "library_book"
     assert spec.select_columns == (("id", "id"), ("title", "title"), ("shelf_id", "shelf_id"))
     assert spec.parent_link_table == "library_book"
-    assert spec.parent_link_column == "shelf_id"
+    assert spec.parent_link_field.column == "shelf_id"
     assert spec.prefetch_value_aliases == ()
     assert (
         spec.offset,
@@ -160,7 +160,7 @@ def test_spec_forward_m2m_through_table() -> None:
     # No ``.only()`` on the child -> the full concrete projection.
     assert spec.select_columns == tuple((f.attname, f.column) for f in Genre._meta.concrete_fields)
     assert spec.parent_link_table == "library_book_genres"
-    assert spec.parent_link_column == "book_id"
+    assert spec.parent_link_field.column == "book_id"
     assert spec.prefetch_value_aliases == ("_prefetch_related_val_book_id",)
 
 
@@ -170,7 +170,7 @@ def test_spec_reverse_m2m_swaps_the_through_sides() -> None:
     assert spec is not None
     assert spec.model is Book
     assert spec.parent_link_table == "library_book_genres"
-    assert spec.parent_link_column == "genre_id"
+    assert spec.parent_link_field.column == "genre_id"
     assert spec.prefetch_value_aliases == ("_prefetch_related_val_genre_id",)
 
 
@@ -691,6 +691,7 @@ def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
     spec = dataclasses.replace(
         spec,
         parent_link_field=SimpleNamespace(
+            column=spec.parent_link_field.column,
             target_field=key,
             get_db_prep_value=key.get_db_prep_value,
         ),

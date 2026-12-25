@@ -63,6 +63,7 @@ from django.apps.registry import Apps
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.contenttypes.prefetch import GenericPrefetch
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.exceptions import SynchronousOnlyOperation, ValidationError
 from django.db import (
@@ -137,6 +138,7 @@ from django_strawberry_framework.utils._queryset_private import (
     queryset_hints,
     queryset_prefetch_lookups,
     set_queryset_hints,
+    unshared_lookups,
 )
 from django_strawberry_framework.utils.querysets import (
     _CASCADE_SEAL_POLICY,
@@ -4877,6 +4879,44 @@ def test_a_cached_or_deep_copied_row_loses_the_mark(keep: Callable[[object], obj
 
     assert kept == row
     assert not is_scoped_for(kept, LocalType)
+
+
+class _LoudQuerySet(models.QuerySet[Genre]):
+    """A consumer's own queryset class."""
+
+
+def test_unshared_lookups_copies_every_prefetch_with_hints_of_its_own() -> None:
+    """A parent row written into the copy, at any depth, never reaches the kept ``Prefetch``.
+
+    The copy is otherwise the same: its queryset class, explicit alias, declared hints and
+    ``to_attr`` stay, and a string lookup is itself. A ``GenericPrefetch`` holds a queryset
+    per model, which no relation a type publishes can carry at its root.
+    """
+    genres = _LoudQuerySet(Genre, using="replica")
+    set_queryset_hints(genres, {"tenant": 1})
+    nested = Prefetch("genres", genres, to_attr="loud")
+    per_model = Book.objects.prefetch_related(nested)
+    kept = GenericPrefetch("content_object", [per_model])
+
+    text, copied = unshared_lookups(["tags", kept])
+
+    assert text == "tags"
+    assert isinstance(copied, GenericPrefetch)
+    own_books = require(list_of(read_attr(copied, "querysets"))[0], is_queryset)
+    (own_nested,) = queryset_prefetch_lookups(own_books)
+    assert not isinstance(own_nested, str)
+    own_genres = require(own_nested.queryset, is_queryset)
+    assert (own_nested.prefetch_to, type(own_genres), queryset_db(own_genres)) == (
+        "loud",
+        _LoudQuerySet,
+        "replica",
+    )
+    assert queryset_hints(own_genres) == {"tenant": 1}
+
+    queryset_hints(own_books)["instance"] = queryset_hints(own_genres)["instance"] = Book()
+
+    assert queryset_hints(per_model) == {}
+    assert queryset_hints(genres) == {"tenant": 1}
 
 
 class _RealVenueIterable(django_query.ModelIterable[Venue]):
