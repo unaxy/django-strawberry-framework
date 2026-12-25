@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 287 to do.
+Progress: 0 done, 288 to do.
 
 ## From dry-0_0_15_3
 
@@ -1513,6 +1513,13 @@ Progress: 0 done, 287 to do.
 - [ ] 1205. CHANGELOG entry: on Django 5.2 and 6.0, `request.auser()` kept answering the previous user after a
   successful `login` or `logout` mutation when it had been awaited earlier in the request, so an async `get_queryset`
   could filter `login`'s own payload by the wrong user. Both accessors now answer the new actor
+- [ ] 1206. CHANGELOG entry (breaking where a relation is annotated with a secondary type): `apply_cascade_permissions`
+  asks the type a relation is published as. A relation annotated with a secondary type was narrowed by the primary
+  type's `get_queryset`, so a list could fail with "Cannot return null for non-nullable field" or leave out rows whose
+  relation is visible. Such a relation now follows the secondary's hook, so a list can hold fewer rows or more than it
+  did, with the relation selected or not. That hook now runs inside the cascade and must meet its rules: an `async def`
+  one raises `SyncMisuseError`, and one that cascades back raises the cycle error naming it; `fields=` is the way out
+  of both. A relation with no such annotation is unchanged
 
 <!-- LINK DEFINITIONS -->
 

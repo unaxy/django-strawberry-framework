@@ -71,6 +71,7 @@ from unittest import mock
 
 import pytest
 import pytest_django
+import strawberry
 from apps.library.models import (
     Book,
     Branch,
@@ -993,10 +994,10 @@ def test_unregistered_target_model_skipped() -> None:
 
 
 @pytest.mark.django_db
-def test_secondary_type_never_cascade_target() -> None:
-    """``registry.get`` returns the primary; a stricter secondary hook never cascades."""
+def test_a_secondary_the_owner_does_not_publish_is_no_cascade_target() -> None:
+    """A relation the owner leaves out asks the primary; a stricter secondary never answers."""
     # Category has a permissive PRIMARY (identity) and a stricter SECONDARY that
-    # would hide rows. The Item->Category edge resolves via ``registry.get`` to the
+    # would hide rows. ``SecItemType`` publishes no ``category``, so the edge asks the
     # PRIMARY: the identity primary composes every Category row, so
     # the subquery is present but the stricter secondary hook does NOT narrow.
     _make_type("CatPrimaryType", Category, primary=True)  # identity, primary
@@ -1028,7 +1029,7 @@ def test_secondary_root_self_edge_reaches_primary_then_fails_closed() -> None:
 
     ``apps/scalars/models.py::ScalarSpecimen.parent`` is a self-referential
     key; its ``tag`` edge targets an unregistered model and is skipped. The
-    ``parent`` edge re-reaches the same model via ``registry.get`` -> the
+    ``parent`` edge, which the secondary does not publish, asks the
     **primary** (a different class from the rooting secondary, so THAT step is
     not a cycle). The primary's own cascading hook then re-enters the primary on
     its self-edge - a genuine recursion - and the walk raises the path-rich
@@ -1064,6 +1065,70 @@ def test_secondary_root_self_edge_reaches_primary_then_fails_closed() -> None:
         excinfo.value,
     )
     assert _cascade_state.get() is None
+
+
+def _self_edge_types(secondary_fields: list[str] | None) -> type[DjangoType]:
+    """A cascading primary publishing its self-edge as a secondary; the primary.
+
+    The secondary's hook hides ``secondary_hidden`` and cascades over ``secondary_fields``.
+    """
+    secondary = _make_type(
+        "SelfEdgeSecondaryType",
+        ScalarSpecimen,
+        get_queryset=lambda cls, qs, info: apply_cascade_permissions(
+            cls,
+            qs.exclude(label="secondary_hidden"),
+            info,
+            fields=secondary_fields,
+        ),
+        primary=False,
+    )
+    primary = make_django_type(
+        "SelfEdgePrimaryType",
+        ScalarSpecimen,
+        ("id", "parent"),
+        node=False,
+        meta_extra={"primary": True},
+        namespace_extra={
+            "__annotations__": {"parent": secondary | None},
+            "get_queryset": classmethod(_cascading_hook(label="primary_hidden")),
+        },
+    )
+    finalize_django_types()
+    _ = strawberry.Schema(
+        query=strawberry.type(type("Query", (), {"__annotations__": {"specimen": primary}})),
+    )
+    return primary
+
+
+@pytest.mark.django_db
+def test_a_self_edge_published_as_a_secondary_asks_it_and_is_no_cycle() -> None:
+    """The secondary narrows its own rows and re-enters nothing, so the primary's walk ends there."""
+    primary = _self_edge_types([])
+    for label in ("primary_hidden", "secondary_hidden"):
+        parent = _specimen(label)
+        _specimen(f"under {label}", parent=parent)
+
+    result = apply_cascade_permissions(primary, ScalarSpecimen.objects.all(), _INFO)
+
+    assert sorted(row.label for row in result) == [
+        "primary_hidden",
+        "secondary_hidden",
+        "under primary_hidden",
+    ]
+
+
+def test_the_type_an_edge_is_published_as_decides_the_next_edge() -> None:
+    """The secondary's own self-edge, unpublished, asks the primary, a cycle naming both types."""
+    primary = _self_edge_types(["parent"])
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        apply_cascade_permissions(primary, ScalarSpecimen.objects.all(), _INFO)
+
+    assert (
+        "SelfEdgePrimaryType.parent -> SelfEdgeSecondaryType.parent -> SelfEdgePrimaryType"
+        in str(excinfo.value)
+    )
 
 
 class _CtTarget(models.Model):

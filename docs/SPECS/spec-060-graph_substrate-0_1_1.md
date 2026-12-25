@@ -944,11 +944,13 @@ model, and an owner reaching a relation declared to a proxy of its table,
 answer with the exact owner; a multi-table-inheritance parent and child are
 different tables, so a child-typed owner reaching parent rows reads the
 parent's type.
-[`apply_cascade_permissions`][glossary-apply_cascade_permissions] resolves
-its edge targets through the registry primary lookup by documented design
+[`apply_cascade_permissions`][glossary-apply_cascade_permissions] asks the
+type its `cls` publishes each forward edge as
+(`types/definition.py::DjangoTypeDefinition.published_relation_target`: the
+primary, or the secondary an annotation override names; spec-034 Decision 5)
 and is **exempt**: a forward FK/one-to-one edge cannot re-enter a
-secondary-typed root the way a to-many path can, so primary-lookup is sound
-in cascade's position. **Rejected:** model-keyed identity (leaks
+secondary-typed root the way a to-many path can, so which type rooted the
+walk never answers for an edge. **Rejected:** model-keyed identity (leaks
 primary-type visibility into secondary-type roots — a security failure,
 reproduction R9); matching the owner by model class rather than by table
 (a proxy-typed owner re-entering its concrete model would read the

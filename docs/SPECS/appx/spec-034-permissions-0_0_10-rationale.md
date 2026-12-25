@@ -61,9 +61,9 @@ Spec: [Decision 4 — Public surface and naming: `apply_cascade_permissions` + `
 - **A single function with an `async_=` flag or auto-detection.** Rejected: callers must know whether to `await`; a dual-mode return type (queryset or coroutine) is the exact ambiguity [`SyncMisuseError`][glossary-syncmisuseerror] exists to kill.
 - **Exporting from a `django_strawberry_framework.permissions` namespace only.** Rejected: the card DoD names the root import; subsystem-namespace imports (`from django_strawberry_framework.filters import FilterSet`) are for *family* surfaces, while this is a single helper used inside `DjangoType` bodies alongside root-exported symbols.
 
-## Decision 5 — The cascade walk: call-time model-graph walk, registry primary lookup, every registered target composes, subquery intersection
+## Decision 5 — The cascade walk: call-time model-graph walk, published-type lookup, every registered target composes, subquery intersection
 
-Spec: [Decision 5 — The cascade walk: call-time model-graph walk, registry primary lookup, every registered target composes, subquery intersection][spec-034-d5].
+Spec: [Decision 5 — The cascade walk: call-time model-graph walk, published-type lookup, every registered target composes, subquery intersection][spec-034-d5].
 
 ### Justification
 
@@ -81,8 +81,9 @@ Everything else load-bearing (the `Q` shape, the token-scoped `ContextVar` lifec
 
 ### Alternatives considered (and rejected)
 
-- **Walking `registry.iter_definitions()` and matching definitions back to the model's fields.** Rejected: inverts the lookup direction for no gain — the model's `_meta.get_fields()` is the authoritative edge list, and the keyed `get(model)` is O(1) per edge and carries the primary-type rule.
-- **Resolving targets through each definition's relation metadata instead of `model._meta`.** Rejected: the cascade must see *model* edges, not *selected* edges — a [`Meta.fields`][glossary-metafields]-excluded FK still joins rows to a hidden target, and visibility is a row property, not a selection property.
+- **Walking `registry.iter_definitions()` and matching definitions back to the model's fields.** Rejected: inverts the lookup direction for no gain — the model's `_meta.get_fields()` is the authoritative edge list, and the owner definition's `published_relation_target` is a cached O(1) read per edge that carries the published-type rule.
+- **Asking the related model's primary type for every edge.** Rejected: a relation published as a secondary serves that secondary's rows, so a primary that hides less keeps parent rows whose non-null relation then resolves `null`, a completion error for the whole list, and a primary that hides more drops parent rows whose relation would be served.
+- **Reading the edges from each definition's relation metadata instead of `model._meta`.** Rejected: the cascade must see *model* edges, not *selected* edges — a [`Meta.fields`][glossary-metafields]-excluded FK still joins rows to a hidden target, and visibility is a row property, not a selection property. The definition decides only which type answers an edge the model already supplied.
 - **Gating each edge on the target's `has_custom_get_queryset()`.** Rejected: it looks like a free optimization (an identity hook seems to narrow nothing) but lets a row whose key names no target row through, as above. The identity hook's subquery over every target row is the cost of that check.
 - **A finalize-time precomputed cascade plan per type.** Rejected: `fields=` is a call-site argument and hook outcomes are request-scoped, so neither can be precomputed, and a finalize step would have to know about every model the cascade might reach. What *is* stable is Django model metadata, which [`permissions.py::_edge_plan`][permissions] classifies lazily, once per model, behind a bounded `lru_cache`: nothing to invalidate (metadata is immutable after app loading), and eviction is correctness-neutral because the plan can always be recomputed.
 
@@ -288,7 +289,7 @@ Each item names the shipped answer and the fallback if it proves wrong.
 [spec-034-d2]: ../spec-034-permissions-0_0_10.md#decision-2--card-scope-boundary-the-cascade-ships-end-to-end-the-per-field-read-gate-is-defined-here-and-implemented-with-fieldset-011
 [spec-034-d3]: ../spec-034-permissions-0_0_10.md#decision-3--module-and-test-locations-flat-permissionspy--teststest_permissionspy
 [spec-034-d4]: ../spec-034-permissions-0_0_10.md#decision-4--public-surface-and-naming-apply_cascade_permissions--aapply_cascade_permissions-exported-from-the-package-root
-[spec-034-d5]: ../spec-034-permissions-0_0_10.md#decision-5--the-cascade-walk-call-time-model-graph-walk-registry-primary-lookup-every-registered-target-composes-subquery-intersection
+[spec-034-d5]: ../spec-034-permissions-0_0_10.md#decision-5--the-cascade-walk-call-time-model-graph-walk-published-type-lookup-every-registered-target-composes-subquery-intersection
 [spec-034-d6]: ../spec-034-permissions-0_0_10.md#decision-6--hidden-fk-semantics-row-exclusion-is-the-cascade-contract-resolver-level-nulling-stays-the-relation-contract
 [spec-034-d7]: ../spec-034-permissions-0_0_10.md#decision-7--cascade-performance-lazy-subquery-composition--zero-added-round-trips
 [spec-034-d8]: ../spec-034-permissions-0_0_10.md#decision-8--multi-db-pinning-the-roots-explicit-alias-_db-not-querysetdb

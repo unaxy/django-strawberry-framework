@@ -11,7 +11,7 @@ RelatedOrder,relatedorder,active-branch double-dispatch gate precedent reference
 Meta.filterset_class,metafilterset_class,sidecar wiring whose gates compose with the cascade
 Meta.orderset_class,metaorderset_class,sidecar wiring whose gates compose with the cascade
 DjangoType,djangotype,the cascade's cls argument and the owner of the get_queryset hook
-Meta.primary,metaprimary,cascade targets resolve through the registry primary lookup; secondaries never cascade
+Meta.primary,metaprimary,an edge asks the type cls publishes the relation as; the primary unless an annotation names a secondary
 Meta.fields,metafields,selection does not gate the cascade — Meta.fields-excluded FK edges still cascade (Decision 5)
 DjangoOptimizerExtension,djangooptimizerextension,no optimizer change; downgrade + cacheability pins in Slice 2
 Plan cache,plan-cache,plans baking cascading hooks are uncacheable (custom-hook rule); pinned

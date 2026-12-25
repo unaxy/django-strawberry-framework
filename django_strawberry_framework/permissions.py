@@ -2,7 +2,8 @@
 
 A consumer calls ``apply_cascade_permissions(cls, queryset, info)`` inside its
 ``DjangoType.get_queryset`` to make every single-column concrete forward
-relation of ``cls``'s model respect its target type's own visibility. The walk
+relation of ``cls``'s model respect its target type's own visibility: the type
+``cls`` publishes the relation as (``published_relation_target``). The walk
 is depth-1; transitive cascade (``Entry -> Item -> Category``) emerges because
 each target's ``get_queryset`` may itself call the helper.
 
@@ -30,7 +31,7 @@ depends on:
   ``fields=[]`` and the enclosing edge still binds the hook's direct
   narrowing.
 - **Every registered target composes.** Each edge whose target model has a
-  registered primary type contributes a subquery built from every target row
+  registered type contributes a subquery built from every target row
   in the default manager's class
   (``utils/querysets.py::related_queryset``, the rows the edge's forward
   descriptor loads, so a row the cascade keeps resolves its relation), and
@@ -123,7 +124,6 @@ from django.db.models import Q
 
 from .exceptions import ConfigurationError
 from .optimizer.predicates import link_among
-from .registry import registry
 from .utils import introspection
 from .utils._narrowing import is_str, is_text_atom
 from .utils._queryset_private import queryset_db
@@ -582,8 +582,10 @@ def apply_cascade_permissions(
 
     Call from inside a ``DjangoType.get_queryset`` (spec-034 Decision 5). Walks
     ``cls``'s model single-column concrete forward FK / OneToOne edges (MTI
-    parent links included), resolves each edge's target type through the
-    registry primary lookup, runs that type's ``get_queryset`` against every
+    parent links included), asks for each edge the type ``cls`` publishes the relation
+    as (``types/definition.py::DjangoTypeDefinition.published_relation_target``: the
+    secondary its annotation names, else the target model's primary or only type, for a
+    relation left out of ``Meta.fields`` too), runs that type's ``get_queryset`` against every
     target model row, the ones the edge's descriptor loads (seeded on the root
     call's explicit DB alias when pinned, otherwise leaving manager routing in
     effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
@@ -691,10 +693,9 @@ def apply_cascade_permissions(
         state = dataclasses.replace(state, active=(*state.active, cls))
     token = _cascade_state.set(state)
     try:
-        narrowed = _walk(cls, model, sealed, info, names_to_walk, state)
+        return _walk(cls, model, sealed, info, names_to_walk, state)
     finally:
         _cascade_state.reset(token)
-    return narrowed
 
 
 def _walk(
@@ -719,10 +720,11 @@ def _walk(
     for field in _edge_plan(model).cascadable:
         if names_to_walk is not None and field.name not in names_to_walk:
             continue
-        target_type = registry.get(field.related_model)
-        if target_type is None:
+        # The owner of "which type serves this relation", so the edge and the field agree.
+        target = cls.__django_strawberry_definition__.published_relation_target(field.name)
+        if target is None:
             continue
-        base = related_queryset(field.related_model, using=state.alias)
+        render = _edge_error_renderer(target.origin, field, state.alias)
         edge_state = dataclasses.replace(
             state,
             path=(*state.path, f"{introspection.name(cls)}.{field.name}"),
@@ -730,11 +732,11 @@ def _walk(
         edge_token = _cascade_state.set(edge_state)
         try:
             target_qs = apply_type_visibility_sync(
-                target_type,
-                base,
+                target.origin,
+                related_queryset(target.model, using=state.alias),
                 info,
                 async_recourse=_ASYNC_RECOURSE,
-                render_error=_edge_error_renderer(target_type, field, state.alias),
+                render_error=render,
                 policy=_CASCADE_SEAL_POLICY,
             )
         finally:
@@ -744,10 +746,8 @@ def _walk(
         # which an inline subquery cannot honor, so refuse it here.
         routed = queryset_db(target_qs)
         if state.alias is None and routed is not None:
-            raise ConfigurationError(
-                _edge_error_renderer(target_type, field, state.alias)("alias", routed),
-            )
-        subquery = _validated_target_subquery(target_type, target_qs, field)
+            raise ConfigurationError(render("alias", routed))
+        subquery = _validated_target_subquery(target.origin, target_qs, field)
         condition = (
             link_among(field, subquery)
             if field.null and not state.path
