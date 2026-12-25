@@ -85,6 +85,7 @@ from .keyset import (
     decode_keyset_cursor,
     encode_keyset_cursor,
     keyset_contract_error,
+    validate_cursor_field_columns,
 )
 from .list_field import (
     _optional_arguments,
@@ -1246,6 +1247,14 @@ def _generate_connection_class(
         if populate is not None:
             populate(namespace)
 
+    if definition.cursor_field is not None:
+        # A connection field declared before ``finalize_django_types()`` reads the
+        # entries here first, so a bad one takes the same worded refusal.
+        validate_cursor_field_columns(
+            target_type.__name__,
+            definition.model,
+            definition.cursor_field,
+        )
     name = f"{definition.graphql_type_name}Connection"
     generated = types.new_class(name, (DjangoConnection[target_type],), exec_body=_populate)
     taken = {held.__qualname__ for held in _connection_type_cache.values()}

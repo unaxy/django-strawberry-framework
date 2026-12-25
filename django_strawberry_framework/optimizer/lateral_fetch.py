@@ -16,9 +16,9 @@ query, its window-range quals dropped and its prefetch ``__in`` swapped for an
 equality against the parent relation's column, named after the parent-link
 column ``<link>``. The projection, the
 window annotations, an M2M through join, a keyset seek and a visibility scope
-are the planned body's, compiled as the windowed strategy compiles them; a
-uniform-direction seek becomes one row-value comparison, the tight index
-condition a ``(parent link, order columns...)`` index serves.
+are the planned body's, compiled as the windowed strategy compiles them. A
+keyset seek whose columns all run one way is one row comparison there, which a
+``(parent link, order columns...)`` index serves as its condition.
 A bounded positive first page starting at offset zero keeps the branch's
 ``ORDER BY`` with a ``LIMIT`` that includes any next-page probe row. For a
 count-free page, a compatible ordered access path can stop at that bound.
@@ -79,14 +79,13 @@ from typing import TYPE_CHECKING, ClassVar
 
 from django.core.exceptions import EmptyResultSet
 from django.db import connections
-from django.db.models import F, Field, Func, Q, QuerySet, Value
+from django.db.models import QuerySet
 from django.db.models.expressions import Col, OrderBy
-from django.db.models.lookups import Exact, GreaterThan, LessThan
+from django.db.models.lookups import Exact
 from django.db.models.sql.where import AND, WhereNode
 from django.utils.tree import Node
 from typing_extensions import override
 
-from django_strawberry_framework.keyset import keyset_seek_greater
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     is_iterable,
@@ -132,7 +131,6 @@ if TYPE_CHECKING:
     from django.db.models.sql import Query
     from django.db.models.sql.compiler import SQLCompiler
 
-    from django_strawberry_framework.keyset import KeysetSeek
     from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField
 
     from .plans import OrderEntry
@@ -209,8 +207,6 @@ class LateralWindowSpec:
     Django's converter chain reads. ``planned_where`` is the windowed body's
     WHERE beyond its window-range quals (a count-free keyset seek or a
     single-table visibility scope), which the fetch-time residue must equal.
-    ``branch_seek`` is a uniform-direction seek's row-value form, which the
-    branch carries in place of that residue.
     """
 
     model: type[models.Model]
@@ -228,7 +224,6 @@ class LateralWindowSpec:
     with_total_count: bool
     next_page_probe: bool = False
     planned_where: tuple[object, ...] = ()
-    branch_seek: Q | None = None
 
 
 def build_lateral_sql(
@@ -450,8 +445,8 @@ def _recognize_lateral_fetch(
     comparison. Anything else - an unexpected filter, a second IN, an
     expression rhs, a slice - returns ``None`` (the windowed body runs).
 
-    The branch is a clone of the query whose WHERE is that residue (or the
-    spec's ``branch_seek``) plus the ``__in`` lookup's own column compared
+    The branch is a clone of the query whose WHERE is that residue plus the
+    ``__in`` lookup's own column compared
     ``exact`` to the lateral parent column, so Django keeps an M2M prefetch's
     through join.
     """
@@ -477,9 +472,7 @@ def _recognize_lateral_fetch(
     )
     parent_ref = Col(LATERAL_PARENT_ALIAS, spec.parent_link_field)
     branch = query.clone()
-    branch.where = WhereNode(planned[1] if spec.branch_seek is None else [], AND)
-    if spec.branch_seek is not None:
-        branch.add_q(spec.branch_seek)
+    branch.where = WhereNode(planned[1], AND)
     _ = object_result(branch.where.add, Exact(read_attr(parent_in, "lhs"), parent_ref), AND)
     return planned[0], branch
 
@@ -689,32 +682,6 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         reverse=request.reverse,
         with_total_count=request.with_total_count,
         next_page_probe=request.next_page_probe,
-        branch_seek=None if request.keyset_seek is None else _row_value_seek(request.keyset_seek),
-    )
-
-
-def _row_value_seek(seek: KeysetSeek) -> Q | None:
-    """Return a uniform-direction seek as one row-value comparison, or ``None`` when mixed.
-
-    Postgres turns ``(a, b) > (x, y)`` into a tight index condition on an index
-    leading ``(parent link, a, b)``, where ``KeysetSeek.q``'s portable OR
-    expansion seeks on ``a >= x`` alone and filters every tie of the lead value.
-    Each cursor value binds through its column's field.
-    """
-    greater = {keyset_seek_greater(descending=c.descending, flip=seek.flip) for c in seek.columns}
-    if len(greater) != 1:
-        return None
-
-    def row(expressions: Iterable[F | Value]) -> Func:
-        return Func(*expressions, template="(%(expressions)s)", output_field=Field())
-
-    values = zip(seek.columns, seek.cursor.values, strict=True)
-    lookup = GreaterThan if greater.pop() else LessThan
-    return Q(
-        lookup(
-            row(F(column.name) for column in seek.columns),
-            row(Value(value, output_field=column.field) for column, value in values),
-        ),
     )
 
 

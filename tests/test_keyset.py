@@ -12,10 +12,11 @@ These stay package-side because they assert what a live query cannot:
   AES-SIV cache identity, soft-dep ``cryptography`` absence, the per-encoding
   forged-payload rejection matrix (a live request only ever shows the uniform
   ``invalid cursor`` error), ``SECRET_KEY_FALLBACKS`` attribute-absent getattr,
-  NULL mint refusals;
-- shared bounds-contract helper arms (``UnwindowableConnection``, ``ValueError``
-  page-size, ``resolve_relay_max_results`` wrapper precedence) - GraphQLError
-  wrapping of negative ``first`` is live in
+  NULL mint refusals, stored values ``to_python`` respells or refuses (Postgres
+  values, minted here from row objects);
+- shared bounds-contract helper arms (``UnwindowableConnection``, the page-size
+  ``PaginationArgumentError``, ``resolve_relay_max_results`` wrapper precedence) -
+  the same page-size refusals are live in
   ``examples/fakeshop/test_query/test_connection_pagination_api.py``;
 - SQL shape of the two window renderings and ORM annotation attributes
   (``WINDOW_*``) the live nested pages pin only as ``totalCount`` / one batched
@@ -28,6 +29,7 @@ These stay package-side because they assert what a live query cannot:
 
 import base64
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -43,10 +45,19 @@ from apps.library.models import (
 )
 from apps.scalars.models import ScalarSpecimen
 from django.conf import settings as django_settings
+from django.core import signing
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import BigIntegerField, Field, Model, Prefetch, QuerySet
+from django.db import connection
+from django.db.models import (
+    BigIntegerField,
+    Field,
+    GenericIPAddressField,
+    Model,
+    Prefetch,
+    QuerySet,
+)
 from graphql import GraphQLError
-from strawberry.relay.utils import to_base64
+from strawberry.relay.utils import from_base64, to_base64
 from strawberry.schema.config import StrawberryConfig
 from strawberry.types import Info
 
@@ -66,7 +77,6 @@ from django_strawberry_framework.keyset import (
     cursor_columns_for,
     decode_keyset_cursor,
     encode_keyset_cursor,
-    keyset_seek_greater,
     order_fingerprint,
     serialize_cursor_value,
     split_order_ref,
@@ -265,7 +275,7 @@ def test_validate_cursor_field_reads_a_generated_column_as_the_column_it_compute
 
 
 def test_effective_cursor_order_reads_a_generated_column_as_the_column_it_computes() -> None:
-    """An ``orderBy:`` on a generated column is nullable and coded as its ``output_field``."""
+    """An ``orderBy:`` on a generated column takes its nullability and codec from ``output_field``."""
     state = CursorState(
         definition=make_definition(Shelf, cursor_field=("id",)),
         cursor_field=("id",),
@@ -313,8 +323,25 @@ def test_decrypt_cursor_payload_rejects_non_json_plaintext() -> None:
         _decrypt_cursor_payload(invalid_json, "after")
 
 
+def test_cursor_payload_is_the_compact_json_django_signs() -> None:
+    """A cursor seals byte for byte what ``signing.JSONSerializer`` writes, non-ASCII text included."""
+    title = 'caf\u00e9 "q" \\ \U0001f600'
+    order = ("title", "id")
+    cursor = _mint(
+        Issue(pk=7, title=title),
+        cursor_columns_for(Issue, order),
+        order_fingerprint(order),
+    )
+    _prefix, token = from_base64(cursor)
+    sealed = _cursor_aessiv(read_attr(django_settings, "SECRET_KEY")).decrypt(
+        base64.urlsafe_b64decode(token),
+        [_CURSOR_ENCRYPTION_CONTEXT],
+    )
+    assert sealed == signing.JSONSerializer().dumps({"o": "title,id", "v": [title, "7"]})
+
+
 def test_cursor_crypto_cache_retains_every_rotation_key() -> None:
-    """More than four configured secrets do not thrash the AES-SIV derivation cache."""
+    """Every configured secret stays in the AES-SIV cache: a second pass derives no key."""
     secrets = tuple(f"rotation-secret-{index}" for index in range(6))
     _cursor_aessiv.cache_clear()
     first_pass = tuple(_cursor_aessiv(secret) for secret in secrets)
@@ -408,6 +435,36 @@ def test_serialize_cursor_value_uses_field_codec() -> None:
     assert serialize_cursor_value(number_field, 7) == "7"
 
 
+def test_a_cursor_carries_the_text_its_field_reads_back() -> None:
+    """A database's own spelling of a value is minted as the field writes it, which decode accepts.
+
+    Postgres spells an IPv4-compatible address ``::1.2.3.4``, where the field writes ``::102:304``.
+    """
+    field: GenericIPAddressField[str, str] = GenericIPAddressField()
+    field.set_attributes_from_name("address")
+    columns = (
+        CursorColumn(name="address", descending=False, field=field, value_source="address"),
+    )
+    cursor = _mint(SimpleNamespace(address="::1.2.3.4"), columns, "address")
+    decoded = decode_keyset_cursor(cursor, columns, fingerprint="address", argument="after")
+    assert decoded.values == ("::102:304",)
+
+
+def test_a_stored_value_its_field_refuses_keeps_its_page() -> None:
+    """A row holding text ``to_python`` refuses still gets a cursor, which only decode refuses.
+
+    Postgres keeps the network ``::5/64`` in an address column and Django loads it; the field refuses it.
+    """
+    field: GenericIPAddressField[str, str] = GenericIPAddressField()
+    field.set_attributes_from_name("address")
+    columns = (
+        CursorColumn(name="address", descending=False, field=field, value_source="address"),
+    )
+    cursor = _mint(SimpleNamespace(address="::5/64"), columns, "address")
+    with pytest.raises(GraphQLError, match="invalid cursor"):
+        _ = decode_keyset_cursor(cursor, columns, fingerprint="address", argument="after")
+
+
 def test_encode_keyset_cursor_rejects_null_ordering_value() -> None:
     """Minting with a NULL column fails loudly instead of encoding string ``"None"``."""
     columns = cursor_columns_for(Issue, ("title", "id"))
@@ -429,12 +486,69 @@ def test_encode_keyset_cursor_rejects_null_ordering_value() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_keyset_seek_greater_direction_table() -> None:
-    """The canonical direction rule both seek dialects render from."""
-    assert keyset_seek_greater(descending=False, flip=False) is True
-    assert keyset_seek_greater(descending=True, flip=False) is False
-    assert keyset_seek_greater(descending=False, flip=True) is False
-    assert keyset_seek_greater(descending=True, flip=True) is True
+def _one_direction_sql(
+    operator: str,
+    number: object,
+    pk: object,
+    *,
+    row_form: bool,
+) -> str:
+    """The seek past ``(number, pk)`` when both columns run one way: the bound, then either form."""
+    lead, key = '"library_issue"."number"', '"library_issue"."id"'
+    past = f"({lead}, {key}) {operator} ({number}, {pk})"
+    if not row_form:
+        past = f"({lead} {operator} {number} OR ({lead} = {number} AND {key} {operator} {pk}))"
+    return f"{lead} {operator}= {number} AND {past}"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("order", "after", "before"),
+    [(("number", "id"), ">", "<"), (("-number", "-id"), "<", ">")],
+    ids=["ascending", "descending"],
+)
+def test_keyset_seek_q_one_direction_compares_the_row(
+    order: tuple[str, ...],
+    after: str,
+    before: str,
+) -> None:
+    """One seek direction is the leading bound and one row comparison, which ``before:`` inverts.
+
+    A backend without tuple comparison gets the OR-expansion in the comparison's place.
+    """
+    issues = [
+        Issue.objects.create(
+            periodical=Periodical.objects.create(name=title),
+            number=number,
+            title=title,
+        )
+        for number, title in (
+            (1, "a"),
+            (2, "b"),
+            (2, "c"),
+            (2, "d"),
+            (3, "e"),
+        )
+    ]
+    pk = saved_pk(issues[2])
+    ordered = Issue.objects.order_by(*order)
+    titles = [issue.title for issue in ordered]
+    pages = [ordered.filter(_issue_seek((2, pk), order, flip=flip).q()) for flip in (False, True)]
+    assert [[issue.title for issue in page] for page in pages] == [titles[3:], titles[:2]]
+    row_form = connection.features.supports_tuple_lookups
+    assert _one_direction_sql(after, 2, pk, row_form=row_form) in str(pages[0].query)
+    assert _one_direction_sql(before, 2, pk, row_form=row_form) in str(pages[1].query)
+
+
+def test_keyset_seek_q_keeps_the_or_form_on_mysql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MySQL serves only the OR form as an index range, so it never gets the row comparison."""
+    monkeypatch.setattr(connection, "vendor", "mysql")
+    ascending, descending = (
+        str(Issue.objects.filter(_issue_seek(order=order).q()).query)
+        for order in (("number", "id"), ("-number", "-id"))
+    )
+    assert _one_direction_sql(">", 3, 1, row_form=False) in ascending
+    assert _one_direction_sql("<", 3, 1, row_form=False) in descending
 
 
 @pytest.mark.django_db
@@ -557,9 +671,9 @@ def test_window_range_plan_keyset_counted_floor_and_markers() -> None:
     assert plan.lower_bound == 0  # the exclusive rn-0 floor
     assert plan.upper_bound == 2
     assert plan.add_marker_rows is True
-    # The counted keyset seek fires only when totalCount is observed, so its
-    # fetch mode is COUNTED (never PROBED - the seek count cannot come from a
-    # probe); the probe is suppressed on the shape below.
+    # A keyset window is counted when totalCount is observed or the page is
+    # ``first: 0``. Its fetch mode is then COUNTED, never PROBED: the seek count
+    # cannot come from a probe, which the shape below suppresses.
     assert plan.fetch_mode(has_next_selected=True, total_selected=True) is FetchMode.COUNTED
     assert plan.next_page_probe is False
 
@@ -642,6 +756,36 @@ def test_apply_window_pagination_counted_keyset_serves_pre_seek_counts() -> None
     assert [getattr(r, WINDOW_ROW_NUMBER) for r in drained_rows] == [0]
     assert getattr(drained_rows[0], WINDOW_TOTAL_COUNT) == 1
     assert getattr(drained_rows[0], WINDOW_KEYSET_SEEK_COUNT) == 0
+
+
+@pytest.mark.django_db
+def test_apply_window_pagination_counts_past_a_one_direction_seek() -> None:
+    """A one-direction seek numbers and counts the post-seek rows inside the window's ``FILTER``."""
+    periodical = Periodical.objects.create(name="P")
+    issues = [
+        Issue.objects.create(periodical=periodical, number=number, title=f"p{number}")
+        for number in range(1, 5)
+    ]
+    order = ("number", "id")
+    windowed = apply_window_pagination(
+        Issue.objects.all(),
+        partition_by="periodical_id",
+        order_by=order,
+        offset=0,
+        limit=1,
+        with_total_count=True,
+        keyset_seek=_issue_seek((2, saved_pk(issues[1])), order),
+    )
+    served = {
+        row.title: (
+            getattr(row, WINDOW_ROW_NUMBER),
+            getattr(row, WINDOW_KEYSET_SEEK_COUNT),
+            getattr(row, WINDOW_TOTAL_COUNT),
+        )
+        for row in windowed
+    }
+    # The page row, and the partition's first row kept as its marker.
+    assert served == {"p3": (1, 2, 4), "p1": (0, 2, 4)}
 
 
 @pytest.mark.django_db
@@ -788,15 +932,18 @@ def test_lateral_uniform_keyset_seeks_by_row_value_in_branch(
     order: tuple[str, ...],
     operator: str,
 ) -> None:
-    """One seek direction: the branch compares the row value, the tight index condition."""
+    """One seek direction: the branch holds the leading bound and the row comparison.
+
+    A backend without tuple comparison gets the OR-expansion in its place.
+    """
     sql, params = _issue_lateral_sql(_issue_seek(order=order), order=order)
-    assert f'("library_issue"."number", "library_issue"."id") {operator} (%s, %s)' in sql
-    assert '"library_issue"."number" >=' not in sql
-    assert '"library_issue"."number" <=' not in sql
+    row_form = connection.features.supports_tuple_lookups
+    assert _one_direction_sql(operator, "%s", "%s", row_form=row_form) in sql
+    # The parents, then the number for the leading bound and each comparison, then the pk.
     assert params == [
         1,
         2,
-        3,
+        *[3] * (2 if row_form else 3),
         1,
     ]
 

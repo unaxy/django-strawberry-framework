@@ -25,6 +25,8 @@ newest-first mixed-direction shape) and ``PeriodicalType.issuesConnection``
   ordering values in the clear (AES-SIV authenticated-encrypted payload);
 - a cursor outlives a ``SECRET_KEY`` rotation that declares the old key in
   ``SECRET_KEY_FALLBACKS``, and dies with one that does not;
+- a stored value its field refuses (a Postgres ``NaN`` in a decimal column) keeps
+  its page, sync and async, and only a cursor holding it is refused;
 - cursors are permission-aware by construction: a staff-minted cursor
   replays for an anonymous viewer over only the rows that viewer can see;
 - the nested window itself is scoped by the target hook the plan applied, so a
@@ -73,6 +75,7 @@ import datetime
 import enum
 import uuid
 from collections.abc import Callable, Mapping
+from decimal import Decimal
 
 import pytest
 import strawberry
@@ -80,12 +83,12 @@ from apps.library import models
 from apps.library import schema as library_schema
 from apps.products.services import create_users
 from apps.scalars.models import ScalarSpecimen
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
-from django.db.models import F, Model, QuerySet, TextChoices
-from django.db.models.functions import Lower, Random
+from django.db.models import DecimalField, F, Model, QuerySet, TextChoices, Value
+from django.db.models.functions import Cast, Lower, Random
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -700,6 +703,93 @@ def test_root_keyset_order_by_mints_order_fingerprinted_cursors() -> None:
     assert "errors" in payload, payload
     assert "invalid cursor" in json_str(payload, "errors", 0, "message")
     assert json_at(payload, "data") is None, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("direction", ["ASC", "DESC"])
+def test_root_keyset_order_by_pages_through_a_tie_both_ways(direction: str) -> None:
+    """Every row of a tied ``orderBy:`` value is served once, forward and backward.
+
+    ``ASC`` runs with the pk tiebreaker, so both columns seek one way; ``DESC`` runs against it.
+    """
+    periodical = models.Periodical.objects.create(name="Tied")
+    titles = (
+        "Same",
+        "A",
+        "Same",
+        "Same",
+        "Z",
+        "Same",
+        "Same",
+    )
+    for number, title in enumerate(titles):
+        models.Issue.objects.create(periodical=periodical, number=number, title=title)
+    query = """
+    query ($first: Int, $after: String, $last: Int, $before: String) {
+      allLibraryIssuesConnection(
+        first: $first, after: $after, last: $last, before: $before
+        orderBy: [{ title: %s }]
+      ) {
+        pageInfo { hasNextPage hasPreviousPage startCursor endCursor }
+        edges { node { number } }
+      }
+    }
+    """
+    expected = (
+        [
+            1,
+            0,
+            2,
+            3,
+            5,
+            6,
+            4,
+        ]
+        if direction == "ASC"
+        else [
+            4,
+            0,
+            2,
+            3,
+            5,
+            6,
+            1,
+        ]
+    )
+
+    def walk(
+        size: str,
+        argument: str,
+        cursor: str,
+        more: str,
+    ) -> list[list[object]]:
+        pages: list[list[object]] = []
+        variables: dict[str, object] = {size: 2}
+        while True:
+            page = json_at(
+                _assert_graphql_success(query % direction, variables=variables),
+                "allLibraryIssuesConnection",
+            )
+            pages.append([json_at(e, "node", "number") for e in json_list(page, "edges")])
+            if not json_at(page, "pageInfo", more):
+                return pages
+            assert len(pages) < len(titles), "the walk does not advance"
+            variables[argument] = json_at(page, "pageInfo", cursor)
+
+    forward = walk("first", "after", "endCursor", "hasNextPage")
+    assert forward == [
+        expected[:2],
+        expected[2:4],
+        expected[4:6],
+        expected[6:],
+    ]
+    backward = walk("last", "before", "startCursor", "hasPreviousPage")
+    assert backward == [
+        expected[5:],
+        expected[3:5],
+        expected[1:3],
+        expected[:1],
+    ]
 
 
 @pytest.mark.django_db
@@ -3333,3 +3423,118 @@ async def test_async_one_relation_name_windowed_twice_keeps_each_windows_cursor_
     )
     assert _twin_names(*first) == [["s3", "s2"], ["c-a", "c-b"]]
     assert _twin_names(*second) == [["s1"], ["c-c"]]
+
+
+@pytest.mark.skipif(
+    connection.vendor != "sqlite",
+    reason="only SQLite keeps these numbers in an integer column",
+)
+@pytest.mark.django_db
+@pytest.mark.parametrize("factor", [1.5, 1e308], ids=["fraction", "infinity"])
+def test_a_number_its_integer_column_cannot_hold_keeps_its_page_and_its_cursor_is_refused(
+    factor: float,
+) -> None:
+    """A page over a ``4.5`` or an infinite issue number serves every row; that row's cursor is refused.
+
+    An expression update stores both in SQLite's integer column. A cursor for ``4`` would name another place.
+    """
+    periodical = models.Periodical.objects.create(name="Fractions")
+    for number in (1, 2, 3):
+        _ = models.Issue.objects.create(periodical=periodical, number=number, title=f"#{number}")
+    _ = models.Issue.objects.filter(number=3).update(number=F("number") * factor)
+    query = """
+    query ($after: String) {
+      allLibraryIssuesConnection(after: $after) { edges { cursor node { title } } }
+    }
+    """
+    data = _assert_graphql_success(query)
+    page = json_object(data, "allLibraryIssuesConnection")
+    assert _titles(page) == ["#3", "#2", "#1"]
+    refused = _post_graphql(query, variables={"after": json_str(page, "edges", 0, "cursor")})
+    assert [
+        json_at(error, "message") for error in json_list(response_json(refused), "errors")
+    ] == [
+        _INVALID_AFTER,
+    ]
+
+
+_NAN_PAGE_QUERY = (
+    "query ($after: String) { specimens(after: $after) { edges { node { label } } } }"
+)
+
+
+def _nan_specimen_schema(cursor_field: tuple[str, ...]) -> strawberry.Schema:
+    """A root ``specimens`` keyset connection over ``ScalarSpecimen`` ordered by ``cursor_field``."""
+    registry.clear()
+    specimen_type = make_django_type(
+        "NanSpecimenType",
+        ScalarSpecimen,
+        ("id", "label"),
+        meta_extra={"cursor_field": cursor_field},
+    )
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        specimens = DjangoConnectionField(specimen_type)
+
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+def _seed_nan_specimen() -> None:
+    """Prices 1, 2 and ``NaN``: a save refuses ``NaN``, an expression update stores it."""
+    stamp = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    for label, price in (("one", 1), ("nan", 0), ("two", 2)):
+        ScalarSpecimen.objects.create(
+            label=label,
+            price=Decimal(price),
+            occurred_on=stamp.date(),
+            occurred_at=stamp,
+            occurred_time=stamp.time(),
+            external_id=uuid.uuid4(),
+        )
+    decimal: DecimalField[Decimal, Decimal] = DecimalField(max_digits=20, decimal_places=4)
+    _ = ScalarSpecimen.objects.filter(label="nan").update(price=Cast(Value("NaN"), decimal))
+
+
+@pytest.mark.pg
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "post",
+    [
+        pytest.param(_post_holder, id="sync"),
+        pytest.param(async_to_sync(_post_async_holder), id="async"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("cursor_field", "labels"),
+    [(("price", "id"), ["one", "two", "nan"]), (("-price", "-id"), ["nan", "two", "one"])],
+    ids=["ascending", "descending"],
+)
+def test_a_stored_nan_keeps_its_page_and_only_its_own_cursor_is_refused(
+    cursor_field: tuple[str, ...],
+    labels: list[str],
+    post: Callable[..., JSONObject],
+) -> None:
+    """A page over a ``NaN`` price serves every row, no cursor selected; that row's cursor is refused.
+
+    PostgreSQL sorts ``NaN`` above every number and Django loads it, while
+    ``DecimalField.to_python`` refuses it.
+    """
+    _seed_nan_specimen()
+    schema = _nan_specimen_schema(cursor_field)
+    assert post(schema, _NAN_PAGE_QUERY) == {
+        "data": {"specimens": {"edges": [{"node": {"label": label}} for label in labels]}},
+    }
+    minted = post(schema, "{ specimens { edges { cursor } } }")
+    edges = json_list(minted, "data", "specimens", "edges")
+    cursors = {label: json_str(edge, "cursor") for label, edge in zip(labels, edges, strict=True)}
+    after_two = post(schema, _NAN_PAGE_QUERY, variables={"after": cursors["two"]})
+    assert after_two == {
+        "data": {"specimens": {"edges": [{"node": {"label": labels[2]}}]}},
+    }
+    refused = post(schema, _NAN_PAGE_QUERY, variables={"after": cursors["nan"]})
+    assert [json_at(error, "message") for error in json_list(refused, "errors")] == [
+        _INVALID_AFTER,
+    ]

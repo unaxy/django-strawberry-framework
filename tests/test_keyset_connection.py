@@ -77,6 +77,7 @@ from django_strawberry_framework.connection import (
     _resolve_keyset_connection,
     _WindowedConnectionRows,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.keyset import (
     CursorColumn,
     CursorState,
@@ -220,6 +221,32 @@ def test_keyset_connection_context_resolves_without_connection_opt_in() -> None:
     state = connection_type._dst_keyset_state
     assert state is not None
     assert state.cursor_field == ISSUE_ORDER
+
+
+@pytest.mark.parametrize(
+    ("entry", "refusal"),
+    [
+        pytest.param("nope", "does not resolve to a field on Periodical", id="unknown-name"),
+        pytest.param("issues", "must be a local concrete column", id="reverse-relation"),
+    ],
+)
+def test_a_connection_field_declared_before_finalization_words_a_bad_cursor_field(
+    entry: str,
+    refusal: str,
+) -> None:
+    """``DjangoConnectionField`` refuses the entry as finalization does, naming the type's key."""
+    early_type = make_django_type(
+        "EarlyPeriodicalNode",
+        Periodical,
+        ("id", "name"),
+        meta_extra={"cursor_field": (entry, "id")},
+    )
+    worded = rf"^EarlyPeriodicalNode\.Meta\.cursor_field entry '{entry}' {refusal}"
+    with pytest.raises(ConfigurationError, match=worded) as at_the_field:
+        _ = DjangoConnectionField(early_type)
+    with pytest.raises(ConfigurationError, match=worded) as at_finalization:
+        finalize_django_types()
+    assert str(at_the_field.value) == str(at_finalization.value)
 
 
 def test_declared_cursor_state_for_definition_resolves_the_declared_vocabulary() -> None:

@@ -10,15 +10,17 @@ The spec-030 ``## Keyset cursors`` contract: a ``DjangoType`` may declare::
 and every connection over that type switches from Strawberry's positional
 ``arrayconnection:N`` offset cursors to VALUE-ENCODED cursors: each edge's
 cursor carries the row's ordering-column values (plus the unique terminal
-tiebreak), so ``after:`` becomes a tuple-comparison seek (``WHERE`` on the
-ordering columns - a redundant leading bound plus an OR-expansion across
-the tuple, collapsing to ``(created_at, id) > (%s, %s)`` only when every
-column seeks the same direction) instead of a row-number offset -
-insert-safe and delete-safe (no cursor drift), and an index seek instead of
-numbering-and-discarding ``offset`` rows per page where the fetch strategy
-controls the SQL shape (``optimizer/lateral_fetch.py``).
+tiebreak), so ``after:`` seeks past those values instead of skipping a
+number of rows. That is insert-safe and delete-safe (no cursor drift). The
+seek is a ``WHERE`` on the ordering columns: a redundant bound on the leading
+one, plus one row comparison when every column seeks the same direction, or an
+OR-expansion when directions differ or the backend calls for it
+(``KeysetSeek.q``). On a root page, a per-parent page and a nested window
+without a count it narrows the rows read, so a matching index can start near
+the cursor; a counted window still reads the whole partition
+(``optimizer/plans.py::apply_window_pagination``).
 
-Contract highlights (each enforced in this module or at finalization):
+Contract highlights:
 
 - **Opt-in, never a migration.** ``cursor_field`` unset serves the
   default offset cursors. A ``cursor_field`` connection REJECTS
@@ -36,24 +38,23 @@ Contract highlights (each enforced in this module or at finalization):
   never pinned.
 - **Deterministic ciphertext.** AES-SIV is deterministic and misuse-resistant:
   identical values under the same order and active key mint identical opaque
-  bytes across fetch paths. It reveals equality between matching cursor positions
-  while keeping the ordering values confidential.
+  bytes across fetch paths. It reveals equality between matching cursor positions,
+  and a cursor's length follows the length of its values' text; the ordering
+  values themselves stay confidential.
 - **One canonical codec.** The windowed strategy, the lateral strategy, the
   per-parent fallback pipeline, and root connections all mint and decode
   through THIS module, so a cursor minted by any path replays on every
   other (the cross-strategy byte-parity invariant).
-- **One seek direction rule.** ``KeysetSeek.q`` renders the seek as portable
-  ORM ``Q`` for the windowed body and the per-parent and root slicers; the
-  lateral branch carries a uniform-direction seek as the equivalent row-value
-  comparison (``optimizer/lateral_fetch.py::_row_value_seek``). Both read
-  ``keyset_seek_greater``, so they cannot disagree on which side of a cursor
-  they select.
+- **One seek.** ``KeysetSeek.q`` renders the seek as ORM ``Q`` for every
+  consumer: the root and per-parent slicers, the windowed body, and the lateral
+  branch, which carries that body's ``WHERE``. They cannot disagree on which
+  side of a cursor they select.
 - **Order fingerprint.** The encrypted payload embeds the effective order the
   cursor was minted under; decode rejects replay under a different order
-  (a root ``orderBy:`` change between pages) rather than seeking against
+  (an ``orderBy:`` change between pages) rather than seeking against
   the wrong columns. One derivation (``optimizer/plans.py::effective_cursor_state``)
-  turns a page's effective order - the declared ``cursor_field``, a root
-  ``orderBy:``, or the order a target ``get_queryset`` / manager imposed -
+  turns a page's effective order - the declared ``cursor_field``, a root or
+  nested ``orderBy:``, or the order a target ``get_queryset`` / manager imposed -
   into its columns and fingerprint for the root slicer, the per-parent
   pipeline and the plan-time nested window alike. A ``.reverse()``'d queryset
   is first materialized as the reverse of its forward total order under the
@@ -82,6 +83,7 @@ Contract highlights (each enforced in this module or at finalization):
 from __future__ import annotations
 
 import base64
+import json
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from types import SimpleNamespace
@@ -91,6 +93,7 @@ from django.conf import settings
 from django.core import signing
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import models
+from django.db.models.fields.tuple_lookups import Tuple, TupleGreaterThan, TupleLessThan
 from django.utils.crypto import salted_hmac
 from django.utils.encoding import force_bytes
 from graphql import GraphQLError
@@ -106,6 +109,8 @@ from .utils.typing import object_result
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.ciphers.aead import AESSIV
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
 
     from .types.definition import DjangoTypeDefinition
     from .utils.typing import ConcreteField, EitherInfo
@@ -118,6 +123,10 @@ KEYSET_CURSOR_PREFIX = "dstcursor"
 #: Domain separation for the AES-SIV key and associated data.
 _CURSOR_ENCRYPTION_SALT = "django_strawberry_framework.keyset_cursor"
 _CURSOR_ENCRYPTION_CONTEXT = b"django-strawberry-framework keyset cursor v1"
+#: Writes the compact JSON ``signing.JSONSerializer`` writes, and that serializer reads
+#: it back. Kept because ``JSONSerializer.dumps`` builds an encoder on every call and a
+#: page mints one cursor per row.
+_CURSOR_JSON = json.JSONEncoder(separators=(",", ":"))
 #: The one malformed / tampered / mismatched keyset-cursor rejection.
 _INVALID_CURSOR = "contains an invalid cursor for this connection."
 _CRYPTOGRAPHY_INSTALL_HINT = (
@@ -127,13 +136,35 @@ _CRYPTOGRAPHY_INSTALL_HINT = (
 )
 
 
+class _RowGreaterThan(TupleGreaterThan):
+    """``(a, b) > (x, y)`` from ``django.db.models.fields.tuple_lookups``; the OR form on MySQL.
+
+    MySQL runs the row comparison but serves only the OR form as an index range, so
+    it compiles Django's own fallback, and MariaDB with it. Every other backend
+    compiles what Django chooses for it.
+    """
+
+    def as_mysql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
+        """Compile the OR form; Django names MariaDB ``mysql`` too."""
+        return self.get_fallback_sql(compiler, connection)
+
+
+class _RowLessThan(TupleLessThan):
+    """``(a, b) < (x, y)``, the descending twin of ``_RowGreaterThan``."""
+
+    def as_mysql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
+        """Compile the OR form, as ``_RowGreaterThan.as_mysql`` does."""
+        return self.get_fallback_sql(compiler, connection)
+
+
 @dataclass(frozen=True)
 class CursorColumn:
     """One resolved ordering column of a keyset cursor.
 
-    ``name`` / ``descending`` are the parse of the Django ``order_by`` string
-    the column came from (``"-created_at"``);
-    ``field`` is the resolved model field (serialization + seek lookups);
+    ``name`` / ``descending`` are the parse of the order entry the column came
+    from (``"-created_at"``), and all the seek reads of it;
+    ``field`` is the model field whose codec writes and reads the cursor value
+    (for a ``GeneratedField``, the column it computes);
     ``value_source`` is the attribute the mint reads the value from - the
     field's ``attname`` for a local column, or the annotation alias for a
     related effective-order column.
@@ -157,12 +188,11 @@ class KeysetSeek:
     """One fully-resolved seek: columns + decoded cursor + direction.
 
     The value the plan-time walker threads to the fetch strategies
-    (``NestedConnectionRequest.keyset_seek`` -> ``apply_window_pagination``
-    / ``build_lateral_sql``) and the resolve-time slicer builds for the
-    root / per-parent paths - one carrier for every consumer's seek
-    predicate. ``flip=False`` is
-    the ``after:`` seek (rows past the cursor under the effective order);
-    ``flip=True`` the ``before:`` seek.
+    (``NestedConnectionRequest.keyset_seek`` -> ``apply_window_pagination``,
+    whose ``WHERE`` a lateral branch carries) and the resolve-time slicer
+    builds for the root / per-parent paths - one carrier for every consumer's
+    seek predicate. ``flip=False`` is the ``after:`` seek (rows past the cursor
+    under the effective order); ``flip=True`` the ``before:`` seek.
     """
 
     columns: tuple[CursorColumn, ...]
@@ -174,31 +204,37 @@ class KeysetSeek:
 
         ``flip=False`` selects rows after the cursor under the effective order
         (the ``after:`` seek); ``flip=True`` selects rows before it (the
-        ``before:`` seek) by inverting every per-column comparison. Because the
-        terminal column is unique, "strictly past" excludes the cursor row
-        itself in both directions.
+        ``before:`` seek) by inverting every per-column comparison. The
+        comparisons are strict, so the cursor row itself is out in both
+        directions; the terminal column is unique, so no other row ties with
+        the cursor and is skipped with it.
 
-        Shape: the per-column OR-expansion
-        ``a CMP v_a  OR  (a = v_a AND b CMP v_b)  OR  ...`` - the portable form
-        that survives mixed ASC/DESC directions where SQL row-value comparison
-        cannot - ANDed with the REDUNDANT LEADING BOUND ``a CMP= v_a``. The
-        leading bound adds a range condition that a matching index can use to
-        seek to the cursor position. Columns are non-nullable by contract, so
-        the predicate needs no ``isnull`` arms. Per-column directions come from
-        ``keyset_seek_greater``.
+        Shape: the REDUNDANT LEADING BOUND ``a CMP= v_a`` ANDed with one of two
+        forms that select the same rows. When every column seeks one way, the
+        row comparison ``(a, b) CMP (v_a, v_b)``, which Postgres serves as one
+        index condition. When directions differ, which no single row comparison
+        covers, the OR-expansion
+        ``a CMP v_a  OR  (a = v_a AND b CMP v_b)  OR  ...``, where the bound is
+        the range condition a matching index can use. The backend is known only
+        when the query compiles: MySQL, MariaDB and any backend without tuple
+        comparison (``supports_tuple_lookups``) then get the OR-expansion for
+        one direction too. Columns are non-nullable by contract, so the
+        predicate needs no ``isnull`` arms.
         """
-        greater = [
-            keyset_seek_greater(descending=column.descending, flip=self.flip)
-            for column in self.columns
-        ]
+        greater = [column.descending == self.flip for column in self.columns]
         values = self.cursor.values
+        lead = greater[0]
+        bound = models.Q(**{f"{self.columns[0].name}__{'gte' if lead else 'lte'}": values[0]})
+        if all(up is lead for up in greater):
+            past = _RowGreaterThan if lead else _RowLessThan
+            row = Tuple(*(models.F(column.name) for column in self.columns))
+            return bound & models.Q(past(row, values))
         seek = models.Q()
         equal_prefix = models.Q()
         for column, value, up in zip(self.columns, values, greater, strict=True):
             seek |= equal_prefix & models.Q(**{f"{column.name}__{'gt' if up else 'lt'}": value})
             equal_prefix &= models.Q(**{column.name: value})
-        bound_op = "gte" if greater[0] else "lte"
-        return models.Q(**{f"{self.columns[0].name}__{bound_op}": values[0]}) & seek
+        return bound & seek
 
 
 def order_fingerprint(order_refs: tuple[str, ...]) -> str:
@@ -268,15 +304,14 @@ def cursor_columns_for(
 ) -> tuple[CursorColumn, ...]:
     """Resolve validated ``cursor_field`` entries into ``CursorColumn`` specs.
 
-    Assumes ``validate_cursor_field_columns`` passed at finalization. A
-    ``GeneratedField`` entry's ``field`` is the column it computes
+    Assumes ``validate_cursor_field_columns`` passed: a connection class is
+    generated only after that check, and the nested planner runs on a finalized
+    type. A ``GeneratedField`` entry's ``field`` is the column it computes
     (``utils/relations.py::generated_column``), whose codec is the output's.
     Each name resolves through ``utils/relations.py::_resolve_segment_field``, which
-    owns the ``pk`` alias and the ``FieldDoesNotExist`` vocabulary, so a
-    resolution failure here (a model change after finalize) surfaces as the
-    loud ``FieldDoesNotExist`` it is. Finalization refused every entry naming a
-    reverse relation (its ``ForeignObjectRel``), so the ``require`` raises
-    ``TypeError`` only when the model changed after finalize.
+    owns the ``pk`` alias. Only a model changed after the check can raise here:
+    ``FieldDoesNotExist`` for a name that resolves to nothing, ``TypeError`` from
+    the ``require`` for a reverse relation.
     """
     columns: list[CursorColumn] = []
     for order_ref in order_refs:
@@ -299,7 +334,7 @@ class CursorState:
     """The cursor vocabulary of one connection order over a ``Meta.cursor_field`` type.
 
     The declared one comes from ``declared_cursor_state_for_definition`` (the
-    connection default); any other effective order of a page (a root
+    connection default); any other effective order of a page (an
     ``orderBy:``, a target ``get_queryset`` / manager order) derives its own
     through ``optimizer/plans.py::effective_cursor_state``. ``definition`` is
     the declaring definition; ``cursor_field`` the order refs the vocabulary
@@ -349,17 +384,19 @@ def validate_cursor_field_columns(
     model: type[models.Model],
     cursor_field: tuple[str, ...],
 ) -> None:
-    """Finalization-time column validation for a declared ``Meta.cursor_field``.
+    """Validate a declared ``Meta.cursor_field`` against the model's columns.
 
+    Runs when a connection class over the type is generated, which a
+    ``DjangoConnectionField`` can do before finalization, and at finalization.
     Enforces the column contract (module docstring): every entry resolves
     to a distinct local concrete non-nullable column (a relation only if it
     is a primary key on the model or an ancestor, named by its attname or, for
     the model's own key, ``pk``), and the terminal entry
     is a unique total-order anchor (the pk or a ``unique=True`` column) - the
-    BACKLOG contract requires the tiebreak DECLARED, not silently appended,
-    so the declared order IS the connection order with no hidden tail. Whether
-    an entry's field anchors a cursor at all is ``admitted_cursor_column``'s rule;
-    this site words each refusal for the type's author.
+    tiebreak is DECLARED, never appended, so the declared order IS the connection
+    order with no hidden tail. Whether an entry's field anchors a cursor at all is
+    ``admitted_cursor_column``'s rule; this site words each refusal for the type's
+    author.
     Raises ``ConfigurationError`` naming the offending entry.
     """
     lead = f"{type_name}.Meta.cursor_field"
@@ -509,8 +546,9 @@ def _cursor_aessiv(secret_key: object) -> AESSIV:
     """Build and cache the authenticated-encryption primitive for one configured secret.
 
     The private caller supplies only ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``.
-    Keeping every configured rotation key avoids an eviction/re-derivation loop
-    when a deployment temporarily carries more than three fallbacks.
+    The cache is unbounded, so every configured key stays derived however many
+    fallbacks a deployment carries; one smaller than that list could derive the
+    keys again on each pass over it.
     """
     aessiv, _invalid_tag = _cursor_crypto_types()
     digest = salted_hmac(
@@ -524,7 +562,7 @@ def _cursor_aessiv(secret_key: object) -> AESSIV:
 
 def _encrypt_cursor_payload(payload: dict[str, str | list[str]]) -> str:
     """Serialize and authenticated-encrypt one cursor payload."""
-    serialized = signing.JSONSerializer().dumps(payload)
+    serialized = _CURSOR_JSON.encode(payload).encode("ascii")
     encrypted = _cursor_aessiv(read_attr(settings, "SECRET_KEY")).encrypt(
         serialized,
         [_CURSOR_ENCRYPTION_CONTEXT],
@@ -566,6 +604,14 @@ def encode_keyset_cursor(
 ) -> str:
     """Mint the opaque encrypted cursor for ``row`` under the given effective order.
 
+    A value the row holds as text passes through ``Field.to_python`` before it is
+    serialized: a database can spell a value otherwise than its field does, and
+    decode accepts only the text the field itself writes. Any other value, and
+    text ``to_python`` refuses (an IPv6 network Postgres keeps in an address
+    column), is serialized as the row holds it, so its page is served; decode
+    refuses a cursor whose text the field does not write back (a Postgres ``NaN``
+    in a decimal column).
+
     Payload shape: ``{"o": <order fingerprint>, "v": [<field-serialized
     values, one per column>]}``, authenticated-encrypted with the project key
     (module docstring), then base64-wrapped under ``KEYSET_CURSOR_PREFIX``
@@ -588,6 +634,15 @@ def encode_keyset_cursor(
                 "require non-nullable ordering columns; a NULL value was read "
                 f"from {column.value_source!r}.",
             )
+        # Text alone, as decode reads it: ``to_python`` would turn a ``1.5`` SQLite keeps
+        # in an integer column into ``1``, a cursor for another place in the order.
+        if isinstance(value, str):
+            text = value
+            try:
+                value = object_result(column.field.to_python, text)
+            except (TypeError, ValidationError, ValueError):
+                # Text the field refuses keeps its page; decode refuses only a cursor holding it.
+                value = text
         values.append(serialize_cursor_value(column.field, value))
     encrypted = _encrypt_cursor_payload({"o": fingerprint, "v": values})
     return to_base64(KEYSET_CURSOR_PREFIX, encrypted)
@@ -633,14 +688,3 @@ def decode_keyset_cursor(
             for column, raw in zip(columns, raw_list, strict=True)
         ),
     )
-
-
-def keyset_seek_greater(*, descending: bool, flip: bool) -> bool:
-    """Whether a seek comparison on one column points 'greater' in the total order.
-
-    The single direction rule the seek renders from: an ascending
-    column seeks greater values going forward (``flip=False``, the
-    ``after:`` seek); a descending column flips it; a ``before:`` seek
-    (``flip=True``) inverts again. ``KeysetSeek.q`` reads it per column.
-    """
-    return descending if flip else not descending

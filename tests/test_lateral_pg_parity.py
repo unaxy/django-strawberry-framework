@@ -9,7 +9,8 @@ EXPLAIN and executor-thread connection handles have no GraphQL representation.
 import datetime
 import threading
 import uuid
-from typing import Protocol, TypeVar, runtime_checkable
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Protocol, TypeVar, runtime_checkable
 
 import pytest
 from apps.library.models import Issue, Periodical
@@ -44,6 +45,9 @@ from tests._idioms import (
     saved_pk,
 )
 from tests._lateral_data import _seed_periodicals
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 pytestmark = [
     pytest.mark.pg,
@@ -205,6 +209,38 @@ def test_keyset_json_seek_uses_field_adapter_on_postgres(
     assert all(isinstance(row.payload, dict) for row in window)
 
 
+@contextmanager
+def _seek_index(columns: str) -> "Generator[None]":
+    """An index on ``library_issue (columns)``, with sequential scans off so a small table uses it."""
+    with db_connection.cursor() as cursor:
+        cursor.execute(f"CREATE INDEX keyset_seek_pin_idx ON library_issue ({columns})")
+        cursor.execute("SET enable_seqscan = off")
+        try:
+            yield
+        finally:
+            cursor.execute("SET enable_seqscan = on")
+            cursor.execute("DROP INDEX keyset_seek_pin_idx")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_keyset_page_seek_is_an_index_seek() -> None:
+    """EXPLAIN pin: a page's one-direction seek is an index condition as a whole.
+
+    The leading bound alone would leave every tie of the leading value to a filter.
+    """
+    issues = _seed_periodicals()
+    order = ("number", "id")
+    seek = KeysetSeek(
+        columns=cursor_columns_for(Issue, order),
+        cursor=KeysetCursor(values=(2, saved_pk(issues[1]))),
+    )
+    with _seek_index("number, id"):
+        explain_plan = Issue.objects.filter(seek.q()).order_by(*order)[:3].explain()
+    assert "keyset_seek_pin_idx" in explain_plan
+    assert "Index Cond: ((number >= 2) AND (ROW(number, id) > ROW(2, " in explain_plan
+    assert "Filter:" not in explain_plan
+
+
 @pytest.mark.django_db(transaction=True)
 def test_keyset_lateral_seek_is_an_index_seek() -> None:
     """EXPLAIN pin: with the composite index present, the count-free lateral branch seeks it.
@@ -263,20 +299,12 @@ def test_keyset_lateral_seek_is_an_index_seek() -> None:
         using=db_connection.alias,
         parent_cast=spec.parent_link_field.db_type(db_connection),
     )
-    with db_connection.cursor() as cursor:
-        cursor.execute(
-            "CREATE INDEX keyset_seek_pin_idx ON library_issue (periodical_id, number, id)",
-        )
-        cursor.execute("SET enable_seqscan = off")
-        try:
-            # basedpyright: django-stubs admits a closed set of Python scalars as ``execute``
-            # params; build_lateral_sql returns the backend-prepared values as ``list[object]``,
-            # which the driver binds
-            cursor.execute(f"EXPLAIN {sql}", params)  # pyright: ignore[reportArgumentType]
-            explain_plan = " ".join(first_column_texts(cursor))
-        finally:
-            cursor.execute("SET enable_seqscan = on")
-            cursor.execute("DROP INDEX keyset_seek_pin_idx")
+    with _seek_index("periodical_id, number, id"), db_connection.cursor() as cursor:
+        # basedpyright: django-stubs admits a closed set of Python scalars as ``execute``
+        # params; build_lateral_sql returns the backend-prepared values as ``list[object]``,
+        # which the driver binds
+        cursor.execute(f"EXPLAIN {sql}", params)  # pyright: ignore[reportArgumentType]
+        explain_plan = " ".join(first_column_texts(cursor))
     assert "keyset_seek_pin_idx" in explain_plan
     # The tight row-value seek, not a lead-column bound with the tie arms filtered after.
     assert "Index Cond: ((periodical_id = " in explain_plan
