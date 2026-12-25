@@ -95,6 +95,11 @@ def _synthesized_field() -> StrawberryField:
     return strawberry.field(lambda: None)
 
 
+def _consumer_method(_self: object) -> str:
+    """A plain consumer method a synthesized connection must not overwrite."""
+    return "consumer-method"
+
+
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
@@ -144,6 +149,32 @@ def test_generated_name_collision_raises() -> None:
         Category,
         ("id", "name", "items"),
         namespace_extra={"__annotations__": {"items_connection": str}},
+    )
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        finalize_django_types()
+    message = str(excinfo.value)
+    assert "'items_connection'" in message
+    assert 'relation_shapes = {"items": "list"}' in message
+
+
+@pytest.mark.parametrize(
+    "attribute",
+    ["consumer-value", _consumer_method],
+)
+def test_generated_name_plain_attribute_collision_raises(attribute: object) -> None:
+    """A plain consumer attribute named ``<field>_connection`` is not overwritten.
+
+    Synthesis attaches the generated field under that name; a method or plain
+    value the consumer declared there would be silently replaced without a
+    refusal naming the collision.
+    """
+    _make_type("ItemType", Item, ("id", "name", "category"))
+    _make_type(
+        "CategoryType",
+        Category,
+        ("id", "name", "items"),
+        namespace_extra={"items_connection": attribute},
     )
 
     with pytest.raises(ConfigurationError) as excinfo:

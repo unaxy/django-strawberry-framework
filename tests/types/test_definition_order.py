@@ -25,7 +25,7 @@ import importlib
 import sys
 import types
 import uuid
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, ClassVar, get_args
 
 import pytest
 import strawberry
@@ -1029,7 +1029,158 @@ def test_empty_field_surface_raises() -> None:
     assert "no GraphQL fields" in message
 
 
-# Annotation-only scalar overrides and converter bypass.
+def test_child_type_inherits_parent_field_surface() -> None:
+    """A child with ``Meta.fields = ()`` publishes its concrete parent's consumer field.
+
+    The parent is a registered ``DjangoType`` the same finalize decorates first, so
+    Strawberry's dataclass inheritance carries ``extra`` onto the child even though
+    the child selects no model field of its own.
+    """
+
+    class InheritedSurface(models.Model):
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
+
+        class Meta:
+            managed = False
+            app_label = "test_field_surface"
+
+    class InheritedParentType(DjangoType):
+        def _extra(self) -> int:
+            return 7
+
+        extra: int = strawberry.field(resolver=_extra)
+
+        class Meta:
+            model = InheritedSurface
+            fields = ()
+            primary = True
+
+    child_meta = type("Meta", (), {"model": InheritedSurface, "fields": ()})
+    InheritedChildType = type(
+        "InheritedChildType",
+        (InheritedParentType,),
+        {"Meta": child_meta, "__module__": __name__},
+    )
+
+    finalize_django_types()
+
+    child_fields = {
+        field.python_name
+        for field in get_object_definition(InheritedChildType, strict=True).fields
+    }
+    assert child_fields == {"extra"}
+
+
+def test_classvar_only_field_surface_raises() -> None:
+    """A ``ClassVar`` annotation is not a GraphQL field, so the surface is empty.
+
+    Strawberry excludes ``ClassVar`` annotations from the type's fields; counting
+    one would let finalize mark a zero-field type finalized and defer to
+    Strawberry's generic schema-build error.
+    """
+
+    class ClassVarSurface(models.Model):
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
+
+        class Meta:
+            managed = False
+            app_label = "test_field_surface"
+
+    class ClassVarSurfaceType(DjangoType):
+        helper: ClassVar[int] = 3
+
+        class Meta:
+            model = ClassVarSurface
+            fields = ()
+
+    assert registry.get(ClassVarSurface) is ClassVarSurfaceType
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert "ClassVarSurfaceType" in str(exc.value)
+    assert "no GraphQL fields" in str(exc.value)
+
+
+def test_string_classvar_only_field_surface_raises() -> None:
+    """The string spelling of ``ClassVar`` (a PEP 563 module) is not a field either."""
+
+    class StringClassVarSurface(models.Model):
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
+
+        class Meta:
+            managed = False
+            app_label = "test_field_surface"
+
+    meta = type("Meta", (), {"model": StringClassVarSurface, "fields": ()})
+    _ = type(
+        "StringClassVarSurfaceType",
+        (DjangoType,),
+        {"__annotations__": {"helper": "ClassVar[int]"}, "helper": 3, "Meta": meta},
+    )
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    assert "StringClassVarSurfaceType" in str(exc.value)
+    assert "no GraphQL fields" in str(exc.value)
+
+
+def test_parent_field_connection_name_collision_raises() -> None:
+    """A synthesized connection may not reuse a name its concrete parent publishes.
+
+    The parent selects a column named ``items_connection``; the child selects the
+    ``items`` relation a connection is synthesized for, and the generated name
+    would shadow the parent field the child inherits.
+    """
+
+    class CollideTarget(models.Model):
+        name: "models.CharField[str | int, str]" = models.CharField(max_length=10)
+
+        class Meta:
+            managed = False
+            app_label = "test_field_surface"
+
+    class CollideSource(models.Model):
+        items_connection: "models.CharField[str | int, str]" = models.CharField(max_length=10)
+        items: "models.ManyToManyField[CollideTarget, models.Model]" = models.ManyToManyField(
+            CollideTarget,
+        )
+
+        class Meta:
+            managed = False
+            app_label = "test_field_surface"
+
+    class CollideTargetType(DjangoType):
+        class Meta:
+            model = CollideTarget
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+    class CollideParentType(DjangoType):
+        class Meta:
+            model = CollideSource
+            fields = ("items_connection",)
+            primary = True
+            interfaces = (relay.Node,)
+
+    assert registry.get(CollideTarget) is CollideTargetType
+
+    child_meta = type(
+        "Meta",
+        (),
+        {"model": CollideSource, "fields": ("items",), "interfaces": (relay.Node,)},
+    )
+    CollideChildType = type(
+        "CollideChildType",
+        (CollideParentType,),
+        {"Meta": child_meta, "__module__": __name__},
+    )
+    assert registry.get_definition(CollideChildType) is not None
+
+    with pytest.raises(ConfigurationError) as exc:
+        finalize_django_types()
+    message = str(exc.value)
+    assert "'items_connection'" in message
+    assert 'relation_shapes = {"items": "list"}' in message
 
 
 def test_annotation_only_scalar_field_override_wins_over_synthesized() -> None:

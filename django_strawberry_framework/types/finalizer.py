@@ -11,9 +11,8 @@ decoration touches a consumer-facing class:
   target model) or ``resolved`` (target registered; rewrite the
   synthesized annotation via ``resolved_relation_annotation``).
   Any unresolved targets raise ``ConfigurationError`` BEFORE any class
-  object is mutated, so a finalize() that detects a config error leaves
-  every collected class intact for a re-call. The primary-ambiguity audit
-  via ``_audit_primary_ambiguity`` runs at the top of Phase 1.
+  object is mutated, leaving every class intact for a re-call; the
+  primary-ambiguity audit runs at the top of Phase 1.
 - Phase 2: ``_attach_generated_resolvers`` installs the framework's auto
   relation and file-column resolvers across every not-yet-finalized type.
 - Phase 2.5: ``apply_interfaces`` injects ``Meta.interfaces`` entries into
@@ -23,10 +22,8 @@ decoration touches a consumer-facing class:
   interface expects. ``_synthesize_relation_connections`` then attaches the
   ``<field>_connection`` siblings for eligible many-side relations per
   ``Meta.relation_shapes`` (spec-032 Decision 6). Phase 2.5 binds write declarations
-  and then binds filtersets and ordersets. Each sidecar family binds every
-  owner, decorated or not, before expanding its sets. It audits the expanded sets, checks
-  for orphan helper references, and publishes generated input classes before
-  the field-surface audit and Strawberry decoration.
+  and then binds filtersets and ordersets (each family binds every owner,
+  decorated or not, audits expanded sets, checks orphans, publishes inputs).
 - Phase 3: ``strawberry.type(cls, name=..., description=...)`` decorates
   each type, puts the root refetch route ahead of its ``is_type_of``
   (``route_is_type_of``) and sets ``definition.finalized = True``.
@@ -42,7 +39,7 @@ from __future__ import annotations
 
 from dataclasses import MISSING, dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, ClassVar, ForwardRef, Generic, TypeVar, get_origin
 
 import strawberry
 from strawberry import relay
@@ -74,7 +71,7 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import object_result
 
-from .base import DEFAULT_RELATION_SHAPE, has_guards, inherited_field
+from .base import DEFAULT_RELATION_SHAPE, _own_annotations, has_guards, inherited_field
 from .converters import resolved_relation_annotation
 from .definition import DjangoTypeDefinition, _off_pk_id_attr
 from .relations import PendingRelationAnnotation
@@ -148,13 +145,9 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     True...``) is the actionable guidance the audit's tests pin
     (spec-018-meta_primary-0_0_6.md #"with the fix sentence").
 
-    Runs exactly once per build, inside ``finalize_django_types()`` after the
-    ``registry.is_finalized()`` short-circuit and before pending-relation
-    resolution. The pre-resolution placement is what makes Phase 1
-    failure-atomic - an ambiguity raise leaves every collected class intact,
-    its pending sentinels included, for a re-call. The underlying
-    ``registry.models_with_multiple_types()`` generator is materialized once
-    per build in ``finalize_django_types`` and passed to both audits.
+    Runs once per build at the top of Phase 1 (the pre-resolution placement
+    that makes Phase 1 failure-atomic); the multi-type-model tuple is
+    materialized once in ``finalize_django_types`` and passed to both audits.
     """
     offenders: list[tuple[type[models.Model], tuple[type[DjangoType], ...]]] = [
         (model, registry.types_for(model))
@@ -175,28 +168,57 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     )
 
 
-def _field_surface_names(type_cls: type[DjangoType]) -> frozenset[str]:
+def _is_classvar_annotation(annotation: object) -> bool:
+    """Whether an annotation is a ``ClassVar`` (never a Strawberry field)."""
+    if isinstance(annotation, (str, ForwardRef)):
+        text = (
+            annotation.strip()
+            if isinstance(annotation, str)
+            else annotation.__forward_arg__.strip()
+        )
+        text = text.removeprefix("typing.")
+        if text.startswith("Annotated["):
+            text = text[len("Annotated[") :].lstrip()
+        text = text.removeprefix("typing.")
+        return text == "ClassVar" or text.startswith(("ClassVar[", "ClassVar,"))
+    return annotation is ClassVar or get_origin(annotation) is ClassVar
+
+
+def _field_surface_names(type_cls: type[object]) -> frozenset[str]:
     """Return the Python names of the settled pre-decoration field surface.
 
-    Finalization changes the surface before ``strawberry.type`` freezes it:
-    Relay suppresses the selected model primary-key annotation, connection-only
-    relation synthesis removes the list annotation/resolver, and interface base
-    injection contributes inherited Strawberry fields. Model selection metadata
-    therefore cannot answer which fields are actually present.
+    Finalization changes the surface before ``strawberry.type`` freezes it
+    (Relay pk suppression, connection list removal, interface injection), so
+    model selection metadata cannot answer which fields are actually present.
 
-    Build the surface from the same three sources Strawberry will collect:
-    inherited decorated-base fields, current annotations, and assigned
-    ``StrawberryField`` objects. Only Python names are read here: the GraphQL
-    name a field publishes is the executing schema's ``NameConverter``'s answer,
-    and no schema exists at finalization, so a wire-name collision is refused at
-    schema build (``schema.py::_refuse_field_name_collisions``).
+    Build the surface from the same sources Strawberry will collect: inherited
+    decorated-base fields, the surface of a registered base this finalize has
+    not decorated yet (Phase 3 decorates it first), current non-``ClassVar``
+    annotations, and assigned ``StrawberryField`` objects. Only Python names
+    are read here: the GraphQL name a field publishes is the executing schema's
+    ``NameConverter``'s answer, and no schema exists at finalization, so a
+    wire-name collision is refused at schema build
+    (``schema.py::_refuse_field_name_collisions``).
     """
     names: set[str] = set()
     for base in type_cls.__mro__[1:]:
-        definition = get_object_definition(base)
+        # Own-namespace only: an undecorated base inheriting a decorated
+        # interface would otherwise read as decorated with the interface's
+        # definition (inherited ``__strawberry_definition__`` attribute).
+        definition = (
+            get_object_definition(base)
+            if "__strawberry_definition__" in class_namespace(base)
+            else None
+        )
         if definition is not None:
             names.update(field.python_name for field in definition.fields)
-    names.update(type_cls.__annotations__)
+        elif registry.get_definition(base) is not None:
+            names.update(_field_surface_names(base))
+    names.update(
+        name
+        for name, annotation in _own_annotations(type_cls).items()
+        if not _is_classvar_annotation(annotation)
+    )
     names.update(
         name
         for name, value in class_namespace(type_cls).items()
@@ -214,11 +236,6 @@ def _audit_field_surface(type_cls: type[DjangoType], definition: DjangoTypeDefin
     no DjangoType context. ``_field_surface_names`` owns the settled
     pre-decoration surface: inherited interface fields, current annotations, and
     consumer-assigned ``StrawberryField``s.
-
-    Two distinct fields publishing one GraphQL name is not decided here: the
-    name is the executing schema's ``NameConverter``'s, so one definition can
-    collide under one schema's config and not under another's, and
-    ``schema.py::_refuse_field_name_collisions`` refuses it per schema.
     """
     if not _field_surface_names(type_cls):
         raise ConfigurationError(
@@ -308,15 +325,11 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     routes through ``registry.get(model)`` (the primary), so a primary that
     cannot decode it would reject IDs a secondary emitted.
 
-    Iterates the same pre-materialized multi-type-model list the Phase-1
-    ``_audit_primary_ambiguity`` audit consumed:
-    a single-type model trivially satisfies the invariant (its lone type both
-    emits and decodes) and has no declared primary. For multi-type models the
-    Phase-1 ``_audit_primary_ambiguity`` has already guaranteed a primary exists,
-    so ``primary_for(model)`` is safe. Offenders are sorted by ``model.__name__``
-    for a deterministic message. Sharing the materialized list (computed once in
-    ``finalize_django_types``) is what keeps ``models_with_multiple_types()``
-    invoked exactly once per build across both audits.
+    Iterates the pre-materialized multi-type-model list shared with the
+    Phase-1 audit: single-type models trivially satisfy the invariant, and
+    multi-type models already have a primary (Phase 1), so ``primary_for`` is
+    safe. Offenders sorted by ``model.__name__``; sharing the tuple keeps
+    ``models_with_multiple_types()`` invoked once per build across both audits.
 
     Runs in Phase 2.5 AFTER every Relay type's ``effective_globalid_strategy`` is
     recorded and BEFORE Phase 3, so a raise leaves every type ``finalized = False``
@@ -387,23 +400,15 @@ def _warn_model_label_secondary_collapse(
 ) -> None:
     """Warn when a secondary type's model-label GlobalIDs collapse onto the primary.
 
-    A model-label payload (``app_label.model:pk``) always decodes through
-    ``registry.get(model)`` - the primary - so any registered type OTHER than the
-    primary that also emits model-label IDs (the ``model`` default or
-    ``type+model``) has its ``GlobalID``s route to, and refetch AS, the primary
-    type: ``node(id:)`` / ``nodes(ids:)`` return the primary, and the secondary's
-    distinct identity and ``get_queryset`` visibility scope silently collapse into
-    the primary's. This is legal (spec-031 Decision 8: a model-anchored ID cannot
-    distinguish secondaries by design), but it is the most likely accidental
-    config under the ``model`` default - a multi-type model under the ``type``
-    strategy gives each type a distinct, correctly-routed ``GlobalID``.
+    A model-label payload decodes through the primary, so a non-primary type
+    emitting model-label IDs refetches AS the primary, its identity and
+    ``get_queryset`` scope collapsing into the primary's. Legal by design
+    (spec-031 Decision 8), but the likeliest accidental config under the
+    ``model`` default; the ``type`` strategy keeps identities disjoint.
 
-    The hard-error sibling ``_audit_model_label_routing`` has already rejected the
-    inverse (a model-label emitter under a primary that CANNOT decode model
-    labels). This pass only warns about the legal-but-surprising collapse and
-    points at the per-type ``type`` opt-out that restores disjoint identity. It
-    runs immediately after that audit, over the same materialized multi-type-model
-    tuple, so every type's ``effective_globalid_strategy`` is already recorded.
+    The hard-error sibling ``_audit_model_label_routing`` has already rejected
+    the inverse. This pass runs right after it over the same tuple and only
+    warns, pointing at the per-type ``type`` opt-out.
     """
     for model in multi_type_models:
         primary = registry.primary_for(model)
@@ -570,9 +575,10 @@ def _synthesize_relation_connections() -> None:
     already raised at type creation (Decision 7).
 
     Collision guard: the generated name is checked against every existing
-    Python field name, since attaching it would overwrite that attribute, and
-    against a field with permission classes or extensions a Python base class
-    assigns, whose guards the connection would not run. The
+    Python field name and any plain attribute in the MRO (attaching it would
+    overwrite that attribute), and against a field with permission classes or
+    extensions a Python base class assigns, whose guards the connection would
+    not run. The
     GraphQL name it publishes is the executing schema's ``NameConverter``'s
     answer, which does not exist at finalization time, so a wire-name collision
     with another field is refused per schema at ``DjangoSchema`` build
@@ -663,7 +669,10 @@ def _synthesize_relation_connections() -> None:
                 if inherited is not None and has_guards(inherited[1])
                 else ""
             )
-            if owner or generated in _field_surface_names(type_cls):
+            existing_attribute = any(
+                generated in class_namespace(base) for base in type_cls.__mro__
+            )
+            if owner or existing_attribute or generated in _field_surface_names(type_cls):
                 raise ConfigurationError(
                     f"{type_cls.__name__}: the synthesized relation connection "
                     f"{generated!r} collides with the existing field of that "
@@ -742,22 +751,15 @@ def finalize_django_types() -> None:
     raises ``ConfigurationError``, every collected class is left intact, its
     pending sentinels included, for a re-call.
 
-    Phase 2 attaches the framework's auto relation resolvers. Phase 2.5
-    applies declared interfaces, installs the Relay defaults, and synthesizes
-    relation connections. Phase 2.5 binds write declarations and then binds
-    filtersets and ordersets. Each sidecar family binds every pending owner
-    before expanding its sets, audits the expanded sets, checks for
-    orphan helper references, and publishes generated input classes before
-    Strawberry decorates the types. The field-surface audit follows sidecar
-    binding, and Phase 3 calls ``strawberry.type(...)`` on each remaining type.
-
-    After repairing a Phase 2, 2.5, or 3 failure in place, call
-    ``finalize_django_types()`` again. The retry re-enters the stages and skips
-    types that completed decoration. Sidecar sets on those types still count as
-    wired during orphan validation. The registry is marked finalized after
-    every type completes decoration. Use ``registry.clear()`` when the offending
-    declaration cannot be repaired in place. A call on a finalized registry is
-    a no-op.
+    Phase 2 attaches generated resolvers; Phase 2.5 applies interfaces and
+    Relay defaults, synthesizes relation connections, binds writes and
+    sidecars, and audits the field surface; Phase 3 decorates each remaining
+    type. After repairing a Phase 2, 2.5, or 3 failure in place, call again:
+    decorated types are skipped, but their sidecar sets are re-bound, expanded
+    and published (the pre-bind reset cleared every binding first). The
+    registry is marked finalized only after every type completes decoration;
+    use ``registry.clear()`` when the declaration cannot be repaired in place.
+    A call on a finalized registry is a no-op.
     """
     if registry.is_finalized():
         return
@@ -1001,14 +1003,9 @@ def _bind_set_owner_common(
     unwired subclass answers for no owner. A second, distinct owner runs the
     family's axis check and, when it passes, leaves the first binding stored.
 
-    Scope note: an axis is owner-dependent when its answer differs between two
-    owners of one set; only the first binding is stored, yet the set reads that
-    slot at query time. The three such axes, all checked by ``_check_set_owner_axes``,
-    are the owners' table, own-PK Relay identity (filter family only) and
-    ``get_queryset`` visibility. A declared relation's target type
-    is not one: it is ``registry.get`` of the target model of the relation the set
-    declares on its own ``Meta.model``, which every owner's model is or derives
-    from, so it never varies by owner.
+    Scope note: ``_check_set_owner_axes`` checks every owner-dependent axis
+    (table, own-PK Relay identity for filters, ``get_queryset`` visibility); a
+    declared relation's target type is owner-independent, so it is not one.
     """
     set_model = get_model(set_cls)
     if set_model is not None and not (
