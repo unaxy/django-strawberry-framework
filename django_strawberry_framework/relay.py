@@ -626,9 +626,21 @@ def _check_and_stamp_nodes(
 
     The rows are materialized into a list first, so a generator or iterator
     return reaches the length check (and ``_interleave``'s positional indexing)
-    instead of dying on a bare ``len()`` ``TypeError``.
+    instead of dying on a bare ``len()`` ``TypeError``. A return that is not
+    iterable at all (the missing-``return`` ``None``) takes the same named
+    refusal; a ``TypeError`` raised while iterating a generator stays the
+    consumer's own.
     """
-    result = list(result)
+    try:
+        iterator = iter(result)
+    except TypeError as exc:
+        raise ConfigurationError(
+            f"{introspection.name(resolved_type)}.resolve_nodes returned a non-iterable "
+            f"{type(result).__name__}; a resolve_nodes override must return a list "
+            "input-ordered and 1:1 with node_ids (None for missing) - the "
+            "_resolve_nodes_default / _order_nodes shape.",
+        ) from exc
+    result = list(iterator)
     if len(result) != len(node_ids):
         raise ConfigurationError(
             f"{introspection.name(resolved_type)}.resolve_nodes returned {len(result)} row(s) for "

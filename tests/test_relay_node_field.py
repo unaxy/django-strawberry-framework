@@ -25,6 +25,7 @@ queryset annotation refetches live on ``SeriesType``
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from types import SimpleNamespace, UnionType
+from typing import NoReturn
 
 import pytest
 import strawberry
@@ -746,6 +747,67 @@ def test_sync_refetch_async_resolve_node_error_is_a_sync_misuse_error() -> None:
     )
     assert result.errors is not None
     assert isinstance(result.errors[0].original_error, SyncMisuseError)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "factory",
+    [DjangoNodeField, DjangoNodesField],
+    ids=["node", "nodes"],
+)
+def test_non_iterable_resolve_nodes_return_is_a_configuration_error(
+    factory: Callable[..., object],
+) -> None:
+    """A ``resolve_nodes`` override returning a non-iterable is the named refusal.
+
+    A return that refuses iteration (the missing-``return`` ``None`` reaches
+    materialization the same way) takes the same ``ConfigurationError`` a
+    wrong-length return takes, naming the type and the 1:1 contract, instead
+    of dying on a bare ``TypeError`` from materializing the return. The
+    wrong-length message itself is pinned live by
+    ``examples/fakeshop/test_query/test_node_refetch_api.py``; this row keeps
+    the exception class for the non-iterable shape on both factories.
+    """
+    services.seed_data(1)
+
+    class NonIterableRows:
+        def __iter__(self) -> NoReturn:
+            msg = "'NoneType' object is not iterable"
+            raise TypeError(msg)
+
+    class CategoryNode(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+        @classmethod
+        def resolve_nodes(
+            cls,
+            *,
+            info: strawberry.Info,
+            node_ids: Iterable[str],
+            required: bool = False,
+        ) -> Iterable[Category | None]:
+            del cls, info, node_ids, required
+            return NonIterableRows()
+
+    field_is_batch = factory is DjangoNodesField
+    schema = _schema_with(
+        "categories" if field_is_batch else "category",
+        list[CategoryNode | None] if field_is_batch else CategoryNode | None,
+        factory(CategoryNode),
+    )
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    gid = _gid("products.category", saved_pk(row))
+    result = schema.execute_sync(
+        _CATEGORIES_QUERY if field_is_batch else _CATEGORY_QUERY,
+        variable_values={"ids": [gid]} if field_is_batch else {"id": gid},
+    )
+    assert result.errors is not None
+    assert isinstance(result.errors[0].original_error, ConfigurationError)
+    assert "CategoryNode.resolve_nodes returned a non-iterable" in result.errors[0].message
 
 
 @pytest.mark.django_db(transaction=True)
