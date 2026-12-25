@@ -1201,6 +1201,41 @@ def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*held, model._meta.pk.name)))
 
 
+def field_named_path(model: type[models.Model], path: str) -> str:
+    """Return the ORM ``path`` from ``model`` with each segment spelled by its field's own name.
+
+    Django reads two more spellings of a field: ``pk`` for the primary key and a forward
+    relation's ``attname`` (``shelf_id``). ``shelf_id`` is ``shelf`` and ``shelf__pk`` is
+    ``shelf__id``. Segments past the last field the path names (a transform, a key path, a
+    queryset alias) are kept, so the answer has one segment per segment of ``path``.
+    """
+    segments = path.split(LOOKUP_SEP)
+    reached: object = model
+    for index, segment in enumerate(segments):
+        if not is_model_class(reached):
+            break
+        try:
+            field = _resolve_segment_field(reached, segment)
+        except FieldDoesNotExist:
+            break
+        segments[index] = field.name
+        reached = field.related_model
+    return LOOKUP_SEP.join(segments)
+
+
+def field_name_paths(model: type[models.Model], path: str) -> tuple[str, ...]:
+    """Return ``field_named_path``'s spelling of ``path``, once per name a final ``pk`` stands for.
+
+    ``pk`` is the row's key, so it is every name ``row_key_names`` lists on the model it ends on.
+    """
+    head, _sep, last = path.rpartition(LOOKUP_SEP)
+    owner = relation_path_target(model, head) if head else model
+    if last != "pk" or owner is None:
+        return (field_named_path(model, path),)
+    prefix = f"{field_named_path(model, head)}{LOOKUP_SEP}" if head else ""
+    return tuple(f"{prefix}{name}" for name in row_key_names(owner))
+
+
 def written_model_field(model: type[models.Model], source: str) -> ConcreteField | None:
     """Return the concrete model field a one-segment ``source`` writes, or ``None``.
 

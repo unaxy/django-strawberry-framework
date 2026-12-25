@@ -7,7 +7,7 @@ cannot diverge on them: resolving the request from ``info``
 (``request_from_info``, the Channels adapter), firing one
 ``check_<field>_permission`` gate with its per-class dedup and async refusal
 (``invoke_permission_method``), and reading the gates a flat relation path
-fires (``relation_path_gates``). The family-specific shape lives on
+fires (``relation_path_gates``, ``flat_path_gates``). The family-specific shape lives on
 ``sets_mixins.ActiveInputPermissionAttrs`` (one instance per set class) and the
 mixin's hooks.
 
@@ -60,6 +60,8 @@ from .input_values import (
 from .querysets import reject_async_in_sync_context, relation_target_type
 from .relations import (
     descendant_relation_path,
+    field_name_paths,
+    field_named_path,
     is_model_class,
     leading_relation_hops,
     row_key_names,
@@ -398,13 +400,16 @@ class DeclaredHop:
 
     ``owner`` declares ``related_obj`` (a ``RelatedFilter`` / ``RelatedOrder``)
     under the public attribute ``declared_attr``; ``target`` is the child set
-    class the declaration resolves, ``None`` when it resolves none.
+    class the declaration resolves, ``None`` when it resolves none. ``spelled`` is
+    the rest of the path on ``owner`` as written where it names the relation by its
+    column (``branch_id``) or as ``pk``, ``None`` where it names the relation itself.
     """
 
     owner: type[object]
     declared_attr: str
     related_obj: object
     target: type[object] | None
+    spelled: str | None = None
 
 
 @dataclass(frozen=True)
@@ -507,7 +512,9 @@ def walk_declared_relation_path(
     (``related_filters`` / ``related_orders``, the ``related_attr`` of
     ``owning_cls._permission``; the walk moves only to sets of its family) by matching a declaration's
     ``field_name`` -- the ORM accessor, NOT the public attribute name, read as the
-    text it renders so a lazy ``field_name`` matches as its plain spelling does -- so a
+    text it renders so a lazy ``field_name`` matches as its plain spelling does, both read
+    by each field's own name (``utils/relations.py::field_named_path``) so ``shelf_id``
+    walks the branch on ``shelf`` -- so a
     renamed branch (``visible_shelves = RelatedFilter(ShelfFilter,
     field_name="shelves")``) still resolves; a set declares each relation once
     (``sets_mixins.py::collect_related_declarations``), so no two declarations
@@ -551,11 +558,14 @@ def walk_declared_relation_path(
     while index < len(segments):
         matches: list[tuple[int, str, object]] = []
         related = require(introspection.mro_attr(current_cls, related_attr, {}), is_mapping)
+        set_model = _set_model(current_cls)
+        left = segments[index:]
+        named = _named_segments(set_model, LOOKUP_SEP.join(left))
         for key, related_obj in related.items():
             declared_attr = require_instance(key, str)
             field_name = declared_relation_text(declared_attr, related_obj)
-            field_segments = tuple(field_name.split(LOOKUP_SEP))
-            if segments[index : index + len(field_segments)] != field_segments:
+            field_segments = _named_segments(set_model, field_name)
+            if named[: len(field_segments)] != field_segments:
                 continue
             # The descendant spelling continues ``field_name``, so only a path it starts
             # can spell it; the longer spelling it matches is the one the path walks.
@@ -565,8 +575,8 @@ def walk_declared_relation_path(
                 related_obj,
                 target_attr,
             )
-            extended = tuple(relation.split(LOOKUP_SEP))
-            if segments[index : index + len(extended)] == extended:
+            extended = _named_segments(set_model, relation)
+            if named[: len(extended)] == extended:
                 field_segments = extended
             matches.append((len(field_segments), declared_attr, related_obj))
         if not matches:
@@ -574,7 +584,8 @@ def walk_declared_relation_path(
         consumed, declared_attr, related_obj = max(matches, key=lambda match: match[0])
         target: object = getattr(related_obj, target_attr, None)
         resolved = target if is_class(target) else None
-        hops.append(DeclaredHop(current_cls, declared_attr, related_obj, resolved))
+        spelled = None if left[:consumed] == named[:consumed] else LOOKUP_SEP.join(left)
+        hops.append(DeclaredHop(current_cls, declared_attr, related_obj, resolved, spelled))
         index += consumed
         if resolved is None:
             return tuple(hops), segments[index:]
@@ -630,6 +641,12 @@ def walk_declared_relation_path(
             owner, model = None, hop.target_model
             index += 1
     return tuple(hops), segments[index:]
+
+
+def _named_segments(model: type[models.Model] | None, path: str) -> tuple[str, ...]:
+    """Split ``path`` with each segment spelled by its field's name, as written with no model."""
+    named = field_named_path(model, path) if is_model_class(model) else path
+    return tuple(named.split(LOOKUP_SEP))
 
 
 def descendant_relation_path_of(
@@ -751,17 +768,44 @@ def relation_path_gates(
     nothing, and its twin filters the target's own key (``shelves: {some: {id: ...}}``),
     so the target gates are those of every name the target model holds its key under
     (``utils/relations.py::row_key_names``: ``id`` and each parent link for a
-    multi-table-inheritance child). A path whose
+    multi-table-inheritance child). A set past the first is asked the path left on it
+    as written and by each field's own name (``_named_gates``): ``shelf__pk`` fires
+    ``pk`` and ``id`` on the shelf set, ``shelf__branch_id`` its ``branch_id`` gate and
+    its ``branch`` branch's. A path whose
     first relation segment no declaration claims names no gate here and no
     target set is guessed: the owner's own gate stays the authorization point.
     """
     hops, remainder = walk_declared_relation_path(owning_cls, source_path)
-    gates = [(hop.owner, hop.declared_attr) for hop in hops]
+    gates: list[tuple[type[object], str]] = []
+    for position, hop in enumerate(hops):
+        if position and hop.spelled is not None:
+            gates.append((hop.owner, hop.spelled))
+        gates.append((hop.owner, hop.declared_attr))
     target = hops[-1].target if hops else None
     if target is not None:
         model = _set_model(target)
         if remainder:
-            gates.append((target, LOOKUP_SEP.join(remainder)))
+            path = LOOKUP_SEP.join(remainder)
+            gates.extend(((target, path), *_named_gates(target, path)))
         elif is_model_class(model):
             gates.extend((target, name) for name in row_key_names(model))
     return tuple(gates)
+
+
+def _named_gates(set_cls: type[object], path: str) -> tuple[tuple[type[object], str], ...]:
+    """Return the gates of ``set_cls`` for the field names ``path`` spells as ``pk`` or an ``attname``."""
+    model = _set_model(set_cls)
+    names = field_name_paths(model, path) if is_model_class(model) else ()
+    return tuple((set_cls, name) for name in names if name != path)
+
+
+def flat_path_gates(
+    owning_cls: type[ActiveInputPermissionMixin],
+    gate_path: str,
+) -> tuple[tuple[type[object], str], ...]:
+    """Return the gates a leaf gated on the ORM path ``gate_path`` fires beyond that path's own.
+
+    The gates of the same column under its fields' own names (``_named_gates``: ``shelf``
+    for ``shelf_id``, ``id`` for ``pk``), then its nested twin's (``relation_path_gates``).
+    """
+    return (*_named_gates(owning_cls, gate_path), *relation_path_gates(owning_cls, gate_path))

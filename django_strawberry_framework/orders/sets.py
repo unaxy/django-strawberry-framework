@@ -81,6 +81,7 @@ from django_strawberry_framework.utils.querysets import (
 from django_strawberry_framework.utils.relations import (
     classify_path,
     descendant_relation_path,
+    field_named_path,
     is_model_class,
     leading_relation_hops,
     order_column_paths,
@@ -614,7 +615,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
             source_model = model if start == 0 else joins[start - 1].target_model
             relation = _order_join_path(source_model, hop)
             end = start + len(relation.split(LOOKUP_SEP))
-            if LOOKUP_SEP.join(segments[start:end]) != relation:
+            left = field_named_path(source_model, LOOKUP_SEP.join(segments[start:end]))
+            if left != field_named_path(source_model, relation):
                 # The path spells the hop as declared, short of its descendant target.
                 relation = declared_relation_text(hop.declared_attr, hop.related_obj)
                 end = start + len(relation.split(LOOKUP_SEP))

@@ -44,8 +44,8 @@ from .utils.input_values import (
 from .utils.inputs import is_re_readable_field_declaration
 from .utils.permissions import (
     declared_relation_segments,
+    flat_path_gates,
     invoke_permission_method,
-    relation_path_gates,
     request_from_info,
 )
 from .utils.relations import is_model_class
@@ -907,7 +907,7 @@ class ActiveInputPermissionMixin:
         """Whether ``gate_path`` is an ORM path whose declared hops fire their gates. Default: yes.
 
         ``_run_permission_checks`` walks each
-        gate path that answers yes (``relation_path_gates``). An order
+        gate path that answers yes (``flat_path_gates``). An order
         term's source path is its ORM path; ``FilterSet`` answers no for a
         declared head, whose gate path is its name.
         """
@@ -999,7 +999,7 @@ class ActiveInputPermissionMixin:
         branch raises a typed ``ConfigurationError`` instead of recursing input-deep.
         The child-set recursion and the parent's per-branch gate key different
         per-class dedup sets, so both fire once. A flat relation-traversal leaf
-        fires the gates ``relation_path_gates`` reads off its gate path (when
+        fires the gates ``flat_path_gates`` reads off its gate path (when
         ``_gate_path_spells_relations`` answers yes) and the gates
         ``_permission_walk_gates`` names for its nested twin.
         """
@@ -1026,7 +1026,7 @@ class ActiveInputPermissionMixin:
             # is a declared name, not an ORM path, walks nothing: whatever its leaf's
             # ORM path walks, ``_permission_walk_gates`` fires below.
             if cls._gate_path_spells_relations(field_path):
-                for gate_cls, gate_path in relation_path_gates(cls, field_path):
+                for gate_cls, gate_path in flat_path_gates(cls, field_path):
                     _fire_gate_on_class(gate_cls, gate_path, request, fired=_fired)
 
         # A leaf whose ORM path walks a declared branch under a name of its own (a

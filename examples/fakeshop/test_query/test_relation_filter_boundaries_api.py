@@ -9,7 +9,8 @@ declaration: a dotted key on a set declaring no such branch, reaching the same
 relation, answers for its hops' target types alone. Shipped filters do not
 declare these ancestor/descendant target-set mismatches or the forward
 nonnullable Shelf admission boundary. A flat key into a multi-table child fires the gate of
-every name that child holds its key under, as the nested key filter does.
+every name that child holds its key under, as the nested key filter does. A key named by its
+column (``shelf_id``) or as ``pk`` walks the declared branch: its gates and its queryset.
 """
 
 from collections.abc import Sequence
@@ -22,7 +23,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AbstractUser
 from django.db import models as django_models
 from django.test import Client
-from django_filters import BooleanFilter, CharFilter
+from django_filters import BooleanFilter, CharFilter, ModelChoiceFilter, NumberFilter
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
@@ -856,3 +857,94 @@ def test_a_key_into_a_multi_table_child_is_served_beside_a_gate_on_another_colum
     assert _post_faults(schema, f"kiosk: {{ exact: {kiosk.pk} }}") == {
         "data": {"faults": {"edges": [{"node": {"note": "mine"}}]}},
     }
+
+
+def _gated_key_alias_schema(gated: str) -> DjangoSchema:
+    """Serve books filtered by their shelf's key under Django's other names for it."""
+
+    class ShelfFilter(FilterSet):
+        class Meta:
+            model = models.Shelf
+            fields = {"id": ["exact"], "code": ["exact"]}
+
+    setattr(ShelfFilter, f"check_{gated}_permission", _denied)
+
+    class BookFilter(FilterSet):
+        shelf = RelatedFilter(
+            ShelfFilter,
+            queryset=models.Shelf.objects.exclude(code="closed"),
+        )
+        by_column = ModelChoiceFilter(
+            field_name="shelf_id",
+            queryset=models.Shelf.objects.order_by("pk"),
+        )
+        by_key = NumberFilter(field_name="shelf__pk")
+
+        class Meta:
+            model = models.Book
+            fields = {"title": ["exact"]}
+
+    class ShelfTarget(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code",)
+
+    class KeyedBook(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            filterset_class = BookFilter
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        books: DjangoConnection[KeyedBook] = DjangoConnectionField(KeyedBook)
+
+    return _schema(Query, (ShelfTarget,))
+
+
+def _post_books(schema: DjangoSchema, where: str) -> JSONObject:
+    with _MOUNT.serving(schema):
+        return graphql_payload(
+            f"{{ books(filter: {{ {where} }}) {{ edges {{ node {{ title }} }} }} }}",
+            url="/graphql-mti-queryset-boundaries/",
+        )
+
+
+_KEY_SPELLINGS = pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param("byColumn: {{ exact: {key} }}", id="column"),
+        pytest.param("byKey: {{ exact: {key} }}", id="pk"),
+        pytest.param("shelfId: {{ exact: {key} }}", id="flat-copy"),
+        pytest.param("shelf: {{ id: {{ exact: {key} }} }}", id="nested"),
+    ],
+)
+
+
+@pytest.mark.django_db
+@_KEY_SPELLINGS
+def test_a_key_spelled_another_way_fires_the_key_gate(where: str) -> None:
+    """``shelf_id`` and ``shelf__pk`` compare ``Shelf.id``, so ``check_id_permission`` denies them."""
+    payload = _post_books(_gated_key_alias_schema("id"), where.format(key=1))
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Filtering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+@_KEY_SPELLINGS
+def test_a_key_spelled_another_way_reads_the_branch_rows(where: str) -> None:
+    """Each spelling walks the ``shelf`` branch, so its ``queryset=`` hides the closed shelf."""
+    branch = models.Branch.objects.create(name="Main")
+    schema = _gated_key_alias_schema("code")
+    served: list[JSONObject] = []
+    for code in ("open", "closed"):
+        shelf = models.Shelf.objects.create(code=code, branch=branch)
+        _ = models.Book.objects.create(title=code, shelf=shelf)
+        served.append(_post_books(schema, where.format(key=shelf.pk)))
+    assert served == [
+        {"data": {"books": {"edges": [{"node": {"title": "open"}}]}}},
+        {"data": {"books": {"edges": []}}},
+    ]

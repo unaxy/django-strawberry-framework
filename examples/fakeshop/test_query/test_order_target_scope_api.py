@@ -14,7 +14,8 @@ of the reached model builds and orders through a relation only that descendant d
 continuing the hop down the parent links. A flat term naming a declared relation itself, or
 spelling those parent links out, fires the gates its nested twin fires; where the target is a
 multi-table child, a term naming the relation fires the gate of every name the child holds its
-key under.
+key under. A term naming the related key by its column (``shelf_id``) or as ``pk`` fires the
+key's own gate.
 """
 
 import pytest
@@ -802,3 +803,71 @@ def test_a_term_naming_a_relation_into_a_multi_table_child_orders_by_its_key() -
     assert _post(schema, "{ faults(orderBy: [{ kiosk: ASC }]) { note } }") == {
         "data": {"faults": [{"note": "early"}, {"note": "late"}]},
     }
+
+
+def _gated_key_alias_schema(gated: str) -> DjangoSchema:
+    """Serve books ordered by their shelf's key under Django's other names for it."""
+
+    class ShelfOrder(OrderSet):
+        class Meta:
+            model = models.Shelf
+            fields = ["id", "pk", "code"]
+
+    setattr(ShelfOrder, f"check_{gated}_permission", _denied)
+
+    class BookOrder(OrderSet):
+        shelf = RelatedOrder(ShelfOrder)
+
+        class Meta:
+            model = models.Book
+            fields = ["shelf_id", "shelf__pk"]
+
+    class KeyedBook(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            orderset_class = BookOrder
+
+    @strawberry.type
+    class Query:
+        books: list[KeyedBook] = DjangoListField(KeyedBook)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+_KEY_TERMS = (
+    "shelfId: ASC",
+    "shelfPk: ASC",
+    "shelf: { pk: ASC }",
+    "shelf: { id: ASC }",
+)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("term", _KEY_TERMS)
+def test_a_term_spelling_the_key_another_way_fires_the_key_gate(term: str) -> None:
+    """``shelf_id`` and ``shelf__pk`` order by ``Shelf.id``, so ``check_id_permission`` denies them."""
+    payload = _post(
+        _gated_key_alias_schema("id"),
+        f"{{ books(orderBy: [{{ {term} }}]) {{ title }} }}",
+    )
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Ordering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("term", _KEY_TERMS)
+def test_a_term_spelling_the_key_another_way_orders_by_it(term: str) -> None:
+    """A gate on ``code`` does not name the key, so each spelling orders by it."""
+    branch = models.Branch.objects.create(name="Main")
+    first, second = (models.Shelf.objects.create(code=code, branch=branch) for code in ("a", "b"))
+    for shelf, title in ((second, "late"), (first, "early")):
+        _ = models.Book.objects.create(title=title, shelf=shelf)
+    payload = _post(
+        _gated_key_alias_schema("code"),
+        f"{{ books(orderBy: [{{ {term} }}]) {{ title }} }}",
+    )
+    assert payload == {"data": {"books": [{"title": "early"}, {"title": "late"}]}}

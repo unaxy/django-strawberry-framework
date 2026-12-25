@@ -72,6 +72,7 @@ from django_strawberry_framework.utils.relations import (
     carrier_backed_link,
     classify_path,
     descendant_relation_path,
+    field_name_paths,
     generated_column,
     generated_column_source,
     instance_accessor,
@@ -1180,6 +1181,31 @@ def test_row_key_names_lists_every_name_a_row_holds_its_key_under(
 ) -> None:
     """A multi-table child holds its key under each parent link and the root's key name."""
     assert row_key_names(model) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "path", "expected"),
+    [
+        pytest.param(Book, "shelf_id", ("shelf",), id="column"),
+        pytest.param(Book, "shelf__branch_id", ("shelf__branch",), id="crossed-column"),
+        pytest.param(Book, "shelf__pk", ("shelf__id",), id="crossed-pk"),
+        pytest.param(Book, "shelf_id__pk", ("shelf__id",), id="pk-past-a-column"),
+        pytest.param(PatronProfile, "pk", ("patron",), id="one-to-one-key"),
+        pytest.param(PatronProfile, "pk__pk", ("patron__id",), id="pk-past-a-key"),
+        pytest.param(LendingDesk, "pk", ("id", "venue_ptr"), id="child"),
+        pytest.param(RpCompositeParent, "pk", ("pk",), id="composite-key"),
+        pytest.param(Book, "shelf__code", ("shelf__code",), id="own-names"),
+        pytest.param(Book, "title__pk", ("title__pk",), id="pk-past-a-scalar"),
+        pytest.param(Book, "unknown__pk", ("unknown__pk",), id="unknown-name"),
+    ],
+)
+def test_field_name_paths_spells_each_segment_by_its_field_name(
+    model: type[Model],
+    path: str,
+    expected: tuple[str, ...],
+) -> None:
+    """``pk`` and a relation's column read as the field they name; any other segment is kept."""
+    assert field_name_paths(model, path) == expected
 
 
 def test_relation_bool_none_value_falls_back_to_default() -> None:

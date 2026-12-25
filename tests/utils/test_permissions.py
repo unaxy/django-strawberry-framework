@@ -12,7 +12,7 @@ from typing import NoReturn
 
 import pytest
 import pytest_django
-from apps.library.models import RepairTicket, SelfServeDesk
+from apps.library.models import Book, Branch, RepairTicket, SelfServeDesk, Shelf
 from apps.products.models import Category, Entry, Item, Property
 from django.contrib.auth import get_user_model
 from django.db.models import Model
@@ -42,6 +42,7 @@ from django_strawberry_framework.utils.permissions import (
     _request_from_context,
     _safe_get_model,
     extract_branch_value,
+    flat_path_gates,
     invoke_permission_method,
     relation_path_gates,
     request_from_info,
@@ -929,6 +930,68 @@ def test_flat_relation_path_gates_stops_at_an_unresolved_hop() -> None:
     # FilterSet is guessed. The owner's flat-path gate (fired by the caller,
     # not here) remains the authorization point.
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("pk", ["Book.id"], id="own-pk"),
+        pytest.param("shelf_id", ["Book.shelf", "Book.shelves", "Shelf.id"], id="column"),
+        pytest.param(
+            "shelf__pk",
+            [
+                "Book.shelf__id",
+                "Book.shelves",
+                "Shelf.pk",
+                "Shelf.id",
+            ],
+            id="crossed-pk",
+        ),
+        pytest.param(
+            "shelf__branch_id",
+            [
+                "Book.shelf__branch",
+                "Book.shelves",
+                "Shelf.branch_id",
+                "Shelf.home",
+                "Branch.id",
+            ],
+            id="crossed-column",
+        ),
+        pytest.param(
+            "shelf__branch",
+            ["Book.shelves", "Shelf.home", "Branch.id"],
+            id="own-names",
+        ),
+    ],
+)
+def test_flat_path_gates_reads_a_column_and_pk_as_the_field_they_name(
+    path: str,
+    expected: list[str],
+) -> None:
+    """``shelf_id`` walks the branch on ``shelf`` and ``pk`` fires ``id``, beside the names as written."""
+
+    class BranchSet:
+        related_filters: dict[str, object] = {}
+        _meta = SimpleNamespace(model=Branch)
+
+    class ShelfSet:
+        related_filters: dict[str, object] = {
+            "home": _Rel("branch", BranchSet, target_attr="filterset"),
+        }
+        _meta = SimpleNamespace(model=Shelf)
+
+    class BookSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
+        related_filters: dict[str, object] = {
+            "shelves": _Rel("shelf", ShelfSet, target_attr="filterset"),
+        }
+        _meta = SimpleNamespace(model=Book)
+
+    assert [
+        f"{owner.__name__.removesuffix('Set')}.{gate}"
+        for owner, gate in flat_path_gates(BookSet, path)
+    ] == expected
 
 
 def test_flat_relation_path_gates_dedupes_against_the_nested_twin() -> None:

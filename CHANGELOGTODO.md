@@ -69,7 +69,10 @@ Progress: 0 done, 281 to do.
   parent links down to a multi-table child, fires the target `OrderSet`'s `check_<field>_permission` its nested form
   fires, instead of ordering by the column unchecked; and a flat `orderBy` term or filter naming a relation into a
   multi-table child fires the gate of every name the child holds its key under (`check_id_permission` and each parent
-  link's), where only the nearest parent link's fired
+  link's), where only the nearest parent link's fired; and a flat term or filter naming a key as `pk` (`shelf__pk`) or
+  by its column (`shelf_id`) fires the gates of the field it names (`check_id_permission` on the shelf set), where only
+  the spelled name's fired, and a filter over `shelf_id`, or over `pk` on a model keyed by a
+  one-to-one relation, reads the `queryset=` of the branch declared on that relation
 - [ ] 112. CHANGELOG entry for item 106: a connection whose `get_queryset` annotates an aggregate pages in the model's
   `Meta.ordering` when that ordering ends on a unique column, where it ran with no `ORDER BY`
 - [ ] 113. CHANGELOG entry for item 107: a flat copy of a target set's `ListFilter`, `ArrayFilter` or `RangeFilter`

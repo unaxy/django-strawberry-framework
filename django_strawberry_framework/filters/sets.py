@@ -176,6 +176,7 @@ from django_strawberry_framework.utils.permissions import (
     _set_model,
     descendant_relation_path_of,
     extract_branch_value,
+    flat_path_gates,
     relation_path_gates,
     set_bound_definition,
     set_bound_type,
@@ -7321,13 +7322,13 @@ class FilterSet(
 
         A declared head gates on its own name (``inputs.py::_is_declared_head``),
         no ORM path; any other leaf gates on its ``field_name``
-        (``_leaf_gate_paths``), whose hops
-        ``utils/permissions.py::relation_path_gates`` reads, the gates
+        (``_leaf_gate_paths``), whose field names and hops
+        ``utils/permissions.py::flat_path_gates`` reads, the gates
         ``sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks`` fires.
         """
         if _is_declared_head(cls, name, filter_instance):
             return ()
-        return relation_path_gates(cls, _declared_field_name(filter_instance))
+        return flat_path_gates(cls, _declared_field_name(filter_instance))
 
     @classmethod
     @override
@@ -7341,7 +7342,7 @@ class FilterSet(
         ``real_shelf = RelatedFilter(..., field_name="shelf")``) names no hop of
         it. The gates the leaf's ORM path fires are its nested twin's
         (``_leaf_gates``). Any other head gates on its ``field_name``, which
-        ``utils/permissions.py::relation_path_gates`` walks. The answer reads
+        ``utils/permissions.py::flat_path_gates`` walks. The answer reads
         the string alone, so a leaf that is no declared head, gating on a
         ``field_name`` that is also a declared head's name, has its path walked
         per leaf (``_permission_walk_gates``).
