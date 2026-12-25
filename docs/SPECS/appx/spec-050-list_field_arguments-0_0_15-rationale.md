@@ -140,9 +140,10 @@ Spec: [Decision 4][spec-050-d4].
   reused as a separate accepted-skip ceiling. Both are accepted coordinate ceilings, not scan
   budgets: they bound what a client may ask for, never what the backend plan does to satisfy it.
   Even a small offset can force a sort or a large scan of a filtered relation, a to-many aggregate
-  order can add `GROUP BY`, and high offsets commonly degrade with table size. The request deadline
-  does not close that gap either: `check_deadline` is a cooperative check before each fetch, so it
-  can refuse to start a query and cannot interrupt one already dispatched.
+  order reads the related rows of every row it sorts, and high offsets commonly degrade with
+  table size. The request deadline does not close that gap either: `check_deadline` is a
+  cooperative check before each fetch, so it can refuse to start a query and cannot interrupt
+  one already dispatched.
 - The pre-execution collection-cost walker charge is a schema-generic fixed estimate, not a
   conservative upper bound. It overcharges when a field or a client narrows below the policy, and
   undercharges when positive offset admits up to another `max_list_rows` of logical skip work, or

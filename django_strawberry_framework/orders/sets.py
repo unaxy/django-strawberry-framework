@@ -14,9 +14,9 @@ On top of that skeleton the module carries:
   ``Meta.exclude`` as the filter family narrows it.
 - The order-expression builder (``_resolve_order_expressions``): a term
   ending on a forward ``ForeignObject`` orders by each of its carrier
-  columns (``utils/relations.py::order_column_paths``), a to-many term by a
-  ``Min`` / ``Max`` aggregate, and a term reading a related row a type hides
-  as a missing one.
+  columns (``utils/relations.py::order_column_paths``), a to-many term by the
+  ``Min`` / ``Max`` a subquery of its own reads, and a term reading a related row
+  a type hides as a missing one.
 - The resolver-facing classmethod pair ``apply_sync`` /
   ``apply_async`` (no ``apply(...)`` dispatcher per spec-028 Decision 8).
 - The classmethod permission pipeline, inherited from
@@ -42,6 +42,7 @@ from typing_extensions import override
 from django_strawberry_framework.exceptions import ConfigurationError, PathResolutionError
 from django_strawberry_framework.optimizer.predicates import (
     correlates_joined_rows,
+    related_extreme,
     visible_row_exists,
     visible_value,
 )
@@ -90,7 +91,6 @@ from django_strawberry_framework.utils.relations import (
 from django_strawberry_framework.utils.relations import (
     path_traverses_to_many as _path_traverses_to_many,
 )
-from django_strawberry_framework.utils.strings import flatten_lookup_path
 
 from .base import RelatedOrder
 from .inputs import (
@@ -122,14 +122,13 @@ _ORDER_ASYNC_RECOURSE = (
 
 
 class _OrderTerm(NamedTuple):
-    """One active order term: its position, declared and resolved paths, direction and field.
+    """One active order term: its declared and resolved paths, direction and field.
 
     ``resolved_path`` is ``declared_path`` continued through an inherited column's parent
     link where only that spelling resolves; ``terminal`` is the field it ends on, the
     ``terminal`` of the one ``classify_path`` that validates it.
     """
 
-    position: int
     declared_path: str
     resolved_path: str
     direction: Ordering
@@ -543,7 +542,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         naming the term.
         """
         terms: list[_OrderTerm] = []
-        for index, (field_path, direction) in enumerate(flat_orders):
+        for field_path, direction in flat_orders:
             if direction is None:
                 continue
             resolved_path = field_path
@@ -559,18 +558,16 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                         f"OrderSet {cls.__qualname__} received invalid order path "
                         f"{field_path!r} for model {introspection.kind(model)}: {exc}",
                     ) from exc
-            terms.append(_OrderTerm(index, field_path, resolved_path, direction, terminal))
+            terms.append(_OrderTerm(field_path, resolved_path, direction, terminal))
         return terms
 
     @classmethod
     def _scoped_hops(
         cls,
         model: type[models.Model],
-        field_path: str,
-        *,
-        declared_path: str | None = None,
+        term: _OrderTerm,
     ) -> tuple[tuple[str, type[DjangoType], ModelField], ...]:
-        """Return ``(joined path, scoping type, relation)`` per hop of ``field_path`` that hides rows.
+        """Return ``(joined path, scoping type, relation)`` per hop of ``term`` that hides rows.
 
         The relations are ``utils/relations.py::leading_relation_hops``'s over
         ``model``, each reaching the model Django's join reaches; a ``pk`` segment
@@ -599,11 +596,11 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         (``utils/relations.py::non_pk_forward_link``) is tested on its carriers
         rather than by joining the relation, wherever the path goes on past it.
         """
-        joins = leading_relation_hops(model, field_path)
+        joins = leading_relation_hops(model, term.resolved_path)
         if not joins:
             return ()
-        segments = field_path.split(LOOKUP_SEP)
-        declared, _remainder = walk_declared_relation_path(cls, declared_path or field_path)
+        segments = term.resolved_path.split(LOOKUP_SEP)
+        declared, _remainder = walk_declared_relation_path(cls, term.declared_path)
         # The set each join is walked from (its re-entry root) and, for the join a
         # declaration ends on, that declaration, whose target set's bound type the
         # join answers for when ``_require_scoped_order_target`` accepts it.
@@ -659,8 +656,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         *,
         model: type[models.Model],
         visible_rows: _VisibleRows,
-    ) -> tuple[dict[str, models.Aggregate], list[OrderBy]]:
-        """Build ``(annotations, order_expressions)`` from flat ``(path, direction)`` pairs.
+    ) -> list[OrderBy]:
+        """Build the order expressions of flat ``(path, direction)`` pairs.
 
         A term reads only related rows the request may see. Each relation the
         path crosses whose type hides rows (``_scoped_hops``) contributes one
@@ -687,38 +684,30 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         to one key per carrier in link order, each under the term's direction
         and the same visibility tests, as Django's ``order_by("<link>")`` does
         (the related model's ``Meta.ordering`` never applied). Every other path
-        is one key, and a to-many term aggregates each of its keys under its
-        own alias.
+        is one key.
 
-        A term whose ``field_path`` traverses a **to-many** relation (reverse FK
-        or M2M -- ``_path_traverses_to_many``) is ordered by an AGGREGATE of that
-        value rather than the raw fan-out path: ``Min`` for an ascending
-        direction, ``Max`` for a descending one, applied through an
-        ``.annotate(<alias>=Min/Max(...))`` and then ordered by ``<alias>``. A
-        raw ``order_by("rel__col")`` across a to-many relation adds a JOIN that
-        multiplies parent rows (one per matching child), which silently
-        duplicates / skips nodes under the connection's positional cursors and
-        inflates ``totalCount``; the aggregate keeps exactly one row per parent
-        (the annotation forces a GROUP BY on the parent), so cursors index
-        distinct nodes and ``.count()`` counts distinct parents
+        A term whose path traverses a **to-many** relation (reverse FK or M2M --
+        ``_path_traverses_to_many``) orders by one value of the parent row per key:
+        the ``Min`` of the related values for an ascending direction, the ``Max``
+        for a descending one, each read by a correlated subquery of its own
+        (``optimizer/predicates.py::related_extreme``). An order only arranges the
+        rows a hook returned: with no join or ``GROUP BY`` added to the outer
+        statement, no parent is multiplied, a row the hook's own join repeats stays
+        repeated, and the hook's annotations, ``count()``, ``DISTINCT`` and row lock
+        read what they read without the order
         (spec-030 Decision 11 -- aggregate-ordering coexistence). A hidden child's
         value is ``NULL`` inside the aggregate, which ``Min`` / ``Max`` skip, so a
         parent whose related rows are all hidden sorts like a parent with none.
         Scalar columns and to-one relation paths (forward FK / O2O, reverse O2O --
-        which never multiply) are ordered directly, unchanged.
+        which never multiply) are ordered directly.
 
-        NULLS positioning carries onto the aggregate's ``OrderBy`` because the
-        alias is resolved through the same ``Ordering.resolve``; mixed scalar +
-        to-many terms in one ``orderBy`` annotate independently and compose.
+        NULLS positioning applies to the subquery's value because it goes through
+        the same ``Ordering.resolve``; every term is a value of the parent row, so
+        terms of any kind compose in one ``orderBy``.
 
-        Connection pagination preserves this shape without stacking incompatible
-        query layers. A root ``DjangoConnectionField`` applies this grouped
-        queryset before its normal cursor slice. A synthesized nested relation
-        connection carrying ``orderBy:`` is deliberately not window/lateral
-        planned and runs the per-parent connection pipeline instead. Therefore a
-        to-many aggregate order never sits below the optimizer's
-        ``_dst_row_number`` window annotation; both SQLite and PostgreSQL execute
-        the grouped root page or the unwindowed nested fallback directly.
+        A nested relation connection carrying ``orderBy:`` is not window/lateral
+        planned and runs the per-parent pipeline, so such a term never sits below the
+        optimizer's ``_dst_row_number`` window annotation.
 
         ``model`` is the concrete ``queryset.model`` supplied by
         ``_apply_orderings``. Order paths execute against that queryset, so its
@@ -729,32 +718,22 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         correctness depend on declaration history and can miss a concrete
         to-many path, leaving the raw fan-out join this method exists to prevent.
         """
-        annotations: dict[str, models.Aggregate] = {}
         expressions: list[OrderBy] = []
         for term in cls._active_order_terms(flat_orders, model=model):
             tests = [
                 visible_row_exists(visible_rows(scope), joined, relation)
-                for joined, scope, relation in cls._scoped_hops(
-                    model,
-                    term.resolved_path,
-                    declared_path=term.declared_path,
-                )
+                for joined, scope, relation in cls._scoped_hops(model, term)
             ]
             to_many = _path_traverses_to_many(model, term.resolved_path)
+            # Ascending vs descending: ``Ordering.is_ascending`` (same rule
+            # ``Ordering.resolve`` uses) picks Min / Max for the aggregate.
+            aggregate = models.Min if term.direction.is_ascending else models.Max
             for column_path in order_column_paths(term.resolved_path, term.terminal):
                 value = visible_value(column_path, tests) if tests else column_path
                 if to_many:
-                    # ``flatten_lookup_path``: LOOKUP_SEP must never survive into a
-                    # generated alias (one owner for the mangle).
-                    alias = f"_dst_order_{term.position}_{flatten_lookup_path(column_path)}"
-                    # Ascending vs descending: ``Ordering.is_ascending`` (same rule
-                    # ``Ordering.resolve`` uses) picks Min / Max for the aggregate.
-                    aggregate = models.Min if term.direction.is_ascending else models.Max
-                    annotations[alias] = aggregate(value)
-                    expressions.append(term.direction.resolve(alias))
-                else:
-                    expressions.append(term.direction.resolve(value))
-        return annotations, expressions
+                    value = related_extreme(model, value, aggregate)
+                expressions.append(term.direction.resolve(value))
+        return expressions
 
     @classmethod
     def _visible_rows_sync(cls, queryset: models.QuerySet[_M], info: object) -> _VisibleRows:
@@ -795,12 +774,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         """
         derived: dict[type[DjangoType], models.QuerySet[models.Model]] = {}
         for term in cls._active_order_terms(flat_orders, model=queryset.model):
-            hops = cls._scoped_hops(
-                queryset.model,
-                term.resolved_path,
-                declared_path=term.declared_path,
-            )
-            for _joined, scope, _relation in hops:
+            for _joined, scope, _relation in cls._scoped_hops(queryset.model, term):
                 if scope not in derived:
                     seed = related_queryset(model_for(scope), using=queryset.db)
                     derived[scope] = await apply_type_visibility_async(scope, seed, info)
@@ -832,24 +806,21 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         ``visible_rows`` reads each scoping type's rows (``_visible_rows_sync``,
         or ``_visible_rows_async``'s awaited map).
         ``_resolve_order_expressions`` (``None`` directions filtered; hidden
-        related rows read as missing; to-many paths ordered via the
-        row-preserving ``Min`` / ``Max`` aggregate annotation) -> conditional
-        ``annotate(**annotations)`` -> ``order_by(*expressions)``; a term-less
+        related rows read as missing; to-many paths ordered by the ``Min`` /
+        ``Max`` of a correlated subquery) -> ``order_by(*expressions)``; a term-less
         input returns ``queryset`` unchanged. Omitted fields and explicit
         GraphQL ``null`` directions both produce no term, preserving any
         pre-existing queryset order. Pure Python parsing + queryset-method calls
         that do no I/O, so the sync and async colorings differ ONLY in the
         permission-check and visibility colorings they run before this.
         """
-        annotations, expressions = cls._resolve_order_expressions(
+        expressions = cls._resolve_order_expressions(
             flat_orders,
             model=queryset.model,
             visible_rows=visible_rows,
         )
         if not expressions:
             return queryset
-        if annotations:
-            queryset = queryset.annotate(**annotations)
         return queryset.order_by(*expressions)
 
     @classmethod
@@ -872,15 +843,14 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         4. Convert each ``(field_path, direction)`` pair into a Django
            ``OrderBy`` expression via ``_resolve_order_expressions`` --
            scalar / to-one paths order directly via ``direction.resolve``,
-           while a to-many path orders by an aggregate annotation
-           (``Min`` / ``Max``) so the parent row is not multiplied
+           while a to-many path orders by the ``Min`` / ``Max`` a correlated
+           subquery reads, so the parent row is not multiplied
            (spec-030 Decision 11 -- aggregate-ordering coexistence); a related
            row a scoping type hides reads as missing (``_visible_rows_sync``
            derives each such type's rows); ``None`` directions are filtered
            (spec-028 Decision 8 -- term-less input returns the queryset
            unchanged; Edge cases -- null-direction no-op).
-        5. ``annotate(**annotations)`` (when any to-many term produced one) then
-           ``order_by(*expressions)`` when at least one expression survived;
+        5. ``order_by(*expressions)`` when at least one expression survived;
            otherwise return ``queryset`` unchanged.
         """
         request = cls._request_from_info(info)

@@ -699,7 +699,7 @@ Borrow from Strawberry-Django:
 - the [`Ordering`][glossary-ordering] enum's six-member direction vocabulary — `ASC` / `DESC` plus the four explicit NULLS-positioning variants — which is exactly what a portable null partition needs
 - input object traversal and prefix handling
 
-**A to-many order path must be row-preserving.** Ordering a parent by a child column joins, and a naive join multiplies parent rows, inflating both the page and `totalCount`. Solve it by annotation — order ascending terms by `Min(path)` and descending terms by `Max(path)`, then order by the alias — not by de-duplicating after the fact. The annotation composes with the connection's primary-key tiebreaker, which is what keeps cursors stable across pages.
+**A to-many order path must be row-preserving.** Ordering a parent by a child column joins, and a naive join multiplies parent rows, inflating both the page and `totalCount`. Solve it by aggregation — order ascending terms by `Min(path)` and descending terms by `Max(path)`, each read in a correlated subquery so the outer statement gains no join — not by de-duplicating after the fact. The value composes with the connection's primary-key tiebreaker, which is what keeps cursors stable across pages.
 
 Prefer the Graphene package's list-of-order-objects semantics if matching existing clients matters.
 

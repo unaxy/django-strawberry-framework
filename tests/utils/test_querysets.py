@@ -3586,16 +3586,17 @@ def test_validate_post_orderset_result_serves_a_combined_result_and_refuses_a_lo
 
 
 @pytest.mark.django_db
-def test_validate_post_orderset_result_refuses_a_combined_result_ordered_through_a_hiding_type() -> (
-    None
-):
+@pytest.mark.parametrize("term", ["shelf_topic", "genres_name"], ids=["to-one", "to-many"])
+def test_validate_post_orderset_result_refuses_a_combined_result_ordered_through_a_relation(
+    term: str,
+) -> None:
     """A related order term on a combinator is a lost property, refused like any other.
 
     The rewrite re-sorts the primary-key set only by a column name or an ``F()``
-    over a column; this ``OrderSet`` term is an ``OrderBy`` over the
-    visibility-scoped ``CASE`` on a shelf the shelf type can hide, so the combined
-    result fails closed instead of being served in an order the rewrite cannot
-    reproduce.
+    over a column. The to-one ``OrderSet`` term is an ``OrderBy`` over the
+    visibility-scoped ``CASE`` on a shelf the shelf type can hide, the to-many one an
+    ``OrderBy`` over a subquery, so the combined result fails closed instead of being
+    served in an order the rewrite cannot reproduce.
     """
 
     def _hide_secret(
@@ -3618,14 +3619,14 @@ def test_validate_post_orderset_result_refuses_a_combined_result_ordered_through
     class UnionBookOrder(OrderSet):
         class Meta:
             model = Book
-            fields = ["title", "shelf__topic"]
+            fields = ["title", "shelf__topic", "genres__name"]
 
     request = HttpRequest()
     request.user = AnonymousUser()
     source_qs = Book.objects.all()
     combined = Book.objects.filter(title="a").union(Book.objects.filter(title="b"))
     ordered = UnionBookOrder.apply_sync(
-        [{"shelf_topic": Ordering.ASC}],
+        [{term: Ordering.ASC}],
         combined,
         SimpleNamespace(context=SimpleNamespace(request=request)),
     )

@@ -406,7 +406,10 @@ of the first foundation card.
     (`orders/sets.py::OrderSet._resolve_order_expressions`);
     `optimizer/predicates.py::visible_value_path` finds that guarded path
     so `connection.py::_keyset_order_state` refuses it as a nullable keyset
-    column.
+    column;
+    `optimizer/predicates.py::related_extreme` reads the `Min` / `Max` of a to-many
+    path in a subquery correlated to the parent row by `pk`, so the order adds no join
+    to the rows it arranges.
 
   The PostgreSQL shapes are pinned by
   [`tests/test_predicate_pg_explain.py`][row-preserving-pg]

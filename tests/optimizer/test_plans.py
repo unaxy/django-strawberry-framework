@@ -1232,7 +1232,7 @@ class TestDeterministicOrder:
         assert ends_in_unique_column(("-name",), Category) is True  # leading '-' stripped
         assert ends_in_unique_column(("name",), Item) is False  # Item.name unique=False
         assert ends_in_unique_column(("category__name",), Item) is False  # relation path
-        assert ends_in_unique_column(("_dst_order_alias",), Category) is False  # annotation alias
+        assert ends_in_unique_column(("item_count",), Category) is False  # annotation alias
         assert ends_in_unique_column((), Category) is False  # unordered
 
     def test_ends_in_unique_column_expression_refs(self) -> None:

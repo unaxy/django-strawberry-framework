@@ -1085,7 +1085,7 @@ inspected. An order in which the check finds no `Random` backs the window like a
 what the database makes of a term that is not Django's `Random` is the schema author's
 responsibility under Decision 7's weaker-than-total-order contract. The `OrderSet` input
 itself emits only column orders (one key per carrier column for a carrier-backed relation),
-`Min` / `Max` aggregates for a to-many path, and, for a path crossing a type whose
+a correlated subquery reading the `Min` / `Max` of a to-many path, and, for a path crossing a type whose
 `get_queryset` hides rows, the `Case` / `When` value
 `django_strawberry_framework/optimizer/predicates.py::visible_value` builds over
 `VisibleRowExists` tests (`django_strawberry_framework/orders/sets.py::OrderSet._resolve_order_expressions`).
@@ -1097,8 +1097,9 @@ same queryset raises.
 Django model default ordering may traverse a to-many relation and duplicate parent model
 instances. The field keeps that documented ORM result-row behavior: offset counts SQL result
 rows, not distinct parent identities, and no `DISTINCT` is injected. A consumer that requires
-one row per parent uses an aggregate `OrderSet` term (the `Min`/`Max` behavior) or a connection
-rather than relying on a to-many `Meta.ordering` fallback.
+one row per parent uses an aggregate `OrderSet` term (its `Min`/`Max` subquery replaces the
+model ordering and joins nothing) or a connection rather than relying on a to-many
+`Meta.ordering` fallback.
 
 The rejection is
 `ListArgumentError(argument=<active offset wire name>, reason="order_required")`, with the

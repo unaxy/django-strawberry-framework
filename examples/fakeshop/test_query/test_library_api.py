@@ -9094,10 +9094,11 @@ def test_related_order_on_a_list_field_keeps_a_positive_offset(
 
 @pytest.mark.django_db
 def test_related_order_adds_no_join_or_distinct_to_a_to_many_term() -> None:
-    """The visibility test reuses the aggregate's own joins and adds no ``DISTINCT``.
+    """The visibility test reuses the joins of the aggregate's own subquery.
 
-    The outer statement joins exactly the tables the unscoped ``Min`` joined; the
-    ``EXISTS`` correlates to the joined book row inside the aggregate.
+    The outer statement has no join and no ``DISTINCT``. The subquery joins the link
+    table and the books, as the ``Min`` alone does, and the ``EXISTS`` correlates to
+    the joined book row inside the aggregate.
     """
     _seed_genres_over_hidden_books()
     with CaptureQueriesContext(connection) as captured:
@@ -9112,7 +9113,8 @@ def test_related_order_adds_no_join_or_distinct_to_a_to_many_term() -> None:
 
     assert "EXISTS" in sql
     assert "DISTINCT" not in outer
-    assert outer.count(" JOIN ") == 2
+    assert " JOIN " not in outer
+    assert sql.count(" JOIN ") == 2
 
 
 @pytest.mark.django_db
@@ -9208,12 +9210,10 @@ def test_library_branches_order_by_scalar_then_to_many_aggregate_no_multiplicati
     """Mixed scalar + to-many-aggregate ``orderBy`` executes and preserves rows.
 
     A mixed order input -- a scalar term (``city``) followed by a to-many
-    ``RelatedOrder`` term (``shelves: { code: ASC }``) -- compiles to
-    ``.annotate(<alias>=Min("shelves__code")).order_by("city", <alias>)``: a
-    ``GROUP BY`` on the parent that ALSO orders by a non-aggregate scalar
-    column. This live query exercises that GROUP-BY functional-dependency shape
-    end-to-end on a real backend, and proves both terms are load-bearing AND no
-    parent row is multiplied despite multi-shelf branches. The all-to-many
+    ``RelatedOrder`` term (``shelves: { code: ASC }``) -- orders by the ``city``
+    column, then by a subquery reading each branch's ``Min`` shelf code. This live
+    query proves both terms are load-bearing AND no parent row is multiplied
+    despite multi-shelf branches. The all-to-many
     spelling - two to-many terms, each earning its own aggregate - is
     ``test_library_api.py::test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate``.
 
@@ -9269,18 +9269,19 @@ def test_library_branches_order_by_scalar_then_to_many_aggregate_no_multiplicati
 
 @pytest.mark.django_db
 def test_library_genres_connection_pages_by_to_many_aggregate() -> None:
-    """A root connection paginates a grouped to-many order without duplicate or missing nodes.
+    """A root connection paginates a to-many order without duplicate or missing nodes.
 
     This is the cross-backend acceptance pin: the same live HTTP test runs in
     the default SQLite suite and the PostgreSQL CI tier. ``GenreOrder.books.title``
     traverses the reverse M2M, so ASC orders each genre by ``Min("books__title")``. The
     connection then appends its
-    deterministic pk tiebreaker and cursor-slices that grouped queryset.
+    deterministic pk tiebreaker and cursor-slices that queryset.
 
     A root connection does not use the nested optimizer's row-number window,
     while nested connections carrying ``orderBy:`` deliberately use the
-    per-parent fallback. The SQL assertion pins that real boundary: the root
-    page contains ``MIN`` + ``GROUP BY`` and no ``_dst_row_number`` layer.
+    per-parent fallback. The SQL assertions pin the page statement: ``MIN`` sits in
+    a subquery, so the genre table is read alone and ungrouped at the top level,
+    with no ``_dst_row_number`` layer.
     """
     branch = models.Branch.objects.create(name="Branch", city="Boston")
     shelf = models.Shelf.objects.create(code="A-1", topic="general", branch=branch)
@@ -9325,7 +9326,8 @@ def test_library_genres_connection_pages_by_to_many_aggregate() -> None:
 
     page_one, captured = _page()
     aggregate_sql = next(query["sql"] for query in captured if "MIN(" in query["sql"].upper())
-    assert "GROUP BY" in aggregate_sql.upper()
+    _assert_row_preserving_root(aggregate_sql, "library_genre", "library_book")
+    assert "GROUP BY" not in _outer_level(aggregate_sql).upper()
     assert "_dst_row_number" not in aggregate_sql
     assert page_one["totalCount"] == 4
     assert [json_at(edge, "node", "name") for edge in json_list(page_one, "edges")] == [
@@ -9401,7 +9403,7 @@ def test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate()
     ``BookOrder`` declares ``genres`` and ``loans`` as separate ``RelatedOrder``
     branches, so ``orderBy: [{ genres: { name: ASC } }, { loans: { note: ASC } }]``
     walks two independent to-many paths in one query. Each must compile to its
-    OWN ``MIN`` aggregate over a grouped parent: one shared aggregate would make
+    OWN ``MIN`` subquery: one shared aggregate would make
     the second term silently inert, and a raw fan-out JOIN would list "First"
     four times (two genres x two loans) and then need a ``DISTINCT`` to hide it.
 
@@ -9461,15 +9463,15 @@ def test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate()
     # genre-min ASC primary (Alpha, Alpha, Beta), loan-min ASC tiebreaker inside
     # the Alpha group (n-a before n-b).
     assert titles == ["Second", "First", "Third"]
-    # Grouping, not de-duplication: every parent appears exactly once because
-    # the aggregates collapsed the fan-out, not because a DISTINCT hid it.
+    # Every parent appears exactly once because no term joins into the outer
+    # statement, not because a DISTINCT hid a fan-out.
     assert len(titles) == len(set(titles))
     book_queries = [
         entry["sql"] for entry in captured.captured_queries if "library_book" in entry["sql"]
     ]
     assert len(book_queries) == 1, book_queries
     assert book_queries[0].count("MIN(") == 2, book_queries[0]
-    assert "DISTINCT" not in book_queries[0].upper(), book_queries[0]
+    _assert_row_preserving_root(book_queries[0], "library_book", "library_genre", "library_loan")
 
 
 @pytest.mark.django_db

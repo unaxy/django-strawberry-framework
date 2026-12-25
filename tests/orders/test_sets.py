@@ -37,7 +37,7 @@ from apps.library.models import (
 )
 from django.contrib.auth.models import AnonymousUser, User
 from django.db import connection, models
-from django.db.models import F, Min, Model, QuerySet
+from django.db.models import F, Model, QuerySet
 from django.http import HttpRequest
 from django.test.utils import CaptureQueriesContext
 from django.utils.functional import SimpleLazyObject
@@ -536,7 +536,7 @@ def test_orderset_meta_exclude_of_a_carrier_column_keeps_the_foreign_object_orde
         "branch",
         "shelf",
     ]
-    _annotations, expressions = carrier_only._resolve_order_expressions(
+    expressions = carrier_only._resolve_order_expressions(
         [("shelf", Ordering.ASC)],
         model=ShelfLabel,
         visible_rows=_every_row,
@@ -1287,7 +1287,7 @@ def test_orderset_apply_both_colorings_order_with_a_one_shot_flat_orders_overrid
 
 
 # =============================================================================
-# Row-preserving to-many ordering - aggregate, not fan-out JOIN
+# Which paths a to-many order term reads through a subquery
 # =============================================================================
 
 
@@ -1299,83 +1299,6 @@ def test_path_traverses_to_many_detects_multiplying_relations() -> None:
     assert _path_traverses_to_many(Book, "shelf__code") is False  # forward FK (to-one)
     assert _path_traverses_to_many(Genre, "name") is False  # scalar
     assert _path_traverses_to_many(Branch, "city") is False  # scalar
-
-
-def test_resolve_order_expressions_aggregates_to_many_orders_scalar_directly() -> None:
-    """A to-many term orders by a ``Min`` aggregate; a scalar term orders directly.
-
-    Consumer two-term ``MIN(`` SQL is
-    ``test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate``.
-    """
-
-    class _MultBranchOrder(OrderSet):
-        class Meta:
-            model = Branch
-            fields = ["name"]
-
-    annotations, expressions = _MultBranchOrder._resolve_order_expressions(
-        [("shelves__code", Ordering.ASC), ("name", Ordering.DESC)],
-        model=Branch,
-        visible_rows=_every_row,
-    )
-    # The to-many path produced exactly one aggregate annotation (``Min`` for ASC).
-    assert len(annotations) == 1
-    ((alias, aggregate),) = annotations.items()
-    assert isinstance(aggregate, Min)
-    # Two order expressions: the aggregate alias (term 0) + the direct scalar (term 1).
-    assert len(expressions) == 2
-    assert isinstance(expressions[0].expression, F)
-    assert isinstance(expressions[1].expression, F)
-    # orders by the annotation alias
-    assert expressions[0].expression == F(alias)
-    # scalar ordered directly
-    assert expressions[1].expression == F("name")
-
-
-@pytest.mark.usefixtures("isolate_global_registry")
-@pytest.mark.parametrize(
-    ("direction", "aggregate_name"),
-    [(Ordering.ASC, "Min"), (Ordering.DESC_NULLS_LAST, "Max")],
-    ids=["asc_min", "desc_max"],
-)
-def test_resolve_order_expressions_aggregates_each_carrier_of_a_to_many_foreign_object(
-    direction: Ordering,
-    aggregate_name: str,
-) -> None:
-    """A to-many path ending on a multi-column ``ForeignObject`` aggregates each carrier.
-
-    ``Branch.shelf_labels`` fans out to the labels and ``ShelfLabel.shelf`` is
-    held in ``branch`` and ``shelf_code``, so the term is two aggregates, one
-    per carrier in link order, each under its own alias and ordered in the
-    term's direction. No type is registered, so no relation hides rows and
-    each aggregate reads its carrier path directly.
-    """
-
-    class _LabelShelfOrder(OrderSet):
-        class Meta:
-            model = Branch
-            fields = ["shelf_labels__shelf"]
-
-    annotations, expressions = _LabelShelfOrder._resolve_order_expressions(
-        [("shelf_labels__shelf", direction)],
-        model=Branch,
-        visible_rows=_every_row,
-    )
-
-    assert {
-        alias: (type(aggregate).__name__, aggregate.source_expressions)
-        for alias, aggregate in annotations.items()
-    } == {
-        "_dst_order_0_shelf_labels_branch": (aggregate_name, [F("shelf_labels__branch")]),
-        "_dst_order_0_shelf_labels_shelf_code": (aggregate_name, [F("shelf_labels__shelf_code")]),
-    }
-    assert [expression.expression for expression in expressions] == [
-        F("_dst_order_0_shelf_labels_branch"),
-        F("_dst_order_0_shelf_labels_shelf_code"),
-    ]
-    assert {expression.descending for expression in expressions} == {
-        not direction.is_ascending,
-    }
 
 
 def test_path_traverses_to_many_returns_false_for_nonmultiplying_paths() -> None:
@@ -1958,6 +1881,12 @@ def _plain_type(model: type[Model], name: str) -> type[DjangoType]:
     )
 
 
+def _scoped_hops(orderset: type[OrderSet], model: type[Model], path: str) -> tuple[object, ...]:
+    """Return ``orderset``'s hiding hops for the one term ``path`` resolves to over ``model``."""
+    (term,) = orderset._active_order_terms([(path, Ordering.ASC)], model=model)
+    return orderset._scoped_hops(model, term)
+
+
 @pytest.mark.usefixtures("isolate_global_registry")
 def test_scoped_hops_read_only_relations_whose_type_hides_rows() -> None:
     """A relation is scoped by a registered type with its own hook; nothing else is.
@@ -1974,10 +1903,10 @@ def test_scoped_hops_read_only_relations_whose_type_hides_rows() -> None:
             fields = ["title"]
 
     shelf = Book._meta.get_field("shelf")
-    assert BookPaths._scoped_hops(Book, "shelf__topic") == (("shelf", shelf_type, shelf),)
-    assert BookPaths._scoped_hops(Book, "shelf__branch__name") == (("shelf", shelf_type, shelf),)
-    assert BookPaths._scoped_hops(Book, "genres__name") == ()
-    assert BookPaths._scoped_hops(Book, "title") == ()
+    assert _scoped_hops(BookPaths, Book, "shelf__topic") == (("shelf", shelf_type, shelf),)
+    assert _scoped_hops(BookPaths, Book, "shelf__branch__name") == (("shelf", shelf_type, shelf),)
+    assert _scoped_hops(BookPaths, Book, "genres__name") == ()
+    assert _scoped_hops(BookPaths, Book, "title") == ()
 
 
 @pytest.mark.usefixtures("isolate_global_registry")
@@ -1991,7 +1920,7 @@ def test_scoped_hops_read_every_hop_of_an_undeclared_to_many_path() -> None:
             model = Genre
             fields = ["name"]
 
-    assert GenrePaths._scoped_hops(Genre, "books__shelf__topic") == (
+    assert _scoped_hops(GenrePaths, Genre, "books__shelf__topic") == (
         ("books", book_type, Genre._meta.get_field("books")),
         ("books__shelf", shelf_type, Book._meta.get_field("shelf")),
     )
@@ -2007,7 +1936,7 @@ def test_scoped_hops_read_a_pk_segment_on_a_relation_keyed_model_as_that_relatio
             model = PatronProfile
             fields = ["postal_code"]
 
-    assert ProfilePaths._scoped_hops(PatronProfile, "pk") == (
+    assert _scoped_hops(ProfilePaths, PatronProfile, "pk") == (
         ("patron", patron_type, PatronProfile._meta.get_field("patron")),
     )
 
@@ -2038,8 +1967,8 @@ def test_scoped_hops_read_a_declared_hop_through_its_target_sets_bound_type() ->
             fields = ["title", "shelf__topic"]
 
     shelf = Book._meta.get_field("shelf")
-    assert DeclaredBookOrder._scoped_hops(Book, "shelf__topic") == (("shelf", secondary, shelf),)
-    assert UndeclaredBookOrder._scoped_hops(Book, "shelf__topic") == (("shelf", primary, shelf),)
+    assert _scoped_hops(DeclaredBookOrder, Book, "shelf__topic") == (("shelf", secondary, shelf),)
+    assert _scoped_hops(UndeclaredBookOrder, Book, "shelf__topic") == (("shelf", primary, shelf),)
 
 
 @pytest.mark.usefixtures("isolate_global_registry")
@@ -2060,7 +1989,7 @@ def test_scoped_hops_read_the_intermediate_model_of_a_multi_relation_declaration
             model = Book
             fields = ["title"]
 
-    assert ThroughShelfOrder._scoped_hops(Book, "shelf__branch__city") == (
+    assert _scoped_hops(ThroughShelfOrder, Book, "shelf__branch__city") == (
         ("shelf", shelf_type, Book._meta.get_field("shelf")),
         ("shelf__branch", branch_type, Shelf._meta.get_field("branch")),
     )
@@ -2079,7 +2008,7 @@ def test_scoped_hops_reentering_the_sets_model_read_the_type_the_set_is_bound_to
 
     ReentrantShelfOrder._owner_definition = secondary.__django_strawberry_definition__
 
-    assert ReentrantShelfOrder._scoped_hops(Shelf, "books__shelf__topic") == (
+    assert _scoped_hops(ReentrantShelfOrder, Shelf, "books__shelf__topic") == (
         ("books__shelf", secondary, Book._meta.get_field("shelf")),
     )
 

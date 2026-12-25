@@ -838,6 +838,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_optimizer_auto_api.py    # Live ``/graphql/`` coverage for routed nested-fetch strategy selection.
 ├── test_optimizer_union_elision_api.py  # Live GraphQL HTTP tests: FK-id elision below a union-typed list root.
 ├── test_order_apply_arguments_api.py  # Unbound consumer ordering uses the queryset model to preserve one row per root.
+├── test_order_hook_joins_api.py  # A to-many ``orderBy`` term arranges the rows a ``get_queryset`` hook returned and changes none of them.
 ├── test_order_target_scope_api.py  # A declared order hop is scoped by its target set's bound type only where its rows are the reached rows.
 ├── test_placeholder_related_filter_api.py  # A bare ``RelatedFilter(None)`` placeholder refuses its filtered queries by name.
 ├── test_postgres_array_filter_bindability_api.py  # Real PostgreSQL array filter inputs are refused or applied through native HTTP consumers.

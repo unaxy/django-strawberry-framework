@@ -1626,7 +1626,7 @@ def test_branches_order_by_label_shelves_aggregate_each_carrier_behind_the_label
     a branch's labels. ``ShelfType`` hides the ``secret`` shelf from this
     anonymous viewer, and each aggregate's visibility test correlates the
     shelf's ``(branch, code)`` to the label's own carriers through the label
-    join, adding no join to ``library_shelf``: ``Vault``'s only label names a
+    join of the aggregate's subquery, adding no join to ``library_shelf``: ``Vault``'s only label names a
     shelf that does not exist, so both its aggregates are ``NULL`` and it sorts
     where the direction places a ``NULL``, still listed. One statement serves
     the page.
@@ -1654,12 +1654,11 @@ def test_branches_order_by_label_shelves_aggregate_each_carrier_behind_the_label
         "library_shelflabel": 0,
         "library_shelf": 0,
     }, sql
-    # Django 6 quotes the subquery alias (``"U0"``); 5.2 does not.
-    branch_sql = sql[0].replace('"U0"', "U0")
-    correlation = (
-        'U0."branch_id" = ("library_shelflabel"."branch_id") '
-        'AND U0."code" = ("library_shelflabel"."shelf_code")'
-    )
+    # Django 6 quotes the subquery aliases (``"U0"``); 5.2 does not. ``V1`` is the label the
+    # aggregate's own subquery joined.
+    branch_sql = sql[0].replace('"U0"', "U0").replace('"V1"', "V1")
+    correlation = 'U0."branch_id" = (V1."branch_id") AND U0."code" = (V1."shelf_code")'
+    assert branch_sql.count('JOIN "library_shelflabel" V1 ON') == 2, branch_sql
     assert branch_sql.count(correlation) == 2, branch_sql
     assert 'JOIN "library_shelf"' not in branch_sql, branch_sql
 

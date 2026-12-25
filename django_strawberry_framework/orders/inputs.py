@@ -49,7 +49,7 @@ from .base import RelatedOrder
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from django.db.models.expressions import Expression, OrderBy
+    from django.db.models.expressions import BaseExpression, OrderBy
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
@@ -98,7 +98,7 @@ class Ordering(enum.Enum):
         """
         return self.name.startswith("ASC")
 
-    def resolve(self, value: str | Expression) -> OrderBy:
+    def resolve(self, value: str | BaseExpression) -> OrderBy:
         """Translate this direction into a Django ``OrderBy`` expression.
 
         ``value`` is the ORM field path (e.g. ``"title"`` or

@@ -1057,9 +1057,9 @@ def ends_in_unique_column(effective: tuple[object, ...], model: type[models.Mode
     already total. Other terminal terms need a primary key tiebreaker.
 
     Handles both string order refs (``"name"``, ``"-name"``, ``"shelf__code"``,
-    ``"pk"``) and ``OrderBy`` / ``F`` expressions (the NULLS-positioning and the
-    to-many-aggregate paths). A relation path, an aggregate-annotation alias, or
-    any non-``F`` expression is treated as non-unique (so the pk is appended), and
+    ``"pk"``) and ``OrderBy`` / ``F`` expressions (the NULLS-positioning paths).
+    A relation path, a hook's annotation alias, or any non-``F`` expression (a to-many
+    term's subquery) is treated as non-unique (so the pk is appended), and
     so is a relation NAME the compiler orders by the related model's
     ``Meta.ordering`` (``utils/querysets.py::resolve_order_name``), a
     one-to-one primary key's included: that ordering, not the key, decides ties.
@@ -1081,7 +1081,7 @@ def ends_in_unique_column(effective: tuple[object, ...], model: type[models.Mode
     try:
         resolved = resolve_order_name(sql.Query(model), ref, meta)
     except FieldError:
-        # Annotation alias (e.g. a to-many aggregate), a transform or a generic
+        # Annotation alias (e.g. a hook's aggregate), a transform or a generic
         # foreign key - not a model column we can call unique.
         return False
     if isinstance(effective[-1], str) and resolved.substitute is not None:

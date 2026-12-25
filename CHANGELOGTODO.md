@@ -6,10 +6,11 @@ Every [`CHANGELOG.md`][changelog] entry still to write, moved here from the trac
 N" inside an entry, and a "CHANGELOG: item N" note left in the source, mean that tracker's item N. The
 dry-0_0_15 tracker files no entries of its own, so its entries are numbered from 101, clear of its items.
 The test-compliance-review entries have no tracker in the repository; they continue from 106, clear of every other
-section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
+section's numbers. The entries from the 2026-12-03 audit of main continue from 112,
+and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 281 to do.
+Progress: 0 done, 282 to do.
 
 ## From dry-0_0_15_3
 
@@ -1475,6 +1476,16 @@ Progress: 0 done, 281 to do.
   `RelatedOrder.bind_orderset`, `ListFilterMethod` (use `ArrayFilterMethod`) and the `prefix` parameter of
   `OrderSet.get_flat_orders` are removed; the `check_<field>_permission` gates still run, and the metaclass binds each
   related declaration as before
+
+## From the 2026-12-25 spec sweep
+
+- [ ] 1201. CHANGELOG entry: ordering by a to-many path (`orderBy: [{ genres: { name: ASC } }]`) no longer changes the
+  rows it orders. Beside a `get_queryset` that counts another relation, rows went missing and counts were wrong; beside
+  one that joins the same relation, and in a nested connection back across its own link, the order read only the joined
+  row. Each term now reads its `Min` / `Max` in a subquery of its own. A row the hook's own join repeats now stays
+  repeated under a to-many order, as under a column order: use `distinct()` or `pk__in` in the hook to return it once.
+  Over a link with no database index (a key declared `db_index=False`, the columns of a `ForeignObject`, a generic
+  relation's `object_id`) such an order is much slower than before; index the link
 
 <!-- LINK DEFINITIONS -->
 

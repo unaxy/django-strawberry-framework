@@ -36,6 +36,9 @@ subquery instead. Its exact type is
 which models' rows that primary-key test reads as the joined rows, as
 ``correlates_related_rows`` answers it for ``related_rows_exist``.
 
+``related_extreme`` is the to-many value an order reads: the smallest or largest related
+value of the outer row, over joins of its own.
+
 ``row_among`` and ``row_among_any`` test the outer row itself against rows of its own
 model, for the ``not`` and ``or`` a filter input composes
 (``filters/inputs.py::LogicOperatorDescriptor``), in the form PostgreSQL plans as a join.
@@ -68,6 +71,7 @@ from django.db.models import (
     OuterRef,
     Q,
     QuerySet,
+    Subquery,
     When,
 )
 from django.db.models.constants import LOOKUP_SEP
@@ -802,6 +806,28 @@ def visible_value(field_path: str, tests: Sequence[VisibleRowExists]) -> Case:
     for test in reversed(outer):
         value = Case(When(test, then=value))
     return value
+
+
+def related_extreme(
+    model: type[models.Model],
+    value: str | Case,
+    aggregate: type[models.Min | models.Max],
+) -> Subquery:
+    """Return the ``aggregate`` of ``value`` over the related rows of the outer ``model`` row.
+
+    ``value`` is a path of ``model`` that crosses a to-many relation, or a ``visible_value`` over
+    one. The subquery reads the parent row again by primary key, through Django's own queryset
+    since a project's base manager may drop the row, and makes every join of the path itself. An
+    aggregate over the outer query would share its joins: Django reuses one the query has, which
+    holds only the related rows it kept, and adds one it lacks, which multiplies the rows another
+    aggregate there counts. A parent with no related row reads ``NULL``. The outer query's
+    annotations are not handed over, as ``correlated_inner_root`` does: a path names model fields
+    alone, and Django adds the outer columns an annotation in a subquery reads to the outer
+    ``GROUP BY``, which would split a counting hook's groups.
+    """
+    rows: QuerySet[models.Model] = QuerySet(model=model)
+    parent = rows.filter(pk=OuterRef("pk")).values("pk")
+    return Subquery(parent.annotate(_dst_value=aggregate(value)).values("_dst_value"))
 
 
 def visible_value_path(expression: object) -> str | None:
