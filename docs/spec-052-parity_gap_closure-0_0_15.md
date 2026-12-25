@@ -255,19 +255,21 @@ is not one of the six gets its own card.
 message and the raise. It returns at once unless `field` is a forward
 `ManyToManyField`
 (`django_strawberry_framework/utils/relations.py::is_forward_many_to_many`).
-A concrete column of the through model is **required** when both hold:
+A concrete column of the through model is **required** when all hold:
 
 - it is not one of the two link keys
   (`django_strawberry_framework/utils/relations.py::m2m_through_link_fields`),
   not `_meta.auto_field`, and has neither `auto_now` nor `auto_now_add`;
-- none of `null`, `has_default()`, `has_db_default()` and
-  `empty_strings_allowed` is true of it.
+- none of `null`, `has_default()` and `has_db_default()` is true of it;
+- `empty_strings_allowed` is false of it, or its `get_prep_value("")`, asked
+  only when that is true, is `None`.
 
 That is what Django's `bulk_create` of a bare through row cannot fill. A
 `TextField()` is filled with `""`, and `blank` plays no part. A
-`GeneratedField` needs no clause, since `empty_strings_allowed` is true on it.
-A multi-table parent link gets no exception, since `bulk_create` cannot write
-such a through model.
+`TextChoicesField` is required, since it saves that `""` as `None`; the column
+itself answers, with no check for the library. A `GeneratedField` needs no
+clause, since it allows `""` and keeps it. A multi-table parent link gets no
+exception, since `bulk_create` cannot write such a through model.
 
 Any required column raises a `ConfigurationError` naming the owner, the
 relation (`django_strawberry_framework/utils/relations.py::_through_relation`),
@@ -545,9 +547,11 @@ field has already loaded the module, and absence is the plain generated path.
 - Two inputs still publish a generated enum of their own: a hand-declared
   serializer `ChoiceField`, and a form `ChoiceField` that lists fewer values
   than the column.
-- No `BLANK` member is added and a blank column is not refused: a blank
-  `TextChoicesField` must also be `null=True` and reads `""` as `None`. Two
-  rules, below, make that hold on the write side too.
+- No `BLANK` member is added to the reused enum and a blank column is not
+  refused: a blank `TextChoicesField` must also be `null=True` and reads `""`
+  as `None`. Two rules, below, make that hold on the write side too. A
+  hand-declared `ChoiceField` with `allow_blank=True` keeps `BLANK` in its own
+  enum, and writing it stores null.
 - Member names are not checked: graphql-core refuses an unpublishable one at
   schema build, and an enum may publish by value or through the name
   converter.
@@ -725,7 +729,9 @@ the live schema cannot show, such as a refusal that stops it from loading.
   - `Card.glossary_terms` is accepted.
   - `Meta.exclude` of the relation builds.
   - One skip each for the form and the serializer flavor.
-  - One row per predicate branch.
+  - One row per predicate branch, a required `TextChoicesField` included: a
+    `CharField` subclass in the test whose `get_prep_value("")` returns `None`
+    stands in for it, so this slice does not need the library.
 - **Slice 2** — built. Live:
   `examples/fakeshop/test_query/test_library_generated_api.py`. In-process:
   `examples/fakeshop/tests/test_inspect_django_type.py`. Package tier: the
