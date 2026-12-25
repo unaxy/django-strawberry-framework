@@ -15,7 +15,9 @@ depends on:
   ``finally``. The permitted zero-edge re-entry installs no frame. Request
   isolation holds under WSGI and ASGI. The async variant's ``sync_to_async``
   worker sees a copied context. The walk resets its tokens before asgiref
-  restores the worker's resulting context to the awaiting task.
+  restores the worker's resulting context to the awaiting task; on
+  cancellation the async wrapper restores its pre-call state instead, because
+  asgiref then restores the worker's in-flight context.
 - **Cycles fail closed.** Re-entry into a type already on the active tuple
   raises a path-rich ``ConfigurationError`` (``AType.b -> BType.a -> AType``),
   because returning the queryset un-narrowed on re-entry would let a recursive
@@ -757,9 +759,21 @@ async def aapply_cascade_permissions(
     ``get_queryset``) never runs on the event loop. Asgiref copies the context
     to the worker thread. The sync walk resets the tokens for each installed
     cascade frame before asgiref restores the resulting context to the awaiting
-    task. The permitted zero-edge re-entry installs no frame. An ``async def``
+    task. On cancellation asgiref instead restores the worker's in-flight
+    context while the walk is still running, which would copy the installed
+    traversal frames into the awaiting task; the pre-call traversal state is
+    therefore restored here before a cancellation propagates, so a later
+    cascade in the same task starts clean. The permitted zero-edge re-entry
+    installs no frame. An ``async def``
     target hook still raises ``SyncMisuseError`` (no awaiting
     context inside the thread); narrow with ``fields=`` to skip an
     async-hooked edge (spec-034 Decision 10).
     """
-    return await sync_to_async(apply_cascade_permissions)(cls, queryset, info, fields)
+    state_before = _cascade_state.get()
+    try:
+        return await sync_to_async(apply_cascade_permissions)(cls, queryset, info, fields)
+    except BaseException:
+        # Incl. asyncio.CancelledError: asgiref restores the worker's in-flight
+        # context on cancellation, copying installed frames into this task.
+        _ = _cascade_state.set(state_before)
+        raise

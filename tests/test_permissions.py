@@ -2366,6 +2366,49 @@ async def test_aapply_gather_restores_task_contexts() -> None:
     assert _cascade_state.get() is None
 
 
+async def test_aapply_cancelled_mid_walk_restores_task_traversal_state() -> None:
+    """Cancelling ``aapply_cascade_permissions`` mid-walk leaves the awaiting task clean.
+
+    Asgiref restores the worker's context onto the awaiting task even when the
+    await is cancelled while the worker is still mid-walk (its ``finally`` runs
+    ``_restore_context`` on the in-flight worker copy), copying the installed
+    traversal frames with it; a later same-root cascade in that task then reads
+    as a re-entry and raises a false cycle. The wrapper restores its pre-call
+    traversal state before the cancellation propagates, so the task composes
+    normally afterwards.
+    """
+    slow = {"on": True}
+
+    def _hook(
+        _cls: type[DjangoType],
+        qs: models.QuerySet[models.Model],
+        _info: object,
+    ) -> models.QuerySet[models.Model]:
+        if slow["on"]:
+            threading.Event().wait(0.5)
+        return qs.filter(is_private=False)
+
+    @sync_to_async
+    def _setup() -> type[DjangoType]:
+        _make_type("CancelItemType", Item, get_queryset=_hook)
+        entry_type = _make_type("CancelEntryType", Entry, primary=False)
+        finalize_django_types()
+        return entry_type
+
+    entry_type = await _setup()
+    assert _cascade_state.get() is None
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(
+            aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO),
+            timeout=0.05,
+        )
+    assert _cascade_state.get() is None
+    slow["on"] = False
+    result = await aapply_cascade_permissions(entry_type, Entry.objects.all(), _INFO)
+    assert "IN (SELECT" in str(result.query)
+    assert _cascade_state.get() is None
+
+
 # =============================================================================
 # Gate-composition pins (connection / node / list pins live in their
 # own files). Per spec-034 Decision 11 / 12.
