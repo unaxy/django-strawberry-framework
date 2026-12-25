@@ -160,8 +160,9 @@ own enum.
 
 ## Goals
 
-- A generated write that cannot fill a through row is refused by name before
-  any request; every other many-to-many writes as it does today.
+- A generated write the guard finds certain to leave a through column unfilled
+  is refused by name before any request; every other many-to-many writes as it
+  does today.
 - A generated column behaves as the column it computes and is never written.
 - A documented column is documented in the SDL, on outputs and inputs, with
   no setting.
@@ -234,8 +235,9 @@ class ShelfType(DjangoType):
   ConfigurationError: CreateTerm writes the many-to-many
   glossary.GlossaryTerm.related_terms through GlossaryTermLink, whose required
   column(s) 'kind' a generated write cannot fill. Give the column(s) a default
-  or make them nullable, leave the relation out of the input, or override the
-  form or serializer method that writes the relation.
+  or make them nullable, leave the relation out of the input (if its field is
+  optional or supplied in code), or override the form or serializer method that
+  writes the relation.
   ```
 
   The facts it names are the contract; the Slice 1 tests pin the final wording.
@@ -259,13 +261,22 @@ A concrete column of the through model is **required** when all hold:
 
 - it is not one of the two link keys
   (`django_strawberry_framework/utils/relations.py::m2m_through_link_fields`),
-  not `_meta.auto_field`, and has neither `auto_now` nor `auto_now_add`;
+  not `_meta.auto_field`, not the `_order` column (`OrderWrt`) of
+  `Meta.order_with_respect_to`, which `bulk_create` fills on Django 6.0+, and
+  has neither `auto_now` nor `auto_now_add`;
 - none of `null`, `has_default()` and `has_db_default()` is true of it;
 - `empty_strings_allowed` is false of it, or its `get_prep_value("")`, asked
   only when that is true, is `None`.
 
-That is what Django's `bulk_create` of a bare through row cannot fill. A
-`TextField()` is filled with `""`, and `blank` plays no part. A
+**What it promises.** The guard refuses only a column that Django's
+`bulk_create` of a bare through row is certain to leave unfilled. Whatever it
+misses keeps today's request-time `"__all__"` constraint error by design, and
+is no reason to widen the predicate. It judges the declaration, not the
+request, so a mutation is refused even if an update that adds no link would
+work. Any other refusal of a working write is a defect, except the two that end
+this Decision.
+
+A `TextField()` is filled with `""`, and `blank` plays no part. A
 `TextChoicesField` is required, since it saves that `""` as `None`; the column
 itself answers, with no check for the library. A `GeneratedField` needs no
 clause, since it allows `""` and keeps it. A multi-table parent link gets no
@@ -278,7 +289,11 @@ class for the model and serializer calls and the form class for the form call,
 which has no mutation in scope.
 
 **The three calls**, each over the narrowed input fields only, so
-`Meta.exclude` or `Meta.fields` on the mutation is an escape:
+`Meta.exclude` or `Meta.fields` on the mutation is an escape. On a form or
+serializer create the dropped field must be optional or supplied in code, or
+`django_strawberry_framework/forms/inputs.py::guard_required_fields` or
+`django_strawberry_framework/rest_framework/inputs.py::guard_create_required_serializer_fields`
+raises:
 
 | Flavor | Where | Over | Raises at | Skipped when |
 |---|---|---|---|---|
@@ -303,23 +318,33 @@ that walk also runs for nested serializers, whose rows the parent's own
 swallows `ConfigurationError`.
 
 **The skip rule.** An author who overrides the method that performs the write
-owns that write. Refusing a working override would be worse than missing a
-broken one.
+owns that write, working or not.
 
-**Limits.** These keep the request-time `"__all__"` constraint error:
+**Limits.** The guard misses:
 
 - an override that only calls `super()`;
-- a relation named in `Meta.injected_fields`, whose values come from the
-  author's own code;
+- a `ModelForm` whose `save()` override writes the through rows only when
+  committing, on an update or a create whose key the client assigns: both call
+  `form.save(commit=False)`, then `form.save_m2m()`. Overriding `_save_m2m`
+  instead covers every path;
+- the `_order` column on Django 5.2, whose `bulk_create` does not fill it;
+- a relation left out of the input whose values the author's own code supplies
+  (`Meta.injected_fields`, or a `get_form_kwargs` / `get_form` override);
 - a relation inside a nested serializer;
 - a hand-declared serializer field over the reverse side of a relation;
 - a filled column that collides in a unique set, which depends on stored rows.
 
+A text column with plain `choices`, no default and no `blank` is outside the
+guard, since it is filled with `""`: the write succeeds, and a later read of
+that row through the column's generated enum fails.
+
 A read-only `DjangoType` over the model is never refused, because it writes no
-through row. A column that only its own custom `pre_save` fills is reported as
-required; a `default` clears it. A `ModelForm` that declares the relation as a
-form field but leaves it out of its own `Meta.fields` is refused too, although
-Django's `_save_m2m` then writes nothing; overriding `_save_m2m` clears it.
+through row. Two wrong refusals stay. A column that only something outside its
+declaration fills (its own custom `pre_save`, the through model's manager, a
+database trigger) is reported as required; a `default` clears it. A `ModelForm`
+that declares the relation as a form field but leaves it out of its own
+`Meta.fields` is refused, although Django's `_save_m2m` then writes nothing;
+overriding `_save_m2m` clears it.
 
 ### Decision 3 — A `GeneratedField` converts through its `output_field` and never enters a write input
 
@@ -727,11 +752,13 @@ the live schema cannot show, such as a refusal that stops it from loading.
     The serializer declares the relation explicitly, since DRF makes a
     custom-through relation read-only.
   - `Card.glossary_terms` is accepted.
-  - `Meta.exclude` of the relation builds.
+  - `Meta.exclude` of the relation builds; its field is not required
+    (`blank=True`, and `required=False` on the declared serializer field).
   - One skip each for the form and the serializer flavor.
   - One row per predicate branch, a required `TextChoicesField` included: a
     `CharField` subclass in the test whose `get_prep_value("")` returns `None`
-    stands in for it, so this slice does not need the library.
+    stands in for it, so this slice does not need the library. A through model
+    with `order_with_respect_to` is accepted.
 - **Slice 2** — built. Live:
   `examples/fakeshop/test_query/test_library_generated_api.py`. In-process:
   `examples/fakeshop/tests/test_inspect_django_type.py`. Package tier: the
