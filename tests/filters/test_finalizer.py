@@ -651,12 +651,16 @@ def test_phase_2_5_accepts_one_table_owners_sharing_a_proxy_named_related_filter
     assert BranchFilter._owner_definition is declared[0].__django_strawberry_definition__
 
     def via_concrete(info: strawberry.Info, tag: str) -> list[Branch]:
-        rows = BranchFilter.apply_sync({"proxy_tags": {"tag": tag}}, Branch.objects.all(), info)
+        rows = BranchFilter.apply_sync(
+            {"proxy_tags": {"some": {"tag": tag}}},
+            Branch.objects.all(),
+            info,
+        )
         return list(rows.order_by("name"))
 
     def via_proxy(info: strawberry.Info, tag: str) -> list[ProxyBranch]:
         rows = BranchFilter.apply_sync(
-            {"proxy_tags": {"tag": tag}},
+            {"proxy_tags": {"some": {"tag": tag}}},
             ProxyBranch.objects.all(),
             info,
         )

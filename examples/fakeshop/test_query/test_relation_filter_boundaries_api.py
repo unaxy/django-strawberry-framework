@@ -759,7 +759,7 @@ def test_a_sliced_declaration_queryset_admits_only_the_visible_rows_the_slice_ho
     staff_client.force_login(get_user_model().objects.get(username="staff_1"))
     schema = _sliced_branch_schema()
     document = (
-        f'{{ rows(filter: {{shelves: {{code: {{exact: "{code}"}}}}}}) '
+        f'{{ rows(filter: {{shelves: {{ some: {{code: {{exact: "{code}"}}}} }}}}) '
         "{ edges { node { name } } } }"
     )
     viewers = {"anonymous": Client(), "staff": staff_client}

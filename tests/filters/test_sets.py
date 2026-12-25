@@ -1494,7 +1494,7 @@ def test_a_published_filter_read_does_not_repeat_the_consumer_override(
     selected, criteria = {
         "standalone": (child, {"code": "S1"}),
         "flat": (parent, {"shelves__code": "S1"}),
-        "nested": (parent, {"shelves": {"code": "S1"}}),
+        "nested": (parent, {"shelves": {"some": {"code": "S1"}}}),
     }[spelling]
     model = selected._meta.model
     assert model is not None
@@ -3000,7 +3000,7 @@ _DEFERRED_EQUIVALENCE_INPUTS: dict[str, tuple[dict[str, object], list[str], int]
     "own-leaf": ({"name": {"exact": "North"}}, ["North"], 1),
     "flat": ({"desks__shelf__code": {"exact": "S-1"}}, ["South"], 1),
     "deep-flat": ({"desks__shelf__branch__city": {"exact": "Oslo"}}, ["North"], 1),
-    "nested": ({"desks": {"shelf": {"code": {"exact": "N-1"}}}}, ["North"], 1),
+    "nested": ({"desks": {"some": {"shelf": {"code": {"exact": "N-1"}}}}}, ["North"], 1),
     "or-of-flat": (
         {
             "or_": [
@@ -6730,7 +6730,7 @@ def test_run_permission_checks_skips_unset_related_branch() -> None:
 
     An input field declaring ``strawberry.UNSET`` as its default carries
     ``UNSET`` when omitted. The active-branch detection in
-    ``_iter_active_related_branches`` must collapse UNSET so the parent
+    ``iter_active_fields`` must collapse UNSET so the parent
     per-branch permission gate does not fire for fields the consumer
     never sent.
     """
@@ -6778,7 +6778,7 @@ def test_run_permission_checks_recurses_into_active_related_branch() -> None:
     assert fired == []
 
     BranchFilter._run_permission_checks(
-        {"shelves": {"code": "anything"}},
+        {"shelves": {"some": {"code": "anything"}}},
         request=HttpRequest(),
     )
     assert "shelf.code" in fired
@@ -6862,7 +6862,7 @@ def test_run_permission_checks_dedups_child_gate_across_sibling_branches() -> No
 
     The ``_fired`` map is keyed by ``FilterSet`` class and shared across
     BOTH the logical-branch recursion and the child-filterset recursion.
-    So ``or: [{shelves: {...}}, {shelves: {...}}]`` enters ``ShelfFilter``
+    So ``or: [{shelves: {some: {...}}}, {shelves: {some: {...}}}]`` enters ``ShelfFilter``
     twice (once per arm) but its ``check_code_permission`` fires only
     once - the per-class set keyed on ``ShelfFilter`` dedups the second
     entry. The parent's per-branch ``check_shelves_permission`` likewise
@@ -6890,7 +6890,7 @@ def test_run_permission_checks_dedups_child_gate_across_sibling_branches() -> No
 
     BranchFilter._run_permission_checks(
         {
-            "or_": [{"shelves": {"code": "a"}}, {"shelves": {"code": "b"}}],
+            "or_": [{"shelves": {"some": {"code": "a"}}}, {"shelves": {"some": {"code": "b"}}}],
         },
         request=HttpRequest(),
     )
@@ -6967,9 +6967,13 @@ def test_permission_checks_run_only_through_apply_entrypoint() -> None:
 @pytest.mark.parametrize(
     ("filter_input", "expected"),
     [
-        pytest.param({"shelves": {"code": {"exact": "AAA"}}}, ["branch.shelves"], id="one-hop"),
         pytest.param(
-            {"shelves": {"books": {"title": {"i_contains": "T"}}}},
+            {"shelves": {"some": {"code": {"exact": "AAA"}}}},
+            ["branch.shelves"],
+            id="one-hop",
+        ),
+        pytest.param(
+            {"shelves": {"some": {"books": {"some": {"title": {"i_contains": "T"}}}}}},
             ["branch.shelves", "shelf.books", "title"],
             id="two-hops",
         ),
@@ -7072,7 +7076,7 @@ def test_apply_async_nested_related_gate_fires_once() -> None:
 
     asyncio.run(
         BranchFilter.apply_async(
-            {"shelves": {"code": {"i_contains": "AAA"}}},
+            {"shelves": {"some": {"code": {"i_contains": "AAA"}}}},
             library_models.Branch.objects.all(),
             _make_info(),
         ),
@@ -7145,7 +7149,7 @@ def test_apply_sync_passes_constrained_queryset_to_filterset_instance() -> None:
         # pins: the constructor's `queryset=` kwarg must
         # carry the `<rel>__in=<intersected>` clause already baked in.
         BranchFilter.apply_sync(
-            {"shelves": {"code": "active"}},
+            {"shelves": {"some": {"code": "active"}}},
             library_models.Branch.objects.all(),
             _make_info(),
         )
@@ -10286,14 +10290,13 @@ def test_run_permission_checks_dispatches_only_the_active_form_field(
 
 
 @pytest.mark.django_db
-def test_iter_active_related_branches_yields_the_declaration_of_each_active_branch() -> None:
-    """``_iter_active_related_branches`` yields the state both derive methods consume.
+def test_relation_tests_name_the_declaration_of_each_active_branch() -> None:
+    """``_relation_tests`` yields the state both derive methods consume.
 
     Pins the shared path: both
     ``_derive_related_visibility_querysets_sync`` and
     ``_derive_related_visibility_querysets_async`` loop over
-    ``_iter_active_related_branches``, whose three-tuple
-    (``field_name, declaration, child_input``) names the declaration
+    ``_relation_tests``, whose entries name the declaration
     keying the branch's rows in the request-wide hop map
     (``_declared_hop_rows``), the derivation a flat leaf walking the
     branch reads too.
@@ -10306,16 +10309,16 @@ def test_iter_active_related_branches_yields_the_declaration_of_each_active_bran
     ShelfFilter = _shelf_filter()
     BranchFilter = _branch_filter(ShelfFilter)
 
-    steps = BranchFilter._iter_active_related_branches({"shelves": {"code": "A"}})
-    assert len(steps) == 1
-    field_name, declaration, child_input = steps[0]
-    assert field_name == "shelves"
+    tests = BranchFilter._relation_tests({"shelves": {"some": {"code": "A"}, "every": {}}})
+    assert [(test.branch, test.quantifier, test.child_input) for test in tests] == [
+        ("shelves", "some", {"code": "A"}),
+        ("shelves", "every", None),
+    ]
+    declaration = tests[0].declaration
     assert declaration is BranchFilter.related_filters["shelves"]
-    related_filter = require_instance(declaration, RelatedFilter)
-    assert child_input == {"code": "A"}
     target_type, child_filterset, child_base = BranchFilter._branch_visibility_seed(
-        field_name,
-        related_filter,
+        "shelves",
+        declaration,
         None,
     )
     assert target_type is ShelfType
@@ -10389,8 +10392,8 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
     Unit-level pin on the new helper -- given an ``or_`` input shape with
     one inner branch carrying an active ``RelatedFilter``, the helper
     returns a map keyed by ``id`` of the input itself and of that nested
-    child dict, whose child value carries the ``shelves`` queryset derived
-    via the async path.
+    child dict, whose one entry carries the ``shelves`` rows derived for its
+    ``some`` via the async path.
     """
 
     class ShelfType(DjangoType):
@@ -10400,7 +10403,7 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
 
     BranchFilter = _branch_filter(_shelf_filter())
 
-    inner = {"shelves": {"code": "A"}}
+    inner = {"shelves": {"some": {"code": "A"}}}
     outer = {"or_": [inner]}
     result = asyncio.run(
         BranchFilter._collect_nested_visibility_querysets_async(
@@ -10410,9 +10413,10 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
         ),
     )
     assert result.keys() == {id(outer), id(inner)}
-    assert result[id(outer)] == {}
-    assert "shelves" in result[id(inner)]
-    assert result[id(inner)]["shelves"].model is library_models.Shelf
+    assert result[id(outer)] == []
+    [rows] = result[id(inner)]
+    assert (rows.test.branch, rows.test.quantifier) == ("shelves", "some")
+    assert rows.matched.model is library_models.Shelf
     assert registry.get(library_models.Shelf) is ShelfType
 
 
@@ -10440,7 +10444,7 @@ def test_active_permission_leaf_paths_covers_input_shapes(shape: str, expected: 
         "none": None,
         "unset": UNSET,
         "non-walkable": 42,
-        "dataclass": _Input(name="x", shelves={"code": "y"}, and_=[{"name": "z"}]),
+        "dataclass": _Input(name="x", shelves={"some": {"code": "y"}}, and_=[{"name": "z"}]),
         "dict": {"name": "x"},
     }
     assert (
@@ -10504,10 +10508,10 @@ def test_lookups_for_field_of_no_field_is_empty() -> None:
 
 
 def test_collect_nested_visibility_querysets_async_returns_empty_for_none_input() -> None:
-    """``_collect_nested_visibility_querysets_async(None, ...)`` maps the input to ``{}``.
+    """``_collect_nested_visibility_querysets_async(None, ...)`` maps the input to ``[]``.
 
     An inactive input has no related or logical branches, so the apply_async pre-pass
-    over a branch with no nested logical input derives an empty map for the input alone.
+    over a branch with no nested logical input derives an empty list for the input alone.
     """
 
     class BranchFilter(FilterSet):
@@ -10522,7 +10526,7 @@ def test_collect_nested_visibility_querysets_async_returns_empty_for_none_input(
             flat_hop_visibility={},
         ),
     )
-    assert result == {id(None): {}}
+    assert result == {id(None): []}
 
 
 def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> None:
@@ -10530,7 +10534,7 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
 
     ``{"or_": [None]}`` yields a single ``None`` child; the child loop's
     ``if child_input is None or child_input is UNSET: continue`` skips it, so
-    no visibility derive runs and the result holds the input's empty map alone.
+    no visibility derive runs and the result holds the input's empty list alone.
     """
 
     class BranchFilter(FilterSet):
@@ -10546,7 +10550,7 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
             flat_hop_visibility={},
         ),
     )
-    assert result == {id(logic_input): {}}
+    assert result == {id(logic_input): []}
 
 
 @pytest.mark.parametrize(
@@ -10554,9 +10558,9 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
     list(
         zip(
             [
-                {"or_": {"shelves": {"code": {"exact": "A"}}}},
+                {"or_": {"shelves": {"some": {"code": {"exact": "A"}}}}},
                 {"and_": ["bad_scalar"]},
-                {"not_": [{"shelves": {"code": {"exact": "A"}}}]},
+                {"not_": [{"shelves": {"some": {"code": {"exact": "A"}}}}]},
             ],
             [
                 "takes a list of filter inputs",
@@ -10623,7 +10627,7 @@ def test_q_for_branch_falls_back_to_sync_derive_on_stash_miss() -> None:
 
     BranchFilter = _branch_filter(_shelf_filter())
 
-    child_input = {"shelves": {"code": "A"}}
+    child_input = {"shelves": {"some": {"code": "A"}}}
     filter_set = BranchFilter(data={}, queryset=library_models.Branch.objects.all())
     filter_set._apply_info = _make_info()
     filter_set._nested_qs_by_branch_id = {}  # present but empty -> stash miss -> sync fallback
@@ -11133,7 +11137,7 @@ def test_related_visibility_hook_receives_parent_db_alias() -> None:
     BranchFilter = _branch_filter(_shelf_filter())
 
     BranchFilter._derive_related_visibility_querysets_sync(
-        {"shelves": {"code": {"exact": "AAA"}}},
+        {"shelves": {"some": {"code": {"exact": "AAA"}}}},
         _make_info(),
         hop_visibility={},
         parent_db="shard_b",
@@ -14118,7 +14122,7 @@ def _counting_branch_filters(calls: list[str]) -> type[FilterSet]:
             ["alpha"],
         ),
         (
-            {"shelves__code_is": "match", "shelves": {"code_is": "match"}},
+            {"shelves__code_is": "match", "shelves": {"some": {"code_is": "match"}}},
             ["code_is", "code_is", "topic_seen="],
             ["alpha"],
         ),
@@ -14126,7 +14130,7 @@ def _counting_branch_filters(calls: list[str]) -> type[FilterSet]:
         ({"and_": [{"or_": [{"shelves__topic_seen": "open"}]}]}, ["topic_seen=open"], ["alpha"]),
         ({"shelves__code_among": ["match"]}, ["code_among"], ["alpha"]),
         ({"shelves__code_span": {"start": "m", "end": "n"}}, ["code_span"], ["alpha"]),
-        ({"shelves": {"books__title_is": "x"}}, ["title_is", "topic_seen="], ["alpha"]),
+        ({"shelves": {"some": {"books__title_is": "x"}}}, ["title_is", "topic_seen="], ["alpha"]),
         ({"shelves__code_is": ""}, [], ["alpha", "beta"]),
         ({"shelves__topic_seen": ""}, ["topic_seen="], ["alpha", "beta"]),
         ({"name": "alpha"}, [], ["alpha"]),
@@ -14238,7 +14242,19 @@ def _counting_patron_chain(calls: list[str]) -> type[FilterSet]:
     [
         ({"shelves__books__loans__patron__fines_span": {"start": 5, "end": 9}}, ["alpha"]),
         (
-            {"shelves": {"books": {"loans": {"patron": {"fines_span": {"start": 5, "end": 9}}}}}},
+            {
+                "shelves": {
+                    "some": {
+                        "books": {
+                            "some": {
+                                "loans": {
+                                    "some": {"patron": {"fines_span": {"start": 5, "end": 9}}},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
             ["alpha"],
         ),
     ],
@@ -14926,8 +14942,8 @@ _ACTING_ABSENT_SHAPES: dict[str, tuple[str, dict[str, object], list[str], int]] 
     ),
     "nested-child-level": (
         "text",
-        {"branch": {}},
-        ["open"],
+        {"branch": {"name": {"exact": "beta"}}},
+        [],
         2,
     ),
 }
@@ -14951,7 +14967,8 @@ def test_absent_walking_leaf_acting_on_its_absent_value_awaits_its_hops_under_ap
     per request to learn the absent value acts, then once over the visible rows
     per set or arm the leaf is absent on. The hop is a declared ``shelves`` branch, or the
     undeclared ``alt_shelves`` relation ``ShelfType`` scopes; at the nested
-    child level the walking set is a ``RelatedFilter`` target on shelves.
+    child level the walking set is a ``RelatedFilter`` target on shelves, asked for
+    ``beta``, whose shelf only the leaf drops.
     """
     leaf, filter_input, visible, filter_runs = _ACTING_ABSENT_SHAPES[shape]
     hook_calls: list[object] = []
@@ -15684,7 +15701,7 @@ def _with_own_leaf(branch_filter: type[FilterSet], leaf: str) -> type[FilterSet]
 @pytest.mark.parametrize(
     ("leaf", "filter_input"),
     [
-        (None, {"shelves": {"code": "match"}}),
+        (None, {"shelves": {"some": {"code": "match"}}}),
         (None, {"shelves__code": "match"}),
         ("alt_shelves__code", {"own": "match"}),
     ],
@@ -17272,7 +17289,7 @@ def test_declared_walked_leaf_fires_exactly_its_nested_twins_gates_plus_its_own(
     parent = _gate_recording_branch_parent(branch_attr)
     root = library_models.Branch.objects.all()
     flat = _fired_gates(parent, {leaf: value}, root)
-    nested = _fired_gates(parent, {branch_attr: twin}, root)
+    nested = _fired_gates(parent, {branch_attr: {"some": twin}}, root)
     assert nested
     assert flat == nested | {f"Branch.{leaf}"}
 
@@ -17370,7 +17387,7 @@ def test_child_set_leaf_reached_flat_fires_exactly_its_nested_twins_gates(
     Projected (the child overrides ``__init__``) or expanded as a plain copy,
     under a branch named as its relation or renamed (``aliased_genres`` over
     ``genres``, whose flat key spells no relation), the flat leaf fires the
-    same gates as ``<branch>: {<child filter>: ...}``.
+    same gates as ``<branch>: {some: {<child filter>: ...}}``.
     """
     child_name, value, child_gates = _GENRE_CHILD_LEAVES[leaf_case]
     parent = _gate_recording_genre_parent(branch_attr, customize_child=customize_child)
@@ -17378,7 +17395,8 @@ def test_child_set_leaf_reached_flat_fires_exactly_its_nested_twins_gates(
     assert isinstance(parent.get_filters()[leaf], ProjectedChildFilter) is customize_child
     root = library_models.Book.objects.all()
     expected = {f"Book.{branch_attr}", *child_gates}
-    assert _fired_gates(parent, {branch_attr: {child_name: value}}, root) == expected
+    nested = {branch_attr: {"some": {child_name: value}}}
+    assert _fired_gates(parent, nested, root) == expected
     assert _fired_gates(parent, {leaf: value}, root) == expected
 
 
@@ -17439,7 +17457,7 @@ def test_a_get_filters_override_keeps_each_copy_gated_as_its_nested_twin(
 
     Each copy carries the child filter it stands for, so whatever key holds it
     and however often it is copied, it fires the branch gate and the child
-    filter's gates, as ``<branch>: {<child filter>: ...}`` does.
+    filter's gates, as ``<branch>: {some: {<child filter>: ...}}`` does.
     """
     child_name, value, child_gates = _GENRE_CHILD_LEAVES[leaf_case]
     parent = _rekeyed(
@@ -17451,7 +17469,8 @@ def test_a_get_filters_override_keeps_each_copy_gated_as_its_nested_twin(
     assert isinstance(parent.get_filters()[leaf], ProjectedChildFilter) is customize_child
     root = library_models.Book.objects.all()
     expected = {f"Book.{branch_attr}", *child_gates}
-    assert _fired_gates(parent, {branch_attr: {child_name: value}}, root) == expected
+    nested = {branch_attr: {"some": {child_name: value}}}
+    assert _fired_gates(parent, nested, root) == expected
     assert _fired_gates(parent, {leaf: value}, root) == expected
 
 
@@ -17469,7 +17488,7 @@ def test_a_leaf_reached_flat_across_two_hops_fires_its_fully_nested_twins_gates(
 
     ``LoanParent.lent`` hops over ``book`` under a name of its own and expands
     ``BookParent``'s copy again, so the flat leaf answers as
-    ``lent: {<branch>: {<child filter>: ...}}`` does.
+    ``lent: {<branch>: {some: {<child filter>: ...}}}`` does.
     """
     child_name, value, child_gates = _GENRE_CHILD_LEAVES[leaf_case]
     book_parent = _gate_recording_genre_parent(branch_attr, customize_child=customize_child)
@@ -17486,7 +17505,7 @@ def test_a_leaf_reached_flat_across_two_hops_fires_its_fully_nested_twins_gates(
 
     root = library_models.Loan.objects.all()
     expected = {"Loan.lent", f"Book.{branch_attr}", *child_gates}
-    nested = {"lent": {branch_attr: {child_name: value}}}
+    nested = {"lent": {branch_attr: {"some": {child_name: value}}}}
     assert _fired_gates(LoanParent, nested, root) == expected
     flat = {f"lent__{branch_attr}__{child_name}": value}
     assert _fired_gates(LoanParent, flat, root) == expected
@@ -17548,7 +17567,7 @@ def test_a_borrowed_expanded_copy_is_its_borrowers_own_filter(
         "Genre.books",
         "Book.title",
     }
-    assert _fired_gates(donor, {"genres": {"named": "x"}}, root) == donor_gates
+    assert _fired_gates(donor, {"genres": {"some": {"named": "x"}}}, root) == donor_gates
     assert _fired_gates(donor, {"genres__named": "x"}, root) == donor_gates
 
 
@@ -17643,7 +17662,7 @@ def test_a_borrowed_projected_copy_is_refused_where_its_branch_is_not_held(
         "Genre.books",
         "Book.title",
     }
-    assert _fired_gates(donor, {"genres": {"named": "x"}}, root) == donor_gates
+    assert _fired_gates(donor, {"genres": {"some": {"named": "x"}}}, root) == donor_gates
     assert _fired_gates(donor, {"genres__named": "x"}, root) == donor_gates
 
 
@@ -17652,7 +17671,7 @@ def test_a_projected_copy_publishes_where_its_branch_is_held() -> None:
     """A set expanding the copy's branch into its child set holds a borrowed projected copy.
 
     ``Borrower`` declares ``genres`` into the donor's own child set, so
-    ``aliased`` runs as ``genres: {named: ...}`` and fires its gates; a subclass
+    ``aliased`` runs as ``genres: {some: {named: ...}}`` and fires its gates; a subclass
     of the donor keeping the inherited branch publishes its own projected copies.
     """
     donor = _gate_recording_genre_parent("genres", customize_child=True)
@@ -17682,7 +17701,7 @@ def test_a_projected_copy_publishes_where_its_branch_is_held() -> None:
         "Book.title",
     }
     assert _fired_gates(borrower, {"aliased": "x"}, root) == {"Borrower.aliased", *child_gates}
-    assert _fired_gates(borrower, {"genres": {"named": "x"}}, root) == child_gates
+    assert _fired_gates(borrower, {"genres": {"some": {"named": "x"}}}, root) == child_gates
 
     subclass = type("BookParentSubclass", (donor,), {})
     assert isinstance(subclass.get_filters()["genres__named"], ProjectedChildFilter)
@@ -17768,7 +17787,8 @@ def test_a_flat_copy_named_like_another_branches_relation_fires_only_its_nested_
     assert isinstance(parent.get_filters()[leaf], ProjectedChildFilter) is customize_child
     root = library_models.Book.objects.all()
     expected = {"Book.shelf", *child_gates}
-    assert _fired_gates(parent, {"shelf": {child_name: value}}, root) == expected
+    nested = {"shelf": {"some": {child_name: value}}}
+    assert _fired_gates(parent, nested, root) == expected
     assert _fired_gates(parent, {leaf: value}, root) == expected
 
 
@@ -18039,7 +18059,7 @@ def test_visibility_unresolved_model_less_child_names_unresolved() -> None:
 
     with pytest.raises(ConfigurationError) as excinfo:
         BranchFilter._derive_related_visibility_querysets_sync(
-            {"orphans": {"code": "x"}},
+            {"orphans": {"some": {"code": "x"}}},
             info=None,
             hop_visibility={},
         )
@@ -18469,7 +18489,7 @@ def test_related_filter_over_a_proxy_generic_relation_reads_its_content_type(
     with generic_fixture_rows(connection):
         rows = RpGenericProxyHolder.objects.order_by("title")
         filtered = branch_filter.apply_sync(
-            {relation: {"name": {"exact": name}}},
+            {relation: {"some": {"name": {"exact": name}}}},
             rows,
             _make_info(),
         )
@@ -21043,7 +21063,7 @@ def test_a_nested_branch_through_a_sliced_queryset_keeps_the_rows_the_slice_hold
     answers = {
         viewer: sorted(
             branch_filter.apply_sync(
-                {"shelves": {"code": code}},
+                {"shelves": {"some": {"code": code}}},
                 library_models.Branch.objects.order_by("pk"),
                 _make_info(_viewer_request(viewer)),
             ).values_list("name", flat=True),

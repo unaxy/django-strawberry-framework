@@ -815,42 +815,60 @@ _HEAD_ROWS = {
     "own-reverse-foreign-key-head-hidden": _HeadRow(
         "shelves",
         {"books": ["{b_repair}"]},
-        '{{ rows: allLibraryShelves(filter: {{books: {{title: {{exact: "b-repair"}}}}}}) {{ k: code }} }}',
+        (
+            "{{ rows: allLibraryShelves(filter: {{books: {{ some: "
+            '{{title: {{exact: "b-repair"}}}} }}}}) {{ k: code }} }}'
+        ),
         _REFUSED,
         ["S-repairs"],
     ),
     "own-scoped-to-many-head-hidden": _HeadRow(
         "branches",
         {"shelves": ["{secret}"]},
-        '{{ rows: allLibraryBranches(filter: {{shelves: {{code: {{exact: "S-secret"}}}}}}) {{ k: name }} }}',
+        (
+            "{{ rows: allLibraryBranches(filter: {{shelves: {{ some: "
+            '{{code: {{exact: "S-secret"}}}} }}}}) {{ k: name }} }}'
+        ),
         _REFUSED,
         _REFUSED,
     ),
     "own-scoped-to-many-head-out-of-scope": _HeadRow(
         "branches",
         {"shelves": ["{general}"]},
-        '{{ rows: allLibraryBranches(filter: {{shelves: {{code: {{exact: "S-gen"}}}}}}) {{ k: name }} }}',
+        (
+            "{{ rows: allLibraryBranches(filter: {{shelves: {{ some: "
+            '{{code: {{exact: "S-gen"}}}} }}}}) {{ k: name }} }}'
+        ),
         _REFUSED,
         _REFUSED,
     ),
     "own-reverse-many-to-many-head-hidden": _HeadRow(
         "genres",
         {"books": ["{b_repair}"]},
-        '{{ rows: allLibraryGenres(filter: {{books: {{title: {{exact: "b-repair"}}}}}}) {{ k: name }} }}',
+        (
+            "{{ rows: allLibraryGenres(filter: {{books: {{ some: "
+            '{{title: {{exact: "b-repair"}}}} }}}}) {{ k: name }} }}'
+        ),
         _REFUSED,
         ["G-repair"],
     ),
     "own-many-to-many-head-visible": _HeadRow(
         "books",
         {"genres": ["{g_open}"]},
-        '{{ rows: allLibraryBooks(filter: {{genres: {{name: {{exact: "G-open"}}}}}}) {{ k: title }} }}',
+        (
+            "{{ rows: allLibraryBooks(filter: {{genres: {{ some: "
+            '{{name: {{exact: "G-open"}}}} }}}}) {{ k: title }} }}'
+        ),
         ["b-gen", "b-perm"],
         ["b-gen", "b-perm"],
     ),
     "own-many-to-many-head-missing": _HeadRow(
         "books",
         {"genres": ["{missing}"]},
-        '{{ rows: allLibraryBooks(filter: {{genres: {{name: {{exact: "none"}}}}}}) {{ k: title }} }}',
+        (
+            "{{ rows: allLibraryBooks(filter: {{genres: {{ some: "
+            '{{name: {{exact: "none"}}}} }}}}) {{ k: title }} }}'
+        ),
         _REFUSED,
         _REFUSED,
     ),
@@ -878,8 +896,8 @@ _HEAD_ROWS = {
         "branches",
         {"shelves__books__shelf": ["{secret}"]},
         (
-            "{{ rows: allLibraryBranches(filter: {{shelves: {{books: {{shelf: "
-            '{{code: {{exact: "S-secret"}}}}}}}}}}) {{ k: name }} }}'
+            "{{ rows: allLibraryBranches(filter: {{shelves: {{ some: {{books: {{ some: {{shelf: "
+            '{{code: {{exact: "S-secret"}}}}}} }}}} }}}}) {{ k: name }} }}'
         ),
         _REFUSED,
         [],
@@ -888,8 +906,8 @@ _HEAD_ROWS = {
         "branches",
         {"shelves__books__shelf": ["{general}"]},
         (
-            "{{ rows: allLibraryBranches(filter: {{shelves: {{books: {{shelf: "
-            '{{code: {{exact: "S-gen"}}}}}}}}}}) {{ k: name }} }}'
+            "{{ rows: allLibraryBranches(filter: {{shelves: {{ some: {{books: {{ some: {{shelf: "
+            '{{code: {{exact: "S-gen"}}}}}} }}}} }}}}) {{ k: name }} }}'
         ),
         [],
         [],
@@ -898,8 +916,8 @@ _HEAD_ROWS = {
         "branches",
         {"shelves__books__shelf": ["{perm}"]},
         (
-            "{{ rows: allLibraryBranches(filter: {{shelves: {{books: {{shelf: "
-            '{{code: {{exact: "S-perm"}}}}}}}}}}) {{ k: name }} }}'
+            "{{ rows: allLibraryBranches(filter: {{shelves: {{ some: {{books: {{ some: {{shelf: "
+            '{{code: {{exact: "S-perm"}}}}}} }}}} }}}}) {{ k: name }} }}'
         ),
         ["Home"],
         ["Home"],
@@ -907,7 +925,10 @@ _HEAD_ROWS = {
     "to-many-head-reads-its-last-value": _HeadRow(
         "shelves",
         {"books": ["{b_gen}", "{b_perm}"]},
-        '{{ rows: allLibraryShelves(filter: {{books: {{title: {{exact: "b-perm"}}}}}}) {{ k: code }} }}',
+        (
+            "{{ rows: allLibraryShelves(filter: {{books: {{ some: "
+            '{{title: {{exact: "b-perm"}}}} }}}}) {{ k: code }} }}'
+        ),
         ["S-perm"],
         ["S-perm"],
     ),

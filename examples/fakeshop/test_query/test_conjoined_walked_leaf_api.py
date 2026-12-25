@@ -700,7 +700,12 @@ def test_a_conjoined_child_leaf_answers_per_child_row_nested_and_over_the_parent
             models.Branch,
             published_where(
                 schema,
-                ("shelves", "book_title", "exact")
+                (
+                    "shelves",
+                    "some",
+                    "book_title",
+                    "exact",
+                )
                 if spelling == "nested"
                 else (flat_name, "exact"),
                 list(titles),

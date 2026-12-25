@@ -12,7 +12,7 @@ reentry guards and the reset slots consumed by
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, cast
 
 from django.db.models.constants import LOOKUP_SEP
@@ -843,6 +843,9 @@ class ActiveInputPermissionMixin:
     - ``_gate_path_spells_relations`` -- whether a gate path is an ORM path
       whose declared hops fire their gates; filter answers no for a declared
       head's name, order walks every source path.
+    - ``_branch_gate_inputs`` -- the gate and the child inputs of an active
+      related branch; filter reads its quantifiers and null flag, order takes
+      the branch's value as the one child input.
 
     Apply pipelines stay family-owned: filters still derive related
     visibility and validate a django-filter form; orders still flatten to
@@ -862,21 +865,14 @@ class ActiveInputPermissionMixin:
         return request_from_info(info, family_label=cls._permission.family_label)
 
     @classmethod
-    def _iter_active_related_branches(cls, input_value: object) -> list[RelatedBranch]:
-        """Return supplied related branches in input order.
+    def _branch_gate_inputs(cls, field: ActiveField) -> RelatedBranch:
+        """Return the gate an active branch fires, its declaration and its child inputs.
 
-        The walker skips ``None`` and ``UNSET`` values. A supplied empty object
-        still yields a branch record. The order family's list preserves the
-        occurrence order of its elements, including repeats.
-        The branch-only traversal uses an empty field-spec map and an empty
-        logic-key set.
+        Default: the attr is the gate and the branch's value its one child input (the
+        order side). ``FilterSet`` reads a branch's tests: a quantifier wrapper holds one
+        child input per operator, a null flag none.
         """
-        traversal = replace(cls._permission.traversal, field_specs={}, logic_keys=frozenset())
-        return [
-            (field.python_attr, field.related_obj, field.raw_value)
-            for field in iter_active_fields(cls, input_value, traversal) or ()
-            if field.kind == RELATED
-        ]
+        return field.python_attr, field.related_obj, (field.raw_value,)
 
     @classmethod
     def _permission_fallback_path(cls, python_attr: str) -> str:
@@ -937,7 +933,7 @@ class ActiveInputPermissionMixin:
                     else cls._permission_fallback_path(field.python_attr),
                 )
             elif field.kind == RELATED:
-                branches.append((field.python_attr, field.related_obj, field.raw_value))
+                branches.append(cls._branch_gate_inputs(field))
         return leaf_paths, branches
 
     @classmethod
@@ -983,11 +979,11 @@ class ActiveInputPermissionMixin:
         """Fire ``check_<field>_permission(request)`` for fields in the input.
 
         Active-input-only: a declared ``check_*`` gate that is not exercised
-        by this call leaves the queryset untouched. Recurses into each
-        active related branch so the cookbook's nested-permission contract
-        holds. Filter-only logical ``and`` / ``or`` / ``not`` recursion is
-        the ``_run_logic_permission_checks`` hook. Family provenance that the
-        traversal depends on is populated first via
+        by this call leaves the queryset untouched. Recurses into each child
+        input of each active related branch (``_branch_gate_inputs``) so the
+        cookbook's nested-permission contract holds. Filter-only logical ``and``
+        / ``or`` / ``not`` recursion is the ``_run_logic_permission_checks`` hook.
+        Family provenance that the traversal depends on is populated first via
         ``_prepare_permission_input``.
 
         ``_depth`` is the one traversal budget the logical and the related
@@ -1035,7 +1031,7 @@ class ActiveInputPermissionMixin:
         for gate_cls, gate_path in cls._permission_walk_gates(fields):
             _fire_gate_on_class(gate_cls, gate_path, request, fired=_fired)
 
-        for field_name, related_obj, child_input in related_branches:
+        for field_name, related_obj, child_inputs in related_branches:
             # ``related_obj`` is a declaration ``sets_mixins.py::collect_related_declarations``
             # collected; its target property admits only ``None`` or the family's set class
             # (``RelatedSetTargetMixin._validate_target``). A target other than ``None`` that
@@ -1050,18 +1046,19 @@ class ActiveInputPermissionMixin:
                 # (``CardFilter.dependencies`` -> ``CardFilter``) is capped with a
                 # typed error rather than recursing input-deep into a ``RecursionError``.
                 next_depth = _depth + 1
-                assert_set_traversal_depth(
-                    child_set,
-                    next_depth,
-                    branch="related-branch",
-                    input_noun="related",
-                )
-                child_set._run_permission_checks(
-                    child_input,
-                    request,
-                    _fired=_fired,
-                    _depth=next_depth,
-                )
+                for child_input in child_inputs:
+                    assert_set_traversal_depth(
+                        child_set,
+                        next_depth,
+                        branch="related-branch",
+                        input_noun="related",
+                    )
+                    child_set._run_permission_checks(
+                        child_input,
+                        request,
+                        _fired=_fired,
+                        _depth=next_depth,
+                    )
             # Per-branch gate on the parent (e.g. ``check_shelves_permission`` when
             # the ``shelves`` branch is active), deduped against the parent's set.
             invoke_permission_method(bare, field_name, request, fired=class_fired)

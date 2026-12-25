@@ -126,9 +126,9 @@ def test_filter_glossary_terms_by_spec_mention_and_select_edges() -> None:
         query {
           allGlossaryTerms(
             filter: {
-              specMentions: {
+              specMentions: { some: {
                 specPath: { exact: "docs/spec-028-orders-0_0_8.md" }
-              }
+              } }
             }
           ) {
             title

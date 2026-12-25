@@ -144,6 +144,7 @@ input AnnotationFilterInputType {
   id: AnnotationFilterIdFilterInputType = null
   body: AnnotationFilterBodyFilterInputType = null
   profile: PatronProfileFilterInputType = null
+  profileIsNull: Boolean = null
   profilePostalCode: AnnotationFilterProfilePostalCodeFilterInputType = null
   profileFavoriteGenre: AnnotationFilterProfileFavoriteGenreFilterInputType = null
   profilePkSpan: AnnotationFilterProfilePkSpanFilterInputType = null
@@ -865,6 +866,12 @@ input BoardDocCardReferenceFilterInputType {
   not: BoardDocCardReferenceFilterInputType = null
 }
 
+input BoardDocCardReferenceFilterListRelationInputType {
+  some: BoardDocCardReferenceFilterInputType = null
+  none: BoardDocCardReferenceFilterInputType = null
+  every: BoardDocCardReferenceFilterInputType = null
+}
+
 input BoardDocCardReferenceFilterOrderFilterInputType {
   exact: Int = null
   gt: Int = null
@@ -979,7 +986,8 @@ input BoardDocFilterInputType {
   order: BoardDocFilterOrderFilterInputType = null
   includeHeading: BoardDocFilterIncludeHeadingFilterInputType = null
   kind: BoardDocKindFilterInputType = null
-  cardReferences: BoardDocCardReferenceFilterInputType = null
+  kindIsNull: Boolean = null
+  cardReferences: BoardDocCardReferenceFilterListRelationInputType = null
   kindId: BoardDocFilterKindIdFilterInputType = null
   kindKey: BoardDocFilterKindKeyFilterInputType = null
   kindLabel: BoardDocFilterKindLabelFilterInputType = null
@@ -1276,8 +1284,9 @@ input BookFilterInputType {
   subtitle: BookFilterSubtitleFilterInputType = null
   circulationStatus: BookFilterCirculationStatusFilterInputType = null
   shelf: ShelfFilterInputType = null
-  genres: GenreFilterInputType = null
-  loans: LoanFilterInputType = null
+  shelfIsNull: Boolean = null
+  genres: GenreFilterListRelationInputType = null
+  loans: LoanFilterListRelationInputType = null
   titleStarts: BookFilterTitleStartsFilterInputType = null
   shelfId: BookFilterShelfIdFilterInputType = null
   shelfCode: BookFilterShelfCodeFilterInputType = null
@@ -1371,6 +1380,12 @@ input BookFilterInputType {
   and: [BookFilterInputType!] = null
   or: [BookFilterInputType!] = null
   not: BookFilterInputType = null
+}
+
+input BookFilterListRelationInputType {
+  some: BookFilterInputType = null
+  none: BookFilterInputType = null
+  every: BookFilterInputType = null
 }
 
 input BookFilterLoansBookCirculationStatusFilterInputType {
@@ -1903,7 +1918,7 @@ input BranchFilterInputType {
   name: BranchFilterNameFilterInputType = null
   city: BranchFilterCityFilterInputType = null
   altShelves: BranchFilterAltShelvesFilterInputType = null
-  shelves: ShelfFilterInputType = null
+  shelves: ShelfFilterListRelationInputType = null
   namesForRequest: BranchFilterNamesForRequestFilterInputType = null
   pksForRequest: BranchFilterPksForRequestFilterInputType = null
   shelfCodes: BranchFilterShelfCodesFilterInputType = null
@@ -3351,19 +3366,24 @@ input CardFilterInputType {
   title: CardFilterTitleFilterInputType = null
   number: CardFilterNumberFilterInputType = null
   status: StatusFilterInputType = null
+  statusIsNull: Boolean = null
   priority: PriorityFilterInputType = null
+  priorityIsNull: Boolean = null
   relativeSize: RelativeSizeFilterInputType = null
+  relativeSizeIsNull: Boolean = null
   milestone: MilestoneFilterInputType = null
+  milestoneIsNull: Boolean = null
   targetVersion: TargetVersionFilterInputType = null
-  parity: UpstreamFilterInputType = null
-  items: CardItemFilterInputType = null
-  labels: LabelFilterInputType = null
-  dependencies: CardFilterInputType = null
-  dependents: CardFilterInputType = null
-  outgoingReferences: CardReferenceFilterInputType = null
-  incomingReferences: CardReferenceFilterInputType = null
-  glossaryLinks: CardGlossaryTermFilterInputType = null
-  changedFiles: TrackedPathFilterInputType = null
+  targetVersionIsNull: Boolean = null
+  parity: UpstreamFilterListRelationInputType = null
+  items: CardItemFilterListRelationInputType = null
+  labels: LabelFilterListRelationInputType = null
+  dependencies: CardFilterListRelationInputType = null
+  dependents: CardFilterListRelationInputType = null
+  outgoingReferences: CardReferenceFilterListRelationInputType = null
+  incomingReferences: CardReferenceFilterListRelationInputType = null
+  glossaryLinks: CardGlossaryTermFilterListRelationInputType = null
+  changedFiles: TrackedPathFilterListRelationInputType = null
   statusId: CardFilterStatusIdFilterInputType = null
   statusKey: CardFilterStatusKeyFilterInputType = null
   statusLabel: CardFilterStatusLabelFilterInputType = null
@@ -3555,6 +3575,12 @@ input CardFilterLabelsKeyFilterInputType {
   isNull: Boolean = null
   regex: String = null
   iRegex: String = null
+}
+
+input CardFilterListRelationInputType {
+  some: CardFilterInputType = null
+  none: CardFilterInputType = null
+  every: CardFilterInputType = null
 }
 
 input CardFilterMilestoneIdFilterInputType {
@@ -3994,6 +4020,7 @@ input CardGlossaryTermFilterInputType {
   rawText: CardGlossaryTermFilterRawTextFilterInputType = null
   order: CardGlossaryTermFilterOrderFilterInputType = null
   term: GlossaryTermFilterInputType = null
+  termIsNull: Boolean = null
   termId: CardGlossaryTermFilterTermIdFilterInputType = null
   termTitle: CardGlossaryTermFilterTermTitleFilterInputType = null
   termTitleSort: CardGlossaryTermFilterTermTitleSortFilterInputType = null
@@ -4031,6 +4058,12 @@ input CardGlossaryTermFilterInputType {
   and: [CardGlossaryTermFilterInputType!] = null
   or: [CardGlossaryTermFilterInputType!] = null
   not: CardGlossaryTermFilterInputType = null
+}
+
+input CardGlossaryTermFilterListRelationInputType {
+  some: CardGlossaryTermFilterInputType = null
+  none: CardGlossaryTermFilterInputType = null
+  every: CardGlossaryTermFilterInputType = null
 }
 
 input CardGlossaryTermFilterOrderFilterInputType {
@@ -4661,6 +4694,12 @@ input CardItemFilterIsCompleteFilterInputType {
   isNull: Boolean = null
 }
 
+input CardItemFilterListRelationInputType {
+  some: CardItemFilterInputType = null
+  none: CardItemFilterInputType = null
+  every: CardItemFilterInputType = null
+}
+
 input CardItemFilterOrderFilterInputType {
   exact: Int = null
   gt: Int = null
@@ -4765,6 +4804,7 @@ input CardReferenceFilterInputType {
   rawText: CardReferenceFilterRawTextFilterInputType = null
   order: CardReferenceFilterOrderFilterInputType = null
   kind: CardReferenceKindFilterInputType = null
+  kindIsNull: Boolean = null
   kindId: CardReferenceFilterKindIdFilterInputType = null
   kindKey: CardReferenceFilterKindKeyFilterInputType = null
   kindLabel: CardReferenceFilterKindLabelFilterInputType = null
@@ -4822,6 +4862,12 @@ input CardReferenceFilterKindLabelFilterInputType {
   isNull: Boolean = null
   regex: String = null
   iRegex: String = null
+}
+
+input CardReferenceFilterListRelationInputType {
+  some: CardReferenceFilterInputType = null
+  none: CardReferenceFilterInputType = null
+  every: CardReferenceFilterInputType = null
 }
 
 input CardReferenceFilterOrderFilterInputType {
@@ -5641,6 +5687,7 @@ input CirculationDeskFilterIdFilterInputType {
 input CirculationDeskFilterInputType {
   name: CirculationDeskFilterNameFilterInputType = null
   branch: BranchFilterInputType = null
+  branchIsNull: Boolean = null
   shelf: CirculationDeskFilterShelfFilterInputType = null
   id: CirculationDeskFilterIdFilterInputType = null
   branchId: CirculationDeskFilterBranchIdFilterInputType = null
@@ -6383,6 +6430,7 @@ input DecisionFilterInputType {
   rationale: DecisionFilterRationaleFilterInputType = null
   decidedAt: DecisionFilterDecidedAtFilterInputType = null
   actor: ActorFilterInputType = null
+  actorIsNull: Boolean = null
   actorId: DecisionFilterActorIdFilterInputType = null
   actorKey: DecisionFilterActorKeyFilterInputType = null
   actorLabel: DecisionFilterActorLabelFilterInputType = null
@@ -6587,6 +6635,7 @@ input EditionFilterInputType {
   imprint: EditionFilterImprintFilterInputType = null
   publisher2: EditionFilterPublisher_2FilterInputType = null
   publisher: PublisherFilterInputType = null
+  publisherIsNull: Boolean = null
   publisherId: EditionFilterPublisherIdFilterInputType = null
   publisherName: EditionFilterPublisherNameFilterInputType = null
   publisherHouseCode: EditionFilterPublisherHouseCodeFilterInputType = null
@@ -6606,6 +6655,12 @@ input EditionFilterIsbn_10FilterInputType {
 input EditionFilterIsbn_13FilterInputType {
   exact: String = null
   in: [String!] = null
+}
+
+input EditionFilterListRelationInputType {
+  some: EditionFilterInputType = null
+  none: EditionFilterInputType = null
+  every: EditionFilterInputType = null
 }
 
 input EditionFilterPublisherEditionsImprintFilterInputType {
@@ -6715,6 +6770,7 @@ input EntryFilterInputType {
   propertyName: EntryFilterPropertyNameFilterInputType = null
   propertyCategoryName: EntryFilterPropertyCategoryNameFilterInputType = null
   property: PropertyFilterInputType = null
+  propertyIsNull: Boolean = null
   propertyId: EntryFilterPropertyIdFilterInputType = null
   propertyDescription: EntryFilterPropertyDescriptionFilterInputType = null
   propertyCategoryId: EntryFilterPropertyCategoryIdFilterInputType = null
@@ -6723,6 +6779,12 @@ input EntryFilterInputType {
   and: [EntryFilterInputType!] = null
   or: [EntryFilterInputType!] = null
   not: EntryFilterInputType = null
+}
+
+input EntryFilterListRelationInputType {
+  some: EntryFilterInputType = null
+  none: EntryFilterInputType = null
+  every: EntryFilterInputType = null
 }
 
 input EntryFilterPropertyCategoryDescriptionFilterInputType {
@@ -7341,7 +7403,7 @@ input GenreFilterIdFilterInputType {
 input GenreFilterInputType {
   id: GenreFilterIdFilterInputType = null
   name: GenreFilterNameFilterInputType = null
-  books: BookFilterInputType = null
+  books: BookFilterListRelationInputType = null
   withoutBookTitled: GenreFilterWithoutBookTitledFilterInputType = null
   booksId: GenreFilterBooksIdFilterInputType = null
   booksTitle: GenreFilterBooksTitleFilterInputType = null
@@ -7437,6 +7499,12 @@ input GenreFilterInputType {
   not: GenreFilterInputType = null
 }
 
+input GenreFilterListRelationInputType {
+  some: GenreFilterInputType = null
+  none: GenreFilterInputType = null
+  every: GenreFilterInputType = null
+}
+
 input GenreFilterNameFilterInputType {
   exact: String = null
   iContains: String = null
@@ -7528,6 +7596,12 @@ input GlossaryAliasFilterLabelFilterInputType {
   iRegex: String = null
 }
 
+input GlossaryAliasFilterListRelationInputType {
+  some: GlossaryAliasFilterInputType = null
+  none: GlossaryAliasFilterInputType = null
+  every: GlossaryAliasFilterInputType = null
+}
+
 input GlossaryAliasFilterNormalizedFilterInputType {
   exact: String = null
   iExact: String = null
@@ -7617,6 +7691,12 @@ input GlossaryCategoryFilterLabelFilterInputType {
   iRegex: String = null
 }
 
+input GlossaryCategoryFilterListRelationInputType {
+  some: GlossaryCategoryFilterInputType = null
+  none: GlossaryCategoryFilterInputType = null
+  every: GlossaryCategoryFilterInputType = null
+}
+
 input GlossaryCategoryMembershipFilterCategoryIdFilterInputType {
   exact: Int = null
   gt: Int = null
@@ -7683,6 +7763,7 @@ input GlossaryCategoryMembershipFilterInputType {
   id: GlossaryCategoryMembershipFilterIdFilterInputType = null
   order: GlossaryCategoryMembershipFilterOrderFilterInputType = null
   category: GlossaryCategoryFilterInputType = null
+  categoryIsNull: Boolean = null
   categoryId: GlossaryCategoryMembershipFilterCategoryIdFilterInputType = null
   categoryKey: GlossaryCategoryMembershipFilterCategoryKeyFilterInputType = null
   categoryLabel: GlossaryCategoryMembershipFilterCategoryLabelFilterInputType = null
@@ -7893,6 +7974,12 @@ input GlossarySpecMentionFilterInputType {
   and: [GlossarySpecMentionFilterInputType!] = null
   or: [GlossarySpecMentionFilterInputType!] = null
   not: GlossarySpecMentionFilterInputType = null
+}
+
+input GlossarySpecMentionFilterListRelationInputType {
+  some: GlossarySpecMentionFilterInputType = null
+  none: GlossarySpecMentionFilterInputType = null
+  every: GlossarySpecMentionFilterInputType = null
 }
 
 input GlossarySpecMentionFilterNotesFilterInputType {
@@ -8338,11 +8425,12 @@ input GlossaryTermFilterInputType {
   entryOrder: GlossaryTermFilterEntryOrderFilterInputType = null
   indexOrder: GlossaryTermFilterIndexOrderFilterInputType = null
   status: GlossaryStatusFilterInputType = null
-  categories: GlossaryCategoryFilterInputType = null
-  aliases: GlossaryAliasFilterInputType = null
-  specMentions: GlossarySpecMentionFilterInputType = null
-  outgoingLinks: GlossaryTermLinkFilterInputType = null
-  incomingLinks: GlossaryTermLinkFilterInputType = null
+  statusIsNull: Boolean = null
+  categories: GlossaryCategoryFilterListRelationInputType = null
+  aliases: GlossaryAliasFilterListRelationInputType = null
+  specMentions: GlossarySpecMentionFilterListRelationInputType = null
+  outgoingLinks: GlossaryTermLinkFilterListRelationInputType = null
+  incomingLinks: GlossaryTermLinkFilterListRelationInputType = null
   statusId: GlossaryTermFilterStatusIdFilterInputType = null
   statusKey: GlossaryTermFilterStatusKeyFilterInputType = null
   statusLabel: GlossaryTermFilterStatusLabelFilterInputType = null
@@ -8676,6 +8764,7 @@ input GlossaryTermLinkFilterInputType {
   rawLabel: GlossaryTermLinkFilterRawLabelFilterInputType = null
   order: GlossaryTermLinkFilterOrderFilterInputType = null
   kind: GlossaryTermLinkKindFilterInputType = null
+  kindIsNull: Boolean = null
   kindId: GlossaryTermLinkFilterKindIdFilterInputType = null
   kindKey: GlossaryTermLinkFilterKindKeyFilterInputType = null
   kindLabel: GlossaryTermLinkFilterKindLabelFilterInputType = null
@@ -8733,6 +8822,12 @@ input GlossaryTermLinkFilterKindLabelFilterInputType {
   isNull: Boolean = null
   regex: String = null
   iRegex: String = null
+}
+
+input GlossaryTermLinkFilterListRelationInputType {
+  some: GlossaryTermLinkFilterInputType = null
+  none: GlossaryTermLinkFilterInputType = null
+  every: GlossaryTermLinkFilterInputType = null
 }
 
 input GlossaryTermLinkFilterOrderFilterInputType {
@@ -8942,6 +9037,12 @@ input IssueFilterInputType {
   and: [IssueFilterInputType!] = null
   or: [IssueFilterInputType!] = null
   not: IssueFilterInputType = null
+}
+
+input IssueFilterListRelationInputType {
+  some: IssueFilterInputType = null
+  none: IssueFilterInputType = null
+  every: IssueFilterInputType = null
 }
 
 input IssueFilterTitleFilterInputType {
@@ -9221,7 +9322,8 @@ input ItemFilterInputType {
   description: ItemFilterDescriptionFilterInputType = null
   categoryName: ItemFilterCategoryNameFilterInputType = null
   category: CategoryFilterInputType = null
-  entries: EntryFilterInputType = null
+  categoryIsNull: Boolean = null
+  entries: EntryFilterListRelationInputType = null
   categoryId: ItemFilterCategoryIdFilterInputType = null
   categoryDescription: ItemFilterCategoryDescriptionFilterInputType = null
   categoryItemsName: ItemFilterCategoryItemsNameFilterInputType = null
@@ -9480,6 +9582,12 @@ input LabelFilterKeyFilterInputType {
   isNull: Boolean = null
   regex: String = null
   iRegex: String = null
+}
+
+input LabelFilterListRelationInputType {
+  some: LabelFilterInputType = null
+  none: LabelFilterInputType = null
+  every: LabelFilterInputType = null
 }
 
 type LabelType {
@@ -9944,7 +10052,9 @@ input LoanFilterInputType {
   note: LoanFilterNoteFilterInputType = null
   bookLoansPatronEmail: LoanFilterBookLoansPatronEmailFilterInputType = null
   book: BookFilterInputType = null
+  bookIsNull: Boolean = null
   patron: PatronFilterInputType = null
+  patronIsNull: Boolean = null
   bookId: LoanFilterBookIdFilterInputType = null
   bookTitle: LoanFilterBookTitleFilterInputType = null
   bookSubtitle: LoanFilterBookSubtitleFilterInputType = null
@@ -10037,6 +10147,12 @@ input LoanFilterInputType {
   and: [LoanFilterInputType!] = null
   or: [LoanFilterInputType!] = null
   not: LoanFilterInputType = null
+}
+
+input LoanFilterListRelationInputType {
+  some: LoanFilterInputType = null
+  none: LoanFilterInputType = null
+  every: LoanFilterInputType = null
 }
 
 input LoanFilterNoteFilterInputType {
@@ -10472,6 +10588,7 @@ input NullableScalarSpecimenFilterInputType {
   occurredAt: NullableScalarSpecimenFilterOccurredAtFilterInputType = null
   unsignedBig: NullableScalarSpecimenFilterUnsignedBigFilterInputType = null
   partner: ScalarSpecimenFilterInputType = null
+  partnerIsNull: Boolean = null
   priceSpan: NullableScalarSpecimenFilterPriceSpanFilterInputType = null
   partnerTagLabelAny: NullableScalarSpecimenFilterPartnerTagLabelAnyFilterInputType = null
   partnerTagLabelContaining: NullableScalarSpecimenFilterPartnerTagLabelContainingFilterInputType = null
@@ -11122,7 +11239,7 @@ input PatronFilterIdFilterInputType {
 input PatronFilterInputType {
   id: PatronFilterIdFilterInputType = null
   name: PatronFilterNameFilterInputType = null
-  loans: LoanFilterInputType = null
+  loans: LoanFilterListRelationInputType = null
   emailMustHaveAtSign: PatronFilterEmailMustHaveAtSignFilterInputType = null
   loansId: PatronFilterLoansIdFilterInputType = null
   loansNote: PatronFilterLoansNoteFilterInputType = null
@@ -11676,6 +11793,7 @@ input PatronProfileFilterInputType {
   postalCode: PatronProfileFilterPostalCodeFilterInputType = null
   favoriteGenre: PatronProfileFilterFavoriteGenreFilterInputType = null
   patron: PatronFilterInputType = null
+  patronIsNull: Boolean = null
   pkSpan: PatronProfileFilterPkSpanFilterInputType = null
   pkAmong: PatronProfileFilterPkAmongFilterInputType = null
   patronId: PatronProfileFilterPatronIdFilterInputType = null
@@ -12348,7 +12466,7 @@ type PatronType implements Named {
 
 input PeriodicalFilterInputType {
   name: PeriodicalFilterNameFilterInputType = null
-  issues: IssueFilterInputType = null
+  issues: IssueFilterListRelationInputType = null
   issuesTitle: PeriodicalFilterIssuesTitleFilterInputType = null
   issuesEmbargoed: PeriodicalFilterIssuesEmbargoedFilterInputType = null
   issuesTitleStarts: PeriodicalFilterIssuesTitleStartsFilterInputType = null
@@ -12551,7 +12669,9 @@ input PrintingFilterInputType {
   editionImprint: PrintingFilterEditionImprintFilterInputType = null
   series: PrintingFilterSeriesFilterInputType = null
   edition: EditionFilterInputType = null
+  editionIsNull: Boolean = null
   inSeries: SeriesFilterInputType = null
+  inSeriesIsNull: Boolean = null
   editionIsbn13: PrintingFilterEditionIsbn_13FilterInputType = null
   editionIsbn10: PrintingFilterEditionIsbn_10FilterInputType = null
   editionPublisher2: PrintingFilterEditionPublisher_2FilterInputType = null
@@ -12810,6 +12930,7 @@ input PropertyFilterInputType {
   name: PropertyFilterNameFilterInputType = null
   description: PropertyFilterDescriptionFilterInputType = null
   category: CategoryFilterInputType = null
+  categoryIsNull: Boolean = null
   categoryId: PropertyFilterCategoryIdFilterInputType = null
   categoryName: PropertyFilterCategoryNameFilterInputType = null
   categoryDescription: PropertyFilterCategoryDescriptionFilterInputType = null
@@ -12956,7 +13077,7 @@ input PublisherFilterInputType {
   id: PublisherFilterIdFilterInputType = null
   name: PublisherFilterNameFilterInputType = null
   houseCode: PublisherFilterHouseCodeFilterInputType = null
-  editions: EditionFilterInputType = null
+  editions: EditionFilterListRelationInputType = null
   editionsIsbn13: PublisherFilterEditionsIsbn_13FilterInputType = null
   editionsIsbn10: PublisherFilterEditionsIsbn_10FilterInputType = null
   editionsImprint: PublisherFilterEditionsImprintFilterInputType = null
@@ -13285,9 +13406,16 @@ input ReadingListEntryFilterInputType {
   title: ReadingListEntryFilterTitleFilterInputType = null
   readingListTitle: ReadingListEntryFilterReadingListTitleFilterInputType = null
   readingList: ReadingListFilterInputType = null
+  readingListIsNull: Boolean = null
   and: [ReadingListEntryFilterInputType!] = null
   or: [ReadingListEntryFilterInputType!] = null
   not: ReadingListEntryFilterInputType = null
+}
+
+input ReadingListEntryFilterListRelationInputType {
+  some: ReadingListEntryFilterInputType = null
+  none: ReadingListEntryFilterInputType = null
+  every: ReadingListEntryFilterInputType = null
 }
 
 input ReadingListEntryFilterReadingListTitleFilterInputType {
@@ -13349,7 +13477,7 @@ input ReadingListFilterIdFilterInputType {
 input ReadingListFilterInputType {
   id: ReadingListFilterIdFilterInputType = null
   title: ReadingListFilterTitleFilterInputType = null
-  entries: ReadingListEntryFilterInputType = null
+  entries: ReadingListEntryFilterListRelationInputType = null
   entriesId: ReadingListFilterEntriesIdFilterInputType = null
   entriesTitle: ReadingListFilterEntriesTitleFilterInputType = null
   entriesReadingListTitle: ReadingListFilterEntriesReadingListTitleFilterInputType = null
@@ -13650,6 +13778,7 @@ input ScalarSpecimenFilterInputType {
   parent: ScalarSpecimenFilterParentFilterInputType = null
   children: ScalarSpecimenFilterChildrenFilterInputType = null
   tag: ScalarSpecimenTagFilterInputType = null
+  tagIsNull: Boolean = null
   priceSpan: ScalarSpecimenFilterPriceSpanFilterInputType = null
   priceWindow: ScalarSpecimenFilterPriceWindowFilterInputType = null
   signedBigWindow: ScalarSpecimenFilterSignedBigWindowFilterInputType = null
@@ -14884,7 +15013,8 @@ input ShelfFilterInputType {
   condition: ShelfFilterConditionFilterInputType = null
   altBranches: ShelfFilterAltBranchesFilterInputType = null
   branch: BranchFilterInputType = null
-  books: BookFilterInputType = null
+  branchIsNull: Boolean = null
+  books: BookFilterListRelationInputType = null
   homeBranch: ShelfFilterHomeBranchFilterInputType = null
   homeBranches: ShelfFilterHomeBranchesFilterInputType = null
   homeBranchNamed: ShelfFilterHomeBranchNamedFilterInputType = null
@@ -14997,6 +15127,12 @@ input ShelfFilterInputType {
   and: [ShelfFilterInputType!] = null
   or: [ShelfFilterInputType!] = null
   not: ShelfFilterInputType = null
+}
+
+input ShelfFilterListRelationInputType {
+  some: ShelfFilterInputType = null
+  none: ShelfFilterInputType = null
+  every: ShelfFilterInputType = null
 }
 
 input ShelfFilterPkAmongFilterInputType {
@@ -15404,6 +15540,12 @@ input TrackedPathFilterIsDirectoryFilterInputType {
   in: [Boolean!] = null
   range: [Boolean!] = null
   isNull: Boolean = null
+}
+
+input TrackedPathFilterListRelationInputType {
+  some: TrackedPathFilterInputType = null
+  none: TrackedPathFilterInputType = null
+  every: TrackedPathFilterInputType = null
 }
 
 input TrackedPathFilterPathFilterInputType {
@@ -15888,6 +16030,12 @@ input UpstreamFilterLabelFilterInputType {
   iRegex: String = null
 }
 
+input UpstreamFilterListRelationInputType {
+  some: UpstreamFilterInputType = null
+  none: UpstreamFilterInputType = null
+  every: UpstreamFilterInputType = null
+}
+
 input UpstreamOrderInputType {
   id: Ordering = null
   createdDate: Ordering = null
@@ -16179,7 +16327,9 @@ input WorkAttemptFilterInputType {
   startedAt: WorkAttemptFilterStartedAtFilterInputType = null
   endedAt: WorkAttemptFilterEndedAtFilterInputType = null
   actor: ActorFilterInputType = null
+  actorIsNull: Boolean = null
   outcome: AttemptOutcomeFilterInputType = null
+  outcomeIsNull: Boolean = null
   actorId: WorkAttemptFilterActorIdFilterInputType = null
   actorKey: WorkAttemptFilterActorKeyFilterInputType = null
   actorLabel: WorkAttemptFilterActorLabelFilterInputType = null

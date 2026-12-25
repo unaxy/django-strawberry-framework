@@ -229,8 +229,8 @@ def test_filter_arguments_factory_idempotent_repeated_arguments() -> None:
 def test_filter_arguments_factory_input_shape_matches_runtime_filter_for_relay_target() -> None:
     """The Relay M2M field infers a ``GlobalIDMultipleChoiceFilter``.
 
-    The declared ``RelatedFilter`` gives ``genres`` a lazy reference to
-    ``GenreFilterInputType``.
+    The declared ``RelatedFilter`` gives ``genres`` its quantifier wrapper, whose ``some``
+    is a lazy reference to ``GenreFilterInputType``.
     """
 
     class GenreType(DjangoType):
@@ -257,12 +257,16 @@ def test_filter_arguments_factory_input_shape_matches_runtime_filter_for_relay_t
     runtime_filter = BookFilterRelay.filter_for_field(field, "genres")
     assert isinstance(runtime_filter, GlobalIDMultipleChoiceFilter)
 
-    # Build the input class and assert the `genres` field's annotation
-    # is a lazy reference to GenreFilterInputType.
+    # Build the input class and assert the annotation of the `some` field of the
+    # `genres` wrapper is a lazy reference to GenreFilterInputType.
     factory = FilterArgumentsFactory(BookFilterRelay)
     input_cls = factory.arguments
     fields = {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
-    genres_field = fields["genres"]
+    assert fields["genres"].type_annotation is not None
+    wrapper_annotation = fields["genres"].type_annotation.annotation
+    (wrapper,) = [arg for arg in type_args(wrapper_annotation) if arg is not type(None)]
+    operators = {f.python_name: f for f in get_object_definition(wrapper, strict=True).fields}
+    genres_field = operators["some"]
     # Strawberry resolves the `Annotated[..., strawberry.lazy(...)]` form
     # into a `LazyType` at field-collection time; both shapes are
     # accepted here so the test is robust to Strawberry version changes.

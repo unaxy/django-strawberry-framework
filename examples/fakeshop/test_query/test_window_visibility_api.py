@@ -388,7 +388,7 @@ _SURFACES = {
         "Book",
         "title",
         _seed_books,
-        '{ allLibraryShelves(filter: { books: { title: { exact: "Zed" } } }) { code } }',
+        '{ allLibraryShelves(filter: { books: { some: { title: { exact: "Zed" } } } }) { code } }',
     ),
     "walked-leaf": _Surface(
         "BookType",
@@ -950,7 +950,7 @@ _REMEDIED = {
         "BookType",
         "title",
         _seed_books,
-        '{ allLibraryShelves(filter: { books: { title: { iContains: "r" } } }) { code } }',
+        '{ allLibraryShelves(filter: { books: { some: { title: { iContains: "r" } } } }) { code } }',
         {"allLibraryShelves": [{"code": "B-2"}]},
     ),
 }

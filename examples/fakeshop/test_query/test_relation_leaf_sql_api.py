@@ -171,7 +171,7 @@ def _root_selects(statements: Sequence[str]) -> list[str]:
     ("where", "names"),
     [
         pytest.param(
-            {"visible_books": {"subtitle": {"is_null": True}}},
+            {"visible_books": {"some": {"subtitle": {"is_null": True}}}},
             ["mixed", "plain"],
             id="nested-null-is-existential",
         ),

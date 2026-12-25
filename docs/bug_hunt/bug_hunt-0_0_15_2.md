@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 699 done, 1 to do. The CHANGELOG entries filed here moved to
+Progress: 701 done, 2 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4337,12 +4337,9 @@ Progress: 699 done, 1 to do. The CHANGELOG entries filed here moved to
 - [x] 1046. ruled from the rules and fixed: spec-029 Decision 3 lets a test module share one module-level optimizer
   when its schemas take the same configuration and its tests assert no cache counter, which holds in all four modules.
   No CHANGELOG entry (docs only)
-- [x] 85. kept and stated: a present branch constrains whatever it holds, so `shelves: {}` keeps only the parents with
-  a visible, admitted shelf, and `shelves: null` is an absent branch. README, GLOSSARY `RelatedFilter` and spec-027
-  Decision 8 say so, and the spec sentence and docstring that said the opposite are corrected. Pinned by
-  `examples/fakeshop/test_query/test_library_api.py::test_library_branches_present_empty_shelves_branch_still_constrains_over_http`,
-  which fails when an empty branch is dropped. The planned change of meaning is item 729. No CHANGELOG entry (no
-  behaviour change)
+- [x] 85. superseded by item 729: an empty branch constrains nothing, so `shelves: {}` keeps every parent and
+  `shelves: {some: {}}` keeps those with a visible, admitted shelf; `shelves: null` stays an absent branch. Pinned by
+  `examples/fakeshop/test_query/test_library_api.py::test_library_branches_empty_shelves_wrapper_constrains_nothing_over_http`
 - [x] 197. ruled from GOAL "Trust boundary" and stated: a `get_queryset` hook returns rows drawn from the `queryset`
   it is given. The README and GLOSSARY name the per-parent reads that do not narrow the result again, where a hook
   that starts over from `Model.objects` shows every parent the same rows; a probe confirmed each one, sync and async.
@@ -4363,17 +4360,35 @@ Progress: 699 done, 1 to do. The CHANGELOG entries filed here moved to
   `examples/fakeshop/test_query/test_filter_consumer_contracts_api.py::test_a_leaf_fires_each_gate_of_its_name_and_its_field_name_once`,
   `::test_a_leaf_keeps_its_gates_where_an_override_names_another_after_its_path` and
   `::test_an_added_filters_denial_answers_before_a_nested_branch_refuses_its_value`. CHANGELOG entry: item 1050
+- [x] 729. ruled by the maintainer and built: a nested filter over a to-many relation takes `some` / `none` / `every`,
+  each holding the target's own input; a to-one one keeps its shape and gains `<relation>IsNull: Boolean`. An empty
+  branch constrains nothing, while `{some: {}}` asks for a visible related row; both fire the parent's
+  `check_<relation>_permission`. A hidden row, or one outside the declaration's `queryset=`, counts as no row. A flag
+  another published filter already names is refused at schema build, and an error under a to-many branch carries the
+  operator (`shelves__some__code`). `every` is a correlated `NOT EXISTS`, because PostgreSQL reruns a large `NOT IN` once
+  per row; it holds one subquery more a hop, so SQLite refuses a chain of about seven `every` hops, which the README and
+  spec-027 state. Two rounds of independent checks compared random queries with a plain-Python evaluator and with the
+  tree before it, on SQLite and PostgreSQL: no difference where the meaning stays. Pinned by
+  `examples/fakeshop/test_query/test_relation_quantifiers_api.py`,
+  `examples/fakeshop/test_query/test_relation_quantifier_sets_api.py` and
+  `tests/filters/test_relation_quantifiers.py`; spec-027 Decision 8 states the rules, and the plan file is deleted.
+  Filed 1052, 1053, 1054. CHANGELOG entry: item 1051
+- [x] 1054. closed as out of scope: a `RelatedFilter(queryset=...)` over a to-many relation is slow on SQLite (4,000
+  parents and 18,000 children: 4.0 s, 15 ms without it) because SQLite's planner picks the key lookup over the parent's
+  index; the rows are right and no contract row states a cost there
 
 ## To do: found along the way
 
-- [ ] 729. Build the relation-quantifier contract change (`docs/relation-quantifiers-plan.md`, v2). Ruled:
-  `{}` constrains nothing everywhere; a to-many `RelatedFilter` is typed as a per-target `some` / `none` / `every`
-  wrapper (Prisma's shape); a to-one keeps its bare nested input and gains a parent-level `<rel>IsNull: Boolean`
-  sibling, refused at build where it collides with a flat copy or own filter of that name; an empty wrapper still fires
-  the parent's `check_<rel>_permission`. Today a present branch constrains whatever it holds, which the README, the
-  GLOSSARY and spec-027 state and item 85 pins
-  - In progress (Claude, five rulings): the plan is reviewed (v3); FIX phase 6 on rio-ubu (clone
-    `fix-i729-quantifiers`, evidence `fix-i729-run`).
+- [ ] 1052. A `get_queryset` hook using `DISTINCT ON` lets a nested filter match rows it hides, on PostgreSQL: with
+  `order_by("branch_id", "-pk").distinct("branch_id")` (the newest shelf of each branch), `shelves: {some: {code: {exact:
+  "old"}}}` finds a branch by its hidden older shelf, since the filter is added before `DISTINCT ON` picks its rows.
+  `none` and `every` answer wrongly for the same reason. `utils/querysets.py` refuses a hook that filters by a window
+  function for this reason, and `permissions.py` refuses the shape in a cascade; this path lets it through. Older than
+  item 729
+- [ ] 1053. `not: {...}` over a large table times out on PostgreSQL: `filters/sets.py::FilterSet._q_for_branch` answers
+  `Q(pk__in=...)`, and PostgreSQL reruns its negation, a `NOT IN`, once per row when the subquery is too large to hash in
+  `work_mem` (300,000 rows: past 20 s). A correlated `NOT EXISTS` over the row's own key, the form `every` uses, avoids it.
+  Older than item 729
 
 <!-- LINK DEFINITIONS -->
 

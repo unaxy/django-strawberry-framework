@@ -735,7 +735,7 @@ def relation_path_gates(
     resolved target set's gate for the path the walk leaves there, the gate path
     the twin's leaf on that set carries (``name``; ``property__name`` for a
     remainder crossing an undeclared relation). A relation-key path leaves
-    nothing, and its twin filters the target's own key (``shelves: {id: ...}``),
+    nothing, and its twin filters the target's own key (``shelves: {some: {id: ...}}``),
     so the target gate is the target model's primary-key name. A path whose
     first relation segment no declaration claims names no gate here and no
     target set is guessed: the owner's own gate stays the authorization point.

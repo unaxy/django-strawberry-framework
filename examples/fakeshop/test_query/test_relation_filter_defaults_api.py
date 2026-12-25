@@ -392,7 +392,9 @@ def test_active_branch_requires_a_registered_target_type_over_http(spelling: str
     _world()
     filterset = _branch_filter()
     where: JSONObject = (
-        {"shelves__code": "match"} if spelling == "flat" else {"shelves": {"code": "match"}}
+        {"shelves__code": "match"}
+        if spelling == "flat"
+        else {"shelves": {"some": {"code": "match"}}}
     )
     _refused(_post(_holder(filterset), where), _message(filterset, "shelves", missing_type=True))
 
@@ -862,7 +864,9 @@ def test_a_projected_method_reading_the_database_costs_one_lookup_in_either_spel
     )
     schema = _holder(_branch_filter(reader=True), targets=(target,))
     where: JSONObject = (
-        {"shelves__code_is": "match"} if spelling == "flat" else {"shelves": {"code_is": "match"}}
+        {"shelves__code_is": "match"}
+        if spelling == "flat"
+        else {"shelves": {"some": {"code_is": "match"}}}
     )
     sql = record_compiled_sql()
     payload = _post(schema, where)
@@ -929,18 +933,18 @@ def _book_filter() -> type[FilterSet]:
 
 _SHARED_HOP_SHAPES: dict[str, tuple[JSONObject, tuple[str, ...]]] = {
     "branch-and-flat": (
-        {"shelves": {"code": "match"}, "shelves__code": "match"},
+        {"shelves": {"some": {"code": "match"}}, "shelves__code": "match"},
         ("Shelf",),
     ),
     "branch-and-projected": (
-        {"shelves": {"code": "match"}, "shelves__code_is": "match"},
+        {"shelves": {"some": {"code": "match"}}, "shelves__code_is": "match"},
         ("Shelf",),
     ),
     "branch-in-each-arm": (
         {
-            "shelves": {"code": "match"},
-            "or_": [{"shelves": {"code": "match"}}, {"shelves__code": "match"}],
-            "and_": [{"not_": {"shelves": {"topic": "closed"}}}],
+            "shelves": {"some": {"code": "match"}},
+            "or_": [{"shelves": {"some": {"code": "match"}}}, {"shelves__code": "match"}],
+            "and_": [{"not_": {"shelves": {"some": {"topic": "closed"}}}}],
         },
         ("Shelf",),
     ),

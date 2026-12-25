@@ -198,7 +198,7 @@ def test_a_nested_branch_across_a_flat_false_declaration_reads_the_root_database
     ):
         payload = graphql_payload(
             "query($where: JSON!) { rows(where: $where) { name } }",
-            variables={"where": {"visible_books": {"title": "x"}}},
+            variables={"where": {"visible_books": {"some": {"title": "x"}}}},
             url="/graphql-relation-worlds-sharded/",
         )
     assert payload == {"data": {"rows": [{"name": "matching"}]}}, payload

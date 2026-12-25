@@ -135,13 +135,14 @@ def test_a_filter_relation_named_like_a_metaclass_attribute_filters_through_a_la
     declared: str,
     published: str,
 ) -> None:
-    """``filter: {<name>: {code: {exact: "A1"}}}`` keeps the branch holding shelf ``"A1"``."""
+    """``filter: {<name>: {some: {code: {exact: "A1"}}}}`` keeps the branch holding ``"A1"``."""
     _world()
     schema, branch_filter, _ = _schema(declared)
     assert list(branch_filter.related_filters) == [declared]
-    assert _names(schema, f'filter: {{ {published}: {{ code: {{ exact: "A1" }} }} }}') == (
-        _expected(["east"])
-    )
+    assert _names(
+        schema,
+        f'filter: {{ {published}: {{ some: {{ code: {{ exact: "A1" }} }} }} }}',
+    ) == _expected(["east"])
 
 
 @pytest.mark.django_db
@@ -229,7 +230,7 @@ def test_a_flat_leaf_through_a_lazily_named_branch_fires_the_branch_gate(
 )
 @pytest.mark.parametrize(
     "predicate",
-    ['shelvesCode: { exact: "A1" }', 'visibleShelves: { code: { exact: "A1" } }'],
+    ['shelvesCode: { exact: "A1" }', 'visibleShelves: { some: { code: { exact: "A1" } } }'],
     ids=["flat", "nested"],
 )
 def test_a_lazily_named_branch_filters_as_its_plain_spelling(

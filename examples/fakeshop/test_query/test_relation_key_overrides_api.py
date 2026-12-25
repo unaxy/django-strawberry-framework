@@ -707,7 +707,9 @@ def test_a_key_override_on_a_related_filter_child_runs_as_its_child_declares_it(
     schema = _schema(BranchParent, models.Branch, "name")
     named = _pks(models.Book, "title", "open-book", "secret-book") if value == "named" else []
     where: JSONObject = (
-        {"shelves": {"probe": named}} if spelling == "nested" else {"shelves__probe": named}
+        {"shelves": {"some": {"probe": named}}}
+        if spelling == "nested"
+        else {"shelves__probe": named}
     )
     _CALLS.clear()
     with CaptureQueriesContext(connection) as queries:
@@ -2792,7 +2794,9 @@ def test_a_walk_across_a_through_model_whose_keys_split_levels_is_refused_where_
     schema = _schema(filters, root, "name", transport=transport)
     named = "visible" if direction == "forward" else "vis-owner"
     value = _pks(endpoint, "name", named) if spelling == "declared" else []
-    where: JSONObject = {"hop": {"name": named}} if spelling == "related" else {relation: value}
+    where: JSONObject = (
+        {"hop": {"some": {"name": named}}} if spelling == "related" else {relation: value}
+    )
     payload = _post(schema, "name", {"where": where}, transport=transport)
     assert payload == _refusal(_split_through_refusal(root, relation, shape, direction)), payload
 
@@ -3205,7 +3209,7 @@ def test_a_related_filter_across_a_split_level_through_refuses_a_branch_with_no_
     source, target, link = through_path_tables
     _through_path_world(source, target, link)
     schema = _schema(_through_path_filters(source, target, "targets", "related"), source, "name")
-    payload = _post(schema, "name", {"where": {"hop": {"name": "visible"}}})
+    payload = _post(schema, "name", {"where": {"hop": {"some": {"name": "visible"}}}})
     assert payload == _refusal(
         "FilterSet ThroughPathFilters: related filter branch 'hop' is active in the filter "
         "input (nested, or walked by a flat leaf) but no DjangoType is registered for its "

@@ -114,6 +114,42 @@ Coming from `graphene-django`: your `Meta` stays, `DjangoObjectType` becomes `Dj
 
 **`0.0.15`, alpha, single maintainer.** Good for internal tools and prototypes, not production yet; public names are stable, edge cases are still hardening. The bundled `examples/fakeshop/` is a development fixture and refuses to run with `DEBUG` off. Going to production means your own project built against the [production security profile][readme-security].
 
+## Migrating nested filters
+
+A nested `RelatedFilter` branch over a to-many relation names an operator: `some`, `none` or `every`. Wrap each such branch in `some` to keep its rows:
+
+```graphql
+# before
+{
+  allLibraryBranches(filter: { shelves: { books: { title: { exact: "Emma" } } } }) {
+    name
+  }
+}
+
+# after
+{
+  allLibraryBranches(
+    filter: { shelves: { some: { books: { some: { title: { exact: "Emma" } } } } } }
+  ) {
+    name
+  }
+}
+```
+
+An empty branch asks for nothing, so a query that used one to test for a related row names the test:
+
+| Before | After |
+| --- | --- |
+| `shelves: {}` | `shelves: { some: {} }` |
+| `not: { shelves: {} }` | `shelves: { none: {} }` |
+| `branch: {}` | `branchIsNull: false` |
+
+- A to-one branch keeps its shape (`branch: { name: { exact: "Main" } }`), so an empty one changes meaning **with no error**: `branch: {}`, or a branch whose filters constrain nothing (`branch: { name: { iContains: "" } }`), no longer drops the rows without a visible related row. Search your clients for them.
+- An error under a to-many branch is keyed with its operator: `shelves__code` is `shelves__some__code`.
+- A filter set that declares its own `<relation>_is_null` beside a to-one `RelatedFilter` of that name fails at schema build. Drop or rename that filter; `<relation>IsNull` answers it.
+- The operator is an input object of its own, so a to-many hop spends two levels of the request's [`max_depth` and `max_value_depth`][glossary-execution-resource-policy] (20 by default) where it spent one. Eight chained hops, the most a filter set reads, still fit; a client nesting that deep inside `and` / `or` may need a higher bound. SQLite refuses a long chain of `every` hops with an error of its own ("Expression tree is too large"): about six answer, fewer where a target's `get_queryset` or a declaration's `queryset=` adds subqueries or joins.
+- Flat fields (`shelvesCode`), `orderBy` and raw form data (`DjangoFilterBackend`, `FilterView`) keep their shape and meaning.
+
 ## Get started → [`docs/README.md`][readme]
 
 Install, quick start, reading and writing data, transport, and deployment all live in [`docs/README.md`][readme].
@@ -144,6 +180,7 @@ Install, quick start, reading and writing data, transport, and deployment all li
 
 <!-- docs/ -->
 [glossary]: docs/GLOSSARY.md
+[glossary-execution-resource-policy]: docs/GLOSSARY.md#execution-resource-policy
 [readme]: docs/README.md
 [readme-security]: docs/README.md#production-security-profile
 [tree]: docs/TREE.md

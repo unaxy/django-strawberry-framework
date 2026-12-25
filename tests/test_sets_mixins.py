@@ -62,7 +62,6 @@ from tests._idioms import definition_raises
 
 _SHARED_PERMISSION_METHODS = (
     "_request_from_info",
-    "_iter_active_related_branches",
     "_active_permission_targets",
     "_run_permission_checks",
 )
@@ -828,17 +827,14 @@ def test_active_input_permission_mixin_field_paths_and_branches() -> None:
 
     parent_input = _ParentInput(title="custom_title", child=_ChildInput(sub_field="sub"))
 
-    # _active_permission_targets' leaf half holds the active leaf source paths
-    paths = _ParentSet._active_permission_targets(
+    # The active leaf source paths, then each active branch: its gate, its declaration and
+    # the child inputs the walk recurses into (the branch's value, by default).
+    paths, branches = _ParentSet._active_permission_targets(
         iter_active_fields(_ParentSet, parent_input, _ParentSet._permission.traversal) or (),
-    )[0]
+    )
     assert paths == ["title"]
-
-    # _iter_active_related_branches returns active related branches
-    branches = _ParentSet._iter_active_related_branches(parent_input)
-    assert len(branches) == 1
-    assert branches[0][0] == "child"
-    assert branches[0][2] == _ChildInput(sub_field="sub")
+    child = _ParentSet.related_children["child"]
+    assert branches == [("child", child, (_ChildInput(sub_field="sub"),))]
 
 
 def test_family_input_traversal_is_derived_from_the_permission_config() -> None:

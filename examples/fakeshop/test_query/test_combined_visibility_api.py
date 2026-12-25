@@ -863,7 +863,7 @@ def test_related_filter_matches_only_through_combined_rows(
         "BookType",
         shape,
         "title",
-        '{ allLibraryShelves(filter: { books: { title: { iContains: "r" } } }) { code } }',
+        '{ allLibraryShelves(filter: { books: { some: { title: { iContains: "r" } } } }) { code } }',
         optimizer=optimizer,
     )
 

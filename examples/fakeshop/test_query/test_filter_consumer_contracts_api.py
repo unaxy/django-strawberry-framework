@@ -253,7 +253,7 @@ def test_class_owned_filter_returning_a_list_is_refused_on_each_public_leaf_path
 # The projected leaf and its nested twin reaching the gated ``books`` child.
 _GATED_CHILD_WHERE = [
     pytest.param({"genres__named": "match"}, id="projected"),
-    pytest.param({"genres": {"books": {"title": "match"}}}, id="nested"),
+    pytest.param({"genres": {"some": {"books": {"some": {"title": "match"}}}}}, id="nested"),
 ]
 
 
@@ -459,7 +459,7 @@ def test_related_queryset_of_the_exact_child_model_scopes_an_active_branch() -> 
     _two_matching_branches()
     payload = _post(
         _explicit_queryset_schema(_explicit_child_queryset("concrete")),
-        {"shelves": {"code": "match"}},
+        {"shelves": {"some": {"code": "match"}}},
         label="name",
     )
     assert payload == {"data": {"rows": [{"name": "alpha"}], "allRows": _ALL_BRANCH_ROWS}}, payload
@@ -478,7 +478,7 @@ def test_related_queryset_requires_the_exact_child_model_on_an_active_branch(
     _two_matching_branches()
     payload = _post(
         _explicit_queryset_schema(_explicit_child_queryset(kind)),
-        {"shelves": {"code": "match"}},
+        {"shelves": {"some": {"code": "match"}}},
         label="name",
     )
     _refusal(
@@ -493,7 +493,7 @@ def test_related_queryset_requires_the_exact_child_model_on_an_active_branch(
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "where",
-    [{"shelves": {"code": "match"}}, {"shelves__code": "match"}],
+    [{"shelves": {"some": {"code": "match"}}}, {"shelves__code": "match"}],
     ids=["nested", "flat"],
 )
 def test_a_callable_related_queryset_is_called_with_the_request(where: JSONObject) -> None:
@@ -519,7 +519,7 @@ def test_a_callable_related_queryset_is_called_with_the_request(where: JSONObjec
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "where",
-    [{"shelves": {"code": "match"}}, {"shelves__code": "match"}],
+    [{"shelves": {"some": {"code": "match"}}}, {"shelves__code": "match"}],
     ids=["nested", "flat"],
 )
 async def test_a_callable_related_queryset_reads_the_orm_off_the_event_loop(

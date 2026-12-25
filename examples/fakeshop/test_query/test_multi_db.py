@@ -1160,7 +1160,7 @@ def _build_branch_tag_filter_test_schema() -> Iterator[None]:
             tag: str,
         ) -> QuerySet[models.Branch]:
             queryset = models.Branch.objects.using("shard_b").order_by("id")
-            return _BranchTagFilter.apply_sync({"tags": {"tag": tag}}, queryset, info)
+            return _BranchTagFilter.apply_sync({"tags": {"some": {"tag": tag}}}, queryset, info)
 
         branches_tagged_on_shard_b: QuerySet[models.Branch] = strawberry.field(
             resolver=_branches_tagged_on_shard_b,
@@ -1266,7 +1266,11 @@ def _build_pinned_shelves_filter_test_schema() -> Iterator[None]:
             code: str,
         ) -> QuerySet[models.Branch]:
             queryset = models.Branch.objects.using("shard_b").order_by("name")
-            return branch_filters[pinned].apply_sync({"shelves": {"code": code}}, queryset, info)
+            return branch_filters[pinned].apply_sync(
+                {"shelves": {"some": {"code": code}}},
+                queryset,
+                info,
+            )
 
         branches_on_shard_b: QuerySet[models.Branch] = strawberry.field(
             resolver=_branches_on_shard_b,
@@ -1418,7 +1422,11 @@ def _build_routed_shelves_filter_test_schema() -> Iterator[None]:
             queryset = models.Branch.objects.order_by("name")
             if read != "router":
                 queryset = queryset.using(read)
-            return branch_filters[pinned].apply_sync({"shelves": {"code": "A-1"}}, queryset, info)
+            return branch_filters[pinned].apply_sync(
+                {"shelves": {"some": {"code": "A-1"}}},
+                queryset,
+                info,
+            )
 
         routed_branches: QuerySet[models.Branch] = strawberry.field(
             resolver=_routed_branches,

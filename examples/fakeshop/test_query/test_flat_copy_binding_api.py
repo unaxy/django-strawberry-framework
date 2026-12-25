@@ -516,7 +516,7 @@ _CASES: dict[str, _Case] = {
     "to-many-key": (
         "editions",
         {"printingsCoPublishersLabelled": {"exact": [_TOR]}},
-        {"printings": {"coPublishersLabelled": {"exact": [_TOR]}}},
+        {"printings": {"some": {"coPublishersLabelled": {"exact": [_TOR]}}}},
         ["First"],
         (
             {"library_edition": 1, "library_publisher": 1},
@@ -526,7 +526,7 @@ _CASES: dict[str, _Case] = {
     "many-to-many-all-values": (
         "books",
         {"genresNameValues": {"exact": ["Poetry"]}},
-        {"genres": {"nameValues": {"exact": ["Poetry"]}}},
+        {"genres": {"some": {"nameValues": {"exact": ["Poetry"]}}}},
         ["Emma"],
         ({"library_book": 2, "library_genre": 1}, {"library_book": 1, "library_genre": 2}),
     ),
@@ -543,14 +543,14 @@ _CASES: dict[str, _Case] = {
     "reverse-all-values": (
         "branches",
         {"shelvesCodeValues": {"exact": ["C-3"]}},
-        {"shelves": {"codeValues": {"exact": ["C-3"]}}},
+        {"shelves": {"some": {"codeValues": {"exact": ["C-3"]}}}},
         ["South"],
         ({"library_branch": 2, "library_shelf": 1}, {"library_branch": 1, "library_shelf": 4}),
     ),
     "reverse-consumer-multiple-choice": (
         "branches",
         {"shelvesCodeLabelled": {"exact": ["A-1"]}},
-        {"shelves": {"codeLabelled": {"exact": ["A-1"]}}},
+        {"shelves": {"some": {"codeLabelled": {"exact": ["A-1"]}}}},
         ["North"],
         ({"library_branch": 1}, {"library_branch": 1, "library_shelf": 3}),
     ),
@@ -574,7 +574,7 @@ _CASES: dict[str, _Case] = {
     "init-twin": (
         "genres",
         {"booksTitleValues": {"exact": ["Emma"]}},
-        {"books": {"titleValues": {"exact": ["Emma"]}}},
+        {"books": {"some": {"titleValues": {"exact": ["Emma"]}}}},
         ["Poetry"],
         ({"library_book": 2, "library_genre": 1}, {"library_book": 2, "library_genre": 1}),
     ),
@@ -984,7 +984,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         "open",
         "books",
         {"genresNameValues": {"exact": ["Fiction", "Poetry"]}},
-        {"genres": {"nameValues": {"exact": ["Fiction", "Poetry"]}}},
+        {"genres": {"some": {"nameValues": {"exact": ["Fiction", "Poetry"]}}}},
         ["Emma"],
         ({"library_book": 2, "library_genre": 2}, {"library_book": 1, "library_genre": 3}),
     ),
@@ -992,7 +992,7 @@ _SCOPED_CASES: dict[str, _ScopedCase] = {
         "open",
         "branches",
         {"shelvesCodeValues": {"exact": ["A-1", "C-3"]}},
-        {"shelves": {"codeValues": {"exact": ["A-1", "C-3"]}}},
+        {"shelves": {"some": {"codeValues": {"exact": ["A-1", "C-3"]}}}},
         ["North"],
         ({"library_branch": 2, "library_shelf": 2}, {"library_branch": 1, "library_shelf": 3}),
     ),

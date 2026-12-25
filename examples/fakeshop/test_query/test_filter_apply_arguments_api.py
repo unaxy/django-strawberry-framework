@@ -599,9 +599,32 @@ def test_a_branch_of_an_unbound_set_declaring_no_meta_model_still_narrows_the_ro
         transport=transport,
         targets=(make_django_type("ShelfTarget", models.Shelf, ("code",), node=False),),
     )
-    assert _post(schema, {"shelves": {"code": {"exact": "b1"}}}, transport=transport) == {
+    assert _post(
+        schema,
+        {"shelves": {"some": {"code": {"exact": "b1"}}}},
+        transport=transport,
+    ) == {
         "data": {"rows": [{"name": "beta"}]},
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_branch_of_a_set_declaring_no_meta_model_takes_the_operators_alone(
+    transport: str,
+) -> None:
+    """The set has no model to read the relation on, so a bare child input names no test."""
+    models.Branch.objects.create(name="must not be returned")
+    filterset = _model_less_branch_filter()
+    schema = _schema(filterset, models.Branch, transport=transport)
+
+    payload = _post(schema, {"shelves": {"code": {"exact": "b1"}}}, transport=transport)
+
+    _refused(
+        payload,
+        f"FilterSet {filterset.__qualname__}: the branch 'shelves' takes {{some, none, every}}, "
+        "each holding a filter input of its target, got a dict ({'code': {'exact': 'b1'}}).",
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2709,6 +2732,10 @@ def _nested_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
     return {branch: {name: value}}
 
 
+def _to_many_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
+    return {branch: {"some": {name: value}}}
+
+
 def _logical_leaf(branch: str, name: str, value: JSONObject) -> JSONObject:
     return {"or_": [{f"{branch}__{name}": value}]}
 
@@ -4692,7 +4719,7 @@ def test_async_nested_child_awaits_its_disabled_initial_before_clean() -> None:
     )
     payload = _post(
         schema,
-        {"siblings": {"label": {"exact": "of-child"}}},
+        {"siblings": {"some": {"label": {"exact": "of-child"}}}},
         transport="async",
         selection="label",
     )
@@ -4777,6 +4804,21 @@ def _projected_child_bind_ask(
     return payload, recorded, calls, ProjectedChildSet.constructor_calls
 
 
+#: The three spellings of a criterion through the to-many ``siblings`` branch, each with the path
+#: its ``FILTER_INVALID`` key carries ahead of ``__<name>``.
+_SIBLING_SPELLINGS = [
+    pytest.param(_flat_leaf, "siblings", id="flat"),
+    pytest.param(_to_many_leaf, "siblings__some", id="nested"),
+    pytest.param(_logical_leaf, "or_0__siblings", id="logical"),
+]
+
+#: The same three spellings where no refusal key is read.
+_SIBLING_WHERE_SPELLINGS = [
+    pytest.param(_flat_leaf, id="flat"),
+    pytest.param(_to_many_leaf, id="nested"),
+    pytest.param(_logical_leaf, id="logical"),
+]
+
 #: Whether the ``siblings`` child set projects its rows in its constructor, with the constructor
 #: calls that answers: none for the plain set, one on the default alias for the projected one.
 _SIBLING_CHILD_SETS = [
@@ -4802,7 +4844,7 @@ _HUGE_SIBLING_LOOKUPS = [
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("spell", _BRANCH_WHERE_SPELLINGS)
+@pytest.mark.parametrize("spell", _SIBLING_WHERE_SPELLINGS)
 @pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
 @pytest.mark.parametrize(("name", "value"), _ONE_DAY_SIBLING_LOOKUPS)
 def test_projected_child_to_undeclared_annotation_asks_final_source(
@@ -4831,7 +4873,7 @@ def test_projected_child_to_undeclared_annotation_asks_final_source(
 @_NATIVE_DURATIONS
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("spell", _BRANCH_WHERE_SPELLINGS)
+@pytest.mark.parametrize("spell", _SIBLING_WHERE_SPELLINGS)
 @pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
 @pytest.mark.parametrize(("name", "value"), _HUGE_SIBLING_LOOKUPS)
 def test_projected_child_to_undeclared_annotation_binds_a_huge_member_natively(
@@ -4860,13 +4902,13 @@ def test_projected_child_to_undeclared_annotation_binds_a_huge_member_natively(
 @_INTEGER_DURATIONS
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize(("spell", "key_prefix"), _BRANCH_SPELLINGS)
+@pytest.mark.parametrize(("spell", "key_path"), _SIBLING_SPELLINGS)
 @pytest.mark.parametrize(("projected", "constructed"), _SIBLING_CHILD_SETS)
 @pytest.mark.parametrize(("name", "value"), _HUGE_SIBLING_LOOKUPS)
 def test_projected_child_to_undeclared_annotation_refuses_a_huge_member_before_any_read(
     transport: str,
     spell: Callable[[str, str, JSONObject], JSONObject],
-    key_prefix: str,
+    key_path: str,
     constructed: list[str],
     name: str,
     value: JSONObject,
@@ -4882,7 +4924,7 @@ def test_projected_child_to_undeclared_annotation_refuses_a_huge_member_before_a
         projected=projected,
     )
 
-    assert payload == _filter_invalid({f"{key_prefix}siblings__{name}": [_UNBINDABLE]}), payload
+    assert payload == _filter_invalid({f"{key_path}__{name}": [_UNBINDABLE]}), payload
     assert tables_named(recorded, *app_tables()) == [], recorded
     assert calls == ["default"]
     assert constructor_calls == constructed
@@ -7328,7 +7370,7 @@ def test_nested_logic_and_real_related_hops_share_the_same_depth_budget(transpor
     filterset = kanban_filters.CardFilter
     criteria: JSONObject = {"number": {"exact": 21}}
     for _ in range(filterset._MAX_LOGIC_DEPTH + 2):
-        criteria = {"or_": [{"dependencies": criteria}]}
+        criteria = {"or_": [{"dependencies": {"some": criteria}}]}
     schema = _schema(
         filterset,
         kanban_models.Card,

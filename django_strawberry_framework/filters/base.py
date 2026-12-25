@@ -4297,6 +4297,13 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     target type lets the request see and matches through the rows each hop shows, as the
     relation key does (``filters/sets.py::FilterSet._flat_leaf_walk``).
 
+    Its generated input follows the relation (``filters/inputs.py::_relation_test_fields``):
+    a to-many branch takes ``some`` / ``none`` / ``every``, each holding the target's
+    input (``shelves: { some: { code: { exact: "A" } } }``); a to-one branch takes the
+    target's input itself, beside a ``<branch>IsNull`` flag. Every test counts only the
+    related rows the target type and the declaration's ``queryset=`` admit, and an empty
+    branch is no test.
+
     ``flat=False`` (keyword-only, an exact ``bool``, read-only through ``flat``)
     withdraws the declaration's flat copies: the parent's expansion
     (``filters/sets.py::FilterSet._expand_along``) still validates the

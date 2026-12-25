@@ -1146,6 +1146,7 @@ def test_globalid_declared_reentry_decodes_against_the_secondary_its_set_is_boun
             (
                 "shelf",
                 "books",
+                "some",
                 "id",
                 "exact",
             ),

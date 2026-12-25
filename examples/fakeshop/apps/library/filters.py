@@ -346,7 +346,7 @@ class TitleStartsFilter(CharFilter):
     the filter set that declares it owns it: reached flat from another filter
     set (``booksTitleStarts`` on genres and shelves) it runs inside a
     ``BookFilter`` over the books ``BookType.get_queryset`` lets the viewer see,
-    as the nested ``books: {titleStarts: ...}`` does.
+    as the nested ``books: {some: {titleStarts: ...}}`` does.
     """
 
     def __init__(self, field_name: str) -> None:
@@ -424,7 +424,7 @@ class PatronFilter(FilterSet):
     ``BookFilter.title``'s ``icontains`` reached through ``loans`` then ``book``
     under a second key, ``borrowed_title``: still a copy of that child filter, so
     ``HIDE_FLAT_FILTERS`` hides it with ``loansBookTitle``, leaving
-    ``loans: { book: { title: { iContains } } }``.
+    ``loans: { some: { book: { title: { iContains } } } }``.
     """
 
     loans = RelatedFilter("LoanFilter", field_name="loans")

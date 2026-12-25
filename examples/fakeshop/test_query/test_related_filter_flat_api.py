@@ -85,6 +85,7 @@ def _input_field_names(type_name: str) -> list[str]:
                 "title",
                 "readingListTitle",
                 "readingList",
+                "readingListIsNull",
                 "and",
                 "or",
                 "not",
@@ -182,7 +183,7 @@ _LIST_ROOT = "allLibraryReadingListsConnection"
         pytest.param(
             _LISTS,
             _LIST_ROOT,
-            {"entries": {"readingList": {"title": {"exact": "Classics"}}}},
+            {"entries": {"some": {"readingList": {"title": {"exact": "Classics"}}}}},
             ["Classics"],
             id="enabled-branch-into-the-disabled-branch",
         ),
@@ -207,7 +208,7 @@ def test_the_reading_list_cycle_executes_each_published_key_over_http(
             {"readingListId": {"exact": "1"}},
             "Variable '$f' has invalid value: Expected value of type "
             "'ReadingListEntryFilterInputType' not to include unknown field 'readingListId'. "
-            "Did you mean 'readingList' or 'readingListTitle'? Found: "
+            "Did you mean 'readingList', 'readingListTitle', or 'readingListIsNull'? Found: "
             "{'readingListId': {'exact': '1'}}.",
             id="withdrawn-copy",
         ),
@@ -329,7 +330,7 @@ def _alternating_branches(hops: int) -> JSONObject:
     """``readingList`` / ``entries`` nested ``hops`` deep from the entry set, ending at a title."""
     criteria: JSONObject = {"title": {"exact": "Kindred"}}
     for index in reversed(range(hops)):
-        criteria = {"readingList" if index % 2 == 0 else "entries": criteria}
+        criteria = {"readingList": criteria} if index % 2 == 0 else {"entries": {"some": criteria}}
     return criteria
 
 

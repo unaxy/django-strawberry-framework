@@ -41,9 +41,9 @@ if TYPE_CHECKING:
 
     from .inputs import GeneratedInputFieldSpec
 
-    #: One active related branch: ``(field_name, related_obj, child_input)``. The
+    #: One active related branch: ``(gate name, related_obj, child_inputs)``. The
     #: declaration is read reflectively off the set class, so it is ``object`` here.
-    RelatedBranch: TypeAlias = tuple[str, object, object]
+    RelatedBranch: TypeAlias = tuple[str, object, tuple[object, ...]]
 
 # Default maximum traversal depth across set input graphs (logical operators and related branches).
 # Sets with custom depth requirements (e.g. FilterSet._MAX_LOGIC_DEPTH) can override the class-level

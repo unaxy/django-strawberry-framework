@@ -188,7 +188,7 @@ def _expected(names: list[str]) -> JSONObject:
         ({}, ["Closed Review", "Empty Review", "Open Review"]),
         ({"issues__span": {"exact": {"start": 2, "end": 3}}}, ["Open Review"]),
         ({"issues__span": {"exact": {"end": 1}}}, ["Closed Review"]),
-        ({"issues": {"span": {"exact": {"start": 2}}}}, ["Open Review"]),
+        ({"issues": {"some": {"span": {"exact": {"start": 2}}}}}, ["Open Review"]),
     ],
     ids=[
         "unnamed",

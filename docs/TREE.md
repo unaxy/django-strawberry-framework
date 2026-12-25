@@ -600,6 +600,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_form_binding.py      # Filter form overlays preserve lazy mapping reads and QueryDict copy protocols.
 │   ├── test_inputs.py            # Filter input-generation tests for lookup naming, field construction, normalization, references, and reset.
 │   ├── test_operator_bag_reads.py  # A dict is a per-field operator bag only when every key is a lookup-attr string.
+│   ├── test_relation_quantifiers.py  # The inputs a ``RelatedFilter`` generates by relation: names, kinds and the build refusal.
 │   ├── test_sets.py              # FilterSet construction, generation provenance, form data, callback counts, and object identity.
 │   └── fixtures/    # Fixture modules for filter lazy resolution and cyclic input-generation tests.
 │       └── filtersets.py         # Fixture FilterSet declarations for cross-module lazy resolution and self-referential cycle handling.
@@ -862,6 +863,8 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_relation_key_writes_api.py  # Live HTTP tests for writes that set a relation through the columns and key values it stores.
 ├── test_relation_leaf_sql_api.py # Walked relation predicates preserve null extension, orphan-safe negation and independent SQL.
 ├── test_relation_link_api.py     # Live HTTP execution over relation links beyond a plain pk ``ForeignKey`` onto the row's own model.
+├── test_relation_quantifier_sets_api.py  # A consumer set's quantified and flagged branches: paths, child forms, gates, hooks and refusals.
+├── test_relation_quantifiers_api.py  # ``some`` / ``none`` / ``every`` and ``<relation>IsNull`` keep the rows their words say, over HTTP.
 ├── test_relation_reentry_api.py  # Live HTTP relation filters and orders read their bound or registered target type.
 ├── test_relation_spelling_api.py # Live HTTP optimizer execution over a reverse one-to-one whose query name and accessor differ.
 ├── test_relations_async_api.py   # Live GraphQL proof that generated relations lazy-load and read prefetches in async.
@@ -1019,6 +1022,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_inputs.py            # Filter input-generation tests for lookup naming, field construction, normalization, references, and reset.
 │   ├── test_operator_bag_reads.py  # A dict is a per-field operator bag only when every key is a lookup-attr string.
 │   ├── test_pg_full_text.py      # planned by TODO-BETA-063-0.1.2 - Postgres full-text search filter primitives.
+│   ├── test_relation_quantifiers.py  # The inputs a ``RelatedFilter`` generates by relation: names, kinds and the build refusal.
 │   ├── test_search_fields.py     # planned by TODO-BETA-062-0.1.2 - `Meta.search_fields` support.
 │   ├── test_sets.py              # FilterSet construction, generation provenance, form data, callback counts, and object identity.
 │   └── fixtures/    # Fixture modules for filter lazy resolution and cyclic input-generation tests.

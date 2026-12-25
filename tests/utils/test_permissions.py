@@ -449,8 +449,8 @@ def test_invoke_permission_method_rejects_a_non_callable_gate_slot() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return ["name"], [("duck", _DuckRelated(), {"x": 1})]
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
+            return ["name"], [("duck", _DuckRelated(), ({"x": 1},))]
 
     # ``bare`` must be an instance of the set class (the mixin's
     # ``object.__new__(cls)`` contract) for the class-declared gate slot to be
@@ -592,8 +592,8 @@ def test_nested_branch_gate_denies_on_a_false_return() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return ["name"], [("child", related_obj, {"x": 1})]
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
+            return ["name"], [("child", related_obj, ({"x": 1},))]
 
         def check_name_permission(self, _request: object) -> bool:
             calls.append("parent.name")
@@ -657,7 +657,7 @@ def test_flat_relation_path_gates_fires_the_deep_target_chain() -> None:
     """A deep flat path fires each parent relation gate plus the terminal field gate.
 
     ``entries__property__category__name`` fires the SAME gates the nested twin
-    (``entries: {property: {category: {name}}}``) would: the branch gate on each
+    (``entries: {some: {property: {category: {name}}}}``) would: the branch gate on each
     intermediate set and ``check_name_permission`` on the terminal target set.
     """
     calls: list[str] = []
@@ -1134,11 +1134,11 @@ def test_run_permission_checks_double_dispatch_and_dedup() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
             # The fused single-pass contract ``_run_permission_checks``
             # consumes: one call yields BOTH the per-field gate
             # paths (repeated ``name`` -> must dedup) and the related branches.
-            return ["name", "name"], [("child", related_obj, {"x": 1})]
+            return ["name", "name"], [("child", related_obj, ({"x": 1},))]
 
         def check_name_permission(self, _request: object) -> None:
             calls.append("parent.name")
@@ -1162,11 +1162,12 @@ def test_run_permission_checks_double_dispatch_and_dedup() -> None:
     assert calls.count("child._run@1") == 1
 
 
-def test_iter_active_related_branches_empty_when_no_related_collection() -> None:
+def test_a_set_with_no_related_collection_has_no_branch_to_gate() -> None:
     class _NoRel(ActiveInputPermissionMixin):
         _permission = _ORDER_PERMISSION
 
-    assert _NoRel._iter_active_related_branches({"a": 1}) == []
+    fields = iter_active_fields(_NoRel, {"a": 1}, _ORDER_PERMISSION.traversal)
+    assert _NoRel._active_permission_targets(fields or ())[1] == []
 
 
 def test_run_permission_checks_caps_related_recursion() -> None:
@@ -1192,10 +1193,10 @@ def test_run_permission_checks_caps_related_recursion() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
             # Always yields a related branch pointing back at THIS class -- the
             # runtime shape of ``CardFilter.dependencies`` -> ``CardFilter``.
-            return [], [("child", rel, {"x": 1})]
+            return [], [("child", rel, ({"x": 1},))]
 
     rel = type("Rel", (), {"child_set": _SelfRef})()
 
@@ -1271,8 +1272,8 @@ def test_run_permission_checks_falls_back_to_default_traversal_depth() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return [], [("child", related, {"child": {}})]
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
+            return [], [("child", related, ({"child": {}},))]
 
     # At depth=8, next_depth=9 > DEFAULT_SET_INPUT_TRAVERSAL_DEPTH (8), raising error
     with pytest.raises(
@@ -1417,8 +1418,8 @@ def test_run_permission_checks_safely_handles_missing_target_attr() -> None:
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return [], [("duck", _DuckRelatedObj(), {"sub": 1})]
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
+            return [], [("duck", _DuckRelatedObj(), ({"sub": 1},))]
 
         def check_duck_permission(self, _request: object) -> None:
             """The per-branch gate; its fire is recorded in ``fired``."""
@@ -1487,8 +1488,8 @@ def test_a_related_target_that_is_not_a_permission_set_is_refused_before_the_bra
         def _active_permission_targets(
             cls,
             fields: object,
-        ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            return ["name"], [("child", related_obj, {"x": 1})]
+        ) -> tuple[list[str], list[tuple[str, object, tuple[object, ...]]]]:
+            return ["name"], [("child", related_obj, ({"x": 1},))]
 
         def check_name_permission(self, _request: object) -> bool:
             calls.append("parent.name")

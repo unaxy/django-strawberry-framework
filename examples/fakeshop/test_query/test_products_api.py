@@ -2946,7 +2946,7 @@ def test_products_items_deep_flat_category_name_permission_fires_for_anonymous()
     -> category (CategoryFilter) -> name``. The flat-leaf gating walks that
     declared chain and fires the terminal ``CategoryFilter.check_name_permission``,
     so the deep flat spelling is denied for an anonymous user exactly like
-    ``entries: { property: { category: { name: ... } } }``.
+    ``entries: { some: { property: { category: { name: ... } } } }``.
     """
     seed_data(1)
     category = models.Category.objects.earliest("id")

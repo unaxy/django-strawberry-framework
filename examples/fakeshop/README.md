@@ -398,7 +398,7 @@ import path string, or an unqualified name from the same module for the circular
 `TitleStartsFilter` is a `CharFilter` whose `__init__` stores a `filter` of its own on
 the instance; reached flat from another filter set (`booksTitleStarts` on genres) it
 runs inside a `BookFilter` over the books the viewer can see, as its nested spelling
-`books: { titleStarts: ... }` does.
+`books: { some: { titleStarts: ... } }` does.
 
 `BookType.Meta` bound both sidecars in Part 2, so the arguments are already on
 `allLibraryBooks`:

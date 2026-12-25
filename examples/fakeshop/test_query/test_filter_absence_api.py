@@ -338,7 +338,10 @@ def test_an_unnamed_parent_copy_does_not_disable_the_children_own_form_default_o
           }
         }
         """,
-        {"flat": {"issuesTitle": {"exact": "A"}}, "nested": {"issues": {"title": {"exact": "A"}}}},
+        {
+            "flat": {"issuesTitle": {"exact": "A"}},
+            "nested": {"issues": {"some": {"title": {"exact": "A"}}}},
+        },
     )
     assert result == {
         "data": {"flat": _connection(["Closed Review"]), "nested": _connection([])},
@@ -489,17 +492,20 @@ def test_an_unnamed_null_choice_copy_is_inert_in_each_parent_context_over_http(
             id="named-flat",
         ),
         pytest.param(
-            {"issues": {"open_only": {"exact": "B"}}},
+            {"issues": {"some": {"open_only": {"exact": "B"}}}},
             ["Open Review"],
             id="named-nested",
         ),
         pytest.param(
-            {"issues__open_only": {"exact": "B"}, "issues": {"open_only": {"exact": "B"}}},
+            {
+                "issues__open_only": {"exact": "B"},
+                "issues": {"some": {"open_only": {"exact": "B"}}},
+            },
             ["Open Review"],
             id="named-both",
         ),
         pytest.param(
-            {"issues": {"title": {"exact": "B"}}},
+            {"issues": {"some": {"title": {"exact": "B"}}}},
             [],
             id="nested-sibling-keeps-child-default",
         ),
@@ -591,7 +597,7 @@ def test_a_named_child_default_leaf_matches_the_same_rows_in_each_spelling_over_
     if spelling in ("flat", "both"):
         where["issues__open_only"] = bag
     if spelling in ("nested", "both"):
-        where["issues"] = {"open_only": bag}
+        where["issues"] = {"some": {"open_only": bag}}
     result = _post(schema, _NULL_CHOICE_PERIODICALS, {"where": where})
     assert result == {
         "data": {
@@ -604,7 +610,7 @@ def test_a_named_child_default_leaf_matches_the_same_rows_in_each_spelling_over_
 # The flat and nested sibling spellings of ``issues.title == "B"``.
 _SIBLING_WHERE: dict[str, JSONObject] = {
     "flat": {"issues__title": {"exact": "B"}},
-    "nested": {"issues": {"title": {"exact": "B"}}},
+    "nested": {"issues": {"some": {"title": {"exact": "B"}}}},
 }
 
 # The null model choice's ``Closed Review`` default narrows a nested sibling, read on the

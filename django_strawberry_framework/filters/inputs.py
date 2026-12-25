@@ -156,7 +156,7 @@ FieldSpec = GeneratedInputFieldSpec
 build_input_class = build_strawberry_input_class
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
@@ -3019,6 +3019,59 @@ def _own_filter_lever(
     return MemberLever(DECLARED_MEMBER, via=on, member=member, also=listed)
 
 
+# The tests a to-many branch's wrapper input offers over the target rows.
+RELATION_QUANTIFIERS: tuple[str, ...] = ("some", "none", "every")
+
+
+def _relation_test_fields(
+    filterset_cls: type[FilterSet],
+    triples: Sequence[tuple[str, object, dict[str, object]]],
+) -> list[tuple[str, object, dict[str, object]]]:
+    """Give each related branch among ``triples`` the shape its relation asks for.
+
+    A to-many branch (``FilterSet._reaches_many``) is typed as the wrapper
+    ``<target set>ListRelationInputType``: one ``some`` / ``none`` / ``every`` field per
+    quantifier, each the target's own input. Every edge onto one target set builds the
+    same wrapper, so the copies merge (``claim_generated_type_name``); the word
+    ``ListRelation`` follows the set's name and no field stem, so no operator bag of the
+    target (``type_name_for``) spells it. A to-one branch keeps the target's input and
+    gains the sibling ``<branch>_is_null: Boolean``, whose ``FieldSpec`` names the branch
+    as its member under an attr of its own: that spec, never the attr's spelling, is what
+    ``FilterSet._branch_tests`` knows a flag by. A flag another published field already
+    names is refused.
+    """
+    fields: list[tuple[str, object, dict[str, object]]] = []
+    published = {attr for attr, _annotation, _kwargs in triples}
+    for attr, annotation, field_kwargs in triples:
+        branch = _field_specs[filterset_cls, attr].member
+        declaration = filterset_cls.related_filters.get(branch)
+        target = None if declaration is None else declaration.filterset
+        if declaration is None or target is None:
+            fields.append((attr, annotation, field_kwargs))
+            continue
+        if filterset_cls._reaches_many(declaration):
+            wrapper = build_input_class(
+                f"{target.__name__}ListRelation{filterset_cls._root_type_suffix}",
+                [(name, annotation, optional_field_kwargs()) for name in RELATION_QUANTIFIERS],
+            )
+            fields.append((attr, optional_annotation(wrapper), field_kwargs))
+            continue
+        flag = f"{attr}_is_null"
+        if flag in published:
+            raise ConfigurationError(
+                f"{filterset_cls.__qualname__}: RelatedFilter {branch!r} publishes the null "
+                f"test {flag!r}, and so does the filter "
+                f"{_field_specs[filterset_cls, flag].member!r}. Rename or drop that filter: "
+                "the relation's own null test answers it.",
+            )
+        _field_specs[filterset_cls, flag] = FieldSpec(flag, branch, branch)
+        fields += [
+            (attr, annotation, field_kwargs),
+            (flag, optional_annotation(bool), optional_field_kwargs()),
+        ]
+    return fields
+
+
 def _build_input_fields(
     filterset_cls: type[FilterSet],
     owner_definition: DjangoTypeDefinition | None = None,
@@ -3027,8 +3080,9 @@ def _build_input_fields(
 
     Emits one entry per head of ``filter_lookup_table`` (the grouped published
     filter table, ``FilterSet._filter_table``): a forward-reference ``Annotated[...]`` for
-    ``RelatedFilter`` boundaries OR a per-field operator-bag dataclass for leaf
-    paths, one bag attr per lookup the table holds. Populates ``_field_specs``
+    ``RelatedFilter`` boundaries (in its quantifier wrapper across a to-many relation,
+    beside its null flag otherwise: ``_relation_test_fields``) OR a per-field operator-bag
+    dataclass for leaf paths, one bag attr per lookup the table holds. Populates ``_field_specs``
     for the active-field walk and the permission gates.
     """
     related_filters = filterset_cls.related_filters
@@ -3112,7 +3166,7 @@ def _build_input_fields(
     # optional kwargs -> related lazy-ref vs leaf -> triple + ``FieldSpec``) is
     # single-sited in ``utils/inputs.py::emit_set_input_field_triples``; the
     # closures above carry the filter-family semantics.
-    return emit_set_input_field_triples(
+    triples = emit_set_input_field_triples(
         filterset_cls,
         (
             (head, bag)
@@ -3124,6 +3178,7 @@ def _build_input_fields(
         module_path=INPUTS_MODULE_PATH,
         field_specs=_field_specs,
     )
+    return _relation_test_fields(filterset_cls, triples)
 
 
 # ---------------------------------------------------------------------------

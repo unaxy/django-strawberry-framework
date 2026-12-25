@@ -285,6 +285,7 @@ from .inputs import (
     LOGIC_OPERATORS_BY_PYTHON_ATTR,
     LOGIC_OPERATORS_BY_WIRE,
     LOOKUP_NAME_MAP,
+    RELATION_QUANTIFIERS,
     FilterLookupTable,
     FormKeyedFilter,
     LogicOperatorDescriptor,
@@ -328,6 +329,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.types.relay import _RelayDjangoType
+    from django_strawberry_framework.utils.input_values import RelatedBranch
     from django_strawberry_framework.utils.typing import ModelField
 
     # A request-wide hop visibility map's key: ``(id(declaration), db)`` for a declared
@@ -1827,6 +1829,38 @@ def _stands_for_own_key(set_cls: type[FilterSet], filter_instance: Filter) -> bo
     declaration = _leaf_declaration(filter_instance, set_cls)
     declaring = require_class(declaration.filterset, FilterSet)
     return LOOKUP_SEP not in _filterset_walked_lookup(declaring, declaration.declared)[0]
+
+
+@dataclass(frozen=True)
+class _RelationTest:
+    """One test an active branch puts on the parent row (``FilterSet._branch_tests``).
+
+    ``quantifier`` is the wrapper operator over the target rows the child input matches:
+    ``some`` (a row matches), ``none`` (none does), ``every`` (none fails to), or ``None``
+    for a to-one branch's bare child input, a ``some`` that is no test once its child
+    constrains nothing. A null flag is ``none`` (``true``) or ``some`` (``false``) of its
+    branch. ``child_input`` is ``None`` when the test names no child field: the target rows
+    are then the visible ones, and the child set, its form and its defaults are not read.
+    """
+
+    branch: str
+    declaration: RelatedFilter
+    quantifier: str | None
+    child_input: object
+
+    def path(self, branch_path: str) -> str:
+        """Return the child form's error path: the branch's, the operator under it."""
+        branch = _branch_key(branch_path, self.branch)
+        return branch if self.quantifier is None else _branch_key(branch, self.quantifier)
+
+
+@dataclass(frozen=True)
+class _RelationRows:
+    """The target rows one ``_RelationTest`` reads: the visible ones and those its child matched."""
+
+    test: _RelationTest
+    visible: models.QuerySet[models.Model]
+    matched: models.QuerySet[models.Model]
 
 
 def _reaches_related(
@@ -3457,9 +3491,10 @@ def _branch_key(branch: str, name: str) -> str:
     ``RelatedFilter``'s flat copy of a child filter is published under
     (``_expand_related_filter``) and the key a nested branch's form error carries
     (``FilterSet._validate_form_or_raise``), so the nested and the flat spelling of
-    one leaf answer the same key. ``branch`` composes: a two-hop branch's leaf is
-    ``shelf__branch__name`` either way, and a logical arm is a segment of its own
-    (``inputs.py::LogicOperatorDescriptor.arm_key``: ``or_0__title``,
+    a leaf over to-one hops answer the same key. ``branch`` composes: a two-hop
+    branch's leaf is ``shelf__branch__name`` either way, a to-many branch's operator is
+    a segment of its own (``_RelationTest.path``: ``shelves__some__code``), and so is a
+    logical arm (``inputs.py::LogicOperatorDescriptor.arm_key``: ``or_0__title``,
     ``shelf__not__branch__name``), as django-graphene-filters nests
     ``{or: {or_0: ...}}``.
     """
@@ -3628,14 +3663,16 @@ class FilterSet(
     # and the default is explicit on every instance.
     _logic_depth: int = 0
 
-    # The declared ``RelatedFilter`` names and logical arms from the request's root
-    # to this instance, joined as a flat key (``shelf__branch``, ``or_0__shelf``);
+    # The declared ``RelatedFilter`` names, to-many operators and logical arms from the
+    # request's root to this instance, joined as a flat key (``shelf__branch``,
+    # ``or_0__shelves__some``);
     # ``""`` at the root. Threaded exactly as ``_depth`` is: ``apply_sync`` /
     # ``apply_async`` hand each active branch's child apply its own path
     # (``_derive_related_visibility_querysets_*``), ``_build_stashed_instance``
     # stashes it, and ``filter_queryset`` hands each arm's sibling the arm's own
     # path (``LogicOperatorDescriptor.arm_key``). ``_validate_form_or_raise`` keys the
-    # form's errors under it, so a nested leaf answers the key its flat copy answers.
+    # form's errors under it, so a leaf nested over to-one hops answers the key its flat
+    # copy answers.
     _branch_path: str = ""
 
     # Resolver-``info`` hand-off channel, threaded the same way as
@@ -3659,7 +3696,7 @@ class FilterSet(
     # would raise ``SyncMisuseError`` mid-``.qs`` for an async-only one).
     # ``_q_for_branch`` then looks the arm up instead of deriving it again.
     # ``None`` for instances built outside the apply pipeline.
-    _nested_qs_by_branch_id: dict[int, dict[str, models.QuerySet[models.Model]]] | None = None
+    _nested_qs_by_branch_id: dict[int, list[_RelationRows]] | None = None
 
     # The child filter set instances this instance's relation leaves run in at a
     # declared hop's target (a ``ProjectedChildFilter``'s child, a walked leaf's
@@ -6398,6 +6435,103 @@ class FilterSet(
         return target_type, child_filterset
 
     @classmethod
+    def _reaches_many(cls, declaration: RelatedFilter) -> bool:
+        """Whether a branch of this set reaches many rows, so its input takes the quantifiers.
+
+        True when any hop of its ``field_name`` has a many-side kind, the rule the output
+        field's list shape follows: a reverse foreign key declared ``unique=True`` is one,
+        though Django joins it single-valued (``utils/relations.py::path_traverses_to_many``).
+        True for every branch of a set declaring no ``Meta.model``, which publishes no input
+        and has no model to read the relation on: the quantifiers name any relation's test.
+        """
+        model = cls._meta.model
+        return model is None or any(
+            is_many_side_relation_kind(hop.kind)
+            for hop in leading_relation_hops(model, _declared_field_name(declaration))
+        )
+
+    @classmethod
+    def _branch_tests(cls, field: ActiveField) -> list[_RelationTest]:
+        """Return the tests the active related field ``field`` puts on the parent, in input order.
+
+        A to-many branch holds one test per supplied quantifier, so ``{}`` and
+        ``{some: null}`` hold none. A to-one branch's child input is one test, none when it
+        names nothing. A null flag, known by its ``FieldSpec`` (a member other than its own
+        attr: ``inputs.py::_relation_test_fields``), is one. The generated input types admit
+        no other shape; a Python caller's is refused, since reading past it would drop its
+        predicate and skip its gates.
+        """
+        declaration = require_instance(field.related_obj, RelatedFilter)
+        branch = field.python_attr if field.spec is None else field.spec.member
+        value = field.raw_value
+        if branch != field.python_attr:
+            if type(value) is not bool:
+                raise ConfigurationError(
+                    f"FilterSet {cls.__qualname__}: the null test {field.python_attr!r} takes a "
+                    f"bool, got a {introspection.kind(value)} ({value!r}).",
+                )
+            return [_RelationTest(branch, declaration, "none" if value else "some", None)]
+        if not cls._reaches_many(declaration):
+            child_input = cls._naming_child_input(declaration, value)
+            return (
+                []
+                if child_input is None
+                else [_RelationTest(branch, declaration, None, child_input)]
+            )
+        operators = iter_input_items(value)
+        if operators is None or any(name not in RELATION_QUANTIFIERS for name, _ in operators):
+            raise ConfigurationError(
+                f"FilterSet {cls.__qualname__}: the branch {branch!r} takes "
+                f"{{{', '.join(RELATION_QUANTIFIERS)}}}, each holding a filter input of its "
+                f"target, got a {introspection.kind(value)} ({value!r}).",
+            )
+        return [
+            _RelationTest(
+                branch,
+                declaration,
+                quantifier,
+                cls._naming_child_input(declaration, child_input),
+            )
+            for quantifier, child_input in operators
+            if not is_inactive_value(child_input)
+        ]
+
+    @staticmethod
+    def _naming_child_input(declaration: RelatedFilter, child_input: object) -> object:
+        """Return ``child_input``, ``None`` when it names no field of the branch's target set.
+
+        ``{}`` and an input of ``null`` values alone name none
+        (``utils/input_values.py::iter_active_fields``). An input that cannot be walked, or
+        one whose target is unresolved, is returned for the derivation to refuse.
+        """
+        child = declaration.filterset
+        if child is None:
+            return child_input
+        fields = iter_active_fields(child, child_input, child._permission.traversal)
+        return None if fields == [] else child_input
+
+    @classmethod
+    def _relation_tests(cls, input_value: object) -> list[_RelationTest]:
+        """Return the tests every active branch of ``input_value`` holds, in input order."""
+        return [
+            test
+            for field in iter_active_fields(cls, input_value, cls._permission.traversal) or ()
+            if field.kind == RELATED
+            for test in cls._branch_tests(field)
+        ]
+
+    @classmethod
+    @override
+    def _branch_gate_inputs(cls, field: ActiveField) -> RelatedBranch:
+        """Gate a branch on its declared name, whatever it holds: a null flag, an empty wrapper."""
+        child_inputs = (test.child_input for test in cls._branch_tests(field))
+        return (
+            field.python_attr if field.spec is None else field.spec.member,
+            field.related_obj,
+            tuple(child_input for child_input in child_inputs if child_input is not None),
+        )
+
+    @classmethod
     def _derive_related_visibility_querysets_sync(
         cls,
         input_value: object,
@@ -6407,10 +6541,13 @@ class FilterSet(
         parent_db: str | None = None,
         _depth: int = 0,
         _branch_path: str = "",
-    ) -> dict[str, models.QuerySet[models.Model]]:
-        """Read each active branch's visible target rows, then narrow them by the child input.
+    ) -> list[_RelationRows]:
+        """Read each branch test's visible target rows, then narrow them by its child input.
 
-        Each branch's rows are its declared hop's (``_declared_hop_rows``): the
+        One entry per test the input holds (``_relation_tests``), so two operators of one
+        branch keep an entry each. A test naming no child field reads the visible rows alone:
+        its child set is not built, so a child form's default or ``required`` filter does
+        not reach it. Each test's rows are its declared hop's (``_declared_hop_rows``): the
         target type's ``get_queryset(...)`` through
         ``django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync``,
         run on the hop's first use in the request and read from
@@ -6425,8 +6562,8 @@ class FilterSet(
 
         Over those rows, the child filterset's
         ``apply_sync`` is invoked against the visibility-scoped queryset
-        so nested input clauses (e.g. ``shelves: { code: { iContains:
-        "A" } }``) narrow the child queryset BEFORE the parent's
+        so nested input clauses (e.g. ``shelves: { some: { code: {
+        iContains: "A" } } }``) narrow the child queryset BEFORE the parent's
         restriction through the branch is built (spec-027 Decision 8). The
         child apply receives ``hop_visibility`` (``_hop_visibility``), so its own
         branches and flat leaves read the hops this request already derived.
@@ -6448,29 +6585,30 @@ class FilterSet(
         the child ``apply_sync`` re-enters at ``_depth + 1`` so a
         self-referential ``RelatedFilter`` is capped with a typed error rather
         than recursing into a ``RecursionError``. ``_branch_path``
-        is the path of the set being applied; each child re-enters under its own
-        (``_branch_key``), so its form errors reach the wire under the key the
-        branch's flat copies answer.
+        is the path of the set being applied; each child re-enters under its test's own
+        (``_RelationTest.path``), so its form errors reach the wire under the key a to-one
+        branch's flat copies answer, and under the operator across a to-many relation.
         """
-        result: dict[str, models.QuerySet[models.Model]] = {}
-        for field_name, declaration, child_input in cls._iter_active_related_branches(input_value):
-            related_filter = require_instance(declaration, RelatedFilter)
-            scoped = cls._declared_hop_rows(
-                field_name,
-                related_filter,
+        result: list[_RelationRows] = []
+        for test in cls._relation_tests(input_value):
+            matched = visible = cls._declared_hop_rows(
+                test.branch,
+                test.declaration,
                 info,
                 hop_visibility,
                 parent_db,
             )
-            result[field_name] = require_class(related_filter.filterset, FilterSet).apply_sync(
-                child_input,
-                scoped,
-                info,
-                run_permissions=False,
-                _depth=_depth + 1,
-                _branch_path=_branch_key(_branch_path, field_name),
-                _hop_visibility=hop_visibility,
-            )
+            if test.child_input is not None:
+                matched = require_class(test.declaration.filterset, FilterSet).apply_sync(
+                    test.child_input,
+                    visible,
+                    info,
+                    run_permissions=False,
+                    _depth=_depth + 1,
+                    _branch_path=test.path(_branch_path),
+                    _hop_visibility=hop_visibility,
+                )
+            result.append(_RelationRows(test, visible, matched))
         return result
 
     @classmethod
@@ -6483,9 +6621,11 @@ class FilterSet(
         parent_db: str | None = None,
         _depth: int = 0,
         _branch_path: str = "",
-    ) -> dict[str, models.QuerySet[models.Model]]:
-        """Derive the child querysets for each active related branch asynchronously.
+    ) -> list[_RelationRows]:
+        """Derive the target rows of each branch test asynchronously.
 
+        One entry per test, a test naming no child field reading the visible rows alone, as
+        in the sync twin.
         Runs the child ``apply_async`` with ``run_permissions=False`` for the
         same reason the sync twin passes ``run_permissions=False`` (see there):
         the top-level ``_run_permission_checks`` pass owns every nested gate,
@@ -6495,28 +6635,26 @@ class FilterSet(
         receives the map, as in the sync twin. ``parent_db`` pins the child's database,
         ``_depth`` advances with each hop and ``_branch_path`` identifies its form errors.
         """
-        result: dict[str, models.QuerySet[models.Model]] = {}
-        for field_name, declaration, child_input in cls._iter_active_related_branches(input_value):
-            related_filter = require_instance(declaration, RelatedFilter)
-            scoped = await cls._await_declared_hop_rows(
-                field_name,
-                related_filter,
+        result: list[_RelationRows] = []
+        for test in cls._relation_tests(input_value):
+            matched = visible = await cls._await_declared_hop_rows(
+                test.branch,
+                test.declaration,
                 info,
                 hop_visibility,
                 parent_db,
             )
-            result[field_name] = await require_class(
-                related_filter.filterset,
-                FilterSet,
-            ).apply_async(
-                child_input,
-                scoped,
-                info,
-                run_permissions=False,
-                _depth=_depth + 1,
-                _branch_path=_branch_key(_branch_path, field_name),
-                _hop_visibility=hop_visibility,
-            )
+            if test.child_input is not None:
+                matched = await require_class(test.declaration.filterset, FilterSet).apply_async(
+                    test.child_input,
+                    visible,
+                    info,
+                    run_permissions=False,
+                    _depth=_depth + 1,
+                    _branch_path=test.path(_branch_path),
+                    _hop_visibility=hop_visibility,
+                )
+            result.append(_RelationRows(test, visible, matched))
         return result
 
     @classmethod
@@ -6591,7 +6729,7 @@ class FilterSet(
         _branch_path: str = "",
         flat_hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
         aliases: Mapping[str, str] = _NO_ALIASES,
-    ) -> dict[int, dict[str, models.QuerySet[models.Model]]]:
+    ) -> dict[int, list[_RelationRows]]:
         """Pre-walk the input and its logical branches and derive each one's visibility map.
 
         Returns a map keyed by ``id(child_input)`` -- the same Python object
@@ -6624,7 +6762,7 @@ class FilterSet(
         ``filter_queryset`` composes), so a branch inside an arm, whose form runs
         here, answers the error key the sync pipeline answers.
         """
-        result: dict[int, dict[str, models.QuerySet[models.Model]]] = {}
+        result: dict[int, list[_RelationRows]] = {}
         for child_input, arm_path, depth in itertools.chain(
             ((input_value, _branch_path, _depth),),
             cls._iter_logic_arms(input_value, _depth=_depth, _branch_path=_branch_path),
@@ -6751,8 +6889,9 @@ class FilterSet(
 
         Every key is the form field's name (``__all__`` for a refusal no form field
         holds) under the instance's ``_branch_path`` (``_branch_key``): the root's keys
-        are its own, a nested branch's are ``<branch>__<field>`` - the key the branch's
-        flat copy of the same leaf answers - and a logical arm's carry the arm
+        are its own, a to-one branch's are ``<branch>__<field>`` - the key the branch's
+        flat copy of the same leaf answers - a to-many branch's carry the operator
+        (``<branch>__some__<field>``), and a logical arm's carry the arm
         (``or_0__<field>``, ``not__<field>``; ``LogicOperatorDescriptor.arm_key``),
         nesting either way (``shelf__or_0__branch__name``, ``or_0__shelf__branch__name``).
 
@@ -7281,10 +7420,9 @@ class FilterSet(
         (``_named_flat_copies``, ``_leaf_absent``), so the pre-pass sees exactly
         the leaves the form runs as supplied. It runs before any form exists, so a
         named ordinary value the filter then skips (an empty string) costs one
-        awaited ``get_queryset`` and constrains nothing, unlike a present-but-empty
-        nested branch. An unresolved annotation with a complete field waits
-        for the postclean bind phase instead. A leaf the form data does not name (absent, or a range
-        naming no bound) costs this pass nothing: once the form has cleaned it,
+        awaited ``get_queryset`` and constrains nothing. An unresolved annotation with a
+        complete field waits for the postclean bind phase instead. A leaf the form data does not
+        name (absent, or a range naming no bound) costs this pass nothing: once the form has cleaned it,
         ``apply_async`` awaits its hops only when its filter acts on the absent
         value (``_probe_absent_relation_leaves``).
         """
@@ -7324,9 +7462,8 @@ class FilterSet(
             into,
             parent_db=parent_db,
         )
-        for _name, declaration, _child_input in cls._iter_active_related_branches(input_value):
-            # ``related_filters`` holds only ``RelatedFilter`` declarations.
-            for scope in cls._branch_via_types(require_instance(declaration, RelatedFilter)):
+        for test in cls._relation_tests(input_value):
+            for scope in cls._branch_via_types(test.declaration):
                 await cls._await_scoped_rows(scope, info, into, parent_db)
 
     @classmethod
@@ -9050,7 +9187,7 @@ class FilterSet(
         STRIPS related-branch keys from the child's form data (the parent
         form cannot validate the nested-dict shape), so without deriving
         and applying them here a related branch nested inside a logical
-        clause -- ``or: [{shelves: {code: {iContains: "X"}}}]`` -- would
+        clause -- ``or: [{shelves: {some: {code: {iContains: "X"}}}}]`` -- would
         silently widen to the whole parent queryset. Under ``apply_sync`` and
         ``apply_async`` the nested visibility map is pre-derived via
         ``_iter_logic_arms`` and threaded
@@ -9105,12 +9242,12 @@ class FilterSet(
         depth = self._logic_depth + 1
         info = self._apply_info
         nested = self._nested_qs_by_branch_id
-        child_qs_by_branch = None if nested is None else nested.get(id(child_input))
-        if child_qs_by_branch is None:
+        relation_rows = None if nested is None else nested.get(id(child_input))
+        if relation_rows is None:
             # Outside the pipeline (no stash), or a caller short-circuiting past
             # the pre-pass walker (an arm the stash misses): derive synchronously,
             # with the sync-misuse caveat the docstring names.
-            child_qs_by_branch = cls._derive_related_visibility_querysets_sync(
+            relation_rows = cls._derive_related_visibility_querysets_sync(
                 child_input,
                 info,
                 hop_visibility=hop_visibility,
@@ -9120,7 +9257,7 @@ class FilterSet(
             )
         constrained = cls._apply_related_constraints(
             queryset,
-            child_qs_by_branch,
+            relation_rows,
             info,
             self.request,
             hop_visibility,
@@ -9178,45 +9315,63 @@ class FilterSet(
     def _apply_related_constraints(
         cls,
         parent_qs: models.QuerySet[_M],
-        child_qs_by_branch: Mapping[str, models.QuerySet[models.Model]],
+        relation_rows: Iterable[_RelationRows],
         info: object,
         request: object,
         hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
     ) -> models.QuerySet[_M]:
-        """Constrain `parent_qs` by each active branch's intersected child qs.
+        """Constrain `parent_qs` by each branch test's target rows.
 
         The explicit `RelatedFilter(queryset=...)`
         constraint (a callable one called with ``request``)
-        AND-intersects with the branch's visibility-scoped child qs
-        (its target type's ``get_queryset``), then the parent keeps the rows
-        reaching an intersected child row through one correlated ``EXISTS`` per active branch
+        AND-intersects with the test's visibility-scoped rows
+        (its target type's ``get_queryset``), so a hidden or unadmitted row counts as no
+        row. The parent is then kept by one correlated ``EXISTS`` per test
         (``_admitted_rows`` then ``_reaches_related``, the restriction a flat leaf walking
         the branch applies too), passing through only the visible rows of each
         intermediate model a multi-relation branch crosses (``_via_rows``, read
-        from and stored in the request-wide ``hop_visibility`` map). The branches are
-        the derived map's, so an inactive branch, which derives nothing, does not
+        from and stored in the request-wide ``hop_visibility`` map):
+
+        * ``some``, and a to-one branch's child input: a matched row is reached.
+        * ``none``: no matched row is.
+        * ``every``: no visible row outside the matched ones is, by primary key, so a row
+          whose predicate is NULL fails it and a parent reaching no row keeps it.
+
+        A to-one branch whose child kept every visible row (``_constrains_nothing``, the
+        rule a logical arm follows) is no test, as the empty input is none; a quantifier
+        always is one. The tests are the derived ones, so an inactive branch does not
         constrain the parent.
         """
         constrained = parent_qs
-        for field_name, child_rows in child_qs_by_branch.items():
-            # ``child_qs_by_branch`` holds each active branch under its declared name, in
-            # input order (``_derive_related_visibility_querysets_*`` walked the input);
-            # ``related_filters`` holds the ``RelatedFilter`` declared under that name.
-            related_filter = cls.related_filters[field_name]
-            via = cls._via_rows(related_filter, info, hop_visibility, parent_qs.db)
+        for rows in relation_rows:
+            test, target_rows = rows.test, rows.matched
+            if test.quantifier is None and _constrains_nothing(target_rows, rows.visible):
+                continue
+            if test.quantifier == "every":
+                # ``NOT EXISTS`` over the child's own key, not ``NOT IN``: PostgreSQL rescans a
+                # ``NOT IN`` subquery too large to hash once per child row. The matched rows
+                # stay an ``IN`` subquery of their own: a key test put inside them would reach
+                # below a child filter's window function, and every row would rank first.
+                kept = related_queryset(rows.visible.model, using=rows.visible.db).filter(
+                    pk=OuterRef("pk"),
+                    pk__in=target_rows.values("pk"),
+                )
+                target_rows = rows.visible.filter(~Exists(kept))
+            via = cls._via_rows(test.declaration, info, hop_visibility, parent_qs.db)
             admitted = _admitted_rows(
                 cls,
-                field_name,
-                related_filter,
-                child_rows,
+                test.branch,
+                test.declaration,
+                target_rows,
                 request,
                 constrained.db,
             )
             # The relation's ORM path (``field_name``), never the declared attribute name:
             # a friendlier GraphQL name than the accessor names no relation.
-            relation = _declared_field_name(related_filter)
+            relation = _declared_field_name(test.declaration)
+            reached = _reaches_related(constrained, relation, admitted, via)
             constrained = constrained.filter(
-                _reaches_related(constrained, relation, admitted, via),
+                ~reached if test.quantifier in {"none", "every"} else reached,
             )
         return constrained
 
@@ -9226,7 +9381,7 @@ class FilterSet(
         input_value: object,
         queryset: models.QuerySet[_M],
         info: object,
-        child_qs_by_branch: Mapping[str, models.QuerySet[models.Model]],
+        relation_rows: Iterable[_RelationRows],
         hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
     ) -> tuple[dict[str, object], object, models.QuerySet[_M], FilterFormBindings]:
         """Return form data, request, constrained rows and widget bindings for both apply paths.
@@ -9239,7 +9394,7 @@ class FilterSet(
         request = cls._request_from_info(info)
         constrained = cls._apply_related_constraints(
             queryset,
-            child_qs_by_branch,
+            relation_rows,
             info,
             request,
             hop_visibility,
@@ -9253,7 +9408,7 @@ class FilterSet(
         constrained: models.QuerySet[_M],
         request: object,
         info: object,
-        nested_qs_by_branch_id: dict[int, dict[str, models.QuerySet[models.Model]]] | None,
+        nested_qs_by_branch_id: dict[int, list[_RelationRows]] | None,
         flat_hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
         *,
         form_bindings: FilterFormBindings,

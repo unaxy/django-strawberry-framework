@@ -278,7 +278,7 @@ def test_a_projected_children_walked_leaf_scopes_both_hops_without_hiding_root_o
     where: JSONObject = (
         {"patron__loans__note": note}
         if spelling == "flat"
-        else {"patron": {"loans": {"note": note}}}
+        else {"patron": {"loans": {"some": {"note": note}}}}
     )
     payload = _post(schema, where, "note")
     assert payload == _expected({"seen": seen, "none": []}[matched], all_rows, "note"), payload
@@ -751,9 +751,15 @@ def test_four_hop_projected_ranges_keep_their_terminal_bounds_and_visible_path(
     if spelling == "flat":
         where = {"shelves__books__loans__patron__fines_span": bounds}
     elif spelling == "nested-prefix":
-        where = {"shelves": {"books__loans__patron__fines_span": bounds}}
+        where = {"shelves": {"some": {"books__loans__patron__fines_span": bounds}}}
     else:
-        where = {"shelves": {"books": {"loans": {"patron": {"fines_span": bounds}}}}}
+        where = {
+            "shelves": {
+                "some": {
+                    "books": {"some": {"loans": {"some": {"patron": {"fines_span": bounds}}}}},
+                },
+            },
+        }
     schema = _schema(
         _deep_range_parent(),
         models.Branch,

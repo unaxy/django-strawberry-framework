@@ -2733,7 +2733,7 @@ _HIDE_FLAT_FILTERS_QUERIES = {
         {"allLibraryLoans": [{"note": "alpha"}, {"note": "beta"}]},
     ),
     "rekeyed-copy-nested": (
-        'allLibraryPatrons(filter: { loans: { book: { title: { iContains: "two" } } } }) { name }',
+        'allLibraryPatrons(filter: { loans: { some: { book: { title: { iContains: "two" } } } } }) { name }',
         {"allLibraryPatrons": [{"name": "p1"}, {"name": "p2"}]},
     ),
     "mixed-head-own-lookup": (
@@ -3251,10 +3251,10 @@ _NAMED_HOME_BRANCHES_ROWS = {
     ),
     "from-genres": _NamedHomeBranchesRow(
         root="allLibraryGenres",
-        filter_input="{ books: { shelf: { homeBranchesNamed: { exact: $names } } } }",
+        filter_input="{ books: { some: { shelf: { homeBranchesNamed: { exact: $names } } } } }",
         label="name",
         expected=["N-1 genre", "S-1 genre"],
-        form_key="books__shelf__home_branches_named",
+        form_key="books__some__shelf__home_branches_named",
     ),
     "flat-from-genres": _NamedHomeBranchesRow(
         root="allLibraryGenres",
@@ -3447,7 +3447,7 @@ def test_library_declared_model_choice_in_filter_takes_a_list_of_pks_over_http()
 
 _ROOT_GENRES_BY_HOME_BRANCH = """
 query ($pk: Int) {
-  allLibraryGenresConnection(filter: { books: { shelf: { homeBranch: { exact: $pk } } } }) {
+  allLibraryGenresConnection(filter: { books: { some: { shelf: { homeBranch: { exact: $pk } } } } }) {
     edges { node { name } }
   }
 }
@@ -3504,7 +3504,7 @@ async def test_library_declared_model_choice_filter_validates_on_the_root_connec
     ]
     _assert_invalid_choice_payload(
         await _post_async_shipped(_ROOT_GENRES_BY_HOME_BRANCH, variables={"pk": restricted_pk}),
-        "books__shelf__home_branch",
+        "books__some__shelf__home_branch",
     )
 
 
@@ -3778,7 +3778,7 @@ def test_library_flat_leaves_over_a_to_many_relation_stay_independent_over_http(
 
     ``BookFilter.loans`` is a reverse foreign key. Flat ``loansNote`` and ``loansId``
     are satisfied by two different loans of the same book; the nested
-    ``loans: { note, id }`` branch requires a single loan to match both.
+    ``loans: { some: { note, id } }`` branch requires a single loan to match both.
     """
     _book, alpha, _beta = _seed_one_book_with_two_loans()
     flat = """
@@ -3790,7 +3790,7 @@ def test_library_flat_leaves_over_a_to_many_relation_stay_independent_over_http(
     """
     nested = """
     query ($id: Int) {
-      allLibraryBooks(filter: { loans: { note: { exact: "beta" }, id: { exact: $id } } }) {
+      allLibraryBooks(filter: { loans: { some: { note: { exact: "beta" }, id: { exact: $id } } } }) {
         title
       }
     }
@@ -4130,7 +4130,7 @@ def test_library_books_filter_by_relay_m2m_global_id() -> None:
     _assert_graphql_data(
         f"""
         query {{
-          allLibraryBooks(filter: {{ genres: {{ id: {{ exact: "{global_id}" }} }} }}) {{
+          allLibraryBooks(filter: {{ genres: {{ some: {{ id: {{ exact: "{global_id}" }} }} }} }}) {{
             title
           }}
         }}
@@ -4684,8 +4684,14 @@ _HOUSE_SHAPES = {
     "own-id-not": _HouseShape("publishers", "{not: {id: {exact: GID}}}", negated=True),
     "flat-hop-exact": _HouseShape("publishers", "{editionsPublisherId: {exact: GID}}"),
     "flat-hop-in": _HouseShape("publishers", "{editionsPublisherId: {in: [GID]}}"),
-    "nested-hop-exact": _HouseShape("publishers", "{editions: {publisher: {id: {exact: GID}}}}"),
-    "nested-hop-in": _HouseShape("publishers", "{editions: {publisher: {id: {in: [GID]}}}}"),
+    "nested-hop-exact": _HouseShape(
+        "publishers",
+        "{editions: { some: {publisher: {id: {exact: GID}}} }}",
+    ),
+    "nested-hop-in": _HouseShape(
+        "publishers",
+        "{editions: { some: {publisher: {id: {in: [GID]}}} }}",
+    ),
     "flat-hop-forward-key-in": _HouseShape("publishers", "{editionsPublisher2: {in: [GID]}}"),
     "printing-flat-hop-exact": _HouseShape("printings", "{editionPublisherId: {exact: GID}}"),
     "printing-flat-hop-in": _HouseShape("printings", "{editionPublisherId: {in: [GID]}}"),
@@ -5416,7 +5422,7 @@ def test_library_branches_filter_by_reverse_fk_lookup() -> None:
     data = _assert_graphql_success(
         """
         query {
-          allLibraryBranches(filter: { shelves: { code: { iContains: "A" } } }) {
+          allLibraryBranches(filter: { shelves: { some: { code: { iContains: "A" } } } }) {
             name
           }
         }
@@ -5529,7 +5535,7 @@ def test_library_branches_filter_respects_related_queryset_boundary_on_parent() 
     data = _assert_graphql_success(
         """
         query {
-          allLibraryBranches(filter: { shelves: { code: { iContains: "A" } } }) {
+          allLibraryBranches(filter: { shelves: { some: { code: { iContains: "A" } } } }) {
             name
             shelves { code topic }
           }
@@ -5575,7 +5581,7 @@ def test_library_branches_shelves_queryset_bounds_a_distinct_model_choice_leaf_o
     models.Shelf.objects.filter(branch=north).update(topic="permanent collection")
     models.Shelf.objects.filter(branch=south).update(topic="seasonal")
     leaf = {"exact": [saved_pk(north.pk), saved_pk(south.pk)]}
-    nested = {"shelves": {"homeBranches": leaf}}
+    nested = {"shelves": {"some": {"homeBranches": leaf}}}
     filter_input = {
         "nested": nested,
         "flat": {"shelvesHomeBranches": leaf},
@@ -5597,44 +5603,41 @@ def test_library_branches_shelves_queryset_bounds_a_distinct_model_choice_leaf_o
     }, sql
 
 
+#: The branches the empty-wrapper rows seed, in the order the root lists them.
+_EVERY_BRANCH = [
+    "Admitted",
+    "Shelfless",
+    "Hidden",
+    "Outside",
+]
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("filter_input", "expected"),
     [
-        pytest.param({"shelves": dict[str, object]()}, ["Admitted"], id="empty"),
-        pytest.param({"shelves": {"code": None}}, ["Admitted"], id="null-leaf"),
-        pytest.param({"and": [{"shelves": dict[str, object]()}]}, ["Admitted"], id="and-arm"),
+        pytest.param({"shelves": dict[str, object]()}, _EVERY_BRANCH, id="empty"),
+        pytest.param({"shelves": {"some": {"code": None}}}, ["Admitted"], id="null-leaf"),
+        pytest.param({"and": [{"shelves": dict[str, object]()}]}, _EVERY_BRANCH, id="and-arm"),
         pytest.param(
             {"or": [{"shelves": dict[str, object]()}, {"name": {"exact": "Shelfless"}}]},
-            ["Admitted", "Shelfless"],
+            ["Shelfless"],
             id="or-arm",
         ),
-        pytest.param(
-            {"not": {"shelves": dict[str, object]()}},
-            ["Shelfless", "Hidden", "Outside"],
-            id="not-arm",
-        ),
-        pytest.param(
-            {"shelves": None},
-            [
-                "Admitted",
-                "Shelfless",
-                "Hidden",
-                "Outside",
-            ],
-            id="null-branch",
-        ),
+        pytest.param({"not": {"shelves": dict[str, object]()}}, _EVERY_BRANCH, id="not-arm"),
+        pytest.param({"shelves": None}, _EVERY_BRANCH, id="null-branch"),
     ],
 )
-def test_library_branches_present_empty_shelves_branch_still_constrains_over_http(
+def test_library_branches_empty_shelves_wrapper_constrains_nothing_over_http(
     filter_input: dict[str, object],
     expected: list[str],
 ) -> None:
-    """A present ``shelves`` branch keeps only branches with an admitted shelf, whatever it holds.
+    """``shelves: {}`` keeps every branch, as ``null`` does; ``some`` asks for an admitted shelf.
 
-    ``BranchFilter.shelves`` admits ``permanent collection`` shelves alone, so neither a
-    ``secret`` shelf, which ``ShelfType`` hides too, nor a ``seasonal`` one keeps its
-    branch. A ``null`` branch is absent and keeps every branch.
+    An empty wrapper is no test, so ``and`` and ``not`` of it keep every branch and an ``or``
+    leaves it out. ``BranchFilter.shelves`` admits ``permanent collection`` shelves alone, so
+    under ``some`` neither a ``secret`` shelf, which ``ShelfType`` hides too, nor a
+    ``seasonal`` one keeps its branch.
     """
     admitted = models.Branch.objects.create(name="Admitted")
     _ = models.Branch.objects.create(name="Shelfless")
@@ -5666,7 +5669,7 @@ def test_book_genres_uses_absolute_import_path_related_filter() -> None:
     _assert_graphql_data(
         """
         query {
-          allLibraryBooks(filter: { genres: { name: { exact: "SciFi" } } }) {
+          allLibraryBooks(filter: { genres: { some: { name: { exact: "SciFi" } } } }) {
             title
           }
         }
@@ -5807,7 +5810,7 @@ _FLAT_TWIN_ROWS = {
         "allLibraryShelves",
         "code",
         "{ booksCirculationStatus: { exact: repair } }",
-        "{ books: { circulationStatus: { exact: repair } } }",
+        "{ books: { some: { circulationStatus: { exact: repair } } } }",
         [],
         ["T-open"],
     ),
@@ -5815,7 +5818,7 @@ _FLAT_TWIN_ROWS = {
         "allLibraryBranches",
         "name",
         '{ shelvesTopic: { exact: "general" } }',
-        '{ shelves: { topic: { exact: "general" } } }',
+        '{ shelves: { some: { topic: { exact: "general" } } } }',
         [],
         [],
     ),
@@ -5823,8 +5826,8 @@ _FLAT_TWIN_ROWS = {
         "allLibraryLoans",
         "note",
         '{ patronLoansBookLoansPatronEmail: { iContains: "bea@example.org" } }',
-        "{ patron: { loans: { book: { loans: { patron:"
-        ' { emailMustHaveAtSign: { exact: "bea@example.org" } } } } } } }',
+        "{ patron: { loans: { some: { book: { loans: { some: { patron:"
+        ' { emailMustHaveAtSign: { exact: "bea@example.org" } } } } } } } } }',
         [],
         ["loan-in-repair"],
     ),
@@ -5844,7 +5847,7 @@ _FLAT_TWIN_ROWS = {
     "filter_input",
     [
         '{ loansBookTitle: { exact: "On secret shelf" } }',
-        '{ loans: { book: { title: { exact: "On secret shelf" } } } }',
+        '{ loans: { some: { book: { title: { exact: "On secret shelf" } } } } }',
     ],
     ids=["flat", "nested"],
 )
@@ -5926,7 +5929,7 @@ def test_flat_relation_leaf_answers_like_its_nested_twin_for_staff(
     "filter_input",
     [
         "{ booksCirculationStatus: { exact: repair } }",
-        "{ books: { circulationStatus: { exact: repair } } }",
+        "{ books: { some: { circulationStatus: { exact: repair } } } }",
     ],
 )
 async def test_flat_relation_leaf_answers_like_its_nested_twin_async(filter_input: str) -> None:
@@ -5994,28 +5997,28 @@ _ABSENCE_ACTING_ROWS = {
     ),
     "sibling-leaf": _AbsenceActingRow(
         '{ issuesTitle: { exact: "B" } }',
-        '{ issues: { title: { exact: "B" } } }',
+        '{ issues: { some: { title: { exact: "B" } } } }',
         ["Open Review"],
         ["Open Review"],
         ["Open Review"],
     ),
     "sibling-leaf-on-an-embargoed-issue": _AbsenceActingRow(
         '{ issuesTitle: { exact: "A" } }',
-        '{ issues: { title: { exact: "A" } } }',
+        '{ issues: { some: { title: { exact: "A" } } } }',
         [],
         ["Closed Review"],
         [],
     ),
     "named-checkbox": _AbsenceActingRow(
         "{ issuesEmbargoed: { exact: true } }",
-        "{ issues: { embargoed: { exact: true } } }",
+        "{ issues: { some: { embargoed: { exact: true } } } }",
         [],
         ["Closed Review"],
         ["Closed Review"],
     ),
     "inside-logical-or": _AbsenceActingRow(
         '{ or: [{ issuesTitle: { exact: "B" } }, { name: { exact: "Closed Review" } }] }',
-        '{ or: [{ issues: { title: { exact: "B" } } }, { name: { exact: "Closed Review" } }] }',
+        '{ or: [{ issues: { some: { title: { exact: "B" } } } }, { name: { exact: "Closed Review" } }] }',
         ["Closed Review", "Open Review"],
         ["Closed Review", "Open Review"],
         ["Closed Review", "Open Review"],
@@ -6111,7 +6114,7 @@ def _seed_periodicals_by_issue_title() -> None:
 #: adds, under ``PeriodicalFilter.issues``; ``VALUE`` stands for the literal.
 _OVERRIDE_ADDED_ISSUE_FILTERS = {
     "flat": "{ issuesTitleStarts: { exact: VALUE } }",
-    "nested": "{ issues: { titleStarts: { exact: VALUE } } }",
+    "nested": "{ issues: { some: { titleStarts: { exact: VALUE } } } }",
 }
 
 #: Each value sent and the periodicals whose issue titles start with it.
@@ -6176,8 +6179,8 @@ async def test_a_method_filter_a_target_get_filters_override_adds_filters_throug
 @pytest.mark.parametrize(
     "filter_input",
     [
-        "{ books: { shelfAltBranches: { exact: [%d] } } }",
-        "{ books: { shelf: { altBranches: { exact: [%d] } } } }",
+        "{ books: { some: { shelfAltBranches: { exact: [%d] } } } }",
+        "{ books: { some: { shelf: { altBranches: { exact: [%d] } } } } }",
     ],
     ids=["flat", "nested"],
 )
@@ -6339,14 +6342,14 @@ _VISIBLE_WORLD_ROWS = {
     "to-many-isnull-true-nested-twin": _VisibleWorldRow(
         "allLibraryGenres",
         "name",
-        "{ books: { subtitle: { isNull: true } } }",
+        "{ books: { some: { subtitle: { isNull: true } } } }",
         ["Null subtitle book"],
         ["Null subtitle book", "Beside hidden book"],
     ),
     "to-many-isnull-false-nested-twin": _VisibleWorldRow(
         "allLibraryGenres",
         "name",
-        "{ books: { subtitle: { isNull: false } } }",
+        "{ books: { some: { subtitle: { isNull: false } } } }",
         ["Set subtitle book", "Beside hidden book"],
         ["Hidden book only", "Set subtitle book", "Beside hidden book"],
         ("Hidden book only", "No books"),
@@ -6375,7 +6378,7 @@ _VISIBLE_WORLD_ROWS = {
     "forward-then-to-many-isnull-true-nested-twin": _VisibleWorldRow(
         "allLibraryBooks",
         "title",
-        "{ shelf: { books: { subtitle: { isNull: true } } } }",
+        "{ shelf: { books: { some: { subtitle: { isNull: true } } } } }",
         ["Null subtitle"],
         ["Null subtitle", "Beside hidden", "Hidden null"],
         ("Beside hidden", "Set subtitle"),
@@ -6408,7 +6411,7 @@ _VISIBLE_WORLD_ROWS = {
     "many-to-many-two-hops-isnull-true-nested-twin": _VisibleWorldRow(
         "allLibraryBooks",
         "title",
-        "{ genres: { books: { subtitle: { isNull: true } } } }",
+        "{ genres: { some: { books: { some: { subtitle: { isNull: true } } } } } }",
         ["Null subtitle"],
         ["Null subtitle", "Beside hidden", "Hidden null"],
         ("Beside hidden", "Set subtitle"),
@@ -6604,7 +6607,7 @@ _VISIBLE_WORLD_ROWS = {
     "own-filter-nested-twin-over-a-hidden-row": _VisibleWorldRow(
         "allLibraryGenres",
         "name",
-        '{ books: { titleStarts: { startsWith: "Hidden" } } }',
+        '{ books: { some: { titleStarts: { startsWith: "Hidden" } } } }',
         [],
         ["Hidden book only", "Beside hidden book"],
         ("Hidden book only", "No books"),
@@ -7065,10 +7068,10 @@ def _seed_north_shelf() -> None:
     ("genre_filter", "form_key"),
     [
         (
-            '{ or: [{ name: { exact: "SciFi" } }, { books: { title: { exact: $v } } }] }',
-            "or_1__books__title",
+            '{ or: [{ name: { exact: "SciFi" } }, { books: { some: { title: { exact: $v } } } }] }',
+            "or_1__books__some__title",
         ),
-        ("{ not: { books: { title: { exact: $v } } } }", "not__books__title"),
+        ("{ not: { books: { some: { title: { exact: $v } } } } }", "not__books__some__title"),
     ],
     ids=["or-second-arm", "not"],
 )
@@ -7163,10 +7166,13 @@ def test_nested_form_non_field_error_is_keyed_under_its_path(
 @pytest.mark.parametrize(
     ("genre_filter", "form_key"),
     [
-        (f"{{ books: {{ shelf: {_SHELF_NAMING_NORTH_TWICE} }} }}", "books__shelf____all__"),
         (
-            f"{{ or: [{{ books: {{ shelf: {_SHELF_NAMING_NORTH_TWICE} }} }}] }}",
-            "or_0__books__shelf____all__",
+            f"{{ books: {{ some: {{ shelf: {_SHELF_NAMING_NORTH_TWICE} }} }} }}",
+            "books__some__shelf____all__",
+        ),
+        (
+            f"{{ or: [{{ books: {{ some: {{ shelf: {_SHELF_NAMING_NORTH_TWICE} }} }} }}] }}",
+            "or_0__books__some__shelf____all__",
         ),
     ],
     ids=["branch", "branch-inside-or"],
@@ -7507,7 +7513,7 @@ def test_relay_global_id_filter_rejects_wrong_type_name() -> None:
     wrong_payload = _graphql_payload(
         f"""
         query {{
-          allLibraryBooks(filter: {{ genres: {{ id: {{ exact: "{wrong_id}" }} }} }}) {{
+          allLibraryBooks(filter: {{ genres: {{ some: {{ id: {{ exact: "{wrong_id}" }} }} }} }}) {{
             title
           }}
         }}
@@ -7526,7 +7532,7 @@ def test_relay_global_id_filter_rejects_wrong_type_name() -> None:
     data = _assert_graphql_success(
         f"""
         query {{
-          allLibraryBooks(filter: {{ genres: {{ id: {{ exact: "{right_id}" }} }} }}) {{
+          allLibraryBooks(filter: {{ genres: {{ some: {{ id: {{ exact: "{right_id}" }} }} }} }}) {{
             title
           }}
         }}
@@ -8086,7 +8092,7 @@ def _seed_unwired_target_filter_rows() -> dict[str, object]:
     [
         pytest.param('{topic: {exact: "secret"}}', [], id="declared-branch-scope"),
         pytest.param("{id: {exact: %(seen)d}}", ["on-seen"], id="own-pk-scalar"),
-        pytest.param('{back: {title: {exact: "on-hidden"}}}', [], id="via-type-re-entry"),
+        pytest.param('{back: {some: {title: {exact: "on-hidden"}}}}', [], id="via-type-re-entry"),
         pytest.param('{branchShelvesTopic: {exact: "secret"}}', [], id="undeclared-hop-re-entry"),
         pytest.param(
             '{branch: {exact: "%(branch_id)s"}}',
@@ -10777,7 +10783,7 @@ def test_genre_connection_expanded_origin_pagination_is_row_preserving() -> None
 
 @pytest.mark.django_db
 def test_genre_connection_nested_spelling_matches_flat_spelling() -> None:
-    """The nested ``books: {title: ...}`` control equals the flat ``booksTitle`` leaf.
+    """The nested ``books: { some: {title: ...} }`` control equals the flat ``booksTitle`` leaf.
 
     The nested spelling routes through ``_apply_related_constraints``; the flat
     spelling is a flat leaf that walks the same declared ``books`` hop. Over the
@@ -10808,7 +10814,7 @@ def test_genre_connection_nested_spelling_matches_flat_spelling() -> None:
         return [json_str(edge, "node", "name") for edge in json_list(conn, "edges")], total_count
 
     flat_names, flat_count = _fetch('{ booksTitle: { iContains: "cardio" } }')
-    nested_names, nested_count = _fetch('{ books: { title: { iContains: "cardio" } } }')
+    nested_names, nested_count = _fetch('{ books: { some: { title: { iContains: "cardio" } } } }')
 
     assert flat_names == ["Cardiac Care", "Cardiology"]
     assert flat_count == 2
@@ -16971,7 +16977,7 @@ def test_nested_or_related_branch_constrains_parent_live() -> None:
 
     ``_normalize_input`` strips related-branch keys from a child branch's form
     data, so without ``_q_for_branch`` re-deriving the related constraint,
-    ``or: [{ shelves: {...} }]`` would silently widen to the whole parent set.
+    ``or: [{ shelves: { some: {...} } }]`` would silently widen to the whole parent set.
     Here only ``alpha`` owns a shelf matching ``code: "match"``; ``beta`` must
     NOT leak through, driving the real ``allLibraryBranches`` filter pipeline
     (``apply_sync`` -> ``filter_queryset`` -> ``_q_for_branch`` ->
@@ -16984,7 +16990,7 @@ def test_nested_or_related_branch_constrains_parent_live() -> None:
         """
         query {
           allLibraryBranches(
-            filter: { or: [{ shelves: { code: { exact: "match" } } }] }
+            filter: { or: [{ shelves: { some: { code: { exact: "match" } } } }] }
           ) {
             name
           }
@@ -17011,7 +17017,7 @@ def test_many_side_related_filter_returns_each_parent_once_live() -> None:
         """
         query {
           allLibraryBranches(
-            filter: { shelves: { code: { iContains: "match" } } }
+            filter: { shelves: { some: { code: { iContains: "match" } } } }
           ) {
             name
           }
@@ -17039,10 +17045,10 @@ def test_related_filter_identical_direct_and_inside_logic_tree_live() -> None:
         """
         query {
           direct: allLibraryBranches(
-            filter: { shelves: { code: { iContains: "match" } } }
+            filter: { shelves: { some: { code: { iContains: "match" } } } }
           ) { name }
           wrapped: allLibraryBranches(
-            filter: { and: [{ shelves: { code: { iContains: "match" } } }] }
+            filter: { and: [{ shelves: { some: { code: { iContains: "match" } } } }] }
           ) { name }
         }
         """,
@@ -31152,7 +31158,7 @@ def test_shelf_condition_explicit_empty_in_is_the_empty_set_over_http() -> None:
 
     The answer Django gives ``filter(condition__in=[])``: the root list is empty, ``not``
     of it is every visible shelf, ``or`` with a real arm is that arm, ``and`` with one is
-    empty, a nested ``shelves: { condition: { in: [] } }`` keeps no branch (``not`` of it
+    empty, a nested ``shelves: { some: { condition: { in: [] } } }`` keeps no branch (``not`` of it
     every branch), and a nested connection's own ``filter: { circulationStatus: { in: [] } }``
     keeps no child. ``in: null`` applies no constraint on the flat leaf and on the
     connection argument.
@@ -31182,9 +31188,9 @@ def test_shelf_condition_explicit_empty_in_is_the_empty_set_over_http() -> None:
             filter: { and: [{ condition: { in: [] } }, { condition: { in: [good] } }] }
           ) { code }
           unconstrained: allLibraryShelves(filter: { condition: { in: null } }) { code }
-          nestedEmpty: allLibraryBranches(filter: { shelves: { condition: { in: [] } } }) { name }
+          nestedEmpty: allLibraryBranches(filter: { shelves: { some: { condition: { in: [] } } } }) { name }
           nestedNegated: allLibraryBranches(
-            filter: { not: { shelves: { condition: { in: [] } } } }
+            filter: { not: { shelves: { some: { condition: { in: [] } } } } }
           ) { name }
           connectionEmpty: allLibraryGenres {
             booksConnection(filter: { circulationStatus: { in: [] } }) {
@@ -31315,7 +31321,10 @@ def test_shelf_condition_empty_label_is_no_member_on_filter_or_write_over_http()
 
 @pytest.mark.parametrize(
     "branch_filter",
-    [{"shelvesCondition": {"exact": "BLANK"}}, {"shelves": {"condition": {"exact": "BLANK"}}}],
+    [
+        {"shelvesCondition": {"exact": "BLANK"}},
+        {"shelves": {"some": {"condition": {"exact": "BLANK"}}}},
+    ],
     ids=["flat", "nested"],
 )
 @pytest.mark.django_db
@@ -31410,7 +31419,10 @@ def test_shelf_condition_iexact_blank_under_not_and_or_over_http() -> None:
 
 @pytest.mark.parametrize(
     "branch_filter",
-    [{"shelvesCondition": {"iExact": "BLANK"}}, {"shelves": {"condition": {"iExact": "BLANK"}}}],
+    [
+        {"shelvesCondition": {"iExact": "BLANK"}},
+        {"shelves": {"some": {"condition": {"iExact": "BLANK"}}}},
+    ],
     ids=["flat", "nested"],
 )
 @pytest.mark.django_db
@@ -33087,7 +33099,7 @@ def test_a_set_and_its_subclass_read_their_own_bound_owner_over_http(
     [
         ('{ topic: { exact: "secret" } }', []),
         ("{ id: { exact: SEEN } }", ["on-seen"]),
-        ('{ back: { title: { exact: "on-hidden" } } }', []),
+        ('{ back: { some: { title: { exact: "on-hidden" } } } }', []),
         ('{ branchShelvesTopic: { exact: "secret" } }', []),
     ],
     ids=[
@@ -33565,7 +33577,7 @@ def test_a_published_filter_override_runs_through_every_wire_spelling(
         )
         root, column, expected = "branches", "name", "B1"
     else:
-        filter_input = "{ shelves: " + leaf + " }"
+        filter_input = "{ shelves: { some: " + leaf + " } }"
         root, column, expected = "branches", "name", "B1"
     schema = _published_filter_override_schema(shape, customize=customize)
     payload = response_json(
@@ -33811,10 +33823,10 @@ def test_a_required_child_leaf_is_required_on_the_nested_form(
 ) -> None:
     """A nested sibling leaf builds the child's own form, where the unnamed required leaf refuses.
 
-    The refusal is the ``required`` ``FILTER_INVALID`` keyed ``shelves__code_required``.
+    The refusal is the ``required`` ``FILTER_INVALID`` keyed ``shelves__some__code_required``.
     """
     payload = _post_required_child_branches(
-        '{shelves: {topic: {exact: "maps"}}}',
+        '{shelves: { some: {topic: {exact: "maps"}} }}',
         projected=projected,
         settled=settled,
     )
@@ -33826,7 +33838,7 @@ def test_a_required_child_leaf_is_required_on_the_nested_form(
     assert json_object(error, "extensions") == {
         "code": "FILTER_INVALID",
         "errors": {
-            "shelves__code_required": [
+            "shelves__some__code_required": [
                 {"message": "This field is required.", "code": "required"},
             ],
         },

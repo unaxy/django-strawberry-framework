@@ -302,7 +302,7 @@ _FLAT_AND_NESTED_CARD_FILTERS = [
     (
         "two-hop",
         'outgoingReferencesKindKey: { exact: "dependency" }',
-        'outgoingReferences: { kind: { key: { exact: "dependency" } } }',
+        'outgoingReferences: { some: { kind: { key: { exact: "dependency" } } } }',
         ["DjangoConnectionField"],
     ),
     (
@@ -310,7 +310,7 @@ _FLAT_AND_NESTED_CARD_FILTERS = [
         'or: [{ statusKey: { exact: "wip" } }, { parityKey: { exact: "graphene_django" } }]',
         (
             'or: [{ status: { key: { exact: "wip" } } }, '
-            '{ parity: { key: { exact: "graphene_django" } } }]'
+            '{ parity: { some: { key: { exact: "graphene_django" } } } }]'
         ),
         ["Filtering subsystem"],
     ),
@@ -418,9 +418,9 @@ def test_select_card_glossary_terms_and_filter_by_term_anchor() -> None:
         query {
           allCards(
             filter: {
-              glossaryLinks: {
+              glossaryLinks: { some: {
                 term: { anchor: { exact: "filterset" } }
-              }
+              } }
             }
           ) {
             title
@@ -478,9 +478,9 @@ def test_select_and_filter_cards_by_changed_tracked_paths() -> None:
         query {
           allCards(
             filter: {
-              changedFiles: {
+              changedFiles: { some: {
                 path: { exact: "django_strawberry_framework/filters/base.py" }
-              }
+              } }
             }
           ) {
             title
@@ -566,7 +566,7 @@ def test_filter_cards_by_m2m_through_parity_key() -> None:
     _assert_graphql_data(
         """
         query {
-          allCards(filter: { parity: { key: { exact: "graphene_django" } } }) {
+          allCards(filter: { parity: { some: { key: { exact: "graphene_django" } } } }) {
             title
           }
         }
@@ -582,7 +582,7 @@ def test_filter_cards_by_self_referential_dependency() -> None:
     _assert_graphql_data(
         """
         query {
-          allCards(filter: { dependencies: { number: { exact: 21 } } }) {
+          allCards(filter: { dependencies: { some: { number: { exact: 21 } } } }) {
             title
             dependencies { title }
           }
@@ -599,25 +599,56 @@ def test_filter_cards_by_self_referential_dependency() -> None:
     )
 
 
-def _nested_dependency_filter(depth: int) -> str:
-    """Build a ``dependencies``-nested filter literal ``depth`` levels deep."""
-    body = "number: { exact: 21 }"
+def _nested_dependencies(depth: int, operator: str) -> JSONObject:
+    """Post a ``dependencies`` filter nested ``depth`` levels of ``operator`` deep."""
+    criteria: JSONObject = {"number": {"exact": 21}}
     for _ in range(depth):
-        body = f"dependencies: {{ {body} }}"
-    return body
+        criteria = {"dependencies": {operator: criteria}}
+    return graphql_payload(
+        "query ($f: CardFilterInputType) { allCards(filter: $f) { title } }",
+        variables={"f": criteria},
+    )
 
 
 @pytest.mark.django_db
-@override_settings(**_ERROR_POLICY_PASS_THROUGH)
-def test_deeply_nested_self_referential_dependency_filter_is_capped() -> None:
-    """A pathologically deep self-referential ``dependencies`` filter raises a typed error.
+@pytest.mark.parametrize(
+    ("operator", "depth", "titles"),
+    [
+        pytest.param("some", 8, [], id="some"),
+        pytest.param("none", 8, ["Filtering subsystem"], id="none"),
+        pytest.param("every", 6, ["DjangoConnectionField", "Filtering subsystem"], id="every"),
+    ],
+)
+def test_deeply_nested_dependency_branches_answer_under_each_quantifier(
+    operator: str,
+    depth: int,
+    titles: list[str],
+) -> None:
+    """An operator's child is one level of the budget, so eight chained branches answer.
 
-    The depth cap answers with a typed error, not a raw ``RecursionError`` (report Defect 5).
+    The board's one dependency chain is a single hop, so no card reaches eight of them.
+    ``every`` holds one subquery more a hop, and SQLite refuses a long chain of them: over
+    these sets six answer, and a hook or a ``queryset=`` that adds subqueries leaves fewer.
+    """
+    _seed_board()
+    payload = _nested_dependencies(depth, operator)
+    assert "errors" not in payload, payload
+    cards = [json_object(card) for card in json_list(payload["data"], "allCards")]
+    assert sorted(json_str(card, "title") for card in cards) == titles
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operator", ["some", "none", "every"])
+@override_settings(**_ERROR_POLICY_PASS_THROUGH)
+def test_deeply_nested_self_referential_dependency_filter_is_capped(operator: str) -> None:
+    """A ninth nested ``dependencies`` branch raises a typed error, not a raw ``RecursionError``.
 
     ``CardFilter.dependencies`` is a real self-referential ``RelatedFilter``, so a
     client can nest the same branch arbitrarily deep. The permission pass runs before
     any branch is read, so its walk is the one the shared traversal budget caps at
-    ``_MAX_LOGIC_DEPTH``, with a catchable ``ConfigurationError``.
+    ``_MAX_LOGIC_DEPTH``, with a catchable ``ConfigurationError``. The request's own depth
+    bounds count the operator's object beside the branch's, two levels a hop, so nine hops
+    sit just inside them.
 
     The cap is a ``ConfigurationError``, so the spec-048 error policy classifies it
     as unexpected and would replace its wording with the stable production message,
@@ -627,8 +658,7 @@ def test_deeply_nested_self_referential_dependency_filter_is_capped() -> None:
     to pass an opt-out to.
     """
     _seed_board()
-    query = "query { allCards(filter: { " + _nested_dependency_filter(10) + " }) { title } }"
-    payload = graphql_payload(query)
+    payload = _nested_dependencies(9, operator)
     # A top-level resolver error nulls ``data`` and reports under ``errors``.
     assert payload["data"] is None
     messages = [json_str(error, "message") for error in json_list(payload, "errors")]
@@ -647,7 +677,7 @@ def test_filter_and_select_normalized_card_references() -> None:
     _assert_graphql_data(
         """
         query {
-          allCards(filter: { outgoingReferences: { kind: { key: { exact: "dependency" } } } }) {
+          allCards(filter: { outgoingReferences: { some: { kind: { key: { exact: "dependency" } } } } }) {
             title
             outgoingReferences {
               targetCard { title }
@@ -966,7 +996,7 @@ def test_filter_cards_by_items_text_reverse_fk_related_filter() -> None:
     _assert_graphql_data(
         """
         query {
-          allCards(filter: { items: { text: { iContains: "connection" } } }) {
+          allCards(filter: { items: { some: { text: { iContains: "connection" } } } }) {
             title
           }
         }

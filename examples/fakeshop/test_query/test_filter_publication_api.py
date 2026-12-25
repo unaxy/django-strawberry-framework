@@ -283,6 +283,7 @@ def test_a_cycle_publishes_its_complete_input_surface_in_each_type_registration_
         "desk": {
             "name",
             "shelf",
+            "shelfIsNull",
             "shelfCode",
             "shelfTopic",
             "shelfBranchName",
@@ -296,6 +297,7 @@ def test_a_cycle_publishes_its_complete_input_surface_in_each_type_registration_
             "code",
             "topic",
             "branch",
+            "branchIsNull",
             "branchName",
             "branchCity",
             "branchDesksName",
@@ -322,6 +324,7 @@ _FLAT_FALSE_RING_INPUTS = {
         "desk": {
             "name",
             "shelf",
+            "shelfIsNull",
             "shelfCode",
             "shelfTopic",
             "shelfBranchName",
@@ -331,6 +334,7 @@ _FLAT_FALSE_RING_INPUTS = {
             "code",
             "topic",
             "branch",
+            "branchIsNull",
             "branchName",
             "branchCity",
         },
@@ -342,11 +346,12 @@ _FLAT_FALSE_RING_INPUTS = {
             "desks",
             "desksName",
         },
-        "desk": {"name", "shelf"},
+        "desk": {"name", "shelf", "shelfIsNull"},
         "shelf": {
             "code",
             "topic",
             "branch",
+            "branchIsNull",
             "branchName",
             "branchCity",
             "branchDesksName",
@@ -364,10 +369,16 @@ _FLAT_FALSE_RING_INPUTS = {
         "desk": {
             "name",
             "shelf",
+            "shelfIsNull",
             "shelfCode",
             "shelfTopic",
         },
-        "shelf": {"code", "topic", "branch"},
+        "shelf": {
+            "code",
+            "topic",
+            "branch",
+            "branchIsNull",
+        },
     },
 }
 
@@ -557,7 +568,7 @@ def test_a_cyclic_override_keeps_its_renamed_or_added_filter_on_flat_and_nested_
     schema = _raw_schema(parent, models.Branch, "name", [(models.Shelf, ("code",))])
     key, value = ("kode", "S1") if shape == "rename" else ("extra", "alp")
     where: JSONObject = (
-        {f"shelves__{key}": value} if spelling == "flat" else {"shelves": {key: value}}
+        {f"shelves__{key}": value} if spelling == "flat" else {"shelves": {"some": {key: value}}}
     )
     assert _rows(schema, where, "name") == {
         "data": {"rows": [{"name": "B1"}]},

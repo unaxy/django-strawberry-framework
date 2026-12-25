@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 274 to do.
+Progress: 0 done, 275 to do.
 
 ## From dry-0_0_15_3
 
@@ -1343,6 +1343,16 @@ Progress: 0 done, 274 to do.
   `filters["extra"] = CharFilter(field_name="topic")` asks `check_topic_permission`, then `check_extra_permission`. A
   lookup suffix is not part of the name: `extra__icontains` asks `check_extra_permission`. The own-name gate was never
   called before; a set that defines no such method is unaffected
+- [ ] 1051. CHANGELOG entry (breaking) for item 729: a nested filter over a to-many relation takes `some`, `none` or
+  `every`, each holding the target's filter input; the branch is typed `<TargetFilterSet>ListRelationInputType`. Wrap each
+  nested to-many branch in `some` to keep its rows: `shelves: {code: {exact: "A"}}` becomes `shelves: {some: {code:
+  {exact: "A"}}}`. A to-one branch keeps its shape and gains `<relation>IsNull: Boolean`. An empty branch constrains
+  nothing: `shelves: {}` is now `shelves: {some: {}}`, `not: {shelves: {}}` is `shelves: {none: {}}` and `branch: {}` is
+  `branchIsNull: false`. A to-one query changes meaning with no error: `branch: {}`, or a branch whose filters constrain
+  nothing, no longer drops rows without a visible related row. Errors under a to-many branch are keyed with the operator
+  (`shelves__some__code`), a set declaring its own `<relation>_is_null` beside that to-one branch fails at schema build,
+  each to-many hop spends two levels of `max_depth` / `max_value_depth`, and SQLite refuses a chain of about seven `every`
+  hops. The README's "Migrating nested filters" holds the before and after
 
 ## From dry-0_0_15
 

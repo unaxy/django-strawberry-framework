@@ -800,7 +800,7 @@ def test_nested_or_prederives_its_async_only_terminal_target_for_the_unbound_con
     payload = _post(
         schema,
         "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
-        {"or_": [{"shelves": {"code": "match"}}]},
+        {"or_": [{"shelves": {"some": {"code": "match"}}}]},
         transport="async",
     )
     assert payload == {

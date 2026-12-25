@@ -420,7 +420,12 @@ def _to_field_inputs(
         "mixed": [first],
     }
     path = (
-        ("favoring_profiles", "favorite_genre", lookup)
+        (
+            "favoring_profiles",
+            "some",
+            "favorite_genre",
+            lookup,
+        )
         if nested
         else ("favoring_profiles_favorite_genre", lookup)
     )
