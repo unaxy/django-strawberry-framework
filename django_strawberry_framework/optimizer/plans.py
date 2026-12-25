@@ -83,7 +83,11 @@ from django_strawberry_framework.utils.connections import (
     assert_window_fetch_mode,
     window_range_plan,
 )
-from django_strawberry_framework.utils.querysets import resolve_order_name, selected_order
+from django_strawberry_framework.utils.querysets import (
+    orders_by_own_columns,
+    resolve_order_name,
+    selected_order,
+)
 from django_strawberry_framework.utils.relations import (
     instance_accessor,
     is_forward_single_relation,
@@ -1297,8 +1301,10 @@ def has_random_term(order_by: Sequence[str | Combinable] | None, queryset: Query
     Django spells a random order two ways: the ``"?"`` name, which
     ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` compiles
     into ``Random()``, and the ``Random()`` expression itself. Either is a new
-    permutation every time the database evaluates it. The terms are compiled
-    the way the statement compiles them: ``SQLCompiler.get_order_by`` runs on a
+    permutation every time the database evaluates it. An order made only of the
+    model's own columns (``utils/querysets.py::orders_by_own_columns``) draws none
+    and is not compiled. The terms of any other order are compiled the way the
+    statement compiles them: ``SQLCompiler.get_order_by`` runs on a
     clone of ``queryset``'s query ordered by ``order_by`` alone (``None`` keeps the
     clone's own ordering, in whichever slot Django compiles it from: an
     ``extra(order_by=...)`` name such as ``"table.column"`` resolves only there)
@@ -1332,6 +1338,8 @@ def has_random_term(order_by: Sequence[str | Combinable] | None, queryset: Query
     a project ``Func``) is not certified either way, and a connection order must
     evaluate to the same value every time one statement compiles it.
     """
+    if orders_by_own_columns(queryset, order_by):
+        return False
     probe = queryset.query.clone()
     if order_by is not None:
         probe.clear_ordering(force=True)

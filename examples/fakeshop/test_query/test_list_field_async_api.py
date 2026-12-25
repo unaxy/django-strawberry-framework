@@ -219,7 +219,7 @@ class _ClosableAsyncIterator:
 
 
 # ---------------------------------------------------------------------------
-# 1-4. Queryset completion: default, sync manager, sync qs, async def qs
+# Queryset completion, visibility and resolver classification
 # ---------------------------------------------------------------------------
 
 
@@ -481,7 +481,7 @@ async def test_async_list_field_windows_a_both_protocols_source_synchronously(
 
 @pytest.mark.django_db(transaction=True)
 async def test_async_get_queryset_is_awaited(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ``async def get_queryset`` runs under the async view, not the sync skip."""
+    """An ``async def get_queryset`` is awaited under the async view."""
     await sync_to_async(library_models.Branch.objects.create)(name="Alpha", city="Boston")
     await sync_to_async(library_models.Branch.objects.create)(name="hidden-a", city="Boston")
 
@@ -1050,7 +1050,7 @@ async def test_async_http_partial_async_generator_resolver_is_bounded() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. Optimizer on vs off parity
+# Optimizer on vs off parity
 # ---------------------------------------------------------------------------
 
 
@@ -1101,7 +1101,7 @@ async def test_async_queryset_completion_windows_the_same_rows(*, with_optimizer
 
 
 # ---------------------------------------------------------------------------
-# 6. Pipeline parity: visibility -> order -> window
+# Pipeline parity: visibility -> order -> window
 # ---------------------------------------------------------------------------
 
 
@@ -1153,7 +1153,7 @@ async def test_async_pipeline_parity() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7-9. Async iterables and cleanup
+# Async iterables, cleanup and the policy boundary
 # ---------------------------------------------------------------------------
 
 
@@ -1463,11 +1463,10 @@ async def test_async_a_resolver_cannot_widen_the_row_bound_through_the_context()
 
 
 class _NarrowsThenNeverExpires(float):
-    """A written deadline that orders as EARLIER than the armed one, then never as passed.
+    """A written deadline whose ``<`` calls it the EARLIER one and whose ``<=`` is never true.
 
-    Both answers come out of the same object: the ``<`` a narrowing rule admits
-    it by, and the reflected ``__le__`` that decides whether the clock has
-    reached it.
+    ``check_deadline`` reads only an exact built-in number, so neither method is
+    asked and the armed deadline decides alone.
     """
 
     @override
@@ -1480,8 +1479,8 @@ class _NarrowsThenNeverExpires(float):
 
 
 #: The two spellings of "give me more wall clock", written to the mirror key a
-#: resolver owns: an instant plainly past the budget, and one that presents as a
-#: narrowing and then answers every reading as time remaining.
+#: resolver owns: an instant plainly past the budget, and a ``float`` subclass, which
+#: ``check_deadline`` does not read as a deadline.
 _WIDENED_DEADLINES = [
     lambda: time.monotonic() + 3600,
     lambda: _NarrowsThenNeverExpires(time.monotonic() - 1),
@@ -1543,7 +1542,7 @@ async def test_async_a_resolver_cannot_buy_more_wall_clock_through_the_context(
 
 
 # ---------------------------------------------------------------------------
-# 10. Async error transport and naming
+# Async naming and the order precondition
 # ---------------------------------------------------------------------------
 
 
@@ -1594,8 +1593,8 @@ async def test_async_offset_rejects_a_random_model_default(
     Both pipelines hand the sealed queryset to one guard, so the order the
     request will run under - here the model's own ``"?"``, left standing by an
     override that returns what it was given - has to reject the offset on either
-    side. A guard that answered from ``query.order_by`` alone would see two empty
-    collections and serve a re-shuffled page.
+    side. A guard that answered from ``query.order_by`` alone would see an empty
+    collection and miss the random draw.
     """
     await _seed_three_branches_async()
     monkeypatch.setattr(library_models.Branch._meta, "ordering", ("?",))
@@ -2281,7 +2280,7 @@ async def test_async_holder_shelves_a_warm_prefetch_returned_by_a_resolver_is_re
 
 
 # ---------------------------------------------------------------------------
-# 11. Async post-OrderSet seals
+# Async post-OrderSet seals
 # ---------------------------------------------------------------------------
 
 
@@ -2651,7 +2650,7 @@ async def test_async_mutable_hint_cannot_reroute_the_completed_read(
 
 
 # ---------------------------------------------------------------------------
-# 12. Naming and context isolation over the async view
+# Naming and context isolation over the async view
 # ---------------------------------------------------------------------------
 
 

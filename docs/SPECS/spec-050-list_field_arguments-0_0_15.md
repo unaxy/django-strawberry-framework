@@ -81,10 +81,11 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   - [ ] The offset/order guard reads ONE selection of the sealed queryset, mirroring
         `SQLCompiler._order_by_pairs`'s precedence (`utils/querysets.py::selected_order`),
         so a random model default disqualifies an active-input request and a random term the
-        compiler does not select disqualifies nothing. Randomness is read by compiling the
-        selected terms (`optimizer/plans.py::has_random_term`), so `"?"` and `Random()` are
-        found behind an annotation alias, an `F`, a composition, a `When` condition or a
-        relation name's related `Meta.ordering`; no other property of a term is judged.
+        compiler does not select disqualifies nothing. An order made only of the model's own
+        columns is not random; any other is compiled to find out
+        (`optimizer/plans.py::has_random_term`), so `"?"` and `Random()` are found behind an
+        annotation alias, an `F`, a composition, a `When` condition or a relation name's
+        related `Meta.ordering`; no other property of a term is judged.
   - [ ] Sync and async paths run visibility, then `OrderSet`, then the offset/order guard,
         then the one raw-list slice.
   - [ ] The result of a public `OrderSet.apply_*` override is validated as an unevaluated,
@@ -97,8 +98,7 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
         are injected.
 - [ ] **Slice 3 - SQL and unit contracts**
   - [ ] [`tests/test_list_field.py`][test-list-field] pins signature shape, direct-call
-        runtime errors, helper mechanics, and model-ordering state; the cap arithmetic is
-        pinned by
+        runtime errors, and helper mechanics; the cap arithmetic is pinned by
         `tests/test_resource_policy.py::test_effective_bound_takes_the_tighter_of_the_two_unless_trusted`,
         and no-argument SQL parity is pinned live in
         `examples/fakeshop/test_query/test_list_field_api.py`;
@@ -276,8 +276,8 @@ flat list with direct offset arguments and a Relay connection with cursors.
   to generated raw-list relations. `DjangoListField` is the documented root Query factory;
   manually assigned nested usage without arguments is "functional but not root-optimized",
   as the glossary states. The arguments in a nested position are unspecified: they are
-  neither supported nor tested there, and a consumer relying on them nested is outside the
-  contract.
+  not supported there, and a consumer relying on them nested is outside the contract. Live
+  rows send a nested `limit` only to count the reads an evaluated queryset costs.
 - **An `OffsetPaginated[T]` envelope.** `DjangoListField` returns `list[T]`; there is no
   `pageInfo`, `totalCount`, or `results` object.
 - **Filtering or search on `DjangoListField`.** They are separate public-surface decisions.
@@ -575,8 +575,8 @@ and returns it; the factory captures the target's model (`definition.model`) and
 (the visibility seals through the captured-model seam, the `model=` parameter of
 `django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync`, which type-keyed callers
 omit; the post-sidecar seal through its required `model=`), what the argument table
-publishes, and what every resolver dispatch runs through. The validator rejects anything that
-is not the registry's own definition. A
+publishes, and what every resolver dispatch runs through. The validator looks the definition up
+in the registry by the target class and rejects a target the registry holds none for. A
 second read is where a reassigned definition attribute could move the query to another table,
 make the source seal and the result seal disagree about which table this resolution is over,
 or remove `orderBy` from SDL after validation had proved the target declares one.
@@ -675,7 +675,7 @@ list-field input walker. One list-argument normalizer
 (`django_strawberry_framework/list_field.py::_normalize_list_arguments`) runs after `info` is
 available and before any queryset slicing. It treats `None` and `strawberry.UNSET` as omission,
 requires an EXACT `int` (which rejects `bool` and every other subclass, so no consumer `__lt__` /
-`__gt__` / `__format__` can run inside the range checks or the error rendering), and performs
+`__gt__` / `__repr__` can run inside the range checks or the error rendering), and performs
 the cap checks in the table above. A value that is not an exact `int` renders through
 `django_strawberry_framework/utils/introspection.py::describe`; every other numeric value the
 rejection wording interpolates is an exact `int` the boundary admitted. It validates `offset`
@@ -1055,13 +1055,17 @@ are active SQL ordering but cannot make an offset page repeatable, so a literal 
 Django `Random()` expression does not satisfy the guard, alone or mixed with other terms,
 whether they came from model metadata or a custom apply override. The check is
 `django_strawberry_framework/optimizer/plans.py::has_random_term`, the one the nested
-connection planner uses: it compiles the selected terms the way the statement compiles them
-(`SQLCompiler.get_order_by` on an unmodified clone of the query, so each term resolves in the
-collection Django selected and a table-qualified `extra(order_by=...)` name stays legal) and
-answers whether any resolved tree holds a `Random`. [`SQLCompiler._order_by_pairs`][django-compiler]
+connection planner uses. An order made only of the model's own columns
+(`django_strawberry_framework/utils/querysets.py::orders_by_own_columns`) is not random, and
+the check answers without compiling it; the asynchronous pipeline then runs the guard on the
+event loop, and in a worker for every other order, because compiling can open a cursor. Any
+other order is compiled the way the statement compiles it (`SQLCompiler.get_order_by` on an
+unmodified clone of the query, so each term resolves in the collection Django selected and a
+table-qualified `extra(order_by=...)` name stays legal), and the check answers whether any
+resolved tree holds a `Random`. [`SQLCompiler._order_by_pairs`][django-compiler]
 compiles `"?"` into `Random()` and tests `field == "?"` exactly, so a descending spelling
 such as `"-?"` is not a random order at all - Django resolves it as a column named `?` and
-raises `FieldError`. Because the order is compiled rather than read as written, `Random()`
+raises `FieldError`. Because every other order is compiled rather than read as written, `Random()`
 behind an annotation alias or an `F` naming one, nested inside a composition, inside a `When`
 condition (a `Q` subclass or a `tuple` child that resolves to one included), and reached
 through a string relation name whose related model's `Meta.ordering` holds it are each found,
@@ -1611,8 +1615,8 @@ Where each part of the surface lives, keyed to the slice checklist:
 | Slice | Files | Carries |
 |---|---|---|
 | 1 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/resource_policy.py`][resource-policy], [`django_strawberry_framework/__init__.py`][package-init] | `list_field.py`: the list argument table (`_optional_arguments`, `_order_by_annotation`), argument normalization into `_ListArguments` with independent supplied/window/order fields and the no-argument fast path (`_normalize_list_arguments`), wire names read from the executable schema only on the error path (`utils/connections.py::published_page_argument_name` over `utils/typing.py::published_argument`), and `ListArgumentError`. `resource_policy.py`: the package-private window seams `_windowed_rows` / `_windowed_rows_async` beneath the exported coordinate-free `bounded_rows` / `bounded_rows_async`, and the shared async-iterator cleanup (`_cleanup_rejected_async_iterable` over `_close_async_iterator`). `__init__.py`: the root `ListArgumentError` export. |
-| 2 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/orders/sets.py`][orders-sets], [`django_strawberry_framework/utils/querysets.py`][querysets] | `list_field.py`: the sync/async queryset pipelines, the positive-offset guard. `orders/sets.py`: `OrderSet._input_has_active_terms`. `utils/querysets.py`: `apply_sidecar_sync` / `apply_sidecar_async`, the post-apply seal under `_SIDECAR_RESULT_POLICY`, and `selected_order`. |
-| 3 | [`tests/test_list_field.py`][test-list-field], [`tests/test_resource_policy.py`][test-resource-policy], [`tests/orders/test_sets.py`][test-orders-sets], [`tests/base/test_init.py`][test-base-init] | Package-tier rows HTTP cannot isolate: construction/direct-call mechanics, naming fallback, the `ListArgumentError` pickle round trip, post-apply validator arms, exact iterator consumption and cleanup precedence, model-order state, query low/high marks, and the root export. |
+| 2 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/orders/sets.py`][orders-sets], [`django_strawberry_framework/utils/querysets.py`][querysets] | `list_field.py`: the sync/async queryset pipelines, the positive-offset guard. `orders/sets.py`: `OrderSet._input_has_active_terms`. `utils/querysets.py`: `apply_sidecar_sync` / `apply_sidecar_async`, the post-apply seal under `_SIDECAR_RESULT_POLICY`, `selected_order`, and `orders_by_own_columns`. |
+| 3 | [`tests/test_list_field.py`][test-list-field], [`tests/test_resource_policy.py`][test-resource-policy], [`tests/orders/test_sets.py`][test-orders-sets], [`tests/base/test_init.py`][test-base-init] | Package-tier rows HTTP cannot isolate: construction/direct-call mechanics, naming fallback, the `ListArgumentError` pickle round trip, post-apply validator arms, exact iterator consumption and cleanup precedence, query low/high marks, and the root export. |
 | 4 | `examples/fakeshop/test_query/test_list_field_api.py`, [`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async], [`examples/fakeshop/test_query/test_resource_policy_api.py`][fakeshop-test-resource-policy], [`examples/fakeshop/test_query/test_multi_db.py`][fakeshop-test-multi-db], [`examples/fakeshop/apps/kanban/constants.py`][fakeshop-kanban-constants] | Live rows over the library schema's three Branch list fields (`allLibraryBranchesViaListField` and its nullable and manager-resolver variants), with exceptional fields mounted only in test-local schemas: ordered pages, visibility, caps, errors, naming, sync/async shapes, routing, and SQL. The kanban constants module carries both list-field suites' tracked paths. |
 | 5 | [`docs/GLOSSARY.md`][glossary] (DB), [`docs/README.md`][docs-readme], [`docs/TREE.md`][tree], [`README.md`][readme], [`examples/fakeshop/test_query/README.md`][fakeshop-test-query-readme], KANBAN DB/exports | The argument, returned-row and skip semantics; the live-tier guide's entries for both list-field suites and the async suite's `AsyncTestClient` transport; the generated tree entries for both suites. |
 
@@ -1644,8 +1648,11 @@ Where each part of the surface lives, keyed to the slice checklist:
   `query.extra_order_by` or `Meta.ordering` on its own, because a second scan could disagree
   with the first and with `SQLCompiler._order_by_pairs`. The random check is
   `django_strawberry_framework/optimizer/plans.py::has_random_term`, shared with the nested
-  connection planner; the list field carries no term reader of its own. The guard does not
-  reuse `django_strawberry_framework/optimizer/plans.py::effective_connection_order`: that
+  connection planner; the list field carries no term reader of its own.
+  `django_strawberry_framework/utils/querysets.py::orders_by_own_columns` names the orders that
+  check answers without compiling, over the same `selected_order`, and the asynchronous pipeline
+  asks it whether the guard needs a worker. The guard does not reuse
+  `django_strawberry_framework/optimizer/plans.py::effective_connection_order`: that
   helper intentionally REWRITES ordering to the connection's total-order contract, so it
   answers a different question and sharing it would make the list field's verdict depend on a
   transformation it never applies.
@@ -1757,21 +1764,23 @@ Where each part of the surface lives, keyed to the slice checklist:
 - A term resolving into `query.extra` - a select alias, or the dotted form handed through as
   `RawSQL` - is raw SQL the guard does not inspect and backs the window; `extra(order_by=["?"])`
   is `"?"` and is refused.
-- No term is certified against a list of forms. `RawSQL`, a bare or project `Func`, a custom
-  `Transform` or lookup, a `Window`, any aggregate, a `Subquery`, a subclass of a Django class
-  and an instance carrying its own template, operator or output field each back the window
-  unless the compiled order holds Django's `Random`; `Coalesce(Random(), Random())` is refused
-  through its children, and a `Random()` inside a `Subquery`'s own query is not inspected.
+- No term is refused for missing from a list of forms: the model's own columns are the only
+  terms known without compiling, and every other one is compiled. `RawSQL`, a bare or project
+  `Func`, a custom `Transform` or lookup, a `Window`, any aggregate, a `Subquery`, a subclass
+  of a Django class and an instance carrying its own template, operator or output field each
+  back the window unless the compiled order holds Django's `Random`;
+  `Coalesce(Random(), Random())` is refused through its children, and a `Random()` inside a
+  `Subquery`'s own query is not inspected.
 - A conditional order's predicate is compiled with the rest of the term, on both sides of every
   comparison: `coin__gt` over `alias(coin=Random())` is refused while the same predicate over
   `alias(coin=F("code"))` is served, and a `Random()` one predicate deeper is found the same
   way. A transform or lookup, a project's own and `iexact` included, is read through its source
   expressions alone: a `Random` among them refuses the window, and nothing else about it is
   judged. A raw SQL fragment, inside an `__in` sequence or elsewhere, is not inspected.
-- An expression term is compiled as the statement compiles it, on an unmodified clone of the
-  query, so the `isnull` a comparison with `None` becomes, the null
-  compensation a negation adds and date arithmetic are compiled as Django builds them; only a
-  `Random` among them refuses the window.
+- An expression term that is more than a reference to the model's own column is compiled as the
+  statement compiles it, on an unmodified clone of the query, so the `isnull` a comparison with
+  `None` becomes, the null compensation a negation adds and date arithmetic are compiled as
+  Django builds them; only a `Random` among them refuses the window.
 - An ordering held by an annotation is compiled through the annotation, so a random value
   inside it refuses the window written directly or annotated, and a project class an
   annotation resolves to is read only through its source expressions in either spelling.
@@ -2307,6 +2316,11 @@ sync or async HTTP request cannot isolate:
   (`test_list_field_rejected_async_iterator_cleanup`);
 - `check_deadline` invoked in pre-fetch position for argument-bearing requests
   (`test_list_field_deadline_check_position`);
+- the asynchronous offset guard's worker: none for an order made only of the model's own
+  columns, one per resolution for any other
+  (`test_an_async_offset_over_own_columns_takes_no_worker_for_its_guard`), over the compile
+  counts of
+  `tests/optimizer/test_plans.py::test_an_order_of_the_models_own_columns_is_not_compiled`;
 - the normalized record's independent fields - the window fields, `order_by_supplied` driving `queryset_required` for an empty list - and
   its immutability and the policy-free omitted path (`test_list_field_record_independence`,
   `test_list_arguments_immutability`, `test_omitted_list_arguments_do_not_resolve_policy`,
@@ -2687,11 +2701,12 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       it selected, an explicit stable order over a random model default backs the window, and
       a random term the compiler does not select cannot disqualify anything. An order only the
       resolver applied never authorizes an offset. The selected order is refused when it draws
-      any term at random, read by compiling it (`optimizer/plans.py::has_random_term`): `"?"`
-      and `Random()` alone or mixed, behind an annotation alias or an `F` naming one, nested in
-      a composition, inside a `When` condition, or reached through a relation name's related
-      `Meta.ordering`. No other property of a term is judged, and an order Django cannot
-      compile fails as Django's own error when the page compiles. Empty/null order input,
+      any term at random, read by compiling every order not made only of the model's own
+      columns (`optimizer/plans.py::has_random_term`): `"?"` and `Random()` alone or mixed,
+      behind an annotation alias or an `F` naming one, nested in a composition, inside a `When`
+      condition, or reached through a relation name's related `Meta.ordering`. No other
+      property of a term is judged, and an order Django cannot compile fails as Django's own
+      error when the page compiles. Empty/null order input,
       cleared or replaced model ordering, random ordering, grouping that suppresses the
       default, and opaque Python iterables cannot fake the condition. The contract is stated as
       ORDERED OFFSET; no spec, docstring, glossary, or error text promises a stable or

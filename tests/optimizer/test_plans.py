@@ -15,14 +15,16 @@ from types import SimpleNamespace
 
 import pytest
 from apps.kanban.models import Card, Status
-from apps.library.models import Book, Genre, Issue, ReadingList, ReadingListEntry
+from apps.library.models import Book, Genre, Issue, ReadingList, ReadingListEntry, Shelf
 from apps.products.models import Category, Entry, Item, Property
 from apps.scalars.models import NullableScalarSpecimen
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models import F, FilteredRelation, Model, OrderBy, Prefetch, Q, QuerySet
-from django.db.models.functions import Lower
+from django.db.models.functions import Lower, Random
+from django.db.models.sql import Query
+from django.db.models.sql.compiler import SQLCompiler
 from django.test.utils import isolate_apps
 from typing_extensions import override
 
@@ -42,6 +44,7 @@ from django_strawberry_framework.optimizer.plans import (
     _flatten_select_related,
     _IndexedList,
     _loads,
+    _query_compiler,
     _reverse_order_by,
     _select_mask,
     _select_path_missing_connectors,
@@ -55,6 +58,7 @@ from django_strawberry_framework.optimizer.plans import (
     effective_connection_order,
     effective_cursor_state,
     ends_in_unique_column,
+    has_random_term,
     local_cursor_attnames,
     normalize_order_direction,
     order_entry_has_explicit_nulls,
@@ -1831,3 +1835,74 @@ def test_a_planned_window_never_runs_the_queryset_its_fetch_holds() -> None:
     assert copy.deepcopy(window) == window
     assert hash(copy.copy(window)) == hash(window)
     assert pickle.dumps(window)
+
+
+@pytest.mark.parametrize(
+    ("queryset", "compiles", "random"),
+    [
+        pytest.param(Genre.objects.order_by("-name", "pk"), 0, False, id="names"),
+        pytest.param(
+            Genre.objects.order_by(F("name").desc(nulls_last=True), F("id")),
+            0,
+            False,
+            id="references",
+        ),
+        pytest.param(Book.objects.order_by("shelf_id"), 0, False, id="foreign-key-column"),
+        pytest.param(Book.objects.order_by("shelf"), 1, True, id="relation-ordered-at-random"),
+        pytest.param(
+            Genre.objects.annotate(pk=Random()).order_by("pk"),
+            1,
+            True,
+            id="annotation-called-pk",
+        ),
+        pytest.param(Genre.objects.order_by(Lower("name")), 1, False, id="function"),
+        pytest.param(Genre.objects.order_by("name", "?"), 1, True, id="column-then-random"),
+    ],
+)
+def test_an_order_of_the_models_own_columns_is_not_compiled(
+    monkeypatch: pytest.MonkeyPatch,
+    queryset: QuerySet[Genre] | QuerySet[Book],
+    *,
+    compiles: int,
+    random: bool,
+) -> None:
+    """The random check compiles an order only when a term is not the model's own column."""
+    monkeypatch.setattr(Shelf._meta, "ordering", (Random(),))
+    compiled: list[Query] = []
+
+    def counted(query: Query, using: str) -> SQLCompiler:
+        compiled.append(query)
+        return _query_compiler(query, using)
+
+    monkeypatch.setattr("django_strawberry_framework.optimizer.plans._query_compiler", counted)
+
+    assert has_random_term(None, queryset) is random
+    assert len(compiled) == compiles
+
+
+class _RandomReference(F):
+    """A reference that holds a column's name and resolves into a random value."""
+
+    @override
+    def resolve_expression(self, *args: object, **kwargs: object) -> Random:
+        return Random()
+
+
+class _RandomOrder(OrderBy):
+    """An order over a column reference that resolves into a random order."""
+
+    @override
+    def resolve_expression(self, *args: object, **kwargs: object) -> OrderBy:
+        return OrderBy(Random())
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        pytest.param(OrderBy(_RandomReference("name")), id="order-over-a-reference-subclass"),
+        pytest.param(_RandomOrder(F("name")), id="order-subclass"),
+    ],
+)
+def test_a_subclass_of_a_column_order_is_read_by_what_it_resolves_into(term: OrderBy) -> None:
+    """A subclass resolves by its own method, so the column name it holds proves nothing."""
+    assert has_random_term([term], Genre.objects.all()) is True

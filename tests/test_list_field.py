@@ -16,25 +16,24 @@ What stays here, and why no live request can express it:
 
 Construction-time ``ConfigurationError`` never reaches a schema: non-class /
 non-DjangoType / unregistered / directives / ``max_rows`` /
-``trusted_max_rows`` / a definition that is not the registry's exact object.
+``trusted_max_rows``.
 
 Helper mechanics GraphQL ``Int`` coercion never supplies: exact-int rejection of
-subclasses, pickle / repr of ``ListArgumentError``,
+subclasses, pickle round trip of ``ListArgumentError``,
 ``_ListArguments`` immutability, the omitted-args policy-free path, signature
-synthesis, wire-name fallback without an executable schema, and malformed
-published metadata. The consumer argument matrix is the live sync suite.
+synthesis, and wire-name fallback without an executable schema. The consumer
+argument matrix is the live sync suite.
 
-Cleanup protocol: declined sync generator suspension, iterator ``aclose`` notes,
+Cleanup protocol: declined sync generator suspension, iterator ``aclose`` counts,
 Future cancellation (the JSON error cannot show ``Future.cancelled()``). Live async
 HTTP covers exotic resolver classification, safe completion, and ``aclose`` on a
 rejected window.
 
-Live HTTP pins the offset-guard verdicts, including a grouped source, hostile
-``QuerySet`` subclasses and list-degrading Managers. Instance-shadowed ``.all()`` stays in
-``tests/utils/test_querysets.py``: the list field iterates the sealed queryset
-and never calls ``.all()`` on the hook result, so HTTP cannot exhibit the leak.
+Live HTTP pins the offset-guard verdicts, including a grouped source, an ``OrderSet``
+override returning a ``QuerySet`` subclass, and list-degrading Managers.
 
-The pre-fetch ``check_deadline`` call site. Root list-field SQL is
+The pre-fetch ``check_deadline`` call site, and whether the async offset guard takes a
+worker. Root list-field SQL is
 ``examples/fakeshop/test_query/test_library_api.py::
 test_library_branches_via_djangolistfield_optimized_nested_selection``.
 """
@@ -50,11 +49,13 @@ from typing import NoReturn, TypeVar
 
 import pytest
 import strawberry
+from apps.library.models import Branch
 from apps.products import services
 from apps.products.models import Category, Item
 from asgiref.sync import sync_to_async
 from django.db import models
 from django.db.models import QuerySet
+from django.db.models.functions import Lower
 from django.test import RequestFactory
 from graphql import (
     GraphQLError,
@@ -84,6 +85,7 @@ from django_strawberry_framework.exceptions import (
 )
 from django_strawberry_framework.list_field import (
     _build_non_queryset_rejection_error,
+    _check_nonzero_offset_guard,
     _execute_queryset_pipeline_sync,
     _handle_non_queryset_rejections_async,
     _ListArguments,
@@ -142,9 +144,7 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 # Validation tests (Decision 5).
 # =============================================================================
 #
-# Each test below maps one-to-one with a bullet in the spec's validation test
-# plan. They assert that the constructor raises ``ConfigurationError`` with the
-# documented message shape.
+# The constructor raises ``ConfigurationError`` with the documented message shape.
 
 
 @pytest.mark.parametrize(
@@ -357,7 +357,7 @@ def test_djangolistfield_passes_real_directive_instances_through() -> None:
 
 
 def test_djangolistfield_default_directives_omitted_constructs() -> None:
-    """Positive control: the () default keeps constructing (no new posture)."""
+    """Positive control: a field built without ``directives=`` constructs."""
     field = DjangoListField(_directive_holder_type())
     assert field is not None
 
@@ -378,7 +378,7 @@ async def test_djangolistfield_sync_resolver_returning_future_cancels_it() -> No
     """A rejected asyncio Future is cancelled rather than left pending.
 
     The JSON error cannot show ``Future.cancelled()``. Live sibling:
-    ``test_list_field_api.py::test_shipped_branches_sync_http_rejects_an_awaitable_get_queryset``.
+    ``test_list_field_async_api.py::test_async_http_rejects_a_sync_resolver_that_returns_a_custom_awaitable``.
     """
     await sync_to_async(services.seed_data)(1)
     captured: dict[str, asyncio.Future[object]] = {}
@@ -527,7 +527,7 @@ def test_normalize_list_arguments_rejects_int_subclasses_before_their_hooks_can_
     GraphQL's own ``Int`` coercion always supplies a plain ``int``, so this is
     the direct-call boundary the argument surface also promises to keep typed.
     An ``int`` subclass would otherwise reach the range comparisons and the
-    error rendering, running its ``__lt__`` / ``__gt__`` / ``__format__`` inside
+    error rendering, running its ``__lt__`` / ``__gt__`` / ``__repr__`` inside
     the boundary and replacing the typed ``ListArgumentError`` with whatever the
     consumer hook raised. Each hostile value is rejected as ``non_integer``
     without firing anything.
@@ -546,9 +546,9 @@ def test_normalize_list_arguments_rejects_int_subclasses_before_their_hooks_can_
             raise RuntimeError("hostile comparison ran")
 
         @override
-        def __format__(self, spec: str) -> str:
-            fired.append("__format__")
-            raise RuntimeError("hostile format ran")
+        def __repr__(self) -> str:
+            fired.append("__repr__")
+            raise RuntimeError("hostile rendering ran")
 
     info = make_info(context={})
     arm_resource_budget(info.context, ResourcePolicy(max_list_rows=100))
@@ -1329,7 +1329,7 @@ def test_list_arguments_immutability() -> None:
         # checker rejects assignment to a frozen field
         args.limit = 20  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(dataclasses.FrozenInstanceError):
-        # basedpyright: the undeclared slot write is the rejected operation under test
+        # basedpyright: the undeclared attribute write is the rejected operation under test
         args.extra_attribute = "disallowed"  # pyright: ignore[reportAttributeAccessIssue]
 
 
@@ -1410,8 +1410,8 @@ def _execution_mode_schema() -> DjangoSchema:
 
     Both reach a queryset representation, by different call sites: the default
     resolver picks its pipeline, and the synchronous consumer wrapper picks the
-    final representation of what the consumer returned. They are the two places
-    the executor was read, so they are the two the matrix repeats over.
+    final representation of what the consumer returned. Each reads the executor
+    for itself, so the matrix repeats over both.
     """
 
     class CategoryType(DjangoType):
@@ -1479,6 +1479,65 @@ async def test_a_list_field_refuses_a_synchronous_operation_inside_an_event_loop
     assert isinstance(result.errors[0].original_error, SyncMisuseError)
     assert "await schema.execute" in str(result.errors[0])
     assert [str(warning.message) for warning in caught] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("parents", [1, 5])
+@pytest.mark.parametrize(
+    ("ordering", "workers"),
+    [(("name",), 0), ((Lower("name"),), 1)],
+    ids=["own-column", "function"],
+)
+async def test_an_async_offset_over_own_columns_takes_no_worker_for_its_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    ordering: tuple[str | Lower, ...],
+    workers: int,
+    parents: int,
+) -> None:
+    """The offset guard runs in a worker only for an order it has to compile.
+
+    Compiling can open a cursor, which the event loop may not do. An order made only of
+    the model's own columns is not compiled, so its guard answers on the loop.
+    """
+    monkeypatch.setattr(Branch._meta, "ordering", ordering)
+    for name in ("Alpha", "Bravo", "Charlie"):
+        await Branch.objects.acreate(name=name)
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = Branch
+            fields = ("name",)
+
+    @strawberry.type
+    class Parent:
+        branches: list[BranchType] = DjangoListField(BranchType)
+
+    def _parents() -> list[Parent]:
+        return [Parent() for _ in range(parents)]
+
+    @strawberry.type
+    class Query:
+        parents: list[Parent] = strawberry.field(resolver=_parents)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query)
+    sent: list[object] = []
+
+    def counted(function: Callable[..., object]) -> object:
+        sent.append(function)
+        return sync_to_async(function)
+
+    monkeypatch.setattr("django_strawberry_framework.list_field.sync_to_async", counted)
+
+    result = await schema.execute(
+        "{ parents { branches(offset: 1, limit: 1) { name } } }",
+        context_value=RequestFactory().get("/"),
+    )
+
+    assert result.errors is None
+    assert result.data == {"parents": [{"branches": [{"name": "Bravo"}]}] * parents}
+    assert sent == [_check_nonzero_offset_guard] * (workers * parents)
 
 
 @pytest.mark.parametrize("argument", ["offset", "limit", "order_by"])

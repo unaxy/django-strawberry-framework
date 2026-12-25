@@ -207,7 +207,7 @@ def _post_sync(
 
 
 # ---------------------------------------------------------------------------
-# 1. Shipped fields introspection
+# Shipped fields introspection
 # ---------------------------------------------------------------------------
 
 
@@ -322,7 +322,7 @@ def test_shipped_branches_introspection_return_types() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2-4. Live filtering, visibility, ordering
+# Visibility and ordering
 # ---------------------------------------------------------------------------
 
 
@@ -417,7 +417,7 @@ def test_shipped_branches_order_by_alone() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5-7. Bounds and order precondition rejections
+# Bounds and the order precondition
 # ---------------------------------------------------------------------------
 
 
@@ -1123,7 +1123,7 @@ def test_holder_offset_accepts_a_conditional_order_over_a_column_alias_predicate
 
 
 class _ProjectLower(Lower):
-    """A subclass of an approved function whose ``as_sql`` emits something else entirely."""
+    """A subclass of a Django function whose ``as_sql`` emits something else entirely."""
 
     @override
     def as_sql(self, *_args: object, **_kwargs: object) -> _AsSqlType:
@@ -1351,9 +1351,8 @@ def test_shipped_branches_offset_accepts_extra_ordering_over_a_dormant_random_or
 
     An ``extra`` ordering wins outright over ``query.order_by``, so the ``"?"``
     left behind in the superseded collection never reaches SQL. Rejecting on it
-    would refuse a request the database answers in a stable order - the mirror
-    image of the acceptance defect, and reachable by an override that honours the
-    supplied order as readily as by one that does not.
+    would refuse a request the database answers in a stable order, whether or not
+    the override honours the supplied one.
     """
     _seed_three_branches()
 
@@ -1839,7 +1838,7 @@ def test_shipped_branches_limit_bounds_rejected() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8-10. Coercion and limit: 0 short-circuiting
+# Coercion and limit: 0 short-circuiting
 # ---------------------------------------------------------------------------
 
 
@@ -2000,7 +1999,7 @@ def test_shipped_branches_offset_with_limit_zero_precondition() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 11-13. Holder schemas: trusted, non-queryset, presliced
+# Holder schemas: trusted, non-queryset, presliced
 # ---------------------------------------------------------------------------
 
 
@@ -2273,7 +2272,7 @@ def test_holder_presliced_configuration_error_under_pass_through() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 14-16. Order precedence, aggregation distinct, error pairs
+# Order precedence, aggregation distinct, error pairs
 # ---------------------------------------------------------------------------
 
 
@@ -2288,9 +2287,9 @@ def test_shipped_branches_an_ordering_with_no_terms_does_not_satisfy_an_offset(
 ) -> None:
     """Two different spellings of "supplied but empty", each its own regression.
 
-    An empty list never reaches term normalization; a list whose only term is
-    all-null reaches it and comes back with nothing. One node could not say
-    which of the two stopped answering ``order_required``.
+    An empty list holds no term; a list whose only term is null holds one with no
+    direction. One node could not say which of the two stopped answering
+    ``order_required``.
     """
     payload = graphql_payload(
         f"{{ allLibraryBranchesViaListField(orderBy: {order_by}, offset: 1) {{ name }} }}",
@@ -2393,7 +2392,7 @@ def test_shipped_branches_a_presliced_source_is_named_before_the_ordering_runs()
 
 
 # ---------------------------------------------------------------------------
-# 17-20. Combined querysets, naming converters, model ordering
+# Combined querysets, OrderSet results, naming converters, model ordering, reference parity
 # ---------------------------------------------------------------------------
 
 
@@ -2403,10 +2402,10 @@ def test_holder_branches_serve_a_combined_source_and_result_as_their_primary_key
 ) -> None:
     """A union source and a union ``OrderSet`` result are windowed as the rows they select.
 
-    Under an active list argument the source seal rewrites the union as its
-    primary-key set before ``BranchType.get_queryset`` narrows it, and the
-    post-``OrderSet`` seal does the same to the override's return, so the
-    window is taken on a query Django can narrow and slice.
+    The source seal rewrites the union as its primary-key set before
+    ``BranchType.get_queryset`` narrows it, and the post-``OrderSet`` seal does
+    the same to the override's return, so the window is taken on a query Django
+    can narrow and slice.
     """
     library_models.Branch.objects.create(name="A", city="Boston")
     library_models.Branch.objects.create(name="B", city="Boston")
@@ -3419,9 +3418,8 @@ def test_branches_the_shipped_field_matches_the_legacy_reference(
     assert _PARITY_CAPTURE["current_marks"] == oracle["marks"]
 
 
-#: The two spellings that take the combined source's legacy policy path. Any
-#: other argument spelling rejects at the seal, which is a different claim and a
-#: different node.
+#: The two spellings of a request without arguments. Both are held to the reference;
+#: a non-null argument windows the same union and has its own node.
 _COMBINED_LEGACY_QUERIES = [
     "{ branches { name } }",
     "{ branches(offset: null, limit: null) { name } }",
@@ -3439,8 +3437,7 @@ def _combined_branch_oracle(
     with its envelope ordering, locations, path and extensions intact - plus its
     ``library_branch`` SQL, final marks, and visibility-hook count. A semantic
     projection would pass while the envelope drifted. The staff client bypasses
-    ``BranchType.get_queryset``'s ``exclude`` so the combined queryset is not
-    refused by Django before the seal.
+    ``BranchType.get_queryset``'s ``exclude``, so the hook adds no predicate.
     """
     library_models.Branch.objects.create(name="A", city="Boston")
     library_models.Branch.objects.create(name="B", city="Boston")
@@ -3516,10 +3513,9 @@ def test_holder_branches_an_argument_windows_the_combined_source_after_visibilit
 ) -> None:
     """Argument mode windows a union source as the rows it selects.
 
-    A union source under omitted / all-null arguments takes the legacy policy
-    path; a non-null argument takes the argument path, whose source seal serves
-    the union as its primary-key set, runs the visibility hook once over it and
-    windows the result.
+    The source seal serves the union as its primary-key set under every argument
+    shape. Here a non-null ``limit`` windows what the visibility hook, run once
+    over that set, returns.
     """
     create_users(1)
     client = _staff_client()
@@ -3540,7 +3536,7 @@ def test_holder_branches_an_argument_windows_the_combined_source_after_visibilit
 
 
 # ---------------------------------------------------------------------------
-# 21-25. Offset alone, aliases, nullability, subclass, context isolation
+# Offset alone, aliases, nullability, subclass
 # ---------------------------------------------------------------------------
 
 
@@ -3714,7 +3710,7 @@ def test_holder_orderset_override_returning_queryset_subclass(
 
 
 # ---------------------------------------------------------------------------
-# 26. Ordering never writes the consumer context
+# Ordering never writes the consumer context
 # ---------------------------------------------------------------------------
 
 _CONTEXT_CAPTURE: dict[str, object] = {}

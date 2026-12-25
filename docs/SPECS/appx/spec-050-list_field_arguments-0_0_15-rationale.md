@@ -202,7 +202,8 @@ Spec: [Decision 6][spec-050-d6].
   trust boundary (Decision 19). The two properties a client can be told about stay: the order
   comes from a visible source, and it is not random by Django's own spellings, which
   `django_strawberry_framework/optimizer/plans.py::has_random_term` already reads by compiling
-  the order.
+  the order. The one list the check keeps, the model's own columns, refuses nothing: a term it
+  does not know is compiled.
 - **`QuerySet.ordered` alone, dropping the visible-source rule:** Rejected because a resolver's
   or hook's private order, an empty `orderBy` over one, and `.none()` would all back a positive
   offset - the hidden-order case Decision 2 refuses - and `ordered` answers `True` for `"?"`.

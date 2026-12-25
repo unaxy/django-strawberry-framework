@@ -1674,6 +1674,44 @@ def _is_model_column(name: str, model: type[models.Model]) -> bool:
     return any(name in (field.name, field.attname) for field in model._meta.concrete_fields)
 
 
+def _order_term_name(entry: object) -> str | None:
+    """Return the name a string, an exact ``F`` or an exact ``OrderBy`` over one orders by."""
+    if isinstance(entry, str):
+        return entry.removeprefix("-")
+    if type(entry) is OrderBy:
+        entry = entry.expression
+    if type(entry) is not F:
+        return None
+    # django-stubs does not declare ``F.name``, so it is read and proven a string.
+    name: object = getattr(entry, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def orders_by_own_columns(
+    queryset: models.QuerySet[_ModelT, _RowT],
+    order_by: Iterable[str | Combinable] | None = None,
+) -> bool:
+    """Return whether every order term names a column of the queryset's own model.
+
+    ``order_by`` of ``None`` reads the collection Django compiles (``selected_order``). A
+    column is named by its ``attname`` or ``pk``: a relation's own name is not one, since the
+    compiler expands it into the related ``Meta.ordering``. The compiler reads an annotation
+    before a field, so a name one holds is not a column either. It reads an ``extra`` select
+    first too, but that is raw SQL, which ``optimizer/plans.py::has_random_term`` does not
+    inspect. A subclass of ``str``, ``F`` or ``OrderBy`` can resolve into anything, so it is
+    not read by its name.
+    """
+    query = queryset.query
+    terms = selected_order(query, queryset.model)[1] if order_by is None else order_by
+    fields = queryset.model._meta.concrete_fields
+    return all(
+        type(term) in (str, F, OrderBy)
+        and (name := _order_term_name(term)) not in query.annotations
+        and (name == "pk" or any(name == field.attname for field in fields))
+        for term in terms
+    )
+
+
 def _is_carried_order_term(entry: object, model: type[models.Model]) -> bool:
     """Return whether a combinator's outer ``order_by`` ``entry`` orders by a ``model`` column.
 
@@ -1685,15 +1723,8 @@ def _is_carried_order_term(entry: object, model: type[models.Model]) -> bool:
     whose value the rewritten single-table query has no column for or would
     multiply rows to reach.
     """
-    if isinstance(entry, str):
-        return _is_model_column(entry.removeprefix("-"), model)
-    if type(entry) is OrderBy:
-        entry = entry.expression
-    if type(entry) is not F:
-        return False
-    # django-stubs does not declare ``F.name``, so it is read and proven a string.
-    name: object = getattr(entry, "name", None)
-    return isinstance(name, str) and _is_model_column(name, model)
+    name = _order_term_name(entry)
+    return name is not None and _is_model_column(name, model)
 
 
 def _rewrite_order_term(entry: str | Combinable, model: type[models.Model]) -> str | Combinable:

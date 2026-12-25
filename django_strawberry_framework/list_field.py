@@ -50,6 +50,7 @@ from .utils.querysets import (
     is_async_only_iterable,
     is_manager,
     manager_queryset_async,
+    orders_by_own_columns,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
@@ -255,10 +256,11 @@ class ListArgumentError(_PickledByArguments, GraphQLError, DjangoStrawberryFrame
         super().__init__(msg, extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail))
 
 
-# ``slots=True`` is deliberately absent: combined with ``frozen=True`` the
-# dataclass-generated ``__setattr__`` closes over the pre-slots class, so an
-# undeclared attribute raises ``TypeError`` from ``super()`` instead of the
-# ``FrozenInstanceError`` every other write path raises.
+# ``slots=True`` is deliberately absent: combined with ``frozen=True`` on Python
+# 3.10 to 3.12 and early 3.13 / 3.14 patch releases, the dataclass-generated
+# ``__setattr__`` closes over the pre-slots class, so an undeclared attribute
+# raises ``TypeError`` from ``super()`` instead of the ``FrozenInstanceError``
+# every other write path raises.
 @dataclass(frozen=True)
 class _ListArguments:
     offset: int | None
@@ -314,7 +316,7 @@ def _normalize_list_arguments(
     coercion always supplies one, so the exactness costs a wire request nothing;
     what it closes is the direct call the spec also promises to keep typed. An
     ``int`` SUBCLASS would otherwise reach the range comparisons and the error
-    rendering below, running its ``__lt__`` / ``__gt__`` / ``__format__`` inside
+    wording, running its ``__lt__`` / ``__gt__`` / ``__repr__`` inside
     the argument boundary and replacing the typed rejection with whatever that
     consumer hook raised. Everything that is not exactly an ``int`` -- ``bool``
     included, which is a subclass -- takes the ``non_integer`` arm and renders
@@ -433,8 +435,9 @@ async def _handle_non_queryset_rejections_async(
     *,
     orderset_class: type[OrderSet] | None = None,
 ) -> None:
-    """Reject a non-queryset source, closing an async-only one before the rejection raises.
+    """Raise what a non-queryset source's arguments owe, closing an async-only one first.
 
+    Only a supplied ``orderBy`` or a positive ``offset`` is refused; otherwise this returns.
     spec-050 Decision 8 promises a rejected async-only source is never advanced and is
     closed when possible.
     """
@@ -466,8 +469,7 @@ def _check_nonzero_offset_guard(
     orders nothing, while a request with no active input and no effective model
     ordering is refused whether its queryset is empty or not.
 
-    The order Django will compile, read by compiling the queryset's ordering in
-    the slot it stands in, must also draw none of its terms at random
+    The order Django will compile must also draw none of its terms at random
     (``optimizer/plans.py::has_random_term``): ``"?"`` or ``Random()``, alone or
     mixed with other terms, behind an alias, under a composition, in a predicate
     or through a relation's ``Meta.ordering``, is a new permutation on each of the
@@ -562,13 +564,17 @@ async def _execute_queryset_pipeline_async(
         )
 
     if args_record.offset:
-        # Django can open a cursor to check backend features while compiling the order.
-        await sync_to_async(_check_nonzero_offset_guard)(
+        guard_arguments = (
             queryset,
             args_record,
             orderset_class,
             info,
         )
+        if orders_by_own_columns(queryset):
+            _check_nonzero_offset_guard(*guard_arguments)
+        else:
+            # Django can open a cursor to check backend features while compiling the order.
+            await sync_to_async(_check_nonzero_offset_guard)(*guard_arguments)
 
     return _windowed_rows(
         queryset,
@@ -680,13 +686,13 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     #
     # That commitment is per-RESOLVER, not per-request, so the sync wrapper is
     # the one that runs when a sync consumer resolver is executed under the
-    # asynchronous executor - and on that path it returns a value graphql-core
-    # completes asynchronously rather than a finished list: a ``QuerySet`` or
-    # ``Manager`` return is handed to the ``async def`` wrapper's own tail,
-    # ``_resolve_source_async``, whose coroutine coerces a ``Manager`` in a
-    # worker before ``_execute_queryset_pipeline_async`` runs, and the
-    # async-only-iterable branch returns ``_resolve_async_iterable``'s
-    # coroutine, which the field executor awaits.
+    # asynchronous executor - and on that path three returns yield a coroutine
+    # rather than a finished list: a ``QuerySet`` or ``Manager`` return is handed
+    # to the ``async def`` wrapper's own tail, ``_resolve_source_async``, whose
+    # coroutine coerces a ``Manager`` in a worker before
+    # ``_execute_queryset_pipeline_async`` runs, and the async-only-iterable
+    # branch returns ``_resolve_async_iterable``'s coroutine, which the field
+    # executor awaits.
     # Neither is a slip. The alternative is running the ordering sidecar's
     # permission checks, ORM iteration or an async generator from a sync frame
     # on the event-loop thread, which is what the async pipeline exists to
