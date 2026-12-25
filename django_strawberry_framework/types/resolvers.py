@@ -776,12 +776,17 @@ def _make_relation_resolver(
         )
         planned = planned_resolver_keys(context)
         # The execution frame or subscription resolver scope supplies the mode
-        # without another stash dispatch. ``None`` plus an absent plan means nothing
-        # armed the guard and there is no plan to compare against, so the
-        # resolver-key walk is skipped. A real value threads into ``_check_n1``
-        # below, which then re-reads nothing.
+        # without another stash dispatch. Only when no scope is live does the
+        # context stash answer - the direct-caller channel ``_check_n1`` reads,
+        # so the fast path must not skip a mode that channel armed. ``None``
+        # plus an absent plan means nothing armed the guard and there is no
+        # plan to compare against, so the resolver-key walk is skipped. The
+        # resolved mode threads into ``_check_n1`` below, which then re-reads
+        # nothing.
         live_strictness = active_strictness()
-        if not elisions and planned is None and live_strictness in (None, "off"):
+        if live_strictness is None:
+            live_strictness = stashed_strictness(context)
+        if not elisions and planned is None and live_strictness == "off":
             return read_single(root, info, field_name, None)
         key = resolver_key(parent_type, field_name, runtime_path_from_info(info))
         elision_unsafe = False

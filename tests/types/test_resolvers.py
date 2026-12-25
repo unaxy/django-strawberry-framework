@@ -624,6 +624,47 @@ def test_forward_resolver_contains_unsaved_instance_does_not_exist() -> None:
     assert resolver(root, fake_info) is None
 
 
+@pytest.mark.django_db
+def test_forward_resolver_stash_strictness_arms_without_a_planned_set(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The forward fast path reads the stash channel ``_check_n1`` reads.
+
+    Outside a managed operation no execution frame is live, so the
+    ``DST_OPTIMIZER_STRICTNESS`` context stash is the mode in force. With no
+    planned set and no elisions stashed, a ``"raise"`` stash must still trip
+    on the unplanned lazy load (and ``"warn"`` must log it), exactly as the
+    reverse OneToOne resolver - which always calls ``_check_n1`` - does. A
+    relation already in ``fields_cache`` stays silent under ``"raise"``.
+    """
+    services.seed_data(1)
+    resolver = _forward_category_resolver(_parent_type(Item))
+    category = Category.objects.first()
+    assert category is not None
+    item = Item.objects.order_by("pk").first()
+    assert item is not None
+
+    def stash_info(strictness: str) -> Info[object, object]:
+        return make_info(
+            context={DST_OPTIMIZER_STRICTNESS: strictness},
+            field_name="category",
+            path=response_path("allItems", 0, "category"),
+        )
+
+    with pytest.raises(OptimizerError, match="Unplanned N\\+1: category"):
+        resolver(Item.objects.get(pk=item.pk), stash_info("raise"))
+
+    caplog.set_level("WARNING", logger="django_strawberry_framework")
+    warned = resolver(Item.objects.get(pk=item.pk), stash_info("warn"))
+    assert isinstance(warned, Category)
+    assert warned.pk == item.category_id
+    assert any("Potential N+1 on category" in record.message for record in caplog.records)
+
+    loaded = Item.objects.get(pk=item.pk)
+    loaded.category = category
+    assert resolver(loaded, stash_info("raise")) is category
+
+
 @pytest.mark.asyncio
 async def test_forward_resolver_async_contains_unsaved_instance_does_not_exist() -> None:
     """Async parity of the unsaved-instance containment (fast path).
