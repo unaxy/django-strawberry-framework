@@ -995,6 +995,27 @@ def _overflow_failing(
     return _to_internal_value
 
 
+def _runtime_field(serializer: DRFSerializer, spec: InputFieldSpec) -> DRFField:
+    """Return the runtime field ``spec`` names on ``serializer``, refusing its absence.
+
+    The recorded map is trusted to describe the runtime serializer's own fields
+    (``get_serializer_for_schema()``); a runtime ``get_fields()`` that drops a
+    recorded field for some requests (the context-reading shape the schema hook
+    exists for) would otherwise fail the scope lookup with a raw ``KeyError``
+    before validation. Like the wrong-model and no-queryset refusals beside it,
+    the divergence is a ``ConfigurationError`` naming the remedy, with nothing
+    written.
+    """
+    field = bound_fields(serializer).get(spec.target_name)
+    if field is None:
+        raise ConfigurationError(
+            f"SerializerMutation: field {spec.target_name!r} is recorded in the schema field "
+            f"map but {type(serializer).__name__} has no such field at runtime; align the "
+            "runtime serializer's fields with get_serializer_for_schema().",
+        )
+    return field
+
+
 def _scope_specs_over_serializer(
     specs: Iterable[InputFieldSpec],
     serializer: DRFSerializer,
@@ -1025,18 +1046,32 @@ def _scope_specs_over_serializer(
 
     A nested field recurses into the runtime nested serializer's own fields with the nested
     reverse map, so every depth gets the same pin + visibility + lock discipline.
+
+    A recorded field the runtime serializer does not carry - or carries as a
+    non-serializer where a nested serializer is recorded - refuses as a
+    ``ConfigurationError`` through ``_runtime_field``, like the wrong-model refusal below.
     """
     pipeline = require_write_pipeline()
     for spec in specs:
         if spec.kind in (NESTED_SINGLE, NESTED_MULTI):
-            child_serializer, _many = nested_serializer_child(
-                bound_fields(serializer)[spec.target_name],
-            )
+            nested_field = _runtime_field(serializer, spec)
+            if not isinstance(
+                nested_field,
+                (serializers.Serializer, serializers.ListSerializer),
+            ):
+                raise ConfigurationError(
+                    f"SerializerMutation: field {spec.target_name!r} is recorded as a nested "
+                    f"serializer in the schema field map but is "
+                    f"{introspection.kind(nested_field)} on {type(serializer).__name__} at "
+                    "runtime; align the runtime serializer's fields with "
+                    "get_serializer_for_schema().",
+                )
+            child_serializer, _many = nested_serializer_child(nested_field)
             _scope_specs_over_serializer(_nested_specs_of(spec), child_serializer, info)
             continue
         if spec.kind not in (RELATION_SINGLE, RELATION_MULTI):
             continue
-        field = bound_fields(serializer)[spec.target_name]
+        field = _runtime_field(serializer, spec)
         # A relation spec records a PrimaryKeyRelatedField, or a ManyRelatedField over one,
         # and ``get_serializer_for_schema()`` describes the runtime serializer's own fields.
         relation = cast(

@@ -1296,3 +1296,56 @@ def test_a_many_to_many_id_spelled_another_way_links_the_row_its_value_names(
 
     assert payload == {"data": {"write": {"result": {"name": "owner"}, "errors": []}}}
     assert linked == [("owner", stored)]
+
+
+@pytest.mark.django_db
+def test_serializer_relation_field_dropped_at_runtime_refuses_loudly_over_http() -> None:
+    """A relation the runtime serializer dropped refuses as a configuration error, nothing written.
+
+    ``get_fields()`` reading ``self.context`` drops ``category`` once the framework sets the
+    request context the schema-time discovery never sees, so the schema map still records
+    it. Scoping has no runtime field to pin and refuses before validation; with the drop
+    disabled the same create links its category.
+    """
+    seed_data(0)
+    (category,) = categories_from_seed(("Dropping category", False))
+
+    class DroppingCategorySerializer(ModelSerializerBase[product_models.Item]):
+        drop_category = [True]
+
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "category")
+
+        @override
+        def get_fields(self) -> dict[str, DRFField]:
+            fields: dict[str, DRFField] = base_fields(super())
+            if type(self).drop_category[0] and self.context.get("request") is not None:
+                fields.pop("category", None)
+            return fields
+
+    schema, category_type, _item_type = _schema(DroppingCategorySerializer, expose_errors=True)
+    document = _document(schema)
+    variables: JSONObject = {
+        "d": {
+            "name": "Dropped item",
+            "categoryId": global_id_for(category_type, category.pk, schema=schema),
+        },
+    }
+    refused = _post(schema, document, variables)
+    (error,) = json_list(refused, "errors")
+    message = json_str(error, "message")
+    assert "has no such field at runtime" in message
+    assert "get_serializer_for_schema()" in message
+    assert list(product_models.Item.objects.values_list("name", flat=True)) == []
+
+    DroppingCategorySerializer.drop_category[0] = False
+    written = _post(schema, document, variables)
+    assert written == {
+        "data": {
+            "write": {"node": {"name": "Dropped item"}, "errors": []},
+        },
+    }
+    assert list(product_models.Item.objects.values_list("name", "category_id")) == [
+        ("Dropped item", category.pk),
+    ]

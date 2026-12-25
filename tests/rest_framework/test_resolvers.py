@@ -129,6 +129,7 @@ from django_strawberry_framework.rest_framework.inputs import (
 )
 from django_strawberry_framework.rest_framework.serializer_converter import (
     NESTED_MULTI,
+    NESTED_SINGLE,
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.types import relay as relay_module
@@ -1554,6 +1555,129 @@ def test_runtime_relation_over_another_model_is_refused_before_any_write() -> No
             specs=mutation_cls._input_field_specs,
         )
     assert product_models.Item.objects.count() == items_before
+
+
+def test_relation_scope_refuses_a_recorded_field_the_runtime_serializer_lacks() -> None:
+    """A recorded relation field the runtime serializer dropped is refused, never a raw KeyError.
+
+    A context-reading ``get_fields()`` (the shape ``get_serializer_for_schema()`` exists for)
+    may omit a recorded relation for some requests; scoping then has no runtime field to pin,
+    so the write refuses as a ``ConfigurationError`` naming the remedy, like the wrong-model
+    and no-queryset refusals beside it.
+    """
+
+    class NameOnlySer(serializers.Serializer[object]):
+        name = serializers.CharField()
+
+    fake = type(
+        "MissingFieldMut",
+        (),
+        {
+            "_injected_field_specs": [],
+            "_input_field_specs": [
+                InputFieldSpec(
+                    input_attr="branch",
+                    graphql_name="branch",
+                    target_name="branch",
+                    kind=RELATION_SINGLE,
+                    related_model=library_models.Branch,
+                ),
+            ],
+        },
+    )
+    with (
+        pytest.raises(
+            ConfigurationError,
+            match=r"'branch' is recorded in the schema field map but \w+ has no such field "
+            r"at runtime; align the runtime serializer's fields with get_serializer_for_schema\(\)",
+        ),
+        write_pipeline("default", lock=False),
+    ):
+        serializer_resolvers._scope_relation_querysets_to_visibility(
+            _as_serializer_mutation(fake),
+            NameOnlySer(),
+            info=unread_info(),
+        )
+
+
+def test_relation_scope_refuses_a_recorded_nested_field_the_runtime_serializer_lacks() -> None:
+    """The refusal reaches every depth: a nested serializer lacking its recorded relation refuses."""
+
+    class InnerOnlySer(serializers.Serializer[object]):
+        name = serializers.CharField()
+
+    class OuterSer(serializers.Serializer[object]):
+        child = InnerOnlySer()
+
+    nested_spec = InputFieldSpec(
+        input_attr="child",
+        graphql_name="child",
+        target_name="child",
+        kind=NESTED_SINGLE,
+        nested_specs=(
+            InputFieldSpec(
+                input_attr="branch",
+                graphql_name="branch",
+                target_name="branch",
+                kind=RELATION_SINGLE,
+                related_model=library_models.Branch,
+            ),
+        ),
+    )
+    fake = type(
+        "MissingNestedMut",
+        (),
+        {"_injected_field_specs": [], "_input_field_specs": [nested_spec]},
+    )
+    with (
+        pytest.raises(ConfigurationError, match=r"'branch' is recorded in the schema field map"),
+        write_pipeline("default", lock=False),
+    ):
+        serializer_resolvers._scope_relation_querysets_to_visibility(
+            _as_serializer_mutation(fake),
+            OuterSer(),
+            info=unread_info(),
+        )
+
+
+def test_relation_scope_refuses_a_nested_field_recorded_as_serializer_but_typed_scalar() -> None:
+    """A nested spec over a runtime scalar field refuses instead of recursing into it."""
+
+    class OuterCharSer(serializers.Serializer[object]):
+        child = serializers.CharField()
+
+    nested_spec = InputFieldSpec(
+        input_attr="child",
+        graphql_name="child",
+        target_name="child",
+        kind=NESTED_SINGLE,
+        nested_specs=(
+            InputFieldSpec(
+                input_attr="branch",
+                graphql_name="branch",
+                target_name="branch",
+                kind=RELATION_SINGLE,
+                related_model=library_models.Branch,
+            ),
+        ),
+    )
+    fake = type(
+        "WrongNestedMut",
+        (),
+        {"_injected_field_specs": [], "_input_field_specs": [nested_spec]},
+    )
+    with (
+        pytest.raises(
+            ConfigurationError,
+            match=r"'child' is recorded as a nested serializer in the schema field map",
+        ),
+        write_pipeline("default", lock=False),
+    ):
+        serializer_resolvers._scope_relation_querysets_to_visibility(
+            _as_serializer_mutation(fake),
+            OuterCharSer(),
+            info=unread_info(),
+        )
 
 
 def test_relation_queryset_scope_locks_when_pipeline_locks() -> None:
