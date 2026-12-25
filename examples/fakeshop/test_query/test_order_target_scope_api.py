@@ -15,7 +15,8 @@ continuing the hop down the parent links. A flat term naming a declared relation
 spelling those parent links out, fires the gates its nested twin fires; where the target is a
 multi-table child, a term naming the relation fires the gate of every name the child holds its
 key under. A term naming the related key by its column (``shelf_id``) or as ``pk`` fires the
-key's own gate.
+key's own gate, and one naming a relation whose target is keyed by another relation fires the
+gates of the key that relation holds.
 """
 
 import pytest
@@ -871,3 +872,75 @@ def test_a_term_spelling_the_key_another_way_orders_by_it(term: str) -> None:
         f"{{ books(orderBy: [{{ {term} }}]) {{ title }} }}",
     )
     assert payload == {"data": {"books": [{"title": "early"}, {"title": "late"}]}}
+
+
+def _gated_key_chain_schema(gated: str) -> DjangoSchema:
+    """Serve annotations ordered by a profile, itself keyed by the patron denying ``gated``."""
+
+    class PatronOrder(OrderSet):
+        class Meta:
+            model = models.Patron
+            fields = ["id", "name"]
+
+    setattr(PatronOrder, f"check_{gated}_permission", _denied)
+
+    class ProfileOrder(OrderSet):
+        owner = RelatedOrder(PatronOrder, field_name="patron")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = ["postal_code"]
+
+    class AnnotationOrder(OrderSet):
+        page = RelatedOrder(ProfileOrder, field_name="profile")
+
+        class Meta:
+            model = models.Annotation
+            fields = ["profile", "profile__pk"]
+
+    class KeyedAnnotation(DjangoType):
+        class Meta:
+            model = models.Annotation
+            fields = ("body",)
+            orderset_class = AnnotationOrder
+
+    @strawberry.type
+    class Query:
+        annotations: list[KeyedAnnotation] = DjangoListField(KeyedAnnotation)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+_KEY_CHAIN_TERMS = ("profile: ASC", "profilePk: ASC", "page: { owner: { id: ASC } }")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("term", _KEY_CHAIN_TERMS)
+def test_a_term_naming_a_key_that_is_a_relation_fires_the_gate_behind_it(term: str) -> None:
+    """A profile's key is ``Patron.id``, so the patron set's ``check_id_permission`` denies each term."""
+    payload = _post(
+        _gated_key_chain_schema("id"),
+        f"{{ annotations(orderBy: [{{ {term} }}]) {{ body }} }}",
+    )
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Ordering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("term", _KEY_CHAIN_TERMS)
+def test_a_term_naming_a_key_that_is_a_relation_orders_by_it(term: str) -> None:
+    """A gate on the patron's ``name`` does not name the key, so each spelling orders by it."""
+    first, second = (
+        models.PatronProfile.objects.create(patron=models.Patron.objects.create(name=name))
+        for name in ("Ada", "Bo")
+    )
+    for profile, body in ((second, "late"), (first, "early")):
+        _ = models.Annotation.objects.create(profile=profile, body=body)
+    payload = _post(
+        _gated_key_chain_schema("name"),
+        f"{{ annotations(orderBy: [{{ {term} }}]) {{ body }} }}",
+    )
+    assert payload == {"data": {"annotations": [{"body": "early"}, {"body": "late"}]}}

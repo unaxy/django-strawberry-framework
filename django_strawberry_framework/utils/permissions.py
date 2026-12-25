@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from io import BytesIO
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Literal, TypeAlias, overload
+from typing import TYPE_CHECKING, Literal, TypeAlias, TypeGuard, overload
 
 from django.apps import apps
 from django.core.handlers.asgi import ASGIRequest
@@ -752,6 +752,7 @@ def alias_relation_path(alias: str, aliases: Mapping[str, str]) -> str:
 def relation_path_gates(
     owning_cls: type[ActiveInputPermissionMixin],
     source_path: str,
+    _keyed: tuple[type[object], ...] = (),
 ) -> tuple[tuple[type[object], str], ...]:
     """Return the ``(set class, gate path)`` pairs the nested twin of a flat ``source_path`` fires.
 
@@ -771,7 +772,9 @@ def relation_path_gates(
     multi-table-inheritance child). A set past the first is asked the path left on it
     as written and by each field's own name (``_named_gates``): ``shelf__pk`` fires
     ``pk`` and ``id`` on the shelf set, ``shelf__branch_id`` its ``branch_id`` gate and
-    its ``branch`` branch's. A path whose
+    its ``branch`` branch's. A key that is itself a relation (a one-to-one key) goes on
+    through the target set's branch on it, once per set (``_keyed``), as
+    ``profile: {patron: {id: ...}}`` does for ``profile``. A path whose
     first relation segment no declaration claims names no gate here and no
     target set is guessed: the owner's own gate stays the authorization point.
     """
@@ -784,12 +787,21 @@ def relation_path_gates(
     target = hops[-1].target if hops else None
     if target is not None:
         model = _set_model(target)
+        names = row_key_names(model) if is_model_class(model) else ()
         if remainder:
             path = LOOKUP_SEP.join(remainder)
-            gates.extend(((target, path), *_named_gates(target, path)))
-        elif is_model_class(model):
-            gates.extend((target, name) for name in row_key_names(model))
+            gates.append((target, path))
+            names = tuple(name for _, name in _named_gates(target, path))
+        gates.extend((target, name) for name in names)
+        if target not in _keyed and _is_gated_set(target):
+            for name in names:
+                gates.extend(relation_path_gates(target, name, (*_keyed, target)))
     return tuple(gates)
+
+
+def _is_gated_set(set_cls: type[object]) -> TypeGuard[type[ActiveInputPermissionMixin]]:
+    """Return whether ``set_cls`` holds its family's permission facade, as every real set does."""
+    return introspection.mro_attr(set_cls, "_permission", None) is not None
 
 
 def _named_gates(set_cls: type[object], path: str) -> tuple[tuple[type[object], str], ...]:

@@ -12,7 +12,16 @@ from typing import NoReturn
 
 import pytest
 import pytest_django
-from apps.library.models import Book, Branch, RepairTicket, SelfServeDesk, Shelf
+from apps.library.models import (
+    Annotation,
+    Book,
+    Branch,
+    Patron,
+    PatronProfile,
+    RepairTicket,
+    SelfServeDesk,
+    Shelf,
+)
 from apps.products.models import Category, Entry, Item, Property
 from django.contrib.auth import get_user_model
 from django.db.models import Model
@@ -971,11 +980,13 @@ def test_flat_path_gates_reads_a_column_and_pk_as_the_field_they_name(
 ) -> None:
     """``shelf_id`` walks the branch on ``shelf`` and ``pk`` fires ``id``, beside the names as written."""
 
-    class BranchSet:
+    class BranchSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
         related_filters: dict[str, object] = {}
         _meta = SimpleNamespace(model=Branch)
 
-    class ShelfSet:
+    class ShelfSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
         related_filters: dict[str, object] = {
             "home": _Rel("branch", BranchSet, target_attr="filterset"),
         }
@@ -992,6 +1003,54 @@ def test_flat_path_gates_reads_a_column_and_pk_as_the_field_they_name(
         f"{owner.__name__.removesuffix('Set')}.{gate}"
         for owner, gate in flat_path_gates(BookSet, path)
     ] == expected
+
+
+def test_relation_path_gates_follows_a_key_that_is_a_relation() -> None:
+    """``profile`` holds ``Patron.id``, so it fires the patron set's key gate behind the profile's."""
+
+    class PatronSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
+        related_filters: dict[str, object] = {}
+        _meta = SimpleNamespace(model=Patron)
+
+    class ProfileSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
+        related_filters: dict[str, object] = {
+            "owner": _Rel("patron", PatronSet, target_attr="filterset"),
+        }
+        _meta = SimpleNamespace(model=PatronProfile)
+
+    class AnnotationSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
+        related_filters: dict[str, object] = {
+            "page": _Rel("profile", ProfileSet, target_attr="filterset"),
+        }
+        _meta = SimpleNamespace(model=Annotation)
+
+    assert relation_path_gates(AnnotationSet, "profile") == (
+        (AnnotationSet, "page"),
+        (ProfileSet, "patron"),
+        (ProfileSet, "owner"),
+        (PatronSet, "id"),
+    )
+
+
+def test_relation_path_gates_reads_a_set_its_own_key_leads_back_to_once() -> None:
+    """A parent-link branch onto the set declaring it ends the key walk instead of recursing."""
+
+    class KioskSet(ActiveInputPermissionMixin):
+        _permission = _FILTER_PERMISSION
+        related_filters: dict[str, object] = {}
+        _meta = SimpleNamespace(model=SelfServeDesk)
+
+    KioskSet.related_filters["again"] = _Rel("lendingdesk_ptr", KioskSet, target_attr="filterset")
+    keys = [(KioskSet, name) for name in ("id", "venue_ptr", "lendingdesk_ptr")]
+    assert relation_path_gates(KioskSet, "lendingdesk_ptr") == (
+        (KioskSet, "again"),
+        *keys,
+        (KioskSet, "again"),
+        *keys,
+    )
 
 
 def test_flat_relation_path_gates_dedupes_against_the_nested_twin() -> None:

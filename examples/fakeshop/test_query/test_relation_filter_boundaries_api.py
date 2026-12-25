@@ -10,7 +10,8 @@ relation, answers for its hops' target types alone. Shipped filters do not
 declare these ancestor/descendant target-set mismatches or the forward
 nonnullable Shelf admission boundary. A flat key into a multi-table child fires the gate of
 every name that child holds its key under, as the nested key filter does. A key named by its
-column (``shelf_id``) or as ``pk`` walks the declared branch: its gates and its queryset.
+column (``shelf_id``) or as ``pk`` walks the declared branch: its gates and its queryset. A key
+whose target is keyed by another relation fires the gates of the key that relation holds.
 """
 
 from collections.abc import Sequence
@@ -948,3 +949,94 @@ def test_a_key_spelled_another_way_reads_the_branch_rows(where: str) -> None:
         {"data": {"books": {"edges": [{"node": {"title": "open"}}]}}},
         {"data": {"books": {"edges": []}}},
     ]
+
+
+def _gated_key_chain_schema(gated: str) -> DjangoSchema:
+    """Serve annotations filtered by a profile, itself keyed by the patron denying ``gated``."""
+
+    class PatronFilter(FilterSet):
+        class Meta:
+            model = models.Patron
+            fields = {"id": ["exact"], "name": ["exact"]}
+
+    setattr(PatronFilter, f"check_{gated}_permission", _denied)
+
+    class ProfileFilter(FilterSet):
+        owner = RelatedFilter(PatronFilter, field_name="patron")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = {"postal_code": ["exact"]}
+
+    class AnnotationFilter(FilterSet):
+        page = RelatedFilter(ProfileFilter, field_name="profile")
+
+        class Meta:
+            model = models.Annotation
+            fields = {"profile": ["exact"]}
+
+    class PatronTarget(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("name",)
+
+    class ProfileTarget(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code",)
+
+    class KeyedAnnotation(DjangoType):
+        class Meta:
+            model = models.Annotation
+            fields = ("body",)
+            filterset_class = AnnotationFilter
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        annotations: DjangoConnection[KeyedAnnotation] = DjangoConnectionField(KeyedAnnotation)
+
+    return _schema(Query, (PatronTarget, ProfileTarget))
+
+
+def _post_annotations(schema: DjangoSchema, where: str) -> JSONObject:
+    with _MOUNT.serving(schema):
+        return graphql_payload(
+            f"{{ annotations(filter: {{ {where} }}) {{ edges {{ node {{ body }} }} }} }}",
+            url="/graphql-mti-queryset-boundaries/",
+        )
+
+
+_KEY_CHAIN_SPELLINGS = pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param("profile: {{ exact: {key} }}", id="flat"),
+        pytest.param("page: {{ owner: {{ id: {{ exact: {key} }} }} }}", id="nested"),
+    ],
+)
+
+
+@pytest.mark.django_db
+@_KEY_CHAIN_SPELLINGS
+def test_a_key_that_is_a_relation_fires_the_gate_behind_it(where: str) -> None:
+    """A profile's key is ``Patron.id``, so the patron set's ``check_id_permission`` denies it."""
+    payload = _post_annotations(_gated_key_chain_schema("id"), where.format(key=1))
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Filtering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+@_KEY_CHAIN_SPELLINGS
+def test_a_key_that_is_a_relation_filters_beside_a_gate_on_another_column(where: str) -> None:
+    """A gate on the patron's ``name`` does not name the key, so each spelling filters by it."""
+    patrons = [models.Patron.objects.create(name=name) for name in ("Ada", "Bo")]
+    for patron in patrons:
+        profile = models.PatronProfile.objects.create(patron=patron)
+        _ = models.Annotation.objects.create(profile=profile, body=patron.name)
+    payload = _post_annotations(
+        _gated_key_chain_schema("name"),
+        where.format(key=patrons[0].pk),
+    )
+    assert payload == {"data": {"annotations": {"edges": [{"node": {"body": "Ada"}}]}}}
