@@ -405,6 +405,22 @@ def test_resolution_failure_still_escapes_when_the_policy_is_disabled() -> None:
         schema.execute_sync("{ hello }")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry_point", ["execute", "stream"])
+async def test_resolution_failure_still_escapes_async_when_the_policy_is_disabled(
+    entry_point: str,
+) -> None:
+    """The opt-out holds on both async entry points; ``stream`` raises before any frame."""
+    schema = DjangoSchema(
+        query=DummyQuery,
+        extensions=[_RaisingResolutionFactory()],
+        error_policy={"enabled": False},
+    )
+    run = schema.execute if entry_point == "execute" else schema.stream
+    with pytest.raises(RuntimeError, match="resolution-secret"):
+        _ = await run("{ hello }")
+
+
 def test_a_deliberate_graphql_error_from_resolution_still_escapes() -> None:
     """A ``GraphQLError`` is written for the client and travels unchanged."""
 

@@ -648,8 +648,6 @@ class DjangoSchema(strawberry.Schema):
         """
         try:
             resolved = super().get_extensions(sync=sync)
-        except asyncio.CancelledError:
-            raise
         except Exception as error:
             raise _ResolutionError(error) from error
         return [

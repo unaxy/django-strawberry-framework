@@ -514,6 +514,25 @@ def test_a_pipeline_leaf_through_a_forward_placeholder_refuses_when_supplied(
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("transport", "universe_reads"), _REFUSED_UNIVERSE_READS)
+def test_a_nested_input_through_a_forward_placeholder_refuses(
+    record_compiled_sql: RecordCompiledSql,
+    transport: str,
+    universe_reads: set[int],
+) -> None:
+    """A nested input a consumer passes for the unresolved branch is refused, not read past."""
+    _world()
+    filterset = _forward_placeholder()
+    schema = _holder(filterset, model=models.Book, label="title", transport=transport)
+    sql = record_compiled_sql()
+    payload = _post(schema, {"shelf": {"code": "match"}}, label="title", transport=transport)
+    _refused(payload, _message(filterset, "shelf"))
+    filtered, universe = _book_statements(sql)
+    assert filtered == [], sql
+    assert len(universe) in universe_reads, sql
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "leaf",
     [

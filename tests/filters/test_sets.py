@@ -8760,6 +8760,53 @@ def test_a_flat_copy_of_a_nested_array_in_over_a_child_annotation_holds_the_colu
     assert form.errors.get_json_data() == {"shelf__grid_among": errors}
 
 
+def test_a_flat_copy_of_an_in_over_a_two_column_alias_hands_its_members_on() -> None:
+    """Members compared on a child type's alias of a two-column relation stay as they were sent.
+
+    No one column holds such a value, so none cleans it
+    (``filters/sets.py::FilterSet._install_source_comparison``).
+    """
+
+    class PairChildFilter(FilterSet):
+        owners = ListFilter(field_name="owner_alias", lookup_expr="in")
+
+        class Meta:
+            model = _link_models.LnkPairChild
+            fields = []
+
+    class PairParentFilter(FilterSet):
+        pairs = RelatedFilter(PairChildFilter, field_name="pair_children")
+
+        class Meta:
+            model = _link_models.LnkParent
+            fields = []
+
+    class PairChildType(DjangoType):
+        class Meta:
+            model = _link_models.LnkPairChild
+            fields = ("id",)
+            filterset_class = PairChildFilter
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[_link_models.LnkPairChild],
+            info: object,
+        ) -> QuerySet[_link_models.LnkPairChild]:
+            return queryset.alias(owner_alias=django_models.FilteredRelation("parent"))
+
+    assert registry.get(_link_models.LnkPairChild) is PairChildType
+    finalize_django_types()
+    form = PairParentFilter(
+        data={"pairs__owners": ["1", "north"]},
+        queryset=_link_models.LnkParent.objects.all(),
+    ).form
+    assert form.is_valid(), form.errors
+    cleaned = require(read_attr(form, "cleaned_data"), is_dict)["pairs__owners"]
+    assert cleaned == ["1", "north"]
+
+
 @pytest.mark.parametrize(
     ("value", "errors"),
     [
