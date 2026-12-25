@@ -276,6 +276,12 @@ request, so a mutation is refused even if an update that adds no link would
 work. Any other refusal of a working write is a defect, except the two that end
 this Decision.
 
+Django could answer instead, by building a bare through row and preparing each
+column's `pre_save` value for the database. That would run the project's column
+defaults and any custom `pre_save` while the schema loads, when a query in
+either can fail (before migrations have run, for example), so the predicate
+reads the declaration, `get_prep_value("")` included.
+
 A `TextField()` is filled with `""`, and `blank` plays no part. A
 `TextChoicesField` is required, since it saves that `""` as `None`; the column
 itself answers, with no check for the library. A `GeneratedField` needs no
