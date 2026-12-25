@@ -1190,6 +1190,17 @@ def holds_row_primary_key(field: ModelField, model: type[models.Model]) -> bool:
     return all(hop.join_field.primary_key for hop in model._meta.get_path_to_parent(field.model))
 
 
+def row_key_names(model: type[models.Model]) -> tuple[str, ...]:
+    """Return every field name of ``model`` that holds its rows' primary key.
+
+    The primary key's own name, and for a multi-table-inheritance child each ancestor key
+    its parent links store (``holds_row_primary_key``), the root's first:
+    ``("id", "venue_ptr", "lendingdesk_ptr")`` for ``SelfServeDesk``.
+    """
+    held = [field.name for field in model._meta.fields if holds_row_primary_key(field, model)]
+    return tuple(dict.fromkeys((*held, model._meta.pk.name)))
+
+
 def written_model_field(model: type[models.Model], source: str) -> ConcreteField | None:
     """Return the concrete model field a one-segment ``source`` writes, or ``None``.
 

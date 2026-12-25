@@ -8,7 +8,8 @@ declaration's queryset bounds only the paths whose walk crosses that
 declaration: a dotted key on a set declaring no such branch, reaching the same
 relation, answers for its hops' target types alone. Shipped filters do not
 declare these ancestor/descendant target-set mismatches or the forward
-nonnullable Shelf admission boundary.
+nonnullable Shelf admission boundary. A flat key into a multi-table child fires the gate of
+every name that child holds its key under, as the nested key filter does.
 """
 
 from collections.abc import Sequence
@@ -22,11 +23,14 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models as django_models
 from django.test import Client
 from django_filters import BooleanFilter, CharFilter
+from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
     graphql_payload,
+    json_list,
+    json_str,
     tables_named,
 )
 from strawberry import relay
@@ -34,6 +38,7 @@ from strawberry.scalars import JSON
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoConnection,
     DjangoConnectionField,
     DjangoOptimizerExtension,
     DjangoSchema,
@@ -773,4 +778,81 @@ def test_a_sliced_declaration_queryset_admits_only_the_visible_rows_the_slice_ho
     assert payloads == {
         name: {"data": {"rows": {"edges": [{"node": {"name": branch}} for branch in names]}}}
         for name, names in (("anonymous", anonymous), ("staff", staff))
+    }
+
+
+def _denied(_self: object, _request: object) -> None:
+    raise GraphQLError("Filtering by this column is not allowed.")
+
+
+def _gated_child_key_schema(gated: str) -> DjangoSchema:
+    """Serve faults whose flat ``kiosk`` key reaches a multi-table child denying ``gated``."""
+
+    class KioskFilter(FilterSet):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = {"id": ["exact"], "kiosk_code": ["exact"]}
+
+    setattr(KioskFilter, f"check_{gated}_permission", _denied)
+
+    class FaultFilter(FilterSet):
+        desk = RelatedFilter(KioskFilter, field_name="kiosk")
+
+        class Meta:
+            model = models.KioskFault
+            fields = {"kiosk": ["exact"]}
+
+    class KioskTarget(DjangoType):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("kiosk_code",)
+
+    class FaultOutput(DjangoType):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+            filterset_class = FaultFilter
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        faults: DjangoConnection[FaultOutput] = DjangoConnectionField(FaultOutput)
+
+    return _schema(Query, (KioskTarget,))
+
+
+def _post_faults(schema: DjangoSchema, where: str) -> JSONObject:
+    with _MOUNT.serving(schema):
+        return graphql_payload(
+            f"{{ faults(filter: {{ {where} }}) {{ edges {{ node {{ note }} }} }} }}",
+            url="/graphql-mti-queryset-boundaries/",
+        )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("where", ["kiosk", "desk: { id"], ids=["flat", "nested"])
+def test_a_key_into_a_multi_table_child_fires_the_inherited_key_gate(where: str) -> None:
+    """``kiosk`` compares the ``Venue.id`` the child inherits, so ``check_id_permission`` denies it."""
+    kiosk = models.SelfServeDesk.objects.create(name="desk", kiosk_code="k1")
+    closing = " }" * where.count("{")
+    payload = _post_faults(
+        _gated_child_key_schema("id"),
+        f"{where}: {{ exact: {kiosk.pk} }}{closing}",
+    )
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "Filtering by this column is not allowed.",
+    ]
+
+
+@pytest.mark.django_db
+def test_a_key_into_a_multi_table_child_is_served_beside_a_gate_on_another_column() -> None:
+    """A gate on ``kiosk_code`` does not name the key, so the flat key filters."""
+    kiosk = models.SelfServeDesk.objects.create(name="desk", kiosk_code="k1")
+    other = models.SelfServeDesk.objects.create(name="other", kiosk_code="k2")
+    _ = models.KioskFault.objects.create(kiosk=kiosk, note="mine")
+    _ = models.KioskFault.objects.create(kiosk=other, note="theirs")
+    schema = _gated_child_key_schema("kiosk_code")
+    assert _post_faults(schema, f"kiosk: {{ exact: {kiosk.pk} }}") == {
+        "data": {"faults": {"edges": [{"node": {"note": "mine"}}]}},
     }

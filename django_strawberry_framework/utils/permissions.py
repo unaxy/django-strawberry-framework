@@ -58,7 +58,12 @@ from .input_values import (
     is_inactive_value,
 )
 from .querysets import reject_async_in_sync_context, relation_target_type
-from .relations import descendant_relation_path, is_model_class, leading_relation_hops
+from .relations import (
+    descendant_relation_path,
+    is_model_class,
+    leading_relation_hops,
+    row_key_names,
+)
 from .strings import flatten_lookup_path
 
 if TYPE_CHECKING:
@@ -744,7 +749,9 @@ def relation_path_gates(
     the twin's leaf on that set carries (``name``; ``property__name`` for a
     remainder crossing an undeclared relation). A relation-key path leaves
     nothing, and its twin filters the target's own key (``shelves: {some: {id: ...}}``),
-    so the target gate is the target model's primary-key name. A path whose
+    so the target gates are those of every name the target model holds its key under
+    (``utils/relations.py::row_key_names``: ``id`` and each parent link for a
+    multi-table-inheritance child). A path whose
     first relation segment no declaration claims names no gate here and no
     target set is guessed: the owner's own gate stays the authorization point.
     """
@@ -752,8 +759,9 @@ def relation_path_gates(
     gates = [(hop.owner, hop.declared_attr) for hop in hops]
     target = hops[-1].target if hops else None
     if target is not None:
-        key = getattr(getattr(_set_model(target), "_meta", None), "pk", None)
-        terminal = LOOKUP_SEP.join(remainder) if remainder else getattr(key, "name", None)
-        if terminal is not None:
-            gates.append((target, terminal))
+        model = _set_model(target)
+        if remainder:
+            gates.append((target, LOOKUP_SEP.join(remainder)))
+        elif is_model_class(model):
+            gates.extend((target, name) for name in row_key_names(model))
     return tuple(gates)

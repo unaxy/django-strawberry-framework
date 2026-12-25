@@ -92,6 +92,7 @@ from django_strawberry_framework.utils.relations import (
     relation_link,
     respell_relation_path,
     reverse_relation_by_accessor,
+    row_key_names,
     stored_value_link,
 )
 from tests._relation_fixtures import (
@@ -1161,6 +1162,24 @@ def test_is_row_key_column_names_every_column_of_a_primary_key(
     column = model._meta.get_field(name)
     assert isinstance(column, models.Field)
     assert is_row_key_column(column) is expected
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        pytest.param(Book, ("id",), id="auto-key"),
+        pytest.param(PatronProfile, ("patron",), id="one-to-one-key"),
+        pytest.param(LendingDesk, ("id", "venue_ptr"), id="child"),
+        pytest.param(SelfServeDesk, ("id", "venue_ptr", "lendingdesk_ptr"), id="grandchild"),
+        pytest.param(RpCompositeParent, ("pk",), id="composite-key"),
+    ],
+)
+def test_row_key_names_lists_every_name_a_row_holds_its_key_under(
+    model: type[Model],
+    expected: tuple[str, ...],
+) -> None:
+    """A multi-table child holds its key under each parent link and the root's key name."""
+    assert row_key_names(model) == expected
 
 
 def test_relation_bool_none_value_falls_back_to_default() -> None:

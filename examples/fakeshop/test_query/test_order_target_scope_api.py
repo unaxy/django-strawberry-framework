@@ -12,7 +12,9 @@ naming the path, and an omitted one orders through the relation the declaration 
 for. A wired set's hop whose target set is keyed on a multi-table-inheritance descendant
 of the reached model builds and orders through a relation only that descendant declares,
 continuing the hop down the parent links. A flat term naming a declared relation itself, or
-spelling those parent links out, fires the gates its nested twin fires.
+spelling those parent links out, fires the gates its nested twin fires; where the target is a
+multi-table child, a term naming the relation fires the gate of every name the child holds its
+key under.
 """
 
 import pytest
@@ -728,4 +730,75 @@ def test_a_term_spelling_the_parent_links_orders_as_its_nested_twin(root: str, t
         _ = models.RepairTicket.objects.create(code=code, venue=desk)
     assert _post(_gated_key_schema(), f"{{ {root}(orderBy: [{{ {term} }}]) {{ code }} }}") == {
         "data": {root: [{"code": "second"}, {"code": "first"}]},
+    }
+
+
+def _gated_child_key_schema(gated: str) -> DjangoSchema:
+    """Serve faults whose flat ``kiosk`` term reaches a multi-table child denying ``gated``."""
+
+    class KioskOrder(OrderSet):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = [
+                "id",
+                "venue_ptr",
+                "lendingdesk_ptr",
+                "kiosk_code",
+            ]
+
+    setattr(KioskOrder, f"check_{gated}_permission", _denied)
+
+    class FaultOrder(OrderSet):
+        desk = RelatedOrder(KioskOrder, field_name="kiosk")
+
+        class Meta:
+            model = models.KioskFault
+            fields = ["kiosk"]
+
+    class FaultOutput(DjangoType):
+        class Meta:
+            model = models.KioskFault
+            fields = ("note",)
+            orderset_class = FaultOrder
+
+    @strawberry.type
+    class Query:
+        faults: list[FaultOutput] = DjangoListField(FaultOutput)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("gated", "nested"),
+    [("id", "id"), ("venue_ptr", "venuePtr"), ("lendingdesk_ptr", "lendingdeskPtr")],
+    ids=["root-key", "grandparent-link", "parent-link"],
+)
+def test_a_term_naming_a_relation_into_a_multi_table_child_fires_every_key_gate(
+    gated: str,
+    nested: str,
+) -> None:
+    """``kiosk`` orders by the key the child holds under three names, so each one's gate denies it."""
+    schema = _gated_child_key_schema(gated)
+    refused = [
+        _post(schema, f"{{ faults(orderBy: [{{ {term} }}]) {{ note }} }}")
+        for term in ("kiosk: ASC", f"desk: {{ {nested}: ASC }}")
+    ]
+    assert [payload["data"] for payload in refused] == [None, None]
+    assert [
+        json_str(error, "message") for payload in refused for error in json_list(payload, "errors")
+    ] == ["Ordering by this column is not allowed."] * 2
+
+
+@pytest.mark.django_db
+def test_a_term_naming_a_relation_into_a_multi_table_child_orders_by_its_key() -> None:
+    """A gate on a column that is not the key leaves the flat term served, in key order."""
+    first = models.SelfServeDesk.objects.create(name="first", kiosk_code="k1")
+    second = models.SelfServeDesk.objects.create(name="second", kiosk_code="k2")
+    for kiosk, note in ((second, "late"), (first, "early")):
+        _ = models.KioskFault.objects.create(kiosk=kiosk, note=note)
+    schema = _gated_child_key_schema("kiosk_code")
+    assert _post(schema, "{ faults(orderBy: [{ kiosk: ASC }]) { note } }") == {
+        "data": {"faults": [{"note": "early"}, {"note": "late"}]},
     }
