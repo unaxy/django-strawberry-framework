@@ -21,8 +21,10 @@ from django.db.models.manager import Manager
 from django.http import HttpRequest
 from strategy_schemas import make_django_type
 from strawberry import relay
+from strawberry.extensions import FieldExtension
 from strawberry.relay.utils import from_base64, to_base64
 from strawberry.types import ExecutionResult
+from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
 from strawberry.utils.await_maybe import AwaitableOrValue
 
@@ -62,7 +64,7 @@ from django_strawberry_framework.types.finalizer import (
 )
 from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.types.resolvers import _check_n1
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import read_attr, require_class
 from django_strawberry_framework.utils.connections import (
     PaginationArgumentError,
     UnwindowableConnection,
@@ -182,6 +184,64 @@ def test_generated_name_plain_attribute_collision_raises(attribute: object) -> N
     message = str(excinfo.value)
     assert "'items_connection'" in message
     assert 'relation_shapes = {"items": "list"}' in message
+
+
+def _category_on(base: type[object], **namespace: object) -> type[DjangoType]:
+    """A ``CategoryType`` on ``base`` selecting the ``items`` relation."""
+    _make_type("ItemType", Item, ("id", "name", "category"))
+    meta = {"model": Category, "fields": ("id", "items"), "interfaces": (relay.Node,)}
+    body = {"Meta": type("Meta", (), meta), "__module__": __name__, **namespace}
+    category_type = new_class(
+        "CategoryType",
+        (base, DjangoType),
+        exec_body=lambda own: own.update(body),
+    )
+    return require_class(category_type, DjangoType)
+
+
+@pytest.mark.parametrize(
+    ("inherited", "namespace"),
+    [
+        (_consumer_method, {}),
+        (_synthesized_field(), {"items_connection": None}),
+        (_synthesized_field(), {"__annotations__": {"items_connection": int}}),
+    ],
+    ids=["method-on-a-base", "own-none-over-a-field", "own-annotation-over-a-field"],
+)
+def test_generated_name_collides_through_a_base(
+    inherited: object,
+    namespace: dict[str, object],
+) -> None:
+    """A base's method, and the type's own declaration over a base's field, are not overwritten."""
+    base = type("Base", (), {"items_connection": inherited})
+    _ = _category_on(base, **namespace)
+
+    with pytest.raises(ConfigurationError, match="'items_connection' collides"):
+        finalize_django_types()
+
+
+def test_a_base_none_over_a_guarded_field_leaves_the_generated_connection() -> None:
+    """The nearest base decides: its ``None`` takes the guarded field out of the type's way."""
+    guarded = strawberry.field(resolver=lambda: None, extensions=[FieldExtension()])
+    far = type("Far", (), {"items_connection": guarded})
+    category_type = _category_on(type("Near", (far,), {"items_connection": None}))
+
+    finalize_django_types()
+
+    published = get_object_definition(category_type, strict=True).fields
+    assert "items_connection" in {field.python_name for field in published}
+
+
+def test_an_interface_field_is_not_replaced_by_a_nearer_base() -> None:
+    """A field an interface publishes keeps its refusal behind a base's unguarded field."""
+    interface = strawberry.interface(
+        type("Listed", (), {"__annotations__": {"items_connection": int}}),
+    )
+    near = type("Near", (), {"items_connection": _synthesized_field()})
+    _ = _category_on(new_class("Base", (near, interface)))
+
+    with pytest.raises(ConfigurationError, match="'items_connection' collides"):
+        finalize_django_types()
 
 
 def _category_with_consumer_items_connection() -> type:

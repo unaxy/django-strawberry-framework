@@ -184,7 +184,7 @@ def _is_classvar_annotation(annotation: object) -> bool:
     return annotation is ClassVar or get_origin(annotation) is ClassVar
 
 
-def _field_surface_names(type_cls: type[object]) -> frozenset[str]:
+def _field_surface_names(type_cls: type[object], *, pending_bases: bool = True) -> frozenset[str]:
     """Return the Python names of the settled pre-decoration field surface.
 
     Finalization changes the surface before ``strawberry.type`` freezes it
@@ -193,7 +193,8 @@ def _field_surface_names(type_cls: type[object]) -> frozenset[str]:
 
     Build the surface from the same sources Strawberry will collect: inherited
     decorated-base fields, the surface of a registered base this finalize has
-    not decorated yet (Phase 3 decorates it first), current non-``ClassVar``
+    not decorated yet (Phase 3 decorates it first; ``pending_bases=False``
+    leaves those out), current non-``ClassVar``
     annotations, and assigned ``StrawberryField`` objects. Only Python names
     are read here: the GraphQL name a field publishes is the executing schema's
     ``NameConverter``'s answer, and no schema exists at finalization, so a
@@ -212,7 +213,7 @@ def _field_surface_names(type_cls: type[object]) -> frozenset[str]:
         )
         if definition is not None:
             names.update(field.python_name for field in definition.fields)
-        elif registry.get_definition(base) is not None:
+        elif pending_bases and registry.get_definition(base) is not None:
             names.update(_field_surface_names(base))
     names.update(
         name
@@ -575,10 +576,10 @@ def _synthesize_relation_connections() -> None:
     already raised at type creation (Decision 7).
 
     Collision guard: the generated name is checked against every existing
-    Python field name and any plain attribute in the MRO (attaching it would
-    overwrite that attribute), and against a field with permission classes or
-    extensions a Python base class assigns, whose guards the connection would
-    not run. The
+    Python field name and any plain attribute the class has or inherits
+    (attaching it would overwrite that attribute), and against a field with
+    permission classes or extensions a Python base class assigns, whose guards
+    the connection would not run. A base's field without them is replaced. The
     GraphQL name it publishes is the executing schema's ``NameConverter``'s
     answer, which does not exist at finalization time, so a wire-name collision
     with another field is refused per schema at ``DjangoSchema`` build
@@ -669,10 +670,15 @@ def _synthesize_relation_connections() -> None:
                 if inherited is not None and has_guards(inherited[1])
                 else ""
             )
-            existing_attribute = any(
-                generated in class_namespace(base) for base in type_cls.__mro__
-            )
-            if owner or existing_attribute or generated in _field_surface_names(type_cls):
+            # The nearest base that stores the name decides: its unguarded field (a parent
+            # type's generated connection included) or its ``None`` gives way.
+            stored = any(generated in class_namespace(base) for base in type_cls.__mro__[1:])
+            if (
+                owner
+                or generated in class_namespace(type_cls)
+                or (inherited is None and read_attr(type_cls, generated, None) is not None)
+                or generated in _field_surface_names(type_cls, pending_bases=not stored)
+            ):
                 raise ConfigurationError(
                     f"{type_cls.__name__}: the synthesized relation connection "
                     f"{generated!r} collides with the existing field of that "
