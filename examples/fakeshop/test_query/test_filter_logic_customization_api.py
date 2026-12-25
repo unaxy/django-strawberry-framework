@@ -750,7 +750,7 @@ class _Unmanaged(Model):
 class _Volume(_Unmanaged):
     """A model whose default manager reads through ``_QuietRows``."""
 
-    title: "CharField[str, str]" = CharField(max_length=20)
+    title: "CharField[str | int, str]" = CharField(max_length=20)
 
     objects = _QuietRows.as_manager()
 
