@@ -315,7 +315,9 @@ broken one.
 
 A read-only `DjangoType` over the model is never refused, because it writes no
 through row. A column that only its own custom `pre_save` fills is reported as
-required; a `default` clears it.
+required; a `default` clears it. A `ModelForm` that declares the relation as a
+form field but leaves it out of its own `Meta.fields` is refused too, although
+Django's `_save_m2m` then writes nothing; overriding `_save_m2m` clears it.
 
 ### Decision 3 — A `GeneratedField` converts through its `output_field` and never enters a write input
 
@@ -436,10 +438,11 @@ Orders need nothing: a generated column is a real column.
 - `inspect_django_type`, which prints `GeneratedField -> <output label>`
   (`django_strawberry_framework/management/commands/inspect_django_type.py::_scalar_route_label`).
 
-**Writes.** Django forces `editable=False`, so every flavor's input already
-omits the column; there is no package code for it, only tests. A payload read
-after an update carries the recomputed value, whether the backend returned it
-or deferred it.
+**Writes.** Django forces `editable=False`, so no flavor derives an input field
+from the column; there is no package code for it, only tests. A form or
+serializer field the author declares under that name is still published and
+stays the author's own. A payload read after an update carries the recomputed
+value, whether the backend returned it or deferred it.
 
 **Fixture.** Library `Shelf.code_length` (non-null, `BigIntegerField` output)
 and `Shelf.topic_length` (nullable `IntegerField` output), migration
@@ -456,8 +459,7 @@ sane value is "on".
   per-field opt-out, on scalars and relations alike.
 - An `auto` annotation is synthesized, so it gets the text.
 - An empty or missing `help_text` publishes no description.
-- A lazy translation renders once, in the language active when the field is
-  built.
+- A lazy translation renders in the language active when the field is built.
 
 **The helper.** `help_text_description(field)` in
 `django_strawberry_framework/utils/introspection.py`, beside
@@ -736,9 +738,10 @@ the live schema cannot show, such as a refusal that stops it from loading.
     `username` on `UserType` and `RegisterInput`, whose text is Django's own
     (`examples/fakeshop/test_query/test_auth_api.py`).
   - Package: an explicit description wins; an annotation-only override
-    publishes none, on a scalar and on a relation; lazy text renders; a
-    guarded mixin field still raises; a mixin field with a default is still
-    published; a child of a concrete parent type keeps the text.
+    publishes none, on a scalar and on a relation; lazy text renders; over a
+    scalar column, a guarded mixin field without a default still raises, and a
+    mixin field with a default, guarded or not, is still published; a child of
+    a concrete parent type keeps the text.
   - `examples/fakeshop/tests/test_export_schema.py::test_fakeshop_sdl_matches_the_committed_snapshot`
     covers the SDL; its docstring gives the refresh commands. No new export
     test.
