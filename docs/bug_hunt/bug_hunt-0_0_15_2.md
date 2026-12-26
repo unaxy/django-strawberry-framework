@@ -6,6 +6,17 @@ Each one is verified on main, fixed at the root, checked by a second agent, land
 Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
+Read again on 2026-12-25 against the code. An item whose fix a later commit removed or replaced ends in a `Since:`
+sentence. Three changes cover many items and have no sentence of their own:
+
+- `cf4629e31` and `a4d084d5b` moved readers off `utils/truth.py` and deleted it, because application Python is trusted
+  (`GOAL.md`, "Trust boundary"). Where that removed an item's guard against a hostile `__class__`, `__eq__`, `str`
+  subclass or metaclass, the consumer's own exception propagates.
+- `fd58c1b57` moved the prose, label, citation-ordinal, optimizer-form and archive-layout rules from
+  `tests/test_ci_governance.py` rows into `scripts/check_source_rules.py`.
+- Refactors since folded many private helpers into their callers, and test passes renamed, split or moved tests, so a
+  name cited here may be gone while the behaviour stays.
+
 ## Done
 
 - [x] 1. Multi-column `ForeignObject` links (`fe6a6df0`, `337b3317`)
@@ -121,7 +132,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   since 0.0.7 (`548059b3`)
 - [x] 42. `auto_camel_case=False` keeps every generated input camelCase (82 mutation, 3,487 filter, 124 order fields) while
   Strawberry-owned names follow it; FieldError keys still match the published names. Not a defect under rule 37 (no shipped doc
-  says inputs follow the converter): the maintainer's 2026-09-25 decision already homes it on `TODO-BETA-077-0.1.7`, no code
+  says inputs follow the converter): the maintainer's 2026-09-25 decision already homes it on `TODO-BETA-077-0.1.7`, no
+  code. Since: generated input fields follow the schema's naming config since card DONE-051-0.0.15.
 - [x] 43. A serializer `ListField(child=ChoiceField(...))` published `[String!]`; it now publishes the field's generated enum like a
   `MultipleChoiceField`. Fixed with it: `MultipleChoiceField(allow_blank=True)` refused its own `BLANK` (list members reached DRF
   unwrapped); `raw_choice_value` now unwraps a list element-wise (`a9dec21d`)
@@ -344,7 +356,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 154. `rest_framework/inputs.py::_fingerprint_converter_extra` missing a nested `ListField` leaf drift: not a
   defect: only a nondeterministic `get_serializer_for_schema()` reaches it and schema construction still fails loud;
   `rest_framework/inputs.py::serializer_schema_fingerprint`'s docstring over-promises with "This captures EVERY axis the
-  generated input / SDL / reverse map depends on"
+  generated input / SDL / reverse map depends on". Since: `882acc38b` removed the fingerprint:
+  `get_serializer_for_schema()` is trusted to return one shape.
 - [x] 156. `CaptureQueriesContext` recording no queries on the async transport: not a defect: Django's
   `CaptureQueriesContext` cannot see the asgiref worker thread's connection, and no async query-count assertion relies
   on it
@@ -423,11 +436,13 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 259. fixed: a `RelatedFilter` flat copy was deferred when its form field cleaned an absent key to a value that
   filters (a `clean` returning a default, a nonempty `empty_value`), so the parent connection dropped the constraint.
   `filters/sets.py::_absence_filters_nothing` now defers only after `_absent_cleaned_value` and `_filter_skips` prove
-  the absent value is skipped; the shipped schema's deferred set is unchanged.
+  the absent value is skipped; the shipped schema's deferred set is unchanged. Since: item 319 replaced the deferral
+  proof: every flat copy is deferred.
 - [x] 260. A partial `ModelForm` update omitting a FK whose stored key names no row (a `db_constraint=False` key left
   dangling) read the stored key under the form's lookup field and could link an unrelated row: fixed,
   `forms/resolvers.py::_reconstruct_partial_data` reports it as the form field's own `invalid_choice` error before the form
-  is bound, so nothing is written; a NULL FK still binds the empty value
+  is bound, so nothing is written; a NULL FK still binds the empty value. Since: `b48a71810` replaced how an omitted
+  field is kept: an update disables it, so Django cleans its stored value.
 - [x] 261. `scripts/check_trailing_commas.py --fix` exited 0 when a later round's reflow stranded an explode behind a
   suppression comment: fixed, `_classify_round` classifies every round (round 1, the on-disk rounds and the `--diff`
   rounds) and reports each stranded explode once from the file's final pass, at its line in the settled text; `--diff`
@@ -437,7 +452,7 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   `required`, `disabled`, widget or method) was still deferred: fixed, `filters/sets.py::_absence_filters_nothing` proves
   from the cached field when there is one, and `_runs_as` walks a projected copy to the filter it runs at every hop, so a
   copy run inside a child set with its own `__init__` two or more hops down stays eager too (fakeshop defers 4706 copies,
-  was 4885)
+  was 4885). Since: item 319 removed the deferral proof this extends.
 - [x] 266. Residual of 260: a single form relation whose form-key value the field cleans to empty (a stored or supplied
   key `""`, row present or not) bound as a clear: fixed, `forms/resolvers.py::_unrepresentable_choice` is the one check
   every stored and provided single form key passes, refusing it as the field's `invalid_choice` error with nothing written
@@ -445,7 +460,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   undecoded, linking a row its type hides or reading a pk as a `to_field_name` value: fixed,
   `forms/resolvers.py::_decode_form_relation_multi` decodes every element; only the whole value can be a clear
 - [x] 268. A filter whose instance carries its own `filter` was judged by the class `filter` and deferred: fixed,
-  `filters/sets.py::_own_filter_skips` accepts only the bound `FilterMethod` `method=` installs
+  `filters/sets.py::_own_filter_skips` accepts only the bound `FilterMethod` `method=` installs. Since: item 319 removed
+  the deferral proof, `_own_filter_skips` included.
 - [x] 257. A list-field `offset` was certified over a `Meta.ordering` path ending on a forward many-to-many or generic
   relation whose target orders at random, since the guard read the relation's own `attname`, not the join field the
   compiler expands on: fixed, `utils/querysets.py::resolve_order_name` is the one reading of a relation order name for
@@ -487,9 +503,11 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 121. fixed: a crashed `prove_failability.py` run left its `ACTIVE-MUTATION.json` marker where no later run
   looked, so a rerun copied mutated bytes as pristine. The crash state now lives in one per-tree 0700 state directory
   under `$XDG_STATE_HOME` or `~/.local/state`, checked by every run under the tree lock; default scratch is
-  `failability/tree-<digest>` under the system temporary directory.
+  `failability/tree-<digest>` under the system temporary directory. Since: `f5267623e` keeps the state under the shared
+  checkout's `.work/state` (or `$DSF_STATE_HOME`), not the XDG state home.
 - [x] 123. BUILD.md "Mechanized: `scripts/prove_failability.py`" called the tool's default scratch "a bare `/tmp` path":
-  fixed with 121, it names `failability/tree-<digest>` under the system temporary directory and the state directory
+  fixed with 121, it names `failability/tree-<digest>` under the system temporary directory and the state directory.
+  Since: `f5267623e` moved the state directory to `.work/state`.
 - [x] 132. fixed: a `SerializerMutation` whose `Meta.fields` narrowing keeps a relation to a Relay-Node type (e.g.
   `Shelf.branch`) failed schema build, because the `data:` reference's name was derived before finalization made the
   target a node. It now names the mutation's own `<Mutation>Data` slot
@@ -556,19 +574,23 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   duplicate-name document over a bound gets the resource rejection; no new bound, code or message.
 - [x] 271. Fixed with 272: `utils/querysets.py::_raw_sql_node_defect`'s `ExtraWhere` arm admits `params is None`
   (Django's documented `extra(where=[...])` spelling, read by `ExtraWhere.as_sql` as `self.params or ()`); `RawSQL(sql,
-  None)` stays refused, since Django raises `TypeError` compiling it
+  None)` stays refused, since Django raises `TypeError` compiling it. Since: `6212bca84` replaced the proof and rebuild
+  with a clone of the hook's own queryset, so the helpers named here are gone.
 - [x] 272. A `TextChoices` / `StrEnum` member where Django takes any `str` was refused by the visibility seal: fixed,
   one text-term predicate (`utils/querysets.py::_is_text_term`, an `is_str` with no `resolve_expression`) reads
   `order_by` / `distinct` / `extra(order_by=, tables=)` and `ExtraWhere` fragments, and a raw-SQL param leaf passes when
   inert or under the direct-RHS type rule (`_plain_data_leaf_defect`, extracted from `_direct_rhs_defect`); containers
   in params and an expression-`str` stay refused, the sealed query compiles Django's SQL byte for byte, and every
-  still-refused message is unchanged
+  still-refused message is unchanged. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
+  queryset, so the helpers named here are gone.
 - [x] 294. A member in a name slot (annotation / alias / `extra(select=)` keys, FilteredRelation aliases, `table_map`,
   `using()`, `values()` fields, prefetch lookups and `Prefetch` through / to_attr) was refused at eight exact-type
   sites: fixed with 272, every site reads `is_str` and the seal carries the normalized exact text (`_normalized_str`,
   `_normalized_db`, `_normalized_fields`; `_prefetch_path_or_defect` reads a `Prefetch` path once and
   `_rebuilt_prefetch` cannot fail), so a deep walk finds no `str` subclass in sealed state and the live genre-books
-  connection, root list, cascaded `values()` hook and enum-routed managers serve what their exact-text twins serve
+  connection, root list, cascaded `values()` hook and enum-routed managers serve what their exact-text twins serve.
+  Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here
+  are gone.
 - [x] 291. fixed: a ModelForm whose bound relation field disagreed with the class-level field the decode reads (an
   `__init__` / `get_form` changing `to_field_name` or swapping the queryset's model) was bound unchecked and linked a
   hidden or wrong-model row. `forms/resolvers.py::_assert_bound_choice_agreement` runs between `get_form()` and
@@ -582,7 +604,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   `get_serializer_for_schema()` hook, so a drift on an unrecorded axis builds a self-consistent input instead of
   failing loud (item 154's "fails loud" holds for recorded axes only). "EVERY axis" retracted in
   `rest_framework/inputs.py::serializer_schema_fingerprint`, `rest_framework/sets.py::_checked_schema_field_map` and
-  spec-039; code digest unchanged.
+  spec-039; code digest unchanged. Since: `882acc38b` removed the fingerprint and its readers; spec-039 states the
+  hook's contract.
 - [x] 160. Still live on HEAD: `filters/base.py::RangeFilter` had no `filter()`, so a range input with one bound left
   out or `null` reached the declared `range` lookup as `[x, None]` and compiled to `BETWEEN x AND NULL`, matching no
   row. `RangeFilter.filter` now applies a lone start as `__gte` and a lone end as `__lte` through `_apply_lookups`
@@ -638,7 +661,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 163. fixed in code, not docs: `utils/querysets.py::_seal_or_defect` takes `keep_class` (passed only by
   `apply_type_visibility_sync` / `_async`), so the hook's input is rebuilt as the source's own `QuerySet` class and a
   project method works on every read path; instance attributes set outside the constructor are not carried. Docs:
-  spec-045, README; fakeshop `LoanQuerySet.with_note()` live rows; mutations M1-M5 red.
+  spec-045, README; fakeshop `LoanQuerySet.with_note()` live rows; mutations M1-M5 red. Since: `6212bca84` replaced the
+  proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
 - [x] 333. The KANBAN release-readiness checklist (BoardDoc 11) asked for a local `uv run pytest` passing with 100%
   package coverage, against AGENTS rule 16 (the full suite and the coverage gate run only in GitHub Actions): fixed: the
   bullet requires the full dispatched `django.yml` matrix (`gh workflow run django.yml`: every Python / Django cell,
@@ -660,7 +684,9 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   literal), still before any `GlobalID` decode; GlossaryTerm 520 through the DB, GLOSSARY.md re-rendered
 - [x] 337. `utils/querysets.py::_prefetch_path_or_defect` refused with "prefetch path is not an exact str" / "prefetch
   to_attr is not an exact str or None" while its `is_str` guard admits a `str` subclass: fixed: the messages say "is not
-  a str" / "is not a str or None"; the three pinned tests in `tests/utils/test_querysets.py` move with them (411 passed)
+  a str" / "is not a str or None"; the three pinned tests in `tests/utils/test_querysets.py` move with them (411
+  passed). Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers
+  named here are gone.
 - [x] 338. BACKLOG.md carried the unused link definition `[card-full-relay-story-node-connection-root-validation]`:
   fixed: the definition is dropped; the LINK DEFINITIONS block has no unused or undefined reference and keeps its ten
   group headers
@@ -678,7 +704,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   function bound value"), because Django caches `BaseExpression.convert_value` in the node and reconstruction carried
   it; reachable from a plain consumer `Prefetch` with an annotated queryset.
   `utils/querysets.py::_reconstructed_value` now drops exactly the caches Django's own copy drops; an evaluated
-  sidecar answers `evaluated`.
+  sidecar answers `evaluated`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
+  queryset, so the helpers named here are gone.
 - [x] 301. fixed: `workspace.py`'s lock files could be unlinked by the macOS `$TMPDIR` purge while held, so a later
   command locked a new inode (two holders of a copy or `state.json`, two gates at once). Every lock is now an empty
   directory (`workspace.py::file_lock` through `_lock_directory`, as 143's marker), and an older version's lock file
@@ -736,7 +763,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 370. `ListFilter` / `ArrayFilter` elements are cleaned by the same column `gte` form field through `_ElementField`
   (an ArrayField column's `base_field`), so a non-finite or past-1e50 element is `FILTER_INVALID` as on the generated
   `in`; relation elements, a non-list value and an unbound filter pass through; `_ElementField` joins
-  `sets.py::_NONE_CLEANING_FIELDS` so a deferred flat copy stays deferred
+  `sets.py::_NONE_CLEANING_FIELDS` so a deferred flat copy stays deferred. Since: item 319 removed
+  `_NONE_CLEANING_FIELDS`: every flat copy is deferred.
 - [x] 161. `filters/inputs.py::_normalize_range_value` hardcoded `_0` / `_1`, so a declared django-filter `RangeFilter`
   and its date / time families (widgets reading `_min` / `_max`, `_after` / `_before`) ignored every bound:
   `filters/base.py::multi_widget_keys` reads the keys from the filter's own built widget (`SuffixedMultiWidget.suffixed`
@@ -821,7 +849,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   now typed as the form field (`[String!]!` create, `[String!]` update;
   `forms/inputs.py::_writes_list_over_single_value`), with one build warning per field; an update omitting it binds
   the form's initial, so an unsplittable stored value is refused with nothing written. Docs: spec-038 Decisions 7, 8;
-  live under `FAKESHOP_TEST_BRANCH_CITY_PICKS`.
+  live under `FAKESHOP_TEST_BRANCH_CITY_PICKS`. Since: `b48a71810` replaced how an omitted field is kept: an update
+  disables it, so Django cleans its stored value.
 - [x] 326. A save-time `ValidationError` on the pk of a serializer field written through `source="pk"`, declared as
   `pk`, or on an MTI child arrived under the renamed input instead of the model's pk name;
   `rest_framework/serializer_converter.py::written_model_field` moved to `utils/relations.py` and
@@ -840,7 +869,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 312. fixed: the visibility seal accepts a `TextChoices` / `StrEnum` / `str`-subclass member wherever Django
   serves one as SQL text (`RawSQL`, `Func` parts, operators, `Meta.db_table`, lookup mapping keys) and seals it to its
   exact text, so the sealed query compiles to the exact-text twin's SQL; pending deferred-filter arguments and a
-  combinator's `pk__in` rewrite are rebuilt before baking. Docs: spec-045.
+  combinator's `pk__in` rewrite are rebuilt before baking. Docs: spec-045. Since: `6212bca84` replaced the proof and
+  rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
 - [x] 313. fixed: reproduced (a database router whose `db_for_read` / `db_for_write` answers a `TextChoices` / `StrEnum`
   alias was refused with `ConfigurationError` on an `orderBy` read through the sidecar);
   `utils/querysets.py::_snapshot_routing_intent` admits a member and keeps its exact text as the routed alias, a
@@ -848,11 +878,14 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 323. Inside a `get_queryset` hook, `apply_cascade_permissions` / `aapply_cascade_permissions` return the
   source's own `QuerySet` class, so a project method chains after the cascade (it raised `AttributeError`); the walked
   result is restated by `utils/querysets.py::_restated_as_source_class`, sharing the walked query, through
-  `_built_queryset`. Docs: README, spec-034, spec-045; live under `FAKESHOP_TEST_LOAN_CASCADE_BEFORE_METHOD`.
+  `_built_queryset`. Docs: README, spec-034, spec-045; live under `FAKESHOP_TEST_LOAN_CASCADE_BEFORE_METHOD`. Since:
+  `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here are
+  gone.
 - [x] 314. Not a defect: only application Python puts a value in `extra(params=)` / `RawSQL` params, and a model
   instance there fails in the driver exactly as in plain Django (an exact `UUID` passes the seal and fails there, as
   before 272); refusing it would break a registered driver adapter. The docstrings and spec-045 say so, pinned by
-  `tests/utils/test_querysets.py::test_raw_sql_parameter_model_instance_is_retained_by_reference`.
+  `tests/utils/test_querysets.py::test_raw_sql_parameter_model_instance_is_retained_by_reference`. Since: `6212bca84`
+  replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
 - [x] 409. not a defect: a `check_<field>_permission` gate is application Python and no wire input sets its slot; a
   non-callable slot already fails closed through `utils/permissions.py::invoke_permission_method` raising
   `ConfigurationError`, pinned by
@@ -876,7 +909,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   identity dropped whatever methods the subclass defines, the predicate kept; the same file's other history phrasings
   ("previously", "used to", "pre-fix", "the old inventory", "before the accessor scan existed", "new guard") are
   restated the same way, each counterfactual checked by running the test's probe with its guard patched out. Comments
-  and docstrings only (code digest unchanged)
+  and docstrings only (code digest unchanged). Since: `6212bca84` replaced the proof and rebuild with a clone of the
+  hook's own queryset, so the helpers named here are gone.
 - [x] 424. fixed: a `DjangoModelFormMutation` whose form carries a prefix (class-level, `get_form_kwargs` or
   `get_form`) is bound under it: values are keyed through the form's `add_prefix`, so every value is read and the
   explicit-`null` and required-file checks answer as unprefixed; no consumer mapping is mutated. Pinned by the
@@ -885,11 +919,13 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   admitted: `rest_framework/resolvers.py::_hook_mapping` refuses only a non-`str` key and keys the result by each key's
   exact text, so the member answers like its plain-`str` twin and a member spelling a reserved, undeclared or
   model-field name is refused with the plain name's message. The library member-key live rows pin it; spec-039 says so.
-  The `rest_framework/sets.py` Meta-map key gates stay exact-`str` (dry-0_0_15_3 item 44)
+  The `rest_framework/sets.py` Meta-map key gates stay exact-`str` (dry-0_0_15_3 item 44). Since: `2567a406e` deleted
+  `_hook_mapping`: a hook's mapping is used as returned, with no key check.
 - [x] 429. fixed: under the async executor a sync resolver returning a lazy `QuerySet` to a list field answers with
   the sync rows and SQL: the `_graphql_core_patches` list-completion arm fetches a Django `QuerySet` through
   `__aiter__` off the loop, and `DjangoOptimizerExtension.resolve` builds a sync root's plan in one `sync_to_async`
-  worker. Pinned by the library loan grid and async rows; docs: README, spec-002, 035, 050.
+  worker. Pinned by the library loan grid and async rows; docs: README, spec-002, 035, 050. Since: `baf1ee0b5` deleted
+  `_graphql_core_patches.py`: graphql-core 3.3 completes a lazy `QuerySet` itself.
 - [x] 390. fixed with 429: `allScalarSpecimens` and `allCards` answer on the async view with the sync view's rows and SQL.
   A plain `def` resolver still runs on the loop, so code that evaluates a queryset, and an `apply_sync` call's
   validation, permission gates and related `get_queryset` hooks, belong in an `async def` resolver awaiting
@@ -910,10 +946,12 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 585. Not a defect under rule 37: no contract row covers a `RawQuerySet`; the async completion arm adapts a
   Django `QuerySet` only and the `get_queryset` seal refuses a `RawQuerySet`, so the README async sentence now says
   "lazy `QuerySet`". A resolver returning `.raw(...)` still raises `SynchronousOnlyOperation` on the async executor.
+  Since: graphql-core 3.3 (`baf1ee0b5`) completes any `__aiter__` value, so where Django's `RawQuerySet` has `__aiter__`
+  (6.1.4 does) `.raw(...)` answers on the async executor.
 - [x] 583. not a defect: a hook's mapping keys are application Python (GOAL "Trust boundary") and no wire input
   reaches them; `utils/truth.py::render` documents that a value outside the builtin scalars renders through its own
   `__repr__`, which is what a lazy translation proxy's `'a'` is, and the refusal states the rule ("every key must be a
-  string") beside it, so no code
+  string") beside it, so no code. Since: `2567a406e` removed this refusal with `_hook_mapping`.
 - [x] 580. not a defect: a `check_<field>_permission` name is application Python (GOAL "Trust boundary"), and no
   contract row says a FilterSet / OrderSet gate whose name matches no gated input is detected; gates are dispatched by
   name at request time, as DRF's `validate_<field>` methods are, so a misspelled one is never called there either.
@@ -956,7 +994,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 345. fixed: `scripts/workspace.py` keeps a flow's bindings under the XDG state home (`<state home>/dsf-ws/<sha16
   of the workspace base>/<flow>/state.json`, `0o700`), not the temporary directory, so the macOS `$TMPDIR` purge or a
   cleaned Linux `/tmp` no longer loses them (renumbered slots, resynced edits, duplicate addresses); `gc` / `release`
-  / `status` handle both locations and an older state file migrates under `pool.lock`.
+  / `status` handle both locations and an older state file migrates under `pool.lock`. Since: `f5267623e` keeps the
+  bindings under the shared checkout's `.work/state`, not the XDG state home.
 - [x] 402. not a defect, confirmed: `mutations/inputs.py::build_mutation_input` reads `relation_bool(field,
   "many_to_many")` only over `editable_input_fields`, which drops every reverse and virtual relation, so a reverse
   kind never reaches it; routing it through the classifier leaves every generated input byte-identical. No code.
@@ -1080,7 +1119,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   (`forms/resolvers.py::_bind_omitted_shape_disagreeing_initials`), so such an update keeps the row, fails validation,
   or writes the value the field makes of the stored list; the build warns
   (`forms/inputs.py::_advise_shape_disagreement`). As for 541 and 542. Whether to refuse such an update is Waiting row
-  623
+  623. Since: `b48a71810` replaced how an omitted field is kept: an update disables it, so Django cleans its stored
+  value.
 - [x] 508. parked into Waiting row 316, which asks the maintainer this same question; 316 now carries the evidence and
   a third option (two bounds compare as a range, input unchanged), prototyped and verified with no cell narrowed
 - [x] 510. fixed: a declared filter on `pk` or `<relation>__pk` reads the column the key stores:
@@ -1192,7 +1232,7 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   loadscope`) and a `coverage` job combines the latest cell's two traces and owns the gate; the 45-minute
   `timeout-minutes` is unchanged. Measured on the three push runs since (`40301105850`, `40339630011`,
   `40405314085`): the slowest shard job took 17 minutes (floor `remainder`), the rest 8 to 14; none was cancelled.
-  Trimming the suite itself stays the maintainer's call
+  Trimming the suite itself stays the maintainer's call. Since: `74a3f70e8` raised the shard timeout to 60 minutes.
 - [x] 573. not a defect: no contract row covers a consumer form field cleaning `""` over a nullable non-text column
   (plain Django's `save()` raises on it too); measured on SQLite and PostgreSQL it answers the field-keyed "This field
   cannot be null.", nothing written. Which answer a nullable column should give is row 631
@@ -1291,16 +1331,20 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   relay handled a stop. Green 15/15 under load where the parent failed 2-3
 - [x] 392. `utils/querysets.py::_where_tree_defect` holds a where-node connector to the text-term rule
   (`_is_text_term`, the rule `CombinedExpression.connector` takes): a `TextChoices` / `StrEnum` member seals and is
-  rebound as exact `str`, its SQL equal to Django's; a hostile object stays refused. Tests: `tests/utils/test_querysets.py`
+  rebound as exact `str`, its SQL equal to Django's; a hostile object stays refused. Tests:
+  `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
+  queryset, so the helpers named here are gone.
 - [x] 393. A `QuerySet` as a pending deferred-filter value seals on every Django version: reconstruction retains
   Django's own fetch-mode singleton in a `QuerySet`'s `_fetch_mode` slot only (exact class, `is_django_fetch_mode`), so
   a fetch mode bound anywhere else (a `Value` payload) or a project subclass stays refused. The pre-bake proof
   (`_deferred_value_defect`) carries `_DEFERRED_VALUE_FRAME_BUDGET` and a pending value whose expression graph
   exhausts the recursion limit is caught, so a deferred filter nested too deeply is the typed `untrusted` defect, never
-  `RecursionError`. Floor rows on Django 5.2. Tests: `tests/utils/test_querysets.py`
+  `RecursionError`. Floor rows on Django 5.2. Tests: `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the
+  proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
 - [x] 394. `utils/querysets.py::_base_table_defect` reads the model's `db_table` once and returns the typed `table`
   defect (its kind) for a non-text value, as the alias side does, instead of raising `TypeError`. Tests:
-  `tests/utils/test_querysets.py`
+  `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
+  queryset, so the helpers named here are gone.
 - [x] 397. Every `scripts/workspace.py` command keeps its own exit code when its reader is gone: `_cli` installs a
   stdout / stderr whose raw writer (`_ReaderGoneTolerant`) drops a write that meets EPIPE / EIO and points the fd at
   `/dev/null` through `_quiet_dead_sink` (the rule `_pump` uses), keeping encoding, line buffering and an unbuffered
@@ -1550,11 +1594,13 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   field's own cleaning rewrote it (a stripped text, a midnight, `""` for `NULL`):
   `forms/resolvers.py::_omitted_column_values` snapshots, `::_keep_omitted_columns` restores; a hook- or clean-set
   value is written. Pinned by `test_scalars_mutation_api.py::test_update_omitting_a_column_keeps_its_stored_value`,
-  `tests/forms/test_resolvers.py`; spec-038. Closes 711's and 262's omitted halves
+  `tests/forms/test_resolvers.py`; spec-038. Closes 711's and 262's omitted halves. Since: `b48a71810` replaced how an
+  omitted field is kept: an update disables it, so Django cleans its stored value.
 - [x] 711. fixed with 524 for the omitted case: an update omitting `payload` through fakeshop
   `updateNullableScalarSpecimenViaForm` keeps a stored JSON object or list
   (`test_scalars_mutation_api.py::test_update_omitting_a_column_keeps_its_stored_value[json-object|json-list]`).
-  The `str()` of a `payload` the client sends is item 720
+  The `str()` of a `payload` the client sends is item 720. Since: `b48a71810` replaced how an omitted field is kept: an
+  update disables it, so Django cleans its stored value.
 - [x] 527. fixed (the `ListFilter` / `ArrayFilter` half; `RangeFilter` on a relation stays, item 375): a declared list
   filter over a relation cleans each element as the target column the relation compares on
   (`filters/base.py::_compared_value_column`), so a junk raw element is the form's 400 instead of a 500, and
@@ -1693,7 +1739,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   also applies from its own resolver is refused (GOAL "Trust boundary"). 65 sealed grid cells refused at build, 118
   working cells unchanged. Package rows in `tests/filters/test_finalizer.py` and `tests/filters/test_all_lookups.py`;
   README, spec-027, spec-045 and its rationale, GLOSSARY `FilterSet` and prove-then-clone. `django.contrib.postgres`
-  lookups typed only, unrun. Filed 776
+  lookups typed only, unrun. Filed 776. Since: `6212bca84` removed this refusal and the request seal behind it: a served
+  set may name a project lookup or transform. `"__all__"` still leaves them out (spec-027).
 - [x] 714. (robustness) fixed: a `FilterSet` declaring no `Meta.model` named as a `DjangoType`'s
   `Meta.filterset_class` is refused with `ConfigurationError` when it binds at `finalize_django_types()`, naming the
   set, the owner type, its model and the remedy (`Meta.model`, with `Meta.fields = []` for declared filters only):
@@ -1744,7 +1791,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   (its cleaning is the stored file, and checking it would read storage again). Live
   `test_scalars_mutation_api.py::test_update_through_disabled_fields_keeps_their_stored_values` (sync, async, omitted,
   sent) over the new fakeshop `updateScalarSpecimenViaLockedStampForm`; package rows in
-  `tests/forms/test_resolvers.py`; spec-038, README, GLOSSARY `DjangoModelFormMutation`
+  `tests/forms/test_resolvers.py`; spec-038, README, GLOSSARY `DjangoModelFormMutation`. Since: `b48a71810` replaced how
+  an omitted field is kept: an update disables it, so Django cleans its stored value.
 
 - [x] 780. fixed: a declared filter on a to-many relation key (reverse FK, many-to-many either way,
   `GenericRelation`) answers only what Django answers for its declaration, walked hop or not. A lookup the relation's
@@ -1774,7 +1822,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   `types/converters.py::holds_values_as_given`. Live rows in `test_scalars_mutation_api.py` over fakeshop
   `NullableScalarSpecimenFlagForm` (its `payload` now `String`) and the new `NullableScalarSpecimenJsonTextForm`
   mutations; package rows in `tests/forms/test_inputs.py` and `test_resolvers.py`; spec-038, spec-027 citations, README,
-  GLOSSARY `DjangoModelFormMutation`. Filed 786 and 787
+  GLOSSARY `DjangoModelFormMutation`. Filed 786 and 787. Since: `b48a71810` replaced how an omitted field is kept: an
+  update disables it, so Django cleans its stored value.
 
 - [x] 784. fixed: a class-level `filter` override on a relation key a flat leaf walks (to-many at any hop count, a
   forward key two or more relations away) runs once as declared, with its own `field_name`, the value its form
@@ -2937,7 +2986,9 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   `::test_a_proxy_serializer_returning_its_concrete_base_row_is_refused`,
   `::test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert`,
   `::test_an_update_promoting_its_located_venue_to_a_child_is_refused`,
-  `::test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_the_payload`.
+  `::test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_the_payload`. Since: `acca77b55`
+  removed the check that a returned row was seen INSERTED or UPDATED, so an update that saves a child row over its
+  located row is no longer refused.
 - [x] 795. (robustness) fixed: a filter answering a value with a new queryset that keeps every row it was given (a
   consumer `filter` override's or a `method=`'s `qs.distinct()`, `qs.all()`, `qs.order_by()`, `qs.filter(Q())`,
   `qs.exclude(Q())`, `qs.select_related(None)`) constrains nothing, as the identity does and as django-filter reads it
@@ -3035,7 +3086,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
 - [x] 920. fixed by 783: a served `RangeFilter` with a lazy `field_name` builds and compares its column, since
   publication hands `filters/inputs.py::_build_range_input_class` text. Pinned by the fakeshop
   `NullableScalarSpecimenFilter.score_window` and
-  `test_lazy_filter_names_api.py::test_a_lazily_named_range_filter_serves_and_compares_its_column`
+  `test_lazy_filter_names_api.py::test_a_lazily_named_range_filter_serves_and_compares_its_column`. Since: `cdb883eb9`
+  replaced the per-set range inputs with one generic `RangeInput[T]`.
 - [x] 786. (robustness) fixed: a form mutation bound a `forms.JSONField`'s decoded GraphQL value raw, so the field's
   `to_python` re-read a string as JSON text: a JSON string was refused ("Enter a valid JSON.") or stored as the value its
   text spells, `"null"` / `""` / `{}` / `[]` cleaned to `None` (refused on a non-null column), choice-enum members over
@@ -3053,7 +3105,8 @@ Progress: 705 done, 0 to do. The CHANGELOG entries filed here moved to
   Pinned live by `examples/fakeshop/test_query/test_scalars_mutation_api.py` (the `ViaJsonForm` pair over a new
   `NullableScalarSpecimenJsonForm`), `test_kanban_mutations_api.py` (`setCardFiles`) and
   `test_json_filter_typing_api.py`, plus `tests/forms/test_resolvers.py` and `tests/utils/test_querysets.py`. spec-038,
-  spec-027, spec-045, README, GLOSSARY `DjangoModelFormMutation`. Filed 935.
+  spec-027, spec-045, README, GLOSSARY `DjangoModelFormMutation`. Filed 935. Since: `b48a71810` replaced how an omitted
+  field is kept: an update disables it, so Django cleans its stored value.
 - [x] 787. Not a defect: the premise does not hold. A `DjangoModelFormMutation` whose `ModelForm` declares a `DateField`
   / `DateTimeField` / `TimeField` / `DecimalField` / `UUIDField` / `DurationField` (or a `Decimal`-coercing
   `TypedChoiceField`) over a `JSONField` whose encoder cannot encode the cleaned kind never fails at save: Django's
