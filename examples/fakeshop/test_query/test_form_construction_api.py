@@ -882,7 +882,7 @@ def test_plain_form_clean_issuing_write_sql_fails_closed_before_perform_mutate()
             "mutation's write phase. Permission checks, decoding, hooks, and validation are "
             "database-read-only; writes happen only inside the flavor's save step. Move the "
             "side effect out of the read-only phase (or schedule it with "
-            "transaction.on_commit)."
+            "transaction.on_commit(..., using='default', robust=True))."
         ),
     ], result
     assert not product_models.Category.objects.filter(name=leaked).exists()

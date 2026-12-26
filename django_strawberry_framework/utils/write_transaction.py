@@ -573,7 +573,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
                 "OUTSIDE the mutation's write phase. Permission checks, decoding, hooks, "
                 "and validation are database-read-only; writes happen only inside the "
                 "flavor's save step. Move the side effect out of the read-only phase (or "
-                "schedule it with transaction.on_commit).",
+                f"schedule it with transaction.on_commit(..., using={alias!r}, robust=True)).",
             )
         return execute(sql, params, many, context)
 

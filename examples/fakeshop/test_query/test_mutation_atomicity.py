@@ -18,7 +18,9 @@ write rolled back).
 The success-side contract (a serializable payload still commits, and serial
 top-level mutation fields keep independent transactions) is pinned alongside, as is the
 mutation root's ``__typename`` meta-field, which carries no mutation class and resolves
-as a plain field, and the refusal of a generated mutation that a plain
+as a plain field, the errors the transaction raises only as it commits (a foreign key the
+database checks at COMMIT, an ``on_commit`` callback), each located at its mutation field,
+and the refusal of a generated mutation that a plain
 ``strawberry.Schema`` serves, or that a ``DjangoSchema`` reaches with no window open
 (on a namespace type a plain root field returns, or under an execution context not
 derived from ``DjangoMutationExecutionContext``).
@@ -31,7 +33,8 @@ are sync-only).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 import pytest
@@ -43,10 +46,13 @@ from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.apps import apps
 from django.contrib.auth.models import Permission, User
-from django.db import connection
+from django.db import connection, transaction
 from django.db.backends.utils import CursorWrapper
+from django.db.models import DO_NOTHING
+from django.db.models.signals import post_save
 from django.test import AsyncClient, Client, override_settings
 from django.urls import path
+from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -54,6 +60,8 @@ from graphql_client import (
     graphql_payload,
     json_at,
     json_list,
+    json_object,
+    json_str,
     read_attr,
     response_json,
     schema_view,
@@ -507,7 +515,7 @@ def test_mutation_root_typename_meta_field_resolves() -> None:
     assert response_json(res.response) == {"data": {"__typename": "Mutation"}}
 
 
-_MOUNT = SchemaMount(__name__, async_route="graphql-async/")
+_MOUNT = SchemaMount(__name__, "graphql-served/", async_route="graphql-async/")
 
 
 #: Serve fakeshop's composed ``Query`` / ``Mutation`` through a plain ``strawberry.Schema``.
@@ -857,3 +865,335 @@ async def test_a_read_after_an_async_create_runs_its_own_plan_and_answers_the_wr
         "products_category": 1,
     }, read_statements
     assert recorded == read_statements
+
+
+# ---------------------------------------------------------------------------
+# Errors the transaction raises only as it commits
+# ---------------------------------------------------------------------------
+
+#: Three serial creates; a receiver arms a failure at COMMIT for the second one alone.
+_THREE_CREATES = """
+mutation($kept: ItemInput!, $armed: ItemInput!, $last: ItemInput!) {
+  kept: createItem(data: $kept) { node { name } errors { field codes } }
+  armed: createItem(data: $armed) { node { name } errors { field codes } }
+  last: createItem(data: $last) { node { name } errors { field codes } }
+}
+"""
+
+_QUEUE_DOWN = "the queue is down"
+_QUEUE_REFUSES = "the queue refuses this job"
+
+
+def _dangling_entry(item: models.Item) -> None:
+    """Write a row naming no property: its deferred foreign key is refused at COMMIT."""
+    missing = saved_pk(models.Property.objects.latest("pk")) + 1000
+    _ = models.Entry._base_manager.create(item=item, property_id=missing, value="dangling")
+
+
+def _raising_callback(_item: models.Item) -> None:
+    """Schedule work that raises, as a job sent to a queue that is down does."""
+
+    def _enqueue() -> None:
+        raise RuntimeError(_QUEUE_DOWN)
+
+    transaction.on_commit(_enqueue)
+
+
+def _refusing_callback(_item: models.Item) -> None:
+    """Schedule work that raises a client-facing ``GraphQLError`` naming no path."""
+
+    def _enqueue() -> None:
+        raise GraphQLError(_QUEUE_REFUSES, extensions={"code": "QUEUE"})
+
+    transaction.on_commit(_enqueue)
+
+
+@contextmanager
+def _armed_create(arm: Callable[[models.Item], None]) -> Generator[None, None, None]:
+    """Run ``arm`` in a ``post_save`` receiver for the item named ``commit-armed``."""
+
+    def _on_save(instance: models.Item, **_kwargs: object) -> None:
+        if instance.name == "commit-armed":
+            arm(instance)
+
+    post_save.connect(_on_save, sender=models.Item, weak=False, dispatch_uid="commit-armed")
+    try:
+        yield
+    finally:
+        _ = post_save.disconnect(sender=models.Item, dispatch_uid="commit-armed")
+
+
+def _three_creates_variables() -> dict[str, object]:
+    """Seed the viewer and catalog the three creates run over; return their variables."""
+    create_users(1)
+    seed_data(1)
+    category = _global_id("products.category", _prepare_category("commit-category"))
+    return {
+        alias: {"name": f"commit-{alias}", "categoryId": category}
+        for alias in ("kept", "armed", "last")
+    }
+
+
+def _commit_names() -> list[str]:
+    """The stored items the three creates wrote, by name."""
+    stored = models.Item.objects.filter(name__startswith="commit-").order_by("name")
+    return list(stored.values_list("name", flat=True))
+
+
+def _unmasked_schema() -> DjangoSchema:
+    """Fakeshop's composed schema with the error policy off, so messages travel as raised."""
+    return DjangoSchema(
+        query=config_schema.Query,
+        mutation=config_schema.Mutation,
+        config=strawberry_config(),
+        error_policy={"enabled": False},
+    )
+
+
+def _assert_failed_at_the_armed_field(payload: JSONObject) -> JSONObject:
+    """The operation answers one top-level error, at the aliased field; return that error."""
+    assert payload["data"] is None, payload
+    (error,) = json_list(payload, "errors")
+    assert json_at(error, "path") == ["armed"], payload
+    assert json_at(error, "locations") == [{"line": 4, "column": 3}], payload
+    return json_object(error)
+
+
+_COMMIT_FAILURES = pytest.mark.parametrize(
+    ("arm", "message", "stored"),
+    [
+        pytest.param(
+            _dangling_entry,
+            "foreign key constraint",
+            ["commit-kept"],
+            id="foreign-key",
+        ),
+        pytest.param(
+            _raising_callback,
+            _QUEUE_DOWN,
+            ["commit-armed", "commit-kept"],
+            id="on-commit-callback",
+        ),
+    ],
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@_COMMIT_FAILURES
+def test_an_error_raised_at_commit_is_masked_at_its_mutation_field(
+    arm: Callable[[models.Item], None],
+    message: str,
+    stored: list[str],
+) -> None:
+    """A failure of the COMMIT itself is a top-level error at its field, never the envelope.
+
+    The refused foreign key leaves the armed create unwritten; the callback runs after the
+    COMMIT, so its create is stored although the client reads an error. Either way the
+    field before it stays committed and the one after it never runs, and the masked error
+    carries a correlation id and not the exception's own message.
+    """
+    variables = _three_creates_variables()
+    client = _login_with_perm("view_item_1", "add_item")
+
+    with _armed_create(arm):
+        result = TestClient(client=client).query(
+            _THREE_CREATES,
+            variables=variables,
+            assert_no_errors=False,
+        )
+
+    payload = response_json(result.response)
+    error = _assert_failed_at_the_armed_field(payload)
+    assert error["message"] == "An unexpected error occurred."
+    assert len(json_str(error, "extensions", "correlationId")) == 32
+    assert message not in str(payload).lower()
+    assert _commit_names() == stored
+
+
+@pytest.mark.django_db(transaction=True)
+@_COMMIT_FAILURES
+def test_an_error_raised_at_commit_travels_as_raised_without_the_error_policy(
+    arm: Callable[[models.Item], None],
+    message: str,
+    stored: list[str],
+) -> None:
+    """With masking off the same error keeps its own message at the same field."""
+    variables = _three_creates_variables()
+    client = _login_with_perm("view_item_1", "add_item")
+
+    with _armed_create(arm), _MOUNT.serving(_unmasked_schema()):
+        result = TestClient(client=client).query(
+            _THREE_CREATES,
+            variables=variables,
+            assert_no_errors=False,
+            url="/graphql-served/",
+        )
+
+    error = _assert_failed_at_the_armed_field(response_json(result.response))
+    assert message in json_str(error, "message").lower()
+    assert _commit_names() == stored
+
+
+@pytest.mark.django_db(transaction=True)
+@_COMMIT_FAILURES
+async def test_an_error_raised_at_commit_is_masked_at_its_mutation_field_over_graphql_async(
+    arm: Callable[[models.Item], None],
+    message: str,
+    stored: list[str],
+) -> None:
+    """The async window's COMMIT, on its own thread, fails the same field the same way."""
+    variables = await sync_to_async(_three_creates_variables)()
+    client = await _async_client_with_perm("view_item_1", "add_item")
+
+    with _armed_create(arm):
+        response = await _post_async(_THREE_CREATES, client=client, variables=variables)
+
+    payload = response_json(response)
+    error = _assert_failed_at_the_armed_field(payload)
+    assert error["message"] == "An unexpected error occurred."
+    assert len(json_str(error, "extensions", "correlationId")) == 32
+    assert message not in str(payload).lower()
+    assert await sync_to_async(_commit_names)() == stored
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_graphql_error_raised_by_an_on_commit_callback_keeps_its_message_at_its_field() -> None:
+    """A deliberate ``GraphQLError`` is not masked, and gains the path it was raised without."""
+    variables = _three_creates_variables()
+    client = _login_with_perm("view_item_1", "add_item")
+
+    with _armed_create(_refusing_callback):
+        result = TestClient(client=client).query(
+            _THREE_CREATES,
+            variables=variables,
+            assert_no_errors=False,
+        )
+
+    error = _assert_failed_at_the_armed_field(response_json(result.response))
+    assert error["message"] == _QUEUE_REFUSES
+    assert error["extensions"] == {"code": "QUEUE"}
+    assert _commit_names() == ["commit-armed", "commit-kept"]
+
+
+def _robust_callback(ran: list[str]) -> Callable[[models.Item], None]:
+    """Arm a raising ``robust=True`` callback, then one recording that it ran in ``ran``."""
+
+    def _enqueue() -> None:
+        raise RuntimeError(_QUEUE_DOWN)
+
+    def _arm(item: models.Item) -> None:
+        transaction.on_commit(_enqueue, robust=True)
+        transaction.on_commit(lambda: ran.append(item.name), robust=True)
+
+    return _arm
+
+
+#: The three creates' whole answer when nothing fails.
+_THREE_CREATED: JSONObject = {
+    "data": {
+        alias: {"node": {"name": f"commit-{alias}"}, "errors": []}
+        for alias in ("kept", "armed", "last")
+    },
+}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_robust_on_commit_callback_that_raises_leaves_the_payload_answered() -> None:
+    """``robust=True`` keeps a callback's error out of the answer and runs the ones after it."""
+    variables = _three_creates_variables()
+    client = _login_with_perm("view_item_1", "add_item")
+    ran: list[str] = []
+
+    with _armed_create(_robust_callback(ran)):
+        result = TestClient(client=client).query(_THREE_CREATES, variables=variables)
+
+    assert response_json(result.response) == _THREE_CREATED
+    assert ran == ["commit-armed"]
+    assert _commit_names() == ["commit-armed", "commit-kept", "commit-last"]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_robust_on_commit_callback_leaves_the_payload_answered_over_graphql_async() -> (
+    None
+):
+    """The async colour: the payload is answered and the later callback runs."""
+    variables = await sync_to_async(_three_creates_variables)()
+    client = await _async_client_with_perm("view_item_1", "add_item")
+    ran: list[str] = []
+
+    with _armed_create(_robust_callback(ran)):
+        response = await _post_async(_THREE_CREATES, client=client, variables=variables)
+
+    assert response_json(response) == _THREE_CREATED
+    assert ran == ["commit-armed"]
+    assert await sync_to_async(_commit_names)() == ["commit-armed", "commit-kept", "commit-last"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_delete_a_do_nothing_reference_refuses_at_commit_is_an_error_not_the_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``delete()`` passes over a ``DO_NOTHING`` reference and the COMMIT refuses the delete.
+
+    No write step sees the ``IntegrityError``, so ``deleteItem`` answers a top-level error
+    at its own response key rather than the ``"__all__"`` ``constraint`` entry, and the
+    item is still stored.
+    """
+    create_users(1)
+    seed_data(1)
+    item = saved_pk(models.Entry.objects.earliest("pk").item)
+    client = _login_with_perm("staff_1", "delete_item")
+    relation = read_attr(models.Entry._meta.get_field("item"), "remote_field")
+    monkeypatch.setattr(relation, "on_delete", DO_NOTHING)
+
+    result = TestClient(client=client).query(
+        "mutation($id: ID!) { deleteItem(id: $id) { node { name } errors { field codes } } }",
+        variables={"id": _global_id("products.item", item)},
+        assert_no_errors=False,
+    )
+
+    payload = response_json(result.response)
+    assert payload["data"] is None, payload
+    (error,) = json_list(payload, "errors")
+    assert json_at(error, "path") == ["deleteItem"], payload
+    assert models.Item.objects.filter(pk=item).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("arm", "stored"),
+    [
+        pytest.param(_dangling_entry, [], id="foreign-key"),
+        pytest.param(
+            _raising_callback,
+            ["commit-armed", "commit-kept", "commit-last"],
+            id="on-commit-callback",
+        ),
+    ],
+)
+def test_an_enclosing_request_transaction_fails_the_request_at_its_own_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    arm: Callable[[models.Item], None],
+    stored: list[str],
+) -> None:
+    """Under ``ATOMIC_REQUESTS`` the windows are savepoints and the request's COMMIT fails.
+
+    Every field has answered by then, so the failure is the request's: a refused foreign key
+    rolls all three creates back, and a raising callback leaves all three stored.
+    """
+    variables = _three_creates_variables()
+    client = _login_with_perm("view_item_1", "add_item")
+    client.raise_request_exception = False
+    monkeypatch.setitem(connection.settings_dict, "ATOMIC_REQUESTS", value=True)
+
+    with _armed_create(arm):
+        # raw-envelope exemption: the request answers Django's 500 page, which is no
+        # GraphQL envelope for the client to decode.
+        response = client.post(
+            "/graphql/",
+            data={"query": _THREE_CREATES, "variables": variables},
+            content_type="application/json",
+        )
+
+    assert response.status_code == 500
+    assert _commit_names() == stored

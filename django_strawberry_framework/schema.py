@@ -52,13 +52,16 @@ are audited lazily when an async generated-mutation window opens, so a missing o
 changed source body refuses that window without preventing package import or queries.
 Optional upstream iterable patches do not control this mandatory transaction boundary.
 
-Both modes apply the same two failure rules. Any error added during the window
+Both modes apply the same three failure rules. Any error added during the window
 rolls it back. A window whose connection was closed inside it
 (``close_old_connections`` run by consumer code on the window's own thread -
 ``channels.db.database_sync_to_async`` runs it before and after its body) cannot
 commit, because Django's atomic skips the commit of a transaction whose
 connection is gone, so the field fails with an error instead of reporting a
-write that was never stored.
+write that was never stored. What the transaction raises as it ends fails the
+field too, located at it: a constraint the database checks only at COMMIT, with
+nothing written, or an ``on_commit`` callback. The callback runs after the COMMIT,
+so its write is stored, and only ``robust=True`` keeps its error out of the answer.
 
 Mutation root fields execute serially (the GraphQL spec's mutation semantics,
 graphql-core's ``execute_fields_serially``), so consecutive top-level mutation
@@ -120,7 +123,7 @@ from .mutations.fields import MUTATION_CLASS_MARKER
 from .relay import refuse_unreturnable_node_targets
 from .resource_policy import ResourcePolicy, resolve_resource_policy
 from .utils import introspection
-from .utils._narrowing import require_instance
+from .utils._narrowing import call_method, read_attr, require_instance
 from .utils.execution_mode import OperationMode, async_execution
 from .utils.inputs import field_name_collision_remedy, generated_type_name_collision
 from .utils.typing import (
@@ -135,9 +138,9 @@ from .utils.write_transaction import managed_write_transaction, resolve_write_al
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
-    from typing import Protocol, TypeAlias
+    from typing import TypeAlias
 
-    from graphql import FieldNode, GraphQLArgument, GraphQLInputField
+    from graphql import GraphQLArgument, GraphQLInputField
     from graphql.execution import Executor
     from graphql.execution.collect_fields import FieldDetailsList
     from graphql.execution.incremental.incremental_executor import DeliveryGroupMap
@@ -156,15 +159,8 @@ if TYPE_CHECKING:
 
     from .write_mixins import WriteMutationClass
 
-    class _DBAPIConnection(Protocol):
-        """The raw handle a Django connection wraps, as far as closing it goes (PEP 249)."""
-
-        def close(self) -> object: ...
-
-    class _RawHandleOwner(Protocol):
-        """A Django connection as far as its raw handle goes; django-stubs types the slot ``Any``."""
-
-        connection: _DBAPIConnection | None
+    #: Locates an error at the field a window serves; a located one comes back as itself.
+    _Locate: TypeAlias = Callable[[Exception], GraphQLError]
 
 
 #: What one window's ``run`` produces, handed back unchanged.
@@ -194,15 +190,10 @@ def _close_thread_connections() -> None:
     for connection in connections.all(initialized_only=True):
         with contextlib.suppress(DatabaseError):
             connection.close()
-        _drop_raw_handle(connection)
-
-
-def _drop_raw_handle(owner: _RawHandleOwner) -> None:
-    """Close the raw handle ``owner`` still holds, if any, and clear the slot."""
-    handle = owner.connection
-    if handle is not None:
-        _ = handle.close()
-        owner.connection = None
+        handle = read_attr(connection, "connection")
+        if handle is not None:
+            _ = call_method(handle, "close")
+            connection.connection = None
 
 
 def _window_drained() -> None:
@@ -250,7 +241,11 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         if mutation_cls is None:
             return execute_field(parent_type, source, field_details_list, path, position_context)
 
-        field_nodes = to_nodes(field_details_list)
+        locate = functools.partial(
+            located_error,
+            nodes=to_nodes(field_details_list),
+            path=path.as_list(),
+        )
         execute = functools.partial(
             execute_field,
             parent_type,
@@ -263,8 +258,8 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         model = getattr(mutation_meta, "model", None)
         alias = resolve_write_alias(model)
         if async_execution():
-            return self._execute_mutation_field_async(alias, field_nodes, path, execute)
-        return self._run_window(alias, field_nodes, path, execute)
+            return self._execute_mutation_field_async(alias, locate, execute)
+        return self._run_window(alias, locate, execute)
 
     def _marked_mutation_class(
         self,
@@ -287,8 +282,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
     def _run_window(
         self,
         alias: str,
-        field_nodes: list[FieldNode],
-        path: Path,
+        locate: _Locate,
         run: Callable[[], _WindowT],
     ) -> _WindowT:
         """Hold one window's transaction around ``run`` on the calling thread.
@@ -301,30 +295,34 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         located error, not an exception, and ``collected_errors.errors`` is
         append-only during execution, so comparing its length is enough. The
         closed-connection rule runs after the atomic has exited.
+
+        What the atomic's own enter and exit raise, outside graphql-core's field
+        handling, is located here; a cancellation is no ``Exception`` and leaves as raised.
         """
         errors_before = len(self.collected_errors.errors)
-        with transaction.atomic(using=alias):
-            with managed_write_transaction(alias):
-                result = run()
-            if len(self.collected_errors.errors) > errors_before:
-                transaction.set_rollback(True, using=alias)
+        try:
+            with transaction.atomic(using=alias):
+                with managed_write_transaction(alias):
+                    result = run()
+                if len(self.collected_errors.errors) > errors_before:
+                    transaction.set_rollback(True, using=alias)
+        except Exception as error:
+            located = locate(error)
+            if located is error:
+                raise
+            raise located from error
         # Closing a connection inside an atomic marks it ``closed_in_transaction`` and
         # ``Atomic.__exit__`` then skips the commit without raising, so a clean exit
         # would report a payload for a write never stored. The flag stays set until the
         # connection reopens, and the error is located at the mutation field.
         if connections[alias].closed_in_transaction:
-            raise located_error(
-                TransactionManagementError(_CLOSED_WINDOW_MESSAGE),
-                field_nodes,
-                path.as_list(),
-            )
+            raise locate(TransactionManagementError(_CLOSED_WINDOW_MESSAGE))
         return result
 
     async def _execute_mutation_field_async(
         self,
         alias: str,
-        field_nodes: list[FieldNode],
-        path: Path,
+        locate: _Locate,
         execute: Callable[[], AwaitableOrValue[object] | UndefinedType],
     ) -> object:
         """Async execution: run the window on a thread that drives the completion.
@@ -376,7 +374,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
 
         def window() -> object:
             try:
-                return self._run_window(alias, field_nodes, path, async_to_sync(complete))
+                return self._run_window(alias, locate, async_to_sync(complete))
             finally:
                 if caller is None:
                     _close_thread_connections()

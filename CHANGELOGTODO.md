@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 289 to do.
+Progress: 0 done, 290 to do.
 
 ## From dry-0_0_15_3
 
@@ -1525,6 +1525,11 @@ Progress: 0 done, 289 to do.
   `name`. The optimizer now prefetches every reverse one-to-one whose JOIN Django misreads, which also ends one query
   per row, and the async error, for a one-to-one onto a sibling child or read off a proxy. A `Prefetch` with a queryset
   of your own on such a relation now decides what is loaded below it, as on any prefetched relation
+- [ ] 1208. CHANGELOG entry: an error raised as a generated mutation's transaction commits (a constraint the database
+  checks only at commit, an `on_commit` callback) now carries the path of its mutation field, masked or not, and no
+  longer drops the errors of the fields before it. A `GraphQLError` such a callback raises keeps its message even when
+  it carries an `original_error`, as one raised by a resolver does. The read-only-phase refusal recommends
+  `transaction.on_commit(..., using=<alias>, robust=True)`
 
 <!-- LINK DEFINITIONS -->
 

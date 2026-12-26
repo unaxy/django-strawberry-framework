@@ -950,8 +950,9 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         The default calls ``form.save()`` when the form defines one (a
         ``forms.Form`` does not by default), else a no-op. A consumer overrides this
         to perform the model-less side effect (write an audit row, or schedule an
-        email or a job with ``transaction.on_commit``, since the write window spans
-        response completion); the pipeline wraps the call in ``save_or_field_errors`` so a
+        email or a job with ``transaction.on_commit(..., robust=True)``, since the write
+        window spans response completion and a raising callback fails the answer of a stored
+        write); the pipeline wraps the call in ``save_or_field_errors`` so a
         post-validation ``IntegrityError``, or a Django ``ValidationError`` the
         override raises (keyed by form field name), returns the ``{ ok: false }``
         envelope with every write rolled back, never a top-level error. Any other

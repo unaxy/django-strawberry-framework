@@ -997,8 +997,9 @@ denial is a top-level `GraphQLError`, never a payload (`036` Decision 15). The
 side-effect hook is **`perform_mutate(self, form, info) -> None`**: the default calls
 `form.save()` when the form exposes it (a `ModelForm` would, but the plain flavor is
 for non-`ModelForm` forms) and is otherwise a no-op; a consumer overrides it for the
-real action (send mail or enqueue a job, each scheduled with `transaction.on_commit(...)`)
-and returns `None`. The payload shape does not
+real action (send mail or enqueue a job, each scheduled with
+`transaction.on_commit(..., robust=True)`, so a callback that raises does not fail the
+answer of a stored write) and returns `None`. The payload shape does not
 mirror input narrowing (there are no output fields to narrow), has no nullable
 ambiguity (`ok` is non-null, `errors` is the non-null list of non-null `FieldError`),
 and needs no per-field descriptions.
@@ -1962,7 +1963,9 @@ whose own docstring pins it and which every write flavor rides.
    `perform_mutate` default save path (a `ModelForm` update through its update-side
    counterpart `forced_save_or_field_errors`, the same mappings plus `conflict`).
    Runs inside the one `transaction.atomic()` boundary (the `IntegrityError` is caught at the resolver, so the atomic block is
-   exited cleanly with the envelope as the result). **A save-time Django
+   exited cleanly with the envelope as the result). A constraint the database checks only
+   at COMMIT is raised after the save returned, so it is a top-level error at the mutation
+   field instead (spec-036 Decision 8). **A save-time Django
    `ValidationError` maps the same way.** A `ValidationError` raised by consumer
    save-time code (a `ModelForm.save()` / `Model.save()` override, a `pre_save` /
    `post_save` / `m2m_changed` receiver, a plain-form `perform_mutate`) returns the

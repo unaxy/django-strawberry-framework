@@ -972,7 +972,7 @@ async def test_a_window_cancelled_during_its_enter_still_exits_the_transaction_i
 async def test_a_window_whose_transaction_cannot_open_reports_the_failure_and_writes_nothing() -> (
     None
 ):
-    """A failed enter leaves nothing to exit: the field reports the connect failure."""
+    """A failed enter leaves nothing to exit: the field reports the connect failure, located."""
     await sync_to_async(seed_data)(0)
     schema = _category_create_schema()
 
@@ -986,8 +986,8 @@ async def test_a_window_whose_transaction_cannot_open_reports_the_failure_and_wr
         )
 
     assert result.errors is not None
-    assert [error.message for error in result.errors] == [
-        "connect refused by the consumer's connection_created receiver",
+    assert [(error.message, error.path) for error in result.errors] == [
+        ("connect refused by the consumer's connection_created receiver", ["write0"]),
     ]
     assert await _committed() == set()
 

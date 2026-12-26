@@ -2286,7 +2286,9 @@ The pipeline steps:
    DRF one by an `except` around that call, which a DRF error passes through unmapped,
    so a Django error never reaches the `.detail` path and a DRF error never reaches the
    flat mapper. Every catch sits outside the savepoint block. All three stay inside
-   the one `transaction.atomic()`; none becomes a top-level error. (The non-field bucket
+   the one `transaction.atomic()`; none becomes a top-level error. A constraint the
+   database checks only at COMMIT is raised after the save returned, so it is a top-level
+   error at the mutation field instead (spec-036 Decision 8). (The non-field bucket
    maps to `"__all__"` in **both** flatteners via the shared `NON_FIELD_ERROR_KEY`, so the
    envelope key convention is uniform regardless of which path fired.)
 7. **Re-fetch** the saved object (by `saved.pk`) + optimizer-plan

@@ -27,7 +27,7 @@ from django import forms
 from django.conf import settings as django_settings
 from django.db.models import Model
 from django_filters import CharFilter
-from graphql import FieldNode, GraphQLError, NameNode
+from graphql import FieldNode, GraphQLError, NameNode, located_error
 from graphql.execution import Executor
 from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.executor import CollectedErrors
@@ -456,9 +456,17 @@ async def test_cancellation_of_execute_is_not_masked_as_a_resolution_failure() -
 _MUTATION_ROOT_PATH = Path(None, "mutation", "Mutation")
 
 
+def _assert_located_crash(error: GraphQLError, message: str) -> None:
+    """``error`` is the plain exception that crashed the window, located at its field."""
+    assert error.path == ["mutation"]
+    assert error.message == message
+    assert isinstance(error.original_error, RuntimeError)
+    assert error.__cause__ is error.original_error
+
+
 @pytest.mark.django_db
 def test_execute_mutation_field_sync_exception_rolls_back() -> None:
-    """Propagate the synchronous resolver exception through the window."""
+    """An exception graphql-core did not locate leaves the sync window located at its field."""
 
     class DummyMutationCls:
         _mutation_meta = MagicMock(model=None)
@@ -475,15 +483,56 @@ def test_execute_mutation_field_sync_exception_rolls_back() -> None:
             "execute_field",
             side_effect=RuntimeError("sync field crash"),
         ),
-        pytest.raises(RuntimeError, match="sync field crash"),
+        pytest.raises(GraphQLError) as raised,
     ):
-        ctx.execute_field(mutation_type, None, [MagicMock()], _MUTATION_ROOT_PATH, None)
+        ctx.execute_field(
+            mutation_type,
+            None,
+            [FieldDetails(_field_node("mutation"), None)],
+            _MUTATION_ROOT_PATH,
+            None,
+        )
+
+    _assert_located_crash(raised.value, "sync field crash")
+
+
+@pytest.mark.django_db
+def test_an_error_located_inside_the_window_leaves_it_as_itself() -> None:
+    """The window adds nothing to an error naming its field: no new path and no new cause."""
+
+    class DummyMutationCls:
+        _mutation_meta = MagicMock(model=None)
+
+    ctx = DjangoMutationExecutionContext.__new__(DjangoMutationExecutionContext)
+    mutation_type = MagicMock()
+    ctx.schema = MagicMock(mutation_type=mutation_type)
+    ctx.collected_errors = CollectedErrors()
+    crash = RuntimeError("nested field crash")
+    located = located_error(crash, [_field_node("name")], ["mutation", "node", "name"])
+
+    with (
+        patch.object(ctx, "_marked_mutation_class", return_value=DummyMutationCls),
+        patch.object(Executor, "execute_field", side_effect=located),
+        pytest.raises(GraphQLError) as raised,
+    ):
+        ctx.execute_field(
+            mutation_type,
+            None,
+            [FieldDetails(_field_node("mutation"), None)],
+            _MUTATION_ROOT_PATH,
+            None,
+        )
+
+    assert raised.value is located
+    assert located.path == ["mutation", "node", "name"]
+    assert located.original_error is crash
+    assert located.__cause__ is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_execute_mutation_field_async_exception_rolls_back() -> None:
-    """Propagate the asynchronous resolver exception through the window."""
+    """An exception graphql-core did not locate leaves the async window located at its field."""
 
     class DummyMutationCls:
         _mutation_meta = MagicMock(model=None)
@@ -507,13 +556,15 @@ async def test_execute_mutation_field_async_exception_rolls_back() -> None:
         pending = ctx.execute_field(
             mutation_type,
             None,
-            [MagicMock()],
+            [FieldDetails(_field_node("mutation"), None)],
             _MUTATION_ROOT_PATH,
             None,
         )
         assert inspect.isawaitable(pending)
-        with pytest.raises(RuntimeError, match="async field crash"):
+        with pytest.raises(GraphQLError) as raised:
             await pending
+
+    _assert_located_crash(raised.value, "async field crash")
 
 
 def test_get_extensions_gives_an_unrelated_factory_both_package_authorities() -> None:
