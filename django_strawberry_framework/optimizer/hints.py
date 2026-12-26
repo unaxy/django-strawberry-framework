@@ -112,7 +112,8 @@ class OptimizerHint:
     ``select_related()``, ``prefetch_related()``, ``prefetch(obj)`` and
     ``strategy(name)``. An empty ``OptimizerHint()`` sets no override; declared on
     a relation with a consumer-assigned resolver, it opts that relation into
-    ordinary cardinality dispatch.
+    ordinary cardinality dispatch. Every hint but ``SKIP`` loads the row such a
+    resolver reads, whatever is selected below the relation.
 
     Attributes:
         force_select: Request ``select_related`` when planning an ordinary

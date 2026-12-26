@@ -541,6 +541,7 @@ def _walk_selections(
                 info,
                 runtime_paths,
                 resolver_identities,
+                consumer_assigned=consumer_assigned,
                 lookup_prefix=lookup_prefix,
             )
 
@@ -556,6 +557,7 @@ def _plan_select_relation(
     runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
     *,
+    consumer_assigned: bool,
     lookup_prefix: str,
 ) -> None:
     """Plan a same-query single-valued relation traversal.
@@ -577,16 +579,12 @@ def _plan_select_relation(
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
     record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
-    target_pk_name = django_field.target_pk_name
+    # Only the generated resolver builds the stub. One the consumer assigned reads
+    # the relation, so a hint that plans it loads the row whatever is selected.
     if (
         django_field.fk_id_elision_eligible
-        and not _target_has_custom_get_queryset(target_definition)
-        and not _has_custom_id_resolver(
-            target_definition,
-            target_pk_name,
-            pk_is_relation=django_field.related_model is not None
-            and django_field.related_model._meta.pk.is_relation,
-        )
+        and not consumer_assigned
+        and not _has_custom_id_resolver(target_definition, django_field)
         and _selects_only_target_key(sel.selections, django_field)
     ):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
@@ -1157,21 +1155,20 @@ def field_node_is_key_only(
 
 def _has_custom_id_resolver(
     target_definition: DjangoTypeDefinition | None,
-    target_pk_name: str | None,
-    *,
-    pk_is_relation: bool = False,
+    django_field: FieldMeta,
 ) -> bool:
     """Return ``True`` when target type customizes the selected id field.
 
     Reads the captured target definition's memoized check (``False`` without one).
-    ``pk_is_relation`` says the target key is a relation, whose own name holds
-    the relation resolver the framework installs rather than an id resolver.
+    A target key that is a relation is asked as one (``pk_is_relation``): its own name
+    holds the relation resolver the framework installs rather than an id resolver.
     """
-    if target_definition is None or target_pk_name is None:
+    if target_definition is None or django_field.related_model is None:
         return False
+    target_pk = django_field.related_model._meta.pk
     return target_definition.has_custom_id_resolver_for(
-        target_pk_name,
-        pk_is_relation=pk_is_relation,
+        target_pk.name,
+        pk_is_relation=target_pk.is_relation,
     )
 
 

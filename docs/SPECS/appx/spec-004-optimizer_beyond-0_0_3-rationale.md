@@ -52,7 +52,8 @@ against the consumer's queryset. The dependencies themselves are contract and li
   `Prefetch` fetches; a custom
   id resolver may read columns the stub does not carry; a `to_field` FK stores a non-pk value; a
   reverse OneToOne has no source column; one column cannot carry a composite key; a key the
-  database does not enforce may name no row, which the join answers as absent.
+  database does not enforce may name no row, which the join answers as absent; a consumer-assigned
+  resolver reads the relation itself, so an elided one loads its row once per parent.
 - **A branch-sensitive key, not a field name.** `category { id }` in one branch and
   `category { id name }` in another must elide in the first only, which a flat field-name flag cannot
   express.

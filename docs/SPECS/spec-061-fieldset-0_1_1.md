@@ -666,6 +666,15 @@ async declarations keep the same public signatures (`(self, info)` /
 `(self, root, info)`); an async gate can never be treated as a truthy
 coroutine and bypassed.
 
+An override of a relation (`resolve_<relation>`) counts as the
+consumer-assigned resolver of [`spec-004`][spec-004] B4: it reads the relation
+itself, so the optimizer never serves that relation by
+[FK-id elision][glossary-fk-id-elision], and a hint naming it loads the row. A
+gate alone does not count: the generated resolver still answers, so a gate-only
+relation is planned and elided as an unmanaged one is. An override of a type's
+own key or `id` counts as a custom id resolver, so an id-only relation onto that
+type is joined.
+
 ## Implementation plan
 
 | Slice | Files touched | Delta |
@@ -777,7 +786,9 @@ Unit (`tests/fieldset/`, mirroring source one-to-one per the card DoD):
    contribute only their own columns when selected independently and the
    union when selected together; dependencies are absent when neither is
    selected; deferred-fetch count assertion for the undeclared case
-   documents the failure mode.
+   documents the failure mode. An id-only selection of a hinted foreign key is
+   joined under a `resolve_<relation>` override and elided under a gate alone
+   (Decision 11).
 
 Live (`examples/fakeshop/test_query/`, per the
 [live-first coverage mandate][glossary-live-first-coverage-mandate]):
@@ -966,6 +977,7 @@ cannot reach.
 [glossary-single-upstream-parity]: ../GLOSSARY.md#single-upstream-parity
 
 <!-- docs/SPECS/ -->
+[spec-004]: spec-004-optimizer_beyond-0_0_3.md
 [spec-034]: spec-034-permissions-0_0_10.md
 [spec-059]: spec-059-beta_release-0_1_0.md
 [spec-062]: spec-062-search_fields-0_1_2.md

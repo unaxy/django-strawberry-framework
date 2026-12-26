@@ -8,7 +8,8 @@ type's ``get_queryset``, as a ``Prefetch``. One optimizer
 instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
 under one response path cache one plan each; a target hook that leaves the connection
-unwindowed for one caller never answers the next caller from the plan cache. Private
+unwindowed for one caller never answers the next caller from the plan cache. A relation the
+type resolves itself is loaded by its hint whatever is selected below it. Private
 planted window records and exception identities remain in tests/test_relay_connection.py.
 """
 
@@ -26,6 +27,7 @@ from apps.library.models import (
     Loan,
     MembershipCard,
     Patron,
+    PatronProfile,
     RepairTicket,
     SelfServeDesk,
     Shelf,
@@ -37,7 +39,7 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.db import connection as db_connection
 from django.db import models as djmodels
-from django.db.models import ForeignObjectRel
+from django.db.models import ForeignObjectRel, Prefetch
 from django.db.models.functions import Lower
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -79,6 +81,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_fields,
     graphql_input_fields,
     graphql_type_of,
+    object_result,
 )
 from tests._idioms import declare_django_type, json_at, json_list
 from tests._relation_connection_schemas import (
@@ -3549,6 +3552,358 @@ def test_consumer_assigned_relation_with_hint_is_planned_and_silent() -> None:
     assert len(_table_selects(captured, "library_shelf")) == 1
     assert len(_table_selects(captured, "library_book")) == 1
     assert len(_table_selects(captured, "library_loan")) == 1
+
+
+#: Relations a type resolves itself, by the parent model, the relation, its target and the
+#: selection that reaches it below ``rows``. ``below-a-join`` reads one off a joined loan's book.
+_OWN_RELATIONS: dict[str, tuple[type[djmodels.Model], str, type[djmodels.Model], str]] = {
+    "foreign-key": (
+        Book,
+        "shelf",
+        Shelf,
+        "shelf { %s }",
+    ),
+    "one-to-one-key": (
+        MembershipCard,
+        "patron",
+        Patron,
+        "patron { %s }",
+    ),
+    "reverse-one-to-one": (
+        Patron,
+        "card",
+        MembershipCard,
+        "card { %s }",
+    ),
+    "to-field-key": (
+        PatronProfile,
+        "favorite_genre",
+        Genre,
+        "favoriteGenre { %s }",
+    ),
+    "below-a-join": (
+        Book,
+        "shelf",
+        Shelf,
+        "book { shelf { %s } }",
+    ),
+}
+_EACH_OWN_RELATION = pytest.mark.parametrize("relation", list(_OWN_RELATIONS))
+
+
+def _seed_own_relations(numbers: range) -> None:
+    """One row of each parent of ``_OWN_RELATIONS`` per number, each on a target row of its own."""
+    branch, _ = Branch.objects.get_or_create(name="central")
+    for number in numbers:
+        shelf = Shelf.objects.create(code=f"shelf {number}", topic=f"t{number}", branch=branch)
+        book = Book.objects.create(title=f"book {number}", shelf=shelf)
+        patron = Patron.objects.create(name=f"patron {number}")
+        _ = MembershipCard.objects.create(patron=patron, barcode=f"card {number}")
+        genre = Genre.objects.create(name=f"genre {number}")
+        _ = PatronProfile.objects.create(patron=patron, favorite_genre=genre)
+        _ = Loan.objects.create(book=book, patron=patron)
+
+
+def _hide_the_hidden_shelf(
+    _cls: type[DjangoType],
+    queryset: djmodels.QuerySet[djmodels.Model],
+    _info: strawberry.Info,
+) -> djmodels.QuerySet[djmodels.Model]:
+    return queryset.exclude(topic="hidden")
+
+
+def _own_relation_schema(
+    relation: str = "foreign-key",
+    hint: OptimizerHint | None = None,
+    *,
+    owner: str = "resolver",
+    optimizer: bool = True,
+    hooked: bool = False,
+    reads: str = "pk",
+) -> DjangoSchema:
+    """``rows`` of one ``_OWN_RELATIONS`` parent whose relation ``owner`` resolves.
+
+    ``resolver`` and ``method`` are the two spellings of the type's own resolver, each reading
+    ``reads`` off the related row before it returns it. ``base`` assigns the field on a mixin,
+    which the generated resolver replaces, and ``generated`` assigns none. ``hooked`` gives the
+    target a ``get_queryset`` that hides a shelf on the topic ``hidden``.
+    """
+    registry.clear()
+    parent, name, target, reached = _OWN_RELATIONS[relation]
+    target_type = make_django_type(
+        "OwnTargetType",
+        target,
+        ("id",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_hide_the_hidden_shelf)} if hooked else None,
+    )
+
+    def read(root: object) -> object:
+        row = read_attr(root, name)
+        _ = read_attr(row, reads)
+        return row
+
+    def method(self: object) -> object:
+        return read(self)
+
+    method.__annotations__["return"] = target_type
+    own: object = strawberry.field(resolver=read, graphql_type=target_type)
+    decorated: object = strawberry.field(method)
+    fields = {"resolver": own, "method": decorated}
+    base = type("OwnBase", (), {name: own})
+    namespace: dict[str, object] = {name: fields[owner]} if owner in fields else {}
+    meta = {
+        "model": parent,
+        "fields": (name,),
+        "optimizer_hints": {} if hint is None else {name: hint},
+    }
+    namespace["Meta"] = type("Meta", (), meta)
+    bases: tuple[type, ...] = (base, DjangoType) if owner == "base" else (DjangoType,)
+    parent_type = object_result(type, "OwnParentType", bases, namespace)
+    assert isinstance(parent_type, type)
+    assert issubclass(parent_type, DjangoType)
+    row_model, row_type = parent, parent_type
+    if reached.startswith("book"):
+        row_model, row_type = Loan, make_django_type("OwnLoanType", Loan, ("book",), node=False)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        def _rows(self) -> djmodels.QuerySet[djmodels.Model]:
+            return row_model._default_manager.order_by("pk")
+
+        rows: object = strawberry.field(resolver=_rows, graphql_type=list[row_type])
+
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+def _own_rows(relation: str, below: str = "id") -> str:
+    """The document reading ``below`` off the relation of every row."""
+    return f"{{ rows {{ {_OWN_RELATIONS[relation][3] % below} }} }}"
+
+
+def _own_answer(relation: str) -> list[object]:
+    """Every row's key-only answer, in key order: row ``n`` links to target row ``n``."""
+    _, _, target, reached = _OWN_RELATIONS[relation]
+    steps = [step for step in reached.split() if step.isalpha()]
+
+    def row(target_row: djmodels.Model) -> object:
+        answer: object = {"id": read_attr(target_row, "pk")}
+        for step in reversed(steps):
+            answer = {step: answer}
+        return answer
+
+    return [row(target_row) for target_row in target._default_manager.order_by("pk")]
+
+
+def _own_statements(statements: list[str], relation: str) -> tuple[int, int]:
+    """How many statements ran, and how many of them name the target's table."""
+    table = _OWN_RELATIONS[relation][2]._meta.db_table
+    return len(statements), sum(f'"{table}"' in sql for sql in statements)
+
+
+@pytest.mark.django_db
+@_EACH_OWN_RELATION
+def test_own_resolver_under_a_select_hint_reads_a_joined_row_when_only_the_key_is_selected(
+    relation: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """``OptimizerHint.select_related()`` joins the row the type's own resolver reads.
+
+    Only the generated resolver can answer ``{ id }`` from the key column. The type's own
+    resolver reads the relation, so the hint's JOIN stays: one statement at two sizes, the
+    answer the optimizer-off one, and ``strictness="raise"`` reports nothing.
+    """
+    schema = _own_relation_schema(relation, OptimizerHint.select_related())
+    document = _own_rows(relation)
+    _seed_own_relations(range(2))
+    statements = record_compiled_sql("library_")
+
+    small = _exec(schema, document)
+    assert _own_statements(statements, relation) == (1, 1), statements
+    assert json_at(small.data, "rows") == _own_answer(relation)
+    _seed_own_relations(range(2, 6))
+    statements.clear()
+    large = _exec(schema, document)
+    assert _own_statements(statements, relation) == (1, 1), statements
+
+    assert json_at(large.data, "rows") == _own_answer(relation)
+    plain = _own_relation_schema(relation, OptimizerHint.select_related(), optimizer=False)
+    assert _exec(plain, document).data == large.data
+
+
+@pytest.mark.django_db(transaction=True)
+@_EACH_OWN_RELATION
+async def test_own_resolver_under_a_select_hint_reads_a_joined_row_async(
+    relation: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The asynchronous view serves the joined row, with no lazy load inside the event loop."""
+    await sync_to_async(_seed_own_relations)(range(3))
+    schema = await sync_to_async(_own_relation_schema)(relation, OptimizerHint.select_related())
+    expected = await sync_to_async(_own_answer)(relation)
+    statements = record_compiled_sql("library_")
+
+    result = await _exec_async(schema, _own_rows(relation))
+
+    assert result.errors is None, result.errors
+    assert json_at(result.data, "rows") == expected
+    assert _own_statements(statements, relation) == (1, 1), statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "below",
+    [
+        pytest.param("id key: id", id="field-aliases"),
+        pytest.param("... on OwnTargetType { id }", id="fragment"),
+        pytest.param("id } again: shelf { id", id="relation-aliases"),
+        pytest.param("__typename", id="no-column"),
+    ],
+)
+@pytest.mark.parametrize("owner", ["resolver", "method"])
+def test_own_resolver_reads_a_joined_row_however_the_key_is_selected(
+    below: str,
+    owner: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Aliases, a fragment and a selection of no column join as the plain key does."""
+    _seed_own_relations(range(3))
+    schema = _own_relation_schema(hint=OptimizerHint.select_related(), owner=owner)
+    statements = record_compiled_sql("library_")
+
+    result = _exec(schema, _own_rows("foreign-key", below))
+
+    assert len(json_list(result.data, "rows")) == 3
+    assert _own_statements(statements, "foreign-key") == (1, 1), statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hint", "hooked", "ran"),
+    [
+        pytest.param(OptimizerHint(), False, (1, 1), id="empty-hint-joins"),
+        pytest.param(OptimizerHint.prefetch_related(), False, (2, 1), id="prefetch"),
+        pytest.param(
+            OptimizerHint.prefetch(Prefetch("shelf", queryset=Shelf.objects.all())),
+            False,
+            (2, 1),
+            id="prefetch-object",
+        ),
+        pytest.param(OptimizerHint.select_related(), True, (2, 1), id="select-on-a-hooked-target"),
+        pytest.param(OptimizerHint.SKIP, False, (4, 3), id="skip-loads-per-row"),
+        pytest.param(None, False, (4, 3), id="no-hint-loads-per-row"),
+    ],
+)
+def test_own_resolver_reads_the_row_its_hint_loads(
+    *,
+    hint: OptimizerHint | None,
+    hooked: bool,
+    ran: tuple[int, int],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """Every hint but ``SKIP`` loads the relation's rows at once; without one each row loads its own.
+
+    A target with a ``get_queryset`` is prefetched through that hook in place of the JOIN.
+    """
+    _seed_own_relations(range(3))
+    schema = _own_relation_schema(hint=hint, hooked=hooked)
+    statements = record_compiled_sql("library_")
+
+    result = _exec(schema, _own_rows("foreign-key"))
+
+    assert _own_statements(statements, "foreign-key") == ran, statements
+    assert json_at(result.data, "rows") == _own_answer("foreign-key")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("owner", ["resolver", "generated"])
+@pytest.mark.parametrize(
+    "hint",
+    [
+        pytest.param(OptimizerHint.select_related(), id="select"),
+        pytest.param(OptimizerHint(), id="empty-hint"),
+    ],
+)
+def test_a_hint_never_answers_the_key_of_a_row_the_targets_hook_hides(
+    hint: OptimizerHint,
+    owner: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The parent row holds a hidden shelf's key, and an id-only selection does not show it.
+
+    The hinted target is prefetched through its hook, so the required relation of the row
+    linking to the hidden shelf is an error at that row, whoever resolves the relation.
+    """
+    _seed_own_relations(range(3))
+    _ = Shelf.objects.filter(code="shelf 1").update(topic="hidden")
+    schema = _own_relation_schema(hint=hint, owner=owner, hooked=True)
+    statements = record_compiled_sql("library_")
+
+    result = _exec(schema, _own_rows("foreign-key"), expect_errors=True)
+
+    assert _own_statements(statements, "foreign-key") == (2, 1), statements
+    assert result.data is None
+    assert result.errors is not None
+    assert [error.get("path") for error in result.errors] == [["rows", 1, "shelf"]]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("owner", ["generated", "base"])
+def test_generated_resolver_under_a_select_hint_answers_the_key_off_the_parent_row(
+    owner: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The same hint over the generated resolver still elides the JOIN.
+
+    A field a base class assigns is no override, so its relation has the generated resolver.
+    """
+    _seed_own_relations(range(3))
+    schema = _own_relation_schema(hint=OptimizerHint.select_related(), owner=owner)
+    statements = record_compiled_sql("library_")
+
+    result = _exec(schema, _own_rows("foreign-key"))
+
+    assert _own_statements(statements, "foreign-key") == (1, 0), statements
+    assert json_at(result.data, "rows") == _own_answer("foreign-key")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hint", "ran"),
+    [
+        pytest.param(OptimizerHint.select_related(), (4, 4), id="joined-row"),
+        pytest.param(OptimizerHint.prefetch_related(), (5, 4), id="prefetched-row"),
+        pytest.param(
+            OptimizerHint.prefetch(Prefetch("shelf", queryset=Shelf.objects.all())),
+            (2, 1),
+            id="prefetch-object",
+        ),
+    ],
+)
+def test_own_resolver_reading_an_unselected_column(
+    hint: OptimizerHint,
+    ran: tuple[int, int],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A planned row holds the selected columns; a hinted ``Prefetch`` holds its queryset's.
+
+    The resolver reads ``topic``, which the document does not select: a row without it loads
+    it on its own, one statement per row.
+    """
+    _seed_own_relations(range(3))
+    schema = _own_relation_schema(hint=hint, reads="topic")
+    statements = record_compiled_sql("library_")
+
+    result = _exec(schema, _own_rows("foreign-key"))
+
+    assert _own_statements(statements, "foreign-key") == ran, statements
+    assert json_at(result.data, "rows") == _own_answer("foreign-key")
 
 
 @pytest.mark.django_db

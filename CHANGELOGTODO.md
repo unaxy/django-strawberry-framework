@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 294 to do.
+Progress: 0 done, 295 to do.
 
 ## From dry-0_0_15_3
 
@@ -1553,6 +1553,9 @@ Progress: 0 done, 294 to do.
   holding one pair twice) page correctly. A nested `last:` page could lose rows and carry cursors that were too low,
   and a nested keyset page that selects `totalCount` could come back empty with `hasNextPage: true`. Offset pages now
   walk every copy once, and keyset pages serve every distinct row
+- [ ] 1213. CHANGELOG entry: a relation with its own resolver and `OptimizerHint.select_related()` lost its join when a
+  query selected only the related `id`, so the resolver loaded the relation once per row and failed under async. The
+  hint's join now always runs
 
 <!-- LINK DEFINITIONS -->
 
