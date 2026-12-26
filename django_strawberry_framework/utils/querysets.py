@@ -2305,6 +2305,15 @@ _DISTINCT_ON_WHAT = (
 )
 
 
+#: What every surface says of these defects after its own ``got`` or ``returned``: the word
+#: before its noun for the queryset, and the clause behind it.
+_SHARED_CLAUSES: Mapping[str, tuple[str, str]] = {
+    "combined": ("combined ", f"; {_COMBINED_WHAT}"),
+    "windowed": ("", f" that {_WINDOWED_WHAT}"),
+    "distinct_on": ("", f" that {_DISTINCT_ON_WHAT}"),
+}
+
+
 def _window_filter_detail(query: sql.Query) -> str:
     """Name the window annotations ``query`` carries (compared or not), for ``windowed``."""
     names = [repr(name) for name, value in query.annotations.items() if value.contains_over_clause]
@@ -2336,7 +2345,12 @@ def _coerced_manager_queryset(
     return queryset
 
 
-def _defect_message(messages: Mapping[str, str], defect: tuple[str, str], subject: str) -> str:
+def _defect_message(
+    messages: Mapping[str, str],
+    defect: tuple[str, str],
+    subject: str,
+    shared: tuple[str, str, type[models.Model]] | None = None,
+) -> str:
     """Return ``subject``'s wording for a ``(code, detail)`` seal defect.
 
     The seal's defect codes are a closed, canonically ordered set, but each
@@ -2350,15 +2364,19 @@ def _defect_message(messages: Mapping[str, str], defect: tuple[str, str], subjec
 
     Each site owns its own prose (a cascade edge names the edge, a read surface
     names ``get_queryset``); what is shared is the dispatch and the
-    exhaustiveness, plus the clause text no surface respells: the
-    combined-queryset contract (``_COMBINED_WHAT``), composed under the site's own
-    subject, and the ``prefetch`` defect, whose detail names the child and the
+    exhaustiveness, plus the text no surface respells: the ``_SHARED_CLAUSES``,
+    composed from the site's ``shared`` (its verb phrase, its noun for the queryset
+    and the model), and the ``prefetch`` defect, whose detail names the child and the
     relation it was refused for and is rendered here for every site.
     """
     code, detail = defect
     if code == "prefetch":
         return f"{subject} was refused: its {detail}."
     message = messages.get(code)
+    if message is None and shared is not None and code in _SHARED_CLAUSES:
+        (said, noun, model), (kind, clause) = shared, _SHARED_CLAUSES[code]
+        clause = clause.format(model=introspection.name(model), detail=detail)
+        return f"{said} a {kind}{noun}{clause}"
     if message is None:
         return (
             f"{subject} was rejected by the visibility boundary with the {code!r} defect "
@@ -2411,14 +2429,6 @@ def _visibility_result_error(
                     f"transform would raise a raw TypeError outside the visibility contract. "
                     f"Return the unsliced queryset and let the surface paginate."
                 ),
-                "combined": (
-                    f"{name}.get_queryset returned a combined queryset; "
-                    + _COMBINED_WHAT.format(model=model_name, detail=detail)
-                ),
-                "windowed": f"{name}.get_queryset returned a queryset that "
-                + _WINDOWED_WHAT.format(model=model_name, detail=detail),
-                "distinct_on": f"{name}.get_queryset returned a queryset that "
-                + _DISTINCT_ON_WHAT.format(model=model_name, detail=detail),
                 "projection": (
                     f"{name}.get_queryset returned a {detail} projection; the "
                     f"visibility contract composes over {model_name} model rows, not a "
@@ -2434,6 +2444,7 @@ def _visibility_result_error(
             },
             defect,
             f"{name}.get_queryset",
+            (f"{name}.get_queryset returned", "queryset", model),
         ),
     )
 
@@ -2540,12 +2551,6 @@ def _prepared_visibility_source(
                         f"refiltering or reordering a sliced query. Pass the unsliced queryset "
                         f"and let the surface paginate."
                     ),
-                    "combined": (
-                        f"apply_type_visibility for {name} got a combined source queryset; "
-                        + _COMBINED_WHAT.format(model=model_name, detail=detail)
-                    ),
-                    "windowed": f"apply_type_visibility for {name} got a source queryset that "
-                    + _WINDOWED_WHAT.format(model=model_name, detail=detail),
                     "projection": (
                         f"apply_type_visibility for {name} got a {detail} projection "
                         f"source; the visibility contract composes over {model_name} model "
@@ -2561,6 +2566,7 @@ def _prepared_visibility_source(
                 },
                 defect,
                 f"The apply_type_visibility source for {name}",
+                (f"apply_type_visibility for {name} got", "source queryset", model),
             ),
         )
     sealed = candidate[0]

@@ -1211,6 +1211,20 @@ def normalize_field_name_sequence(
     return tuple(names)
 
 
+def normalize_field_selection(
+    fields: object,
+    exclude: object,
+    flavor: str,
+    *,
+    ordered: bool,
+) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
+    """Normalize a ``fields`` / ``exclude`` pair; an exclusion never keeps an order."""
+    return (
+        normalize_field_name_sequence(fields, label="fields", flavor=flavor, ordered=ordered),
+        normalize_field_name_sequence(exclude, label="exclude", flavor=flavor, ordered=False),
+    )
+
+
 def resolve_effective_fields(
     basis: dict[str, _FieldT],
     *,
@@ -1249,17 +1263,11 @@ def resolve_effective_fields(
     input already does, so it is accepted, which keeps the declaration a consumer
     wrote to leave the key out valid.
     """
-    fields = normalize_field_name_sequence(
+    fields, exclude = normalize_field_selection(
         fields,
-        label="fields",
-        flavor=seq_flavor,
-        ordered=fields_ordered,
-    )
-    exclude = normalize_field_name_sequence(
         exclude,
-        label="exclude",
-        flavor=seq_flavor,
-        ordered=False,
+        seq_flavor,
+        ordered=fields_ordered,
     )
     if fields is not None and exclude is not None:
         raise ConfigurationError(

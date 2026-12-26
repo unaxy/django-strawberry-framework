@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from types import GenericAlias
 from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
 
-import strawberry
 from asgiref.sync import sync_to_async
 from django.db import models
 from graphql import GraphQLError
@@ -37,7 +36,7 @@ from .types.base import _is_relay_shaped
 from .utils import introspection
 from .utils._narrowing import is_class, is_str, require_instance
 from .utils.connections import is_supplied, published_page_argument_name
-from .utils.directives import validated_field_directives
+from .utils.directives import factory_field
 from .utils.errors import coded_error_extensions
 from .utils.execution_mode import async_execution, operation_is_async
 from .utils.input_values import UNSET
@@ -653,7 +652,6 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     node_type = definition.origin
     target_model = definition.model
     orderset_class = definition.orderset_class
-    directives = validated_field_directives("DjangoListField", directives)
 
     # Factory-site async commitment (spec-020 Decision 3; spec-020 Decision 2
     # "Async-detection asymmetry - intentional, not a harmonization candidate"):
@@ -835,12 +833,7 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 
     # The class attribute annotation alone owns the field type and its outer nullability.
     del wrapped.__annotations__["return"]
-    field = strawberry.field(
-        resolver=wrapped,
-        description=description,
-        deprecation_reason=deprecation_reason,
-        directives=directives,
-    )
+    field = factory_field("DjangoListField", wrapped, description, deprecation_reason, directives)
     arguments: dict[str, object] = {"offset": int | None, "limit": int | None}
     if orderset_class is not None:
         arguments["order_by"] = _order_by_annotation(orderset_class)

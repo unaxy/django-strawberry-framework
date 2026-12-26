@@ -51,7 +51,7 @@ from .utils._narrowing import (
     read_attr,
     require,
 )
-from .utils.inputs import normalize_field_name_sequence
+from .utils.inputs import normalize_field_selection
 from .utils.lazy import unwrap_lazy_object
 from .utils.relations import is_model_class
 
@@ -136,19 +136,8 @@ def normalize_meta_field_selection(
     The serializer bind narrows the stored tuples through the shared helper.
     Callers check field existence, mutual exclusion, and an empty effective set.
     """
-    fields = normalize_field_name_sequence(
-        introspection.mro_attr(meta, "fields"),
-        label="fields",
-        flavor=flavor,
-        ordered=fields_ordered,
-    )
-    exclude = normalize_field_name_sequence(
-        introspection.mro_attr(meta, "exclude"),
-        label="exclude",
-        flavor=flavor,
-        ordered=False,
-    )
-    return fields, exclude
+    fields, exclude = (introspection.mro_attr(meta, name) for name in ("fields", "exclude"))
+    return normalize_field_selection(fields, exclude, flavor, ordered=fields_ordered)
 
 
 def build_and_stash_input(

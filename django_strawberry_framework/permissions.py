@@ -142,9 +142,6 @@ from .utils.lazy import unwrap_lazy_object
 # root, whose routing the boundary keeps.
 from .utils.querysets import (
     _CASCADE_SEAL_POLICY,
-    _COMBINED_WHAT,
-    _DISTINCT_ON_WHAT,
-    _WINDOWED_WHAT,
     SyncMisuseError,
     _defect_message,
     _prepared_visibility_source,
@@ -357,8 +354,8 @@ def _root_error_renderer(
     error); a combinator is walked as its primary-key set, which takes
     ``.filter(...)``, and a combinator that set would change fails closed. The
     reachable codes are therefore ``type``, ``table``, ``sliced``, ``windowed`` and
-    ``combined``, worded here, and ``prefetch``, which ``_defect_message`` words
-    for every site.
+    ``combined``, and ``prefetch``: the first three are worded here, the others by
+    ``_defect_message`` for every site.
     """
 
     def _render(code: str, detail: str) -> str:
@@ -380,15 +377,10 @@ def _root_error_renderer(
                     f"queryset; the cascade narrows by .filter(...), which cannot be "
                     f"applied after a slice. Cascade first, slice after."
                 ),
-                "combined": (
-                    f"apply_cascade_permissions for {name} got a combined root queryset; "
-                    + _COMBINED_WHAT.format(model=introspection.name(model), detail=detail)
-                ),
-                "windowed": f"apply_cascade_permissions for {name} got a root queryset that "
-                + _WINDOWED_WHAT.format(model=introspection.name(model), detail=detail),
             },
             (code, detail),
             f"The apply_cascade_permissions root for {name}",
+            (f"apply_cascade_permissions for {name} got", "root queryset", model),
         )
 
     return _render
@@ -407,8 +399,7 @@ def _edge_error_renderer(
     a ``Manager`` whose ``all()`` returns no ``QuerySet``, which the coercion words.
     The ``type`` / ``table`` / ``alias`` / ``sliced`` wordings are the
     cascade's established strings, ``combined``, ``windowed`` and ``distinct_on`` share
-    the boundary's texts (``_COMBINED_WHAT`` / ``_WINDOWED_WHAT`` /
-    ``_DISTINCT_ON_WHAT``). The cascade runs
+    the boundary's texts (``utils/querysets.py::_SHARED_CLAUSES``). The cascade runs
     under ``_CASCADE_SEAL_POLICY``, whose ``require_model_rows=False`` means the
     boundary never raises the ``projection`` code here - a ``.values()`` return
     is the cascade's supported input, not a defect - while its
@@ -442,26 +433,6 @@ def _edge_error_renderer(
                     f"predicate is row-order-dependent and cannot compose as an __in "
                     f"subquery."
                 ),
-                "combined": (
-                    f"{name}.get_queryset returned a combined queryset for the cascade "
-                    f"subquery on {edge}; "
-                    + _COMBINED_WHAT.format(
-                        model=introspection.name(field.related_model),
-                        detail=detail,
-                    )
-                ),
-                "windowed": f"{name}.get_queryset returned a queryset for the cascade subquery on "
-                f"{edge} that "
-                + _WINDOWED_WHAT.format(
-                    model=introspection.name(field.related_model),
-                    detail=detail,
-                ),
-                "distinct_on": f"{name}.get_queryset returned a queryset for the cascade "
-                f"subquery on {edge} that "
-                + _DISTINCT_ON_WHAT.format(
-                    model=introspection.name(field.related_model),
-                    detail=detail,
-                ),
                 "alias": (
                     f"{name}.get_queryset returned a queryset on alias "
                     f"{detail!r} for the cascade subquery on "
@@ -471,6 +442,11 @@ def _edge_error_renderer(
             },
             (code, detail),
             f"The {name}.get_queryset return for the cascade subquery on {edge}",
+            (
+                f"{name}.get_queryset returned",
+                f"queryset for the cascade subquery on {edge}",
+                field.related_model,
+            ),
         )
 
     return _render

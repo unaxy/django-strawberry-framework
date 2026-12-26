@@ -33,7 +33,6 @@ import functools
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast, final
 
-import strawberry
 from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import auth
 from django.contrib.auth import get_user_model
@@ -80,7 +79,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_class,
     require_instance,
 )
-from django_strawberry_framework.utils.directives import validated_field_directives
+from django_strawberry_framework.utils.directives import factory_field
 from django_strawberry_framework.utils.errors import (
     FIELD_ERROR_CODE_INVALID,
     field_error,
@@ -444,11 +443,6 @@ def _make_auth_field(
     on the event loop before ``async_body`` runs or invokes any ``sync_to_async``
     bridge.
     """
-    # The directives iterable is validated by the shared
-    # ``utils/directives.py::validated_field_directives`` (single-sited for every field
-    # factory): a bare string would otherwise be iterated character-wise. Validate
-    # before handing to Strawberry so the factory fails loud as ConfigurationError.
-    directives = validated_field_directives("auth field", directives)
 
     def _resolve(info: Info[object, object], **kwargs: object) -> object:
         check_deadline(info)
@@ -457,12 +451,7 @@ def _make_auth_field(
         return sync_body(info, **kwargs)
 
     _resolve.__signature__ = build_lazy_field_signature(arguments, return_annotation)
-    return strawberry.field(
-        resolver=_resolve,
-        description=description,
-        deprecation_reason=deprecation_reason,
-        directives=directives,
-    )
+    return factory_field("auth field", _resolve, description, deprecation_reason, directives)
 
 
 def _authenticated_actor_or_none(request: object) -> _User | None:

@@ -111,7 +111,7 @@ from .utils._narrowing import (
     require,
 )
 from .utils._queryset_private import model_row_peers
-from .utils.directives import validated_field_directives
+from .utils.directives import factory_field
 from .utils.errors import GLOBALID_INVALID_ERROR_CODE, coded_error_extensions
 from .utils.execution_mode import async_execution
 from .utils.lazy import unwrap_lazy_object
@@ -797,13 +797,6 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     ``node: relay.Node | None = DjangoNodeField()`` type-checks.
     """
     pinned = _validate_node_target(target_type, field="DjangoNodeField")
-    # Validate the directives BEFORE the declaration ledger is appended: a
-    # rejected construction must not leave a phantom entry behind the finalize-time
-    # no-Node-types check. See ``utils/directives.py::validated_field_directives`` -
-    # Strawberry would build a field out of a bare string's characters; the gate
-    # refuses it here, at the declaring line.
-    directives = validated_field_directives("DjangoNodeField", directives)
-    _node_fields_declared.append("DjangoNodeField")
 
     def _resolve(
         info: Info[object, object],
@@ -865,12 +858,11 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     # and ``Any`` is what keeps the module docstring's "Unexpected type 'typing.Any'" build
     # error for an unannotated assignment.
     _resolve.__annotations__["return"] = Any
-    return strawberry.field(
-        resolver=_resolve,
-        description=description,
-        deprecation_reason=deprecation_reason,
-        directives=directives,
-    )
+    field = factory_field("DjangoNodeField", _resolve, description, deprecation_reason, directives)
+    # Appended last: a rejected construction (``utils/directives.py::validated_field_directives``)
+    # must not leave a phantom entry behind the finalize-time no-Node-types check.
+    _node_fields_declared.append("DjangoNodeField")
+    return field
 
 
 @overload
@@ -922,9 +914,6 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     ``SyncMisuseError``.
     """
     pinned = _validate_node_target(target_type, field="DjangoNodesField")
-    # Same validation and same ordering rationale as ``DjangoNodeField``'s.
-    directives = validated_field_directives("DjangoNodesField", directives)
-    _node_fields_declared.append("DjangoNodesField")
 
     def _resolve(
         info: Info[object, object],
@@ -1002,9 +991,12 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     # and ``Any`` is what keeps the module docstring's "Unexpected type 'typing.Any'" build
     # error for an unannotated assignment.
     _resolve.__annotations__["return"] = Any
-    return strawberry.field(
-        resolver=_resolve,
-        description=description,
-        deprecation_reason=deprecation_reason,
-        directives=directives,
+    field = factory_field(
+        "DjangoNodesField",
+        _resolve,
+        description,
+        deprecation_reason,
+        directives,
     )
+    _node_fields_declared.append("DjangoNodesField")
+    return field

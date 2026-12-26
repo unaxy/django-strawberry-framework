@@ -33,13 +33,36 @@ parsed with pre-validation or one arm no wider than the parse's own documented
 error. ``scripts/check_truthful_reads.py`` enforces the ``BaseException`` half.
 """
 
+from typing import TYPE_CHECKING
+
+import strawberry
+
 from django_strawberry_framework.exceptions import ConfigurationError
 
 from . import introspection
 from ._narrowing import is_text_atom, iter_of
 from .lazy import unwrap_lazy_object
 
-__all__ = ("validated_field_directives",)
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+__all__ = ("factory_field", "validated_field_directives")
+
+
+def factory_field(
+    label: str,
+    resolver: "Callable[..., object]",
+    description: str | None,
+    deprecation_reason: str | None,
+    directives: object,
+) -> object:
+    """Return the Strawberry field factory ``label`` builds over ``resolver``."""
+    return strawberry.field(
+        resolver=resolver,
+        description=description,
+        deprecation_reason=deprecation_reason,
+        directives=validated_field_directives(label, directives),
+    )
 
 
 def validated_field_directives(label: str, directives: object) -> tuple[object, ...]:

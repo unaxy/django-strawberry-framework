@@ -60,7 +60,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.inputs import FORM
 from django_strawberry_framework.forms.sets import iter_form_mutations
 from django_strawberry_framework.utils._narrowing import class_namespace, is_class
-from django_strawberry_framework.utils.directives import validated_field_directives
+from django_strawberry_framework.utils.directives import factory_field
 from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.input_values import UNSET
 
@@ -251,11 +251,10 @@ def DjangoMutationField(  # noqa: N802 - PascalCase like the other field factori
     # through the built field's ``strawberry-definition`` extension and wraps the field's
     # execution in the completion-spanning transaction.
     setattr(_resolve, MUTATION_CLASS_MARKER, mutation_cls)
-    # Validate directives during field declaration, before Strawberry builds the schema.
-    directives = validated_field_directives("DjangoMutationField", directives)
-    return strawberry.field(
-        resolver=_resolve,
-        description=description,
-        deprecation_reason=deprecation_reason,
-        directives=directives,
+    return factory_field(
+        "DjangoMutationField",
+        _resolve,
+        description,
+        deprecation_reason,
+        directives,
     )

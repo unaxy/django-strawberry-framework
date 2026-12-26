@@ -40,7 +40,7 @@ from django_strawberry_framework.utils.inputs import (
     build_strawberry_input_class,
     make_input_namespace,
     name_set_input_type_name,
-    normalize_field_name_sequence,
+    normalize_field_selection,
     optional_input_field,
     predicted_input_field_name,
     raise_first_input_field_collision,
@@ -220,18 +220,7 @@ def editable_input_fields(
         if operation_kind == CREATE
         else frozenset(name for name, column in by_name.items() if is_row_key_column(column))
     )
-    fields = normalize_field_name_sequence(
-        fields,
-        label="fields",
-        flavor="DjangoMutation",
-        ordered=False,
-    )
-    exclude = normalize_field_name_sequence(
-        exclude,
-        label="exclude",
-        flavor="DjangoMutation",
-        ordered=False,
-    )
+    fields, exclude = normalize_field_selection(fields, exclude, "DjangoMutation", ordered=False)
     if fields is None or exclude is None:
         for key, names in (("fields", fields), ("exclude", exclude)):
             for name in names or ():

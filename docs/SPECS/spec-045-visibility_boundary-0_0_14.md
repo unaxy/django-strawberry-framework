@@ -406,9 +406,10 @@ seal's defect codes are `type`, `table`, `routing`, `evaluated`, `sliced`,
 last). A hook result that passes the seal is then checked against its source for
 `distinct_on`, which no other result or source reaches. `routing` and `evaluated` are
 reached only by the post-sidecar result seal
-(spec-050's surface); the `get_queryset` surfaces render the other nine codes: eight
-with bespoke consumer-facing wording, and `prefetch` with the one clause
-every site shares. Each message-building site dispatches
+(spec-050's surface); the `get_queryset` surfaces render the other nine codes: five
+with bespoke consumer-facing wording, `combined`, `windowed` and `distinct_on` with one
+clause each (`utils/querysets.py::_SHARED_CLAUSES`) behind the surface's own subject, and
+`prefetch` with the one clause every site shares. Each message-building site dispatches
 exhaustively through `_defect_message`, so a code with no arm at a site
 self-names as a framework defect rather than borrowing another code's wording. A
 caller-supplied `render_error` seam lets the cascade keep its path-rich per-edge

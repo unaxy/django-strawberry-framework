@@ -853,7 +853,9 @@ For a request carrying any non-null list argument, the color-specific queryset p
    code added without an arm self-names as a framework defect rather than mislabelling an
    evaluated-result rejection as an alias mismatch or a wrong-table error. The failure is
    legible rather than silent, but an unarmed code still reaches the schema author as an
-   unactionable message, so every code a site can reach, `prefetch` aside, owes that site an arm.
+   unactionable message, so every code a site can reach owes that site an arm, except `prefetch`
+   and, at a `get_queryset` site, the codes of
+   `django_strawberry_framework/utils/querysets.py::_SHARED_CLAUSES`.
 
    Same-route needs its own definition, because `_db` equality alone is not it. Django
    resolves an unrouted queryset's alias through the database router using both the model and
