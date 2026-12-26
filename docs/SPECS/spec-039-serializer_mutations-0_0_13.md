@@ -2430,7 +2430,9 @@ introduces no `.only(...)` column deferral on a queryset that carries none (a pr
 the target type's default manager carries is widened to the selection) — so the
 re-fetched instance carries no deferred-field set of the optimizer's making. The re-fetch is **by pk, without the visibility
 `get_queryset` filter** (the actor just wrote the row — the `036` re-fetch exception to
-[`GOAL.md`][goal] crit-4). There is no serializer-specific optimizer code.
+[`GOAL.md`][goal] crit-4), so the payload row carries none of the hook's annotations either,
+and [`spec-036`][spec-036] Decision 9 names where to put one a payload field reads. There is
+no serializer-specific optimizer code.
 
 Rationale companion — this Decision's justification and its one rejected alternative:
 [Decision 9][rationale-d9].

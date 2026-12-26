@@ -2254,7 +2254,9 @@ gate keeps `select_related` / `prefetch_related` and introduces no
 the target type's default manager carries is widened to the selection) — so the
 re-fetched instance carries no deferred-field set of the optimizer's making. The re-fetch is **by pk without the visibility
 filter** (the `036` re-fetch exception: the actor just wrote the row, so round-tripping
-their own write is not an existence leak).
+their own write is not an existence leak), so the payload row carries none of the hook's
+annotations either, and [`spec-036`][spec-036] Decision 9 names where to put one a payload
+field reads.
 
 Rationale companion: [Decision 9][rationale-d9].
 

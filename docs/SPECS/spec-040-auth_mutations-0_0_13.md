@@ -1005,7 +1005,10 @@ re-run and **no** `refetch_optimized` call. The visibility skip shares
 ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)):
 running the consumer's `UserType.get_queryset` (a hook commonly shaped "staff see
 everyone, others see themselves") would let a visibility rule written for
-*directory reads* hide the caller from their own successful login. The re-fetch
+*directory reads* hide the caller from their own successful login. What that hook
+annotates is missing from the login user for the same reason
+([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)
+names where to put it). The re-fetch
 skip is a separate call: `authenticate()` already loaded the row, and re-fetching
 costs a query to optimize a payload that is almost always `{ node { id username } }`.
 The consequence, stated plainly: **the login node is NOT optimizer-planned** —
@@ -1243,7 +1246,8 @@ IS a `DjangoMutation`), exposure via
 model's unique constraint), and the post-save
 [`refetch_optimized`][mutations-resolvers] by pk without visibility (the `036`
 own-write exception — load-bearing here, since the brand-new anonymous-created user
-is exactly the row a staff-only `UserType.get_queryset` would hide).
+is exactly the row a staff-only `UserType.get_queryset` would hide), so the payload
+user carries none of that hook's annotations ([`spec-036`][spec-036] Decision 9).
 
 The synthesized class is created **lazily on first factory call** (not at module
 import): creating it registers a mutation declaration, and a consumer who imports
@@ -1355,6 +1359,13 @@ returned object is the actor the transport's own middleware already loaded
 (`request.user` under `AuthenticationMiddleware`, the scope's user under
 `AuthMiddlewareStack`, reached through the one shared request resolver), lazily; the
 resolver's `is_authenticated` access forces it, the upstream trick.
+So the actor carries nothing `UserType.get_queryset` annotates, and a `UserType` field
+that reads such an annotation raises `AttributeError` under `me` and under `login`. Add
+the annotation on the user model's default manager as well as in the hook: Django's
+`ModelBackend` loads the user of both through that manager, while a user reached across a
+single-valued relation reads only what the hook adds. [`spec-036`][spec-036] Decision 9
+says how to write an aggregate added in both. A backend of the project's own supplies
+whatever its own query loads.
 Nested relation selections under `me { ... }` resolve through the type's generated
 resolvers as usual (an unplanned deep selection is visible to
 [Strictness mode][glossary-strictness-mode] like any non-root object — the same
@@ -2067,6 +2078,11 @@ so each carries a source comment at its site.
   without [`get_queryset`][glossary-get_queryset-visibility-hook] (the `036`
   own-write exception), so a staff-only `UserType.get_queryset` cannot null the
   just-created account's payload.
+- **A `UserType` field that reads an annotation of `get_queryset`.** It raises
+  `AttributeError` on the user of `login`, `register` and `me`, none of which runs the
+  hook, unless the user model's default manager adds the annotation too. On that error
+  `register`'s account is rolled back, while the session `login` established stands
+  ([Decision 7](#decision-7--current_user-returns-the-session-actor-nullable-and-does-not-re-run-get_queryset)).
 - **`login` under a consumer permission gate.** `permission_classes=[...]` on
   `login_mutation()` runs **before** `authenticate` — a gated login denies with the
   top-level `GraphQLError` and never touches credential checking (no
