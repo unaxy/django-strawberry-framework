@@ -9548,6 +9548,13 @@ def test_is_own_pk_under_relay_owner_false_for_a_dotted_key() -> None:
     assert book_filter._is_own_pk_under_relay_owner(pk_field, "archive_genres__books__id") is False
 
 
+def test_is_own_pk_under_relay_owner_false_for_another_models_key() -> None:
+    """A key of a model the owner's does not derive from is no own PK, whatever key is published."""
+    book_filter = _relay_bound_book_filter({"title": ["exact"]})
+
+    assert book_filter._is_own_pk_under_relay_owner(library_models.Shelf._meta.pk, None) is False
+
+
 def test_hop_key_ending_on_own_pk_is_a_plain_column_filter() -> None:
     """``archive_genres__books__id`` filters the hop's book: the column filter, every lookup."""
     book_filter = _relay_bound_book_filter({"archive_genres__books__id": ["exact", "in", "gt"]})

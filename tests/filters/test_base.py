@@ -4033,6 +4033,10 @@ def test_resolve_globalid_target_walks_multihop_relation_paths() -> None:
         (models.SelfServeDesk, "pk", models.LendingDesk),
         (models.SelfServeDesk, "pk__pk", models.Venue),
         (models.SelfServeDesk, "lendingdesk_ptr__venue_ptr__id", models.Venue),
+        # The inherited ``id`` holds the child's key, so it is the child's own id.
+        (models.LendingDesk, "id", models.LendingDesk),
+        (models.SelfServeDesk, "id", models.SelfServeDesk),
+        (models.SelfServeDesk, "lendingdesk_ptr__id", models.LendingDesk),
     ],
 )
 def test_resolve_globalid_target_walks_a_relation_primary_key(

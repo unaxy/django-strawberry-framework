@@ -75,6 +75,7 @@ from django_strawberry_framework.utils.relations import (
     field_name_paths,
     generated_column,
     generated_column_source,
+    holds_row_primary_key,
     instance_accessor,
     is_forward_many_to_many,
     is_forward_single_relation,
@@ -1163,6 +1164,24 @@ def test_is_row_key_column_names_every_column_of_a_primary_key(
     column = model._meta.get_field(name)
     assert isinstance(column, models.Field)
     assert is_row_key_column(column) is expected
+
+
+@pytest.mark.parametrize(
+    ("declaring", "name", "expected"),
+    [
+        pytest.param(Venue, "id", True, id="ancestor-key"),
+        pytest.param(SelfServeDesk, "lendingdesk_ptr", False, id="descendant-link"),
+        pytest.param(Book, "id", False, id="unrelated-key"),
+    ],
+)
+def test_holds_row_primary_key_reads_only_the_keys_a_row_inherits(
+    declaring: type[Model],
+    name: str,
+    *,
+    expected: bool,
+) -> None:
+    """A ``LendingDesk`` row holds its ``Venue`` key, and no key of a model it does not derive from."""
+    assert holds_row_primary_key(declaring._meta.get_field(name), LendingDesk) is expected
 
 
 @pytest.mark.parametrize(

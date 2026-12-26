@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 292 to do.
+Progress: 0 done, 293 to do.
 
 ## From dry-0_0_15_3
 
@@ -1538,6 +1538,17 @@ Progress: 0 done, 292 to do.
   shows a book under a genre it is not linked to, and a `Count("genres")` in the hook counts every genre, planned or
   per parent, where it counted one. A hook that shows a column of that relation (`annotate(x=F("genres__name"))`)
   repeats a row once per link under a parent, as it does at the root
+- [ ] 1211. CHANGELOG entry (breaking for a filter on the `id` of a Relay type over a multi-table child): such a filter
+  takes the `GlobalID` the type publishes. It took the parent table's raw key and refused the id the API had just
+  returned (with a text key it matched nothing). A client that sends the raw key now gets an error and must send the
+  `id` it read; the input type changes to `String`. As on any Relay type, only `exact`, `in` and `isNull` are allowed:
+  `gt` or `range` named on that `id` fails `finalize_django_types()`, and so does filtering it on a type whose GlobalID
+  strategy is `callable` or `custom`. A filter with `method=`, or one declared on the column
+  (`NumberFilter(field_name="id", lookup_expr="gt")` over an integer key), still compares the raw key. A declared
+  `GlobalIDFilter` on that `id`, directly or across a relation, keeps working and now refuses another type's id, which
+  it used to match by number. A filter set over a parent model, used on a child that has another key, now filters the
+  parent's key as a plain column instead of comparing it with the child's id. Types that are not Relay nodes are
+  unchanged
 
 <!-- LINK DEFINITIONS -->
 

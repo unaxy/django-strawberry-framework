@@ -77,6 +77,12 @@ query shape, off the SQL the request emitted:
 - Rows at an interface, ``relay.Node``, union or connection position: a venue, its proxy, a
   desk and a kiosk answer as the possible type over the nearest model, in either type
   order; ``strawberry.cast`` decides otherwise, and an object position takes a child row.
+- The ``id`` filter of a Relay type over a multi-table child, on a private schema: the
+  GlobalID the row publishes finds it (a child, a grandchild, a proxy of a child, a child
+  naming its own parent link), directly and across a relation, in one statement; the raw
+  key, the parent's GlobalID, an ordering lookup and a ``callable`` strategy are refused,
+  while a declared ``NumberFilter`` compares the raw key; a second parent's key, the
+  inherited ``id`` of a child with its own key and a non-Relay child's stay plain columns.
 - Write-input requiredness: ``Book.archive_genres`` (``editable=False``) is
   absent from both generated ``Book`` inputs, and ``MediaSpecimen``'s optional
   file columns are optional through the ``blank`` arm and the ``null`` arm
@@ -87,7 +93,7 @@ import asyncio
 import copy
 import datetime
 import re
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from types import UnionType
 from typing import Annotated, NamedTuple, TypeVar
 
@@ -105,7 +111,7 @@ from django.db.models.functions import RowNumber
 from django.db.models.signals import pre_save
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
-from django_filters import CharFilter
+from django_filters import CharFilter, NumberFilter
 from graphql_client import (
     CONFLICT_ERRORS,
     DeleteAfterAuthorization,
@@ -145,6 +151,7 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.connection import _connection_type_for
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.testing import AsyncTestClient
@@ -3768,3 +3775,420 @@ def test_a_relation_published_as_an_interface_answers_the_nearest_type(
         },
     }, payload
     assert len(recorded) == 1, recorded
+
+
+class _LinkedDesk(NamedTuple):
+    """A venue child naming its own parent link, over a second parent keyed by ``site_code``."""
+
+    site: type[Model]
+    desk: type[Model]
+
+
+@pytest.fixture
+def linked_desk(transactional_db: None) -> Generator[_LinkedDesk]:
+    """The two-parent desk and its second parent; no fakeshop model has either shape."""
+    del transactional_db
+
+    def declare(name: str, bases: tuple[type[Model], ...], /, **columns: object) -> type[Model]:
+        meta = {"app_label": "library", "managed": False, "db_table": f"live_{name.lower()}"}
+        namespace = {"__module__": __name__, "Meta": type("Meta", (), meta), **columns}
+        return type(name, bases, namespace)
+
+    site = declare("LinkedSite", (Model,), site_code=db_models.AutoField(primary_key=True))
+    link = db_models.OneToOneField(
+        models.Venue,
+        on_delete=db_models.CASCADE,
+        parent_link=True,
+        primary_key=True,
+        related_name="+",
+    )
+    desk = declare("LinkedDesk", (models.Venue, site), at_venue=link)
+    with model_tables(site, desk):
+        yield _LinkedDesk(site, desk)
+
+
+def _key_filterset(
+    name: str,
+    model: type[Model],
+    fields: Mapping[str, object],
+    **declared: object,
+) -> type[FilterSet]:
+    meta = type("Meta", (), {"model": model, "fields": fields})
+    return type(name, (FilterSet,), {"Meta": meta, **declared})
+
+
+def _key_type(
+    name: str,
+    model: type[Model],
+    filterset: type[FilterSet] | None = None,
+    *,
+    fields: tuple[str, ...] = ("id", "name"),
+    strategy: object = "model",
+) -> type[DjangoType]:
+    """A Relay type over ``model`` named ``name``, filtered by ``filterset``."""
+    meta: dict[str, object] = {"globalid_strategy": strategy}
+    if filterset is not None:
+        meta["filterset_class"] = filterset
+    return make_django_type(name, model, fields, meta_extra=meta)
+
+
+def _key_schema(row: type[DjangoType], *, optimizer: bool = True) -> DjangoSchema:
+    """A schema whose ``rows`` is a connection over ``row``."""
+    finalize_django_types()
+    annotation = _connection_type_for(row, row.__django_strawberry_definition__)
+    namespace = {"__annotations__": {"rows": annotation}, "rows": DjangoConnectionField(row)}
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=strawberry.type(type("Query", (), namespace)),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": False},
+    )
+
+
+def _key_rows(
+    schema: DjangoSchema,
+    where: str,
+    mode: str,
+    *,
+    field: str = "id",
+) -> list[object]:
+    """The ``field`` of each row ``where`` keeps, in key order."""
+    document = f"{{ rows(filter: {where}) {{ edges {{ node {{ {field} }} }} }} }}"
+    payload = _branch_reads(schema, document, mode)
+    assert "errors" not in payload, payload
+    edges = json_list(payload, "data", "rows", "edges")
+    return [json_at(edge, "node", field.split(maxsplit=1)[0]) for edge in edges]
+
+
+def _key_refusal(schema: DjangoSchema, where: str, mode: str) -> str:
+    """The message a request filtering by ``where`` is refused with."""
+    payload = _branch_reads(schema, f"{{ rows(filter: {where}) {{ edges {{ cursor }} }} }}", mode)
+    return json_str(payload, "errors", 0, "message")
+
+
+def _gid(label: str, key: object) -> str:
+    return str(relay.GlobalID(f"library.{label}", str(key)))
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("optimizer", [True, False], ids=["optimized", "unoptimized"])
+@pytest.mark.parametrize("size", [3, 9])
+@pytest.mark.parametrize(
+    ("shape", "strategy"),
+    [
+        ("child", "model"),
+        ("child", "type"),
+        ("grandchild", "model"),
+        ("proxy", "model"),
+        ("linked", "model"),
+    ],
+)
+def test_a_relay_child_row_is_found_by_the_id_it_publishes(
+    *,
+    shape: str,
+    strategy: str,
+    size: int,
+    optimizer: bool,
+    mode: str,
+    linked_desk: _LinkedDesk,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A multi-table child's inherited ``id`` is filtered by the GlobalID the row answers as ``id``.
+
+    The child's parent link is Django's own, one of two, or declared by hand beside a second
+    concrete parent. Each read is one statement over the child's own table at either size.
+    """
+    model: type[Model] = {
+        "child": models.LendingDesk,
+        "grandchild": models.SelfServeDesk,
+        "proxy": _proxy_of(models.LendingDesk, "DeskProxy"),
+        "linked": linked_desk.desk,
+    }[shape]
+    filterset = _key_filterset("KeyedDeskFilter", model, {"id": ["exact", "in", "isnull"]})
+    schema = _key_schema(
+        _key_type("KeyedDeskNode", model, filterset, strategy=strategy),
+        optimizer=optimizer,
+    )
+    models.Venue.objects.create(name="Hall")
+    for _ in range(size):
+        model._default_manager.create(name="Desk")
+    published = _key_rows(schema, "{}", mode)
+    first, second, *others = published
+    kept = {
+        f'{{id: {{exact: "{second}"}}}}': [second],
+        f'{{id: {{in: ["{second}", "{first}"]}}}}': [first, second],
+        f'{{not: {{id: {{exact: "{second}"}}}}}}': [first, *others],
+        "{id: {isNull: true}}": [],
+        "{id: {isNull: false}}": published,
+    }
+    table = model._meta.db_table
+    recorded = record_compiled_sql()
+
+    assert {where: _key_rows(schema, where, mode) for where in kept} == kept
+    assert len(published) == size
+    assert table_reads(recorded, table, "library_venue") == {table: 5, "library_venue": 0}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_relay_child_id_filter_refuses_any_other_id(mode: str) -> None:
+    """The raw key and the parent's GlobalID are refused; the parent link takes the parent's."""
+    _ = _key_type("KeyedVenueNode", models.Venue)
+    fields = {"id": ["exact", "in"], "venue_ptr": ["exact"]}
+    filterset = _key_filterset("KeyedDeskFilter", models.LendingDesk, fields)
+    schema = _key_schema(_key_type("KeyedDeskNode", models.LendingDesk, filterset))
+    desk = saved_pk(models.LendingDesk.objects.create(name="Desk"))
+    own, parents = _gid("lendingdesk", desk), _gid("venue", desk)
+    mismatch = "GlobalID type mismatch: filter expects library.{} but received library.{}".format
+    refused = {
+        f"{{id: {{exact: {desk}}}}}": f"String cannot represent a non string value: {desk}",
+        f'{{id: {{exact: "{parents}"}}}}': mismatch("lendingdesk", "venue"),
+        f'{{id: {{in: ["{own}", "{parents}"]}}}}': (
+            f"{mismatch('lendingdesk', 'venue')} at index 1"
+        ),
+        f'{{venuePtr: {{exact: "{own}"}}}}': mismatch("venue", "lendingdesk"),
+    }
+
+    assert {where: _key_refusal(schema, where, mode) for where in refused} == refused
+    assert _key_rows(schema, f'{{venuePtr: {{exact: "{parents}"}}}}', mode) == [own]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_declared_global_id_filter_on_an_inherited_id_names_the_child_rows(
+    mode: str,
+) -> None:
+    """``GlobalIDFilter(field_name="id")`` on a child's set takes the child's ids alone."""
+    filterset = _key_filterset(
+        "KeyedKioskFilter",
+        models.SelfServeDesk,
+        {},
+        id=GlobalIDFilter(field_name="id"),
+    )
+    schema = _key_schema(_key_type("KeyedKioskNode", models.SelfServeDesk, filterset))
+    kiosk = saved_pk(models.SelfServeDesk.objects.create(name="Kiosk"))
+    own, parents = _gid("selfservedesk", kiosk), _gid("lendingdesk", kiosk)
+
+    assert _key_rows(schema, f'{{id: {{exact: "{own}"}}}}', mode) == [own]
+    assert _key_refusal(schema, f'{{id: {{exact: "{parents}"}}}}', mode) == (
+        "GlobalID type mismatch: filter expects library.selfservedesk "
+        "but received library.lendingdesk"
+    )
+
+
+def _slot_no_decoder_reads(type_cls: type, model: type[Model], root: object) -> str:
+    """A callable GlobalID strategy, whose ids the package encodes and never decodes."""
+    del type_cls, model, root
+    return "desk"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("fields", "declared"),
+    [
+        pytest.param({"id": ["exact"]}, {}, id="generated"),
+        pytest.param({}, {"id": GlobalIDFilter(field_name="id")}, id="declared"),
+    ],
+)
+def test_a_global_id_filter_on_an_encode_only_child_id_is_refused_at_finalize(
+    fields: dict[str, object],
+    declared: dict[str, object],
+) -> None:
+    """No request could decode the ids a ``callable`` strategy publishes, the child's included."""
+    filterset = _key_filterset("KeyedDeskFilter", models.LendingDesk, fields, **declared)
+    _ = _key_type("KeyedDeskNode", models.LendingDesk, filterset, strategy=_slot_no_decoder_reads)
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'id' targeting KeyedDeskNode, whose globalid strategy is 'callable'",
+    ):
+        finalize_django_types()
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("strategy", ["model", _slot_no_decoder_reads], ids=["model", "callable"])
+def test_a_declared_column_filter_compares_the_raw_key_of_a_relay_child(
+    strategy: object,
+    mode: str,
+) -> None:
+    """A ``NumberFilter`` on the inherited ``id`` takes the raw key and orders by it."""
+    filterset = _key_filterset(
+        "KeyedDeskFilter",
+        models.LendingDesk,
+        {},
+        id=NumberFilter(field_name="id"),
+        after=NumberFilter(field_name="id", lookup_expr="gt"),
+    )
+    schema = _key_schema(
+        _key_type("KeyedDeskNode", models.LendingDesk, filterset, strategy=strategy),
+    )
+    one = saved_pk(models.LendingDesk.objects.create(name="One"))
+    _ = models.LendingDesk.objects.create(name="Two")
+
+    assert _key_rows(schema, f"{{id: {{exact: {one}}}}}", mode, field="name") == ["One"]
+    assert _key_rows(schema, f"{{after: {{gt: {one}}}}}", mode, field="name") == ["Two"]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize(
+    ("wired", "where"),
+    [
+        pytest.param(True, "{{kioskId: {{exact: {}}}}}", id="flat"),
+        pytest.param(True, "{{kiosk: {{id: {{exact: {}}}}}}}", id="nested"),
+        pytest.param(True, "{{atKiosk: {{exact: {}}}}}", id="declared"),
+        pytest.param(False, "{{atKiosk: {{exact: {}}}}}", id="declared-into-an-unwired-set"),
+    ],
+)
+def test_a_filter_across_a_relation_to_a_child_takes_the_child_id(
+    *,
+    wired: bool,
+    where: str,
+    mode: str,
+) -> None:
+    """``KioskFault.kiosk``'s id is the kiosk's GlobalID, never its parent desk's.
+
+    A leaf the fault's own set declares onto the key names the kiosk's type whether or not
+    a type wires the kiosk's set.
+    """
+    kiosk_set = _key_filterset("FaultKioskFilter", models.SelfServeDesk, {"id": ["exact"]})
+    _ = _key_type("FaultKioskNode", models.SelfServeDesk, kiosk_set if wired else None)
+    fault_set = _key_filterset(
+        "KioskFaultFilter",
+        models.KioskFault,
+        {},
+        kiosk=RelatedFilter(kiosk_set, field_name="kiosk"),
+        at_kiosk=GlobalIDFilter(field_name="kiosk__id"),
+    )
+    schema = _key_schema(
+        _key_type("FaultNode", models.KioskFault, fault_set, fields=("id", "note")),
+    )
+    models.Venue.objects.create(name="Hall")
+    one, two = (models.SelfServeDesk.objects.create(name=name) for name in ("One", "Two"))
+    models.KioskFault.objects.create(kiosk=one, note="on one")
+    models.KioskFault.objects.create(kiosk=two, note="on two")
+    own, parents = (f'"{_gid(label, two.pk)}"' for label in ("selfservedesk", "lendingdesk"))
+
+    assert _key_rows(schema, where.format(own), mode, field="note") == ["on two"]
+    assert _key_refusal(schema, where.format(parents), mode) == (
+        "GlobalID type mismatch: filter expects library.selfservedesk "
+        "but received library.lendingdesk"
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+@pytest.mark.parametrize("over_the_parent", [False, True], ids=["own-set", "set-over-the-parent"])
+def test_a_second_parents_key_is_a_column_of_the_child(
+    linked_desk: _LinkedDesk,
+    *,
+    over_the_parent: bool,
+    mode: str,
+) -> None:
+    """``site_code`` keys the desk's second parent, not the desk, so its filter is an ``Int``.
+
+    The set over that parent, wired to the desk, reads the desk's key as the desk's own does.
+    """
+    set_model = linked_desk.site if over_the_parent else linked_desk.desk
+    filterset = _key_filterset("SiteCodeFilter", set_model, {"site_code": ["exact"]})
+    schema = _key_schema(
+        _key_type("LinkedDeskNode", linked_desk.desk, filterset, fields=("id", "site_code")),
+    )
+    desks = linked_desk.desk._default_manager
+    own = _gid("linkeddesk", saved_pk(desks.create(name="One", site_code=90001)))
+    desks.create(name="Two", site_code=90002)
+
+    assert _key_rows(schema, "{siteCode: {exact: 90001}}", mode) == [own]
+    assert _key_refusal(schema, f'{{siteCode: {{exact: "{own}"}}}}', mode) == (
+        f'Int cannot represent non-integer value: "{own}"'
+    )
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_child_with_its_own_key_filters_the_inherited_id_as_a_column(
+    independent_venue_child: type[models.Venue],
+    mode: str,
+) -> None:
+    """A child keyed by ``desk_number`` publishes that key, so ``Venue.id`` is no id of its rows."""
+    filterset = _key_filterset(
+        "OwnKeyFilter",
+        independent_venue_child,
+        {"desk_number": ["exact"], "id": ["exact"]},
+    )
+    schema = _key_schema(
+        _key_type("OwnKeyNode", independent_venue_child, filterset, fields=("name",)),
+    )
+    independent_venue_child._default_manager.create(name="Desk")
+    venue = saved_pk(models.Venue.objects.get(name="Desk"))
+    own = _gid("independentvenuechild", 101)
+
+    assert _key_rows(schema, f'{{deskNumber: {{exact: "{own}"}}}}', mode) == [own]
+    assert _key_rows(schema, f"{{id: {{exact: {venue}}}}}", mode) == [own]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", _MODES)
+def test_a_non_relay_child_id_filter_is_the_plain_column(mode: str) -> None:
+    """A kiosk type that is no node publishes ``id: Int``, and its set's ``id`` takes that."""
+    kiosk_set = _key_filterset("PlainKioskFilter", models.SelfServeDesk, {"id": ["exact", "gt"]})
+    make_django_type(
+        "PlainKiosk",
+        models.SelfServeDesk,
+        ("id", "name"),
+        node=False,
+        meta_extra={"filterset_class": kiosk_set},
+    )
+    kiosk = RelatedFilter(kiosk_set, field_name="kiosk")
+    fault_set = _key_filterset("KioskFaultFilter", models.KioskFault, {}, kiosk=kiosk)
+    fault = _key_type("FaultNode", models.KioskFault, fault_set, fields=("id", "note", "kiosk"))
+    schema = _key_schema(fault)
+    one, two = (models.SelfServeDesk.objects.create(name=name) for name in ("One", "Two"))
+    models.KioskFault.objects.create(kiosk=one, note="on one")
+    models.KioskFault.objects.create(kiosk=two, note="on two")
+    pk = saved_pk(one)
+
+    exact = f"{{kiosk: {{id: {{exact: {pk}}}}}}}"
+    assert _key_rows(schema, exact, mode, field="kiosk { id }") == [{"id": pk}]
+    assert _key_rows(schema, f"{{kioskId: {{gt: {pk}}}}}", mode, field="note") == ["on two"]
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_a_relay_child_id_publishes_the_lookups_a_global_id_answers() -> None:
+    """``"__all__"`` on the inherited ``id`` expands to ``exact``, ``in`` and ``isNull`` alone."""
+    filterset = _key_filterset("KeyedDeskFilter", models.LendingDesk, {"id": "__all__"})
+    schema = _key_schema(_key_type("KeyedDeskNode", models.LendingDesk, filterset))
+    bag = '__type(name: "KeyedDeskFilterIdFilterInputType") { inputFields { name } }'
+
+    payload = _branch_reads(schema, f"{{ {bag} }}", "sync")
+
+    assert payload == {
+        "data": {
+            "__type": {"inputFields": [{"name": "exact"}, {"name": "in"}, {"name": "isNull"}]},
+        },
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("lookup", ["gt", "range"])
+def test_an_ordering_lookup_on_a_relay_child_id_is_refused_at_finalize(lookup: str) -> None:
+    """A GlobalID has no order, so naming one on the inherited ``id`` fails the build."""
+    filterset = _key_filterset("KeyedDeskFilter", models.LendingDesk, {"id": ["exact", lookup]})
+    _ = _key_type("KeyedDeskNode", models.LendingDesk, filterset)
+
+    with pytest.raises(
+        ConfigurationError,
+        match=rf"lookup '{lookup}' is not supported on the Relay node's own primary key 'id'",
+    ):
+        finalize_django_types()

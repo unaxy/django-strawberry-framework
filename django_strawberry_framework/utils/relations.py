@@ -1183,11 +1183,14 @@ def holds_row_primary_key(field: ModelField, model: type[models.Model]) -> bool:
     ``model``'s own primary key does, and so does an ancestor's primary key when every parent
     link on the path to that ancestor (``Options.get_path_to_parent``) is the primary key of
     the model holding it: each such link stores the next model's key. Any other ancestor key
-    (a second concrete parent's, or one behind a link that is not its model's key) does not.
+    (a second concrete parent's, or one behind a link that is not its model's key) does not,
+    nor does the key of a model ``model`` does not derive from.
     """
     if isinstance(field, ForeignObjectRel) or not field.primary_key:
         return False
-    return all(hop.join_field.primary_key for hop in model._meta.get_path_to_parent(field.model))
+    return issubclass(model, field.model) and all(
+        hop.join_field.primary_key for hop in model._meta.get_path_to_parent(field.model)
+    )
 
 
 def row_key_names(model: type[models.Model]) -> tuple[str, ...]:

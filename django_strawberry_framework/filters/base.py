@@ -150,6 +150,7 @@ from django_strawberry_framework.utils.relations import (
     choice_key_field,
     generated_column,
     generated_column_source,
+    holds_row_primary_key,
     is_model_class,
     lookup_operand,
     lookup_registry,
@@ -2462,11 +2463,11 @@ def _globalid_target(
     rows are foreign when a type other than that definition answers for them
     (``_rows_definition``). Two routing branches:
 
-    1. **Own-PK branch.** When ``filter_instance.field_name`` matches the
-       owning model's PK name (``_meta.pk.name`` or ``"pk"``) and that PK is
-       not itself a relation, the relevant definition is the owning
-       ``DjangoType`` (the OWNER itself is the Relay node - its PK gets a
-       GlobalID).
+    1. **Own-PK branch.** When ``filter_instance.field_name`` names a scalar
+       column holding the owner's row key (``holds_row_primary_key``: its model's
+       own key, ``"pk"`` included, or the ``id`` a multi-table child inherits), the
+       relevant definition is the owning ``DjangoType`` (the OWNER itself is the
+       Relay node - its key gets a GlobalID).
     2. **Relation branch.** Otherwise - including a PK that is a relation
        (``OneToOneField(primary_key=True)``, an MTI ``<parent>_ptr``) - the
        field name resolves through
@@ -2657,16 +2658,18 @@ def _resolve_globalid_target(
         segments = [*relations, *segments[1:]]
 
     for i, raw_segment in enumerate(segments):
-        pk_field = read_attr(introspection.mro_attr(current_model, "_meta", None), "pk", None)
-        pk_name = read_attr(pk_field, "name", None)
-        segment = raw_segment
-        if isinstance(pk_name, str) and raw_segment == "pk":
-            segment = pk_name
+        segment = current_model._meta.pk.name if raw_segment == "pk" else raw_segment
+        field = get_model_field(current_model, segment)
 
-        # Only a scalar primary key is the definition's own Relay id; a relation
+        # Only a scalar column holding the row's key is the definition's own Relay id (its
+        # model's own key, or the ancestor's key a multi-table child inherits); a relation
         # primary key (``OneToOneField(primary_key=True)``, an MTI ``<parent>_ptr``)
         # is a relation like any other and resolves to the definition it points at.
-        if segment == pk_name and not getattr(pk_field, "is_relation", False):
+        if (
+            is_concrete_field(field)
+            and not field.is_relation
+            and holds_row_primary_key(field, current_model)
+        ):
             if i == len(segments) - 1 and current_def is not None:
                 row_path = segments[:i] if alias is None else [alias, *segments[joined:i]]
                 return current_def, "__".join(row_path)
@@ -2685,7 +2688,6 @@ def _resolve_globalid_target(
         # ``DjangoTypeDefinition.related_target_for`` caches on.
         if not (stable or registry.is_finalized()):
             return None
-        field = get_model_field(current_model, segment)
         related_model = read_attr(field, "related_model", None)
         if not relation_bool(field, "is_relation") or not is_model_class(related_model):
             return None

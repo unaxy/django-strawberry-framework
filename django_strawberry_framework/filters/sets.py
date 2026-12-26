@@ -195,6 +195,7 @@ from django_strawberry_framework.utils.querysets import (
 from django_strawberry_framework.utils.relations import (
     classify_path,
     generated_column,
+    holds_row_primary_key,
     is_many_side_relation_kind,
     is_model_class,
     leading_relation_hops,
@@ -206,6 +207,7 @@ from django_strawberry_framework.utils.relations import (
     path_traverses_to_many,
     relation_kind,
     require_relation_path,
+    row_key_names,
     stored_value_link,
 )
 from django_strawberry_framework.utils.typing import object_result
@@ -5882,15 +5884,19 @@ class FilterSet(
         )
 
     @classmethod
-    def _is_own_pk_under_relay_owner(cls, field: object, field_name: str | None) -> bool:
-        """Return True iff ``field`` is the owning model's PK and owner is Relay.
+    def _is_own_pk_under_relay_owner(cls, field: ModelField, field_name: str | None) -> bool:
+        """Return True iff ``field`` holds the owner's row key and the owner is Relay.
 
         Own-PK branch per spec-027 Decision 4: when a ``FilterSet``
         whose owning ``DjangoType`` implements ``relay.Node`` filters on
         its own primary key, the wire shape is a Relay GlobalID - so the
         filter for that PK is ``GlobalIDFilter`` rather than the scalar
-        upstream default. Resolves only when this class is bound
-        (finalizer phase-2.5 binding, ``set_bound_type``): a set no
+        upstream default. The column is the one the owner's published ``id`` stands for
+        (``utils/relations.py::holds_row_primary_key``, asked of the owner's model): its
+        own scalar key, or the ancestor's key a multi-table child inherits through parent
+        links that are keys themselves. A key that is a relation (such a parent link) is
+        filtered as that relation. Resolves only when this class is bound
+        (finalizer phase-2.5 binding, ``set_bound_definition``): a set no
         ``DjangoType`` wires, a subclass of a bound set included, keeps the
         upstream shape.
 
@@ -5901,22 +5907,10 @@ class FilterSet(
         ``filter_for_field`` override that bypasses ``super()`` and calls
         ``filter_for_lookup`` itself publishes no key and so keeps that reading.
         """
-        owner_type = set_bound_type(cls)
-        if owner_type is None:
+        owner = set_bound_definition(cls)
+        if owner is None or field.is_relation or LOOKUP_SEP in (field_name or ""):
             return False
-        if getattr(field, "is_relation", False):
-            return False
-        # django-filter's metaclass stores ``_meta = FilterSetOptions(...)`` on every filterset,
-        # and a bound set declares a model class: the binder refuses one with no
-        # ``Meta.model`` (``types/finalizer.py::_bind_filterset_owner``) or a non-class one.
-        meta = require_instance(introspection.mro_attr(cls, "_meta", None), FilterSetOptions)
-        model = require(meta.model, is_model_class)
-        pk = getattr(model._meta, "pk", None)
-        if pk is None or field is not pk:
-            return False
-        if field_name is not None and LOOKUP_SEP in field_name:
-            return False
-        return implements_relay_node(owner_type)
+        return implements_relay_node(owner.origin) and holds_row_primary_key(field, owner.model)
 
     # ------------------------------------------------------------------
     # spec-027 Decision 8 apply pipeline.
@@ -7833,9 +7827,9 @@ class FilterSet(
         if target_path:
             terminal = bind(filter_instance, last, target_path)
             if (
-                target_path in {target_pk.name, "pk"}
-                and isinstance(last, DeclaredHop)
+                isinstance(last, DeclaredHop)
                 and set_bound_definition(require_class(last.target, FilterSet)) is None
+                and target_path in {"pk", *row_key_names(_hop_model(last))}
                 and not _stands_for_own_key(cls, filter_instance)
             ):
                 # A leaf walking a relation onto the target's primary key names a row of the
