@@ -50,6 +50,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b967a0ed223380bf3402919160ccff62893` (fresh hunt dispatch 2026-07-14); live source authoritative, shadow orientation-only. Ignore unrelated dirty paths: deleted `docs/bug_hunt/dicta.md`, untracked `docs/bug_hunt/bug_hunt-0_0_12.md`.
     - Result: Fixed Medium. Sync `DjangoHTTPRequestAdapter.body` try/except wrapper only returned raw bytes after UnicodeDecodeError; UTF-8-decodable non-UTF-8 JSON (BOM-less UTF-16-LE/32, UTF-8 BOM) still returned str and broke json.loads while async bytes succeeded. Fix: `_patched_body` always returns `self.request.body` (async contract). Files: `_cross_web_patches.py`, `tests/test_cross_web_patches.py`, `examples/fakeshop/test_query/test_products_api.py`.
+    - Since: Superseded by `73fd2001c`, which deleted this module. The package views read the raw bytes as strict UTF-8, so a UTF-16, UTF-32 or BOM body gets a 400 on both the sync and async view.
     - Verification: Passed. Temp-reverted production file to HEAD -> 4 permanent proof tests fail (utf16_le/bom package+live); restored -> 26 selected (permanent+scratch+live encoding cases) pass. Fix at correct owner; permanent tests at package + live /graphql tiers.
     - Cleanup: Removed docs/bug_hunt/temp-tests/cross_web_patches/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework___cross_web_patches.stripped.py
@@ -127,6 +128,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b96` + verified fixes (`_cross_web_patches`, `_strawberry_patches`, `conf`); do not revert; ignore concurrent dirty.
     - Result: Fixed Low. Keyset `last: 0` + `after:` reported `hasPreviousPage: true` while offset/Strawberry `edges[-0:]` quirk reports `false`. `_KeysetPage.last_zero_quirk` mirrors offset. Files: `connection.py`, `examples/fakeshop/test_query/test_keyset_api.py`.
+    - Since: Superseded by `07e798c27`, which removed `last_zero_quirk`. `last: 0` serves the `first: 0` page on keyset and offset connections alike, so with `after:` both report `hasPreviousPage: true`.
     - Verification: Passed. Temp-revert -> 2 live proofs fail; restored -> 45 permanent keyset tests pass. Scratch failures were probe/seed artifacts, not product defects.
     - Cleanup: Removed docs/bug_hunt/temp-tests/connection/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework__connection.stripped.py
@@ -138,6 +140,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b96` + verified fixes (patches, conf, connection); do not revert; ignore concurrent dirty.
     - Result: Fixed Medium. Hostile unprintable message args made GraphQL-core `located_error` replace typed ConfigurationError/OptimizerError/SyncMisuseError with RuntimeError. `DjangoStrawberryFrameworkError.__init__` sanitizes args so str/repr never raise. Files: `exceptions.py` (+ permanent coverage in `tests/test_exceptions.py`).
+    - Since: Removed by `d6984681a`. A message argument whose `__str__` raises now surfaces as its own exception, as with any other Python exception.
     - Verification: Passed. Temp-revert -> 4 permanent proofs fail; restored -> 35 package+scratch pass. Fix at hierarchy root owner.
     - Cleanup: Removed docs/bug_hunt/temp-tests/exceptions/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework__exceptions.stripped.py
@@ -171,6 +174,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b96` + verified hunt fixes including filters/base; do not revert hunt fixes; IGNORE concurrent dirty (esp. filters/sets.py if dirty from another session).
     - Result: Fixed Medium. Layer-6 AutoFilter cache: `filter_fields` vs `fields` and set/frozenset Meta shapes minted duplicate `<Model>AutoFilter` classes → BFS ConfigurationError; dict keys needed `key=repr`. Files: `filters/factories.py`, `tests/filters/test_factories.py`.
+    - Since: Removed by `a3911d881`, which deleted the dynamic AutoFilter cache this fix lived in; only tests reached it.
     - Verification: Passed. Temp-revert -> collection ImportError on new helper / proofs fail; restored -> 41 pass.
     - Cleanup: Removed docs/bug_hunt/temp-tests/filters_factories/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework__filters__factories.stripped.py
