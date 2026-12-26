@@ -62,6 +62,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: no-bugs
     - Cycle baseline: HEAD `1eb99b967a0ed223380bf3402919160ccff62893` + verified `_cross_web_patches` fix in working tree (do not revert); ignore unrelated dirty `dicta.md` / `bug_hunt-0_0_12.md`.
     - Result: No bugs. Evidence: live Django 6.0.5 body matches pin; isinstance unwrap guard, allow-list/multi-db/recycle, apply gates, inheritance all correct. 27 permanent+scratch passed (1 multi-db skip under default settings).
+    - Since: `73fd2001c` deleted this module.
     - Verification: Passed. Source unchanged; reran scratch+permanent -> 27 passed, 1 skipped. Unrelated work preserved.
     - Cleanup: Removed docs/bug_hunt/temp-tests/django_patches/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework___django_patches.stripped.py
@@ -85,6 +86,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: no-bugs
     - Cycle baseline: HEAD `1eb99b96` + verified `_cross_web_patches` + `_strawberry_patches` working-tree fixes; do not revert; ignore concurrent dirty dicta/0_0_12.
     - Result: No bugs. Evidence: ready() dispatch order django→strawberry→cross_web; double-ready idempotent; self-heal; global/per-dep opt-out; malformed settings fail-loud; mid-dispatch abort leaves earlier install (fail-loud). 15 scratch + 7 permanent apps tests green.
+    - Since: `73fd2001c` deleted the cross_web and Django patches; `ready()` applies only the Strawberry patches, and `APPLY_UPSTREAM_PATCHES` refuses the other two names with a `ConfigurationError`.
     - Verification: Passed. Source unchanged; reran scratch+permanent apps tests. Concurrent dirty utils/permissions left untouched.
     - Cleanup: Removed docs/bug_hunt/temp-tests/apps/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework__apps.stripped.py
@@ -253,6 +255,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b96` + verified hunt fixes through forms/sets; do not revert; IGNORE concurrent dirty.
     - Result: Fixed Medium. Char/Text `None` encoded as string `"None"` via value_to_string → seekable cursor colliding with real rows. `serialize_cursor_value` / `encode_keyset_cursor` reject NULL loudly; literal `"None"` still round-trips. Files: `keyset.py`, `tests/test_keyset.py`, `examples/fakeshop/test_query/test_keyset_api.py`. Note: working tree also carries concurrent/new `keyset_seek_greater` (not at hunt baseline HEAD) — left intact.
+    - Since: `87c8399be` removed the check in `serialize_cursor_value`; `encode_keyset_cursor` still refuses a NULL ordering value.
     - Verification: Passed. Permanent null/None codec + live title `"None"` tests pass with fix. Full HEAD revert of keyset.py also drops concurrent `keyset_seek_greater` (collection ImportError) — not used as sole proof; permanent pins exercise the NULL reject path.
     - Cleanup: Removed docs/bug_hunt/temp-tests/keyset/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework__keyset.stripped.py
