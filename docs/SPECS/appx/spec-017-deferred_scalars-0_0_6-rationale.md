@@ -47,7 +47,7 @@ Companion to [`spec-017-deferred_scalars-0_0_6.md`][spec-017]. The spec states t
 - **Fake field doubles over a postgres driver.** `FakeArrayField` / `FakeHStoreField` plus a monkey-patched sentinel reach the branches on SQLite; the real-class tests run only where `django.contrib.postgres.fields` imports.
 - **`managed = False`.** The synthetic models have no migrated table; the flag records that and forces direct instantiation instead of `objects.create()`.
 - **No `isinstance` assertion on Strawberry's scalar wrapper in the import smoke test.** The wrapper type is an undocumented Strawberry internal, and `BigInt` is a bare `NewType` anyway; schema-execution tests give the stronger signal.
-- **Live tier first.** Every parse / serialize case a request can express is pinned over `/graphql/` against the `apps.scalars` specimens; the package tier keeps only Python-object inputs no request can carry.
+- **Live tier first.** Every parse / serialize case a request can express is pinned over HTTP, against the `apps.scalars` specimens or a schema the test declares; the package tier keeps only Python-object inputs no request can carry.
 
 ## Decision 8 — `SCALAR_MAP` value type
 

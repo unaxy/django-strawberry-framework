@@ -40,28 +40,25 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `SCALAR_MAP`'s declared value type admits scalar wrappers per [Decision 8](#decision-8--scalar_map-value-type-widening).
   - [ ] Package-tier scalar tests in `tests/test_scalars.py` (only what no GraphQL request can express):
     - Serializer:
-      - [ ] `test_bigint_serialize_rejects_none` — `None` handed to the serializer directly raises `TypeError` (graphql-core completes a `None` resolver value before `serialize` runs)
-      - [ ] `test_bigint_int_subclasses_are_normalized_before_parsing` — an `int` subclass with hostile `__int__` / `__repr__` / `__str__` parses to a plain `int`
       - [ ] Every serializer verdict on a resolver value is live in `examples/fakeshop/test_query/test_converter_outputs_api.py`: `examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_rejects_bool` (`True` and `False`; its plain-`int` control `examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_serializes_a_plain_integer`), `examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_refuses_a_non_int_resolver_value` (`1.9`, `0.0`, `str`, `Decimal`, a `str` subclass, a custom object) and `examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_int_subclass_serializes_its_canonical_decimal` (the hostile and hex-rendering `int` subclasses serialize to their canonical decimal string)
     - Parser:
-      - [ ] `test_bigint_rejects_none` exercises the parser's general unsupported-value branch through a direct call. In GraphQL execution, graphql-core handles a null before calling the scalar parser.
-      - [ ] `test_bigint_rejection_messages_are_pinned` — the parser's two refusal messages in full: a non-canonical string and an unsupported type, named by its class
+      - [ ] `test_bigint_int_subclasses_are_normalized_before_parsing` — an `int` subclass with hostile `__int__` / `__repr__` / `__str__` parses to a plain `int`
+      - [ ] Every parser refusal is live in `examples/fakeshop/test_query/test_scalars_api.py`: `examples/fakeshop/test_query/test_scalars_api.py::test_filter_specimens_by_bigint_variable_reports_the_refusal_reason` holds each message.
     - Warning-free import:
       - [ ] `test_package_import_does_not_emit_strawberry_deprecation_warning` — **subprocess-based** test running `python -W error::DeprecationWarning -c "import django_strawberry_framework"`, asserts `returncode == 0`. See [Decision 7](#decision-7--test-strategy) for the implementation pattern and why `importlib.reload` is *not* used.
-  - [ ] Live `/graphql/` tests (every parse / serialize case a request can express):
+  - [ ] Live HTTP tests (with the consumer-declaration tests below, every parse / serialize case a request can express):
     - [ ] `examples/fakeshop/test_query/test_scalars_api.py::test_filter_specimens_by_bigint_exact_rejects_non_integer_literal` refuses both Boolean literals and `1.9`, `0.0`, `-1.0` on both BigInt columns.
     - [ ] `examples/fakeshop/test_query/test_converter_outputs_api.py::test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer` imports `BigInt` from the package root and serves its nullable consumer argument.
     - [ ] `test_scalar_specimen_introspects_bigint_scalar_for_both_fields` — `BigIntegerField` and `PositiveBigIntegerField` each introspect as `BigInt` in both the non-null and nullable shapes
     - [ ] `test_scalar_specimen_every_field_wire_format_over_http` — `BigInt` query results serialize as decimal strings past the JS safe-integer boundary
     - [ ] `test_scalar_specimen_bigint_negative_signed_round_trip` and `test_scalar_specimen_bigint_zero_serializes_as_string` — negative and zero values serialize as decimal strings
-    - [ ] `test_scalar_specimen_by_signed_big_accepts_canonical_literals` — int-zero, string-zero, negative string, int64-min and int64-max arguments parse and serialize back as the same decimal string
-    - [ ] `test_scalar_specimen_bigint_input_decimal_string_argument_over_http` and `test_scalar_specimen_bigint_input_int_literal_argument_over_http`
+    - [ ] `test_scalar_specimen_by_signed_big_accepts_canonical_literals` — int-zero, int, string-zero, negative string, int64-min and int64-max arguments parse and serialize back as the same decimal string
     - [ ] `test_filter_specimens_by_bigint_exact_accepts_decimal_string_literal`
     - [ ] `test_filter_specimens_by_bigint_exact_rejects_non_integer_literal` — the input parser rejects `bool` and `float` literals through the live schema path, for both the signed and unsigned `BigInt` fields
-    - [ ] `test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string` — empty, whitespace-padded, non-decimal (`"abc"`, `"1.9"`, `"1e3"`, `"0x10"`), underscore-separated, leading-plus, Unicode-digit, leading-zero, and `"-0"` strings are each refused
+    - [ ] `test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string` — empty, whitespace-padded (a trailing newline included), non-decimal (`"abc"`, `"1.9"`, `"1e3"`, `"0x10"`), underscore-separated, leading-plus, Unicode-digit, leading-zero, and `"-0"` strings are each refused
     - [ ] `test_scalar_specimen_id_maps_big_auto_pk_to_int` — the `BigAutoField` pk stays `Int`
   - [ ] Native HTTP consumer-declaration tests in [`examples/fakeshop/test_query/test_converter_outputs_api.py`][test-converter-outputs-api]:
-    - [ ] [`examples/fakeshop/test_query/test_converter_outputs_api.py::test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer`][test-converter-outputs-api] — explicit null and a present zero reach distinct consumer branches; zero participates in integer arithmetic
+    - [ ] [`examples/fakeshop/test_query/test_converter_outputs_api.py::test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer`][test-converter-outputs-api] — explicit null and a present zero reach distinct consumer branches; zero and the decimal string `"7"` participate in integer arithmetic
     - [ ] [`examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_rejects_bool`][test-converter-outputs-api] — `_serialize_bigint` rejects a non-`int` resolver return value at the schema boundary
 - [ ] Slice 2: `JSONField` mapping
   - [ ] `SCALAR_MAP` maps `models.JSONField: strawberry.scalars.JSON`
@@ -271,9 +268,9 @@ The [`strawberry_config`][glossary-strawberry-config] factory's own surface - th
 
 **Test file layout** (mirrors [`docs/TREE.md`][tree]):
 
-- `tests/test_scalars.py` — direct `BigInt` calls for integer subclass normalization, unsupported Python values and `None`, plus the warning-free fresh package import in a subprocess. The scalar factory and Upload schema cases also live here.
+- `tests/test_scalars.py` — direct `BigInt` parser calls for integer subclass normalization, plus the warning-free fresh package import in a subprocess. The scalar factory and Upload schema cases also live here.
 - `tests/types/test_converters.py` — the sentinel-swap field-mapping tests and the package-internal schema-execution tests. Mirrors `django_strawberry_framework/types/converters.py`.
-- `examples/fakeshop/test_query/test_scalars_api.py` — the live `/graphql/` tier. Any mapping reachable from a real query against fakeshop is pinned HERE (per [`AGENTS.md`][agents]); the `apps.scalars` app carries the `ScalarSpecimen` / `NullableScalarSpecimen` pair whose `payload` (`JSONField`), `signed_big` (`BigIntegerField`), and `unsigned_big` (`PositiveBigIntegerField`) columns exercise every mapping this spec owns that a SQLite table can hold, including every string-form parse and reject case. `ArrayField` / `HStoreField` columns are postgres-only, so those tables carry neither: the package tier covers their branches behind fake sentinels, and `examples/fakeshop/test_query/test_converter_outputs_api.py` serves the real fields over HTTP on unsaved rows where `django.contrib.postgres.fields` imports.
+- `examples/fakeshop/test_query/test_scalars_api.py` — the live `/graphql/` tier. Any mapping reachable from a real query against fakeshop is pinned HERE (per [`AGENTS.md`][agents]); the `apps.scalars` app carries the `ScalarSpecimen` / `NullableScalarSpecimen` pair whose `payload` (`JSONField`), `signed_big` (`BigIntegerField`), and `unsigned_big` (`PositiveBigIntegerField`) columns exercise every mapping this spec owns that a SQLite table can hold, including the accepted and refused string spellings. `ArrayField` / `HStoreField` columns are postgres-only, so those tables carry neither: the package tier covers their branches behind fake sentinels, and `examples/fakeshop/test_query/test_converter_outputs_api.py` serves the real fields over HTTP on unsaved rows where `django.contrib.postgres.fields` imports.
 
 **Fake field doubles** (in `tests/_postgres_fields.py`, shared by every test module that reaches a container arm):
 
@@ -423,7 +420,7 @@ Files: `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` (each re-rendered from it
 
 `examples/fakeshop/test_query/test_converter_outputs_api.py` posts consumer-declared schemas over HTTP for the resolver-value serializer verdicts, the nullable `BigInt` argument and the real `ArrayField` / `HStoreField` columns; only its real-container tests skip, where `django.contrib.postgres.fields` does not import. The files below run unconditionally:
 
-- **`tests/test_scalars.py`** — direct parser calls with integer subclasses or unsupported Python values, a direct serializer call with `None`, and the warning-free package import in a subprocess. The factory and Upload registration also have package tests. The package export inventory is pinned separately in `tests/base/test_init.py`.
+- **`tests/test_scalars.py`** — direct parser calls with integer subclasses and the warning-free package import in a subprocess. The factory and Upload registration also have package tests. The package export inventory is pinned separately in `tests/base/test_init.py`.
 - **`tests/types/test_converters.py`** — the `ArrayField` / `HStoreField` branches behind a fake or missing sentinel, via the [Schema test fixture pattern](#decision-7--test-strategy). `examples/fakeshop/test_query/test_converter_outputs_api.py` serves the `null` input position, a resolver returning `bool` and, where `django.contrib.postgres.fields` imports, the real container fields over HTTP.
 - **`examples/fakeshop/test_query/test_scalars_api.py`** — the live `/graphql/` tier for every case a real fakeshop query reaches: `BigInt` and `JSON` annotation shape via introspection, the `BigAutoField` pk staying `Int`, nullable widening, wire round-trip (including zero, negative, int64-min and int64-max), string-form / int-form argument parsing, and every malformed-string and `bool` / `float` literal rejection.
 
@@ -432,10 +429,10 @@ Per [`AGENTS.md`][agents], any mapping reachable from a real query against fakes
 Test categories:
 
 1. Wire format: decimal-string serialization including `0`, negative values, int64-min, int64-max (live).
-2. The live converter-output tests pin serializer rejections for resolver values, including `bool`, `float`, `str`, `Decimal` and custom objects. The package test calls the serializer directly with `None`.
+2. The live converter-output tests pin serializer rejections for resolver values, including `bool`, `float`, `str`, `Decimal` and custom objects.
 3. Hostile `int` subclasses normalized (package).
-4. Strict parser positive cases: int and string zero, negative decimal strings, int64-min/max strings, decimal strings past the JS safe integer (live).
-5. The live scalar filters reject `bool` and `float` literals and malformed decimal strings, including whitespace, underscores, signs and zeroes outside the canonical pattern, and Unicode digits. The package parser tests cover unsupported Python values including `None`.
+4. Strict parser positive cases: int and string zero, a nonzero int, negative decimal strings, int64-min/max strings, decimal strings past the JS safe integer (live).
+5. The live scalar filters reject `bool` and `float` literals and malformed decimal strings, including whitespace, underscores, signs and zeroes outside the canonical pattern, and Unicode digits.
 6. Annotation generation and `null=True` widening via schema introspection.
 7. `null` in a nullable `BigInt` input position reaches the resolver as `None`.
 8. Sentinel branch coverage via fake field classes + monkey-patched sentinels.
@@ -475,7 +472,7 @@ Per the slice checklist's Slice 6. The `KANBAN.md` card body is not reproduced h
 - The surface ships in the `0.0.6` release, single-sourced in `__version__`.
 - `docs/GLOSSARY.md`, `docs/TREE.md`, `TODAY.md`, `CHANGELOG.md`, and `KANBAN.md` (the `DONE-017-0.0.6` body) reflect shipped state.
 - `docs/GLOSSARY.md` updated entries: [Specialized scalar conversions][glossary-specialized-scalar-conversions], [`BigInt` scalar][glossary-bigint-scalar], [Scalar field conversion][glossary-scalar-field-conversion], [Index][glossary-index], [Public exports][glossary-public-exports].
-- `BigInt` strict parser **and strict serializer** pinned live in `examples/fakeshop/test_query/test_scalars_api.py` for every request-expressible case, in `examples/fakeshop/test_query/test_converter_outputs_api.py` for the resolver-value serializer cases, and in `tests/test_scalars.py` for the Python-object parser cases.
+- `BigInt` strict parser **and strict serializer** pinned live in `examples/fakeshop/test_query/test_scalars_api.py` for the accepted and refused spellings and the wire format, in `examples/fakeshop/test_query/test_converter_outputs_api.py` for the integer a resolver receives from a decimal string and the resolver-value serializer cases, and in `tests/test_scalars.py` for the parser's integer subclasses.
 - Warning-free import pinned via `test_package_import_does_not_emit_strawberry_deprecation_warning` (subprocess-based).
 - `ArrayField` outer-`choices` rejection tested.
 - `HStoreField` outer-`choices` rejection tested.

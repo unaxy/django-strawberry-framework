@@ -544,15 +544,13 @@ def test_library_patron_card_and_genre_reverse_paths_over_http() -> None:
 def test_library_patron_bigint_lifetime_fines_over_http() -> None:
     """``Patron.lifetime_fines_cents`` survives a value past JS safe-integer range.
 
-    Pins the ``BigIntegerField -> BigInt`` converter row end-to-end at a value
-    that JSON would lose precision on if serialized as a number. Companion to
+    Pins the ``BigIntegerField -> BigInt`` converter row end-to-end: the wire
+    value is the decimal string, never a JSON number. Companion to
     ``apps.scalars`` which exercises the full converter table; this test
     proves the converter row keeps working on a real-domain model and not
     just the dedicated coverage app.
     """
-    # 2**53 + 11344 - past JS safe-integer (``2**53 - 1``) so a numeric
-    # round-trip would lose precision; the only correct wire format is the
-    # decimal string.
+    # 2**53 + 11344 - past JS safe-integer (``2**53 - 1``).
     large_value = 9007199254752336
     models.Patron.objects.create(name="Mae", lifetime_fines_cents=large_value)
 

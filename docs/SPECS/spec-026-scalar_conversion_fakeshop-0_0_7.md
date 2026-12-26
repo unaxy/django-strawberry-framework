@@ -10,7 +10,7 @@ The alternatives the decisions rejected live in [`spec-026-scalar_conversion_fak
 
 Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the vocabulary used throughout:
 
-- [`BigInt` scalar][glossary-bigint-scalar] — the GraphQL scalar both `BigIntegerField` and `PositiveBigIntegerField` convert to. It serializes as a **decimal string**, which is the property this card's boundary values exist to prove.
+- [`BigInt` scalar][glossary-bigint-scalar] — the GraphQL scalar both `BigIntegerField` and `PositiveBigIntegerField` convert to. It serializes as a **decimal string**, which this card's live tests prove by comparing the JSON string.
 - [`DjangoType`][glossary-djangotype] — the Meta-class surface the two coverage models are exposed through. This card adds two `DjangoType` subclasses and changes nothing about the class itself.
 - [`finalize_django_types`][glossary-finalize-django-types] — the consumer-owned synchronization point the example project already calls in [`examples/fakeshop/config/schema.py`][example-schema]. This card adds types it resolves; it does not move or re-time the call.
 
@@ -25,13 +25,13 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 
 The package's converter table, [`django_strawberry_framework/types/converters.py`][converters] `SCALAR_MAP`, has twenty-six rows. Sixteen map to plain `int` or plain `str`. Fourteen of those read as a bare JSON number or a bare JSON string, and the example project's other live tests read columns of both kinds in the ordinary course of asserting anything; the other two, `FileField` and `ImageField`, keep `str` for the filter-input side only and read through the structured output objects of `FIELD_OUTPUT_TYPE_MAP` in [`converters.py`][converters], which `MediaSpecimen` covers outside this card. **Ten do not collapse** — `BigIntegerField` and `PositiveBigIntegerField` (both to [`BigInt`][glossary-bigint-scalar]), `BooleanField`, `FloatField`, `DecimalField`, `DateField`, `DateTimeField`, `TimeField`, `JSONField`, and `UUIDField` — and each of those ten produces two distinct GraphQL shapes: a `NON_NULL` wrapper when the Django column is required, and a bare `SCALAR` when it is nullable.
 
-A package-internal test standing up a synthetic `managed = False` model can read those twenty shapes out of a schema but asserts nothing over HTTP. Pinning them that way violates the repository's live-first coverage rule ([`AGENTS.md`][agents] #"Test through real usage, prefer the example project"): a wire format reachable by a real GraphQL query against the fakeshop must be pinned by a live `/graphql/` HTTP test. A synthetic-model schema read also cannot prove the serialization survives the full request path — which for `BigInt` is the whole point, since a value past JSON's safe-integer boundary is lost the moment anything in the path treats it as a number.
+A package-internal test standing up a synthetic `managed = False` model can read those twenty shapes out of a schema but asserts nothing over HTTP. Pinning them that way violates the repository's live-first coverage rule ([`AGENTS.md`][agents] #"Test through real usage, prefer the example project"): a wire format reachable by a real GraphQL query against the fakeshop must be pinned by a live `/graphql/` HTTP test. A synthetic-model schema read also cannot prove the serialization survives the full request path — which for `BigInt` is the whole point, since a value past JavaScript's safe-integer boundary can lose digits in a client that reads it as a number.
 
 ## Goals
 
 1. Each of the ten non-trivial `SCALAR_MAP` rows is exercised over live `/graphql/` HTTP in **both** shapes — the `NON_NULL` wrapper and the bare `SCALAR`.
 2. The two shapes of a given row are exercised over the **same column name**, so a single introspection assertion can compare them.
-3. The `BigIntegerField` -> [`BigInt`][glossary-bigint-scalar] row is additionally pinned on a real-domain model, at a value past `2**53 - 1`, so the decimal-string wire format is proved rather than assumed.
+3. The `BigIntegerField` -> [`BigInt`][glossary-bigint-scalar] row is additionally pinned on a real-domain model, at a value past `2**53 - 1`. The test compares the JSON string, so the decimal-string wire format is proved rather than assumed.
 4. Two relation shapes on the coverage models are exercised under the optimizer: `ScalarSpecimen.parent`, an intra-model self-FK with its reverse `children` accessor, and `NullableScalarSpecimen.partner`, a nullable cross-model FK whose detach is observable over HTTP.
 5. No package-internal test duplicates what the live coverage pins, so no assertion is paid for twice.
 
@@ -91,7 +91,7 @@ Rationale companion — why the edge is described locally rather than ranked in 
 
 The [`BigInt`][glossary-bigint-scalar] row is exercised on this card's coverage models **and** on `apps.library`'s `Patron`, a real-domain model with a plausible reason to hold a 64-bit counter.
 
-The coverage models prove the converter row; `Patron` proves it keeps working on a model that was not designed around it. The boundary values are chosen to sit outside JSON's safe-integer range — `9223372036854775000` in the wire-format sweep, `9007199254752336` in the library test — because inside that range a numeric round-trip and a decimal-string round-trip are indistinguishable, and the wire contract is the decimal string. Zero is the deliberate exception, pinned by its own test so that a value needing no precision at all still serializes as `"0"`.
+The coverage models prove the converter row; `Patron` proves it keeps working on a model that was not designed around it. The boundary values sit outside JavaScript's safe-integer range — `9223372036854775000` in the wire-format sweep, `9007199254752336` in the library test. Each test compares the JSON string, so a number on the wire fails it at any size. Zero is the deliberate exception, pinned by its own test so that a value needing no precision at all still serializes as `"0"`.
 
 ### Decision 5 — No package test duplicates the live coverage
 

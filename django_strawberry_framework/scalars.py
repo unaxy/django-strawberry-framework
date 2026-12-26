@@ -41,8 +41,8 @@ __all__ = [
 ]
 
 # Plain ASCII decimal, optional ASCII minus for non-zero values, no leading
-# zeroes except "0" itself. Rejects underscores (PEP 515), plus signs, Unicode
-# decimal digits, hex / octal / scientific notation, and whitespace.
+# zeroes except "0" itself. Read it with ``fullmatch``: ``$`` also matches before
+# a final newline.
 _BIGINT_STRING_PATTERN = re.compile(r"^(0|-?[1-9][0-9]*)$")
 
 
@@ -96,14 +96,14 @@ def _serialize_bigint(value: object) -> str:
     """Serialize an integer as a canonical BigInt decimal string.
 
     Accepts:
-        - Python int (excluding bool)
+        - Python int (excluding bool); past Python's digit limit, Python's ``ValueError``
 
     Rejects (with TypeError):
         - bool (True / False) - bool subclasses int; explicit reject
         - float, str, Decimal, None, custom objects, anything else
 
     Successful output uses the same canonical decimal spelling accepted by
-    the parser. ``_parse_bigint`` admits the same integers (``bool`` refused,
+    the parser. ``_parse_bigint`` admits the same integer types (``bool`` refused,
     a subclass read through ``int``'s base slot) but decides that itself, with
     its own exception class and message; a new kind of integer both must admit
     makes it one shared read.
@@ -146,9 +146,8 @@ def strawberry_config(
     The keyword-only ``extra_scalar_map`` lets consumers register their own
     scalars alongside the package defaults; collisions with package-defined
     keys raise ``ValueError`` (per spec-025 Decision 4). The mapping is copied
-    once with ``dict()``; that copy, and the collision check's hashing and
-    comparison of its keys, are the mapping's and the keys' own behaviour, and
-    whatever they raise propagates. Every other keyword
+    once with ``dict()``; that copy, and comparing its keys with the package's,
+    run the mapping's and the keys' own code, whose errors propagate. Every other keyword
     argument in ``**config_kwargs`` is forwarded verbatim to
     ``StrawberryConfig(...)`` (e.g. ``auto_camel_case``, ``relay_max_results``).
     Passing ``scalar_map=`` directly is rejected with ``ValueError`` because

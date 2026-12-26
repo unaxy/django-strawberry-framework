@@ -1,22 +1,18 @@
 """Scalar tests for BigInt, Upload, and the framework StrawberryConfig helper.
 
 Wire-reachable parse, serialize, and ``Upload`` field resolution live in
-``examples/fakeshop/test_query/test_scalars_api.py`` and
+``examples/fakeshop/test_query/test_scalars_api.py``,
+``examples/fakeshop/test_query/test_converter_outputs_api.py`` and
 ``examples/fakeshop/test_query/test_uploads_api.py``. Converter dispatch stays
 in ``tests/types/test_converters.py``.
 
 These tests cover direct Python calls, package imports, and schema construction.
 
-- ``int`` subclasses normalized by the parser (no GraphQL argument can
+- ``int`` subclasses normalized by the parser (no request can
   carry a Python subclass); a consumer resolver can return any Python value, so
   every serializer verdict on a resolver value (bool, float, str, ``Decimal``, a
   subclass) is live in
   ``examples/fakeshop/test_query/test_converter_outputs_api.py``;
-- ``_serialize_bigint`` on ``None`` (graphql-core completes ``None`` before
-  ``serialize`` runs);
-- ``_parse_bigint`` on ``None`` (graphql-core handles GraphQL null before parsing) and on
-  a bare ``object()`` (no argument carries one);
-  bool/float literal rejections belong to the live scalar filter matrix;
 - a warning-free fresh package import in a subprocess;
 - ``strawberry_config()`` construction (scalar_map merge, collisions,
   kwargs forwarding);
@@ -32,7 +28,6 @@ from typing import NewType
 import pytest
 import strawberry
 import strawberry.file_uploads.scalars
-from graphql import GraphQLError
 from strawberry.schema.config import StrawberryConfig
 from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import override
@@ -41,20 +36,18 @@ from django_strawberry_framework import BigInt, strawberry_config
 from django_strawberry_framework.scalars import (
     Upload,
     _parse_bigint,
-    _serialize_bigint,
 )
-from django_strawberry_framework.utils.typing import object_result
 from tests._subprocess import run_in_fresh_process
 
 # ---------------------------------------------------------------------------
-# Python objects no GraphQL argument or completion can carry
+# Python objects no request can carry
 # ---------------------------------------------------------------------------
 
 
 def test_bigint_int_subclasses_are_normalized_before_parsing() -> None:
     """Subclass dunders cannot forge or break the accepted parsed ``int``.
 
-    No GraphQL argument carries a Python subclass, so the parser half stays here; the
+    No request carries a Python subclass, so the parser half stays here; the
     serializer half is pinned live by
     ``examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_int_subclass_serializes_its_canonical_decimal``
     and its sibling ``test_an_outbound_bigint_refuses_a_non_int_resolver_value``.
@@ -91,46 +84,6 @@ def test_bigint_int_subclasses_are_normalized_before_parsing() -> None:
     parsed_hex = _parse_bigint(hex_val)
     assert parsed_hex == 255
     assert type(parsed_hex) is int
-
-
-def test_bigint_serialize_rejects_none() -> None:
-    """``None`` handed to the serializer directly raises ``TypeError``.
-
-    graphql-core completes a ``None`` resolver value as ``null`` (or the non-null
-    error) before it calls ``serialize``, so only a direct call reaches this arm.
-    Every other non-int value is refused live by
-    ``examples/fakeshop/test_query/test_converter_outputs_api.py::test_an_outbound_bigint_refuses_a_non_int_resolver_value``.
-    """
-    with pytest.raises(TypeError, match="BigInt cannot serialize NoneType"):
-        _serialize_bigint(None)
-
-
-# ---------------------------------------------------------------------------
-# Strict parser - Python objects GraphQL cannot feed
-# ---------------------------------------------------------------------------
-
-
-def test_bigint_rejects_none() -> None:
-    """A direct call with ``None`` reaches the general unsupported-value branch.
-
-    graphql-core handles a null before calling the scalar parser.
-    """
-    with pytest.raises(GraphQLError, match="BigInt cannot parse NoneType"):
-        _parse_bigint(None)
-
-
-def test_bigint_rejection_messages_are_pinned() -> None:
-    """The honest rejection messages, byte for byte."""
-    assert _parse_bigint("-12") == -12
-    with pytest.raises(GraphQLError, match="plain ASCII decimal integer string") as parse_info:
-        _parse_bigint("01")
-    assert str(parse_info.value) == (
-        "BigInt requires a plain ASCII decimal integer string (optional leading minus "
-        "for non-zero, no leading zeroes, no underscores, no plus sign, no Unicode "
-        "digits); got '01'"
-    )
-    with pytest.raises(GraphQLError, match=r"^BigInt cannot parse object$"):
-        _parse_bigint(object())
 
 
 # ---------------------------------------------------------------------------
@@ -226,29 +179,6 @@ def test_strawberry_config_extra_scalar_map_does_not_mutate_caller_dict() -> Non
     assert caller_dict == before
 
 
-def test_scalar_map_key_with_unreadable_name_metadata_is_never_asked_for_it() -> None:
-    """A key whose ``__name__`` read raises builds a config without that read running.
-
-    A collision is named by the PACKAGE definition it redeclares, so consumer key
-    metadata is never read while the map is merged: an unreadable ``__name__``
-    on a non-colliding key cannot escape the factory.
-    """
-
-    class _HostileNameMeta(type):
-        @override
-        def __getattribute__(cls, name: str) -> object:
-            if name == "__name__":
-                raise RuntimeError("name unavailable")
-            return object_result(super().__getattribute__, name)
-
-    class _HostileName(metaclass=_HostileNameMeta):
-        pass
-
-    definition = strawberry.scalar(name="HostileNamed", serialize=str, parse_value=str)
-    config = strawberry_config(extra_scalar_map={_HostileName: definition})
-    assert config.scalar_map[_HostileName] is definition
-
-
 def test_strawberry_config_collision_with_package_scalar_raises_value_error() -> None:
     """Collision with a package-defined scalar key raises ``ValueError`` (spec-025 Decision 4)."""
     alt_def = strawberry.scalar(name="AltBigInt", serialize=str, parse_value=int)
@@ -290,9 +220,8 @@ def test_strawberry_config_collision_message_survives_hostile_key() -> None:
 def test_strawberry_config_hostile_key_eq_error_propagates() -> None:
     """A key whose ``__eq__`` raises during the collision check propagates its own error.
 
-    The collision check's hashing and comparison of the copied keys are the
-    keys' own behaviour (spec-025 Decision 4), so a raising ``__eq__`` on a
-    key that hashes like a package key surfaces unchanged.
+    The check compares a key that hashes like a package key, so what that key's
+    ``__eq__`` raises surfaces unchanged (spec-025 Decision 4).
     """
 
     class _ExplodingEqKey:

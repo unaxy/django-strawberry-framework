@@ -121,19 +121,20 @@ def _choice_schema(model: type[models.Model], values: list[str | None]) -> Djang
 
 @pytest.mark.parametrize(
     ("wire", "echoed"),
-    [("null", "null"), ("0", "1")],
-    ids=["explicit-null", "present-zero"],
+    [("null", "null"), ("0", "1"), ('"7"', "8")],
+    ids=["explicit-null", "present-zero", "decimal-string"],
 )
 def test_a_nullable_bigint_argument_distinguishes_null_from_a_present_integer(
     wire: str,
     echoed: str,
 ) -> None:
-    """A nullable argument delivers None for null and still parses a present zero as an integer.
+    """A nullable argument delivers None for null, and a zero or a decimal string as an integer.
 
     The resolver answers ``"null"`` for ``None`` and the successor of an integer, so a
     zero read as ``None`` answers ``"null"`` and a null read as zero answers ``"1"``.
-    ``present-zero`` is the package's verdict: ``BigInt``'s parser hands the resolver a
-    plain ``0``. No package line decides ``explicit-null``: graphql-core coerces a
+    ``present-zero`` and ``decimal-string`` are the package's verdicts: ``BigInt``'s parser
+    hands the resolver a plain ``0`` and ``7``, and text handed on unparsed fails the
+    addition. No package line decides ``explicit-null``: graphql-core coerces a
     ``null`` literal to ``None`` before any scalar parser runs, and Strawberry publishes
     ``BigInt | None`` as a nullable argument; that row is the contrast ``present-zero``
     must not collapse into.

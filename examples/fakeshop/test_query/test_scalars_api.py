@@ -49,7 +49,10 @@ _DATE_VALUE = datetime.date(2026, 5, 27)
 _TIME_VALUE = datetime.time(12, 34, 56)
 _DATETIME_VALUE = datetime.datetime(2026, 5, 27, 12, 34, 56, tzinfo=datetime.timezone.utc)
 _DECIMAL_VALUE = Decimal("12345.6789")
-_BIGINT_STRING_REJECTION_REASON = "BigInt requires a plain ASCII decimal integer string"
+_BIGINT_STRING_REJECTION_REASON = (
+    "BigInt requires a plain ASCII decimal integer string (optional leading minus for "
+    "non-zero, no leading zeroes, no underscores, no plus sign, no Unicode digits); got "
+)
 _SPECIMEN = models.ScalarSpecimen._meta.db_table
 _NULLABLE = models.NullableScalarSpecimen._meta.db_table
 _TAG = models.ScalarSpecimenTag._meta.db_table
@@ -67,6 +70,7 @@ _BIGINT_STRING_REJECTIONS = {
     "empty": '""',
     "whitespace-padded": '" 123 "',
     "whitespace-tab": '"\\t123"',
+    "trailing-newline": '"123\\n"',
     "letters": '"abc"',
     "decimal-point-string": '"1.9"',
     "scientific": '"1e3"',
@@ -610,8 +614,8 @@ def test_filter_specimens_by_bigint_exact_accepts_decimal_string_literal(field: 
     """The same filter shape accepts a decimal-string literal past the JS safe integer.
 
     The acceptance half of the rejection row above, on the identical
-    ``exact:`` argument: ``9007199254740993`` (``2**53 + 1``) cannot survive a
-    JSON number, so the decimal string is the supported spelling and it must
+    ``exact:`` argument: a JavaScript number cannot hold ``9007199254740993``
+    (``2**53 + 1``), so such a client sends the decimal string, which must
     select exactly the row holding that value.
     """
     past_safe_integer = 9007199254740993  # 2**53 + 1
@@ -643,7 +647,6 @@ def test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string(
     """A malformed decimal-string ``BigInt`` filter argument is refused outright.
 
     GraphQL accepts these spellings as strings before scalar coercion.
-    graphql-core handles a null before calling the scalar parser.
     """
     _seed_specimen(label="present", signed_big=7, unsigned_big=7)
 
@@ -662,7 +665,7 @@ def test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string(
     [
         (True, "BigInt does not accept boolean values"),
         (1.9, "BigInt cannot parse float"),
-        ("01", _BIGINT_STRING_REJECTION_REASON),
+        ("01", f"{_BIGINT_STRING_REJECTION_REASON}'01'"),
         ("9" * 5000, "BigInt cannot parse a decimal string of 5000 characters"),
     ],
     ids=[
@@ -691,6 +694,7 @@ def test_filter_specimens_by_bigint_variable_reports_the_refusal_reason(
     ("argument", "column", "wire"),
     [
         ("0", 0, "0"),
+        ("42", 42, "42"),
         ('"0"', 0, "0"),
         ('"-42"', -42, "-42"),
         ('"-9223372036854775808"', -(2**63), "-9223372036854775808"),
@@ -698,6 +702,7 @@ def test_filter_specimens_by_bigint_variable_reports_the_refusal_reason(
     ],
     ids=[
         "int-zero",
+        "int",
         "string-zero",
         "negative-string",
         "int64-min",
@@ -1036,61 +1041,6 @@ def test_nullable_self_fk_dangling_parent_resolves_to_null_over_http() -> None:
             assert dangling.parent_id == parent.pk
         finally:
             models.ScalarSpecimen.objects.filter(pk=child.pk).update(parent=None)
-
-
-@pytest.mark.django_db
-def test_scalar_specimen_bigint_input_decimal_string_argument_over_http() -> None:
-    """A ``BigInt!`` argument provided as a decimal-string literal parses correctly.
-
-    Pins ``BigInt.parse_value``'s decimal-string acceptance end-to-end:
-    the consumer passes ``signedBig: "9223372036854775000"`` (string form,
-    safe for values past the JS safe-integer boundary) and the resolver
-    must receive ``9223372036854775000`` as an int so the ORM lookup finds
-    the seeded row.
-    """
-    target = _seed_specimen(label="target", signed_big=_SIGNED_BIG)
-    _seed_specimen(label="other", signed_big=42)
-
-    data = _assert_graphql_success(
-        """
-        query {
-          scalarSpecimenBySignedBig(signedBig: "9223372036854775000") {
-            label
-            signedBig
-          }
-        }
-        """,
-    )
-    assert json_at(data, "scalarSpecimenBySignedBig") == {
-        "label": "target",
-        "signedBig": "9223372036854775000",
-    }
-    # Sanity: the value we asserted on resolved through the ORM lookup,
-    # not an accidental fixture coincidence.
-    assert target.signed_big == _SIGNED_BIG
-
-
-@pytest.mark.django_db
-def test_scalar_specimen_bigint_input_int_literal_argument_over_http() -> None:
-    """A GraphQL integer literal reaches the filter as an integer."""
-    _seed_specimen(label="target", signed_big=42)
-    _seed_specimen(label="other", signed_big=_SIGNED_BIG)
-
-    data = _assert_graphql_success(
-        """
-        query {
-          scalarSpecimenBySignedBig(signedBig: 42) {
-            label
-            signedBig
-          }
-        }
-        """,
-    )
-    # The outbound wire format is still the decimal string - even for
-    # small values that JSON could represent as a bare number. That's
-    # the BigInt scalar's contract: consumers must always parse the
-    # response as a string. Anything else would be a wire-format leak.
-    assert json_at(data, "scalarSpecimenBySignedBig") == {"label": "target", "signedBig": "42"}
 
 
 @pytest.mark.django_db

@@ -49,7 +49,7 @@ Spec text: [Decision 3][spec-025-d3].
 
 - The `cls is None and name is not None` branch of `strawberry.scalar(...)` returns a `ScalarDefinition` directly and never enters the deprecation path ([`.venv/lib/python3.14/site-packages/strawberry/types/scalar.py #"if cls is None and name is not None"`][scalar]); the warning lives only in the `wrap()` body ([`.venv/lib/python3.14/site-packages/strawberry/types/scalar.py #"def wrap(cls: _T) -> ScalarWrapper"`][scalar]) that the class-passing path takes.
 - A bare `NewType("BigInt", int)` keeps `BigInt` usable as a direct annotation (`id: BigInt`, `def f(x: BigInt) -> BigInt`), because a `NewType` is a transparent identity at runtime; Strawberry maps it to the registered definition through `StrawberryConfig.scalar_map` at schema construction.
-- The wire format is spec-017's and is independent of the wrapping: decimal string in, decimal string out. The function bodies normalize an `int` subclass through the base descriptors (`int.__int__`, `int.__repr__`), so a hostile `int` subclass cannot alter what is accepted or emitted, and name an unsupported value's kind through `utils/introspection.py::kind`. The parser matches a string against the canonical pattern and passes it to Python's `int`, with no normalization of a `str` subclass.
+- The wire format is spec-017's and is independent of the wrapping: integer or decimal string in, decimal string out. The function bodies normalize an `int` subclass through the base descriptors (`int.__int__`, `int.__repr__`), so a hostile `int` subclass cannot alter what is accepted or emitted, and name an unsupported value's kind through `utils/introspection.py::kind`. The parser matches a string against the canonical pattern and passes it to Python's `int`, with no normalization of a `str` subclass.
 - The factory body never asks a consumer object about itself: the absent-versus-empty branch never calls `__bool__`, and a collision is named by the package definition it redeclares, never by the consumer key's `__name__` or `repr`. Copying, hashing and comparing the consumer's mapping and keys is their own behaviour, and what it raises propagates as theirs.
 
 ### Alternatives considered (and rejected)
@@ -113,7 +113,7 @@ Spec text: [Decision 7][spec-025-d7].
 ### Justification
 
 - The code under test lives in one module, [`django_strawberry_framework/scalars.py`][scalars]; its package-test partner is [`tests/test_scalars.py`][test-scalars]. A `tests/test_config.py` would mirror a `django_strawberry_framework/config.py` that does not exist ([Decision 2](#decision-2--helper-api-shape-and-module-location)).
-- The `BigInt` parser / serializer pins and the factory tests share imports and the same `ScalarDefinition` shape, so they belong together.
+- The `BigInt` parser pin and the factory tests cover that one module, so they belong together.
 - The registered round trip is reachable from a real query, so by the live-HTTP-priority rule at [`AGENTS.md #"any line reachable via a real GraphQL query against fakeshop"`][agents] it is pinned live: fakeshop's served schema passes `config=strawberry_config()` and [`examples/fakeshop/test_query/test_scalars_api.py`][test-scalars-api] queries its `BigInt` columns over `/graphql/`. A registration failure would also break every live test that imports the project schema.
 - One test function per named contract keeps each contract separately collected; `test_strawberry_config_accepts_an_absent_extra_scalar_map` is parametrized because its `none` and `empty` rows share one body.
 
