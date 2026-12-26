@@ -8,11 +8,11 @@ finding in either hunt has one entry saying so.
 Progress: 239 done, 0 to do.
 
 Read again on 2026-12-25 against the code. An item whose fix a later commit removed or replaced ends in a `Since:`
-sentence. One removal covers many (robustness) items and has no sentence of its own: `cf4629e31` and `a4d084d5b` deleted
-`utils/truth.py` and `tests/utils/test_truth.py`, because application Python is trusted (`GOAL.md`, "Trust boundary").
-Classes, names and containers are read with plain Python and `utils/introspection.py`, with real-class checks
-(`utils/_narrowing.py`) kept where a lazy proxy can arrive. An exception from a consumer's own metaclass, `str` subclass or
-dunder now propagates, whatever typed error the item describes.
+sentence. One removal covers many (robustness) items and has no sentence of its own: `cf4629e31` moved many readers off
+`utils/truth.py`, and `a4d084d5b` deleted it with `tests/utils/test_truth.py`, because application Python is trusted
+(`GOAL.md`, "Trust boundary"). Classes, names and containers are read with plain Python and `utils/introspection.py`, with
+real-class checks (`utils/_narrowing.py`) kept where a lazy proxy can arrive. Where an item's guard went with it, an
+exception from a consumer's own metaclass, `str` subclass or dunder propagates instead of the typed error described.
 
 ## To do
 
@@ -38,8 +38,8 @@ Nothing open.
 - [x] 8. Low. `auth/mutations.py::_authenticated_actor_or_none`: a hostile `is_authenticated` value whose `__bool__` /
   `__len__` raises escaped the final truthiness test as a top-level error. Sep-3 contained it to anonymous (`a8f31a2d`);
   superseded: `73a190b6` removed that containment family on purpose, so a consumer's raising `is_authenticated`
-  (attribute read, legacy call or truthiness test) now propagates to the schema's error policy and never classifies the
-  request as anonymous (`tests/auth/test_queries.py::test_a_raising_is_authenticated_propagates_to_the_error_policy`).
+  (attribute read or truthiness test) now propagates to the schema's error policy and never classifies the request as
+  anonymous, except an `AttributeError` from the read, which reads as anonymous (`tests/auth/test_queries.py::test_a_raising_is_authenticated_propagates_to_the_error_policy`).
   Found hunting `auth/mutations.py` (Sep-3)
 - [x] 9. (robustness) A hostile `__name__` on a user model, mutation holder or payload class (seal rebind / delete,
   declared / new conflict, register-exclusion model, bind ambiguity / no-type model: seven label sites) escaped the
@@ -98,8 +98,8 @@ Nothing open.
   (`tests/utils/test_policies.py::test_a_divergent_one_shot_mapping_resolves_from_one_consumed_pass`,
   `test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard`). A raising iterator now propagates its own error
   by design (`73a190b6`). The Sep-19 re-pass of the canonical-copy default path found no bug. Found hunting
-  `error_policy.py` (Sep-3, Sep-19). Since: `e62fd3067` dropped the guard against a mapping that changes between reads;
-  the non-string and unknown key refusals stay.
+  `error_policy.py` (Sep-3, Sep-19). Since: `e62fd3067` replaced the copy with one `items()` pass, so the mapping is
+  still read once; its divergent-mapping test went too.
 - [x] 19. Low. `exceptions.py::_safe_text` let a `str` subclass returned by a message object's `__str__` through the
   `rendered or fallback` check, so its `__len__` raised during error-envelope assembly. Fixed Sep-3 (`a8f31a2d`), then
   superseded: `73a190b6` removed the `_safe_*` containment family; framework messages are exact `str` built at the raise
@@ -139,8 +139,8 @@ Nothing open.
   error container skipped classification and unmasked errors reached the client. Fixed (`a8f31a2d`): the list is
   materialized before the emptiness check
   (`tests/test_error_policy.py::test_a_falsy_but_populated_errors_container_is_still_masked`). Found hunting
-  `extensions/error_policy.py` (Sep-3). Since: `1ada3695c` removed the guard; graphql-core and Strawberry hand masking a
-  plain list.
+  `extensions/error_policy.py` (Sep-3). Since: `1ada3695c` removed the copy and the test; masking now loops over
+  `errors` without testing its truthiness, so such a container is still masked.
 - [x] 26. Low. `extensions/error_policy.py::_is_unexpected` read `original_error` through a defaulted `getattr`, so a
   raising property was answered as absent, taking the deliberate-delivery branch and shipping the error's own message.
   Fixed (`a8f31a2d`): a direct read whose raise `_replacement_for` degrades to the policy message
@@ -338,8 +338,8 @@ Nothing open.
   reject. Fixed (`a8f31a2d`): `_frozenset_of_attr_names` rejects a bare `str` / `bytes` at both sites (tests
   `tests/mutations/test_inputs.py::test_build_mutation_input_rejects_bare_string_overrides`,
   `::test_mutation_input_field_specs_rejects_bare_string_excluded_attrs`). Found hunting `mutations/inputs.py` (Sep-3).
-  Since: `fa58a6738` removed the bare-`str` refusal with the `fields` / `exclude` / `overrides` freeze; both package
-  callers pass a frozenset.
+  Since: `fa58a6738` removed `_frozenset_of_attr_names` and its bare-`str` refusal for `overrides` and `excluded_attrs`;
+  the package passes each only a frozenset.
 - [x] 64. (robustness) Low-Medium. `mutations/inputs.py::build_payload_type(object_slot=)` collapsed a slot of
   `"errors"` / `"ok"` onto the duplicate namespace key and built a payload with no object field, and a non-identifier
   slot exploded later as a cryptic `SyntaxError`. Fixed (`a8f31a2d`), then made inexpressible: the parameter no longer
@@ -662,8 +662,8 @@ Nothing open.
   left the transaction open (async: the alias lock released over it). Fixed (`a8f31a2d`): an unreadable container marks
   `set_rollback(True)`, re-raises, and both callers exit the atomic in a `finally`; tests
   `tests/test_schema.py::test_sync_window_hostile_error_container_rolls_back_and_leaks_no_transaction` and the async
-  twin. Found hunting `schema.py` (Sep-3). Since: `2608d3a82` removed the guard for a raising `errors` container; the
-  window is a plain `transaction.atomic` block, which exits on any exception.
+  twin. Found hunting `schema.py` (Sep-3). Since: `2608d3a82` removed the guard for a raising `errors` container, and
+  `b40289ee9` made the window a plain `transaction.atomic` block, which exits on any exception.
 - [x] 122. (robustness) `DjangoSchema(...)` construction escaped a raw `RuntimeError` for a hostile policy value (an
   unguarded `isinstance` in `resource_policy.py::_require_positive_int`, `_is_valid_deadline` and
   `error_policy.py::ErrorPolicy.__post_init__`) through both the explicit argument and the setting slot. Already fixed
@@ -706,8 +706,8 @@ Nothing open.
   (`files={"": ...}`, `"data."`), emitting the spec-invalid map `{"": ["variables."]}` that the guard promises never to
   emit; the server answered an opaque 400 naming no path. The walk now rejects an empty segment. Fixed (`a8f31a2d`, test
   `tests/testing/test_client.py::test_files_placeholder_empty_segment_raises_instead_of_emitting`). Found hunting
-  `testing/client.py` (Sep-3). Since: `7c5230234` removed `_assert_file_placeholders`; the server's multipart checks
-  refuse a malformed map.
+  `testing/client.py` (Sep-3). Since: `7c5230234` removed `_assert_file_placeholders`; the client emits the empty
+  segment again, and the server accepts it, setting the file under an empty key.
 - [x] 131. Low. `testing/client.py::_assert_file_placeholders` rejected a tuple of placeholders ("cannot descend into
   '0'") although `json.dumps` writes a tuple as a JSON array. The walker now treats list and tuple as the array family.
   Fixed (`a8f31a2d`, test `tests/testing/test_client.py::test_files_placeholder_tuple_arrays_walk_and_map_like_lists`).
@@ -733,8 +733,8 @@ Nothing open.
   auto-name sets then hit `sorted({1, "zz"})` and escaped `__init_subclass__` as a raw `TypeError`. The string-keys
   contract is now checked once at the collection boundary. Fixed (`a8f31a2d`, test
   `tests/types/test_base.py::test_non_string_annotation_keys_raise_configuration_error`). Found hunting `types/base.py`
-  (Sep-3). Since: `c5f6daae6` removed the string-keys check; a metaclass that injects a non-string annotation key gets a
-  raw `TypeError` again.
+  (Sep-3). Since: `c5f6daae6` removed the string-keys check; mixed string and non-string `auto` names get the raw
+  `TypeError` again.
 - [x] 136. Low. `types/base.py::_validate_meta`: `getattr(meta, key, default)` swallows only `AttributeError`, so a
   hostile `Meta` metaclass `__getattr__` leaked raw. Every `Meta` read now goes through `_meta_attr`, which reads the
   real MRO namespaces (`truth.static_attr`) so no metaclass hook runs. Fixed (`a8f31a2d`). Found hunting `types/base.py`
@@ -900,8 +900,8 @@ Nothing open.
   raising iterator now propagates its own error. Pinned by
   `tests/utils/test_policies.py::test_a_divergent_one_shot_mapping_resolves_from_one_consumed_pass` and
   `::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard`. Found hunting `utils/policies.py` (Sep-3).
-  Since: `e62fd3067` dropped the guard against a mapping that changes between reads; the non-string and unknown key
-  refusals stay.
+  Since: `e62fd3067` replaced the copy with one `items()` pass, so the mapping is still read once; its divergent-mapping
+  test went too.
 - [x] 169. (robustness) Low. `utils/policies.py::resolve_policy` escaped raw `RuntimeError` / `TypeError` for an
   override whose `__class__` raises or lies, a key whose `__eq__` raises, and keys whose `__lt__` raises inside
   `sorted()`, against the typed-error promise. Done as `bug_hunt-0_0_15_2.md` item 23 (`f9ac71bf`, reworked onto

@@ -73,6 +73,7 @@ target is narrow; the investigation and root-cause fix may cross files.
     - Status: verified
     - Cycle baseline: HEAD `1eb99b96` + verified `_cross_web_patches` working-tree fix; do not revert prior hunt fixes; ignore concurrent dirty dicta/0_0_12.
     - Result: Fixed High. Envelope guard accepted any list; upstream `_validate_batch_request` never type-checks elements then does `item.get("query")` → AttributeError/500 when batching enabled (`[1,2,3]`, `[null]`, mixed). Hidden when batching off (400 "Batching is not enabled" first). Fix: accept list only when every element is dict. Files: `_strawberry_patches.py`, `tests/test_strawberry_patches.py`, `examples/fakeshop/test_query/test_products_api.py`.
+    - Since: `f4b14fc48` moved these guards onto the package's own views (`views.py`) and removed the patches; Strawberry's own `GraphQLView` gets upstream's behaviour.
     - Verification: Passed. Temp-revert production -> 7 permanent proofs fail; restored -> 30 selected (package+live+scratch) pass. Fix at correct owner; cross_web fix untouched.
     - Cleanup: Removed docs/bug_hunt/temp-tests/strawberry_patches/; unrelated work preserved.
     - docs/shadow/current/django_strawberry_framework___strawberry_patches.stripped.py
