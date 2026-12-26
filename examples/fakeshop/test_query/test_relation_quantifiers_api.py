@@ -25,6 +25,7 @@ from graphql_client import (
     graphql_payload,
     json_at,
     json_list,
+    json_object,
     json_str,
     response_json,
     statement_table,
@@ -625,13 +626,17 @@ def test_a_quantified_connection_pages_and_counts_each_parent_once(
         "{ totalCount edges { node { name books { title } } } } }",
         transport=transport,
     )
-    edges = [
-        {"node": {"name": name, "books": [{"title": title} for title in titles]}}
-        for name, titles in page
-    ]
-    assert payload == {
-        "data": {"allLibraryGenresConnection": {"totalCount": total, "edges": edges}},
-    }, payload
+    assert "errors" not in payload, payload
+    genres = json_object(payload, "data", "allLibraryGenresConnection")
+    assert genres["totalCount"] == total, payload
+    # A genre's books carry no order of their own.
+    assert [
+        (
+            json_at(edge, "node", "name"),
+            sorted(json_str(book, "title") for book in json_list(edge, "node", "books")),
+        )
+        for edge in json_list(genres, "edges")
+    ] == page, payload
     assert [statement_table(statement) for statement in sql] == [
         "library_genre",
         "library_book",
