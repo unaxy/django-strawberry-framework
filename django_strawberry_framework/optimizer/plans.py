@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 from django.core.exceptions import EmptyResultSet, FieldDoesNotExist, FieldError
 from django.db.models import Count, F, OrderBy, Prefetch, Q, QuerySet, Value, Window, sql
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.expressions import BaseExpression
+from django.db.models.expressions import BaseExpression, RowRange
 from django.db.models.functions import Random, RowNumber
 from django.db.models.query_utils import select_related_descend
 from django.db.models.sql.where import WhereNode
@@ -1555,10 +1555,11 @@ def apply_window_pagination(
 
     ``offset`` / ``limit`` come from Strawberry's ``SliceMetadata.from_arguments``
     (offset = ``start``, limit = ``expected``). For ``reverse`` (last-only backward
-    pagination) the row numbers count from the partition end, so a separate
-    ``_dst_row_number_reversed`` window with the reversed order filters
-    ``__lte=limit``. ``limit is None`` (or ``sys.maxsize``) means "no upper bound"
-    - the offset filter still applies.
+    pagination) ``_dst_row_number_reversed`` counts the rows from this one to the partition
+    end, in the forward order, and filters ``__lte=limit``: a second numbering over the
+    reversed order would number the tied copies of a repeated row unlike the first.
+    ``limit is None`` (or ``sys.maxsize``) means "no upper bound" - the offset filter
+    still applies.
 
     The shared ``window_range_plan`` supplies the bounds, marker rules, and
     count-free probe overfetch. The ORM filters use its ``fetch_upper_bound``
@@ -1578,9 +1579,9 @@ def apply_window_pagination(
       narrow the base query or ``_dst_total_count`` would silently become
       "rows after the cursor". Instead ``_dst_row_number`` becomes a
       FILTERED RUNNING COUNT (``COUNT(*) FILTER (WHERE seek) OVER
-      (PARTITION ... ORDER ...)``): the post-seek rows are an order-SUFFIX
-      of every partition, so they number 1..k and every pre-seek row
-      carries 0 - the shared range filter (``rn > 0`` via the plan's
+      (PARTITION ... ORDER ... ROWS ...)``): the post-seek rows are an
+      order-SUFFIX of every partition, so they number 1..k and every pre-seek
+      row carries 0 - the shared range filter (``rn > 0`` via the plan's
       keyset floor, ``rn <= upper``) is then a pure window-annotation
       filter, which Django wraps qualify-style, keeping the seek OUT of
       the inner ``WHERE`` (the pre-seek-count invariant, verified against
@@ -1638,30 +1639,22 @@ def apply_window_pagination(
         # leaving it available for an index access path.
         queryset = queryset.filter(keyset_seek.q())
     annotations = {WINDOW_ROW_NUMBER: _row_number_window(partition_by, order_by)}
+    bounded = WINDOW_ROW_NUMBER_REVERSED if range_plan.reverse else WINDOW_ROW_NUMBER
+    if range_plan.reverse:
+        annotations[bounded] = Window(
+            Count(Value(1)),
+            partition_by=partition_by,
+            order_by=order_by,
+            frame=RowRange(start=0),
+        )
     if with_total_count:
         annotations[WINDOW_TOTAL_COUNT] = Window(Count(Value(1)), partition_by=partition_by)
     queryset = queryset.annotate(**annotations)
-    if range_plan.reverse:
-        if range_plan.lower_bound is not None:
-            queryset = queryset.filter(**{f"{WINDOW_ROW_NUMBER}__gt": range_plan.lower_bound})
-        queryset = queryset.annotate(
-            **{
-                WINDOW_ROW_NUMBER_REVERSED: _row_number_window(
-                    partition_by,
-                    _reverse_order_by(order_by),
-                ),
-            },
-        )
-        if range_plan.upper_bound is not None:
-            queryset = queryset.filter(
-                **{f"{WINDOW_ROW_NUMBER_REVERSED}__lte": range_plan.upper_bound},
-            )
-        return queryset
     range_q = Q()
     if range_plan.lower_bound is not None:
         range_q &= Q(**{f"{WINDOW_ROW_NUMBER}__gt": range_plan.lower_bound})
     if range_plan.upper_bound is not None:
-        range_q &= Q(**{f"{WINDOW_ROW_NUMBER}__lte": range_plan.fetch_upper_bound})
+        range_q &= Q(**{f"{bounded}__lte": range_plan.fetch_upper_bound})
     if range_q:
         if range_plan.add_marker_rows:
             # Marker rows (spec-033 Decision 5): a forward offset window keeps
@@ -1703,6 +1696,8 @@ def _apply_keyset_counted_window(
             Count("pk", filter=seek_q),
             partition_by=partition_by,
             order_by=order_by,
+            # The default frame ends at the last tie, giving a repeated row's copies one number.
+            frame=RowRange(end=0),
         ),
         WINDOW_TOTAL_COUNT: Window(Count(Value(1)), partition_by=partition_by),
         WINDOW_KEYSET_SEEK_COUNT: Window(Count("pk", filter=seek_q), partition_by=partition_by),
@@ -1726,12 +1721,10 @@ def _apply_keyset_counted_window(
 def _reverse_order_by(order_by: Sequence[OrderEntry]) -> list[OrderEntry]:
     """Return ``order_by`` with each entry's direction (and NULLS) flipped.
 
-    Backward (``last``-only) pagination counts row numbers from the partition
-    end, which needs the reversed ordering, and ``normalize_order_direction``
-    materializes a hook's ``.reverse()`` through it. Mirrors Django's
-    ``queryset.reverse()`` for every entry shape ``deterministic_order``
-    produces (``"?"`` carries no direction and passes through), without
-    re-running the queryset compiler:
+    ``normalize_order_direction`` materializes a hook's ``.reverse()`` through it.
+    Mirrors Django's ``queryset.reverse()`` for every entry shape
+    ``deterministic_order`` produces (``"?"`` carries no direction and passes
+    through), without re-running the queryset compiler:
     the direction flips, and any explicit ``nulls_first`` / ``nulls_last``
     positioning swaps too (Django inverts NULLS placement on reversal), so a
     consumer ordering with explicit NULLS positioning reverses the same way the
@@ -1746,7 +1739,7 @@ def _reverse_order_by(order_by: Sequence[OrderEntry]) -> list[OrderEntry]:
       flag inverts and an explicit NULLS positioning swaps with it;
     - a BARE EXPRESSION (``Lower("title")``, ``Coalesce(...)``, a plain ``F``):
       Django sorts a bare expression ascending. ``expression.desc()``
-      reverses it so the reversed row numbers select the partition's tail.
+      reverses it.
     """
     reversed_order: list[OrderEntry] = []
     for entry in order_by:

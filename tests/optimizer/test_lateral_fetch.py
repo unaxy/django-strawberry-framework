@@ -650,9 +650,11 @@ def test_sql_unbounded_shape_has_no_range_predicate() -> None:
 def test_sql_reverse_shape_filters_the_reversed_row_number() -> None:
     """``last: 2``: a reversed row number bounds the page; forward rn returns."""
     sql, params = _lateral_sql(_shelf_books_request(reverse=True, limit=2), [7])
+    # Counted back in the forward order, so tied rows keep one numbering.
+    assert " DESC" not in sql
     assert (
-        'ORDER BY "library_book"."title" DESC, "library_book"."id" DESC)'
-        ' AS "_dst_row_number_reversed"' in sql
+        'ORDER BY "library_book"."title", "library_book"."id"'
+        ' ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS "_dst_row_number_reversed"' in sql
     )
     assert 'WHERE "__dst_window"."_dst_row_number_reversed" <= %s' in sql
     assert 'ASC) "__dst_window"' not in sql  # no forward branch ORDER BY over the reversed window.
@@ -660,7 +662,12 @@ def test_sql_reverse_shape_filters_the_reversed_row_number() -> None:
     assert sql.endswith(
         'ORDER BY "__dst_parents"."shelf_id", "__dst_window"."_dst_row_number"',
     )
-    assert params == [7, 1, 2]
+    assert params == [
+        7,
+        1,
+        1,
+        2,
+    ]
 
 
 def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
@@ -672,6 +679,7 @@ def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
     )
     assert params == [
         7,
+        1,
         1,
         1,
         2,

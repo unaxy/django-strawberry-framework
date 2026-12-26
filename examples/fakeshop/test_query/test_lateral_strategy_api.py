@@ -392,7 +392,7 @@ def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
     ],
 )
 def test_count_free_has_next_page_parity_across_shapes(arguments: str) -> None:
-    """Both strategies resolve ``hasNextPage`` in two queries without a count window.
+    """Both strategies resolve ``hasNextPage`` in two queries without ``_dst_total_count``.
 
     Bounded forward offset pages use the sentinel probe, including an overshoot
     that returns only the marker. The fetch bound includes the probe row beyond

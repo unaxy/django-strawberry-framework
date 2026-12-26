@@ -247,9 +247,9 @@ def _genres_expression_ordered_schema(
 
     ``get_queryset`` returns ``queryset.order_by(Lower("title"))``, so the
     connection's effective ordering carries a term with no direction of its own -
-    the shape a ``last: N`` window must still be able to reverse
-    (``plans.py::_reverse_order_by``). ``auto_camel_case`` doubles this fixture as
-    the non-default-``NameConverter`` schema for the count-observer pins.
+    the shape a ``last: N`` window must still number from the end.
+    ``auto_camel_case`` doubles this fixture as the non-default-``NameConverter``
+    schema for the count-observer pins.
     ``order_by_alias`` names the same expression through a queryset alias.
     """
 

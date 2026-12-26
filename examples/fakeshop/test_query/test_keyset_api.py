@@ -2917,7 +2917,7 @@ def test_raw_extra_hook_term_compiles_as_django_compiles_it(shape: str, spelling
     the order each statement opens with, the pk tiebreaker after it: the root
     ``first:`` and ``last:`` pages, the root page under the reversed hook, each
     per-parent page, and the planned window's ``ROW_NUMBER`` orders (a ``last:``
-    window numbering from the partition end under the reversed order too).
+    window counts back from the partition end in that same order).
     """
     _seed_hook_order_rows(shape)
     child_model, _parent_model, relation, label = _HOOK_SHAPES[shape]
@@ -2978,7 +2978,7 @@ def test_raw_extra_hook_term_compiles_as_django_compiles_it(shape: str, spelling
         window.count(f"{over} {forward_term}"),
         last_window.count(f"{over} {forward_term}"),
         last_window.count(f"{over} {backward_term}"),
-    ] == [1, 1, 1], (window, last_window)
+    ] == [1, 2, 0], (window, last_window)
 
 
 @pytest.mark.usefixtures("private_registry")

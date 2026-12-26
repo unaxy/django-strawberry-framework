@@ -1420,12 +1420,11 @@ def test_fast_path_wire_parity_last_only() -> None:
 def test_windowed_last_page_reverses_a_bare_expression_ordering() -> None:
     """A ``last: N`` window under an EXPRESSION ordering serves the partition's TAIL.
 
-    ``_reverse_order_by`` builds ``_dst_row_number_reversed`` and flips a term
-    with no ``descending`` slot (here ``Lower("title")``) too; passed through
-    unflipped, the reversed numbering would run FORWARD on that column and
-    ``rn_reversed <= N`` would return the partition's FIRST rows. Seeded in the
-    inverse of title order so pk order and ``Lower(title)`` order disagree -
-    otherwise the pk tiebreaker alone would mask the unflipped term.
+    ``_dst_row_number_reversed`` counts back in the forward order, so a term with no
+    ``descending`` slot (here ``Lower("title")``) needs no reversal of its own.
+    Seeded in the inverse of title order so pk order and ``Lower(title)`` order
+    disagree - otherwise the pk tiebreaker alone would mask a window that dropped
+    the term.
 
     Pinned as an optimizer-on/off wire comparison AND a query-count assertion:
     without the count the test could pass by silently falling back to the

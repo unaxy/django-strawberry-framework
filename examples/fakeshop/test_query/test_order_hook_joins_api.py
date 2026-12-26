@@ -9,6 +9,10 @@ the model's base manager drops is ordered by its related rows like any other.
 Expected orders are worked out in Python from the stored links. Each claim holds for the list
 and the connection, with and without the optimizer, sync and async, at two sizes with one
 statement count.
+
+The rows a hook repeats are paged here too. Offset pages, forward and backward, walk every copy
+once. A keyset cursor is a row's ordering values, which its copies share, so its pages walk every
+distinct row and skip the copies past a page's end.
 """
 
 from collections.abc import Callable
@@ -36,6 +40,7 @@ from graphql_client import (
     json_at,
     json_list,
     json_object,
+    json_str,
     response_json,
     table_reads,
 )
@@ -80,20 +85,20 @@ _GENRES = [
 ]
 
 
-def _seed(books: int) -> None:
-    """Store ``books`` books of 0 to 3 loans, every other one ``public``.
+def _seed(books: int, *, shelves: int = 1) -> None:
+    """Store ``books`` books of 0 to 3 loans, every other one ``public``, dealt over ``shelves``.
 
     Every sixth book has the hidden genre alone, so it orders as a book with no genre.
     """
-    shelf = models.Shelf.objects.create(
-        code="S",
-        topic="t",
-        branch=models.Branch.objects.create(name="B", city="C"),
-    )
+    branch = models.Branch.objects.create(name="B", city="C")
+    held = [
+        models.Shelf.objects.create(code=f"S{index}", topic="t", branch=branch)
+        for index in range(shelves)
+    ]
     genres = [models.Genre.objects.create(name=name) for name in _GENRES]
     patrons = [models.Patron.objects.create(name=f"p{index}") for index in range(3)]
     for index in range(books):
-        book = models.Book.objects.create(title=f"b{index:02d}", shelf=shelf)
+        book = models.Book.objects.create(title=f"b{index:02d}", shelf=held[index % shelves])
         named = [genres[index * 2 % 3], genres[(index + 2) % 3], genres[3 + (index + 1) % 2]]
         book.genres.set(genres[4:] if index % 6 == 4 else named)
         for patron in patrons[: index % 4]:
@@ -138,8 +143,11 @@ _OPTIMIZER = pytest.mark.parametrize("optimizer", [True, False], ids=["optimized
 _SIZES = pytest.mark.parametrize("books", [6, 18])
 
 
-def _schema(hook: _Hook, *, optimizer: bool) -> DjangoSchema:
-    """Books and genres whose sets order both ways across ``Book.genres``, books under ``hook``."""
+def _schema(hook: _Hook, *, optimizer: bool, keyset: bool = False) -> DjangoSchema:
+    """Books and genres whose sets order both ways across ``Book.genres``, books under ``hook``.
+
+    ``keyset`` pages books by value cursors instead of offsets.
+    """
 
     class GenreNameOrder(OrderSet):
         class Meta:
@@ -176,6 +184,8 @@ def _schema(hook: _Hook, *, optimizer: bool) -> DjangoSchema:
             interfaces = (relay.Node,)
             orderset_class = BookGenreOrder
             connection = {"total_count": True}
+            if keyset:
+                cursor_field = ("title", "id")
 
         @strawberry.field
         def loan_count(self) -> int:
@@ -191,11 +201,18 @@ def _schema(hook: _Hook, *, optimizer: bool) -> DjangoSchema:
         ) -> QuerySet[models.Book]:
             return hook(queryset)
 
+    class ShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code", "books")
+            interfaces = (relay.Node,)
+
     @strawberry.type
     class Query:
         books: DjangoConnection[BookType] = DjangoConnectionField(BookType)
         book_list: list[BookType] = DjangoListField(BookType)
         genres: DjangoConnection[GenreType] = DjangoConnectionField(GenreType)
+        shelves: list[ShelfType] = DjangoListField(ShelfType)
 
     finalize_django_types()
     extension = DjangoOptimizerExtension()
@@ -404,6 +421,246 @@ def test_a_to_many_order_pages_the_repeated_rows_of_a_hook() -> None:
     ]
     assert served == [row.title for row in rows]
     assert first["totalCount"] == second["totalCount"] == len(rows) == 8
+
+
+#: Where a page of books is read: the root, planned under each shelf, and per shelf (a client
+#: order leaves the relation unplanned).
+_PAGES = {
+    "root": "{ books(%s) { %s } }",
+    "nested": "{ shelves { booksConnection(%s) { %s } } }",
+    "per-shelf": "{ shelves { booksConnection(orderBy: [{ title: ASC }] %s) { %s } } }",
+}
+_BACKWARD = pytest.mark.parametrize("backward", [False, True], ids=["forward", "backward"])
+_PLACES = pytest.mark.parametrize("place", list(_PAGES))
+_CURSORS = pytest.mark.parametrize("keyset", [False, True], ids=["offset", "keyset"])
+_SHELVES = pytest.mark.parametrize("shelves", [1, 3])
+_PAGE_SIZES = pytest.mark.parametrize(
+    ("size", "counted"),
+    [(1, True), (2, False), (3, True)],
+    ids=["one-counted", "two", "three-counted"],
+)
+
+#: One served page: its titles, whether more follow in the walk's direction, and ``totalCount``.
+_Page: TypeAlias = tuple[list[object], object, object]
+
+
+def _repeated_titles(place: str) -> list[str]:
+    """The titles one page's connection holds, copies included, in title order."""
+    books = _repeating(models.Book.objects.all())
+    if place != "root":
+        books = books.filter(shelf__code="S0")
+    return sorted(book.title for book in books)
+
+
+def _page_document(
+    place: str,
+    size: int,
+    cursor: str | None,
+    *,
+    backward: bool,
+    counted: bool,
+) -> str:
+    count, bound = ("last", "before") if backward else ("first", "after")
+    page = f"{count}: {size}" + (f' {bound}: "{cursor}"' if cursor else "")
+    total = "totalCount" if counted else ""
+    flags = "pageInfo { hasNextPage hasPreviousPage }"
+    return _PAGES[place] % (page, f"{total} edges {{ cursor node {{ title }} }} {flags}")
+
+
+def _read_page(payload: JSONObject, place: str, *, backward: bool) -> tuple[_Page, str | None]:
+    """The page of the root connection or the first shelf's, and the cursor to go on from."""
+    path = (
+        ("data", "books")
+        if place == "root"
+        else (
+            "data",
+            "shelves",
+            0,
+            "booksConnection",
+        )
+    )
+    page = json_object(payload, *path)
+    edges = json_list(page, "edges")
+    more = json_at(page, "pageInfo", "hasPreviousPage" if backward else "hasNextPage")
+    cursor = json_str(edges[0 if backward else -1], "cursor") if more and edges else None
+    return (
+        [json_at(edge, "node", "title") for edge in edges],
+        more,
+        page.get("totalCount"),
+    ), cursor
+
+
+def _walk(
+    schema: DjangoSchema,
+    place: str,
+    size: int,
+    *,
+    backward: bool,
+    counted: bool,
+) -> tuple[list[_Page], list[int]]:
+    """Every page until none follows, and the book statements each one cost."""
+    pages: list[_Page] = []
+    reads: list[int] = []
+    cursor = None
+    while cursor or not pages:
+        document = _page_document(place, size, cursor, backward=backward, counted=counted)
+        with CaptureQueriesContext(connection) as captured:
+            payload = _MOUNT.payload(schema, document)
+        page, cursor = _read_page(payload, place, backward=backward)
+        pages.append(page)
+        reads.append(table_reads(captured_sql(captured), "library_book")["library_book"])
+    return pages, reads
+
+
+def _expected_walk(
+    titles: list[str],
+    size: int,
+    *,
+    backward: bool,
+    keyset: bool,
+    counted: bool,
+) -> list[_Page]:
+    """The pages over ``titles``: an offset cursor passes one row, a keyset one every copy of it."""
+    pages: list[_Page] = []
+    left, more = titles, True
+    while more:
+        served = left[-size:] if backward else left[:size]
+        more = len(left) > size
+        pages.append(([*served], more, len(titles) if counted else None))
+        if keyset and served:
+            edge = served[0 if backward else -1]
+            left = [title for title in left if (title < edge if backward else title > edge)]
+        else:
+            left = left[:-size] if backward else left[size:]
+    return pages
+
+
+@pytest.mark.django_db
+@_PLACES
+@_CURSORS
+@_BACKWARD
+@_OPTIMIZER
+@_PAGE_SIZES
+def test_pages_walk_the_rows_a_hook_repeats(
+    *,
+    place: str,
+    keyset: bool,
+    backward: bool,
+    optimizer: bool,
+    size: int,
+    counted: bool,
+) -> None:
+    """Each page serves the next rows, whatever repeats, and its flag and ``totalCount`` agree.
+
+    Under offsets the walk is every copy, once. Under keyset a page is never empty while a
+    distinct row past the cursor remains, so every one is served; a walk whose last rows are
+    copies of the cursor row ends on an empty page.
+    """
+    _seed(18, shelves=3)
+    schema = _schema(_repeating, optimizer=optimizer, keyset=keyset)
+
+    pages, _ = _walk(schema, place, size, backward=backward, counted=counted)
+
+    assert pages == _expected_walk(
+        _repeated_titles(place),
+        size,
+        backward=backward,
+        keyset=keyset,
+        counted=counted,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("keyset", "backward"),
+    [(False, False), (False, True), (True, False)],
+    ids=["offset-forward", "offset-backward", "keyset-forward"],
+)
+@_SHELVES
+def test_a_planned_page_of_repeated_rows_is_one_statement(
+    *,
+    keyset: bool,
+    backward: bool,
+    shelves: int,
+) -> None:
+    """A planned page reads the books of every shelf in one statement, however many shelves."""
+    _seed(6 * shelves, shelves=shelves)
+    schema = _schema(_repeating, optimizer=True, keyset=keyset)
+
+    pages, reads = _walk(schema, "nested", 2, backward=backward, counted=True)
+
+    assert reads == [1] * len(pages)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hook", [_counting, _counting_filter])
+@_BACKWARD
+@_OPTIMIZER
+def test_a_nested_page_under_a_counting_hook_is_served(
+    *,
+    hook: _Hook,
+    backward: bool,
+    optimizer: bool,
+) -> None:
+    """A hook's ``Count`` groups the page's statement, which its row numbers must not break."""
+    _seed(18, shelves=3)
+    schema = _schema(hook, optimizer=optimizer)
+    titles = sorted(book.title for book in hook(models.Book.objects.filter(shelf__code="S0")))
+
+    pages, _ = _walk(schema, "nested", 2, backward=backward, counted=True)
+
+    assert pages == _expected_walk(titles, 2, backward=backward, keyset=False, counted=True)
+
+
+@pytest.mark.django_db(transaction=True)
+@_PLACES
+@_CURSORS
+@_BACKWARD
+@_OPTIMIZER
+async def test_async_pages_walk_the_rows_a_hook_repeats(
+    *,
+    place: str,
+    keyset: bool,
+    backward: bool,
+    optimizer: bool,
+) -> None:
+    """The same walk on an async request, one row a page with ``totalCount``."""
+    await sync_to_async(_seed)(18, shelves=3)
+    schema = await sync_to_async(_schema)(_repeating, optimizer=optimizer, keyset=keyset)
+
+    pages: list[_Page] = []
+    cursor = None
+    while cursor or not pages:
+        document = _page_document(place, 1, cursor, backward=backward, counted=True)
+        page, cursor = _read_page(await _post_async(schema, document), place, backward=backward)
+        pages.append(page)
+
+    assert pages == _expected_walk(
+        await sync_to_async(_repeated_titles)(place),
+        1,
+        backward=backward,
+        keyset=keyset,
+        counted=True,
+    )
+
+
+@pytest.mark.django_db
+@_OPTIMIZER
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_a_list_field_pages_the_rows_a_hook_repeats(*, optimizer: bool, size: int) -> None:
+    """``limit`` / ``offset`` pages of a list field walk every copy once."""
+    _seed(6)
+    schema = _schema(_repeating, optimizer=optimizer)
+    titles = _repeated_titles("root")
+    page = "{ bookList(orderBy: [{ title: ASC }] limit: %d offset: %d) { title } }"
+
+    walked = [
+        json_at(row, "title")
+        for offset in range(0, len(titles), size)
+        for row in json_list(_MOUNT.payload(schema, page % (size, offset)), "data", "bookList")
+    ]
+
+    assert walked == titles
 
 
 class _KeptFolders(Manager["_Folder"]):

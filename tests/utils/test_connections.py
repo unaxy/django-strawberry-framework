@@ -966,6 +966,14 @@ def test_split_window_rows_plain_shape_passes_rows_through() -> None:
     assert probe_seen is False
 
 
+def test_split_window_rows_puts_copies_of_one_row_in_number_order() -> None:
+    """Tied rows may arrive in either order; the page follows their numbers, as its cursors do."""
+    plan = window_range_plan(offset=1, limit=2, reverse=False, next_page_probe=True)
+    page_rows, probe_seen = split_window_rows(_rows(1, 4, 3, 2), plan, row_number="rn")
+    assert [row.rn for row in page_rows] == [2, 3]
+    assert probe_seen is True
+
+
 def test_split_window_rows_composed_offset_probe_drops_marker_and_sentinel() -> None:
     """Composed offset page: the marker (rn 1) AND the probe sentinel drop.
 

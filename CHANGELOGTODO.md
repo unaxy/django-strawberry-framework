@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 293 to do.
+Progress: 0 done, 294 to do.
 
 ## From dry-0_0_15_3
 
@@ -1549,6 +1549,10 @@ Progress: 0 done, 293 to do.
   it used to match by number. A filter set over a parent model, used on a child that has another key, now filters the
   parent's key as a plain column instead of comparing it with the child's id. Types that are not Relay nodes are
   unchanged
+- [ ] 1212. CHANGELOG entry: nested connections over rows that repeat (a `get_queryset` join, or a through table
+  holding one pair twice) page correctly. A nested `last:` page could lose rows and carry cursors that were too low,
+  and a nested keyset page that selects `totalCount` could come back empty with `hasNextPage: true`. Offset pages now
+  walk every copy once, and keyset pages serve every distinct row
 
 <!-- LINK DEFINITIONS -->
 

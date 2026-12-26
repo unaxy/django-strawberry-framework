@@ -15006,12 +15006,13 @@ def test_genre_books_connection_empty_partition_on_page_two_served_count_free() 
 
 @pytest.mark.django_db
 def test_genre_books_connection_last_page_has_next_page_constant_false_count_free() -> None:
-    """Reversed ``last: N`` serves ``hasNextPage`` as a constant False, count-free.
+    """Reversed ``last: N`` serves ``hasNextPage`` as a constant False, with no total annotated.
 
     A ``last``-only page is the partition's tail, so ``hasNextPage`` is False by
-    construction - no ``Count(1) OVER`` needed. ``hasPreviousPage`` still derives
-    from the forward row number. Pinned: correct tail edges, both flags,
-    count-free SQL, two queries.
+    construction - no ``_dst_total_count`` needed. ``hasPreviousPage`` still derives
+    from the forward row number. The one ``COUNT`` is the reversed number's, which counts
+    the rows from each one to the partition end instead of sorting the partition a second
+    time. Pinned: correct tail edges, both flags, that SQL, two queries.
     """
     _seed_genre_books("Aurora", "Binti", "Circe", "Delta", "Echo")
     conn, captured = _genre_books_connection(
@@ -15028,7 +15029,8 @@ def test_genre_books_connection_last_page_has_next_page_constant_false_count_fre
     assert table_reads(sql, *_GENRE_BOOKS_READS) == _GENRE_BOOKS_READS, sql
     window_sql = captured[1]["sql"]
     assert "_dst_total_count" not in window_sql
-    assert "COUNT(" not in window_sql.upper()
+    assert window_sql.upper().count("COUNT(") == 1
+    assert " DESC" not in window_sql.upper()
 
 
 @pytest.mark.django_db

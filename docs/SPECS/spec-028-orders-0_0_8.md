@@ -870,6 +870,10 @@ Live rows for [Decision 12](#decision-12--no-layer-6-auto-generation-and-no-dist
 - `test_a_nested_to_many_order_back_across_its_own_link_reads_every_genre` and its `test_async_` twin — a genre's `booksConnection` orders its books by every visible genre of each, not by the enclosing one.
 - `test_a_to_many_order_serves_rows_a_hook_locks` — a `select_for_update()` hook.
 - `test_a_to_many_order_pages_the_repeated_rows_of_a_hook` — offset pages walk each repeated row once and `totalCount` counts them.
+- `test_pages_walk_the_rows_a_hook_repeats` and its `test_async_` twin — offset and keyset pages of the repeated rows, forward and backward, at the root, under each shelf and per shelf, counted and not: offset pages walk every copy, keyset pages every distinct row.
+- `test_a_nested_page_under_a_counting_hook_is_served` — the nested pages of a hook that counts loans, forward and backward.
+- `test_a_planned_page_of_repeated_rows_is_one_statement` — the planned pages, with one shelf and three.
+- `test_a_list_field_pages_the_rows_a_hook_repeats` — `limit` / `offset` pages walk every copy once.
 - `test_a_to_many_order_reads_the_related_rows_of_a_row_the_base_manager_drops` — the subquery reads the parent through Django's own queryset, so a row a filtering `Meta.base_manager_name` drops is ordered by its related rows.
 
 ### `examples/fakeshop/test_query/test_library_inheritance_api.py`

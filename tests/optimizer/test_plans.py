@@ -1504,8 +1504,7 @@ class TestReverseOrderBy:
         """Explicit ``nulls_first`` / ``nulls_last`` swap on reversal, like ``.reverse()``.
 
         Django inverts NULLS placement when reversing an ordering; mirror that so
-        a consumer ``OrderSet`` with explicit NULLS positioning produces a reversed
-        window matching the resolve-time ``.reverse()`` pipeline.
+        a hook's ``.reverse()`` over explicit NULLS positioning keeps Django's order.
         """
         nulls_first = _reverse_order_by([F("name").asc(nulls_first=True)])[0]
         assert isinstance(nulls_first, OrderBy)
@@ -1532,13 +1531,8 @@ class TestReverseOrderBy:
         ``Meta.ordering`` ordered by, and Django's ``order_by`` accepts bare
         expressions (``Lower("title")``, ``Coalesce(...)``, a plain ``F``) with no
         direction of their own. SQL reads those as ascending, and
-        ``queryset.reverse()`` inverts them - so the window's reversed row number
-        must sort them DESCENDING.
-
-        A term passed through UNCHANGED would leave ``_dst_row_number_reversed``
-        ordered forward on that column, so a ``last: N`` page filtering
-        ``rn_reversed <= N`` over a forward numbering would return the partition's
-        FIRST rows.
+        ``queryset.reverse()`` inverts them, so a hook's ``.reverse()`` materialized
+        with the term UNCHANGED would run forward on that column.
         """
         reversed_f = _reverse_order_by([F("name")])[0]
         assert isinstance(reversed_f, OrderBy)

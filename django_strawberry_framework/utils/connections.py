@@ -46,6 +46,7 @@ import re
 import sys
 from dataclasses import dataclass
 from enum import Enum
+from operator import attrgetter
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
 
 from graphql import GraphQLError
@@ -587,7 +588,8 @@ def split_window_rows(
     ``rn`` BEFORE its ``LIMIT`` applies, so the sentinel is always the
     ``rn == upper_bound + 1`` row regardless of which renderer produced it.
     """
-    row_list = list(rows) if not isinstance(rows, list) else rows
+    # The outer ``ORDER BY`` may return copies of one row in either order; their numbers decide.
+    row_list = sorted(rows, key=attrgetter(row_number))
     offset, upper_bound = range_plan.offset, range_plan.upper_bound
     if range_plan.next_page_probe and upper_bound is not None:
         page_rows = [row for row in row_list if offset < getattr(row, row_number) <= upper_bound]
@@ -597,7 +599,7 @@ def split_window_rows(
         if range_plan.limit == 0:
             return [], False
         return [row for row in row_list if getattr(row, row_number) > offset], False
-    return list(row_list), False
+    return row_list, False
 
 
 @dataclass(frozen=True)
