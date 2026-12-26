@@ -1400,18 +1400,11 @@ def build_strawberry_input_class(
     namespace: dict[str, object] = {"__annotations__": annotations}
     specs = tuple(field_specs)
     if not specs and empty_message is not None:
-        # The zero-field guard belongs at the CONSTRUCTION site, not only at the
-        # callers: Strawberry rejects an empty input object at ``Schema(...)``
-        # build with a raw ``ValueError`` naming the GENERATED type, which tells
-        # a consumer nothing about the class they wrote. A caller that knows the
-        # better remedy supplies it here.
-        #
-        # Optional rather than unconditional, because one caller legitimately
-        # builds an empty generated remainder: ``mutations/inputs.py`` merges a
-        # consumer ``input_class``, so a remainder is empty when the consumer
-        # overrides every selected column, and the merged input is still valid
-        # once the override half is inherited. An empty SELECTION never gets this
-        # far: ``mutations/inputs.py::editable_input_fields`` refuses it.
+        # The zero-field guard belongs at the CONSTRUCTION site: Strawberry rejects an
+        # empty input at ``Schema(...)`` build with a raw ``ValueError`` naming the
+        # GENERATED type. Optional because ``mutations/inputs.py`` may legitimately
+        # build an empty remainder (consumer ``input_class`` overrides every column);
+        # an empty SELECTION is refused by ``mutations/inputs.py::editable_input_fields``.
         raise ConfigurationError(empty_message)
     for python_attr, annotation, raw_kwargs in specs:
         kwargs: dict[str, object] = {} if raw_kwargs is None else dict(raw_kwargs)
@@ -1420,18 +1413,16 @@ def build_strawberry_input_class(
                 f"Generated input {name!r} declares input attribute {python_attr!r} more than "
                 "once; a later field would silently overwrite the earlier field.",
             )
-        if keyword.iskeyword(python_attr):
-            # The dataclass ``__init__`` takes each attr as a parameter, which a keyword
-            # cannot be; a lookup or logic key escapes before it reaches here.
-            raise ConfigurationError(
-                f"Generated input {name!r} cannot carry a field for {python_attr!r}: a "
-                "Python keyword is no input attribute. Leave it out of the generated input "
-                "via Meta.fields / Meta.exclude.",
+        if keyword.iskeyword(python_attr) or not str.isidentifier(python_attr):
+            detail = (
+                "a Python keyword is no input attribute. Leave it out of the generated input "
+                "via Meta.fields / Meta.exclude."
+                if keyword.iskeyword(python_attr)
+                else "not a valid identifier. Rename it or leave it out via Meta.fields / "
+                "Meta.exclude."
             )
-        if not str.isidentifier(python_attr):
             raise ConfigurationError(
-                f"Generated input {name!r} cannot carry a field for {python_attr!r}: not a valid "
-                "identifier. Rename it or leave it out via Meta.fields / Meta.exclude.",
+                f"Generated input {name!r} cannot carry a field for {python_attr!r}: {detail}",
             )
         requested_name = kwargs.get("name")
         field_description = kwargs.pop("description", None)
@@ -2067,11 +2058,9 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
     def _ensure_built(self) -> None:
         """BFS-walk the root set + every reachable related target.
 
-        Cycles (``A -> B -> A``) are handled naturally by the enqueue-time
-        ``target not in seen`` gate. Builds each set exactly once; subsequent
-        visits hit the cache. FIFO queue (``pending.pop(0)``) gives a
-        deterministic breadth-first build order across both subsystems.
-        Collision detection raises when two distinct sets claim the same name.
+        Cycles are handled by the enqueue-time ``target not in seen`` gate; each set
+        builds once (later visits hit the cache). FIFO (``pending.pop(0)``) gives a
+        deterministic breadth-first order; collisions raise on a duplicate name claim.
         """
         pending: list[type[_FactorySetT]] = [self.set_class]
         seen: set[int] = set()

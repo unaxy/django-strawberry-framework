@@ -45,15 +45,10 @@ if TYPE_CHECKING:
     #: declaration is read reflectively off the set class, so it is ``object`` here.
     RelatedBranch: TypeAlias = tuple[str, object, tuple[object, ...]]
 
-# Default maximum traversal depth across set input graphs (logical operators and related branches).
-# Sets with custom depth requirements (e.g. FilterSet._MAX_LOGIC_DEPTH) can override the class-level
-# limit, while traversal algorithms (e.g. permission checks in utils/permissions.py) fall back to this
-# neutral default.
+# Default traversal depth; an int ``_MAX_LOGIC_DEPTH`` on the set overrides it.
 DEFAULT_SET_INPUT_TRAVERSAL_DEPTH = 8
 
-# Each returned field has one ``ActiveField.kind`` marker for a logical operator
-# key (filter ``and_`` / ``or_`` / ``not_``), a related branch (a ``RelatedFilter`` /
-# ``RelatedOrder`` declaration), or a leaf.
+# ``ActiveField.kind`` markers: logic operator, related branch, or leaf.
 LOGIC = "logic"
 RELATED = "related"
 LEAF = "leaf"
@@ -75,10 +70,8 @@ def _field_name(value: object, *, input_value: object) -> str:
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     """Return ``(name, value)`` pairs in input field order.
 
-    Dictionaries use insertion order. For a Strawberry input dataclass, the
-    field mapping supplies names in dataclass field order and the instance
-    supplies their values. Return ``[]`` for an empty dictionary or dataclass
-    field mapping and ``None`` for other input shapes.
+    Dictionaries use insertion order; a Strawberry input dataclass uses field-mapping
+    order for names and instance values. ``[]`` when empty, ``None`` for other shapes.
     """
     if is_real_instance(input_value, dict):
         pairs = base_container_values(input_value)
@@ -92,9 +85,7 @@ def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     ]
 
 
-#: ``strawberry.UNSET``, typed as the instance it is. Strawberry annotates its sentinel ``Any``
-#: so it can default a field of any type; ``UnsetType()`` hands back that one instance, so
-#: ``value is UNSET`` holds for every ``strawberry.UNSET`` the engine supplies.
+#: ``strawberry.UNSET`` as its instance: ``value is UNSET`` holds for the engine's sentinel.
 UNSET: Final[UnsetType] = UnsetType()
 
 #: ``published_related`` leaf answer: classify LEAF, never the declaration.
@@ -104,13 +95,8 @@ PUBLISHED_LEAF: Final[object] = object()
 def is_inactive_value(value: object) -> bool:
     """Return ``True`` when ``value`` should be treated as "not supplied".
 
-    The single active-input rule shared by every traversal surface: a value is
-    inactive when it is ``None`` or ``strawberry.UNSET``. A generated filter or
-    order input defaults every optional field, operator-bag lookups included, to
-    ``None``; ``UNSET`` is the default of an input field or argument that
-    declares it. Defined once so the ``UNSET`` / ``None``
-    decision cannot drift between the normalizers, the permission walkers, and
-    ``extract_branch_value``.
+    The one active-input rule (``None`` or ``strawberry.UNSET``) shared by the
+    normalizers, permission walkers and ``extract_branch_value``, so it cannot drift.
     """
     return value is None or value is UNSET
 
@@ -119,23 +105,13 @@ def is_inactive_value(value: object) -> bool:
 class SetInputTraversal:
     """Family-specific configuration for ``iter_active_fields``.
 
-    Carries everything the neutral walker needs to classify a supplied field
-    without knowing filter / order leaf semantics:
-
-    * ``field_specs`` -- the per-``(set_cls, python_attr)`` provenance map
+    * ``field_specs`` -- per-``(set_cls, python_attr)`` provenance
       (``filters/inputs.py::_field_specs`` / ``orders/inputs.py::_field_specs``);
-      consulted for every field so leaf and related consumers can read
-      ``django_source_path`` off the returned record.
-    * ``related_attr`` -- the per-class related-collection attribute name
-      (``"related_filters"`` / ``"related_orders"``); read off ``set_cls`` to
-      recognize related branches.
-    * ``logic_keys`` -- the python-attr tokens of the logical operators (filter
-      ``and_`` / ``or_`` / ``not_``); empty for the order side, which has no
-      logical operator bag.
-    * ``handle_top_level_list`` -- the order side's top-level ``list[<T>]`` input
-      shape; when set, a list ``input_value`` is flattened element-by-element, and
-      a value that is neither a list nor walkable, or a list element that is not
-      walkable, is refused.
+    * ``related_attr`` -- related-collection attr name (``"related_filters"`` /
+      ``"related_orders"``), read off ``set_cls``;
+    * ``logic_keys`` -- logic-operator python attrs, empty for the order side;
+    * ``handle_top_level_list`` -- flatten a top-level ``list[<T>]`` element-wise,
+      refusing a non-list non-walkable value or element.
     """
 
     field_specs: Mapping[tuple[type[object], str], GeneratedInputFieldSpec]
@@ -150,12 +126,9 @@ class SetInputTraversal:
 class ActiveField:
     """One supplied, active top-level input field, classified.
 
-    ``spec`` is the ``GeneratedInputFieldSpec`` from ``config.field_specs`` (``None`` when the
-    map has no entry -- the permission walk then reads the set's fallback path
-    (``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``), and the
-    order normalizer refuses it). ``related_obj`` is the declared
-    ``RelatedFilter`` / ``RelatedOrder`` instance for a ``RELATED`` field and
-    ``None`` otherwise.
+    ``spec`` is its ``GeneratedInputFieldSpec`` or ``None`` (the permission walk
+    then reads ``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``);
+    ``related_obj`` is the ``Related*`` instance for ``RELATED``, else ``None``.
     """
 
     python_attr: str
@@ -175,17 +148,10 @@ def assert_set_traversal_depth(
 ) -> None:
     """Fail closed when ``depth`` passes ``set_cls``'s traversal budget.
 
-    ONE budget for both traversals over the same input tree: a ``FilterSet``
-    declares an int ``_MAX_LOGIC_DEPTH`` (and consumers may raise it on a
-    subclass), while an ``OrderSet`` has no such knob and takes
-    ``DEFAULT_SET_INPUT_TRAVERSAL_DEPTH``, as does a knob that is not an int.
-    The sentence names the knob only when the knob set the cap.
-
-    The reason both walks cap at all is the same - a self-referential set
-    (``CardFilter.dependencies`` -> ``CardFilter``) would otherwise recurse
-    input-deep into a ``RecursionError`` instead of a typed error at the source -
-    so the sentence is shared and only the three words that name WHICH walk hit
-    the cap are per-caller.
+    One budget for both walks over the same input tree: an int ``_MAX_LOGIC_DEPTH``
+    sets the cap, else ``DEFAULT_SET_INPUT_TRAVERSAL_DEPTH``; the sentence names the
+    knob only when it set the cap. A self-referential set would otherwise recurse
+    input-deep into ``RecursionError`` instead of this typed error.
     """
     declared = introspection.mro_attr(set_cls, "_MAX_LOGIC_DEPTH")
     knob_governs = isinstance(declared, int)
@@ -211,27 +177,15 @@ def iter_active_fields(
 ) -> list[ActiveField] | None:
     """Return one ``ActiveField`` per supplied, active top-level field of ``input_value``.
 
-    Owns the mechanics every consumer would otherwise re-spell:
+    Owns: the ``None`` / ``UNSET`` skip (``is_inactive_value``); the dict-vs-dataclass
+    walk (``iter_input_items`` -- non-walkable answers ``None``, except the order side
+    refuses it and a non-walkable top-level-list element); top-level ``list[<T>]``
+    flattening per element without the flag; the per-field spec lookup; and the
+    leaf / related / logic classification (published ``Related*`` entry when one
+    answers, else the ``related_attr`` declaration for the spec's ``member``).
 
-    * the ``None`` / ``UNSET`` inactive-value skip (via
-      ``is_inactive_value``), applied to the whole input and to each field;
-    * the dict-vs-dataclass walk (via ``iter_input_items`` -- a non-walkable
-      input answers ``None``, except on the order side (``handle_top_level_list``),
-      which refuses it and a non-walkable element of its top-level list);
-    * the order side's top-level ``list[<T>]`` flattening
-      (``handle_top_level_list``), recursing per element without the flag so each
-      element's fields follow in order and a nested list is a non-walkable element;
-    * the per-field ``GeneratedInputFieldSpec`` lookup;
-    * the leaf / related / logic classification: the branch is the published
-      ``Related*`` entry when one answers, else the declaration ``related_attr``
-      names for the spec's ``member`` (``shelf__branch`` -> ``shelf_branch``).
-
-    It does NOT recurse into child set inputs -- a ``RELATED`` field carries its
-    raw child value on the record and the consumer recurses with the
-    family-appropriate entry point (the order normalizer re-enters
-    ``normalize_input_value``; the filter normalizer strips the branch and lets
-    ``_apply_related_constraints`` own it). Leaf shape (operator bags, ranges,
-    directions) is the consumer's business too; this walker only marks the kind.
+    It does NOT recurse: a ``RELATED`` field carries its raw child value for the
+    consumer to recurse with its own entry point, and leaf shape stays the consumer's.
     """
     if is_inactive_value(input_value):
         return []
