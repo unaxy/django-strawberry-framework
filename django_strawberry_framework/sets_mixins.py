@@ -633,15 +633,17 @@ def require_field_names(
             if type(name) is not str:
                 raise ConfigurationError(
                     f"{subject} {set_cls.__qualname__}.Meta.{meta_attr} entries must be "
-                    f"field-name strings; got {introspection.kind(name)} ({name!r}).",
+                    f"field-name strings; got {introspection.kind(name)} "
+                    f"({introspection.safe_repr(name)}).",
                 )
             names.append(name)
         return names
     raise ConfigurationError(
         f"{subject} {set_cls.__qualname__}.Meta.{meta_attr} must be {accepted}; got "
-        f"{introspection.kind(value)} ({value!r}). Accepted: a re-readable collection of "
-        "field names -- list, tuple, set, frozenset, dict keys/values, or another sized "
-        "collection; not a one-shot iterator or generator, and not a bare string.",
+        f"{introspection.kind(value)} ({introspection.safe_repr(value)}). Accepted: a "
+        "re-readable collection of field names -- list, tuple, set, frozenset, dict "
+        "keys/values, or another sized collection; not a one-shot iterator or generator, "
+        "and not a bare string.",
     )
 
 
@@ -669,13 +671,13 @@ def require_lookup_names(set_cls: type[object], field_name: str, lookups: object
                 raise ConfigurationError(
                     f"FilterSet {set_cls.__qualname__}.Meta.fields[{field_name!r}] entries "
                     f"must be lookup-name strings; got {introspection.kind(lookup)} "
-                    f"({lookup!r}).",
+                    f"({introspection.safe_repr(lookup)}).",
                 )
         return
     raise ConfigurationError(
         f"FilterSet {set_cls.__qualname__}.Meta.fields[{field_name!r}] must be '__all__' or "
         "a re-readable collection of lookup-name strings; got "
-        f"{introspection.kind(lookups)} ({lookups!r}).",
+        f"{introspection.kind(lookups)} ({introspection.safe_repr(lookups)}).",
     )
 
 

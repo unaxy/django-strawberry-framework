@@ -91,10 +91,21 @@ def canonical_sort_key(value: object) -> tuple[str, int, int]:
     """Return a TOTAL ordering key for a consumer value.
 
     Three parts, in order of decreasing usefulness and increasing reliability:
-    ``repr`` (whose exceptions propagate), then the type's
+    the value spelled by ``utils/introspection.py::describe``, then the type's
     identity, then the value's identity. The last two make the key total - two
-    values whose reprs collide still order deterministically - which is what a
-    bare ``repr`` key cannot promise: a ``__repr__`` returning a constant would
-    otherwise let structurally different values sort as equal.
+    values whose spellings collide still order deterministically within a
+    process - which is what a spelling alone cannot promise: a ``__repr__``
+    returning a constant would otherwise let structurally different values
+    sort as equal.
+
+    The spelling is ``describe`` rather than a bare ``repr`` so the key never
+    dispatches a consumer ``__repr__`` for a builtin scalar family: an ``int``
+    or ``str`` subclass (a ``StrEnum`` / ``TextChoices`` / ``IntEnum`` member)
+    renders through the builtin's own ``__repr__`` slot, an int too long for
+    CPython to print reads ``an unprintable`` instead of raising, and distinct
+    texts therefore key distinctly - a constant ``__repr__`` on a ``str``
+    subclass cannot collapse two field names onto one key part and leave
+    their order to identity, which differs between processes. Any other
+    type renders through its own ``__repr__``, whose exceptions propagate.
     """
-    return (repr(value), id(type(value)), id(value))
+    return (introspection.describe(value), id(type(value)), id(value))

@@ -10,6 +10,7 @@ No GraphQL document can observe those dunders; input SDL lives in
 """
 
 from collections.abc import Callable, Collection, Iterator
+from enum import Enum, IntEnum
 
 import pytest
 from typing_extensions import override
@@ -242,6 +243,57 @@ def test_canonical_sort_key_keeps_identical_reprs_distinct() -> None:
 
 
 def test_canonical_sort_key_repr_error_propagates() -> None:
-    """The first key part is the value's own ``__repr__``; what it raises propagates."""
+    """A consumer ``__repr__`` outside the builtin scalar families still propagates."""
     with pytest.raises(RuntimeError, match="__repr__ detonated"):
         canonical_sort_key(_RaisingRepr())
+
+
+class _ConstantReprStr(str):
+    @override
+    def __repr__(self) -> str:
+        return "CONSTANT"
+
+
+class _RaisingReprStr(str):
+    @override
+    def __repr__(self) -> str:
+        raise RuntimeError("str subclass __repr__ detonated")
+
+
+class _FieldName(str, Enum):
+    NAME = "name"
+    LABEL = "label"
+
+
+class _Level(IntEnum):
+    HIGH = 3
+
+
+def test_canonical_sort_key_renders_str_subclasses_by_their_text() -> None:
+    """A ``str`` subclass keys by the builtin text repr, never its own ``__repr__``.
+
+    Distinct texts stay distinct key parts, so a set of field names stored through the
+    key orders by text in every process instead of by identity. Enum members, whose
+    ``__repr__`` spells the class and member rather than the value, key by value text.
+    """
+    alpha, beta = _ConstantReprStr("alpha"), _ConstantReprStr("beta")
+
+    ordered = sorted([beta, alpha], key=canonical_sort_key)
+
+    assert [str(member) for member in ordered] == ["alpha", "beta"]
+    assert canonical_sort_key(alpha)[0].endswith(repr("alpha"))
+    assert canonical_sort_key(_RaisingReprStr("name"))[0].endswith(repr("name"))
+    assert canonical_sort_key(_FieldName.NAME)[0].endswith(repr("name"))
+    assert canonical_sort_key(_Level.HIGH)[0].endswith(" 3")
+
+
+def test_canonical_sort_key_renders_an_unprintable_int_without_raising() -> None:
+    """An int too long for CPython to print keys as ``an unprintable`` instead of raising.
+
+    Declaration members reach the key before the field-name gate refuses them, so the
+    gate - not a ``ValueError`` from ``repr`` - must be what answers.
+    """
+    huge, other = 10**5000, 10**5000 + 10**4000
+
+    assert canonical_sort_key(huge)[0] == "an unprintable int"
+    assert canonical_sort_key(huge) != canonical_sort_key(other)

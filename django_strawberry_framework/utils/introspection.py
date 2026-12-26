@@ -12,6 +12,8 @@
   value names its type, and a ``str`` subclass such as a ``(str, Enum)`` member spells as
   its own text. ``plain_str`` passes any other value through unchanged.
 - ``describe`` spells the ``got`` tail of a refusal: the kind, then the value's ``repr``.
+  ``safe_repr`` is a bare ``repr`` with ``describe`` as its fallback, for a refusal that
+  spells a consumer value a bare ``repr`` would detonate on.
 - ``name`` names a C callable or a callable instance, which may carry no ``__name__`` of its
   own.
 - ``source_digest`` hashes one function's docstring-free syntax, the identity the
@@ -54,6 +56,7 @@ __all__ = (
     "name",
     "overrides",
     "plain_str",
+    "safe_repr",
     "source_digest",
     "text",
 )
@@ -160,6 +163,29 @@ def describe(value: object) -> str:
     if is_str(value):
         return f"{kind(value)} {str.__repr__(value)}"
     return f"{kind(value)} {value!r}"
+
+
+def safe_repr(value: object) -> str:
+    """Return ``repr(value)``, falling back to ``describe`` when builtin rendering raises.
+
+    A refusal that spells the offending consumer value with a bare ``repr``
+    detonates on a builtin value itself: an ``int`` too long for CPython to
+    print raises ``ValueError`` from ``repr`` (a container holding one raises
+    the same way), so the typed refusal the message was built for never
+    lands. On ``ValueError`` the value falls back to ``describe`` - the same
+    base-slot rendering, ``an unprintable`` included - and, when even that
+    rendering raises ``ValueError`` (a container of unprintable members),
+    to ``an unprintable`` and the value's ``kind``. Any other exception a
+    consumer ``__repr__`` raises propagates: that code is trusted project
+    Python, never contained here.
+    """
+    try:
+        return repr(value)
+    except ValueError:
+        try:
+            return describe(value)
+        except ValueError:
+            return f"an unprintable {kind(value)}"
 
 
 def text(value: object, fallback: str = "") -> str:
