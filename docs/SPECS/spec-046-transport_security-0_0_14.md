@@ -46,7 +46,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   the Django view and whose WebSocket transport the revalidation guards.
 - [`get_queryset` visibility hook][glossary-get_queryset-visibility-hook],
   [`DjangoModelPermission`][glossary-djangomodelpermission] — the authorization layers
-  that consume the actor the revalidation keeps fresh.
+  that consume the actor the revalidation refreshes.
 - [`ConfigurationError`][glossary-configurationerror] — the typed construction-time
   failure for a missing or unusable `django_application`.
 - [`Upload` scalar][glossary-upload-scalar], [`DjangoMutation`][glossary-djangomutation],
@@ -391,8 +391,10 @@ The Django, Channels and Strawberry behavior this design rests on:
    for the package's own consumer at **both** transport checkpoints — operation admission
    and every information-bearing outbound operation frame — so a revoked actor can neither
    start another operation nor emit another result from one already running, with any
-   accepted revocation delay expressed as an explicit, bounded, opt-in number
-   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
+   accepted revocation delay expressed as an explicit, bounded, opt-in number. A running
+   subscription sees a change to a still-valid actor's own row from a later event on
+   ([Decision 11](#decision-11--a-websocket-consumer-classfactory-injection-seam-with-a-revalidating-package-default),
+   [Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
 6. **A transport that is configurable rather than frozen.** A consumer-class injection
    seam that cannot escape the package's Host, Origin, and authentication wrappers — three
    separate checks, each named by the wrapper that delivers it
@@ -1397,8 +1399,21 @@ back is what makes the rest of the package compose for free: the
 [`DjangoModelPermission`][glossary-djangomodelpermission], the
 [`FilterSet`][glossary-filterset] / [`OrderSet`][glossary-orderset]
 `check_<field>_permission` input gates, and the
-[auth-mutation][glossary-auth-mutations] `current_user` path — observes the fresh actor
-with **no change to `utils/permissions.py`**.
+[auth-mutation][glossary-auth-mutations] `current_user` path — observes the actor of
+the last checkpoint with **no change to `utils/permissions.py`**.
+
+**Reading the user inside an event returns the actor of the last checkpoint that read the
+session, however long ago that was.** The outbound checkpoint runs once the event's fields are
+resolved, so on an idle socket the first event after a user's own row changes (`is_staff`, a
+tenant key) is still resolved with the old row, and its frame goes out if the session is valid.
+The change is seen by the first event resolved after a checkpoint has read it: the following
+event under a window of `0.0`, later while a positive window still reuses a validation. A
+**revoked** actor is different: the checkpoint that reads the session refuses the frame, so
+under `0.0` not even that first event is sent, and under a positive window frames stop at the
+first checkpoint after the window runs out. A hook or resolver that must see a change on the
+first event queries the user's row itself, by the actor's key. `has_perm` caches its answers on
+the actor object, so a removed permission can show for as long unless it is asked of a newly
+queried user.
 
 Two boundary cases the contract states rather than leaves emergent. A connection that has
 never carried an authenticated actor has no session actor to revalidate, so it passes through
@@ -3225,7 +3240,7 @@ Every generated doc is regenerated from its source, never hand-edited.
   the single `thread_sensitive` executor thread every connection's actor read shares, not the
   connection-local lease; a faster session store does not lift it
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
-  The default stays `0.0` because a stale-actor default is the hazard being closed. The
+  The default stays `0.0` because a default that serves a revoked session is the hazard being closed. The
   window removes reads, and a kept database connection makes each one cheaper. **Open for
   the maintainer:** ending the one-thread ceiling itself means taking the actor read off the
   thread-sensitive executor, which trades a shared thread for concurrent database connections
