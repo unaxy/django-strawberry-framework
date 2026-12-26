@@ -29,7 +29,7 @@ from apps.library.models import (
 )
 from apps.products.models import Category, Item
 from django.db import connection, models
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, isolate_apps
 
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.optimizer import field_meta
@@ -46,15 +46,21 @@ from ._link_models import (
     LnkBooth,
     LnkBoth,
     LnkColumnChild,
+    LnkGrand,
     LnkHall,
     LnkKiosk,
+    LnkOwnKey,
+    LnkOwnKeyChild,
     LnkPairChild,
     LnkParent,
     LnkRight,
+    LnkRightNote,
     LnkSite,
     LnkSlugChild,
     LnkTag,
+    add_grandchildren,
     add_linked_sites,
+    grandchild_tables,
     second_link_tables,
 )
 
@@ -894,3 +900,121 @@ def test_joinable_off_the_shared_columns(
 ) -> None:
     """A forward relation and unrelated models always join; a proxy's child never does."""
     assert FieldMeta.from_django_field(row._meta.get_field(name), row).joinable is joinable
+
+
+def _related_keys(rows: models.QuerySet[models.Model], accessor: str) -> list[list[object]] | None:
+    """The keys of the rows each of ``rows`` reaches; ``None`` where Django's prefetch finds no parent."""
+    try:
+        reached = [read_attr(row, accessor) for row in rows]
+    except KeyError:
+        return None
+    return [
+        [
+            read_attr(one, "pk")
+            for one in (value.all() if isinstance(value, models.Manager) else [value])
+        ]
+        for value in reached
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("row", "name", "prefetchable"),
+    [
+        pytest.param(LnkBoth, "notes", True, id="second-parent"),
+        pytest.param(LnkBoth, "kin", True, id="second-parent-one-to-one"),
+        pytest.param(LnkGrand, "notes", False, id="behind-a-key-link"),
+        pytest.param(LnkGrand, "kin", False, id="behind-a-key-link-one-to-one"),
+        pytest.param(LnkGrand, "tags", True, id="behind-a-key-link-many-to-many"),
+        pytest.param(LnkOwnKey, "left_notes", True, id="beside-its-own-key"),
+        pytest.param(LnkOwnKeyChild, "left_notes", False, id="behind-an-own-key"),
+        pytest.param(LnkRightNote, "right", True, id="forward"),
+    ],
+)
+def test_prefetchable_is_what_djangos_own_prefetch_answers(
+    row: type[models.Model],
+    name: str,
+    *,
+    prefetchable: bool,
+) -> None:
+    """``prefetchable`` holds exactly where plain ``prefetch_related`` finds each row's own relatives.
+
+    The link columns the plan projects are the ones the per-row read asks for: over a row
+    loaded with its key and them alone, it answers in one query of its own. A Django whose prefetch
+    reads the key behind the first parent link fails here, and the per-row read can go.
+    """
+    meta = FieldMeta.from_django_field(row._meta.get_field(name), row)
+    with grandchild_tables(connection):
+        add_grandchildren(range(3))
+        rows = row._default_manager.order_by("pk")
+        expected = _related_keys(rows, name)
+        prefetched = _related_keys(rows.prefetch_related(name), name)
+        with CaptureQueriesContext(connection) as captured:
+            projected = _related_keys(rows.only("pk", *meta.source_link_attnames), name)
+    assert expected is not None
+    assert [len(keys) for keys in expected] == [1, 1, 1]
+    assert (prefetched == expected) is prefetchable
+    assert meta.prefetchable is prefetchable
+    assert projected == expected
+    assert len(captured) == 1 + len(expected)
+
+
+@pytest.mark.parametrize(
+    ("row", "name"),
+    [
+        pytest.param(LnkBooth, "twin_hall", id="parent-link-off-an-abstract-base"),
+        pytest.param(OpenVenue, "lendingdesk", id="proxy"),
+        pytest.param(RpCompositeParent, "children", id="composite-key"),
+        pytest.param(Branch, "tags", id="generic"),
+        pytest.param(TaggedItem, "content_object", id="generic-foreign-key"),
+        pytest.param(LnkPairChild, "parent", id="two-columns"),
+    ],
+)
+def test_prefetchable_where_the_row_holds_the_link(row: type[models.Model], name: str) -> None:
+    """A key the row stores under another name, and a link that is no key, are matched right."""
+    assert FieldMeta.from_django_field(row._meta.get_field(name), row).prefetchable
+
+
+@isolate_apps("apps.library")
+def test_prefetchable_where_two_parents_share_a_parent() -> None:
+    """Both parents' links end at one ``Piece`` key, so a grandchild's own key is the second's too."""
+
+    class LibraryRow(models.Model):
+        class Meta:
+            abstract = True
+            app_label = "library"
+
+    class Piece(LibraryRow):
+        pass
+
+    class Article(Piece):
+        article_piece: models.OneToOneField[Piece, Piece] = models.OneToOneField(
+            Piece,
+            on_delete=models.CASCADE,
+            parent_link=True,
+        )
+
+    class Volume(Piece):
+        volume_piece: models.OneToOneField[Piece, Piece] = models.OneToOneField(
+            Piece,
+            on_delete=models.CASCADE,
+            parent_link=True,
+        )
+
+    class Review(Volume, Article):
+        pass
+
+    class LongReview(Review):
+        pass
+
+    class Remark(LibraryRow):
+        article: models.ForeignKey[Article, Article] = models.ForeignKey(
+            Article,
+            on_delete=models.CASCADE,
+            related_name="remarks",
+        )
+
+    meta = FieldMeta.from_django_field(LongReview._meta.get_field("remarks"), LongReview)
+    assert meta.prefetchable
+    assert meta.source_target_attnames == ()
+    assert Remark._meta.get_field("article").related_model is Article

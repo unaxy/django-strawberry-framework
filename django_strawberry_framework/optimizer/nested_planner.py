@@ -1141,7 +1141,7 @@ def plan_connection_relation(
     # join descriptor.
     raw_relation_field = model._meta.get_field(relation_field_name)
     join = classify_relation_join(raw_relation_field)
-    if not join.windowable:
+    if not (join.windowable and django_field.prefetchable):
         if keyset_context is not None:
             _ = settle(argument_pass)
         return plan

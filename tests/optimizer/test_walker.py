@@ -814,7 +814,7 @@ def test_plan_select_relation_with_missing_related_model_is_not_elided(
         is_relation=True,
         related_model=None,
         attname="relation_id",
-        local_related_fields=(SimpleNamespace(attname="relation_id"),),
+        local_related_fields=(SimpleNamespace(attname="relation_id", primary_key=False),),
         foreign_related_fields=(SimpleNamespace(attname="id"),),
         many_to_many=False,
         one_to_many=False,

@@ -14,8 +14,12 @@ too. A two-column link has no single partition expression and resolves per paren
 A forward hop loads its own carriers and, on the Prefetch path, every target column
 of the link.
 
-A filter over a relation onto a second parent, on the child or on a child of that child, compares
-that parent's key, never the row's own.
+A child of such a child reaches that key behind its first parent link, and Django's prefetch
+stops at the first link: it matches a reverse foreign key or one-to-one by the row's own key,
+another parent's. The optimizer leaves such a relation to the per-parent read, unless a JOIN
+serves it, also where a one-to-one leads back to the child's row; a many-to-many, which Django
+matches by the column, stays batched. A filter over such a relation, on the child or on its own
+children, compares that parent's key too.
 
 A multi-table child can hold a one-to-one onto a model it shares inherited columns with.
 Django's JOIN reads those columns off the source row, or not at all, for every such link but
@@ -34,6 +38,7 @@ A serializer create over fakeshop's ``ShelfLabel`` writes such a link through it
 
 import datetime as dt
 from collections.abc import Callable, Iterator
+from typing import Literal
 
 import pytest
 import strawberry
@@ -84,10 +89,14 @@ from tests.optimizer._link_models import (
     LnkGrand,
     LnkHall,
     LnkKiosk,
+    LnkLeftKin,
+    LnkLeftNote,
     LnkOptionalPairChild,
+    LnkOwnKeyChild,
     LnkPairChild,
     LnkParent,
     LnkRight,
+    LnkRightBadge,
     LnkRightNote,
     LnkRightTag,
     LnkSite,
@@ -934,6 +943,232 @@ def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
     assert statement_counts(statements) == {"products_lnkboth": 1, _SECOND_PARENT_BATCH[row]: 1}, (
         statements
     )
+
+
+def _first_notes_hidden(
+    _cls: type[DjangoType],
+    queryset: QuerySet[LnkRightNote],
+    _info: object,
+    **_kwargs: object,
+) -> QuerySet[LnkRightNote]:
+    """A visibility hook hiding the first grandchild's note."""
+    return queryset.exclude(name="note 0")
+
+
+def _grandchild_schema(
+    *,
+    optimizer: bool = True,
+    strictness: Literal["off", "raise"] = "off",
+    hook: bool = False,
+    hint: OptimizerHint | None = None,
+) -> DjangoSchema:
+    """Mount the grandchildren; ``hook`` narrows the notes, ``hint`` plans them by hand."""
+    registry.clear()
+    make_django_type(
+        "LnkRightNoteType",
+        LnkRightNote,
+        ("id", "name", "right"),
+        namespace_extra={"get_queryset": classmethod(_first_notes_hidden)} if hook else None,
+    )
+    make_django_type("LnkRightTagType", LnkRightTag, ("id", "name"))
+    make_django_type("LnkRightType", LnkRight, ("right_key", "notes"), node=False)
+    make_django_type("LnkRightBadgeType", LnkRightBadge, ("name", "right"), node=False)
+    make_django_type("LnkLeftKinType", LnkLeftKin, ("name",), node=False)
+    make_django_type("LnkLeftNoteType", LnkLeftNote, ("name",), node=False)
+    grand_type = make_django_type(
+        "LnkGrandType",
+        LnkGrand,
+        (
+            "name",
+            "notes",
+            "tags",
+            "badge",
+            "kin",
+            "lnkboth_ptr",
+        ),
+        meta_extra={
+            "relation_shapes": {"notes": "both", "tags": "both"},
+            "optimizer_hints": {"notes": hint} if hint is not None else {},
+        },
+    )
+    make_django_type("LnkBothType", LnkBoth, ("notes",), node=False)
+    own_type = make_django_type(
+        "LnkOwnKeyChildType",
+        LnkOwnKeyChild,
+        ("name", "left_notes"),
+        node=False,
+    )
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        def _grands(self) -> QuerySet[LnkGrand]:
+            return LnkGrand.objects.order_by("pk")
+
+        def _owns(self) -> QuerySet[LnkOwnKeyChild]:
+            return LnkOwnKeyChild.objects.order_by("pk")
+
+        grands: object = strawberry.field(resolver=_grands, graphql_type=list[grand_type])
+        owns: object = strawberry.field(resolver=_owns, graphql_type=list[own_type])
+
+    extension = DjangoOptimizerExtension(strictness=strictness)
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+        error_policy={"enabled": strictness == "off"},
+    )
+
+
+#: One document per relation of a grandchild: the row it answers for one number, the statements
+#: that read the relation for each row, and those that read it once for all.
+_GRANDCHILD_LINKS: dict[
+    str,
+    tuple[str, Callable[[int], JSONObject], dict[str, int], list[str]],
+] = {
+    "reverse_fk": (
+        "{ rows: grands { name notes { name } } }",
+        lambda n: {"name": f"grand {n}", "notes": [{"name": f"note {n}"}]},
+        {"products_lnkrightnote": 1},
+        [],
+    ),
+    "connection": (
+        "{ rows: grands { notesConnection(first: 1) { edges { node { name } } } } }",
+        lambda n: {"notesConnection": {"edges": [{"node": {"name": f"note {n}"}}]}},
+        {"products_lnkrightnote": 1},
+        [],
+    ),
+    "through_the_parent_link": (
+        "{ rows: grands { name lnkbothPtr { notes { name } } } }",
+        lambda n: {"name": f"grand {n}", "lnkbothPtr": {"notes": [{"name": f"note {n}"}]}},
+        {},
+        ["products_lnkboth", "products_lnkrightnote"],
+    ),
+    "one_to_one_from_a_relative": (
+        "{ rows: grands { name kin { name } } }",
+        lambda n: {"name": f"grand {n}", "kin": {"name": f"kin {n}"}},
+        {"products_lnkleftkin": 1},
+        [],
+    ),
+    "one_to_one_joined": (
+        "{ rows: grands { name badge { name } } }",
+        lambda n: {"name": f"grand {n}", "badge": {"name": f"badge {n}"}},
+        {},
+        [],
+    ),
+    "back_over_a_one_to_one": (
+        "{ rows: grands { badge { right { notes { name } } } } }",
+        lambda n: {"badge": {"right": {"notes": [{"name": f"note {n}"}]}}},
+        {"products_lnkrightnote": 1},
+        [],
+    ),
+    "many_to_many": (
+        "{ rows: grands { name tags { name } } }",
+        lambda n: {"name": f"grand {n}", "tags": [{"name": f"tag {n}"}]},
+        {},
+        ["products_lnkrighttag"],
+    ),
+    "many_to_many_connection": (
+        "{ rows: grands { tagsConnection(first: 1) { edges { node { name } } } } }",
+        lambda n: {"tagsConnection": {"edges": [{"node": {"name": f"tag {n}"}}]}},
+        {},
+        ["products_lnkrighttag"],
+    ),
+    "behind_an_own_key": (
+        "{ rows: owns { name leftNotes { name } } }",
+        lambda n: {"name": f"own {n}", "leftNotes": [{"name": f"left note {n}"}]},
+        {"products_lnkleftnote": 1},
+        [],
+    ),
+}
+_EACH_GRANDCHILD_LINK = pytest.mark.parametrize("link", list(_GRANDCHILD_LINKS))
+
+
+def _statements_over(count: int, link: str) -> dict[str, int]:
+    """The statements a relation of ``count`` grandchildren takes, by the table each reads."""
+    document, _row, per_row, batched = _GRANDCHILD_LINKS[link]
+    root = "products_lnkownkeychild" if "owns" in document else "products_lnkgrand"
+    return {
+        root: 1,
+        **{table: number * count for table, number in per_row.items()},
+        **dict.fromkeys(batched, 1),
+    }
+
+
+@pytest.mark.django_db(transaction=True)
+@_EACH_GRANDCHILD_LINK
+def test_a_grandchild_reads_the_key_behind_its_first_parent_link(link: str) -> None:
+    """Each row answers its own relatives, as with the optimizer off, never another row's.
+
+    The key is loaded with the row, so a relation Django cannot batch costs one statement per
+    row and nothing for the key, back over a one-to-one that hands the grandchild itself back
+    too; a JOIN, a many-to-many and the way over the parent link, whose
+    rows hold the key right, stay as cheap at any size.
+    """
+    document, row, _per_row, _batched = _GRANDCHILD_LINKS[link]
+    with grandchild_tables(connection):
+        schema = _grandchild_schema()
+        add_grandchildren(range(2))
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(schema, document)
+        assert data == {"rows": [row(0), row(1)]}
+        assert statement_counts(_link_statements(captured)) == _statements_over(2, link)
+
+        add_grandchildren(range(2, 6))
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(schema, document)
+        assert data == {"rows": [row(number) for number in range(6)]}
+        assert statement_counts(_link_statements(captured)) == _statements_over(6, link)
+        assert data == _post(_grandchild_schema(optimizer=False), document)
+
+
+@pytest.mark.django_db(transaction=True)
+@_EACH_GRANDCHILD_LINK
+async def test_async_grandchild_reads_the_key_behind_its_first_parent_link(link: str) -> None:
+    """The async view answers the same rows, the per-row reads off the event loop."""
+    document, row, _per_row, _batched = _GRANDCHILD_LINKS[link]
+    family = grandchild_tables(connection)
+    await sync_to_async(family.__enter__)()
+    try:
+        await sync_to_async(add_grandchildren)(range(3))
+        schema = await sync_to_async(_grandchild_schema)()
+        with _MOUNT.serving(schema):
+            result = await AsyncTestClient().query(document, url="/graphql-link-async/")
+        data = response_json(result.response)["data"]
+    finally:
+        await sync_to_async(family.__exit__)(None, None, None)
+    assert data == {"rows": [row(0), row(1), row(2)]}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_grandchilds_unbatched_relation_is_read_through_the_hook_and_the_hint() -> None:
+    """The per-row read runs the target's hook, and a prefetch hint asks for what Django misreads."""
+    document = "{ rows: grands { notes { name right { rightKey } } } }"
+    with grandchild_tables(connection):
+        add_grandchildren(range(3))
+        keys = [grand.right_key for grand in LnkGrand.objects.order_by("pk")]
+        hooked = _post(_grandchild_schema(hook=True), document)
+        hinted = _post(_grandchild_schema(hint=OptimizerHint.prefetch_related()), document)
+    notes: list[JSONObject] = [
+        {"notes": [{"name": f"note {number}", "right": {"rightKey": key}}]}
+        for number, key in enumerate(keys)
+    ]
+    assert hinted == {"rows": notes}
+    assert hooked == {"rows": [{"notes": []}, *notes[1:]]}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("link", "relation"),
+    [("reverse_fk", "notes"), ("connection", "notes"), ("one_to_one_from_a_relative", "kin")],
+)
+def test_strictness_reports_a_grandchilds_unbatched_relation(link: str, relation: str) -> None:
+    """``strictness="raise"`` names the relation read once per row."""
+    document, *_rest = _GRANDCHILD_LINKS[link]
+    with grandchild_tables(connection):
+        add_grandchildren(range(2))
+        payload = _MOUNT.payload(_grandchild_schema(strictness="raise"), document)
+    assert f"Unplanned N+1: {relation}" in json_str(payload, "errors", 0, "message")
 
 
 def _second_parent_filter_schema(model: type[LnkBoth]) -> DjangoSchema:

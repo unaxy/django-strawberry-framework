@@ -99,7 +99,6 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
-    from django_strawberry_framework.types.relay import _RelayDjangoType
     from django_strawberry_framework.utils._queryset_private import PrefetchLookup
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
@@ -165,6 +164,7 @@ def _resolve_field_map(
     model: type[models.Model],
     *,
     source_type: type[DjangoType] | None = None,
+    row: _Row | None = None,
 ) -> tuple[type[DjangoType] | None, DjangoTypeDefinition | None, dict[str, FieldMeta]]:
     """Return ``(registered DjangoType, definition, field_map)`` for ``model``.
 
@@ -185,7 +185,9 @@ def _resolve_field_map(
     publishes (the primary, or the secondary an annotation override names);
     ``None`` (no registered target) routes through ``registry.get(model)``.
 
-    Map values are ``FieldMeta`` on both paths.
+    Map values are ``FieldMeta`` on both paths. A way back to a multi-table child's ``row``
+    selects it as its parent ``model``, but Django reads each link off the child instance, so
+    the values are then those of the child's model.
     """
     type_cls = source_type if source_type is not None else registry.get(model)
     definition = registry.get_definition(type_cls) if type_cls is not None else None
@@ -194,6 +196,11 @@ def _resolve_field_map(
     else:
         field_map = {
             f.name: FieldMeta.from_django_field(f, model) for f in model._meta.get_fields()
+        }
+    if row is not None and row.model is not model and issubclass(row.model, model):
+        field_map = {
+            name: FieldMeta.from_django_field(model._meta.get_field(name), row.model)
+            for name in field_map
         }
     return type_cls, definition, field_map
 
@@ -285,10 +292,10 @@ def _build_child_queryset(
     loads its row through ``_base_manager``, so its child seeds from every row, in
     the default manager's class (``utils/querysets.py::related_queryset``,
     ``types/resolvers.py::_visible_related_object``). It carries no explicit
-    ``.using(...)``. A plan walk is a read with no write pipeline in force, so
-    nothing pins an alias ahead of that seed either: the child's effective
-    alias entering the hook is ``None`` on this path, and the hook cannot pin
-    one of its own.
+    ``.using(...)``, and on a read nothing pins an alias ahead of it: the child's
+    effective alias entering the hook is ``None``, and the hook cannot pin one of
+    its own. A mutation's payload is walked inside its write pipeline, whose alias
+    pins the hook's source and result.
 
     ``seed`` replaces that base with the queryset of a consumer
     ``OptimizerHint.prefetch(Prefetch(...))``: the hint chooses how the relation
@@ -357,16 +364,16 @@ def _build_child_queryset(
 _build_connection_child_queryset = partial(_build_child_queryset, policy=_PREFETCH_CHILD_POLICY)
 
 
-def _relay_id_field(node_type: type[_RelayDjangoType]) -> ConcreteField | None:
+def _relay_id_field(type_cls: type[DjangoType] | None) -> ConcreteField | None:
     """Return the concrete model field a Relay type's GlobalID is read from.
 
     ``relay.py::_node_id_slot`` names the model field behind the id, over the
     model's own fields (so a ``relay.NodeID`` column ``Meta.fields`` leaves out,
-    or a primary key it leaves out, is still found). ``None`` when the id is not
-    read from a column: a consumer ``resolve_id`` anywhere in the type's MRO, or
-    an id attribute no concrete model field holds (a property, an attribute
-    ``get_queryset`` annotates). The one answer both GlobalID readers in this
-    module share: ``_walk_selections`` projects the field's column (its
+    or a primary key it leaves out, is still found). ``None`` for a type that is no
+    ``relay.Node``, and when the id is not read from a column: a consumer ``resolve_id``
+    anywhere in the type's MRO, or an id attribute no concrete model field holds (a
+    property, an attribute ``get_queryset`` annotates). The one answer both GlobalID
+    readers in this module share: ``_walk_selections`` projects the field's column (its
     ``attname``: a forward key's column, or the key column of a primary key that
     is a one-to-one key; spec-015 Decision 7), and ``_selected_scalar_names``
     counts the selection as the field it reads.
@@ -374,9 +381,11 @@ def _relay_id_field(node_type: type[_RelayDjangoType]) -> ConcreteField | None:
     # Lazy import: ``relay`` imports ``list_field``, whose ``types`` import loads this walker.
     from django_strawberry_framework.relay import _node_id_slot  # noqa: PLC0415 - import cycle
 
-    if any(_class_has_custom_id_resolver(cls, "resolve_id") for cls in node_type.__mro__):
+    if type_cls is None or not implements_relay_node(type_cls):
         return None
-    _id_attr, field = _node_id_slot(node_type)
+    if any(_class_has_custom_id_resolver(cls, "resolve_id") for cls in type_cls.__mro__):
+        return None
+    _id_attr, field = _node_id_slot(type_cls)
     if isinstance(field, models.Field) and field.concrete:
         return field
     return None
@@ -482,11 +491,10 @@ def _read_row(
     ``behind`` says that the path came back to a row on its way here, by the one-to-ones of
     its ``trail``.
     """
-    type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type)
+    type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type, row=row)
     connections: Mapping[str, str] = getattr(definition, "relation_connections", None) or {}
     hints_map = {} if definition is None else definition.optimizer_hints
     assigned = () if definition is None else definition.consumer_assigned_relation_fields
-    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
     for passed, hop_name in trail if _target_has_custom_get_queryset(definition) else ():
         passed.hooks.add(hop_name)
     named = False
@@ -498,7 +506,7 @@ def _read_row(
             continue
         name = connections.get(python_name, python_name)
         django_field = field_map.get(name)
-        links = _selected_columns(python_name, django_field, relay_type)
+        links = _selected_columns(python_name, django_field, type_cls)
         row.columns.extend(links)
         named |= bool(links)
         if django_field is None or django_field.related_model is None:
@@ -545,14 +553,12 @@ def _read_row(
 def _selected_columns(
     python_name: str,
     django_field: FieldMeta | None,
-    relay_type: type[_RelayDjangoType] | None,
+    type_cls: type[DjangoType] | None,
 ) -> Sequence[str]:
     """Return the columns of its own row a selected field reads (a relation's: its link)."""
     if django_field is not None:
         return django_field.source_link_attnames if django_field.is_relation else (python_name,)
-    if relay_type is None or python_name != _RELAY_ID_PYTHON_NAME:
-        return ()
-    column = _relay_id_field(relay_type)
+    column = _relay_id_field(type_cls) if python_name == _RELAY_ID_PYTHON_NAME else None
     return () if column is None else (column.attname,)
 
 
@@ -617,7 +623,7 @@ def _walk_selections(
     may introduce a projection is ``plan.introduce_projection``, read where the
     plan is applied.
     """
-    type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type)
+    type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type, row=row)
     hints_map = definition.optimizer_hints if definition is not None else {}
     # TODO(BACKLOG polymorphic_interface_connections - the abstract-return optimizer entry card): supply
     # a registry-only type-condition classifier to ``included_field_selections`` at this planning
@@ -646,11 +652,10 @@ def _walk_selections(
     # the id is read from a column it projects that column whatever the field map holds
     # (spec-015 Decision 7); an id no column holds resolves through the field map under
     # the name ``relay.Node`` declares the field as, like any selection.
-    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
-    relay_id_field = _relay_id_field(relay_type) if relay_type is not None else None
+    relay_id_field = _relay_id_field(type_cls)
     for sel in merged:
         python_name = selection_python_name(sel)
-        if relay_type is not None and python_name == _RELAY_ID_PYTHON_NAME:
+        if python_name == _RELAY_ID_PYTHON_NAME:
             if relay_id_field is not None:
                 append_unique(plan.only_fields, f"{prefix}{relay_id_field.attname}")
                 continue
@@ -810,10 +815,18 @@ def _plan_select_relation(
     record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
     # Only the generated resolver builds the stub. One the consumer assigned reads
     # the relation, so a hint that plans it loads the row whatever is selected.
+    # A target key that is a relation is asked as one (``pk_is_relation``): its own name
+    # holds the relation resolver the framework installs rather than an id resolver.
     if (
         django_field.fk_id_elision_eligible
         and not consumer_assigned
-        and not _has_custom_id_resolver(target_definition, django_field)
+        and not (
+            target_definition is not None
+            and target_definition.has_custom_id_resolver_for(
+                target_definition.model._meta.pk.name,
+                pk_is_relation=target_definition.model._meta.pk.is_relation,
+            )
+        )
         and _selects_only_target_key(sel.selections, django_field)
     ):
         append_unique_many(plan.fk_id_elisions, resolver_identities)
@@ -876,6 +889,9 @@ def _plan_prefetch_relation(
     and the ledgers keyed by it use the accessor.
     """
     _record_relation_carriers(plan, django_field, prefix)
+    if not django_field.prefetchable:
+        # Left to the per-parent read, and so to strictness, as a ``SKIP`` hint is.
+        return
     append_unique_many(plan.planned_resolver_keys, resolver_identities)
     lookup_path = f"{lookup_prefix}{instance_accessor(django_field)}"
     has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
@@ -1320,14 +1336,13 @@ def _selected_scalar_names(
     column resolves under the name ``relay.Node`` declares the field as (``id``),
     like any selection: a consumer ``resolve_id`` on a target keyed by a scalar
     column named otherwise is refused here, since the caller's
-    ``_has_custom_id_resolver`` looks for ``resolve_<key>`` on a scalar key and no
+    ``has_custom_id_resolver_for`` looks for ``resolve_<key>`` on a scalar key and no
     field of that target is named ``id``.
     """
     if model is None:
         return None
     # Use the registered primary at this child-only FK-id elision lookup.
     type_cls, _definition, field_map = _resolve_field_map(model)
-    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
     # TODO(BACKLOG polymorphic_interface_connections - the abstract-return optimizer entry card): audit
     # this FK-id-elision helper as the walker's second ``included_field_selections`` consumer. This
     # is a requirement spec-035 Decision 6 sets that card, and it is unreachable until the same
@@ -1343,11 +1358,11 @@ def _selected_scalar_names(
     # scalar into a relation. Skipping the merge avoids a redundant second pass
     # over the same child selections the caller re-walks when elision does not
     # fire (the common case: any non-pk scalar selected).
-    relay_id_field = _relay_id_field(relay_type) if relay_type is not None else None
+    relay_id_field = _relay_id_field(type_cls)
     scalar_names: set[str] = set()
     for sel in included_field_selections(selections):
         python_name = selection_python_name(sel)
-        if relay_type is not None and python_name == _RELAY_ID_PYTHON_NAME:
+        if python_name == _RELAY_ID_PYTHON_NAME and type_cls and implements_relay_node(type_cls):
             if relay_id_field is not None:
                 scalar_names.add(relay_id_field.name)
                 continue
@@ -1410,7 +1425,6 @@ def field_node_reads_deferred_column(
         type(row),
         source_type=None if target is None else target.origin,
     )
-    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
     assigned = () if definition is None else definition.consumer_assigned_scalar_fields
     relation = ast_to_converted_selections(info, info.field_nodes)
     children = included_field_selections([child for node in relation for child in node.selections])
@@ -1419,28 +1433,9 @@ def field_node_reads_deferred_column(
         django_field = None if name is None else field_map.get(name)
         if name is None or name in assigned or (django_field and django_field.is_relation):
             continue
-        if not deferred.isdisjoint(_selected_columns(name, django_field, relay_type)):
+        if not deferred.isdisjoint(_selected_columns(name, django_field, type_cls)):
             return True
     return False
-
-
-def _has_custom_id_resolver(
-    target_definition: DjangoTypeDefinition | None,
-    django_field: FieldMeta,
-) -> bool:
-    """Return ``True`` when target type customizes the selected id field.
-
-    Reads the captured target definition's memoized check (``False`` without one).
-    A target key that is a relation is asked as one (``pk_is_relation``): its own name
-    holds the relation resolver the framework installs rather than an id resolver.
-    """
-    if target_definition is None or django_field.related_model is None:
-        return False
-    target_pk = django_field.related_model._meta.pk
-    return target_definition.has_custom_id_resolver_for(
-        target_pk.name,
-        pk_is_relation=target_pk.is_relation,
-    )
 
 
 def _ensure_connector_only_fields(

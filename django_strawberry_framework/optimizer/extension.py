@@ -1448,7 +1448,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            plans apart: a plan reads the schema's published names and type
            map as well as its caps. Two schemas with identical settings do not
            share a plan either; a second operation on the same schema does.
-        8. Whether each path to a row is planned by itself (``_plans_rows_apart``).
+        8. Whether each path to a row is planned by itself.
         """
         operation = info.operation
         fragments = info.fragments or {}
@@ -1511,7 +1511,18 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             origin,
             connection_cap,
             schema_token,
-            queryset is not None and _plans_rows_apart(origin, queryset),
+            # Whether each path to a row is planned by itself. So it is for rows their type's
+            # ``get_queryset`` has not met: a relation prefetched for a longer way back would
+            # lead to such a row, which its own reload through a hook hides.
+            queryset is not None
+            and (
+                lookups_fill_rows(queryset)
+                or (
+                    origin is not None
+                    and origin.has_custom_get_queryset()
+                    and not is_scoped_for(queryset, origin)
+                )
+            ),
         )
 
 
@@ -1530,22 +1541,6 @@ def _typed_response_path(info: "GraphQLResolveInfo[object]") -> tuple[tuple[str,
             segments.append((path.key, path.typename))
         path = path.prev
     return tuple(reversed(segments))
-
-
-def _plans_rows_apart(
-    target_type: "type[DjangoType] | None",
-    queryset: "models.QuerySet[models.Model, object]",
-) -> bool:
-    """Whether each path to a row of ``queryset`` is planned by itself.
-
-    So it is for rows their type's ``get_queryset`` has not met: a relation prefetched for
-    a longer way back would lead to such a row, which its own reload through a hook hides.
-    """
-    return lookups_fill_rows(queryset) or (
-        target_type is not None
-        and target_type.has_custom_get_queryset()
-        and not is_scoped_for(queryset, target_type)
-    )
 
 
 def apply_connection_optimization(

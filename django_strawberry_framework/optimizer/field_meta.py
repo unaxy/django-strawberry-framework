@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, cast
 
+from django.db import models
+
 from django_strawberry_framework.optimizer.predicates import _enforces_reference
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
@@ -23,10 +25,10 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.relations import (
     RelationLink,
+    holds_row_primary_key,
     instance_accessor,
     is_many_side_relation_kind,
     is_model_class,
-    is_row_key_column,
     is_source_carried_relation_kind,
     relation_bool,
     relation_kind,
@@ -35,8 +37,6 @@ from django_strawberry_framework.utils.relations import (
 )
 
 if TYPE_CHECKING:
-    from django.db import models
-
     from django_strawberry_framework.utils.relations import RelationKind
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
@@ -86,11 +86,14 @@ class FieldMeta:
             not load as its own key. This covers reverse FK, reverse one-to-one,
             M2M through its source-side FK in either direction, and forward
             ``GenericRelation``. The key of a parent the row reaches through a
-            parent link that is not its own key (a multi-table child's second
-            parent) is listed. Source-carried links and links targeting only the
-            source key store ``()`` here.
+            parent link that is no key of the model holding it (a multi-table
+            child's second parent, for the child and its own children) is listed.
+            Source-carried links and links targeting only the source key store
+            ``()`` here.
         joinable: ``False`` for a reverse one-to-one whose JOIN Django does not
             answer with the related row's own columns (``_joins_own_columns``).
+        prefetchable: ``False`` for a relation Django's prefetch matches by another
+            key than its link's (``_loads_as_key``). Its rows are read per parent.
         auto_created: Django's auto-created flag. ``True`` for reverse
             descriptors and concrete MTI parent links.
         accessor_name: The attribute name relation rows are reached
@@ -141,6 +144,7 @@ class FieldMeta:
     link_carrier_attnames: tuple[str, ...] = ()
     source_target_attnames: tuple[str, ...] = ()
     joinable: bool = True
+    prefetchable: bool = True
     auto_created: bool = False
     accessor_name: str | None = None
     concrete: bool = False
@@ -185,7 +189,7 @@ class FieldMeta:
         relation cardinality, and the same field supplies link columns, the instance
         accessor, and FK-id elision metadata. ``model`` is the model whose rows the
         relation is read from, which for an inherited relation is the child; omitted,
-        the rows are those of the model holding the link's target columns.
+        the rows are those of ``field.model``.
         """
         is_relation = bool(field.is_relation)
         kind = relation_kind(field)
@@ -207,12 +211,9 @@ class FieldMeta:
             attname = None
 
         # Cardinality-gated nullable rule - see ``nullable`` field docstring above for the full rationale.
-        if is_many_side_relation_kind(kind):
-            nullable = False
-        elif kind == "reverse_one_to_one":
-            nullable = True
-        else:
-            nullable = relation_bool(field, "null")
+        nullable = not is_many_side_relation_kind(kind) and (
+            kind == "reverse_one_to_one" or relation_bool(field, "null")
+        )
 
         # A source-carried relation's carriers (a forward single relation's, a
         # ``GenericForeignKey``'s content-type and object-id columns, a reverse
@@ -221,14 +222,15 @@ class FieldMeta:
         # FK, ``GenericRelation``) targets the source row instead. Every ``.only()``
         # projection loads the row's own key, so only the other target columns need
         # projecting.
-        link_carrier_attnames: tuple[str, ...] = ()
-        source_target_attnames: tuple[str, ...] = ()
-        if is_source_carried_relation_kind(kind):
-            link_carrier_attnames = link.carrier_attnames or _generic_key_attnames(field, model)
-        else:
-            source_target_attnames = tuple(
-                target.attname for target in link.targets if not _loads_as_key(target, model)
-            )
+        source_carried = is_source_carried_relation_kind(kind)
+        # The key columns Django reads the row's own key for, though they hold another.
+        misread = [
+            column
+            for column in (link.carriers if source_carried else link.targets)
+            if column.primary_key
+            and _loads_as_key(column, model or field.model)
+            and not holds_row_primary_key(column, model or field.model)
+        ]
 
         return cls(
             name=field.name,
@@ -253,13 +255,24 @@ class FieldMeta:
                 # answers as absent and a stub would answer with the stored value.
                 and _enforces_reference(field)
             ),
-            link_carrier_attnames=link_carrier_attnames,
-            source_target_attnames=source_target_attnames,
+            link_carrier_attnames=(
+                (link.carrier_attnames or _generic_key_attnames(field, model))
+                if source_carried
+                else ()
+            ),
+            source_target_attnames=tuple(
+                target.attname
+                for target in (() if source_carried else link.targets)
+                if target in misread or not _loads_as_key(target, model or field.model)
+            ),
             joinable=(
                 kind != "reverse_one_to_one"
                 or related_model is None
                 or _joins_own_columns(link, related_model, model or field.model)
             ),
+            # Django reads a many-to-many link's columns by name, and a generic relation's
+            # rows by the row's own key whichever model declares it.
+            prefetchable=is_m2m or kind == "generic" or not misread,
             auto_created=relation_bool(field, "auto_created"),
             accessor_name=instance_accessor(field),
             concrete=relation_bool(field, "concrete"),
@@ -280,10 +293,7 @@ def _generic_key_attnames(field: object, model: type[models.Model] | None) -> tu
     fk_field = read_attr(field, "fk_field", None)
     if not (isinstance(ct_field, str) and isinstance(fk_field, str)):
         return ()
-    owner = require(
-        model if model is not None else read_attr(field, "model", None),
-        is_model_class,
-    )
+    owner = require(model or read_attr(field, "model", None), is_model_class)
     return (require(owner._meta.get_field(ct_field), is_concrete_field).attname, fk_field)
 
 
@@ -307,15 +317,15 @@ def _joins_own_columns(
     return issubclass(related, row) and link.carriers[0].name in parent_links
 
 
-def _loads_as_key(column: ConcreteField, model: type[models.Model] | None) -> bool:
-    """Return whether link target ``column`` counts as a key a row of ``model`` already loads.
+def _loads_as_key(column: ConcreteField, model: type[models.Model]) -> bool:
+    """Return whether Django reads link ``column`` off a ``model`` row as the row's own key.
 
-    A key column counts as loaded unless the row reaches the column's model through a parent
-    link that is not the row's own primary key (a multi-table child's second parent).
+    ``ForeignObject.get_instance_value_for_fields`` does for each column of that key, and for
+    another primary-key column when the first parent link towards its model is a key, whatever
+    the links behind it are: off a row of ``Grand(Multi)``, ``Multi(Place, Other)``, it answers
+    ``Place``'s key for ``Other``'s. It is asked with a row whose every column holds its own name.
     """
-    if not is_row_key_column(column):
-        return False
-    if model is None or not column.primary_key:
-        return True
-    parent_link = model._meta.get_ancestor_link(column.model)
-    return parent_link is None or parent_link.primary_key
+    row = models.Model.__new__(model)
+    vars(row).update((field.attname, field.attname) for field in model._meta.concrete_fields)
+    read: tuple[object, ...] = models.ForeignObject.get_instance_value_for_fields(row, (column,))
+    return column in model._meta.pk_fields or read != (column.attname,)
