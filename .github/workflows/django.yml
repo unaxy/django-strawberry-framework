@@ -207,7 +207,8 @@ jobs:
     runs-on: ubuntu-latest
     # Inherits the workflow-level `contents: read`: nothing in this job writes to
     # the repository (spec-049 Decision 3).
-    timeout-minutes: 45
+    # A healthy shard takes 20 to 45 minutes, depending on the runner it gets.
+    timeout-minutes: 60
     strategy:
       # If one version fails, don't stop the others
       fail-fast: false
