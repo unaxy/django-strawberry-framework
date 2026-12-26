@@ -503,11 +503,13 @@ sentence. Three changes cover many items and have no sentence of their own:
 - [x] 121. fixed: a crashed `prove_failability.py` run left its `ACTIVE-MUTATION.json` marker where no later run
   looked, so a rerun copied mutated bytes as pristine. The crash state now lives in one per-tree 0700 state directory
   under `$XDG_STATE_HOME` or `~/.local/state`, checked by every run under the tree lock; default scratch is
-  `failability/tree-<digest>` under the system temporary directory. Since: `f5267623e` keeps the state under the shared
-  checkout's `.work/state` (or `$DSF_STATE_HOME`), not the XDG state home.
+  `failability/tree-<digest>` under the system temporary directory. Since: `885d9e88e` made the scratch parent per user
+  (`failability-<uid>`), and `f5267623e` keeps the state under the shared checkout's `.work/state` (or
+  `$DSF_STATE_HOME`), not the XDG state home.
 - [x] 123. BUILD.md "Mechanized: `scripts/prove_failability.py`" called the tool's default scratch "a bare `/tmp` path":
   fixed with 121, it names `failability/tree-<digest>` under the system temporary directory and the state directory.
-  Since: `f5267623e` moved the state directory to `.work/state`.
+  Since: the scratch parent is `failability-<uid>` (`885d9e88e`) and the state directory is under `.work/state`
+  (`f5267623e`).
 - [x] 132. fixed: a `SerializerMutation` whose `Meta.fields` narrowing keeps a relation to a Relay-Node type (e.g.
   `Shelf.branch`) failed schema build, because the `data:` reference's name was derived before finalization made the
   target a node. It now names the mutation's own `<Mutation>Data` slot
@@ -575,22 +577,22 @@ sentence. Three changes cover many items and have no sentence of their own:
 - [x] 271. Fixed with 272: `utils/querysets.py::_raw_sql_node_defect`'s `ExtraWhere` arm admits `params is None`
   (Django's documented `extra(where=[...])` spelling, read by `ExtraWhere.as_sql` as `self.params or ()`); `RawSQL(sql,
   None)` stays refused, since Django raises `TypeError` compiling it. Since: `6212bca84` replaced the proof and rebuild
-  with a clone of the hook's own queryset, so the helpers named here are gone.
+  with a clone of the hook's own queryset, so nothing inspects raw SQL any more.
 - [x] 272. A `TextChoices` / `StrEnum` member where Django takes any `str` was refused by the visibility seal: fixed,
   one text-term predicate (`utils/querysets.py::_is_text_term`, an `is_str` with no `resolve_expression`) reads
   `order_by` / `distinct` / `extra(order_by=, tables=)` and `ExtraWhere` fragments, and a raw-SQL param leaf passes when
   inert or under the direct-RHS type rule (`_plain_data_leaf_defect`, extracted from `_direct_rhs_defect`); containers
   in params and an expression-`str` stay refused, the sealed query compiles Django's SQL byte for byte, and every
   still-refused message is unchanged. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
-  queryset, so the helpers named here are gone.
+  queryset, so `_is_text_term` and the raw-SQL checks are gone.
 - [x] 294. A member in a name slot (annotation / alias / `extra(select=)` keys, FilteredRelation aliases, `table_map`,
   `using()`, `values()` fields, prefetch lookups and `Prefetch` through / to_attr) was refused at eight exact-type
   sites: fixed with 272, every site reads `is_str` and the seal carries the normalized exact text (`_normalized_str`,
   `_normalized_db`, `_normalized_fields`; `_prefetch_path_or_defect` reads a `Prefetch` path once and
   `_rebuilt_prefetch` cannot fail), so a deep walk finds no `str` subclass in sealed state and the live genre-books
   connection, root list, cascaded `values()` hook and enum-routed managers serve what their exact-text twins serve.
-  Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here
-  are gone.
+  Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so no name is checked or
+  rewritten to exact text, and the `_normalized_*` and prefetch-path helpers are gone.
 - [x] 291. fixed: a ModelForm whose bound relation field disagreed with the class-level field the decode reads (an
   `__init__` / `get_form` changing `to_field_name` or swapping the queryset's model) was bound unchecked and linked a
   hidden or wrong-model row. `forms/resolvers.py::_assert_bound_choice_agreement` runs between `get_form()` and
@@ -657,12 +659,13 @@ sentence. Three changes cover many items and have no sentence of their own:
   the column's kind and failed every write masked.
   `rest_framework/serializer_converter.py::serializer_field_fits_kind` is the one kind reading (shared with
   `resolvers.py::_assert_field_agreement`) and `_reject_kind_mismatch` refuses the field at schema build; a relation
-  over a text pk's `pk` alias now refuses too (spec-039 Decision 7).
+  over a text pk's `pk` alias now refuses too (spec-039 Decision 7). Since: `acca77b55` removed the per-request
+  agreement check; the schema-build refusal stays.
 - [x] 163. fixed in code, not docs: `utils/querysets.py::_seal_or_defect` takes `keep_class` (passed only by
   `apply_type_visibility_sync` / `_async`), so the hook's input is rebuilt as the source's own `QuerySet` class and a
   project method works on every read path; instance attributes set outside the constructor are not carried. Docs:
   spec-045, README; fakeshop `LoanQuerySet.with_note()` live rows; mutations M1-M5 red. Since: `6212bca84` replaced the
-  proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
+  proof and rebuild with a clone of the hook's own queryset, so `keep_class` is gone and every path keeps the class.
 - [x] 333. The KANBAN release-readiness checklist (BoardDoc 11) asked for a local `uv run pytest` passing with 100%
   package coverage, against AGENTS rule 16 (the full suite and the coverage gate run only in GitHub Actions): fixed: the
   bullet requires the full dispatched `django.yml` matrix (`gh workflow run django.yml`: every Python / Django cell,
@@ -685,8 +688,8 @@ sentence. Three changes cover many items and have no sentence of their own:
 - [x] 337. `utils/querysets.py::_prefetch_path_or_defect` refused with "prefetch path is not an exact str" / "prefetch
   to_attr is not an exact str or None" while its `is_str` guard admits a `str` subclass: fixed: the messages say "is not
   a str" / "is not a str or None"; the three pinned tests in `tests/utils/test_querysets.py` move with them (411
-  passed). Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers
-  named here are gone.
+  passed). Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so
+  `_prefetch_path_or_defect` and its messages are gone.
 - [x] 338. BACKLOG.md carried the unused link definition `[card-full-relay-story-node-connection-root-validation]`:
   fixed: the definition is dropped; the LINK DEFINITIONS block has no unused or undefined reference and keeps its ten
   group headers
@@ -705,7 +708,7 @@ sentence. Three changes cover many items and have no sentence of their own:
   it; reachable from a plain consumer `Prefetch` with an annotated queryset.
   `utils/querysets.py::_reconstructed_value` now drops exactly the caches Django's own copy drops; an evaluated
   sidecar answers `evaluated`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
-  queryset, so the helpers named here are gone.
+  queryset, so no expression is rebuilt and `_reconstructed_value` is gone.
 - [x] 301. fixed: `workspace.py`'s lock files could be unlinked by the macOS `$TMPDIR` purge while held, so a later
   command locked a new inode (two holders of a copy or `state.json`, two gates at once). Every lock is now an empty
   directory (`workspace.py::file_lock` through `_lock_directory`, as 143's marker), and an older version's lock file
@@ -755,7 +758,8 @@ sentence. Three changes cover many items and have no sentence of their own:
 - [x] 343. fixed: the visibility seal dropped Django 6.1's `QuerySet._fetch_mode`, so a hook returning
   `.fetch_mode(FETCH_PEERS)` / `FETCH_RAISE` read `FETCH_ONE`. `utils/querysets.py::_seal_or_defect` carries the mode,
   admitting only an exact Django mode (`utils/_queryset_private.py::is_django_fetch_mode`), and
-  `utils/write_transaction.py::base_visible_queryset` carries it to the locked locate; Django 5.2 unchanged.
+  `utils/write_transaction.py::base_visible_queryset` carries it to the locked locate; Django 5.2 unchanged. Since:
+  `6212bca84` made the seal a clone, which carries the fetch mode unchecked; only the locked locate still checks it.
 - [x] 162. A declared `RangeFilter` handed raw bounds to the ORM, so a Decimal "NaN" / "Infinity" bound answered a
   masked `ValidationError`. Each non-None bound is now cleaned with the column's `gte` form field
   (`filters/base.py::_column_form_field`), so a non-finite bound is `FILTER_INVALID`; relation bounds pass through as
@@ -870,7 +874,7 @@ sentence. Three changes cover many items and have no sentence of their own:
   serves one as SQL text (`RawSQL`, `Func` parts, operators, `Meta.db_table`, lookup mapping keys) and seals it to its
   exact text, so the sealed query compiles to the exact-text twin's SQL; pending deferred-filter arguments and a
   combinator's `pk__in` rewrite are rebuilt before baking. Docs: spec-045. Since: `6212bca84` replaced the proof and
-  rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
+  rebuild with a clone of the hook's own queryset, so a member reaches Django as the hook wrote it.
 - [x] 313. fixed: reproduced (a database router whose `db_for_read` / `db_for_write` answers a `TextChoices` / `StrEnum`
   alias was refused with `ConfigurationError` on an `orderBy` read through the sidecar);
   `utils/querysets.py::_snapshot_routing_intent` admits a member and keeps its exact text as the routed alias, a
@@ -879,13 +883,13 @@ sentence. Three changes cover many items and have no sentence of their own:
   source's own `QuerySet` class, so a project method chains after the cascade (it raised `AttributeError`); the walked
   result is restated by `utils/querysets.py::_restated_as_source_class`, sharing the walked query, through
   `_built_queryset`. Docs: README, spec-034, spec-045; live under `FAKESHOP_TEST_LOAN_CASCADE_BEFORE_METHOD`. Since:
-  `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here are
-  gone.
+  `6212bca84` replaced the proof and rebuild with a clone of the hook's own queryset, so the class is kept without
+  `_restated_as_source_class` or `_built_queryset`.
 - [x] 314. Not a defect: only application Python puts a value in `extra(params=)` / `RawSQL` params, and a model
   instance there fails in the driver exactly as in plain Django (an exact `UUID` passes the seal and fails there, as
   before 272); refusing it would break a registered driver adapter. The docstrings and spec-045 say so, pinned by
   `tests/utils/test_querysets.py::test_raw_sql_parameter_model_instance_is_retained_by_reference`. Since: `6212bca84`
-  replaced the proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
+  replaced the proof and rebuild with a clone of the hook's own queryset, so nothing inspects the params.
 - [x] 409. not a defect: a `check_<field>_permission` gate is application Python and no wire input sets its slot; a
   non-callable slot already fails closed through `utils/permissions.py::invoke_permission_method` raising
   `ConfigurationError`, pinned by
@@ -910,7 +914,7 @@ sentence. Three changes cover many items and have no sentence of their own:
   ("previously", "used to", "pre-fix", "the old inventory", "before the accessor scan existed", "new guard") are
   restated the same way, each counterfactual checked by running the test's probe with its guard patched out. Comments
   and docstrings only (code digest unchanged). Since: `6212bca84` replaced the proof and rebuild with a clone of the
-  hook's own queryset, so the helpers named here are gone.
+  hook's own queryset, so the result now keeps its subclass.
 - [x] 424. fixed: a `DjangoModelFormMutation` whose form carries a prefix (class-level, `get_form_kwargs` or
   `get_form`) is bound under it: values are keyed through the form's `add_prefix`, so every value is read and the
   explicit-`null` and required-file checks answer as unprefixed; no consumer mapping is mutated. Pinned by the
@@ -920,7 +924,7 @@ sentence. Three changes cover many items and have no sentence of their own:
   exact text, so the member answers like its plain-`str` twin and a member spelling a reserved, undeclared or
   model-field name is refused with the plain name's message. The library member-key live rows pin it; spec-039 says so.
   The `rest_framework/sets.py` Meta-map key gates stay exact-`str` (dry-0_0_15_3 item 44). Since: `2567a406e` deleted
-  `_hook_mapping`: a hook's mapping is used as returned, with no key check.
+  `_hook_mapping`: a hook's mapping is copied with no key check.
 - [x] 429. fixed: under the async executor a sync resolver returning a lazy `QuerySet` to a list field answers with
   the sync rows and SQL: the `_graphql_core_patches` list-completion arm fetches a Django `QuerySet` through
   `__aiter__` off the loop, and `DjangoOptimizerExtension.resolve` builds a sync root's plan in one `sync_to_async`
@@ -1333,18 +1337,19 @@ sentence. Three changes cover many items and have no sentence of their own:
   (`_is_text_term`, the rule `CombinedExpression.connector` takes): a `TextChoices` / `StrEnum` member seals and is
   rebound as exact `str`, its SQL equal to Django's; a hostile object stays refused. Tests:
   `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
-  queryset, so the helpers named here are gone.
+  queryset, so connectors are not checked, a hostile object's included.
 - [x] 393. A `QuerySet` as a pending deferred-filter value seals on every Django version: reconstruction retains
   Django's own fetch-mode singleton in a `QuerySet`'s `_fetch_mode` slot only (exact class, `is_django_fetch_mode`), so
   a fetch mode bound anywhere else (a `Value` payload) or a project subclass stays refused. The pre-bake proof
   (`_deferred_value_defect`) carries `_DEFERRED_VALUE_FRAME_BUDGET` and a pending value whose expression graph
   exhausts the recursion limit is caught, so a deferred filter nested too deeply is the typed `untrusted` defect, never
   `RecursionError`. Floor rows on Django 5.2. Tests: `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the
-  proof and rebuild with a clone of the hook's own queryset, so the helpers named here are gone.
+  proof and rebuild with a clone of the hook's own queryset, so `_deferred_value_defect`, its frame budget and the
+  seal's fetch-mode check are gone.
 - [x] 394. `utils/querysets.py::_base_table_defect` reads the model's `db_table` once and returns the typed `table`
   defect (its kind) for a non-text value, as the alias side does, instead of raising `TypeError`. Tests:
   `tests/utils/test_querysets.py`. Since: `6212bca84` replaced the proof and rebuild with a clone of the hook's own
-  queryset, so the helpers named here are gone.
+  queryset, so `_base_table_defect` is gone and `db_table` is not checked.
 - [x] 397. Every `scripts/workspace.py` command keeps its own exit code when its reader is gone: `_cli` installs a
   stdout / stderr whose raw writer (`_ReaderGoneTolerant`) drops a write that meets EPIPE / EIO and points the fd at
   `/dev/null` through `_quiet_dead_sink` (the rule `_pump` uses), keeping encoding, line buffering and an unbuffered
@@ -1823,7 +1828,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   `NullableScalarSpecimenFlagForm` (its `payload` now `String`) and the new `NullableScalarSpecimenJsonTextForm`
   mutations; package rows in `tests/forms/test_inputs.py` and `test_resolvers.py`; spec-038, spec-027 citations, README,
   GLOSSARY `DjangoModelFormMutation`. Filed 786 and 787. Since: `b48a71810` replaced how an omitted field is kept: an
-  update disables it, so Django cleans its stored value.
+  update disables it, so Django cleans its stored value. A JSON-text field omitted over a stored object, list or string
+  is now its `invalid` error.
 
 - [x] 784. fixed: a class-level `filter` override on a relation key a flat leaf walks (to-many at any hop count, a
   forward key two or more relations away) runs once as declared, with its own `field_name`, the value its form
@@ -3106,7 +3112,8 @@ sentence. Three changes cover many items and have no sentence of their own:
   `NullableScalarSpecimenJsonForm`), `test_kanban_mutations_api.py` (`setCardFiles`) and
   `test_json_filter_typing_api.py`, plus `tests/forms/test_resolvers.py` and `tests/utils/test_querysets.py`. spec-038,
   spec-027, spec-045, README, GLOSSARY `DjangoModelFormMutation`. Filed 935. Since: `b48a71810` replaced how an omitted
-  field is kept: an update disables it, so Django cleans its stored value.
+  field is kept: an update disables it, so Django cleans its stored value. `6212bca84` removed the seal's value rebuild,
+  `_is_reconstructable_node` included.
 - [x] 787. Not a defect: the premise does not hold. A `DjangoModelFormMutation` whose `ModelForm` declares a `DateField`
   / `DateTimeField` / `TimeField` / `DecimalField` / `UUIDField` / `DurationField` (or a `Decimal`-coercing
   `TypedChoiceField`) over a `JSONField` whose encoder cannot encode the cleaned kind never fails at save: Django's
