@@ -28,6 +28,7 @@ from asgiref.sync import sync_to_async
 from django_strawberry_framework.mutations import resolvers
 from django_strawberry_framework.mutations.fields import _lazy_ref
 from django_strawberry_framework.utils._narrowing import optional_annotation
+from django_strawberry_framework.utils.directives import validated_field_directives
 from django_strawberry_framework.utils.inputs import make_input_namespace
 from django_strawberry_framework.utils.permissions import request_from_info
 
@@ -127,6 +128,9 @@ def current_user(
     one-declaration-per-process conflict rule) and typed through the
     bind-materialized ``CurrentUserAlias`` lazy forward-ref.
     """
+    # Same validate-before-declare ordering as ``login_mutation``: a rejected
+    # directives value leaves no phantom declared surface behind.
+    directives = validated_field_directives("auth field", directives)
     holder_cls = _declare_fixed_auth_surface("current_user", "CurrentUser", permission_classes)
     sync_body = functools.partial(_current_user_resolve_body, holder_cls)
 

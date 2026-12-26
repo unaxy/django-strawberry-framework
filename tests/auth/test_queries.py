@@ -34,6 +34,7 @@ from strawberry import relay
 from django_strawberry_framework import DjangoSchema, DjangoType, finalize_django_types
 from django_strawberry_framework.auth import current_user
 from django_strawberry_framework.auth import queries as auth_queries
+from django_strawberry_framework.auth.mutations import _declared_auth_surface
 from django_strawberry_framework.auth.queries import (
     CURRENT_USER_ALIAS_NAME,
     _current_user_alias_names,
@@ -244,9 +245,16 @@ def test_me_is_null_when_a_channels_adapter_carries_no_user() -> None:
 
 
 def test_current_user_bare_string_directives_raise_configuration_error() -> None:
-    """A bare string ``directives`` value is rejected, never iterated character-wise."""
+    """A bare string ``directives`` value is rejected, never iterated character-wise.
+
+    The rejection records no declaration in its name: the surface is still
+    undeclared afterwards, so a same-process retry is a first declaration.
+    """
     with pytest.raises(ConfigurationError):
         current_user(directives="oops")
+    assert _declared_auth_surface("current_user") is None
+    assert current_user() is not None
+    assert _declared_auth_surface("current_user") is not None
 
 
 @pytest.mark.django_db

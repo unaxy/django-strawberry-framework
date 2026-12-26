@@ -25,7 +25,7 @@ import importlib
 import itertools
 import json
 import threading
-from collections.abc import Callable, Generator, Iterable, MutableMapping
+from collections.abc import Callable, Generator, Iterable, Iterator, MutableMapping
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
@@ -350,12 +350,67 @@ def test_conflicting_permission_classes_second_call_raises() -> None:
         login_mutation(permission_classes=[AllowAll])
 
 
+def test_rejected_register_directives_record_no_declaration() -> None:
+    """``register_mutation`` validates before either ledger appends the rider."""
+    with pytest.raises(ConfigurationError, match="DjangoMutationField directives must be"):
+        register_mutation(permission_classes=[AllowAll], directives="oops")
+    assert _declared_auth_surface("register") is None
+    assert iter_auth_mutations() == ()
+    assert iter_mutations() == ()
+    register_mutation(permission_classes=[_DenyAll])
+
+
+def test_auth_generator_directives_are_consumed_exactly_once() -> None:
+    """Pre-validation materializes a one-shot directives iterable a single time."""
+    seen: list[object] = []
+    tag = object()
+
+    def directives() -> Iterator[object]:
+        seen.append(tag)
+        yield tag
+
+    class OneShotDirectives(list[object]):
+        """A list whose iteration hands out the wrapped generator itself, once."""
+
+        def __init__(self, source: Iterator[object]) -> None:
+            super().__init__()
+            self._source = source
+
+        @override
+        def __iter__(self) -> Iterator[object]:
+            return self._source
+
+    field = login_mutation(directives=OneShotDirectives(directives()))
+    assert seen == [tag]
+    stored = read_attr(field, "directives")
+    assert isinstance(stored, Iterable)
+    assert list(stored) == [tag]
+
+
 # The model-less fixed auth factories, each with the site its refusals open with.
 _MODEL_LESS_AUTH_FACTORIES: dict[str, tuple[Callable[..., object], str]] = {
     "login": (login_mutation, r"login_mutation\(\)"),
     "logout": (logout_mutation, r"logout_mutation\(\)"),
     "current_user": (current_user, r"current_user\(\)"),
 }
+
+
+@pytest.mark.parametrize("surface", list(_MODEL_LESS_AUTH_FACTORIES))
+def test_rejected_directives_record_no_auth_declaration(surface: str) -> None:
+    """A directives rejection records no declaration in its name (validate-before-declare).
+
+    The rejected call never built a field, so a same-process retry with a
+    different permission set is a first declaration, not the
+    one-declaration conflict -- the relay node fields' ledger ordering
+    (``relay.py::DjangoNodeField``) applied to the auth surfaces.
+    """
+    factory = _MODEL_LESS_AUTH_FACTORIES[surface][0]
+    with pytest.raises(ConfigurationError, match="auth field directives must be"):
+        factory(permission_classes=[AllowAll], directives="oops")
+    assert _declared_auth_surface(surface) is None
+    assert iter_auth_mutations() == ()
+    factory(permission_classes=[_DenyAll])
+    assert _declared_auth_surface(surface) is not None
 
 
 @pytest.mark.parametrize("surface", list(_MODEL_LESS_AUTH_FACTORIES))

@@ -79,7 +79,10 @@ from django_strawberry_framework.utils._narrowing import (
     require_class,
     require_instance,
 )
-from django_strawberry_framework.utils.directives import factory_field
+from django_strawberry_framework.utils.directives import (
+    factory_field,
+    validated_field_directives,
+)
 from django_strawberry_framework.utils.errors import (
     FIELD_ERROR_CODE_INVALID,
     field_error,
@@ -965,6 +968,11 @@ def login_mutation(
     defaults to the explicit empty list (allow-any - the documented auth
     inversion of deny-by-default).
     """
+    # Validate directives BEFORE the declaration is recorded: a rejected
+    # construction must not leave a phantom declared surface behind (the
+    # ``relay.py::DjangoNodeField`` ordering). ``_make_auth_field`` re-reads
+    # the materialized tuple, so a generator is consumed exactly once.
+    directives = validated_field_directives("auth field", directives)
     holder_cls = _declare_fixed_auth_surface("login", "Login", permission_classes)
     return _make_auth_field(
         sync_body=functools.partial(_login_resolve_body, holder_cls),
@@ -993,6 +1001,8 @@ def logout_mutation(
     references no user type and the surface-keyed bind never resolves one
     (Decision 8's structural exemption).
     """
+    # Same validate-before-declare ordering as ``login_mutation``.
+    directives = validated_field_directives("auth field", directives)
     holder_cls = _declare_fixed_auth_surface("logout", "Session", permission_classes)
     return _make_auth_field(
         sync_body=functools.partial(_logout_resolve_body, holder_cls),
@@ -1323,6 +1333,11 @@ def register_mutation(
     ``RegisterInput`` / ``RegisterPayload`` names cannot serve two
     permission-specialized classes); presentation kwargs never enter that key.
     """
+    # Validate directives BEFORE either ledger is appended, under
+    # ``DjangoMutationField``'s own label (the gate below re-reads the
+    # materialized tuple): a rejected construction leaves no phantom rider
+    # for ``bind_mutations`` / ``bind_auth_mutations`` to pick up.
+    directives = validated_field_directives("DjangoMutationField", directives)
     rider_cls = _declare_auth_surface(
         "register",
         permission_classes,
