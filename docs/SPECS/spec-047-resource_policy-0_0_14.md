@@ -32,8 +32,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
 - [`DjangoNodesField`][glossary-djangonodesfield] — the `ids:` list the node-refetch
   bound charges.
 - [`Upload` scalar][glossary-upload-scalar],
-  [Request-body cap][glossary-request-body-cap] — the body ceiling that deliberately does
-  **not** measure a multipart body, which is why upload count and bytes are budgeted here.
+  [Request-body cap][glossary-request-body-cap] — the body ceiling that checks
+  only the length a multipart POST declares, so upload count and bytes are budgeted here.
 - [`FilterSet`][glossary-filterset], [`RelatedFilter`][glossary-relatedfilter],
   [`filter_input_type`][glossary-filter_input_type] — the generated `and` / `or` / `in`
   surface the value walker charges.
@@ -130,8 +130,8 @@ are outside that cap and are budgeted here.
 ## Goals
 
 1. **One immutable object** owns every bound, normalized and validated once at schema
-   construction and threaded through the request context — not a scatter of settings reads
-   across resolvers.
+   construction and armed for each operation — not a scatter of settings reads across
+   resolvers.
 2. **Rejection before work.** A request that exceeds a bound is refused before any id is
    decoded, any queryset is built, and any row is fetched. **Uploads are the one bound
    charged post-materialization**, and the goal is narrowed accordingly: Django's upload
@@ -140,7 +140,8 @@ are outside that cap and are budgeted here.
    serializer, validator, or storage backend touches those files — not before the bytes
    were received. Bounding the receipt itself is a transport concern the package
    deliberately does not reach into
-   ([Non-goals](#non-goals), spec-046's body cap).
+   ([Non-goals](#non-goals), spec-046's body cap). The collection bounds and the optional
+   deadline are applied while the operation runs, so this goal does not cover them.
 3. **Fail-closed defaults.** Every bound has a package default; there is no spelling that
    disables one; with no budget armed, a context with no published policy reads back the
    package defaults rather than "unbounded".
@@ -245,8 +246,8 @@ package defaults. Both override sources are *trusted declarations* and may widen
 | `max_value_depth` | `20` | The deepest chain of nested lists / input objects in one value. |
 | `max_membership_items` | `500` | Items in one membership (`in`) list. |
 | `max_node_ids` | `200` | Ids in one Relay node-refetch list. |
-| `max_relation_ids_per_mutation` | `200` | Relation ids in one mutation field. |
-| `max_relation_ids_total` | `1_000` | Relation ids across the whole request. |
+| `max_relation_ids_per_mutation` | `200` | Ids in the relation lists of one mutation field. |
+| `max_relation_ids_total` | `1_000` | Ids in the relation lists of the whole request. |
 | `max_nested_rows` | `200` | Rows in one nested input-object list. |
 | `max_upload_count` | `10` | Files in the request. |
 | `max_upload_file_bytes` | `10 MiB` | Bytes in the largest single file. |
@@ -382,10 +383,10 @@ operation and without passing `narrowed()`; or replace `DST_RESOURCE_DEADLINE` w
 instant and buy itself unlimited wall clock. Neither needs hostile intent: an application
 context key or a middleware reusing a generic string name collides just as effectively. The
 authority is therefore a module-private `ContextVar` (`_active_budget`), which no context write
-can reach, is scoped per task under asyncio and per thread otherwise, and propagates across
-`sync_to_async` / `async_to_sync` so it is armed wherever the package's own bound and deadline
-seams run. It is the same `ContextVar`-over-stash shape `optimizer/_context.py::active_strictness`
-reads, for the same reason: a per-execution answer a context stash cannot be trusted to give.
+can reach, is scoped per task under asyncio and per thread otherwise, and stays armed across
+`sync_to_async` / `async_to_sync`. It is the same `ContextVar`-over-stash shape
+`optimizer/_context.py::active_strictness` reads, for the same reason: a per-execution answer a
+context stash cannot be trusted to give.
 A streamed operation's later frames run in other tasks, so the runner binds the same budget
 again around each of them (`extensions/operation_state.py::OperationState.rebind_on_resume`),
 and takes each binding back when the frame is handed over. A task a resolver starts while the
@@ -398,14 +399,22 @@ the frame runs under the original request's budget.
 **The mirror may narrow, never widen.** A resolver stashing an EARLIER instant under
 `DST_RESOURCE_DEADLINE` is shortening its own request, which it is always entitled to do:
 `resource_policy.py::check_deadline` takes the earliest of the armed deadline and an exact
-built-in number under the key. A later instant, a cleared key, or a value that is not an
-exact built-in number leaves the armed deadline standing. This is the narrowing rule
-`effective_bound` and `narrowed()` already state, applied to the one piece of budget state a
-consumer can write.
+built-in number under the key. A later instant, a cleared key, a deadline the package
+published, or any other value that is not an exact built-in number leaves the armed deadline
+standing. This is the narrowing rule `effective_bound` and `narrowed()` already state, applied
+to the one piece of budget state a consumer can write.
+
+**On a shared context the key is one slot.** Every operation on one WebSocket runs on one
+context, and so does every operation of one batched HTTP request. A deadline another operation
+published there is not a narrowing: the package publishes it as
+`resource_policy.py::_PublishedDeadline`, which `check_deadline` reads only where no budget is
+armed. A number a resolver writes there is read by every operation running on that context, is
+replaced when another one starts, and can come back when one ends.
 
 **A published policy with nothing armed still answers**, which is the path a plain
 `strawberry.Schema` with no extension, whose consumer may publish a policy under the key, takes.
-`DjangoSchema` always installs the extension that arms a budget, so none of its requests take it.
+`DjangoSchema` arms a budget for every operation, so its operations take it only in a thread or
+task their context was not copied to, such as a plain `ThreadPoolExecutor`'s.
 
 **The operation SNAPSHOTS both keys and puts them back; it does not clear them.**
 `resource_policy.py::resource_budget` brackets each operation: its scope records what each
@@ -413,9 +422,10 @@ key held before the stash — distinguishing a key that was ABSENT from one expl
 as `None`, through the public `utils/context.py` `MISSING` sentinel — and the scope's ending
 (`resource_policy.py::_BudgetScope.end`) restores that on the way out, on the exception path
 as well as the normal one. A nested schema execution inside an outer operation therefore
-hands the outer operation back its own row cap and its own deadline. Clearing instead would
-leave the outer request running with no deadline for the rest of its work, which is a
-fail-open on the one bound that is allowed to be absent. When a later extension's setup
+leaves the outer operation's keys as they were; the outer row cap and deadline come back with
+the armed binding, which the same ending resets first. Clearing the keys instead would
+lose an earlier deadline a resolver of the outer operation had written, and whatever the
+consumer of a plain `strawberry.Schema` had published. When a later extension's setup
 fails after the resource extension entered, its hook stays suspended at the yield and no
 teardown resumes it; the runner ends the budget through the operation state's close
 (`extensions/resource_policy.py::_ResourcePolicyState.close`), so neither the armed binding
@@ -473,8 +483,8 @@ These consequences are contractual and are documented rather than hidden:
   `AttributeError` / `KeyError` out of graphql-core. Both HTTP views
   type-check the query before the extension runs; the WebSocket path performs no such check,
   so the decline is this scan's own contract rather than a transport's favor.
-- **A name is measured on its token, because no later pass sees it.** A name is never a
-  value, so the value walk cannot charge it, and validation copies it into the message of
+- **A name is measured on its token, because an enum literal is the only name a later pass
+  measures.** The value walk charges that one, and validation copies a name into the message of
   every error it reports about it: an undefined variable inside a fragment is reported once
   for every operation that spreads the fragment, up to graphql-core's hundred-error stop.
   An unmeasured name therefore multiplies into the response, bounded only by the request
@@ -497,9 +507,9 @@ before anything validates it.
 - **Fragments expand at every spread site**, with a fragment map built once and the spread
   path carried on the stack. Spreading one fragment ten times therefore costs ten times —
   the evasion of "move the selection set into a fragment" is closed by construction. The
-  spread path also makes a cyclic fragment set terminate, which matters because validation
-  normally rejects cycles but a schema that disabled validation would hand one straight to
-  this walk. Only the selected operation's walk expands, and every spread and inline fragment
+  spread path also makes a cyclic fragment set terminate, which matters because validation,
+  which rejects cycles, runs only after this walk, so any request can hand it one. Only the
+  selected operation's walk expands, and every spread and inline fragment
   it enters is charged against `max_selections` on a count of its own, so a document's field
   count is unchanged. A fragment that selects no field still costs a step at every spread: a
   chain of fragments that each spread the next twice would otherwise take `2 ** depth` steps
@@ -623,9 +633,9 @@ value arriving through a variable has none: the document `query($p: JSON!) { blo
 $p) }` is two brackets deep however deep `$p` is.
 [`max_value_depth`][glossary-max_value_depth] (default `20`) is
 charged from the nesting depth each stack entry carries, every list or input object counting
-as a level whether or not it holds anything, so a 10,000-deep
-list-of-list-of-… payload is bounded even though every level is one node wide and the node
-total stays small.
+as a level whether or not it holds anything, so a list-of-list-of-… payload hundreds of
+levels deep is bounded even though every level is one node wide and the node total stays
+small.
 
 **Introspection is charged like any other document shape.** `__schema`, `__type` and
 `__typename` resolve to graphql-core's own `SchemaMetaFieldDef` / `TypeMetaFieldDef` /
@@ -667,16 +677,17 @@ single body that performs the deadline check and then resolves the tighter of `m
 and the field's own declaration; every function on the seam reaches it and none computes a
 limit of its own, so they cannot drift onto different bounds. The async color exists because
 an async-only iterable cannot be sliced or consumed synchronously — it bounds the iteration itself and
-closes the iterator afterwards — not because it enforces something different. A synchronous
+closes an iterator it stops early — not because it enforces something different. A synchronous
 iterable handed to the async color falls back to the sync one.
 
 **`max_list_rows` is a coordinate-and-result ceiling, not a promise about rows evaluated.**
 The exported pair carries no client window — `bounded_rows(result, info, declared=None, *,
-trusted=False)` and its async twin take nothing a caller could widen the bound with, so a
-direct importer gets the advertised ceiling unconditionally. The coordinate-bearing seam is
-package-private: `resource_policy.py::_windowed_rows` and
-`resource_policy.py::_windowed_rows_async` accept the `offset` / `requested_limit` pair a
-`DjangoListField` request carries, and `list_field.py` calls them directly. The exported pair
+trusted=False)` and its async twin take no client coordinate, so only a `trusted=True`
+declaration widens what a direct importer gets. The coordinate-bearing seam is
+package-private: `resource_policy.py::_windowed_rows` accepts the `offset` / `requested_limit`
+pair a `DjangoListField` request carries, `resource_policy.py::_windowed_rows_async` the
+`requested_limit` alone (a positive `offset` needs a queryset, which takes the sync seam), and
+`list_field.py` calls both directly. The exported pair
 delegates to them with no window, and `resource_policy.py::_raw_list_bound` is still the one
 place any of the four derives a limit — so the private seam is the body the two exported names
 run, not a second bound beside them. The ceiling bounds both the skip that seam will honor and
@@ -815,8 +826,8 @@ Two accounting rules are contractual:
 
 ### Decision 9 — The execution deadline is cooperative, and says so
 
-`execution_deadline_seconds` defaults to `None`. When set, the extension stamps a monotonic
-deadline on the request context and every seam that is about to hand work to the database
+`execution_deadline_seconds` defaults to `None`. When set, the extension arms a monotonic
+deadline for the operation and every seam that is about to hand work to the database
 calls `resource_policy.py::check_deadline` first. The seams are enumerated rather than left
 to "the collection resolvers", because a seam that reaches the database without checking the
 deadline is a seam the deadline does not cover:
@@ -879,14 +890,14 @@ both are public for that purpose.
 **The deadline read guards the answer.** `resource_policy.py::check_deadline` reads the
 armed deadline, narrowed by the published mirror only where that mirror is an earlier exact
 built-in number ([Decision 2](#decision-2--armed-for-the-operation-published-on-the-request-context));
-with nothing armed, the mirror answers alone. A mirror value that is absent, cleared,
-`bool` or not an exact built-in number is not a deadline and leaves the request running.
+with nothing armed, the mirror answers alone, whether the package published it or a consumer
+wrote an exact built-in number. Any other value is not a deadline and leaves the request running.
 
 **The rejection reports the CONFIGURED budget, never the clock.** `limit` is the policy's
-own `execution_deadline_seconds` and `charged` is one second past it. The monotonic deadline
-and the measured overrun are process-internal timings a client can neither verify nor act
-on, and a wire field named `limit` carrying a monotonic timestamp is worse than useless — it
-reads as a bound the deployment never configured.
+own `execution_deadline_seconds`, rounded up, and `charged` is one second past it. The
+monotonic deadline and the measured overrun are process-internal timings a client can neither
+verify nor act on, and a wire field named `limit` carrying a monotonic timestamp is worse than
+useless — it reads as a bound the deployment never configured.
 
 It is **not** a preemptive timeout and does not claim to be one. Nothing in-process can
 interrupt a query already accepted by a database driver; a statement timeout is the
@@ -986,7 +997,8 @@ the chain it builds: a fresh `DjangoErrorPolicyExtension` first, the consumer's
 resolved extensions, a fresh `DjangoResourcePolicyExtension` reading the schema's own
 policy, and the operation's executor-mode marker. The extension is fresh per operation because
 a shared instance would share one set of charge counters across concurrent requests, and it is
-last so it sets up last, with its budget armed around every consumer hook.
+last so it sets up last, with its budget armed around every consumer parse, validation and
+execution hook.
 
 An extension entry configures the enforcement roles in one spelling only:
 
@@ -1106,16 +1118,18 @@ a value nested deeper than a document may be is not a shape any legitimate clien
 deadline rejection reports `limit = ceil(configured seconds)` and `charged = limit + 1`, reusing
 the "exceeded a budget integers cannot express" spelling already used for an unmeasurable upload
 rather than putting a monotonic clock reading on the wire; the one branch where `configured is
-None` — a hand-written `dst_resource_deadline` context key with no policy behind it — reports
-`limit = 0` and the word `unknown`, and still rejects, fail-closed. `_is_connection_type` requires
+None` — a hand-written `dst_resource_deadline` context key with no configured deadline behind
+it — reports `limit = 0` and the word `unknown`, and still rejects, fail-closed.
+`_is_connection_type` requires
 `node` **and** `cursor` on the edge type, because Strawberry's `ListConnection` edge carries both
 and requiring both is what keeps the collection-cost exemption from being claimable by shape
 accident.
 
-**The live deadline rows drive the clock, not a sleep.** They set
+**The live seam rows start past their deadline; they do not sleep.** They set
 `execution_deadline_seconds` to `0.000_001`
 (`examples/fakeshop/test_query/test_resource_policy_api.py::DEADLINE_SECONDS`), so the deadline has
-always passed by the time a resolver runs and the rows are deterministic. A sleep would make them
+always passed by the time a resolver runs and the rows are deterministic. The batched and thread
+rows need time to pass inside a request, so the test holds the clock. A sleep would make them
 timing-dependent on CI, and the cooperative contract in
 [Decision 9](#decision-9--the-execution-deadline-is-cooperative-and-says-so) is about *where* the
 check runs rather than about how long anything takes.
@@ -1200,8 +1214,8 @@ check runs rather than about how long anything takes.
   ignored while a budget is armed, and type-checked by `policy_from_info` on the fallback
   path where nothing is.
 - **A hostile or colliding write to either published key** cannot widen the request: the
-  policy key is not consulted at all while a budget is armed, and the deadline key is
-  consulted only when it names an EARLIER instant than the one the operation started with.
+  policy key is not consulted at all while a budget is armed, and the deadline key decides
+  only when a resolver wrote an EARLIER instant there than the one the operation started with.
 - **An assignment to `schema.resource_policy` or `schema.error_policy`** raises
   `AttributeError`: both are read-only, and every policy is a frozen dataclass.
 - **A resource extension supplied in `DjangoSchema(extensions=...)` as the exact class or an
@@ -1280,9 +1294,9 @@ check runs rather than about how long anything takes.
 ## Test plan
 
 The live tier (`examples/fakeshop/test_query/test_resource_policy_api.py`) drives mounts of
-the package view over probe schemas that each narrow ONE family of bounds and leave every
-other bound at its default — so a row that rejects can only have rejected on the bound it is
-about.
+the package views over probe schemas that each set the bounds their rows are about and leave
+every other bound at its default. One schema with every bound tightened would let a token bound
+silently absorb a row written about node ids.
 
 - **Document text**: under / over the token bound with the exact charge; over the depth
   bound; a name at the name bound reaching validation, which reports it once per operation
@@ -1342,7 +1356,12 @@ about.
   in; the async transport rejects all three, and an unarmed twin still logs in. Strawberry's
   own single and list `relay.node()` fields, with no package refetch field in front, reject
   with zero queries on the sync transport and reject on the async one; an unarmed sync twin
-  answers the row.
+  answers the row. Three operations of one batched request share a context and each keep their
+  own deadline
+  (`examples/fakeshop/test_query/test_resource_policy_api.py::test_batched_operations_each_keep_their_own_deadline`),
+  and rows read in a thread the operation's context was not copied to are refused at the
+  published deadline
+  (`examples/fakeshop/test_query/test_resource_policy_api.py::test_a_deadline_stops_work_in_a_thread_without_the_operation_context`).
 - **Uploads**: a multipart request rejected by the policy, with the row stating why the
   transport body cap cannot be what rejected it.
 - **Collections**: a raw root list stopping at the maximum; the list sibling bounded so it
@@ -1358,9 +1377,9 @@ about.
   refusing every delete the same way, serves a query under the optimizer, and its armed budget
   still rejects a document over the token bound.
 
-The package tier (`tests/test_resource_policy.py`) covers what a
-request cannot express: per-bound validation including the `bool` trap and the deadline's
-separate finite-positive domain; the precedence ladder and the settings-shape rejections;
+The package tier (`tests/test_resource_policy.py`) covers the mechanics directly, whether or
+not a request can express them: per-bound validation including the `bool` trap and the
+deadline's separate finite-positive domain; the precedence ladder and the settings-shape rejections;
 the narrowing rule including the deadline's asymmetry; context threading across object /
 dict / frozen shapes, the fail-closed miss, and the snapshot round trip that hands an outer
 operation its keys back — pinned on the normal path by the live sync and async rows of
@@ -1373,7 +1392,9 @@ the nested twin hands the outer budget back
 `examples/fakeshop/test_query/test_resource_policy_api.py::test_a_nested_setup_failure_hands_the_outer_budget_back`); the
 cooperative deadline armed, unarmed, and passed — the passed row asserting the CONFIGURED
 seconds in `limit` and in the message, with a hand-written-key row for the
-no-policy-behind-it case;
+no-policy-behind-it case; three operations overlapping on one socket, over both WebSocket
+protocols, each held to its own deadline
+(`tests/test_routers.py::test_overlapping_operations_on_one_socket_each_keep_their_own_deadline`);
 `bounded_rows` on a non-subscriptable iterable and under a trusted widening; the exported pair
 refusing `offset` and `requested_limit` in both colors
 (`tests/test_resource_policy.py::test_the_exported_raw_list_bound_takes_no_client_window`,
@@ -1381,9 +1402,9 @@ refusing `offset` and `requested_limit` in both colors
 `bounded_rows_async` pinned separately on its own shapes — the iterator closed after the
 effective prefix, and a cleanup failure raised over the source error; the
 package-private `_windowed_rows` / `_windowed_rows_async` on the window only they receive — a
-zero window that never advances the source, and offset arithmetic; the trusted flag admitted
-only as an exact `bool` and widening only on the literal `True`; the pre-parse scan on an
-absent document, on
+zero window that never advances the source, and offset arithmetic on the sync one; the trusted
+flag admitted only as an exact `bool` and widening only on the literal `True`; the pre-parse
+scan on an absent document, on
 a non-`str` query it declines rather than lexes, and across the three structural delimiter
 families, whose opening and closing token sets are pinned member by member and disjoint; the pickle round trip proving
 `bound` / `limit` / `charged` / `detail` all survive; and the walker's degenerate inputs

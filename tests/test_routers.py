@@ -186,13 +186,19 @@ from typing_extensions import override
 
 import django_strawberry_framework
 import django_strawberry_framework.consumers as consumers_module
+import django_strawberry_framework.resource_policy as resource_policy_module
 import django_strawberry_framework.routers as routers_module
-from django_strawberry_framework import DjangoSchema, finalize_django_types
+from django_strawberry_framework import (
+    DjangoSchema,
+    finalize_django_types,
+    strawberry_config,
+)
 from django_strawberry_framework.auth import logout_mutation
 from django_strawberry_framework.auth.sessions import _SCOPE_LOCK_KEY
 from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.resource_policy import bounded_rows
 from django_strawberry_framework.utils import sessions as session_store_module
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
@@ -7960,3 +7966,106 @@ async def test_a_process_level_exception_bypasses_the_guard(
     with pytest.raises(type(bypass)):
         await handler.handle()
     assert transport.closes == [], "a process-level escape must not be refused"
+
+
+# ---------------------------------------------------------------------------
+# One connection context, overlapping operations
+# ---------------------------------------------------------------------------
+
+
+async def _held_rows(info: strawberry.Info, channel: str) -> list[int]:
+    """Wait for the test body, then bound two rows, which reads the deadline."""
+    controller = _CONTROLLERS[channel]
+    controller.started.set()
+    await controller.gates[0].wait()
+    return list(bounded_rows([1, 2], info))
+
+
+@strawberry.type
+class _HeldRowsQuery:
+    """A query whose rows are held until the test body releases them."""
+
+    @strawberry.field
+    async def held_rows(self, info: strawberry.Info, channel: str) -> list[int]:
+        return await _held_rows(info, channel)
+
+
+@strawberry.type
+class _HeldRowsSubscription:
+    """The same rows as a subscription's one event, for the protocol that runs no query."""
+
+    @strawberry.subscription
+    async def held_rows(
+        self,
+        info: strawberry.Info,
+        channel: str,
+    ) -> AsyncGenerator[list[int], None]:
+        yield await _held_rows(info, channel)
+
+
+async def _start_held_rows(
+    communicator: WebsocketCommunicator,
+    operation: str,
+    channel: str,
+) -> None:
+    """Start one held ``operation`` and wait until its resolver is running."""
+    started = _controller(channel).started
+    document = f'{operation} {{ heldRows(channel: "{channel}") }}'
+    await _send_operation(communicator, document, op_id=channel)
+    await _reached(started, f"{channel} never started")
+
+
+async def _finish_held_rows(communicator: WebsocketCommunicator, channel: str) -> object:
+    """Release one held operation; return its payload once the socket completed it."""
+    _CONTROLLERS[channel].release(0)
+    frame = await _receive_json(communicator)
+    completion = await _receive_json(communicator)
+    assert completion == {"type": "complete", "id": channel}, completion
+    return frame["payload"]
+
+
+@pytest.mark.parametrize(
+    ("subprotocol", "operation"),
+    [
+        pytest.param(_TRANSPORT_WS, "query", id=_TRANSPORT_WS),
+        pytest.param(_LEGACY_WS, "subscription", id=_LEGACY_WS),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+async def test_overlapping_operations_on_one_socket_each_keep_their_own_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    subprotocol: str,
+    operation: str,
+) -> None:
+    """An operation is not refused at the deadline of a sibling that already ended.
+
+    Every operation on a socket shares one context. The second operation puts the
+    first one's deadline back on it when it ends, while the third still runs.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount, so this runs on the router.
+    Live sibling: ``test_batched_operations_each_keep_their_own_deadline``.
+    """
+    clock = [0.0]
+    monkeypatch.setattr(
+        resource_policy_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0]),
+    )
+    schema = DjangoSchema(
+        query=_HeldRowsQuery,
+        subscription=_HeldRowsSubscription,
+        config=strawberry_config(),
+        resource_policy={"execution_deadline_seconds": 10},
+    )
+    async with _open_ws(_router(schema), subprotocol=subprotocol) as communicator:
+        await _start_held_rows(communicator, operation, "first")
+        clock[0] = 5.0
+        await _start_held_rows(communicator, operation, "second")
+        clock[0] = 6.0
+        await _start_held_rows(communicator, operation, "third")
+        first = await _finish_held_rows(communicator, "first")
+        second = await _finish_held_rows(communicator, "second")
+        clock[0] = 12.0
+        third = await _finish_held_rows(communicator, "third")
+    answered = {"data": {"heldRows": [1, 2]}}
+    assert [first, second, third] == [answered, answered, answered]

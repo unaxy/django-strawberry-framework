@@ -2,15 +2,13 @@
 
 Every bound in ``ResourcePolicy`` is a promise about what a real request over the
 wire can spend, so the boundaries are pinned where a real request can reach them:
-against mounts of the package's own Django GraphQL view, over
-``django.test.Client``, with the rejection read out of the JSON envelope.
+against mounts of the package's own Django GraphQL views, over Django's test
+clients, with the rejection read out of the JSON envelope.
 
-The scaffolding is one cached schema factory. Each mount narrows ONE family of
-bounds and leaves every other bound at its package default, so a row that
-rejects can only have rejected on the bound it is about - a single
-tightened-everything schema would let a token bound silently absorb a row
-written about node ids. The factory is cached per policy so a worker builds each
-probe schema once.
+The scaffolding is cached schema factories, so a worker builds each probe schema
+once. A mount narrows the bounds its rows are about and leaves every other bound
+at its package default - a single tightened-everything schema would let a token
+bound silently absorb a row written about node ids.
 
 Row groups, in the order a request meets them:
 
@@ -49,8 +47,8 @@ Row groups, in the order a request meets them:
 - the collection bounds the fields enforce (raw-list rows, connection page size,
   and the list sibling that cannot bypass the connection cap), together with
   what a bounded many-side relation COSTS when its rows arrive already fetched:
-  the fakeshop ``Loan`` model's override-free ``LoanQuerySet.as_manager()`` declaration
-  is rebuilt at that seam and, under a prefetching plan, must answer its payload
+  the fakeshop ``Loan`` model's override-free ``LoanQuerySet.as_manager()``
+  declaration, under a prefetching plan, must answer its payload
   in the absolute two-query budget (one parent query plus one prefetch), and a
   manager routing it through ``using(<TextChoices / StrEnum member>)`` is served
   on the resolver and the prefetch-cache seams alike;
@@ -59,7 +57,9 @@ Row groups, in the order a request meets them:
   sync and async), with an optimizer-mounted twin proving the single-valued check
   sits at the resolver head rather than on the lazy-load path alone, and the
   session-auth fields (``login``, ``logout``, ``me``) and Strawberry's own
-  ``relay.node()`` fields on both transports;
+  ``relay.node()`` fields on both transports, then the operations of one batched
+  request, each held to its own deadline, and rows read in a thread the
+  operation's context was not copied to;
 - the ``max_list_rows`` an extension ENTRY declared,
   which the schema reads once and bounds the request with while the entry itself
   never reaches the chain, alongside the boundary the value budget sits on -
@@ -77,7 +77,7 @@ Row groups, in the order a request meets them:
 - the cross-cutting proofs: zero ORM work after a rejection, and one typed error
   code shared by the sync and async transports.
 
-``tests/test_resource_policy.py`` holds what a live request cannot reach:
+``tests/test_resource_policy.py`` calls the mechanics directly:
 policy construction and validation, the settings/constructor precedence
 ladder, the narrowing rule, and the walker's degenerate inputs.
 """
@@ -92,6 +92,7 @@ import pathlib
 import threading
 import warnings
 from collections.abc import Callable, Coroutine, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from functools import _lru_cache_wrapper, cache, partial, wraps
 from typing import TYPE_CHECKING, ClassVar, NewType, TypeAlias
 
@@ -125,6 +126,7 @@ from graphql_client import (
     json_at,
     json_int,
     json_list,
+    json_loads,
     json_object,
     json_str,
     response_json,
@@ -143,6 +145,7 @@ from strawberry.schema.name_converter import HasGraphQLName, NameConverter
 from strawberry.types.scalar import ScalarDefinition
 from typing_extensions import override
 
+import django_strawberry_framework.resource_policy as resource_policy_module
 from django_strawberry_framework import (
     DEFAULT_RESOURCE_POLICY,
     RESOURCE_LIMIT_ERROR_CODE,
@@ -155,6 +158,7 @@ from django_strawberry_framework.extensions.resource_policy import (
     DjangoResourcePolicyExtension,
 )
 from django_strawberry_framework.resource_policy import (
+    DST_RESOURCE_DEADLINE,
     MAX_RESOURCE_BOUND,
     ResourcePolicy,
     armed_resource_policy,
@@ -163,7 +167,8 @@ from django_strawberry_framework.resource_policy import (
 )
 from django_strawberry_framework.testing import AsyncTestClient, Response, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
+from django_strawberry_framework.utils.context import get_context_value
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of, object_result
 from django_strawberry_framework.views import DjangoGraphQLView
 
@@ -493,6 +498,89 @@ def _native_node_async_view(
     return async_schema_view(lambda: _native_node_schema(products_schema.CategoryType, deadline))
 
 
+#: The deadline of the mounts whose clock a test holds, in the seconds that clock counts.
+HELD_DEADLINE_SECONDS = 10
+
+
+class _HeldClock:
+    """A clock only the resolvers below move, and the points batched operations wait for."""
+
+    now: ClassVar[float] = 0.0
+    points: ClassVar[dict[str, asyncio.Event]] = {}
+
+    @classmethod
+    def monotonic(cls) -> float:
+        """Return the held time, in place of ``time.monotonic``."""
+        return cls.now
+
+    @classmethod
+    def point(cls, name: str) -> asyncio.Event:
+        """Return the event ``name`` is reached by, the same one for everyone who asks."""
+        return cls.points.setdefault(name, asyncio.Event())
+
+
+class _OperationEnd(SchemaExtension):
+    """Mark the point an operation ends at, once the package has ended its budget.
+
+    A consumer entry is ahead of the package's own, so its teardown runs after it.
+    """
+
+    @override
+    def on_operation(self) -> Iterator[None]:
+        yield
+        _HeldClock.point(f"{self.execution_context.operation_name} ended").set()
+
+
+@strawberry.type
+class _HeldRead:
+    """The deadline an operation was published, and the rows it read."""
+
+    deadline: float
+    rows: list[int]
+
+
+@strawberry.type
+class _HeldClockQuery:
+    """Bounded lists read at a time the request names."""
+
+    @strawberry.field
+    async def held_rows(
+        self,
+        info: strawberry.Info[object, object],
+        name: str,
+        starts_at: float,
+        after: str,
+        reads_at: float,
+    ) -> _HeldRead:
+        """Set the clock to ``starts_at``, wait for ``after``, then read rows at ``reads_at``."""
+        published = get_context_value(info.context, DST_RESOURCE_DEADLINE)
+        _HeldClock.now = starts_at
+        _HeldClock.point(f"{name} started").set()
+        await asyncio.wait_for(_HeldClock.point(after).wait(), timeout=10)
+        _HeldClock.now = reads_at
+        return _HeldRead(
+            deadline=require_instance(published, float),
+            rows=list(bounded_rows([1, 2], info)),
+        )
+
+    @strawberry.field
+    def pooled_rows(self, info: strawberry.Info, reads_at: float) -> list[int]:
+        """Read rows at ``reads_at`` in a plain thread pool, which copies no context."""
+        _HeldClock.now = reads_at
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(lambda: list(bounded_rows([1, 2], info))).result()
+
+
+@cache
+def _held_clock_schema() -> DjangoSchema:
+    return DjangoSchema(
+        query=_HeldClockQuery,
+        config=strawberry_config(batching_config={"max_operations": 3}),
+        resource_policy={"execution_deadline_seconds": HELD_DEADLINE_SECONDS},
+        extensions=[_OperationEnd],
+    )
+
+
 #: The bound the carry mounts narrow to. Wide enough that no row in this group is
 #: truncated: the subject is what the relation COSTS, so a ceiling clipping it
 #: would make every payload comparison agree for the wrong reason.
@@ -539,7 +627,7 @@ def _carry_relation_schema(patron_type: type) -> DjangoSchema:
 
 #: Mount the public project-manager relation over the synchronous view.
 _carry_relation_view = schema_view(lambda: _carry_relation_schema(library_schema.PatronType))
-#: The async twin, so the rebuilt relation is proven on a real event loop too.
+#: The async twin, so the relation is proven on a real event loop too.
 _carry_relation_async_view = async_schema_view(
     lambda: _carry_relation_schema(library_schema.PatronType),
 )
@@ -1255,6 +1343,8 @@ urlpatterns = [
     path("rp-deadline-native-node/", _native_node_view(DEADLINE_SECONDS)),
     path("rp-deadline-native-node-unarmed/", _native_node_view(None)),
     path("rp-deadline-native-node-async/", _native_node_async_view(DEADLINE_SECONDS)),
+    path("rp-deadline-held/", schema_view(_held_clock_schema)),
+    path("rp-deadline-held-async/", async_schema_view(_held_clock_schema)),
     path("rp-values-async/", _probe_async_view(**_VALUE_BOUNDS)),
     path("rp-hostile-relation/", _hostile_relation_view),
     path("rp-hostile-relation-async/", _hostile_relation_async_view),
@@ -2588,9 +2678,9 @@ def test_a_single_relation_inside_a_generated_mutation_input_stays_single() -> N
 def test_a_deeply_nested_variable_value_is_bounded_by_value_depth() -> None:
     """The bound the pre-parse depth scan structurally cannot supply.
 
-    ``max_depth`` counts brackets in the document TEXT; this document has three
-    of them however deep its variable is. Without a value-depth bound a
-    10,000-deep payload passes every document bound and every total, because
+    ``max_depth`` counts brackets in the document TEXT; this document nests two
+    deep however deep its variable is. Without a value-depth bound a payload
+    hundreds of levels deep passes every document bound and every total, because
     each level is one node wide.
     """
     payload = {"and": [{"and": [{"name": {"exact": "x"}}]}]}
@@ -2647,8 +2737,8 @@ def test_an_inline_string_argument_is_bounded_by_scalar_bytes() -> None:
 
 
 @pytest.mark.django_db
-def test_total_input_nodes_are_bounded_across_several_arguments() -> None:
-    """Several individually-legal arguments can still exhaust the request's node budget."""
+def test_total_input_nodes_are_bounded_across_one_filter() -> None:
+    """A filter whose every container is within its width can still exhaust the node budget."""
     branches = ", ".join(
         '{ name: { exact: "x" }, id: { exact: "1" } }' for _ in range(MAX_CONTAINER_WIDTH)
     )
@@ -3283,7 +3373,7 @@ def test_a_repeated_input_field_name_within_budget_reaches_validation(query: str
 
 
 # ---------------------------------------------------------------------------
-# Uploads: the bytes the transport body cap deliberately never measures
+# Uploads: the received bytes the transport body cap does not count
 # ---------------------------------------------------------------------------
 
 
@@ -3325,10 +3415,10 @@ def test_an_oversized_upload_is_rejected_by_the_policy_not_by_the_body_cap(
     bound: str,
     charged: int,
 ) -> None:
-    """The multipart body is never materialized by the transport cap, so this is the bound.
+    """An upload whose declared length the body cap admits is bounded by the policy.
 
-    ``MAX_REQUEST_BODY_BYTES`` deliberately does not measure a multipart body -
-    reading it would defeat Django's streaming upload handlers - which is exactly
+    ``MAX_REQUEST_BODY_BYTES`` checks only the length a multipart POST declares -
+    reading the body would defeat Django's streaming upload handlers - which is
     why per-file and aggregate upload bytes are the resource policy's job.
     """
     res = TestClient().query(
@@ -3718,8 +3808,9 @@ def _deadline_rejection(payload: JSONObject) -> JSONObject:
 
     Separate from ``_rejection`` because a deadline fires from inside a resolver
     rather than before execution, so the envelope is graphql-core's own
-    resolver-error shape: the typed error rides in ``errors`` and ``data`` is
-    nulled by the non-null field it propagated through.
+    resolver-error shape: the typed error rides in ``errors`` and nulls its own
+    field where that is nullable, else the nearest nullable one above it, up to
+    ``data`` itself.
     """
     errors = json_list(payload, "errors")
     assert len(errors) == 1, errors
@@ -4373,6 +4464,74 @@ def test_an_unarmed_deadline_never_rejects() -> None:
     assert len(statements) == 1, statements
 
 
+@pytest.fixture
+def _held_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the deadline read ``_HeldClock``, at zero and with no point reached."""
+    monkeypatch.setattr(_HeldClock, "now", 0.0)
+    monkeypatch.setattr(_HeldClock, "points", {})
+    monkeypatch.setattr(resource_policy_module, "time", _HeldClock)
+
+
+def _held_operation(
+    name: str,
+    *,
+    starts_at: int,
+    after: str,
+    reads_at: int,
+) -> JSONObject:
+    """One operation of a batch, reading ``heldRows`` with these arguments."""
+    arguments = f'name: "{name}", startsAt: {starts_at}, after: "{after}", readsAt: {reads_at}'
+    return {"query": f"query {name} {{ heldRows({arguments}) {{ deadline rows }} }}"}
+
+
+@pytest.mark.usefixtures("_held_clock")
+async def test_batched_operations_each_keep_their_own_deadline() -> None:
+    """A batched operation is not refused at the deadline of a sibling that already ended.
+
+    The operations of one batched request run together on one context. ``Second`` puts
+    ``First``'s deadline back on it when it ends, and ``Third`` then reads its rows at
+    12, past that deadline and inside its own.
+    """
+    batch = [
+        _held_operation("First", starts_at=5, after="Third started", reads_at=6),
+        _held_operation("Second", starts_at=6, after="First ended", reads_at=6),
+        _held_operation("Third", starts_at=6, after="Second ended", reads_at=12),
+    ]
+    # raw-envelope exemption: a batched JSON array body, where the client builds one operation.
+    response = await AsyncClient().post(
+        "/rp-deadline-held-async/",
+        data=json.dumps(batch),
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.content
+    assert json_loads(response.content) == [
+        {"data": {"heldRows": {"deadline": 10, "rows": [1, 2]}}},
+        {"data": {"heldRows": {"deadline": 15, "rows": [1, 2]}}},
+        {"data": {"heldRows": {"deadline": 16, "rows": [1, 2]}}},
+    ]
+
+
+@pytest.mark.usefixtures("_held_clock")
+def test_a_pool_thread_inside_the_deadline_reads_its_rows() -> None:
+    """The control: the same thread answers its rows while the deadline has not passed."""
+    payload = _post("/rp-deadline-held/", "{ pooledRows(readsAt: 9) }")
+    assert payload == {"data": {"pooledRows": [1, 2]}}
+
+
+@pytest.mark.usefixtures("_held_clock")
+def test_a_deadline_stops_work_in_a_thread_without_the_operation_context() -> None:
+    """Where no budget is armed, the deadline the request published still refuses the rows.
+
+    A plain ``ThreadPoolExecutor`` does not copy the operation's context into its
+    thread, so the request context is all the row bound can read there.
+    """
+    payload = _post("/rp-deadline-held/", "{ pooledRows(readsAt: 11) }")
+    extensions = _deadline_rejection(payload)
+    assert extensions["limit"] == HELD_DEADLINE_SECONDS
+    assert _error_paths(payload) == [["pooledRows"]]
+    assert payload["data"] is None
+
+
 # ---------------------------------------------------------------------------
 # Enforcement authority: what a resolver reaches through ``info.schema``
 # ---------------------------------------------------------------------------
@@ -4441,7 +4600,7 @@ def test_a_scalar_argument_is_bounded_by_the_shape_the_request_carried(source: s
 def test_a_scalar_argument_within_the_bound_reaches_its_parser(source: str) -> None:
     """The control, and the other half of the boundary: an admitted argument converts.
 
-    One member under the bound the same request runs, and the parser sees the
+    One member fewer, at the bound, the same request runs, and the parser sees the
     raw container the budget already charged - which is what makes the empty
     parse log in the rejecting row mean refused-before-conversion rather than
     never-wired-up.
@@ -4816,7 +4975,7 @@ def test_a_project_queryset_class_relation_costs_two_prefetch_queries(patrons: i
 
 @pytest.mark.django_db(transaction=True)
 def test_a_project_queryset_class_relation_answers_the_same_rows_when_awaited() -> None:
-    """Sync/async parity for the rebuilt relation source.
+    """Sync/async parity for a relation over a project queryset class.
 
     Rows rather than a query count: ``CaptureQueriesContext`` binds to the
     calling thread's connection while the async branch runs its ORM work in
@@ -4873,10 +5032,9 @@ def test_a_project_manager_routing_through_an_enum_member_alias_is_served(
 ) -> None:
     """A ``LoanQuerySet`` manager routed with ``using(<member>)`` reaches the raw-list bound.
 
-    Django stores the member as the queryset's alias and routes it as its text, so
-    the rebuild of the project queryset class reads the alias as that text: the
-    resolver's own source and the prefetch cache's entry both answer every
-    patron's loans up to the mount's bound.
+    Django stores the member as the queryset's alias and routes it as its text, and
+    the bound slices that queryset as it is: the resolver's own source and the
+    prefetch cache's entry both answer every patron's loans up to the mount's bound.
     """
     _seed_carry_relation(2, CARRY_RELATION_LOANS)
     manager_cls = type(library_models.Loan._default_manager)
@@ -5065,10 +5223,9 @@ def test_a_nested_schema_restores_the_outer_policy_and_deadline(mount: str, fiel
 
     The inner ``DjangoSchema`` arms the package defaults while it runs; once it
     returns, the policy the outer resolver reads, its deadline and the budget a
-    later collection is bounded by are the outer operation's again. Two
-    restores in series answer it: the inner teardown
-    (``resource_policy.py::resource_budget``) resets the armed binding and puts
-    the context mirror back, so either alone keeps those values right. The last
+    later collection is bounded by are the outer operation's again. The inner
+    teardown (``resource_policy.py::resource_budget``) resets the armed binding,
+    which keeps those values right, and puts the context mirror back. The last
     field is the mirror restore alone: every attribute of the request context,
     the published ``dst_resource_policy`` / ``dst_resource_deadline`` included,
     holds after the inner run exactly what it held before, so a key the inner

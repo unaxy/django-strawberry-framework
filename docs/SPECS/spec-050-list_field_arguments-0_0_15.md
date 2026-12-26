@@ -714,12 +714,13 @@ The record lives in [`django_strawberry_framework/list_field.py`][list-field], t
 owner. The shared resource-policy module does not import a list-field type (which would
 reverse the dependency and create a cycle); the wrapper passes only validated
 `offset` / `limit` scalars into the package-private coordinate-bearing seam,
-[`django_strawberry_framework/resource_policy.py::_windowed_rows`][resource-policy] and its
-async sibling `django_strawberry_framework/resource_policy.py::_windowed_rows_async`. The
-exported `bounded_rows` / `bounded_rows_async` have coordinate-free signatures -
-positional-or-keyword `declared`, keyword-only `trusted` - and are thin callers of that seam
-with no window; neither accepts a coordinate. The seam calls the one `effective_bound`
-implementation when it builds the final slice.
+[`django_strawberry_framework/resource_policy.py::_windowed_rows`][resource-policy], and the
+`limit` alone into its async sibling
+`django_strawberry_framework/resource_policy.py::_windowed_rows_async`, which this field uses
+only for a non-queryset source. The exported `bounded_rows` / `bounded_rows_async` have
+coordinate-free signatures - positional-or-keyword `declared`, keyword-only `trusted` - and are
+thin callers of that seam with no window; neither accepts a coordinate. The seam calls the one
+`effective_bound` implementation when it builds the final slice.
 
 The window inherits the request deadline from those helpers. Both raw-list spellings reach
 `effective_bound` through the shared
@@ -766,8 +767,8 @@ under max_list_rows and single scan budgets were rejected: see the [rationale][r
 is reused as a separate accepted-skip ceiling. Both are ACCEPTED COORDINATE CEILINGS, not scan
 budgets: they bound what a client may ask for, never what the backend plan does to satisfy it.
 This spec says "accepted coordinate ceiling" rather than "work budget" for both dimensions, and
-the `ResourcePolicy` `max_list_rows` entry, the `bounded_rows` docstring and the
-`_windowed_rows` / `_windowed_rows_async` docstrings say the same, so "evaluate" cannot be read
+the `ResourcePolicy` `max_list_rows` entry and the `bounded_rows` and `_windowed_rows`
+docstrings say the same, so "evaluate" cannot be read
 as a total scan guarantee. *Derivation: see the [rationale][rationale-d4].*
 
 The pre-execution collection-cost walker charges a raw list `ResourcePolicy.max_list_rows`
@@ -934,10 +935,10 @@ to everyone who imports it, and the argument normalizer is the single owner of t
 rejecting an out-of-range value with a typed, argument-named error before any of it reaches the
 seam. So the coordinate-bearing seam is package-private, and the exported helper and its
 [`django_strawberry_framework/resource_policy.py::bounded_rows_async`][resource-policy]
-sibling delegate to it with no window - keeping their advertised bound unconditionally true
+sibling delegate to it with no window - keeping their advertised bound true
 for a direct caller, with no second ceiling and no second error contract. That private seam is
 the one raw-list window implementation for root and relation lists; callers without client
-arguments take its coordinate-free branch. [`spec-047`][spec-047]'s invariant that the exported
+arguments get the rows from 0 to the bound. [`spec-047`][spec-047]'s invariant that the exported
 pair is the only raw-list bound is read through this delegation:
 [`django_strawberry_framework/resource_policy.py::_raw_list_bound`][resource-policy] is the
 one place a limit is derived, and the private seam is the body those two names run, not a
@@ -1202,16 +1203,13 @@ work it carries. A list return is windowed from the rows it holds, and a zero-wi
 (`limit: 0`) or a `.none()` source issues no row query. Only the generated many-side resolver
 windows a prefetch cache without a query.
 
-The lower-level window arithmetic is shape-complete and unit-pinned, but it does not widen the
-list field's order precondition, and the two tiers are kept apart: positive-offset arithmetic
-over an async iterator is pinned against the helper directly
-([`tests/test_resource_policy.py::test_bounded_rows_async_positive_offset_arithmetic`][test-resource-policy]),
-while a live async-only source through the public field succeeds only as a limit-only or
-`offset: 0` request, because the field rejects positive offset there. A live case pairing an
-async generator with a positive offset is a rejection case, never a success. `limit == 0`
-never iterates: a slice-bounded shape receives `[start:start]`, a counted shape the empty list,
-and neither calls `islice`, `__next__`, or `__anext__`; an async source only has its iterator
-acquired and optional `aclose` invoked as part of the shared cleanup contract.
+Over an async-only source the public field rejects a positive offset, so the async seam
+(`django_strawberry_framework/resource_policy.py::_windowed_rows_async`) takes no offset. A
+live case pairing an async generator with a positive offset is a rejection case, never a
+success. `limit == 0` never iterates: a slice-bounded shape receives `[start:start]`, a
+counted shape the empty list, and neither calls `islice`, `__next__`, or `__anext__`; an async
+source only has its iterator acquired and optional `aclose` invoked as part of the shared
+cleanup contract.
 
 `orderBy` is a queryset operation. Supplying it when a consumer resolver returns a
 non-queryset raises
@@ -1313,7 +1311,7 @@ all-`None` record before it reads the policy. Both pipelines,
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_async`][list-field],
 then skip the order step, the offset guard returns at once in the sync pipeline and is not
 called in the async one, and `_windowed_rows` with no
-coordinates takes its coordinate-free branch - the body `bounded_rows` runs. Nothing calculates `offset=0` or rebuilds an equivalent slice. Both
+coordinates slices from 0 to the row bound, as `bounded_rows` does. Both
 executors receive that result unchanged; under the asynchronous one graphql-core completes it
 through `__aiter__` (Decision 12), off the event-loop thread.
 `examples/fakeshop/test_query/test_list_field_api.py::test_branches_a_null_spelling_reproduces_the_legacy_reference_bytes`
@@ -1816,7 +1814,7 @@ Where each part of the surface lives, keyed to the slice checklist:
   object mutated behind a preserved identity cannot move the read. Arbitrary custom code is
   trusted to preserve the sealed source predicates.
 - An async-only iterable's iterator is closed when it exposes `aclose` and consumption does
-  not reach natural exhaustion: the accepted exclusive stop (`offset + effective_limit`) is
+  not reach natural exhaustion: the effective limit is
   reached, iteration errors, or the source is otherwise stopped/rejected early. A naturally
   exhausted iterator is deliberately left alone. Whatever `aclose` raises - an ordinary
   `Exception` or a control signal such as `asyncio.CancelledError` - propagates from either
@@ -2238,9 +2236,7 @@ bounds (`test_async_http_partial_async_generator_resolver_is_bounded`,
 `test_async_iterator_aclose_witness_on_limit_zero`,
 `test_async_iterator_aclose_witness_on_rejection`), and serialized
 source-shape/order errors. Positive offset over an async-only source appears here only as the
-`order_required` rejection Decision 8 requires; its accepted arithmetic is pinned against the
-bounding helper in [`tests/test_resource_policy.py`][test-resource-policy]
-(`test_bounded_rows_async_positive_offset_arithmetic`).
+`order_required` rejection Decision 8 requires.
 
 Finalization assertions respect Python's async-generator semantics. `aclose()` on an async
 generator that has never been advanced does NOT enter its body: neither its setup nor its
@@ -2396,10 +2392,10 @@ async source (`test_bounded_rows_zero_window_does_not_advance_generator`,
 `test_bounded_rows_async_zero_window_closes_without_next`), plus nonzero-offset window
 arithmetic at the same seam (`test_bounded_rows_window_parameter_matrix`,
 `test_bounded_rows_slices_with_offset_and_requested_limit`,
-`test_bounded_rows_slices_unsliceable_iterable_with_offset_and_requested_limit`,
-`test_bounded_rows_async_slices_with_offset_and_requested_limit`,
-`test_bounded_rows_async_positive_offset_arithmetic`). Positive-offset async behavior belongs
-here: the public field refuses it, the helper supports it. The same module pins:
+`test_bounded_rows_slices_unsliceable_iterable_with_offset_and_requested_limit`) and an async
+source stopped at the requested limit
+(`test_bounded_rows_async_exact_consumption_and_cleanup_matrix`).
+The same module pins:
 
 - the cap arithmetic: `effective_bound` takes the tighter of the policy and field bounds unless
   trusted, and only the literal `True` widens
@@ -2423,7 +2419,7 @@ here: the public field refuses it, the helper supports it. The same module pins:
   (`test_cleanup_rejected_async_iterable_lets_a_cancelled_acquisition_through`); an ordinary
   `Exception` raised by cleanup propagates over the source error
   (`test_bounded_rows_async_raises_a_cleanup_failure_over_the_source_error`);
-- the budget arms a request cannot express: a cleared deadline key
+- the budget arms, called directly: a cleared deadline key
   (`test_deleting_the_deadline_key_outright_does_not_disarm_the_budget`,
   `test_an_armed_deadline_cannot_be_widened_or_cleared_from_the_context`), `nan` and
   negative-infinite deadlines (`test_a_non_finite_deadline_with_no_budget_armed_fails_closed`), the narrowing
@@ -2681,7 +2677,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       changes neither the returned-row bound nor the `offset` ceiling derived from the same
       field, and one that pushes `DST_RESOURCE_DEADLINE` forward or clears it does not outlive
       its budget. A resolver writing an EARLIER exact built-in number still shortens its own
-      request; anything else under the key is not a deadline.
+      request; anything else under the key shortens nothing.
 - [ ] The schema's policy attributes are read-only, so an assignment raises and changes no
       later request. The extension that arms the budget is the schema's own, built per
       operation from the schema's policies: an exact enforcement extension in `extensions=` is

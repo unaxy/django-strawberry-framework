@@ -8,27 +8,26 @@ the following mechanics directly:
   (``True`` is an ``int``) and the deadline's separate domain (no live sibling:
   ``ConfigurationError`` at construction never reaches a view);
 - the precedence ladder (constructor argument > setting > package default) and
-  the settings-shape rejections (live sibling: the enforcement-authority rows
-  on ``/rp-authority/`` / ``/rp-retained/``);
-- the narrowing rule, which no request can exercise because it is a
-  build-time contract between a field and the schema policy (live sibling:
-  ``/rp-rows/`` collection ceilings);
+  the settings-shape rejections (live sibling: the entry-declared policy on
+  ``/rp-entry-rows/``);
+- the narrowing rule, called directly (live sibling: ``/rp-rows/`` collection
+  ceilings);
 - context threading against the frozen / dict / object context shapes, and the
-  fail-closed default a missing stash produces (live sibling: ``/rp-deadline/``,
-  the authority mounts, and the nested-schema restore on ``/rp-nested/``);
+  fail-closed default a missing stash produces (live sibling: ``/rp-deadline/``
+  and the nested-schema restore on ``/rp-nested/``);
 - the walker's degenerate inputs - an unknown fragment, a cyclic fragment set,
-  an operation kind the schema does not define, an untyped container, an upload
-  that cannot report its size - which a valid request cannot produce but a
-  hostile or unusual one can (a malformed document IS expressible over the
-  wire, so the swallow-the-lexer-error pair lives in the live suite;
-  named-operation post-parse charging lives on ``/rp-shape/``);
+  an operation kind the schema does not define, an upload that cannot report its
+  size - which a valid request cannot produce but a hostile or unusual one can
+  (a malformed document IS expressible over the wire, so the
+  swallow-the-lexer-error pair lives in the live suite; named-operation
+  post-parse charging lives on ``/rp-shape/``), and an untyped container inside
+  a JSON scalar;
 - the walk's per-node directive work, which leaves every verdict unchanged and
   so shows only as the reads of a bare directive's arguments and the directives
   the walk resolves (live sibling: the argument-less directive rows on
   ``/rp-values/``);
-- the value walker's IDENTITY contracts, which need constructed object graphs a
-  JSON body cannot express: a container referenced twice charged twice, and two
-  distinct-but-equal containers both charged (live sibling:
+- the value walker's IDENTITY contracts: a container referenced twice charged
+  twice, and two distinct-but-equal containers both charged (live sibling:
   ``test_one_variable_spliced_into_two_mutation_fields_is_charged_twice``);
 - the connection SHAPE test from both sides, against probe types that borrow the
   ``edges`` name without the edge shape - which the example schema, having only
@@ -55,7 +54,6 @@ import math
 import time
 from collections.abc import (
     AsyncGenerator,
-    AsyncIterator,
     Callable,
     Generator,
     Iterable,
@@ -290,9 +288,8 @@ def test_a_bound_at_the_representable_maximum_is_accepted_and_can_reject() -> No
     """The largest accepted bound must still reach SQL and render its own rejection.
 
     A ceiling is only real if the configuration at it works end to end, so this
-    row builds the policy AND renders the typed rejection the bound drives -
-    which is where an over-large value fails, inside CPython's integer-to-string
-    conversion limit, rather than at construction.
+    row builds the policy AND renders the typed rejection the bound drives,
+    which a number past CPython's integer-to-string conversion limit cannot do.
 
     Live sibling: ``test_a_bound_at_the_representable_maximum_reaches_the_database``.
     """
@@ -315,12 +312,10 @@ def test_a_bound_at_the_representable_maximum_is_accepted_and_can_reject() -> No
     ids=["one-past-the-maximum", "unrenderable-magnitude"],
 )
 def test_a_bound_past_the_representable_maximum_is_rejected_at_construction(value: int) -> None:
-    """A bound no query and no rejection can carry fails the deployment at startup.
+    """A bound no query and no rejection can carry is refused when the policy is built.
 
-    ``10**10000`` is the shape that made this a defect rather than a curiosity:
-    it passes a "positive integer" test, then the first request over the bound
-    raises a bare ``ValueError`` out of the constructor of the typed error the
-    deployment configured the bound to produce.
+    ``10**10000`` is a positive integer, but a ``LIMIT`` of it, and the typed error
+    that names it, would each raise a bare ``ValueError`` when Python writes it out.
     """
     with pytest.raises(ConfigurationError, match="must be at most"):
         ResourcePolicy(max_list_rows=value)
@@ -336,7 +331,7 @@ def test_a_field_declared_collection_bound_shares_the_representable_maximum() ->
 # ---------------------------------------------------------------------------
 # The precedence ladder
 #
-# Live sibling: enforcement-authority rows on ``/rp-authority/`` / ``/rp-retained/``.
+# Live sibling: the entry-declared policy on ``/rp-entry-rows/``.
 # ---------------------------------------------------------------------------
 
 
@@ -405,6 +400,9 @@ def test_an_unknown_bound_name_is_rejected_with_the_valid_vocabulary() -> None:
 
 def test_narrowing_a_bound_returns_a_tighter_policy() -> None:
     assert DEFAULT_RESOURCE_POLICY.narrowed(max_page_size=5).max_page_size == 5
+    # An equal value loosens nothing.
+    unchanged = DEFAULT_RESOURCE_POLICY.max_page_size
+    assert DEFAULT_RESOURCE_POLICY.narrowed(max_page_size=unchanged) == DEFAULT_RESOURCE_POLICY
 
 
 def test_widening_a_bound_is_refused() -> None:
@@ -524,7 +522,7 @@ def test_a_field_declared_collection_bound_must_be_a_positive_integer(value: obj
 # ---------------------------------------------------------------------------
 # Context threading
 #
-# Live sibling: ``/rp-deadline/`` and the authority mounts.
+# Live sibling: ``/rp-deadline/`` and ``/rp-nested/``.
 # ---------------------------------------------------------------------------
 
 
@@ -602,7 +600,7 @@ def test_a_future_deadline_leaves_the_request_running(
 def test_a_passed_deadline_reports_the_configured_seconds_not_the_clock(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
-    """``limit`` is the bound the deployment configured, never a monotonic timestamp.
+    """``limit`` is the configured bound in whole seconds, rounded up, never a clock reading.
 
     The elapsed time and the absolute deadline are process-internal timings a
     client can neither verify nor act on, and a wire field named ``limit``
@@ -677,9 +675,8 @@ def test_a_float_subclass_cannot_reach_the_derived_deadline_arithmetic(
     ``resource_budget`` derives the absolute deadline as
     ``time.monotonic() + seconds``. Python gives a SUBCLASS's reflected operand
     priority, so a subclass that survived construction could hand that addition
-    back a ``nan`` - and a ``nan`` deadline compares false against every clock
-    reading, silently disarming the budget of a policy the deployment believes
-    it configured.
+    back a ``nan`` - and no clock reading is earlier than a ``nan`` deadline, so
+    every operation would be refused.
     """
 
     class PoisonFloat(float):
@@ -713,7 +710,10 @@ def test_a_non_finite_deadline_with_no_budget_armed_fails_closed(written: float)
 # ---------------------------------------------------------------------------
 # The armed budget
 #
-# Live sibling: a resolver cannot widen the next request on ``/rp-authority/``.
+# Live sibling: the two ``test_async_a_resolver_cannot_*`` rows of
+# examples/fakeshop/test_query/test_list_field_async_api.py, and
+# ``test_a_deadline_stops_work_in_a_thread_without_the_operation_context`` of
+# examples/fakeshop/test_query/test_resource_policy_api.py.
 # ---------------------------------------------------------------------------
 
 
@@ -741,8 +741,7 @@ def test_a_policy_written_without_arming_one_still_answers() -> None:
 
     A plain ``strawberry.Schema`` that never installed the extension leaves the
     seams on this path, answered by whatever policy the consumer published
-    under the key - a context ``DjangoSchema``, which always arms a budget,
-    never produces.
+    under the key.
     """
     context: dict[str, object] = {DST_RESOURCE_POLICY: ResourcePolicy(max_list_rows=5)}
     assert policy_from_info(SimpleNamespace(context=context)).max_list_rows == 5
@@ -819,8 +818,8 @@ class _UnorderableDeadline(float):
 class _NarrowsThenNeverExpires(float):
     """Orders as EARLIER than the armed instant, then as one that has not passed.
 
-    Both answers come out of the same object, which is the whole escape: it is
-    admitted as a narrowing and then refuses to read as expired.
+    Both answers come out of the same object, which is the whole escape: a seam
+    that asked it would admit it as a narrowing and never read it as expired.
     """
 
     @override
@@ -828,10 +827,10 @@ class _NarrowsThenNeverExpires(float):
         return True
 
     @override
-    def __le__(self, other: object) -> bool:
-        # ``time.monotonic() >= deadline`` dispatches to the REFLECTED operand
-        # first, so this is the comparison that decides whether time is up.
-        return False
+    def __gt__(self, other: object) -> bool:
+        # ``time.monotonic() < deadline`` asks the subclass's reflected ``__gt__``
+        # first, so this is the comparison that decides whether time is left.
+        return True
 
 
 _HOSTILE_DEADLINE_SUBCLASSES = [_UnorderableDeadline, _NarrowsThenNeverExpires]
@@ -882,17 +881,21 @@ def test_a_numeric_subclass_written_deadline_cannot_outlive_an_expired_budget(
 
 
 def test_ending_a_budget_restores_the_one_it_was_opened_inside() -> None:
-    """A nested execution must hand the outer operation its own budget back.
+    """A nested execution hands the outer operation its own budget and context keys back.
 
-    The mirror half is the live
-    ``test_a_nested_schema_restores_the_outer_policy_and_deadline``.
+    Live sibling: ``test_a_nested_schema_restores_the_outer_policy_and_deadline``.
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
     with resource_budget(context, ResourcePolicy(max_list_rows=3)):
+        published = dict(context)
         with resource_budget(context, ResourcePolicy(max_list_rows=2)):
             assert policy_from_info(info).max_list_rows == 2
         assert policy_from_info(info).max_list_rows == 3
+        # The outer operation published "no deadline" as ``None``, which is not an absent key.
+        assert published[DST_RESOURCE_DEADLINE] is None
+        assert context == published
+    assert context == {}
     assert policy_from_info(info) == DEFAULT_RESOURCE_POLICY
 
 
@@ -955,9 +958,9 @@ def test_bounded_rows_bounds_a_mapping_shaped_result(
 ) -> None:
     """A MAPPING-shaped result is bounded via ``islice``, never a raw ``KeyError``.
 
-    A mapping is never subscripted: the shape is classified by exact type, so a
-    mapping - and a ``dict`` subclass whose ``__getitem__`` guards its keys -
-    is counted into a fresh list via ``islice``. No ``KeyError`` can escape a
+    A mapping is never subscripted: it is no built-in sequence, so it - and a
+    ``dict`` subclass whose ``__getitem__`` guards its keys - is counted into a
+    fresh list via ``islice``. No ``KeyError`` can escape a
     collection resolver from a subscript that never runs, which is the same
     "bound silently stops applying" failure the classification exists to
     prevent.
@@ -1002,15 +1005,14 @@ def test_the_exported_raw_list_bound_takes_no_client_window(
     coordinate: str,
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
-    """A client page window is not on the exported surface, so an importer cannot widen it.
+    """A client page window is not on the exported surface, so none can widen the bound.
 
     A supplied window is a claim the bounding seam cannot check, and the one that
     matters here is the wide one: a caller asking for more rows than the request
-    policy allows would get them, from the helper whose whole contract is that
-    nothing a caller passes can widen its bound. The argument normalizer owns
-    that check and rejects an over-ceiling value with a typed, argument-named
-    error long before the private window seam sees it, so the pair stays off this
-    signature. The async export is
+    policy allows would get them, from a helper that only a ``trusted=True``
+    declaration may widen. The argument normalizer owns that check and rejects an
+    over-ceiling value with a typed, argument-named error long before the private
+    window seam sees it, so the pair stays off this signature. The async export is
     ``test_the_exported_async_raw_list_bound_takes_no_client_window``.
     """
     context: dict[str, object] = {}
@@ -1035,7 +1037,7 @@ async def test_the_exported_async_raw_list_bound_takes_no_client_window(
     coordinate: str,
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
-    """``bounded_rows_async`` takes no client page window either, so an importer cannot widen it.
+    """``bounded_rows_async`` takes no client page window either, so none can widen its bound.
 
     The same signature contract as the sync export,
     ``test_the_exported_raw_list_bound_takes_no_client_window``.
@@ -1392,34 +1394,6 @@ def test_bounded_rows_zero_window_does_not_advance_generator(
     assert _windowed_rows([1, 2, 3], info, offset=1, requested_limit=0) == []
 
 
-async def test_bounded_rows_async_slices_with_offset_and_requested_limit(
-    arm_resource_budget: Callable[[object, ResourcePolicy], None],
-) -> None:
-    class Rows:
-        def __init__(self) -> None:
-            self.value = 0
-            self.closed = False
-
-        def __aiter__(self) -> Rows:
-            return self
-
-        async def __anext__(self) -> int:
-            value = self.value
-            self.value += 1
-            return value
-
-        async def aclose(self) -> None:
-            self.closed = True
-
-    context: dict[str, object] = {}
-    info = SimpleNamespace(context=context)
-    arm_resource_budget(context, ResourcePolicy(max_list_rows=10))
-    rows = Rows()
-
-    assert await _windowed_rows_async(rows, info, offset=2, requested_limit=3) == [2, 3, 4]
-    assert rows.closed is True
-
-
 async def test_bounded_rows_async_zero_window_closes_without_next(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
@@ -1445,7 +1419,7 @@ async def test_bounded_rows_async_zero_window_closes_without_next(
     arm_resource_budget(context, ResourcePolicy(max_list_rows=10))
     rows = Rows()
 
-    assert await _windowed_rows_async(rows, info, offset=0, requested_limit=0) == []
+    assert await _windowed_rows_async(rows, info, requested_limit=0) == []
     assert rows.next_called is False
     assert rows.closed is True
 
@@ -1560,27 +1534,6 @@ def test_bounded_rows_window_parameter_matrix(
     # Positional 3-argument call still binds declared
     result_positional = bounded_rows(source_factory(list(range(20))), info, 4)
     assert list(result_positional) == list(range(4))
-
-
-async def test_bounded_rows_async_positive_offset_arithmetic(
-    arm_resource_budget: Callable[[object, ResourcePolicy], None],
-) -> None:
-    """Positive-offset arithmetic over an async iterator at helper seam (spec-050 Decision 8)."""
-    context: dict[str, object] = {}
-    info = SimpleNamespace(context=context)
-    arm_resource_budget(context, ResourcePolicy(max_list_rows=10))
-
-    async def _gen() -> AsyncIterator[int]:
-        for i in range(20):
-            yield i
-
-    res = await _windowed_rows_async(_gen(), info, offset=5, requested_limit=4)
-    assert res == [
-        5,
-        6,
-        7,
-        8,
-    ]
 
 
 def test_bounded_rows_declined_sync_cleanup_resumable(
@@ -1708,7 +1661,7 @@ async def test_bounded_rows_async_exact_consumption_and_cleanup_matrix(
 
     # 1. Zero limit acquires and closes once with zero advances
     src_zero = TrackedAsyncIterable([1, 2, 3])
-    res_zero = await _windowed_rows_async(src_zero, info, offset=0, requested_limit=0)
+    res_zero = await _windowed_rows_async(src_zero, info, requested_limit=0)
     assert res_zero == []
     assert src_zero.iter_acquired == 1
     assert src_zero.anext_calls == 0
@@ -1724,42 +1677,35 @@ async def test_bounded_rows_async_exact_consumption_and_cleanup_matrix(
             5,
         ],
     )
-    res_stop = await _windowed_rows_async(src_stop, info, offset=1, requested_limit=2)
-    assert res_stop == [2, 3]
-    assert src_stop.anext_calls == 3
+    res_stop = await _windowed_rows_async(src_stop, info, requested_limit=2)
+    assert res_stop == [1, 2]
+    assert src_stop.anext_calls == 2
     assert src_stop.aclose_calls == 1
 
-    # 3. Source holding EXACTLY offset + limit rows (2 rows, offset=1, limit=1)
+    # 3. Source holding EXACTLY limit rows
     src_exact = TrackedAsyncIterable([10, 20])
-    res_exact = await _windowed_rows_async(src_exact, info, offset=1, requested_limit=1)
-    assert res_exact == [20]
+    res_exact = await _windowed_rows_async(src_exact, info, requested_limit=2)
+    assert res_exact == [10, 20]
     assert src_exact.anext_calls == 2
     assert src_exact.aclose_calls == 1
 
-    # 4. Source holding FEWER rows than offset + limit: naturally exhausts, does NOT close
+    # 4. Source holding FEWER rows than limit: naturally exhausts, does NOT close
     src_fewer = TrackedAsyncIterable([10])
-    res_fewer = await _windowed_rows_async(src_fewer, info, offset=1, requested_limit=2)
-    assert res_fewer == []
+    res_fewer = await _windowed_rows_async(src_fewer, info, requested_limit=2)
+    assert res_fewer == [10]
     assert src_fewer.anext_calls == 2
     assert src_fewer.aclose_calls == 0
 
-    # 5. Offset overshoot that naturally exhausts does not close
-    src_over = TrackedAsyncIterable([1, 2])
-    res_over = await _windowed_rows_async(src_over, info, offset=5, requested_limit=2)
-    assert res_over == []
-    assert src_over.anext_calls == 3
-    assert src_over.aclose_calls == 0
-
-    # 6. Source failure + cleanup failure raises the cleanup failure over the source
+    # 5. Source failure + cleanup failure raises the cleanup failure over the source
     src_both_fail = TrackedAsyncIterable([1, 2, 3], fail_at=2, fail_close=True)
     with pytest.raises(RuntimeError, match="Cleanup failure") as exc_info:
-        await _windowed_rows_async(src_both_fail, info, offset=0, requested_limit=3)
+        await _windowed_rows_async(src_both_fail, info, requested_limit=3)
     assert isinstance(exc_info.value.__context__, ValueError)
 
-    # 7. Cleanup-only failure raises
+    # 6. Cleanup-only failure raises
     src_clean_fail = TrackedAsyncIterable([1, 2, 3], fail_close=True)
     with pytest.raises(RuntimeError, match="Cleanup failure"):
-        await _windowed_rows_async(src_clean_fail, info, offset=0, requested_limit=2)
+        await _windowed_rows_async(src_clean_fail, info, requested_limit=2)
 
 
 def test_bounded_rows_shared_policy_seams_spy(
@@ -1832,13 +1778,13 @@ def test_a_zero_width_window_on_a_queryset_subclass_returns_no_rows(
 async def test_a_zero_width_window_on_a_queryset_subclass_returns_no_rows_when_awaited(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
-    """The awaited window seam delegates here, so the zero-width arm is the same one."""
+    """The awaited seam hands a queryset to the sync window, so the empty slice is the same."""
     await sync_to_async(seed_data)(6)
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
     arm_resource_budget(context, ResourcePolicy(max_list_rows=4))
     source = _ProjectQuerySet[Category](model=Category)
-    rows = await _windowed_rows_async(source, info, offset=1, requested_limit=0)
+    rows = await _windowed_rows_async(source, info, requested_limit=0)
     assert list(iter_of(rows)) == []
 
 
@@ -1893,12 +1839,23 @@ def test_a_related_manager_keeps_its_parent_filter_under_the_bound(
 async def test_a_plain_manager_bounds_as_its_queryset_when_awaited(
     arm_resource_budget: Callable[[object, ResourcePolicy], None],
 ) -> None:
-    """The awaited seam coerces a manager in a worker and bounds it as its queryset."""
+    """The awaited seam coerces a manager in a worker, where its ``get_queryset`` may query."""
+
+    class _QueryingManager(Manager[Category]):
+        """A project manager whose ``get_queryset`` reads the database."""
+
+        @override
+        def get_queryset(self) -> QuerySet[Category]:
+            keys = list(Category.objects.values_list("pk", flat=True))
+            return super().get_queryset().filter(pk__in=keys)
+
     await sync_to_async(seed_data)(6)
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
     arm_resource_budget(context, ResourcePolicy(max_list_rows=2))
-    rows = await bounded_rows_async(Category.objects, info)
+    manager = _QueryingManager()
+    manager.model = Category
+    rows = await bounded_rows_async(manager, info)
     assert type(rows) is QuerySet
     assert rows.query.high_mark == 2
     assert len(await sync_to_async(list)(rows)) == 2
@@ -2204,8 +2161,7 @@ def test_pre_parse_scan_admits_each_delimiter_family_within_its_depth(doc: str) 
 # Walker degenerate inputs
 #
 # Live sibling: named-operation, malformed-document, and introspection rows in
-# examples/fakeshop/test_query/test_resource_policy_api.py. What remains is
-# inputs a valid HTTP JSON body cannot produce.
+# examples/fakeshop/test_query/test_resource_policy_api.py.
 # ---------------------------------------------------------------------------
 
 
@@ -2352,8 +2308,8 @@ def test_an_absent_optional_argument_value_is_charged_as_nothing() -> None:
 def test_an_operation_kind_the_schema_does_not_define_is_skipped() -> None:
     """A mutation against a query-only schema has no root type to walk.
 
-    Live sibling: named-operation rows on ``/rp-shape/`` (fakeshop defines both
-    root types, so this skip is not a request a consumer can issue).
+    Live sibling: named-operation rows on ``/rp-shape/`` (fakeshop defines both a
+    query and a mutation root).
     """
     _charge("mutation { echo }")
 
@@ -2369,8 +2325,8 @@ def test_an_unknown_fragment_spread_is_skipped() -> None:
 def test_a_cyclic_fragment_set_terminates() -> None:
     """Validation rejects a fragment cycle; the walker must not depend on that.
 
-    A schema that disabled validation would hand this document straight to the
-    walk, and a walk that followed the cycle would never return.
+    The walk runs before validation, and one that followed the cycle would never
+    return.
     """
     _charge("{ ...A } fragment A on Query { ...B } fragment B on Query { ...A }")
 

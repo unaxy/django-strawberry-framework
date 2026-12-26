@@ -8,8 +8,8 @@ can ask for an unbounded number of ids, filter terms, or upload bytes. Both
 halves of that are bounded here, by one object rather than by settings reads
 scattered across resolvers:
 
-- the **document budget** - tokens, structural nesting depth, expanded selection
-  and alias counts, and the aggregate collection cost the document would drive;
+- the **document budget** - tokens, name length, structural nesting depth, expanded
+  selection and alias counts, and the aggregate collection cost of the document;
 - the **value budget** - total input nodes, container nesting depth, container
   width, membership-list items, node-refetch ids, per-mutation and per-request
   relation ids, nested input rows, upload count / per-file bytes / aggregate
@@ -20,8 +20,8 @@ scattered across resolvers:
 Three properties are contractual:
 
 **Normalized once.** ``resolve_resource_policy`` validates every bound at schema
-construction (``schema.py::DjangoSchema``), so an invalid deployment fails at
-startup and no resolver re-reads or re-validates a setting per request.
+construction (``schema.py::DjangoSchema``), so an invalid policy fails when the
+schema is built and no resolver re-reads or re-validates a setting per request.
 
 **Immutable and armed for the whole operation.** The resolved policy is armed as
 the operation's authoritative budget by ``resource_budget`` and read back
@@ -30,8 +30,8 @@ rather than a request-context key, so a resolver cannot widen the budget by
 REPLACING it, and the policy is a frozen dataclass. The same call publishes the
 policy and its derived deadline under ``DST_RESOURCE_POLICY`` /
 ``DST_RESOURCE_DEADLINE``, mirroring the optimizer's ``DST_OPTIMIZER_*`` context
-seam; those keys are a consumer-readable mirror, and no enforcement seam trusts
-them while a budget is armed.
+seam; those keys are a consumer-readable mirror. While a budget is armed the
+policy key decides nothing and the deadline key can only shorten the request.
 
 **Narrowing-only per field.** ``effective_bound`` is how a field applies its own
 declared maximum: the tighter of the field's value and the request policy wins.
@@ -111,7 +111,10 @@ DST_RESOURCE_DEADLINE = "dst_resource_deadline"
 # basedpyright: ``GraphQLError.__init__`` calls ``super().__init__(message)``, which reaches
 # ``BaseException.__init__`` through the package base (it defines no ``__init__``)
 class ResourceLimitExceeded(_PickledByArguments, GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]  # noqa: N818 - the wire-visible name of a bound rejection, not an internal error class
-    """A request exceeded one of its resource bounds; nothing was executed.
+    """A request exceeded one of its resource bounds.
+
+    A document or value bound refuses the operation before anything executes. A
+    passed deadline is raised by a field, after whatever the operation already ran.
 
     Multiple-inherits ``GraphQLError`` (so the rejection travels the wire as a
     normal error entry carrying ``extensions.code`` wherever Strawberry renders
@@ -122,9 +125,9 @@ class ResourceLimitExceeded(_PickledByArguments, GraphQLError, DjangoStrawberryF
     error). The ``SyncMisuseError`` precedent.
 
     ``bound`` names the ``ResourcePolicy`` field that rejected, ``limit`` is its
-    configured value, and ``charged`` is the amount the request asked for. All
-    three ride in ``extensions`` so a client can act on the rejection without
-    parsing prose.
+    configured value (a deadline's in whole seconds, rounded up), and ``charged`` is
+    the amount counted when it rejected, which can be less than the request's total.
+    All three ride in ``extensions`` so a client need not parse prose.
     """
 
     _pickle_arguments: ClassVar[tuple[str, ...]] = (
@@ -186,7 +189,7 @@ def _is_valid_deadline(value: object) -> bool:
         return False
 
 
-#: The largest value any bound may hold: the signed 64-bit maximum. Every
+#: The largest value an integer bound may hold: the signed 64-bit maximum. Every
 #: collection bound is handed to the database as ``LIMIT`` / ``OFFSET``, where
 #: SQLite's integer and PostgreSQL's ``bigint`` are that width, so a wider one
 #: would fail inside the driver on the query it was supposed to permit.
@@ -241,15 +244,15 @@ class ResourcePolicy:
         structural rather than selection-only because a bound applied after the
         parse cannot stop the parse from recursing.
     ``max_name_bytes``
-        Bytes in the longest name in the raw document - a field, argument,
-        variable, type, fragment or directive name - again measured before the
-        parse. A name is ASCII by the GraphQL grammar, so its length is its byte
+        Bytes in the longest name in the raw document - a field, argument, variable,
+        operation, type, fragment or directive name, or an enum literal - measured
+        before the parse. A name is ASCII by the GraphQL grammar, so its length is its byte
         count. Validation copies a name into the message of every error it
         reports about it, and one undefined variable inside a fragment is
         reported once for every operation that spreads the fragment, so an
         unmeasured name is copied into the response up to a hundred times, the
-        error count at which graphql-core's validation stops. No value bound
-        sees a name: it is never a value.
+        error count at which graphql-core's validation stops. Of these names the
+        value bounds measure only the enum literal.
     ``max_selections``
         Field selections after fragment expansion, summed across the operation.
         A fragment spread is charged wherever it is spread, so spreading one
@@ -294,8 +297,8 @@ class ResourcePolicy:
     ``max_value_depth``
         The deepest chain of nested lists / input objects in one argument value.
         ``max_depth`` bounds nesting spelled out in the document TEXT; a value
-        arriving through a variable never passes that scan, so a 10,000-deep
-        list-of-list-of-... payload is bounded here or nowhere. It is what stops
+        arriving through a variable never passes that scan, so a list-of-list-of-...
+        payload hundreds of levels deep is bounded here or nowhere. It is what stops
         a value the walker must traverse from being arbitrarily deep even while
         each level stays narrow and the node total stays small.
     ``max_membership_items``
@@ -303,14 +306,15 @@ class ResourcePolicy:
     ``max_node_ids``
         Ids in one Relay node-refetch list.
     ``max_relation_ids_per_mutation`` / ``max_relation_ids_total``
-        Relation ids in one mutation field, and across the whole request.
+        Ids in the relation lists of one mutation field, and of the whole request.
+        A single relation's id is not counted.
     ``max_nested_rows``
         Rows in one nested input-object list (a nested serializer / formset
         payload).
     ``max_upload_count`` / ``max_upload_file_bytes`` / ``max_upload_total_bytes``
         Files in the request, bytes in the largest file, and bytes in all of
-        them. The transport body cap (``MAX_REQUEST_BODY_BYTES``) does not cover
-        these: a multipart body is deliberately never materialized there.
+        them. The transport body cap (``MAX_REQUEST_BODY_BYTES``) applies first, to the
+        length a multipart POST declares, so larger uploads need a larger cap too.
     ``max_scalar_bytes``
         UTF-8 bytes in one scalar value, for the parsers and validators whose
         cost is superlinear in their input length.
@@ -415,9 +419,8 @@ class ResourcePolicy:
         """Return a copy with ``overrides`` applied, rejecting any that widen a bound.
 
         The narrowing contract in one place: a caller that holds a policy may
-        tighten it freely and may never loosen it. Used by any surface that
-        derives a stricter budget from the request's own - the schema policy
-        stays the ceiling.
+        tighten it freely and may never loosen it. It is for a project that derives
+        a stricter policy from one it holds.
 
         ``execution_deadline_seconds`` narrows from ``None`` (no deadline) to any
         positive value, and from a value only downward; widening it back to
@@ -448,7 +451,7 @@ class ResourcePolicy:
 
 #: The package's fail-closed baseline: what a deployment gets by configuring
 #: nothing, the miss path of :func:`policy_from_info` and the resource extension's
-#: answer for a schema that carries no policy.
+#: answer when neither it nor its schema carries a policy.
 DEFAULT_RESOURCE_POLICY = ResourcePolicy()
 
 
@@ -512,27 +515,26 @@ class _RequestBudget:
 #:
 #: The published ``DST_RESOURCE_*`` keys cannot be the authority, because they
 #: live on the CONSUMER's ``info.context`` and every resolver in the request can
-#: write it. Replacing ``DST_RESOURCE_DEADLINE`` with a future scalar disarms
+#: write it. Replacing ``DST_RESOURCE_DEADLINE`` with a future scalar would disarm
 #: ``check_deadline``; replacing ``DST_RESOURCE_POLICY`` with a wider
-#: ``ResourcePolicy`` widens ``max_list_rows`` - both the returned-row bound and
+#: ``ResourcePolicy`` would widen ``max_list_rows`` - both the returned-row bound and
 #: the accepted ``offset`` ceiling ``list_field.py`` derives from it - and
 #: ``max_page_size``, for the rest of the operation and without passing
 #: ``narrowed``. Neither needs hostile intent: an application context key or a
 #: middleware that reuses a generic string name collides just as effectively.
 #:
 #: A ``ContextVar`` is not reachable by writing the request context, is scoped
-#: per task under asyncio and per thread otherwise, and propagates across
-#: ``sync_to_async`` / ``async_to_sync``, so it is armed wherever the package's
-#: own bound and deadline seams run. The ``ContextVar``-over-stash idiom is the
+#: per task under asyncio and per thread otherwise, and stays armed across
+#: ``sync_to_async`` / ``async_to_sync``. The ``ContextVar``-over-stash idiom is the
 #: optimizer's (``optimizer/_context.py``'s execution frame), adopted for the
 #: same reason: a per-execution answer a context stash cannot be trusted to
 #: give.
 #:
 #: The published keys keep the shape spec-047 specifies, as a mirror a
-#: consumer can read; they are also the fallback wherever no budget is armed (a
+#: consumer can read; they are also the fallback wherever no budget is armed: a
 #: plain ``strawberry.Schema`` with no extension, whose consumer may publish a
-#: policy under the key, or a task the operation's binding does not reach),
-#: which is a context no resolver of this package's is running inside.
+#: policy under the key, or a thread or task the operation's context was not
+#: copied to.
 _active_budget: ContextVar[_RequestBudget | None] = ContextVar(
     "django_strawberry_framework_resource_budget",
     default=None,
@@ -577,11 +579,10 @@ class _BudgetScope:
     def end(self) -> None:
         """Take the armed binding and the published mirror back, exactly once.
 
-        The binding reset comes first, as the nested scopes ran it: this
-        context gets back whatever an enclosing operation had armed, and
-        only then does the mirror get back what it held on entry. A token
-        another context made cannot be reset here and is skipped, exactly as
-        the generator's exit skipped it; a reused token is not caught.
+        The binding reset comes first: this context gets back whatever an
+        enclosing operation had armed, and only then does the mirror get back
+        what it held on entry. A token another context made cannot be reset
+        here and is skipped; a reused token is not caught.
         """
         if self.ended:
             return
@@ -596,6 +597,14 @@ class _BudgetScope:
                 stash_on_context(self.context, key, value)
 
 
+class _PublishedDeadline(float):
+    """A deadline the package published, never read as a resolver's own narrowing.
+
+    Operations on one WebSocket share a context, so one can find there the deadline
+    of a sibling, even of one that has ended.
+    """
+
+
 @contextlib.contextmanager
 def resource_budget(
     context: object,
@@ -604,10 +613,11 @@ def resource_budget(
     """Arm and publish ``policy`` for the body, then put back what was there before.
 
     One derived absolute deadline reaches both the armed budget and the published
-    mirror, so the authority and the mirror cannot disagree about when the
-    operation's budget ends. On the way out, on an exception too, the budget an
-    enclosing operation had armed is armed again, and then the mirror keys get back
-    what they held on entry (absent stays absent).
+    mirror, so the two agree when the body starts. Later the mirror on a shared
+    context, such as a WebSocket's, can hold a sibling operation's values; the armed
+    budget cannot. On the way out, on an exception too, the budget an enclosing
+    operation had armed is armed again, and then the mirror keys get back what they
+    held on entry (absent stays absent).
 
     A cancelled subscription closes the generator driving it from a context that is
     not the one the operation armed in, and a token is resettable only where it was
@@ -631,7 +641,8 @@ def resource_budget(
     # arithmetic and cannot be redirected through a consumer's ``__radd__``.
     seconds = policy.execution_deadline_seconds
     deadline = None if seconds is None else time.monotonic() + seconds
-    mirror = {DST_RESOURCE_POLICY: policy, DST_RESOURCE_DEADLINE: deadline}
+    published = None if deadline is None else _PublishedDeadline(deadline)
+    mirror = {DST_RESOURCE_POLICY: policy, DST_RESOURCE_DEADLINE: published}
     saved = [(key, get_context_value(context, key, MISSING)) for key in mirror]
     for key, value in mirror.items():
         stash_on_context(context, key, value)
@@ -723,9 +734,9 @@ def policy_from_info(info: object) -> ResourcePolicy:
     The armed budget outranks the published mirror, and is consulted without
     reference to ``info`` at all: a resolver that rewrites ``DST_RESOURCE_POLICY``
     to widen ``max_list_rows`` for the rest of its own operation changes nothing
-    that any bound reads. The mirror answers only where no budget is armed:
-    ``DjangoSchema`` always installs the extension that arms one, so only a
-    schema that never installed it reaches the mirror.
+    that any bound reads. The mirror answers only where no budget is armed: under
+    a schema without the extension that arms one, or in a thread or task the
+    operation's context was not copied to.
 
     Fail-closed by construction: the miss path returns the package's own
     baseline (``DEFAULT_RESOURCE_POLICY``), never ``None``. A field consulting
@@ -745,18 +756,18 @@ def check_deadline(info: object) -> None:
 
     Cooperative and called first at every seam that is about to hand work to the
     database (the seams are enumerated at ``ResourcePolicy``'s
-    ``execution_deadline_seconds`` entry). The armed
-    budget is the ceiling: the earliest of it and an exact built-in number a
-    resolver stashed under ``DST_RESOURCE_DEADLINE`` decides, so a resolver may
-    SHORTEN its own request and cannot lengthen or clear it. Where no budget is
-    armed, the published mirror is all there is and answers alone. Anything
-    under the key that is not an exact built-in number is not a deadline.
+    ``execution_deadline_seconds`` entry). The armed budget is the ceiling: the
+    earliest of it and an exact built-in number a resolver stashed under
+    ``DST_RESOURCE_DEADLINE`` decides, so a resolver may SHORTEN its own request and
+    cannot lengthen or clear it. A deadline another operation published on a shared
+    context, such as a WebSocket's, is not a narrowing. Where no budget is armed,
+    the published mirror is all there is and answers alone. Any other value under
+    the key is not a deadline.
 
     The rejection reports the CONFIGURED budget, never the clock: ``limit`` is
-    the policy's own ``execution_deadline_seconds`` and ``charged`` is one second
-    past it (the "exceeded an unmeasurable-in-integers budget" spelling the
-    admission walk already uses for an upload whose size cannot be read). The
-    monotonic
+    the policy's own ``execution_deadline_seconds``, rounded up, and ``charged`` is
+    one second past it (the "exceeded an unmeasurable-in-integers budget" spelling
+    the admission walk uses for an upload whose size cannot be read). The monotonic
     deadline and the overrun are process-internal timings a client can neither
     act on nor verify, and a wire field named ``limit`` carrying a monotonic
     timestamp is worse than useless - it reads as a bound the deployment never
@@ -764,6 +775,8 @@ def check_deadline(info: object) -> None:
     """
     budget = _active_budget.get()
     mirror = get_context_value(getattr(info, "context", None), DST_RESOURCE_DEADLINE)
+    if budget is None and isinstance(mirror, _PublishedDeadline):
+        mirror = float(mirror)
     armed = None if budget is None else budget.deadline
     deadlines = [value for value in (armed, mirror) if _is_builtin_number(value)]
     if not deadlines or time.monotonic() < min(deadlines):
@@ -871,15 +884,13 @@ def _windowed_rows(
     # one seam every resolver surface shares, so it bounds as its queryset.
     result = normalize_query_source(result)[0]
     by_slice = _bounds_by_its_own_slice(result)
-    if offset is None and requested_limit is None:
-        return result[:limit] if by_slice else list(islice(iter_of(result), limit))
-
-    start = offset if offset is not None else 0
-    window = requested_limit if requested_limit is not None else limit
-    if window == 0:
-        return result[start:start] if by_slice else []
+    start = offset or 0
+    window = limit if requested_limit is None else requested_limit
     stop = start + window
-    return result[start:stop] if by_slice else list(islice(iter_of(result), start, stop))
+    if by_slice:
+        return result[start:stop]
+    # ``islice`` would read the skipped rows to answer an empty window.
+    return list(islice(iter_of(result), start, stop)) if window else []
 
 
 @overload
@@ -964,10 +975,9 @@ def bounded_rows(
     A raw list is the one collection shape Relay pagination does not bound, so
     this is the only thing between a client and the whole table. It is
     unconditional: there is no argument or configuration that turns it off, only
-    values that make it larger. Nothing a caller passes here can widen it - the
-    client page coordinates a ``DjangoListField`` request carries ride on
-    ``_windowed_rows``, below this surface and behind that field's own
-    validation.
+    values that make it larger. No client value reaches this surface: the page
+    coordinates a ``DjangoListField`` request carries ride on ``_windowed_rows``,
+    below it and behind that field's own validation.
     """
     return _windowed_rows(result, info, declared, trusted=trusted)
 
@@ -996,23 +1006,19 @@ async def _windowed_rows_async(
     info: object,
     declared: int | None = None,
     *,
-    offset: int | None = None,
     requested_limit: int | None = None,
     trusted: bool = False,
 ) -> object:
-    """Bound a possibly async-iterable result and window it to validated coordinates.
+    """Bound a possibly async-iterable result to a validated ``requested_limit``.
 
-    The async seam under ``bounded_rows_async``, carrying the same client page
-    coordinates ``_windowed_rows`` does and behind the same caller-owned
-    validation. For async-only iterables the coordinates define an
-    accepted-coordinate and returned-row ceiling rather than a database
-    row-scan guarantee: the helper discards exactly ``offset`` items, collects at
-    most ``window`` items (where ``window`` is the prevalidated
-    ``requested_limit``, defaulting to the effective limit), and closes the
-    iterator early without over-requesting subsequent items - the rows it
-    returns are collected into a list of its own, so an async source bounds the
-    same way a non-sliceable sync one does. Synchronous iterables fall back to
-    ``_windowed_rows`` and are bounded there on its terms.
+    The async seam under ``bounded_rows_async``, behind the same caller-owned
+    validation as ``_windowed_rows``. It takes no ``offset``: ``DjangoListField``
+    refuses a positive one on anything but a queryset, and windows a queryset
+    through ``_windowed_rows``. An async-only iterable is collected into a list of
+    at most ``window`` items (``requested_limit``, defaulting to the effective
+    limit), no item past them is requested, and its iterator is closed unless it
+    ran out first. Everything else falls back to ``_windowed_rows`` and is bounded
+    there on its terms.
     """
     if not is_async_only_iterable(result):
         # A manager coerces through its queryset in a worker, never on the
@@ -1023,7 +1029,6 @@ async def _windowed_rows_async(
             result,
             info,
             declared,
-            offset=offset,
             requested_limit=requested_limit,
             trusted=trusted,
         )
@@ -1036,7 +1041,6 @@ async def _windowed_rows_async(
         # an open external resource, and no later seam will ever see it again.
         await _cleanup_rejected_async_iterable(result)
         raise
-    start = offset if offset is not None else 0
     window = requested_limit if requested_limit is not None else limit
 
     iterator = aiter(result)
@@ -1046,12 +1050,8 @@ async def _windowed_rows_async(
 
     rows: list[object] = []
     exhausted = False
-    skipped = 0
     try:
         async for item in iterator:
-            if skipped < start:
-                skipped += 1
-                continue
             rows.append(item)
             if len(rows) >= window:
                 break
@@ -1129,8 +1129,7 @@ async def bounded_rows_async(
     source the same way an early prefix end does and owes it the same close.
 
     Like ``bounded_rows``, this surface carries no client page coordinates:
-    ``_windowed_rows_async`` is where a validated ``offset`` / ``limit`` pair
-    narrows the window further.
+    ``_windowed_rows_async`` is where a validated ``limit`` narrows the window.
     """
     return await _windowed_rows_async(result, info, declared, trusted=trusted)
 

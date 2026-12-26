@@ -1463,10 +1463,10 @@ async def test_async_a_resolver_cannot_widen_the_row_bound_through_the_context()
 
 
 class _NarrowsThenNeverExpires(float):
-    """A written deadline whose ``<`` calls it the EARLIER one and whose ``<=`` is never true.
+    """A written deadline whose ``<`` calls it the EARLIER one and whose ``>`` is always true.
 
-    ``check_deadline`` reads only an exact built-in number, so neither method is
-    asked and the armed deadline decides alone.
+    While a budget is armed, ``check_deadline`` reads only an exact built-in number,
+    so neither method is asked and the armed deadline decides alone.
     """
 
     @override
@@ -1474,8 +1474,8 @@ class _NarrowsThenNeverExpires(float):
         return True
 
     @override
-    def __le__(self, other: float) -> bool:
-        return False
+    def __gt__(self, other: float) -> bool:
+        return True
 
 
 #: The two spellings of "give me more wall clock", written to the mirror key a
@@ -1501,7 +1501,7 @@ async def test_async_a_resolver_cannot_buy_more_wall_clock_through_the_context(
     The resolver sleeps well past its own configured deadline and then writes a
     widened instant under ``DST_RESOURCE_DEADLINE``. The sleep is what makes the
     expiry the pipeline's verdict rather than the machine's: it is longer than
-    the budget by a multiple, so the only way a row goes green is if the seam
+    the budget by a multiple, so the request can answer its rows only if the seam
     trusted the key the resolver wrote.
     """
     for i in range(3):

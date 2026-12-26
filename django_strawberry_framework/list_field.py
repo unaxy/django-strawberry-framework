@@ -759,7 +759,6 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 info,
                 max_rows,
                 trusted=trusted_max_rows,
-                offset=args_record.offset,
                 requested_limit=args_record.limit,
             )
 
