@@ -153,6 +153,7 @@ from django_strawberry_framework.utils.input_values import (
     DEFAULT_SET_INPUT_TRAVERSAL_DEPTH,
     LEAF,
     LOGIC,
+    PUBLISHED_LEAF,
     RELATED,
     ActiveField,
     SetInputTraversal,
@@ -3521,6 +3522,17 @@ def _expand_related_filter(
     return expanded
 
 
+def _published_related_filter(set_cls: type[object], member: str) -> object:
+    cls = require_class(set_cls, FilterSet)
+    try:
+        entry = cls._filter_table().get(member)
+    except ConfigurationError:
+        return None
+    if isinstance(entry, RelatedFilter):
+        return None if _is_flat_copy(cls, entry) else entry
+    return None if entry is None else PUBLISHED_LEAF
+
+
 class FilterSet(
     ClassBasedTypeNameMixin,
     ActiveInputPermissionMixin,
@@ -3606,6 +3618,8 @@ class FilterSet(
             field_specs=_field_specs,
             related_attr="related_filters",
             logic_keys=frozenset(LOGIC_OPERATORS_BY_PYTHON_ATTR),
+            published_related=_published_related_filter,
+            published_entries_attr="_filter_table",
         ),
     )
 

@@ -1375,8 +1375,8 @@ def build_strawberry_input_class(
     keeps a stored name). Duplicate Python attrs are rejected
     before namespace construction so a caller can never silently lose a field
     even if it misses its domain-level collision guard, and so is a Python
-    keyword attr (a column named ``from``), which the dataclass ``__init__``
-    cannot take. ``sources`` names the
+    keyword attr (a column named ``from``) or non-identifier attr, which the
+    dataclass ``__init__`` cannot take. ``sources`` names the
     declaration the fields are generated from, recorded in each built field's
     metadata so a schema refusing two fields it names alike names that declaration
     (``field_name_collision_remedy``).
@@ -1427,6 +1427,11 @@ def build_strawberry_input_class(
                 f"Generated input {name!r} cannot carry a field for {python_attr!r}: a "
                 "Python keyword is no input attribute. Leave it out of the generated input "
                 "via Meta.fields / Meta.exclude.",
+            )
+        if not str.isidentifier(python_attr):
+            raise ConfigurationError(
+                f"Generated input {name!r} cannot carry a field for {python_attr!r}: not a valid "
+                "identifier. Rename it or leave it out via Meta.fields / Meta.exclude.",
             )
         requested_name = kwargs.get("name")
         field_description = kwargs.pop("description", None)
@@ -2097,20 +2102,14 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
             if target_name not in self.input_object_types:
                 self._build_class_type(set_cls)
 
-            # The set metaclass stores the related declarations as a name-keyed map.
+            # Declarations + published Related* targets; ``None`` targets skip.
             related_attr = self._permission.traversal.related_attr
-            for related in require(
-                introspection.mro_attr(set_cls, related_attr),
-                is_mapping,
-            ).values():
-                # A related declaration's target property admits only ``None`` or the
-                # family's set class (``RelatedSetTargetMixin._validate_target``).
-                target: type[_FactorySetT] | None = getattr(
-                    related,
-                    self._permission.target_attr,
-                    None,
-                )
-                # ``Related*(None, ...)`` placeholder -- skip silently.
+            declared = require(introspection.mro_attr(set_cls, related_attr), is_mapping)
+            attr = self._permission.traversal.published_entries_attr
+            published: Mapping[str, object] = {} if attr is None else getattr(set_cls, attr)()
+            target_attr = self._permission.target_attr
+            for entry in (*declared.values(), *published.values()):
+                target: type[_FactorySetT] | None = getattr(entry, target_attr, None)
                 if target is not None and id(target) not in seen:
                     pending.append(target)
 

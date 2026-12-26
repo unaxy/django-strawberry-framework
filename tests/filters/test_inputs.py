@@ -1128,6 +1128,203 @@ def test_a_choice_filter_accepting_no_member_of_its_column_enum_is_refused(
     )
 
 
+def _override_branch_filter_schema(*, replace_target: bool) -> DjangoSchema:
+    """Serve books through a set whose ``get_filters()`` override publishes the shelf branch.
+
+    With ``replace_target`` the branch stands over a declaration naming the old
+    shelf set and the override replaces its target; without it the override
+    adds the branch no declaration names.
+    """
+
+    class OverrideBranchOldShelfFilter(FilterSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = {"code": ["exact"]}
+
+    class OverrideBranchNewShelfFilter(FilterSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = {"topic": ["exact"]}
+
+    class OverrideBranchBaseBookFilter(FilterSet):
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["exact"]}
+
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            target = (
+                OverrideBranchNewShelfFilter if replace_target else OverrideBranchOldShelfFilter
+            )
+            filters["shelf"] = RelatedFilter(target, field_name="shelf")
+            return filters
+
+    book_filter: type[FilterSet] = OverrideBranchBaseBookFilter
+    if replace_target:
+        book_filter = type(
+            "OverrideBranchBookFilter",
+            (OverrideBranchBaseBookFilter,),
+            {
+                "__module__": __name__,
+                "shelf": RelatedFilter(OverrideBranchOldShelfFilter, field_name="shelf"),
+            },
+        )
+
+    class OverrideBranchShelfNode(DjangoType):
+        class Meta:
+            model = library_models.Shelf
+            fields = ("id", "code", "topic")
+            name = "OverrideBranchShelfNode"
+
+    class OverrideBranchBookNode(DjangoType):
+        class Meta:
+            model = library_models.Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+            filterset_class = book_filter
+            name = "OverrideBranchBookNode"
+
+    @strawberry.type
+    class Query:
+        books: DjangoConnection[OverrideBranchBookNode] = DjangoConnectionField(
+            OverrideBranchBookNode,
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[OverrideBranchShelfNode], config=strawberry_config())
+
+
+@pytest.mark.django_db
+def test_an_override_added_related_filter_branch_is_served_and_applies() -> None:
+    """A branch only a ``get_filters()`` override publishes is served and filters.
+
+    The branch was in no declaration map, so emission once served a leaf
+    operator bag over the shelf key instead of the target's input and the
+    documented branch shape was refused as an unknown field. The published
+    entry is the set's own surface: the branch input is the target's, and
+    filtering through it selects the matching books.
+    """
+    schema = _override_branch_filter_schema(replace_target=False)
+    assert "shelf: OverrideBranchOldShelfFilterInputType" in str(schema)
+
+    branch = library_models.Branch.objects.create(name="H98 Branch")
+    kept_shelf = library_models.Shelf.objects.create(code="H98-KEPT", topic="kept", branch=branch)
+    skipped_shelf = library_models.Shelf.objects.create(
+        code="H98-SKIPPED",
+        topic="skipped",
+        branch=branch,
+    )
+    _ = library_models.Book.objects.create(title="kept book", shelf=kept_shelf)
+    _ = library_models.Book.objects.create(title="skipped book", shelf=skipped_shelf)
+
+    result = schema.execute_sync(
+        '{ books(filter: {shelf: {code: {exact: "H98-KEPT"}}}) { edges { node { title } } } }',
+        context_value={"request": HttpRequest()},
+    )
+    assert result.errors is None
+    assert result.data == {"books": {"edges": [{"node": {"title": "kept book"}}]}}
+
+
+def test_an_override_replaced_related_filter_branch_serves_the_new_target() -> None:
+    """A branch whose target an override replaces serves the replacement's input.
+
+    Emission once resolved the branch from the declaration map, so the schema
+    served the old target's input while the published filter was the new
+    target's -- the new shape was refused as an unknown field. The published
+    entry wins.
+    """
+    schema = _override_branch_filter_schema(replace_target=True)
+    assert "shelf: OverrideBranchNewShelfFilterInputType" in str(schema)
+    assert "shelf: OverrideBranchOldShelfFilterInputType" not in str(schema)
+
+
+def _override_leaf_filter_schema() -> DjangoSchema:
+    """Serve books through a set whose ``get_filters()`` override leaves the shelf branch.
+
+    The declaration names a ``RelatedFilter`` branch; the override replaces
+    it with a leaf ``CharFilter`` on the shelf foreign key itself.
+    """
+
+    class OverrideLeafOldShelfFilter(FilterSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = {"code": ["exact"]}
+
+    class OverrideLeafBookFilter(FilterSet):
+        shelf = RelatedFilter(OverrideLeafOldShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["exact"]}
+
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            filters["shelf"] = CharFilter(field_name="shelf__code")
+            return filters
+
+    class OverrideLeafShelfNode(DjangoType):
+        class Meta:
+            model = library_models.Shelf
+            fields = ("id", "code", "topic")
+            name = "OverrideLeafShelfNode"
+
+    class OverrideLeafBookNode(DjangoType):
+        class Meta:
+            model = library_models.Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+            filterset_class = OverrideLeafBookFilter
+            name = "OverrideLeafBookNode"
+
+    @strawberry.type
+    class Query:
+        books: DjangoConnection[OverrideLeafBookNode] = DjangoConnectionField(
+            OverrideLeafBookNode,
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[OverrideLeafShelfNode], config=strawberry_config())
+
+
+@pytest.mark.django_db
+def test_an_override_replaced_related_filter_leaf_is_served_and_applies() -> None:
+    """A branch an override replaces with a leaf serves the leaf and filters.
+
+    Emission once resolved the branch from the declaration map, so the
+    schema served the old branch input over the published leaf and the
+    leaf shape was refused as an unknown field; the active-field walk
+    likewise classified the leaf value as the declared branch. The
+    published entry wins at both seams.
+    """
+    schema = _override_leaf_filter_schema()
+    assert "shelf: OverrideLeafOldShelfFilterInputType" not in str(schema)
+
+    branch = library_models.Branch.objects.create(name="H98 Leaf Branch")
+    kept_shelf = library_models.Shelf.objects.create(
+        code="H98-LEAF-KEPT",
+        topic="kept",
+        branch=branch,
+    )
+    skipped_shelf = library_models.Shelf.objects.create(
+        code="H98-LEAF-SKIPPED",
+        topic="skipped",
+        branch=branch,
+    )
+    _ = library_models.Book.objects.create(title="kept book", shelf=kept_shelf)
+    _ = library_models.Book.objects.create(title="skipped book", shelf=skipped_shelf)
+
+    result = schema.execute_sync(
+        '{ books(filter: {shelf: {exact: "H98-LEAF-KEPT"}}) { edges { node { title } } } }',
+        context_value={"request": HttpRequest()},
+    )
+    assert result.errors is None
+    assert result.data == {"books": {"edges": [{"node": {"title": "kept book"}}]}}
+
+
 def _choice_declaration_schema(target: type[models.Model], declared: Filter) -> DjangoSchema:
     """Build a schema serving ``target`` rows through a set whose one filter is ``pick``."""
 

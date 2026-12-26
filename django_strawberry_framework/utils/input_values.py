@@ -36,7 +36,7 @@ from ._narrowing import is_mapping, is_real_instance, is_str, read_attr, require
 from .canonical import base_container_values
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from typing import TypeAlias
 
     from .inputs import GeneratedInputFieldSpec
@@ -97,6 +97,9 @@ def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
 #: ``value is UNSET`` holds for every ``strawberry.UNSET`` the engine supplies.
 UNSET: Final[UnsetType] = UnsetType()
 
+#: ``published_related`` leaf answer: classify LEAF, never the declaration.
+PUBLISHED_LEAF: Final[object] = object()
+
 
 def is_inactive_value(value: object) -> bool:
     """Return ``True`` when ``value`` should be treated as "not supplied".
@@ -139,6 +142,8 @@ class SetInputTraversal:
     related_attr: str
     logic_keys: frozenset[str] = frozenset()
     handle_top_level_list: bool = False
+    published_related: Callable[[type[object], str], object | None] | None = None
+    published_entries_attr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -217,10 +222,9 @@ def iter_active_fields(
       (``handle_top_level_list``), recursing per element without the flag so each
       element's fields follow in order and a nested list is a non-walkable element;
     * the per-field ``GeneratedInputFieldSpec`` lookup;
-    * the leaf / related / logic classification; a field is a related branch when
-      the declaration its spec's ``member`` names (the attr itself when it has no
-      spec) is in ``related_attr``, so ``shelf__branch = RelatedOrder(...)``,
-      published as ``shelf_branch``, is the branch it declares.
+    * the leaf / related / logic classification: the branch is the published
+      ``Related*`` entry when one answers, else the declaration ``related_attr``
+      names for the spec's ``member`` (``shelf__branch`` -> ``shelf_branch``).
 
     It does NOT recurse into child set inputs -- a ``RELATED`` field carries its
     raw child value on the record and the consumer recurses with the
@@ -265,8 +269,16 @@ def iter_active_fields(
         member = python_attr if spec is None else spec.member
         if python_attr in config.logic_keys:
             fields.append(ActiveField(python_attr, raw_value, spec, LOGIC))
-        elif member in related:
-            fields.append(ActiveField(python_attr, raw_value, spec, RELATED, related[member]))
+            continue
+        branch = related.get(member)
+        if config.published_related is not None:
+            published = config.published_related(set_cls, member)
+            if published is PUBLISHED_LEAF:
+                branch = None
+            elif published is not None:
+                branch = published
+        if branch is not None:
+            fields.append(ActiveField(python_attr, raw_value, spec, RELATED, branch))
         else:
             fields.append(ActiveField(python_attr, raw_value, spec, LEAF))
     return fields

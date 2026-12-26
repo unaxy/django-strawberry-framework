@@ -60,7 +60,8 @@ from django_strawberry_framework.sets_mixins import (
     should_cache_expansion,
 )
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils.input_values import SetInputTraversal
+from django_strawberry_framework.utils._narrowing import require_class
+from django_strawberry_framework.utils.input_values import PUBLISHED_LEAF, SetInputTraversal
 from django_strawberry_framework.utils.inputs import (
     plain_set_meta_fields,
     read_set_meta_fields,
@@ -233,6 +234,14 @@ class OrderSetMetaclass(type):
         return new_class
 
 
+def _published_related_order(set_cls: type[object], member: str) -> object:
+    fields = require_class(set_cls, OrderSet).get_fields()
+    if member not in fields:
+        return None
+    entry = fields[member]
+    return entry if isinstance(entry, RelatedOrder) else PUBLISHED_LEAF
+
+
 class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=OrderSetMetaclass):
     """Consumer-facing ``OrderSet`` foundation.
 
@@ -305,6 +314,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
             field_specs=_field_specs,
             related_attr="related_orders",
             handle_top_level_list=True,
+            published_related=_published_related_order,
+            published_entries_attr="get_fields",
         ),
     )
 

@@ -1514,6 +1514,34 @@ def test_build_strawberry_input_class_rejects_empty_specs_with_the_callers_remed
     assert built.__name__ == "EmptyMergedInputType"
 
 
+@pytest.mark.parametrize(
+    "attr",
+    [
+        "a-b",
+        "9lead",
+        "with space",
+        "",
+    ],
+    ids=[
+        "dash",
+        "digit",
+        "space",
+        "empty",
+    ],
+)
+def test_build_strawberry_input_class_rejects_nonidentifier_attrs(attr: str) -> None:
+    """A non-identifier attr refuses typed at the construction site.
+
+    The dataclass ``__init__`` source renders each attr as a parameter, so a
+    name like ``a-b`` (a dynamic model field, an override-published set key)
+    detonated as a raw ``SyntaxError`` naming neither the field nor the
+    generated type, beside the duplicate and keyword refusals the builder
+    already owns.
+    """
+    with pytest.raises(ConfigurationError, match="not a valid identifier"):
+        build_strawberry_input_class("BadAttrInputType", [(attr, int, {})])
+
+
 def test_emit_rejects_flatten_collision_between_traversal_and_declared_member() -> None:
     """``a__b`` (a relation traversal) flattens onto the declared member ``a_b``."""
 

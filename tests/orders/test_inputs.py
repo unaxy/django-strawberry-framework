@@ -1598,3 +1598,134 @@ def test_an_order_override_over_refused_meta_names_the_override() -> None:
         "Rename or remove the declaration 'shelvesCode' "
         "(disable an inherited one with `shelvesCode = None`)" in message
     )
+
+
+def _override_branch_book_order(*, replace_target: bool) -> type[OrderSet]:
+    """A book order set whose ``get_fields()`` override publishes the shelf branch.
+
+    With ``replace_target`` the branch stands over a declaration naming the old
+    shelf set; without it the override adds the branch no declaration names.
+    """
+
+    class OverrideBranchOldShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class OverrideBranchNewShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class OverrideBranchBaseOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            fields = OrderedDict(super().get_fields())
+            target = OverrideBranchNewShelfOrder if replace_target else OverrideBranchOldShelfOrder
+            fields["shelf"] = RelatedOrder(target, field_name="shelf")
+            return fields
+
+    if not replace_target:
+        return OverrideBranchBaseOrder
+    return type(
+        "OverrideBranchBookOrder",
+        (OverrideBranchBaseOrder,),
+        {
+            "__module__": __name__,
+            "shelf": RelatedOrder(OverrideBranchOldShelfOrder, field_name="shelf"),
+        },
+    )
+
+
+def _override_branch_book_schema(order: type[OrderSet]) -> DjangoSchema:
+    """The schema serving ``order`` on books, finalized as a schema build finalizes it."""
+    registry.clear()
+
+    class OverrideBranchBookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            orderset_class = order
+            name = "OverrideBranchBookType"
+
+    finalize_django_types()
+    return DjangoSchema(
+        query=_list_query("books", OverrideBranchBookType),
+        config=strawberry_config(),
+    )
+
+
+def test_an_order_override_added_branch_is_built_and_orders() -> None:
+    """A branch only a ``get_fields()`` override publishes is built and orders.
+
+    The branch's target is in no declaration map, so the BFS once never built
+    its input and the schema build died with a raw ``TypeError`` naming the
+    dangling lazy type; normalization likewise classified the branch as a
+    leaf direction. The published entry is the set's own: its input is built,
+    served, and orders by the nested path.
+    """
+    order = _override_branch_book_order(replace_target=False)
+    schema = _override_branch_book_schema(order)
+    assert "shelf: OverrideBranchOldShelfOrderInputType" in str(schema)
+
+    book_input = _keyword_constructor(OrderArgumentsFactory(order).arguments)
+    shelf_input = _keyword_constructor(
+        OrderArgumentsFactory.input_object_types["OverrideBranchOldShelfOrderInputType"],
+    )
+    flat = normalize_input_value(order, book_input(shelf=shelf_input(code=Ordering.ASC)))
+    assert flat == [("shelf__code", Ordering.ASC)]
+
+
+def test_an_order_override_replaced_branch_target_is_served() -> None:
+    """A branch whose target an override replaces serves the replacement's input.
+
+    The declaration names the old shelf set, so the BFS once built only the
+    old input while the emitted lazy annotation named the replacement's --
+    again a dangling ``TypeError`` at schema build. The published entry wins:
+    the schema serves the replacement branch.
+    """
+    order = _override_branch_book_order(replace_target=True)
+    schema = _override_branch_book_schema(order)
+    assert "shelf: OverrideBranchNewShelfOrderInputType" in str(schema)
+    assert "shelf: OverrideBranchOldShelfOrderInputType" not in str(schema)
+
+
+def test_an_order_override_replaced_branch_leaf_is_served_and_orders() -> None:
+    """A branch an override replaces with a leaf is served leaf and orders.
+
+    The declaration names a ``RelatedOrder`` branch, so normalization once
+    classified the published leaf value (a ``None`` entry) as that branch and
+    refused the ordering direction as a branch input. The published entry
+    is the set's own: the schema serves the leaf direction and it orders.
+    """
+
+    class OverrideLeafShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class OverrideLeafBookOrder(OrderSet):
+        shelf = RelatedOrder(OverrideLeafShelfOrder, field_name="shelf")
+
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+        @classmethod
+        @override
+        def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
+            fields = OrderedDict(super().get_fields())
+            fields["shelf"] = None
+            return fields
+
+    schema = _override_branch_book_schema(OverrideLeafBookOrder)
+    assert "shelf: Ordering" in str(schema)
+
+    book_input = _keyword_constructor(OrderArgumentsFactory(OverrideLeafBookOrder).arguments)
+    flat = normalize_input_value(OverrideLeafBookOrder, book_input(shelf=Ordering.ASC))
+    assert flat == [("shelf", Ordering.ASC)]

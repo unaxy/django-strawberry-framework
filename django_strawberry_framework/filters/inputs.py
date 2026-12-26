@@ -81,6 +81,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_dict,
     is_list_or_tuple,
     is_queryset,
+    is_real_instance,
     list_of,
     optional_annotation,
     read_attr,
@@ -3097,12 +3098,16 @@ def _build_input_fields(
 
     def _related_of(
         top_name: str,
-        _lookup_bag: Mapping[str, FormKeyedFilter],
+        lookup_bag: Mapping[str, FormKeyedFilter],
     ) -> tuple[type[FilterSet] | None, str] | None:
-        rel_filter = related_filters.get(top_name)
-        if rel_filter is None:
+        entry = filterset_cls._filter_table().get(top_name)
+        if is_real_instance(entry, Filter) and not is_real_instance(entry, RelatedFilter):
             return None
-        return rel_filter.filterset, top_name
+        for _form_key, leaf_filter in lookup_bag.values():
+            if is_real_instance(leaf_filter, RelatedFilter):
+                return leaf_filter.filterset, top_name
+        rel_filter = related_filters.get(top_name)
+        return None if rel_filter is None else (rel_filter.filterset, top_name)
 
     def _leaf_of(
         top_name: str,
