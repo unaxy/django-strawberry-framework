@@ -7,6 +7,13 @@ finding in either hunt has one entry saying so.
 
 Progress: 239 done, 0 to do.
 
+Read again on 2026-12-25 against the code. An item whose fix a later commit removed or replaced ends in a `Since:`
+sentence. One removal covers many (robustness) items and has no sentence of its own: `cf4629e31` and `a4d084d5b` deleted
+`utils/truth.py` and `tests/utils/test_truth.py`, because application Python is trusted (`GOAL.md`, "Trust boundary").
+Classes, names and containers are read with plain Python and `utils/introspection.py`, with real-class checks
+(`utils/_narrowing.py`) kept where a lazy proxy can arrive. An exception from a consumer's own metaclass, `str` subclass or
+dunder now propagates, whatever typed error the item describes.
+
 ## To do
 
 Nothing open.
@@ -21,7 +28,8 @@ Nothing open.
   module now recovers Django's descriptor from the installed patch's stamp (`_captured_upstream_descriptor`), so the
   running generation keeps its teardown and the next `apply()` revalidates; test
   `tests/test_django_patches.py::test_reload_preserves_the_installed_patch_teardown`. The Sep-19 hunt found nothing more
-  (a `__class__`-liar re-examined and judged not a defect). Found hunting `_django_patches.py` (Sep-3, Sep-19)
+  (a `__class__`-liar re-examined and judged not a defect). Found hunting `_django_patches.py` (Sep-3, Sep-19). Since:
+  `73fd2001c` deleted `_django_patches.py`, so the defect no longer exists.
 - [x] 4. `_graphql_core_patches.py`: no bugs (the file is not in the Sep-3 campaign). Found hunting
   `_graphql_core_patches.py` (Sep-19)
 - [x] 5. `_request_body.py`: no bugs in either campaign. Found hunting `_request_body.py` (Sep-3, Sep-19)
@@ -66,7 +74,9 @@ Nothing open.
   Strawberry's slicer at the GraphQL boundary. Fixed (`a8f31a2d`): `connection.py::_guard_non_queryset_iterable` runs
   first and raises a `GraphQLError` naming the resolver contract
   (`tests/test_connection.py::test_guard_non_queryset_iterable_admits_getitem_only_sequence`, live
-  `test_connection_fields_api.py` message row). Found hunting `connection.py` (Sep-3)
+  `test_connection_fields_api.py` message row). Found hunting `connection.py` (Sep-3). Since: `38bacdf24` removed
+  `_guard_non_queryset_iterable`; a resolver returning `None` or an `int` is an unexpected error again, masked with a
+  correlation id under the production policy.
 - [x] 16. Low. `connection.py::_consume_fallback`: a list, tuple or generator consumer resolver served a negative offset
   `after` cursor as a wrapped slice instead of a cursor error. Done as bug_hunt-0_0_15_2.md item 2 (`a57bd826`, every
   offset cursor through one decoder; live rows
@@ -88,7 +98,8 @@ Nothing open.
   (`tests/utils/test_policies.py::test_a_divergent_one_shot_mapping_resolves_from_one_consumed_pass`,
   `test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard`). A raising iterator now propagates its own error
   by design (`73a190b6`). The Sep-19 re-pass of the canonical-copy default path found no bug. Found hunting
-  `error_policy.py` (Sep-3, Sep-19)
+  `error_policy.py` (Sep-3, Sep-19). Since: `e62fd3067` dropped the guard against a mapping that changes between reads;
+  the non-string and unknown key refusals stay.
 - [x] 19. Low. `exceptions.py::_safe_text` let a `str` subclass returned by a message object's `__str__` through the
   `rendered or fallback` check, so its `__len__` raised during error-envelope assembly. Fixed Sep-3 (`a8f31a2d`), then
   superseded: `73a190b6` removed the `_safe_*` containment family; framework messages are exact `str` built at the raise
@@ -108,30 +119,34 @@ Nothing open.
 - [x] 22. Low. Deleting `settings.DEBUG` crashed `extensions/debug.py`'s disclosure gate. Fixed (`a8f31a2d`): an
   unreadable `DEBUG` answers inert, only `debug is True` discloses
   (`tests/extensions/test_debug.py::test_deleted_debug_setting_is_an_inert_refusal`). The Sep-19 hunt found no further
-  bug. Found hunting `extensions/debug.py` (Sep-3, Sep-19)
+  bug. Found hunting `extensions/debug.py` (Sep-3, Sep-19). Since: `5d617ec57` removed the unreadable-`DEBUG` arm; a
+  deleted `settings.DEBUG` raises `AttributeError`.
 - [x] 23. Low. `extensions/error_policy.py::masking_is_active` read `settings.DEBUG` bare, so with `DEBUG` absent the
   `AttributeError` escaped the gate, the teardown floor destroyed healthy `data` beside the errors it should have
   masked, and the subscription seam raised mid-stream. Fixed (`a8f31a2d`): an unreadable `DEBUG` reads as not exactly
   `True`, so masking stays on
   (`tests/test_error_policy.py::test_the_masking_gate_stays_active_when_debug_cannot_be_read`,
   `test_a_teardown_with_unreadable_debug_masks_normally_and_keeps_data`). Found hunting `extensions/error_policy.py`
-  (Sep-3)
+  (Sep-3). Since: `1ada3695c` removed the unreadable-`DEBUG` arm; a deleted `settings.DEBUG` raises `AttributeError`.
 - [x] 24. Low. A hostile `ErrorPolicy` (isinstance-valid via `object.__new__`, validation skipped) with a raising
   `message` or `enabled` property escaped `_degraded` and the gate, leaving the original sensitive message on the wire.
   Fixed (`a8f31a2d`), and closed at the root by `9350eb8d`: the schema stores a validated copy of the policy built from
   its field values (`utils/policies.py::canonical_policy`), so no seam reads a consumer object
   (`tests/test_error_policy.py::test_a_str_subclass_cannot_survive_into_the_private_record`). Found hunting
-  `extensions/error_policy.py` (Sep-3)
+  `extensions/error_policy.py` (Sep-3). Since: `b40289ee9` removed `canonical_policy`; the schema holds the frozen
+  policy its own validation accepted, and a policy built around that validation is trusted application code.
 - [x] 25. Low. `extensions/error_policy.py::mask_execution_result` trusted `if not errors`, so a falsy-but-populated
   error container skipped classification and unmasked errors reached the client. Fixed (`a8f31a2d`): the list is
   materialized before the emptiness check
   (`tests/test_error_policy.py::test_a_falsy_but_populated_errors_container_is_still_masked`). Found hunting
-  `extensions/error_policy.py` (Sep-3)
+  `extensions/error_policy.py` (Sep-3). Since: `1ada3695c` removed the guard; graphql-core and Strawberry hand masking a
+  plain list.
 - [x] 26. Low. `extensions/error_policy.py::_is_unexpected` read `original_error` through a defaulted `getattr`, so a
   raising property was answered as absent, taking the deliberate-delivery branch and shipping the error's own message.
   Fixed (`a8f31a2d`): a direct read whose raise `_replacement_for` degrades to the policy message
   (`tests/test_error_policy.py::test_an_original_error_read_that_raises_is_masked_not_trusted`). The Sep-19 re-pass of
-  the `9350eb8d` rewrite found no bug. Found hunting `extensions/error_policy.py` (Sep-3, Sep-19)
+  the `9350eb8d` rewrite found no bug. Found hunting `extensions/error_policy.py` (Sep-3, Sep-19). Since: `1ada3695c`
+  removed the degrade to the policy message; graphql-core's errors carry a plain `original_error`.
 - [x] 27. `extensions/operation_state.py`: no bugs (the file is not in the Sep-3 campaign). Found hunting
   `extensions/operation_state.py` (Sep-19)
 - [x] 28. (robustness) `extensions/resource_policy.py`: `max_nested_rows` had no behavioral coverage anywhere. Closed
@@ -322,7 +337,9 @@ Nothing open.
   satisfied the empty-input guard so a no-editable-column model built a zero-field input instead of the fail-loud
   reject. Fixed (`a8f31a2d`): `_frozenset_of_attr_names` rejects a bare `str` / `bytes` at both sites (tests
   `tests/mutations/test_inputs.py::test_build_mutation_input_rejects_bare_string_overrides`,
-  `::test_mutation_input_field_specs_rejects_bare_string_excluded_attrs`). Found hunting `mutations/inputs.py` (Sep-3)
+  `::test_mutation_input_field_specs_rejects_bare_string_excluded_attrs`). Found hunting `mutations/inputs.py` (Sep-3).
+  Since: `fa58a6738` removed the bare-`str` refusal with the `fields` / `exclude` / `overrides` freeze; both package
+  callers pass a frozenset.
 - [x] 64. (robustness) Low-Medium. `mutations/inputs.py::build_payload_type(object_slot=)` collapsed a slot of
   `"errors"` / `"ok"` onto the duplicate namespace key and built a payload with no object field, and a non-identifier
   slot exploded later as a cryptic `SyntaxError`. Fixed (`a8f31a2d`), then made inexpressible: the parameter no longer
@@ -357,7 +374,8 @@ Nothing open.
   'delete'` from a direct index (unreachable in-framework). Fixed (`a8f31a2d`): `.get()` plus a typed
   `ConfigurationError` saying delete is id-only and materializes no input (test
   `tests/mutations/test_sets.py::test_django_mutation_input_type_name_delete_operation_raises_typed_reject`). Found
-  hunting `mutations/sets.py` (Sep-3)
+  hunting `mutations/sets.py` (Sep-3). Since: `c4ab3999d` removed the typed refusal; `input_type_name` indexes the
+  operation table, so a direct call for a `delete` raises `KeyError`. The package never makes that call.
 - [x] 70. High. `make_declaration_registry.register` dedupe used `declaration_cls not in store`, which dispatches each
   stored class's `__eq__`, so a consumer metaclass with a hostile `__eq__` escaped raw on a second registration. Fixed
   (`a8f31a2d`): identity scan, same semantics for honest classes; now `truth.is_among` in `write_mixins.py` (test
@@ -458,13 +476,15 @@ Nothing open.
   so a stateful router made the message name aliases that were never the compared pair. Fixed (`a8f31a2d`): both aliases
   are snapshotted before the comparison and the message formats the snapshots; test
   `tests/optimizer/test_predicates.py::test_alias_mismatch_message_reports_the_compared_values`. The Sep-19 hunt found
-  no further bug. Found hunting `optimizer/predicates.py` (Sep-3, Sep-19)
+  no further bug. Found hunting `optimizer/predicates.py` (Sep-3, Sep-19). Since: `f3fcdd3ee` deleted `attach_exists`,
+  so the defect no longer exists.
 - [x] 88. Low. `optimizer/selections.py::included_field_selections` iterated its input twice (fast-path probe, then
   rebuild), so a one-shot iterable lost fields before a fragment, the fragment itself, or a whole fragment body,
   silently skipping prefetch planning. Fixed (`a8f31a2d`): non-list/tuple iterables are materialized once at entry and
   list/tuple keep the identity passthrough; test
   `tests/optimizer/test_selections.py::test_included_field_selections_materializes_one_shot_iterables`. The Sep-19 hunt
-  found no further bug. Found hunting `optimizer/selections.py` (Sep-3, Sep-19)
+  found no further bug. Found hunting `optimizer/selections.py` (Sep-3, Sep-19). Since: `87c8399be` removed the one-shot
+  copy; Strawberry's converter always builds lists and the parameter is typed `Sequence`.
 - [x] 89. `optimizer/single_parent_fetch.py`: no bugs in either campaign. Found hunting
   `optimizer/single_parent_fetch.py` (Sep-3, Sep-19)
 - [x] 90. `optimizer/walker.py`: no bugs in either campaign inside the file (plan-cache identity, FK elision,
@@ -547,7 +567,8 @@ Nothing open.
   raising `__notes__`) let the diagnostic-attachment `TypeError` replace the source error inside the cleanup `finally`.
   Fixed (`a8f31a2d`): the note write is contained; test
   `tests/test_resource_policy.py::test_bounded_rows_async_hostile_notes_property_getter_does_not_mask_the_source`. Found
-  hunting `resource_policy.py` (Sep-3)
+  hunting `resource_policy.py` (Sep-3). Since: `b40289ee9` removed the contained note write; a failure closing the
+  consumer's async iterable propagates.
 - [x] 107. Medium. `utils/policies.py::resolve_policy`: a validated policy instance behind the `RESOURCE_POLICY` setting
   slot was rejected with a self-contradictory typed message (it named the received type while demanding one). Fixed
   (`a8f31a2d`): the setting slot and the explicit argument are one ladder, so a validated instance from either passes;
@@ -558,7 +579,9 @@ Nothing open.
   be strings` at `serializer_class(**kwargs)` / `serializer.save(**save_kwargs)` for both the kwargs and the save-kwargs
   hooks. Fixed (`a8f31a2d`): the materialized keys are gated and a non-string key is a `ConfigurationError` naming the
   hook; test `tests/rest_framework/test_resolvers.py::test_hook_mapping_rejects_non_string_keys`. The Sep-19 hunt of
-  `hook_context.py` itself found no bug. Found hunting `rest_framework/hook_context.py` (Sep-3, Sep-19)
+  `hook_context.py` itself found no bug. Found hunting `rest_framework/hook_context.py` (Sep-3, Sep-19). Since:
+  `2567a406e` removed `_hook_mapping` and its key check; a hook mapping with a non-string key raises Python's own
+  `TypeError`, masked under the production policy.
 - [x] 109. Medium. `rest_framework/inputs.py` via `utils/inputs.py::normalize_field_name_sequence`: a `set` /
   `frozenset` serializer `Meta.fields` / `Meta.exclude` iterated in hash order and `serializer_input_type_name` folds
   that walk order into the generated input class name, so one declaration produced different type names and SDL field
@@ -574,7 +597,8 @@ Nothing open.
   `resolve_injected_field_specs` takes a required keyword-only `operation_kind` and `SerializerMutation.build_input`
   threads it; test
   `tests/rest_framework/test_resolvers.py::test_injected_serializer_choice_field_agrees_on_update_operation`. Found
-  hunting `rest_framework/resolvers.py` (Sep-3)
+  hunting `rest_framework/resolvers.py` (Sep-3). Since: `acca77b55` removed the runtime agreement guard that raised the
+  spurious error, so the defect no longer exists.
 - [x] 111. (robustness) Low. `rest_framework/resolvers.py` hook boundaries with typed contracts: a hook mapping or
   `Field` / `Mapping` value whose `__class__` raised, a hostile freeze leaf, a hostile `write_alias` context or
   `__repr__`, and a hostile-`__repr__` key escaped raw. Done as bug_hunt-0_0_15_2.md item 19 (`5cbe15de`): the class
@@ -638,7 +662,8 @@ Nothing open.
   left the transaction open (async: the alias lock released over it). Fixed (`a8f31a2d`): an unreadable container marks
   `set_rollback(True)`, re-raises, and both callers exit the atomic in a `finally`; tests
   `tests/test_schema.py::test_sync_window_hostile_error_container_rolls_back_and_leaks_no_transaction` and the async
-  twin. Found hunting `schema.py` (Sep-3)
+  twin. Found hunting `schema.py` (Sep-3). Since: `2608d3a82` removed the guard for a raising `errors` container; the
+  window is a plain `transaction.atomic` block, which exits on any exception.
 - [x] 122. (robustness) `DjangoSchema(...)` construction escaped a raw `RuntimeError` for a hostile policy value (an
   unguarded `isinstance` in `resource_policy.py::_require_positive_int`, `_is_valid_deadline` and
   `error_policy.py::ErrorPolicy.__post_init__`) through both the explicit argument and the setting slot. Already fixed
@@ -681,17 +706,19 @@ Nothing open.
   (`files={"": ...}`, `"data."`), emitting the spec-invalid map `{"": ["variables."]}` that the guard promises never to
   emit; the server answered an opaque 400 naming no path. The walk now rejects an empty segment. Fixed (`a8f31a2d`, test
   `tests/testing/test_client.py::test_files_placeholder_empty_segment_raises_instead_of_emitting`). Found hunting
-  `testing/client.py` (Sep-3)
+  `testing/client.py` (Sep-3). Since: `7c5230234` removed `_assert_file_placeholders`; the server's multipart checks
+  refuse a malformed map.
 - [x] 131. Low. `testing/client.py::_assert_file_placeholders` rejected a tuple of placeholders ("cannot descend into
   '0'") although `json.dumps` writes a tuple as a JSON array. The walker now treats list and tuple as the array family.
   Fixed (`a8f31a2d`, test `tests/testing/test_client.py::test_files_placeholder_tuple_arrays_walk_and_map_like_lists`).
-  Found hunting `testing/client.py` (Sep-3)
+  Found hunting `testing/client.py` (Sep-3). Since: `7c5230234` removed `_assert_file_placeholders`, so no walker
+  rejects a tuple.
 - [x] 132. Low. `testing/client.py::_assert_file_placeholders`: a list or tuple container whose `__len__` raises escaped
   the walker as a raw `RuntimeError`. Sep-3 contained it as an `AssertionError`; `73a190b6` reversed that on purpose
   (the container's own exception propagates) and pins it with
   `tests/testing/test_client.py::test_files_placeholder_hostile_len_container_propagates`. Closed as not a bug: a
   consumer container's own behaviour. The Sep-19 re-hunt found nothing further. Found hunting `testing/client.py`
-  (Sep-3, Sep-19)
+  (Sep-3, Sep-19). Since: `7c5230234` removed `_assert_file_placeholders`.
 - [x] 133. `testing/relay.py`: no bugs in either campaign. The identity triple-check repels definition laundering, a
   hostile id object's `__str__` propagates by design, and node-id round trips match the wire. Found hunting
   `testing/relay.py` (Sep-3, Sep-19)
@@ -706,11 +733,13 @@ Nothing open.
   auto-name sets then hit `sorted({1, "zz"})` and escaped `__init_subclass__` as a raw `TypeError`. The string-keys
   contract is now checked once at the collection boundary. Fixed (`a8f31a2d`, test
   `tests/types/test_base.py::test_non_string_annotation_keys_raise_configuration_error`). Found hunting `types/base.py`
-  (Sep-3)
+  (Sep-3). Since: `c5f6daae6` removed the string-keys check; a metaclass that injects a non-string annotation key gets a
+  raw `TypeError` again.
 - [x] 136. Low. `types/base.py::_validate_meta`: `getattr(meta, key, default)` swallows only `AttributeError`, so a
   hostile `Meta` metaclass `__getattr__` leaked raw. Every `Meta` read now goes through `_meta_attr`, which reads the
   real MRO namespaces (`truth.static_attr`) so no metaclass hook runs. Fixed (`a8f31a2d`). Found hunting `types/base.py`
-  (Sep-3)
+  (Sep-3). Since: `dfc898ca1` removed `_meta_attr`; `Meta` is read with plain attribute reads, so a raising `Meta`
+  metaclass propagates.
 - [x] 137. (robustness) `types/base.py` collection seam: a `Meta` value or entry whose `__class__` raised or lied
   (`model`, `name`, `primary`, `connection`, `cursor_field`, `relation_shapes`, `interfaces`, `fields` / `exclude`,
   `optimizer_hints`), a non-string annotation key whose `__repr__` raised, and a raising-named `interfaces` value
@@ -870,7 +899,9 @@ Nothing open.
   `ConfigurationError`. Fixed (`a8f31a2d`): the mapping is materialized once and the key-type guard runs first; a
   raising iterator now propagates its own error. Pinned by
   `tests/utils/test_policies.py::test_a_divergent_one_shot_mapping_resolves_from_one_consumed_pass` and
-  `::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard`. Found hunting `utils/policies.py` (Sep-3)
+  `::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard`. Found hunting `utils/policies.py` (Sep-3).
+  Since: `e62fd3067` dropped the guard against a mapping that changes between reads; the non-string and unknown key
+  refusals stay.
 - [x] 169. (robustness) Low. `utils/policies.py::resolve_policy` escaped raw `RuntimeError` / `TypeError` for an
   override whose `__class__` raises or lies, a key whose `__eq__` raises, and keys whose `__lt__` raises inside
   `sorted()`, against the typed-error promise. Done as `bug_hunt-0_0_15_2.md` item 23 (`f9ac71bf`, reworked onto
@@ -910,7 +941,8 @@ Nothing open.
   a new `_path_traverses_to_many_cache_clear` clears the inner classification cache, then the outer, and is bound onto
   the handle. Test
   `tests/utils/test_relations.py::test_path_traverses_to_many_cache_clear_reaches_the_classification_cache`. Found
-  hunting `utils/relations.py` (Sep-3)
+  hunting `utils/relations.py` (Sep-3). Since: `d35f85bd2` removed `_path_traverses_to_many_cache_clear`, which no
+  package code called; the tests clear the cache directly.
 - [x] 176. `utils/relations.py`: no bugs in the Sep-19 campaign (185-probe battery, both Python cells, unique-reverse-FK
   and cache bound confirmed; a later docstring-only drift was re-verified as behaviour-neutral). Found hunting
   `utils/relations.py` (Sep-19)
@@ -951,7 +983,9 @@ Nothing open.
   `tests/mutations/test_write_transaction.py::test_field_fingerprint_reads_hostile_containers_through_their_base_slots`,
   `::test_field_fingerprint_reads_bytes_through_their_base_buffer`,
   `::test_assert_no_target_drift_propagates_a_planted_eq_error` and
-  `::test_is_read_only_sql_fails_closed_on_a_non_string_statement`. Found hunting `utils/write_transaction.py` (Sep-3)
+  `::test_is_read_only_sql_fails_closed_on_a_non_string_statement`. Found hunting `utils/write_transaction.py` (Sep-3).
+  Since: `13720a746` removed the target drift snapshot with `_leaf_token` and `assert_no_target_drift`; a non-string
+  statement still never counts as read-only SQL.
 - [x] 184. (robustness) Low. `utils/write_transaction.py` read raw `__name__` for five message labels (mutation class,
   signal sender, queryset model, model, instance type), so a hostile name escaped raw. Done as `bug_hunt-0_0_15_2.md`
   item 23 (no contract row, label question is item 26); the five sites now read `truth.name` (`73a190b6`, pinned by
@@ -1031,7 +1065,9 @@ Nothing open.
   live, and the six permanent pins live on main in `examples/fakeshop/test_query/test_error_policy_api.py` (for example
   `::test_a_plain_schema_leaves_a_hook_failure_unmasked`,
   `::test_two_unexpected_errors_in_one_response_carry_two_different_ids`,
-  `::test_a_refused_schema_still_bounds_an_over_budget_document_live`). Found in deep dive 5 (Sep-19)
+  `::test_a_refused_schema_still_bounds_an_over_budget_document_live`). Found in deep dive 5 (Sep-19). Since:
+  `2608d3a82` removed the refused-schema path and its pin
+  `test_a_refused_schema_still_bounds_an_over_budget_document_live`.
 - [x] 202. Deep dive 5 ride-in: a malformed relation GlobalID was judged conformant as a masked top-level error with a
   correlation id (byte-identical on six legs). Main later made it the relation's `FieldError` instead (`0100f26d`, test
   `examples/fakeshop/test_query/test_error_policy_api.py::test_a_malformed_relation_id_is_the_relation_field_error_never_a_masked_error`).
@@ -1124,7 +1160,8 @@ Nothing open.
   stay. Answered in practice: main kept hostile-metadata guards and re-based them on guarded `isinstance` / `is_str` /
   `is_class` helpers (`bug_hunt-0_0_15_2.md` items 16-23 done, e.g. `f788edcf`, `5cbe15de`, `32b66897`); the one
   remaining policy question is the separate `BaseException` entry. No explicit maintainer ruling text was found, only
-  the landed behaviour. Found in review 5b (Sep-19)
+  the landed behaviour. Found in review 5b (Sep-19). Since: `cf4629e31` and `a4d084d5b` settled it the other way:
+  application classes are trusted, so most of the robustness guards are gone (see the note at the top).
 - [x] 219. Out of scope: a mutation class whose name is not a GraphQL name is very unlikely, no client input reaches it,
   and the schema build already fails on it. Found in review 5c / 5d (Sep-19) and the Sep-3 campaign
 - [x] 220. Review 5d, `rest_framework/sets.py` (~:196): `get_serializer_for_schema` keys that are not identifiers were
