@@ -694,8 +694,7 @@ def test_default_ordering_applied_when_unordered() -> None:
         Category.objects.all(),
         info,
         definition=node_type.__django_strawberry_definition__,
-        filter_input=None,
-        order_by_input=None,
+        sidecars=(None, None),
     )
     assert isinstance(qs, models.QuerySet)
     assert qs.ordered
@@ -723,8 +722,7 @@ def test_default_ordering_preserves_existing_ordering(node_name: str, order: str
         Category.objects.order_by(order),
         info,
         definition=node_type.__django_strawberry_definition__,
-        filter_input=None,
-        order_by_input=None,
+        sidecars=(None, None),
     )
     assert isinstance(qs, models.QuerySet)
     assert qs.query.order_by == (order,)
@@ -1022,8 +1020,7 @@ def test_pipeline_async_coerces_manager_source_and_finalizes() -> None:
             Category.objects,
             info,
             definition=node_type.__django_strawberry_definition__,
-            filter_input=None,
-            order_by_input=None,
+            sidecars=(None, None),
         ),
     )
     assert isinstance(qs, models.QuerySet)

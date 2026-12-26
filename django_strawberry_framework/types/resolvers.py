@@ -23,7 +23,7 @@ walks the definition's ``selected_fields``, which
 from contextlib import ExitStack
 from copy import copy
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from typing import TYPE_CHECKING, TypeVar
 
 import strawberry
@@ -75,8 +75,10 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
     model_for,
+    queryset_as,
     related_manager_rows,
     related_queryset,
+    row_as,
 )
 from django_strawberry_framework.utils.relations import (
     instance_accessor,
@@ -86,7 +88,7 @@ from .converters import _field_output_type_for
 from .definition import DjangoTypeDefinition
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from strawberry.types.field import StrawberryField
 
@@ -117,7 +119,7 @@ _EMPTY_ELISIONS: frozenset[str] = frozenset()
 _FK_ELISION_UNSAFE: object = object()
 
 
-def _build_fk_id_stub(root: object, field_meta: "FieldMeta") -> object:
+def _build_fk_id_stub(root: object, field_meta: "FieldMeta", proxy: type | None = None) -> object:
     """Build a target-model stub from ``root.<attname>`` for FK-id elision's id-only selections.
 
     Returns ``_FK_ELISION_UNSAFE`` when ``field_meta.attname`` is deferred on
@@ -129,7 +131,7 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta") -> object:
     (every row of a queryset the plan was applied to, and a consumer projection
     that includes the FK) builds the stub.
 
-    The stub is the framework's own speculative instance: a pk-only row the
+    The stub, of ``proxy`` where the published type is over one, is speculative: a pk-only row the
     consumer never asked for, handed to a target model whose ``__init__`` or
     ``post_init`` receivers may legitimately assume populated columns. When the
     model refuses that instance (any ``Exception``), elision is unavailable for
@@ -152,7 +154,7 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta") -> object:
     if related_id is None:
         return None
     try:
-        stub = field_meta.related_model(pk=related_id)
+        stub = (proxy or field_meta.related_model)(pk=related_id)
     except Exception:  # noqa: BLE001 - consumer code may raise anything
         return _FK_ELISION_UNSAFE
     state = getattr(stub, "_state", None)
@@ -290,11 +292,10 @@ def _visible_related_object(
     """
     if related is None:
         return None
-    source = related_queryset(model_for(target_type))
     alias = read_attr(read_attr(related, "_state", None), "db", None)
-    if isinstance(alias, str):
-        source = source.using(alias)
-    source = source.filter(pk=getattr(related, "pk", None))
+    using = alias if isinstance(alias, str) else None
+    rows = related_queryset(model_for(target_type), using=using)
+    source = rows.filter(pk=getattr(related, "pk", None))
     run = (relation or RelationRead(info, "")).run
     if async_execution():
 
@@ -327,15 +328,16 @@ def _visible_many_rows(
     def rows(visible: models.QuerySet[models.Model]) -> list[object]:
         return relation.run(lambda: list(bounded_rows(visible, info)))
 
+    model = model_for(target_type)
     if async_execution():
 
         async def _resolve() -> list[object]:
-            source = await sync_to_async(relation.run)(read_source)
+            source = queryset_as(await sync_to_async(relation.run)(read_source), model)
             visible = await apply_type_visibility_async(target_type, source, info)
             return await sync_to_async(rows)(visible)
 
         return _resolve()
-    source = relation.run(read_source)
+    source = queryset_as(relation.run(read_source), model)
     return rows(
         apply_type_visibility_sync(target_type, source, info, _RELATION_ASYNC_RECOURSE),
     )
@@ -473,19 +475,19 @@ def _make_relation_resolver(
     # relations it PLANS and to a consumer ``Prefetch`` it seals there; anything else
     # (no optimizer, an unplanned relation, a consumer's own unsealed cache) has not
     # passed through it (``_optimizer_scoped_relation`` draws that line). Identity
-    # hooks stay on the fast path, keeping prefetched-cache behaviour. Read once, at
-    # the first call: the published annotation exists only once Strawberry has
-    # decorated ``parent_type``, after this resolver is attached.
+    # hooks stay on the fast path, keeping prefetched-cache behaviour. Beside it, the
+    # proxy that type is over, if any, for ``row_as``. Read once, at the first call: the
+    # published annotation exists only once Strawberry has decorated ``parent_type``,
+    # after this resolver is attached.
     related_model = field_meta.related_model
-    hook_types: list[type[DjangoType] | None] = []
 
-    def visibility_type() -> "type[DjangoType] | None":
-        if not hook_types:
-            target = parent_definition.published_relation_target(field_name)
-            hook_types.append(
-                target.origin if target is not None and target.has_custom_get_queryset else None,
-            )
-        return hook_types[0]
+    @cache
+    def published_as() -> "tuple[type[DjangoType] | None, type[models.Model] | None]":
+        target = parent_definition.published_relation_target(field_name)
+        if target is None or related_model is None:
+            return None, None
+        row_model = None if issubclass(related_model, target.model) else target.model
+        return target.origin if target.has_custom_get_queryset else None, row_model
 
     if field_meta.is_many_side:
         # A related manager keys its ``prefetch_related`` result by its own cache
@@ -504,10 +506,14 @@ def _make_relation_resolver(
             else accessor_name
         )
 
-        def read_many(root: object, info: Info[object, object]) -> list[object]:
+        def built_as(rows: "Iterable[object]", row_model: type[models.Model] | None) -> object:
+            return rows if row_model is None else [row_as(row, row_model) for row in rows]
+
+        def read_many(root: object, info: Info[object, object]) -> object:
             # Bound the queryset, not the list, so the LIMIT reaches SQL; rows Django
             # already fetched are bounded from memory (``resource_policy.py::bounded_rows``).
-            return list(bounded_rows(related_manager_rows(root, accessor_name), info))
+            rows = list(bounded_rows(related_manager_rows(root, accessor_name), info))
+            return built_as(rows, published_as()[1])
 
         def many_resolver(root: object, info: Info[object, object]) -> object:
             # Prefetched path (the optimized norm): Django stores the rows under
@@ -528,7 +534,7 @@ def _make_relation_resolver(
             # the instance does not own (from Django 6.0 a many-to-many manager also
             # answers from the prefetch of an MTI ancestor the instance was reached
             # through) - is re-read through the boundary rather than trusted.
-            hook_type = visibility_type()
+            hook_type, row_model = published_as()
             if hook_type is not None and not _optimizer_scoped_relation(
                 info,
                 parent_type,
@@ -544,7 +550,7 @@ def _make_relation_resolver(
                 # The cache entry is a queryset holding the rows Django
                 # fetched, so the prefetched path costs no query whichever
                 # class the relation manager built.
-                return bounded_rows(cached, info)
+                return built_as(bounded_rows(cached, info), row_model)
             # Building the manager queryset can read a deferred key column, so under
             # async the whole read takes one worker hop.
             relation = RelationRead(info, field_name, held=cached is not None)
@@ -567,7 +573,7 @@ def _make_relation_resolver(
         # ``related`` is served as read when it is an absent row, its target has no
         # custom hook, or it arrived already scoped by the optimizer's planned
         # ``Prefetch``; else it is re-checked through the hook.
-        hook_type = visibility_type()
+        hook_type, row_model = published_as()
         if (
             hook_type is not None
             and related is not None
@@ -593,7 +599,7 @@ def _make_relation_resolver(
         ):
             relation.reason = "its row deferred a selected column"
             relation.report()
-        return related
+        return related if row_model is None else row_as(related, row_model)
 
     def read_single(
         root: object,
@@ -670,7 +676,7 @@ def _make_relation_resolver(
         ):
             # spec-035 Decision 5: ``_FK_ELISION_UNSAFE`` is not-elided, and the normal
             # read below is the one strictness watches.
-            stub = _build_fk_id_stub(root, field_meta)
+            stub = _build_fk_id_stub(root, field_meta, published_as()[1])
             if stub is not _FK_ELISION_UNSAFE:
                 return visible(stub, info, key, RelationRead(info, field_name))
         return read_single(root, info, field_name, key)

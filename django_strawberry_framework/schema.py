@@ -714,10 +714,7 @@ class DjangoSchema(strawberry.Schema):
                 operation_extensions,
             )
         except _ResolutionError as failure:
-            masked = self._masked_escape(failure.error)
-            if masked is None:
-                raise failure.error from None
-            return masked
+            return self._answered(failure)
         return self._masked_return(result)
 
     @override
@@ -754,10 +751,7 @@ class DjangoSchema(strawberry.Schema):
                 operation_extensions,
             )
         except _ResolutionError as failure:
-            masked = self._masked_escape(failure.error)
-            if masked is None:
-                raise failure.error from None
-            return masked
+            return self._answered(failure)
         return self._masked_return(result)
 
     def _masked_return(self, result: StrawberryExecutionResult) -> StrawberryExecutionResult:
@@ -841,10 +835,14 @@ class DjangoSchema(strawberry.Schema):
                 allowed_operation_types=allowed_operation_types,
             )
         except _ResolutionError as failure:
-            masked = self._masked_escape(failure.error)
-            if masked is None:
-                raise failure.error from None
-            return _single_frame(masked)
+            return _single_frame(self._answered(failure))
+
+    def _answered(self, failure: _ResolutionError) -> StrawberryExecutionResult:
+        """Return the masked result for ``failure``, or raise the error it marks."""
+        masked = self._masked_escape(failure.error)
+        if masked is None:
+            raise failure.error from None
+        return masked
 
     def _masked_escape(self, error: Exception) -> StrawberryExecutionResult | None:
         """Return the masked result for ``error`` escaping before any result exists, or ``None``.

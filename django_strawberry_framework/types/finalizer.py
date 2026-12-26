@@ -847,18 +847,13 @@ def finalize_django_types() -> None:
                 definition,
                 registry._globalid_setting_snapshot,
             )
-        if definition.cursor_field is not None:
-            # Keyset-cursor column contract (the spec-030 ``## Keyset cursors``
-            # finalization half): every ``Meta.cursor_field`` entry must be a
-            # local concrete non-nullable column and the terminal entry a
-            # unique total-order anchor. Runs in this Phase-2.5 window so a
-            # violation raises before Phase 3 flips ``finalized`` (pure
-            # validation - idempotent under the partial-finalize rerun).
-            validate_cursor_field_columns(
-                type_cls.__name__,
-                definition.model,
-                definition.cursor_field,
-            )
+        # Keyset-cursor column contract (the spec-030 ``## Keyset cursors``
+        # finalization half): every ``Meta.cursor_field`` entry must be a
+        # local concrete non-nullable column and the terminal entry a
+        # unique total-order anchor. Runs in this Phase-2.5 window so a
+        # violation raises before Phase 3 flips ``finalized`` (pure
+        # validation - idempotent under the partial-finalize rerun).
+        validate_cursor_field_columns(type_cls.__name__, definition.model, definition.cursor_field)
 
     # No-Node-types check (spec-032 Decision 8): a declared ``DjangoNodeField()``
     # / ``DjangoNodesField()`` on a registry with NO Relay-Node-shaped types is

@@ -47,6 +47,8 @@ from apps.library.models import (
     Patron,
     PatronProfile,
     ProxyBranch,
+    ReadingList,
+    ReadingListEntry,
     RepairTicket,
     SelfServeDesk,
     Shelf,
@@ -83,6 +85,7 @@ from django.db.models import (
     F,
     FilteredRelation,
     ForeignObjectRel,
+    Model,
     Prefetch,
     Q,
     Value,
@@ -174,12 +177,14 @@ from django_strawberry_framework.utils.querysets import (
     manager_queryset_async,
     normalize_query_source,
     pks_present,
+    queryset_as,
     reject_async_in_sync_context,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
     related_manager_rows,
     related_queryset,
     related_visibility_queryset_or_default,
+    row_as,
     split_lookup,
     truncates_to_integer,
     visible_related_object,
@@ -5371,3 +5376,62 @@ def test_a_planned_hook_keeps_the_counts_of_its_default_manager(
     planned = Genre.objects.prefetch_related(Prefetch("books", _held_books(hook)))
 
     assert [vars(row)["told"] for genre in planned for row in genre.books.all()] == [2, 2]
+
+
+def _proxy_of(model: type[Model], *ordering: str) -> type[Model]:
+    """A proxy of ``model`` whose own default order is ``ordering``."""
+    meta = type("Meta", (), {"proxy": True, "app_label": "library", "ordering": ordering})
+    return type("ListedProxy", (model,), {"Meta": meta, "__module__": __name__})
+
+
+_ORDER_SHAPES: dict[str, Callable[[models.QuerySet[Model]], models.QuerySet[Model]]] = {
+    "default": lambda rows: rows,
+    "cleared": lambda rows: rows.order_by(),
+    "explicit": lambda rows: rows.order_by("pk"),
+    "reversed": lambda rows: rows.reverse(),
+    "extra": lambda rows: rows.extra(order_by=["id"]),
+}
+
+
+@isolate_apps("apps.library")
+@pytest.mark.parametrize("ordering", [(), ("-title",), ("title",)])
+@pytest.mark.parametrize("shape", _ORDER_SHAPES)
+@pytest.mark.parametrize("model", [ReadingList, ReadingListEntry], ids=["ordered", "orderless"])
+def test_rows_read_as_a_proxy_keep_their_statement(
+    model: type[Model],
+    shape: str,
+    ordering: tuple[str, ...],
+) -> None:
+    """The class and the model change; the rows, their order and the source queryset do not."""
+    proxy = _proxy_of(model, *ordering)
+    source = _ORDER_SHAPES[shape](model._default_manager.all())
+    statement = str(source.query)
+
+    rows = queryset_as(source, proxy)
+
+    assert rows.model is rows.query.model is proxy
+    assert str(rows.query) == str(source.query) == statement
+    assert source.model is source.query.model is model
+
+
+@isolate_apps("apps.library")
+def test_an_order_the_rows_already_have_is_not_added_again() -> None:
+    """The planner reads ``order_by`` itself; Django drops a repeated term only when it compiles."""
+    source = ReadingList.objects.order_by("pk")
+
+    assert queryset_as(source, _proxy_of(ReadingList)).query.order_by == ("pk",)
+
+
+@isolate_apps("apps.library")
+def test_a_child_row_is_served_as_its_parents_proxy_and_any_other_object_as_given() -> None:
+    """A relation can hold a multi-table child of its model, which the proxy's type completes too."""
+    proxy = _proxy_of(Venue)
+    desk = LendingDesk(name="Front")
+
+    served = require_instance(row_as(desk, proxy), Venue)
+
+    assert type(served) is proxy
+    assert (served.name, served._state) == ("Front", desk._state)
+    assert row_as(served, proxy) is served
+    genre = Genre(name="Essay")
+    assert row_as(genre, proxy) is genre

@@ -586,8 +586,6 @@ class SerializerMutation(DjangoMutation):
         return _ValidatedMutationMeta(
             model=model,
             operation=operation,
-            input_class=None,
-            partial_input_class=None,
             fields=fields,
             exclude=exclude,
             permission_classes=permission_classes,

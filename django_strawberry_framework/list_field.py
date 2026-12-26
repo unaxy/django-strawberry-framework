@@ -233,13 +233,11 @@ class ListArgumentError(_PickledByArguments, GraphQLError, DjangoStrawberryFrame
                 f"exceeds the maximum allowed ceiling of {ceiling}."
             )
         elif reason == "order_required":
-            if order_argument:
-                ordering_phrase = f"via {order_argument!r} or model 'Meta.ordering'"
-            else:
-                ordering_phrase = "via model 'Meta.ordering'"
+            argument_phrase = f"{order_argument!r} or " if order_argument else ""
             msg = (
                 f"Invalid argument {argument!r} on {field}: non-zero offset "
-                f"({value!r}) requires an active ordering {ordering_phrase}."
+                f"({value!r}) requires an active ordering via {argument_phrase}"
+                "model 'Meta.ordering'."
             )
         elif reason == "queryset_required":
             msg = (

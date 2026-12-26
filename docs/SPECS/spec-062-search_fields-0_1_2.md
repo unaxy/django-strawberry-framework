@@ -224,7 +224,7 @@ viewer cannot see.
   kwargs and the planner's `python_arguments` key by. The guard chain names
   each sidecar explicitly: `connection_sidecar_inputs_from_kwargs` reads
   exactly those two kwargs, and `has_connection_sidecar_input` takes two
-  keyword params (`filter_input`, `order_by_input`) tested with
+  params (`filter_input`, `order_by_input`) tested with
   `is_supplied` (not `None`, not `UNSET`). A naive third `is_supplied`
   slot would classify whitespace-only search as an active sidecar — the
   presence predicate for search must be the shared `active_search` gate
@@ -602,7 +602,7 @@ The non-queryset-source guard does NOT extend automatically — the guard
 chain names `filter` / `order_by` explicitly (see Current state).
 Covering `search:` requires real code changes in `utils/connections.py`:
 thread the search input through `connection_sidecar_inputs_from_kwargs` (a
-third extracted value) and `has_connection_sidecar_input` (a third keyword
+third extracted value) and `has_connection_sidecar_input` (a third
 param), and add the published `search` name
 (`utils/connections.py::published_page_argument_name`) to the published
 filter and order names that

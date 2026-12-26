@@ -95,6 +95,7 @@ from django_strawberry_framework.utils.connections import (
     window_range_plan,
 )
 from django_strawberry_framework.utils.querysets import (
+    _concrete_or_none,
     orders_by_own_columns,
     resolve_order_name,
     selected_order,
@@ -235,11 +236,11 @@ class PrefetchSeal:
     - and the relation stays planned: its resolver trusts the rows instead of
     re-reading each parent's relation through the hook.
 
-    ``model`` is the relation's target model: only a seed over exactly that model
-    is sealed, since the hook serves the rows of the queryset it narrows and the
-    target type resolves only its own model's instances (a seed over a proxy's
-    concrete model, or over an MTI child, is left to the consumer; an unresolved
-    target, ``None``, matches no seed).
+    ``model`` is the relation's target model: only a seed over that model's table is
+    sealed, a proxy's or its concrete model's included, since ``seal`` hands the hook
+    the seed as the target type's own model and the rows complete as that type (a seed
+    over an MTI child is left to the consumer; an unresolved target, ``None``, matches
+    no seed).
 
     ``own_keys`` are the resolver keys of the relation itself. They stay planned
     when the consumer's rows are sealed; every other key the planned ``Prefetch``
@@ -2323,7 +2324,7 @@ def _sealed_consumer_prefetch(
     ``path`` (Django serves the first one), else the child builder's base rows for
     the relation: a consumer that prefetches only beneath ``path`` still reads the
     relation's rows. ``None`` when the seed is a sliced queryset, which the hook cannot narrow,
-    or a queryset over another model than the relation's target
+    or a queryset over another table than the relation's target
     (``PrefetchSeal.model``); the consumer entry then wins unsealed. (Django's
     ``Prefetch`` refuses a queryset that is not a model-row ``QuerySet``.)
     """
@@ -2336,7 +2337,8 @@ def _sealed_consumer_prefetch(
         None,
     )
     if seed is not None and (
-        instance_state(seed).get("model") is not seal.model or seed.query.is_sliced
+        _concrete_or_none(instance_state(seed).get("model")) is not _concrete_or_none(seal.model)
+        or seed.query.is_sliced
     ):
         return None
     return Prefetch(path, queryset=seal.seal(seed, info))

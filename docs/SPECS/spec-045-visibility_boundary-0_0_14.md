@@ -304,8 +304,10 @@ consumer `Prefetch(queryset=...)` in a root or hook `prefetch_related` that wins
 over such a planned `Prefetch` is sealed the same way, its queryset the seed
 (`django_strawberry_framework/optimizer/plans.py::PrefetchSeal`, invoked by
 `django_strawberry_framework/optimizer/plans.py::diff_plan_for_queryset`), and the
-relation's own resolver key stays planned. A seed over another model than the relation's
-target is left unsealed: its key leaves the plan, and the generated resolver re-reads each
+relation's own resolver key stays planned. A seed over a proxy of the relation's target or
+over its concrete model is sealed too: the hook gets the seed's rows as its own type's model
+(`django_strawberry_framework/utils/querysets.py::queryset_as`). A seed over another table is
+left unsealed: its key leaves the plan, and the generated resolver re-reads each
 parent's relation through the hook. A sliced seed is left unsealed too, and fails as it does
 without the optimizer (Django's `TypeError` when it filters the slice). The key alone does not say what filled the
 relation: Django skips the planned `Prefetch` where the rows already hold it, and replaces

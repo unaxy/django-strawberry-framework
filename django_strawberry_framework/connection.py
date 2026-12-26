@@ -281,8 +281,7 @@ def _relation_pipeline(
     definition: DjangoTypeDefinition,
     relation: RelationRead,
     *,
-    filter_input: object = None,
-    order_by_input: object = None,
+    sidecars: tuple[object, object] = (None, None),
 ) -> AwaitableOrValue[object]:
     """Run a relation connection's per-parent pipeline, and report its read to strictness.
 
@@ -312,8 +311,7 @@ def _relation_pipeline(
                 await sync_to_async(relation.run)(read_source),
                 info,
                 definition=definition,
-                filter_input=filter_input,
-                order_by_input=order_by_input,
+                sidecars=sidecars,
             )
             return reported(rows)
 
@@ -324,8 +322,7 @@ def _relation_pipeline(
             relation.run(read_source),
             info,
             definition=definition,
-            filter_input=filter_input,
-            order_by_input=order_by_input,
+            sidecars=sidecars,
         ),
     )
 
@@ -1236,14 +1233,9 @@ def _generate_connection_class(
         if populate is not None:
             populate(namespace)
 
-    if definition.cursor_field is not None:
-        # A connection field declared before ``finalize_django_types()`` reads the
-        # entries here first, so a bad one takes the same worded refusal.
-        validate_cursor_field_columns(
-            target_type.__name__,
-            definition.model,
-            definition.cursor_field,
-        )
+    # A connection field declared before ``finalize_django_types()`` reads the
+    # entries here first, so a bad one takes the same worded refusal.
+    validate_cursor_field_columns(target_type.__name__, definition.model, definition.cursor_field)
     name = f"{definition.graphql_type_name}Connection"
     generated = types.new_class(name, (DjangoConnection[target_type],), exec_body=_populate)
     taken = {held.__qualname__ for held in _connection_type_cache.values()}
@@ -1617,8 +1609,7 @@ def _prepare_pipeline_source(
     info: Info[object, object],
     *,
     async_guard: Callable[[object, type[DjangoType]], None],
-    filter_input: object,
-    order_by_input: object,
+    sidecars: tuple[object, object],
 ) -> NormalizedSource:
     """Normalize the pipeline source and apply the connection's per-branch guards.
 
@@ -1644,10 +1635,7 @@ def _prepare_pipeline_source(
         non_queryset_guard=functools.partial(
             _guard_sidecar_input_against_non_queryset,
             info=info,
-            has_sidecar_input=has_connection_sidecar_input(
-                filter_input=filter_input,
-                order_by_input=order_by_input,
-            ),
+            has_sidecar_input=has_connection_sidecar_input(*sidecars),
         ),
         queryset_guard=functools.partial(_guard_source_not_pre_sliced, info=info),
     )
@@ -1711,8 +1699,7 @@ def _pipeline_sync(
     info: Info[object, object],
     *,
     definition: DjangoTypeDefinition,
-    filter_input: object,
-    order_by_input: object,
+    sidecars: tuple[object, object],
 ) -> object:
     """Run the composition pipeline on the sync path (spec-030 Decision 7 / Decision 10).
 
@@ -1752,12 +1739,10 @@ def _pipeline_sync(
         target_type,
         info,
         async_guard=reject_awaitable_sync_source,
-        filter_input=filter_input,
-        order_by_input=order_by_input,
+        sidecars=sidecars,
     )
     if prepared[1] is False:
         return prepared[0]
-    steps = _sidecar_steps(definition, filter_input, order_by_input)
     qs = apply_type_visibility_sync(
         target_type,
         prepared[0],
@@ -1765,7 +1750,7 @@ def _pipeline_sync(
         async_recourse=_CONNECTION_ASYNC_RECOURSE,
         model=definition.model,
     )
-    for set_class, step_input in steps:
+    for set_class, step_input in _sidecar_steps(definition, *sidecars):
         qs = apply_sidecar_sync(
             set_class,
             qs,
@@ -1782,8 +1767,7 @@ async def _pipeline_async(
     info: Info[object, object],
     *,
     definition: DjangoTypeDefinition,
-    filter_input: object,
-    order_by_input: object,
+    sidecars: tuple[object, object],
 ) -> object:
     """Async sibling of ``_pipeline_sync`` - awaits the colored visibility / filter / order steps.
 
@@ -1810,19 +1794,17 @@ async def _pipeline_async(
         target_type,
         info,
         async_guard=reject_residual_async_source,
-        filter_input=filter_input,
-        order_by_input=order_by_input,
+        sidecars=sidecars,
     )
     if prepared[1] is False:
         return prepared[0]
-    steps = _sidecar_steps(definition, filter_input, order_by_input)
     qs = await apply_type_visibility_async(
         target_type,
         prepared[0],
         info,
         model=definition.model,
     )
-    for set_class, step_input in steps:
+    for set_class, step_input in _sidecar_steps(definition, *sidecars):
         qs = await apply_sidecar_async(
             set_class,
             qs,
@@ -1843,8 +1825,7 @@ def _pipeline_for_executor(
     info: Info[object, object],
     *,
     definition: DjangoTypeDefinition,
-    filter_input: object,
-    order_by_input: object,
+    sidecars: tuple[object, object],
 ) -> AwaitableOrValue[object]:
     """Run the pipeline for a sync-shaped resolver, colored by the executor driving this call.
 
@@ -1869,22 +1850,14 @@ def _pipeline_for_executor(
     keeps the synchronous executor under a running loop refusing exactly the
     sources it cannot complete, as the list field's sync wrapper does.
     """
-    if (isinstance(source, models.QuerySet) or is_manager(source)) and async_execution():
-        return _pipeline_async(
-            target_type,
-            source,
-            info,
-            definition=definition,
-            filter_input=filter_input,
-            order_by_input=order_by_input,
-        )
-    return _pipeline_sync(
+    queries = isinstance(source, models.QuerySet) or is_manager(source)
+    pipeline = _pipeline_async if queries and async_execution() else _pipeline_sync
+    return pipeline(
         target_type,
         source,
         info,
         definition=definition,
-        filter_input=filter_input,
-        order_by_input=order_by_input,
+        sidecars=sidecars,
     )
 
 
@@ -1929,15 +1902,12 @@ def _async_connection_resolver(
     """Return ``_build_connection_resolver``'s async branch: await ``resolver``, then pipe."""
 
     async def _resolve(root: object, info: Info[object, object], **kwargs: object) -> object:
-        source = await resolver(root, info)
-        filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
         return await _pipeline_async(
             target_type,
-            source,
+            await resolver(root, info),
             info,
             definition=definition,
-            filter_input=filter_input,
-            order_by_input=order_by_input,
+            sidecars=connection_sidecar_inputs_from_kwargs(kwargs),
         )
 
     return _resolve
@@ -1976,14 +1946,12 @@ def _sync_connection_resolver(
                 flavor_noun="connection",
                 async_executor=operation_is_async(),
             )
-        filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
         return _pipeline_for_executor(
             target_type,
             source,
             info,
             definition=definition,
-            filter_input=filter_input,
-            order_by_input=order_by_input,
+            sidecars=connection_sidecar_inputs_from_kwargs(kwargs),
         )
 
     return _resolve
@@ -2118,14 +2086,10 @@ def _build_relation_connection_resolver(
             ),
             None,
         )
-        filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
-        sidecar_input = has_connection_sidecar_input(
-            filter_input=filter_input,
-            order_by_input=order_by_input,
-        )
+        sidecars = connection_sidecar_inputs_from_kwargs(kwargs)
         # A window holds the rows no filter or order step narrows or sorts. A target set
         # with a ``required`` own filter runs its filter step with ``filter:`` omitted too.
-        steps = _sidecar_steps(definition, filter_input, order_by_input)
+        steps = _sidecar_steps(definition, *sidecars)
         if is_list(window_rows) and not steps:
             # Hand off the windowed page. The marker carries a fallback factory
             # (NOT a prebuilt connection - that would be fed back through
@@ -2146,7 +2110,8 @@ def _build_relation_connection_resolver(
             )
         # Whether the per-parent pipeline reads page rows or counts depends on the
         # requested fields; strictness hears why it runs (spec-033 Decision 8).
-        if sidecar_input:
+        reason = "not window-planned; resolving per-parent"
+        if has_connection_sidecar_input(*sidecars):
             reason = "not window-planned: selection carries filter/orderBy; resolving per-parent"
         elif steps:
             reason = (
@@ -2154,12 +2119,9 @@ def _build_relation_connection_resolver(
             )
         elif planned is not None:
             reason = "planned window not loaded on this row; resolving per-parent"
-        else:
-            reason = "not window-planned; resolving per-parent"
-        relation = RelationRead(info, relation_field_name, reason)
+        known = planned is None and relation_is_planned(info, declaring_type, relation_field_name)
+        relation = RelationRead(info, relation_field_name, reason, reported=known)
         if planned is None:
-            if relation_is_planned(info, declaring_type, relation_field_name):
-                relation.reported = True
             relation.report()
         return _relation_pipeline(
             target_type,
@@ -2167,8 +2129,7 @@ def _build_relation_connection_resolver(
             info,
             definition,
             relation,
-            filter_input=filter_input,
-            order_by_input=order_by_input,
+            sidecars=sidecars,
         )
 
     _resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))

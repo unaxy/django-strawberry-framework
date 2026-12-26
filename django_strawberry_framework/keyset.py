@@ -382,9 +382,9 @@ def declared_cursor_state_for_definition(
 def validate_cursor_field_columns(
     type_name: str,
     model: type[models.Model],
-    cursor_field: tuple[str, ...],
+    cursor_field: tuple[str, ...] | None,
 ) -> None:
-    """Validate a declared ``Meta.cursor_field`` against the model's columns.
+    """Validate a declared ``Meta.cursor_field`` against the model's columns; ``None`` passes.
 
     Runs when a connection class over the type is generated, which a
     ``DjangoConnectionField`` can do before finalization, and at finalization.
@@ -399,6 +399,8 @@ def validate_cursor_field_columns(
     author.
     Raises ``ConfigurationError`` naming the offending entry.
     """
+    if cursor_field is None:
+        return
     lead = f"{type_name}.Meta.cursor_field"
     parsed = validate_cursor_field_references(cursor_field, owner=lead)
     resolved_columns: list[ConcreteField] = []

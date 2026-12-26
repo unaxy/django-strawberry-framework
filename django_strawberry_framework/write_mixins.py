@@ -507,11 +507,11 @@ class _ValidatedMutationMeta:
 
     model: type[models.Model] | None
     operation: str
-    input_class: type[WithStrawberryObjectDefinition] | None
-    partial_input_class: type[WithStrawberryObjectDefinition] | None
     fields: tuple[str, ...] | None
     exclude: tuple[str, ...] | None
     permission_classes: tuple[WritePermissionClass, ...]
+    input_class: type[WithStrawberryObjectDefinition] | None = None
+    partial_input_class: type[WithStrawberryObjectDefinition] | None = None
     # The form flavors' ``Meta.form_class``; the model flavor leaves it ``None``.
     form_class: FormClass | None = None
     # The serializer flavor's ``Meta.serializer_class``; the model and form flavors leave it

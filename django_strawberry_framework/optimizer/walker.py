@@ -40,6 +40,7 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     base_queryset,
     manager_overrides_get_queryset,
+    queryset_as,
     related_queryset,
 )
 from django_strawberry_framework.utils.relations import (
@@ -284,7 +285,8 @@ def _build_child_queryset(
     otherwise leak into ``OptimizationPlan.apply``) whatever shape the relation
     takes; the recourse is a sync hook (``_WALKER_ASYNC_RECOURSE``). The base
     queryset is the one Django reads the relation through, keyed on
-    ``field.related_model`` (NOT ``initial_queryset`` of the target type), so a
+    ``field.related_model`` (NOT ``initial_queryset`` of the target type), and the
+    hook gets it as its own type's model (``utils/querysets.py::queryset_as``), so a
     planned child reads the rows the unplanned path reads: a many-side relation
     (reverse FK, many-to-many, generic relation) reads through a related manager,
     which subclasses the target's default manager class, so its child seeds from
@@ -346,7 +348,7 @@ def _build_child_queryset(
         source = queryset
         queryset = apply_type_visibility_sync(
             target_definition.origin,
-            source,
+            queryset_as(source, target_definition.model),
             _hook_info(info, target_definition.origin),
             async_recourse=_WALKER_ASYNC_RECOURSE,
             model=target_definition.model,

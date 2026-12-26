@@ -12,6 +12,11 @@ and a connection only the secondary synthesizes is window-planned. A relation an
 through ``strawberry.lazy`` reads the secondary it names. A relation targeting a proxy
 model reads a secondary declared over its concrete model the same way.
 
+A type over a proxy, a sibling proxy or the concrete model serves the relation's rows as its
+own model's: its hook gets that model's queryset, planned or not, and each row is an instance
+of it, in as many statements as a secondary over the related model takes. So do the rows a
+resolver prefetches itself. A related model needs no type of its own for that.
+
 A cascade asks the type each relation is published as: a row stays exactly when the
 relation it publishes is served, whichever of the primary and the secondary hides more,
 one hop down and two, over a required key and a nullable one, sync and async. A relation
@@ -32,8 +37,10 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AbstractUser
 from django.db import connection
 from django.db.models import Model, Prefetch, QuerySet
+from django.db.models.signals import post_init
 from django.test import Client
 from django.test.utils import CaptureQueriesContext, isolate_apps
+from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -63,6 +70,8 @@ from django_strawberry_framework import (
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
+from django_strawberry_framework.utils._narrowing import instance_state
+from tests._idioms import FETCH_MODES, requires_fetch_modes
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -634,10 +643,13 @@ def _listing_schema(
     *,
     optimizer: bool,
     strict: bool = True,
+    resolver: Callable[[object, object], object] | None = None,
     **roots: type[DjangoType],
 ) -> DjangoSchema:
     """A schema listing each of ``roots`` under its name, refusing a lazy read when ``strict``."""
-    namespace: dict[str, object] = {name: DjangoListField(root) for name, root in roots.items()}
+    namespace: dict[str, object] = {
+        name: DjangoListField(root, resolver=resolver) for name, root in roots.items()
+    }
     namespace["__annotations__"] = {name: list[root] for name, root in roots.items()}
     query = strawberry.type(type("Query", (), namespace))
     finalize_django_types()
@@ -880,9 +892,13 @@ def _unrestricted(_cls: type[DjangoType], queryset: _BranchRows, _info: Info) ->
 
 
 @isolate_apps("apps.library")
+@_OPTIMIZER
 @pytest.mark.django_db
-def test_a_cascade_hands_a_proxy_secondary_its_own_models_rows() -> None:
-    """A key to ``Branch`` published over a proxy reads that proxy's queryset class."""
+def test_a_cascade_hands_a_proxy_secondary_its_own_models_rows(*, optimizer: bool) -> None:
+    """A key to ``Branch`` published over a proxy reads that proxy's queryset class.
+
+    The cascade, the planned prefetch and the per-row read each hand the hook that class.
+    """
     _seed_cascade(1)
     _ = _branch_types()
     meta = type("Meta", (), {"proxy": True, "app_label": "library"})
@@ -898,10 +914,568 @@ def test_a_cascade_hands_a_proxy_secondary_its_own_models_rows() -> None:
         node=False,
         namespace_extra={"get_queryset": classmethod(_unrestricted)},
     )
-    schema = _listing_schema(optimizer=False, shelves=_published_as("annotation", published))
+    schema = _listing_schema(
+        optimizer=optimizer,
+        shelves=_published_as("annotation", published),
+    )
 
     payload = _post(schema, "{ shelves { code branch { name } } }")
 
     assert "errors" not in payload, payload
     rows = json_list(payload, "data", "shelves")
     assert sorted(json_str(row, "code") for row in rows) == ["archived", "open"]
+
+
+def _row_class(root: object) -> str:
+    return type(root).__name__
+
+
+def _own_rows(
+    cls: type[DjangoType],
+    queryset: QuerySet[models.Branch],
+    _info: Info,
+) -> QuerySet[models.Branch]:
+    """Hide ``restricted`` branches, refusing rows of any model but the type's own."""
+    assert queryset.model is cls.__django_strawberry_definition__.model
+    return queryset.exclude(city="restricted")
+
+
+def _published_over(
+    model: type[models.Branch],
+    *,
+    hooked: bool,
+    **resolvers: Callable[..., object],
+) -> type[DjangoType]:
+    """A type over ``model`` naming the class of its rows, beside the primary over ``Branch``."""
+    _ = make_django_type(
+        "BranchType",
+        models.Branch,
+        ("name",),
+        node=False,
+        meta_extra={"primary": True},
+    )
+    namespace: dict[str, object] = {
+        name: strawberry.field(resolver=resolver)
+        for name, resolver in {"row_class": _row_class, **resolvers}.items()
+    }
+    if hooked:
+        namespace["get_queryset"] = classmethod(_own_rows)
+    return make_django_type(
+        "PublishedType",
+        model,
+        ("id", "name"),
+        node=False,
+        namespace_extra=namespace,
+    )
+
+
+def _holder(
+    name: str,
+    model: type[Model],
+    fields: tuple[str, ...],
+    **annotations: object,
+) -> type[DjangoType]:
+    """A type over ``model`` publishing its relations as ``annotations`` name."""
+    return make_django_type(
+        name,
+        model,
+        fields,
+        node=False,
+        namespace_extra={"__annotations__": annotations},
+    )
+
+
+def _seed_published(copies: int) -> None:
+    """``_seed_cascade`` with a note per branch, and every branch an alternate of each shelf."""
+    _seed_cascade(copies)
+    for shelf in models.Shelf.objects.all():
+        shelf.alt_branches.set(models.Branch.objects.all())
+    for branch in models.ProxyBranch.objects.all():
+        models.BranchNote.objects.create(body=branch.city, branch=branch)
+
+
+_ROOTS = ("shelves", "notes", "loans")
+_HOOKED = pytest.mark.parametrize("hooked", [False, True], ids=["no-hook", "hook"])
+_BRANCH_MODELS = pytest.mark.parametrize(
+    "model",
+    [models.Branch, models.ProxyBranch, models.VisibleBranch],
+)
+
+
+@_MODES
+@_OPTIMIZER
+@_HOOKED
+@_BRANCH_MODELS
+@pytest.mark.parametrize("copies", [1, 3])
+@pytest.mark.django_db(transaction=True)
+def test_a_relation_serves_the_rows_of_the_model_its_type_is_over(
+    *,
+    model: type[models.Branch],
+    hooked: bool,
+    copies: int,
+    optimizer: bool,
+    mode: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A key, a nullable one and a many side serve instances of the published type's model.
+
+    ``Shelf`` and ``InterlibraryLoan`` relate to ``Branch``, ``BranchNote`` to ``ProxyBranch``,
+    which has no type unless it is the one published. No model costs a statement more.
+    """
+    _seed_published(copies)
+    published = _published_over(model, hooked=hooked)
+    schema = _listing_schema(
+        optimizer=optimizer,
+        shelves=_holder(
+            "ShelfHolder",
+            models.Shelf,
+            ("code", "branch", "alt_branches"),
+            branch=published | None,
+            alt_branches=list[published],
+        ),
+        notes=_holder(
+            "NoteHolder",
+            models.BranchNote,
+            ("body", "branch"),
+            branch=published | None,
+        ),
+        loans=_holder(
+            "LoanHolder",
+            models.InterlibraryLoan,
+            ("title", "lender"),
+            lender=published | None,
+        ),
+    )
+    recorded = record_compiled_sql()
+
+    payload = _read(
+        schema,
+        """{
+          shelves { code branch { ...Row } altBranches { ...Row } }
+          notes { body branch { ...Row } }
+          loans { title lender { ...Row } }
+        }
+        fragment Row on PublishedType { __typename name rowClass }""",
+        mode,
+    )
+
+    assert "errors" not in payload, payload
+    cities = ("open", "archived") if hooked else ("open", "archived", "restricted")
+
+    def row(city: str, copy: int, row_model: type[models.Branch] = model) -> JSONObject:
+        name = f"{city}-{copy}"
+        return {"__typename": "PublishedType", "name": name, "rowClass": row_model.__name__}
+
+    def held(key: str, relation: str, row_model: type[models.Branch] = model) -> list[JSONObject]:
+        return [
+            {key: city, relation: row(city, copy, row_model) if city in cities else None}
+            for city in ("open", "archived", "restricted")
+            for copy in range(copies)
+        ]
+
+    # An unhooked type over the concrete model completes the proxy rows the key loads.
+    noted = models.ProxyBranch if model is models.Branch and not hooked else model
+    alternates = sorted((row(city, copy) for city in cities for copy in range(copies)), key=str)
+    for shelf in json_list(payload, "data", "shelves"):
+        json_list(shelf, "altBranches").sort(key=str)
+    # No list here carries an order.
+    shelves = [{**shelf, "altBranches": alternates} for shelf in held("code", "branch")]
+    loans = [{"title": "none", "lender": None}, *held("title", "lender")]
+    assert {root: sorted(json_list(payload, "data", root), key=str) for root in _ROOTS} == {
+        "shelves": sorted(shelves, key=str),
+        "notes": sorted(held("body", "branch", noted), key=str),
+        "loans": sorted(loans, key=str),
+    }
+    planned = 7 if hooked else 4
+    # A hook reads each single row once more; a many side is one statement either way.
+    unplanned = 3 + copies * (21 if hooked else 12)
+    assert len(recorded) == (planned if optimizer else unplanned), recorded
+
+
+@_OPTIMIZER
+@_HOOKED
+@_BRANCH_MODELS
+@pytest.mark.parametrize("seed", ["lookup", models.Branch, models.ProxyBranch])
+@pytest.mark.django_db
+def test_rows_a_resolver_prefetches_are_served_as_the_published_types(
+    *,
+    seed: str | type[models.Branch],
+    model: type[models.Branch],
+    hooked: bool,
+    optimizer: bool,
+) -> None:
+    """A resolver's own ``Prefetch`` keeps its rows and order, whichever model it is over.
+
+    The hook still narrows them, as its own model's rows, in the resolver's statements.
+    """
+    _seed_published(1)
+    published = _published_over(model, hooked=hooked)
+    holder = _holder(
+        "ShelfHolder",
+        models.Shelf,
+        ("code", "branch", "alt_branches"),
+        branch=published | None,
+        alt_branches=list[published],
+    )
+
+    def shelves(_root: object, _info: object) -> QuerySet[models.Shelf]:
+        rows = models.Shelf.objects.order_by("pk")
+        if isinstance(seed, str):
+            return rows.prefetch_related("branch", "alt_branches")
+        unarchived = seed._default_manager.exclude(city="archived").order_by("-name")
+        return rows.prefetch_related(
+            Prefetch("branch", unarchived),
+            Prefetch("alt_branches", unarchived),
+        )
+
+    schema = _listing_schema(optimizer=optimizer, resolver=shelves, rows=holder)
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ rows { code branch { name } altBranches { name } } }")
+
+    assert "errors" not in payload, payload
+    kept = ["open", "archived"] if seed == "lookup" else ["restricted", "open"]
+    if hooked:
+        kept = [city for city in kept if city != "restricted"]
+    elif seed == "lookup":
+        kept = [*kept, "restricted"]
+    assert json_list(payload, "data", "rows") == [
+        {
+            "code": city,
+            "branch": {"name": f"{city}-0"} if city in kept else None,
+            "altBranches": [{"name": f"{name}-0"} for name in kept],
+        }
+        for city in ("open", "archived", "restricted")
+    ]
+    # A plain lookup onto a key keeps the planned join where no hook runs.
+    planned = 2 if seed == "lookup" and not hooked else 3
+    # Off the plan a hook reads each loaded key's row again, and each shelf's many side.
+    read_again = (3 if seed == "lookup" else 2) + 3 if hooked else 0
+    assert len(captured) == (planned if optimizer else 3 + read_again), captured_sql(captured)
+
+
+@_OPTIMIZER
+@_HOOKED
+@pytest.mark.django_db
+def test_the_manager_of_a_proxy_lends_its_class_and_not_its_filter(
+    *,
+    hooked: bool,
+    optimizer: bool,
+) -> None:
+    """``VisibleBranch``'s manager hides a branch with no city; a relation still serves it."""
+    branch = models.Branch.objects.create(name="Mobile", city="")
+    shelf = models.Shelf.objects.create(code="van", branch=branch)
+    shelf.alt_branches.add(branch)
+    published = _published_over(models.VisibleBranch, hooked=hooked)
+    schema = _listing_schema(
+        optimizer=optimizer,
+        shelves=_holder(
+            "ShelfHolder",
+            models.Shelf,
+            ("branch", "alt_branches"),
+            branch=published,
+            alt_branches=list[published],
+        ),
+    )
+
+    payload = _post(
+        schema,
+        "{ shelves { branch { name rowClass } altBranches { name rowClass } } }",
+    )
+
+    served = {"name": "Mobile", "rowClass": "VisibleBranch"}
+    assert payload == {"data": {"shelves": [{"branch": served, "altBranches": [served]}]}}
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_key_only_selection_of_a_proxy_type_reads_no_branch(*, optimizer: bool) -> None:
+    """The planned ``{ id }`` of a relation published over a proxy is the key the shelf holds."""
+    _seed_published(1)
+    published = _published_over(models.ProxyBranch, hooked=False)
+    schema = _listing_schema(
+        optimizer=optimizer,
+        shelves=_holder("ShelfHolder", models.Shelf, ("code", "branch"), branch=published),
+    )
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ shelves { code branch { id } } }")
+
+    assert payload == {
+        "data": {
+            "shelves": [
+                {"code": shelf.code, "branch": {"id": shelf.branch_id}}
+                for shelf in models.Shelf.objects.order_by("pk")
+            ],
+        },
+    }
+    assert len(captured) == (1 if optimizer else 4), captured_sql(captured)
+
+
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_parent_served_again_as_a_proxy_type_keeps_its_own_class(*, optimizer: bool) -> None:
+    """A shelf's branch is the branch it was reached from: that row stays a ``Branch``."""
+    _seed_published(1)
+    published = _published_over(models.ProxyBranch, hooked=False)
+    shelf = _holder("ShelfHolder", models.Shelf, ("code", "branch"), branch=published)
+    branch = make_django_type(
+        "BranchHolder",
+        models.Branch,
+        ("name", "shelves"),
+        node=False,
+        namespace_extra={
+            "__annotations__": {"shelves": list[shelf]},
+            "row_class": strawberry.field(resolver=_row_class),
+        },
+    )
+    schema = _listing_schema(
+        optimizer=optimizer,
+        strict=False,
+        resolver=_in_key_order(models.Branch),
+        branches=branch,
+    )
+
+    payload = _post(schema, "{ branches { shelves { branch { name rowClass } } name rowClass } }")
+
+    assert payload == {
+        "data": {
+            "branches": [
+                {
+                    "shelves": [{"branch": {"name": f"{city}-0", "rowClass": "ProxyBranch"}}],
+                    "name": f"{city}-0",
+                    "rowClass": "Branch",
+                }
+                for city in ("open", "archived", "restricted")
+            ],
+        },
+    }
+
+
+def _shelves_as(published: type[DjangoType]) -> type[DjangoType]:
+    """A shelf type publishing its key and its many side as ``published``."""
+    return _holder(
+        "ShelfHolder",
+        models.Shelf,
+        ("code", "branch", "alt_branches"),
+        branch=published | None,
+        alt_branches=list[published],
+    )
+
+
+def _listed(model: type[_ModelT]) -> type[_ModelT]:
+    """A proxy of ``model``, which has no order, with an order of its own."""
+    meta = type("Meta", (), {"proxy": True, "app_label": "library", "ordering": ("-name",)})
+    listed = type(f"Listed{model.__name__}", (model,), {"Meta": meta, "__module__": __name__})
+    assert issubclass(listed, model)
+    return listed
+
+
+def _noted(root: object) -> bool:
+    assert isinstance(root, Model)
+    return "noted" in instance_state(root)
+
+
+@isolate_apps("apps.library")
+@_OPTIMIZER
+@_HOOKED
+@pytest.mark.django_db
+def test_a_served_row_met_what_its_model_does_to_a_row_it_loads(
+    *,
+    hooked: bool,
+    optimizer: bool,
+) -> None:
+    """A proxy's own ``post_init`` receiver runs on a joined, lazy and prefetched row alike."""
+    _seed_published(1)
+    proxy = _listed(models.Branch)
+
+    def note(instance: Model, **_kwargs: object) -> None:
+        instance_state(instance)["noted"] = True
+
+    post_init.connect(note, sender=proxy)
+    published = _published_over(proxy, hooked=hooked, noted=_noted)
+    schema = _listing_schema(optimizer=optimizer, shelves=_shelves_as(published))
+
+    payload = _post(schema, "{ shelves { branch { noted } altBranches { noted } } }")
+
+    assert "errors" not in payload, payload
+    many = [{"noted": True}] * (2 if hooked else 3)
+    keys = [{"noted": True}, {"noted": True}, None if hooked else {"noted": True}]
+    assert json_list(payload, "data", "shelves") == [
+        {"branch": key, "altBranches": many} for key in keys
+    ]
+
+
+def _many_side_statements(
+    model: type[models.Branch],
+    *,
+    hooked: bool,
+    optimizer: bool,
+) -> list[str]:
+    """What reading the many side as a type over ``model`` sends to the database."""
+    registry.clear()
+    published = _published_over(model, hooked=hooked)
+    schema = _listing_schema(optimizer=optimizer, shelves=_shelves_as(published))
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ shelves { altBranches { name } } }")
+    assert "errors" not in payload, payload
+    return captured_sql(captured)
+
+
+@isolate_apps("apps.library")
+@_OPTIMIZER
+@_HOOKED
+@pytest.mark.django_db
+def test_the_order_of_a_proxy_does_not_order_the_relation(
+    *,
+    hooked: bool,
+    optimizer: bool,
+) -> None:
+    """A type over an ordered proxy reads a many side as a type over ``Branch`` itself does."""
+    _seed_published(1)
+
+    related = _many_side_statements(models.Branch, hooked=hooked, optimizer=optimizer)
+
+    assert len(related) == (2 if optimizer else 4), related
+    assert (
+        _many_side_statements(_listed(models.Branch), hooked=hooked, optimizer=optimizer)
+        == related
+    )
+
+
+@_OPTIMIZER
+@_HOOKED
+@pytest.mark.django_db
+def test_a_lazy_row_a_resolver_assigned_is_served_as_the_published_types(
+    *,
+    hooked: bool,
+    optimizer: bool,
+) -> None:
+    """A key holding a Django lazy object (``request.user`` is one) serves the row it stands for."""
+    _seed_published(1)
+
+    def shelves(_root: object, _info: object) -> list[models.Shelf]:
+        shelf = models.Shelf(code="new")
+        lazy = SimpleLazyObject(lambda: models.Branch.objects.get(city="open"))
+        setattr(shelf, models.Shelf._meta.get_field("branch").name, lazy)
+        return [shelf]
+
+    published = _published_over(models.ProxyBranch, hooked=hooked)
+    holder = _holder("ShelfHolder", models.Shelf, ("code", "branch"), branch=published)
+    schema = _listing_schema(
+        optimizer=optimizer,
+        strict=False,
+        resolver=shelves,
+        rows=holder,
+    )
+
+    assert _post(schema, "{ rows { code branch { name rowClass } } }") == {
+        "data": {
+            "rows": [{"code": "new", "branch": {"name": "open-0", "rowClass": "ProxyBranch"}}],
+        },
+    }
+
+
+def _own_name(root: object) -> str:
+    assert isinstance(root, models.Branch)
+    return root.name
+
+
+@requires_fetch_modes
+@_OPTIMIZER
+@_BRANCH_MODELS
+@pytest.mark.parametrize("copies", [1, 3])
+@pytest.mark.django_db
+def test_peer_loading_reaches_the_rows_served_as_another_model(
+    *,
+    model: type[models.Branch],
+    copies: int,
+    optimizer: bool,
+) -> None:
+    """Under ``FETCH_PEERS`` one statement loads a deferred column for every joined row served."""
+    _seed_published(copies)
+
+    def shelves(_root: object, _info: object) -> QuerySet[models.Shelf]:
+        joined = models.Shelf.objects.order_by("pk").select_related("branch")
+        return joined.only("code", "branch__id").fetch_mode(FETCH_MODES["FETCH_PEERS"])
+
+    published = _published_over(model, hooked=False, own_name=_own_name)
+    holder = _holder("ShelfHolder", models.Shelf, ("code", "branch"), branch=published)
+    schema = _listing_schema(optimizer=optimizer, resolver=shelves, rows=holder)
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ rows { branch { ownName } } }")
+
+    assert payload == {
+        "data": {
+            "rows": [
+                {"branch": {"ownName": f"{city}-{copy}"}}
+                for city in ("open", "archived", "restricted")
+                for copy in range(copies)
+            ],
+        },
+    }
+    assert len(captured) == 2, captured_sql(captured)
+
+
+def _patrons_taken_back(model: type[models.Patron], *, optimizer: bool) -> tuple[object, int]:
+    """Patrons read back off their card and loans as a type over ``model``, and the statements."""
+    registry.clear()
+    published = make_django_type(
+        "TakenBackType",
+        model,
+        ("name",),
+        node=False,
+        namespace_extra={"row_class": strawberry.field(resolver=_row_class)},
+    )
+    patron = make_django_type(
+        "PatronHolder",
+        models.Patron,
+        ("name", "card", "loans"),
+        node=False,
+        meta_extra={"primary": True},
+        namespace_extra={
+            "__annotations__": {
+                "card": _holder("CardHolder", models.MembershipCard, ("patron",), patron=published)
+                | None,
+                "loans": list[_holder("LoanHolder", models.Loan, ("patron",), patron=published)],
+            },
+        },
+    )
+    schema = _listing_schema(optimizer=optimizer, patrons=patron)
+    back = "{ patron { name rowClass } }"
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, f"{{ patrons {{ name card {back} loans {back} }} }}")
+    assert "errors" not in payload, payload
+    return payload["data"], len(captured)
+
+
+@isolate_apps("apps.library")
+@_OPTIMIZER
+@pytest.mark.django_db
+def test_a_way_back_published_over_a_proxy_costs_what_the_related_models_type_costs(
+    *,
+    optimizer: bool,
+) -> None:
+    """Django hands back the starting patron for both: each is served as the proxy's row."""
+    shelf = models.Shelf.objects.create(
+        code="S",
+        branch=models.Branch.objects.create(name="B"),
+    )
+    for name in ("Ann", "Bo"):
+        patron = models.Patron.objects.create(name=name)
+        _ = models.MembershipCard.objects.create(patron=patron, barcode=name)
+        book = models.Book.objects.create(title=name, shelf=shelf)
+        _ = models.Loan.objects.create(patron=patron, book=book)
+
+    related, statements = _patrons_taken_back(models.Patron, optimizer=optimizer)
+    served, served_statements = _patrons_taken_back(_listed(models.Patron), optimizer=optimizer)
+
+    ann, bo = ({"patron": {"name": name, "rowClass": "ListedPatron"}} for name in ("Ann", "Bo"))
+    assert served == {
+        "patrons": [
+            {"name": "Ann", "card": ann, "loans": [ann]},
+            {"name": "Bo", "card": bo, "loans": [bo]},
+        ],
+    }
+    assert served_statements == statements == (2 if optimizer else 5), related

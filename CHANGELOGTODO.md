@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 300 to do.
+Progress: 0 done, 301 to do.
 
 ## From dry-0_0_15_3
 
@@ -1573,6 +1573,9 @@ Progress: 0 done, 300 to do.
 - [ ] 1218. CHANGELOG entry: a relation onto a second parent, read off a child of the two-parent model, answers each
   row's own relatives with the optimizer on. Django's prefetch matches it by another key, so it is read once per row;
   select it over the parent link to batch it
+- [ ] 1220. CHANGELOG entry: a relation annotated with a type over a proxy of the related model, or over its concrete
+  model, serves that type's rows, in the relation's order, and its `get_queryset` runs even where the related model has
+  no type. A hooked type over a proxy's concrete model now yields concrete instances
 
 <!-- LINK DEFINITIONS -->
 

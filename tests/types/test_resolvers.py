@@ -38,7 +38,9 @@ from asgiref.sync import async_to_sync
 from django.db import connection as db_connection
 from django.db import router
 from django.db.models import Model, QuerySet
+from django.db.models.signals import post_init
 from django.db.utils import ConnectionHandler
+from django.test.utils import isolate_apps
 from django.utils import timezone
 from graphql import OperationType
 from strawberry.types import Info
@@ -72,7 +74,10 @@ from django_strawberry_framework.types.resolvers import (
     _make_relation_resolver,
     _visible_related_object,
 )
-from django_strawberry_framework.utils._narrowing import is_iterable
+from django_strawberry_framework.utils._narrowing import (
+    is_iterable,
+    require_instance,
+)
 from tests._idioms import saved_pk
 from tests._info import make_info, response_path, unread_info
 from tests.optimizer._link_models import LnkParent, LnkTag, link_fixture_tables
@@ -994,6 +999,35 @@ def test_fk_id_stub_returns_unsafe_sentinel_when_attname_deferred() -> None:
     stub = _build_fk_id_stub(SimpleNamespace(category_id=42), field_meta)
     assert isinstance(stub, Category)
     assert saved_pk(stub) == 42
+
+
+@isolate_apps("apps.products")
+def test_fk_id_stub_is_an_instance_of_the_published_proxy_unless_it_refuses() -> None:
+    """A type over a proxy gets a stub of that proxy; one refusing a blank row gets no stub.
+
+    ``_FK_ELISION_UNSAFE`` sends the caller to the ordinary load, as for a related model
+    that refuses the pk-only row.
+    """
+    field_meta = FieldMeta(
+        name="category",
+        is_relation=True,
+        attname="category_id",
+        related_model=Category,
+    )
+    meta = type("Meta", (), {"proxy": True, "app_label": "products"})
+    proxy = type("ListedCategory", (Category,), {"Meta": meta, "__module__": __name__})
+    root = SimpleNamespace(category_id=42)
+
+    stub = _build_fk_id_stub(root, field_meta, proxy)
+
+    assert type(stub) is proxy
+    assert saved_pk(require_instance(stub, Category)) == 42
+
+    def refuse(instance: Category, **_kwargs: object) -> None:
+        raise ValueError(instance)
+
+    post_init.connect(refuse, sender=proxy)
+    assert _build_fk_id_stub(root, field_meta, proxy) is _FK_ELISION_UNSAFE
 
 
 @pytest.mark.django_db

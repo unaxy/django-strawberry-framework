@@ -73,6 +73,7 @@ from typing import (
     cast,
     overload,
 )
+from weakref import ref
 
 from asgiref.sync import sync_to_async
 from django.core.exceptions import FieldDoesNotExist, FieldError, ValidationError
@@ -106,6 +107,7 @@ from ._narrowing import (
     is_awaitable,
     is_class,
     is_exact_dict,
+    is_list,
     is_queryset,
     is_str,
     list_of,
@@ -118,6 +120,7 @@ from ._queryset_private import (
     clone_without_known_related_objects,
     is_scoped_for,
     mark_scoped,
+    model_row_peers,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
@@ -433,6 +436,48 @@ def related_queryset(
         )
     set_queryset_hints(rows, dict(queryset_hints(supplied)))
     return rows
+
+
+def queryset_as(
+    queryset: models.QuerySet[models.Model],
+    model: type[models.Model],
+) -> models.QuerySet[models.Model]:
+    """Return ``queryset``'s rows as ``model``'s, in its default manager's class.
+
+    ``model`` shares the table, so only the classes change: a hook can call the queryset methods
+    of its own type's model, and Django builds the rows that type completes. Rows in their own
+    model's default order (or none) keep it, as the same rows unhooked do.
+    """
+    if queryset.model is model:
+        return queryset
+    rows = related_queryset(model)
+    instance_state(rows).update(instance_state(queryset.all()))
+    query, own = rows.query, queryset.model
+    if own._meta.ordering != model._meta.ordering and not (query.order_by or query.extra_order_by):
+        query.add_ordering(*selected_order(query, own)[1])
+    rows.model = query.model = model
+    return rows
+
+
+def row_as(row: object, model: type[models.Model]) -> object:
+    """Return ``row`` as an instance of ``model``, a proxy of the same table; else as given.
+
+    Django joins and lazy-loads the relation's declared model only. The result is a second
+    instance, since ``row`` can be the parent another field is reading, built by ``from_db`` as
+    any loaded row is; what else ``row`` holds is carried over. They share their ``_state``, so
+    a relation either loads is loaded for both, and the new one joins the ``FETCH_PEERS`` peers.
+    """
+    row = unwrap_lazy_object(row)
+    concrete = require(model._meta.concrete_model, is_model_class)
+    if isinstance(row, model) or not isinstance(row, concrete):
+        return row
+    held = instance_state(row)
+    names = [field.attname for field in model._meta.concrete_fields if field.attname in held]
+    served = model.from_db(row._state.db, names, [held[name] for name in names])
+    instance_state(served).update({**held, **instance_state(served), "_state": row._state})
+    if is_list(peers := model_row_peers(row)):
+        peers.append(ref(served))
+    return served
 
 
 def selected_order(

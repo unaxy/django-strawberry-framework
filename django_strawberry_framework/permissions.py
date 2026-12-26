@@ -566,7 +566,7 @@ def apply_cascade_permissions(
     call's explicit DB alias when pinned, otherwise leaving manager routing in
     effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
     ``| Q(<edge>=None)`` when the edge is nullable, or its ``EXISTS`` form) into ``queryset``.
-    Edges whose target model has no registered type are skipped -- there is no
+    Edges that resolve to no registered type are skipped -- there is no
     visibility policy to apply. Returns a fresh instance of ``queryset``'s own
     class, same model and row type (a project ``QuerySet`` subclass in, that
     subclass out), so a project ``QuerySet`` method chains after the cascade;

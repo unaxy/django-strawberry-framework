@@ -223,7 +223,7 @@ def page_arguments(
     return cap, last
 
 
-def has_connection_sidecar_input(*, filter_input: object, order_by_input: object) -> bool:
+def has_connection_sidecar_input(filter_input: object, order_by_input: object) -> bool:
     """Return whether either effective sidecar input is active."""
     return is_supplied(filter_input) or is_supplied(order_by_input)
 
@@ -236,8 +236,7 @@ def has_connection_sidecar_kwargs(kwargs: Mapping[str, object]) -> bool:
     it runs its filter step even without a ``filter:`` argument
     (``django_strawberry_framework/filters/sets.py::FilterSet._requires_bound_form``).
     """
-    filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
-    return has_connection_sidecar_input(filter_input=filter_input, order_by_input=order_by_input)
+    return has_connection_sidecar_input(*connection_sidecar_inputs_from_kwargs(kwargs))
 
 
 def relation_connection_to_attr(relation_field_name: str, response_key: str | None = None) -> str:

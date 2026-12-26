@@ -651,8 +651,6 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
         return _ValidatedMutationMeta(
             model=model,
             operation=operation,
-            input_class=None,
-            partial_input_class=None,
             fields=fields,
             exclude=exclude,
             permission_classes=permission_classes,
@@ -888,8 +886,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         return _ValidatedMutationMeta(
             model=None,
             operation=FORM,
-            input_class=None,
-            partial_input_class=None,
             fields=fields,
             exclude=exclude,
             permission_classes=permission_classes,

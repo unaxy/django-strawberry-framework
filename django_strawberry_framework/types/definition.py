@@ -278,7 +278,8 @@ class DjangoTypeDefinition:
         concrete model's table, so they answer for the same rows, while a multi-table
         child or parent does not. The relation serves that type's rows, so its
         ``get_queryset``, field map and optimizer hints answer for the relation in the
-        generated resolver and in the optimizer's nested planning alike. Every other
+        generated resolver and in the optimizer's nested planning alike, whether or not
+        the related model has a type of its own. Every other
         relation answers with ``related_target_for``'s registered target, and so does an
         override read before Strawberry has decorated ``origin``; the answer is cached
         once the registry is finalized and ``origin`` is decorated.
@@ -289,8 +290,8 @@ class DjangoTypeDefinition:
         target = None if resolved is None else resolved[0]
         strawberry_definition = get_object_definition(self.origin)
         if (
-            target is None
-            or field_name not in self.consumer_annotated_relation_fields
+            field_name not in self.consumer_annotated_relation_fields
+            or (related_model := self.field_map[field_name].related_model) is None
             or strawberry_definition is None
             or not registry.is_finalized()
         ):
@@ -301,7 +302,7 @@ class DjangoTypeDefinition:
             if isinstance(leaf, LazyType):
                 leaf = leaf.resolve_type()
             published = registry.get_definition(leaf)
-            concrete_model = target.model._meta.concrete_model
+            concrete_model = related_model._meta.concrete_model
             if published is not None and published.model._meta.concrete_model is concrete_model:
                 target = published
         self._published_target_cache[field_name] = target
