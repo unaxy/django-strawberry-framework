@@ -763,8 +763,8 @@ def reject_substituted_row(
     """Fail closed when a write targets a different row than the one authorized.
 
     Canonical pk equality (``pks_match``); the caller supplies the
-    operation-specific ``ConfigurationError`` message so update vs delete
-    wording stays byte-identical.
+    ``ConfigurationError`` message, which names the step that found the
+    other row.
     """
     if not pks_match(model, actual_pk, authorized_pk):
         raise ConfigurationError(message)
@@ -927,7 +927,4 @@ def not_updated_exceptions(model: type[models.Model]) -> tuple[type[BaseExceptio
     only if ``located_row_vanished`` confirms absence in a usable transaction.
     Otherwise the original error propagates.
     """
-    not_updated = getattr(model, "NotUpdated", None)
-    if not_updated is not None:
-        return (not_updated,)
-    return (DatabaseError,)
+    return (getattr(model, "NotUpdated", DatabaseError),)

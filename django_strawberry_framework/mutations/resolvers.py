@@ -146,6 +146,10 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
+from django_strawberry_framework.utils._queryset_private import (
+    queryset_prefetch_lookups,
+    unshared_lookups,
+)
 from django_strawberry_framework.utils.errors import (
     FIELD_ERROR_CODE_INVALID,
     FIELD_ERROR_CODE_NOT_FOUND,
@@ -480,6 +484,13 @@ def run_write_pipeline_sync(
         authorized_pk = None if instance is None else pk_of(instance)
         pipeline_context.authorized_pk = authorized_pk
 
+        def row_vanished() -> bool:
+            return instance is not None and located_row_vanished(
+                type(instance),
+                authorized_pk,
+                using,
+            )
+
         # The auth machinery (lazy user, permission set) may legitimately read a
         # DIFFERENT alias than the write alias under a divergent read/write
         # router. Identify those auth aliases so the authorization phase can
@@ -512,11 +523,7 @@ def run_write_pipeline_sync(
                     instance=instance,
                     mutation=mutation,
                 )
-                if (
-                    locate_target is not None
-                    and instance is not None
-                    and authorized_pk is not None
-                ):
+                if locate_target is not None and instance is not None:
                     reject_substituted_row(
                         locate_target.model,
                         pk_of(instance),
@@ -541,20 +548,12 @@ def run_write_pipeline_sync(
                     else write_step(mutation, instance, decoded)
                 )
             except ObjectDoesNotExist:
-                if instance is None or not located_row_vanished(
-                    type(instance),
-                    authorized_pk,
-                    using,
-                ):
+                if not row_vanished():
                     raise
                 return _error_payload([conflict_error()])
             if isinstance(saved, StepFailure):
                 errors = saved.errors
-                if (
-                    instance is not None
-                    and errors != [conflict_error()]
-                    and located_row_vanished(type(instance), authorized_pk, using)
-                ):
+                if errors != [conflict_error()] and row_vanished():
                     errors = [conflict_error()]
                 return _error_payload(errors)
 
@@ -1138,17 +1137,20 @@ def refetch_optimized(
 
     ``alias`` pins the re-fetch to the pipeline's write alias (mutation atomicity): the row
     was just written inside the transaction on that alias, so reading it anywhere
-    else would miss the uncommitted write.
+    else would miss the uncommitted write. Django asks the router again for each prefetch
+    below the row, so those are pinned too (``utils/_queryset_private.py::unshared_lookups``).
     """
     slot = payload_object_slot(target_type)
 
     def planned_row(rows: models.QuerySet[models.Model]) -> models.Model | None:
-        return apply_connection_optimization(
+        planned = apply_connection_optimization(
             target_type,
             rows.filter(pk=pk),
             info,
             selection_extractor=mutation_payload_child_selections(slot),
-        ).first()
+        )
+        lookups = unshared_lookups(queryset_prefetch_lookups(planned), alias)
+        return planned.prefetch_related(None).prefetch_related(*lookups).first()
 
     row = planned_row(initial_queryset(target_type).using(alias))
     if row is None:
@@ -1622,23 +1624,10 @@ def _delete_write_step(
     object. A missing snapshot means the located row has vanished, so report
     a conflict before calling even a delete override that reports no count.
     """
-    primary_type = mutation_cls._primary_type
     pipeline_context = require_write_pipeline()
-    authorized_pk = pipeline_context.authorized_pk
-    reject_substituted_row(
-        model_for(primary_type),
-        pk_of(instance),
-        authorized_pk,
-        message=(
-            f"{mutation_cls.__name__}: the located instance's pk changed from "
-            f"{authorized_pk!r} to {pk_of(instance)!r} during "
-            "authorization; a delete must "
-            "remove the row that was located and authorized, never a substituted one."
-        ),
-    )
     snapshot = refetch_optimized(
-        primary_type,
-        authorized_pk,
+        mutation_cls._primary_type,
+        pipeline_context.authorized_pk,
         info,
         alias=pipeline_context.alias,
     )

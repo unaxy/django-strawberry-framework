@@ -29,6 +29,7 @@ import operator
 from functools import cache
 from typing import TYPE_CHECKING, TypeGuard, TypeVar
 
+from django.db import router
 from django.db.models.query import ModelIterable
 from typing_extensions import override
 
@@ -89,7 +90,10 @@ def queryset_prefetch_lookups(
     return queryset._prefetch_related_lookups  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
 
 
-def unshared_lookups(lookups: Iterable[_LookupT]) -> tuple[_LookupT, ...]:
+def unshared_lookups(
+    lookups: Iterable[_LookupT],
+    write_alias: str | None = None,
+) -> tuple[_LookupT, ...]:
     """Return ``lookups`` with each ``Prefetch``, at any depth, copied for one request.
 
     Django writes the parent rows into the routing hints of a ``Prefetch`` queryset, a
@@ -97,6 +101,9 @@ def unshared_lookups(lookups: Iterable[_LookupT]) -> tuple[_LookupT, ...]:
     database from it for as long as those rows live. A ``Prefetch`` kept beyond a request (a
     cached plan's, an ``OptimizerHint``'s) is therefore read only through this copy, whose
     querysets (a ``GenericPrefetch`` holds one per model) are clones with hints of their own.
+
+    ``write_alias`` is the database a mutation's payload is read from. Each copied queryset
+    that names no alias of its own reads it too, unless the router writes that model elsewhere.
     """
     # Django clones the querysets of a ``Prefetch`` it copies (``Prefetch.__getstate__``).
     copies = tuple(map(copy.copy, lookups))
@@ -105,8 +112,15 @@ def unshared_lookups(lookups: Iterable[_LookupT]) -> tuple[_LookupT, ...]:
         for queryset in (read_attr(lookup, "queryset", None), *per_model):
             if is_queryset(queryset):
                 set_queryset_hints(queryset, dict(queryset_hints(queryset)))
-                nested = unshared_lookups(queryset_prefetch_lookups(queryset))
-                instance_state(queryset)["_prefetch_related_lookups"] = nested
+                nested = unshared_lookups(queryset_prefetch_lookups(queryset), write_alias)
+                state = instance_state(queryset)
+                state["_prefetch_related_lookups"] = nested
+                if (
+                    write_alias is not None
+                    and queryset_db(queryset) is None
+                    and router.db_for_write(queryset.model) == write_alias
+                ):
+                    state["_db"] = write_alias
     return copies
 
 

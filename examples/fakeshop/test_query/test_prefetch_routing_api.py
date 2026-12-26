@@ -249,6 +249,8 @@ def seed_shelves(
 ) -> None:
     """Create ``count`` shelves on ``alias``, each with a desk and two books of one genre.
 
+    A desk holds its branch by the generic key.
+
     Every row is named after ``topic``. ``first_pk`` numbers the shelves and books, so the
     rows of two aliases can be told apart by nothing else.
     """
@@ -265,6 +267,7 @@ def seed_shelves(
             name=f"{topic} desk {number}",
             branch=branch,
             shelf=shelf,
+            content_object=branch,
         )
         desk.genres.add(genre)
         for copy in range(2):

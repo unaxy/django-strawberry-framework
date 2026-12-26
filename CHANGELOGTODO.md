@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 296 to do.
+Progress: 0 done, 297 to do.
 
 ## From dry-0_0_15_3
 
@@ -1560,6 +1560,10 @@ Progress: 0 done, 296 to do.
   description, permission classes, extensions) skipped the target type's `get_queryset` and the optimizer, failed under
   async, and never answered for a to-many relation. It is now served by the generated resolver with its options kept.
   Such a field may no longer have a `default`
+- [ ] 1215. CHANGELOG entry: under a database router that sends reads to a replica and ignores the `instance` hint, a
+  mutation whose payload selected a planned relation of a type with no `get_queryset` (a list, a nested connection)
+  failed with a `ConfigurationError` and was rolled back. The payload's planned relations are read from the database
+  the write runs on, in every write flavor and a delete. A hinted `GenericPrefetch` is read there too
 
 <!-- LINK DEFINITIONS -->
 

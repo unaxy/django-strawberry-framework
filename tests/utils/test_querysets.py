@@ -23,7 +23,7 @@ import functools
 import threading
 import warnings
 import zoneinfo
-from collections.abc import AsyncIterator, Awaitable, Callable, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
 from contextlib import AbstractContextManager, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -4919,6 +4919,40 @@ def test_unshared_lookups_copies_every_prefetch_with_hints_of_its_own() -> None:
 
     assert queryset_hints(per_model) == {}
     assert queryset_hints(genres) == {"tenant": 1}
+
+
+class _GenresLiveElsewhere:
+    """A ``DATABASE_ROUTERS`` entry that writes genres to a database of their own."""
+
+    def db_for_write(self, model: type[models.Model], **_hints: object) -> str | None:
+        return "genres" if model is Genre else None
+
+
+def test_unshared_lookups_names_the_write_database_where_the_copied_model_is_written() -> None:
+    """A copy with no alias of its own takes the write's, at any depth; the kept one takes none.
+
+    A model the router writes to another database is left for the router to place.
+    """
+    tags = Prefetch("tags", TaggedItem.objects.all())
+    shelves = Prefetch("shelves", Shelf.objects.prefetch_related(tags))
+    kept = [
+        shelves,
+        Prefetch("genres", Genre.objects.all()),
+        Prefetch("books", Book.objects.using("replica")),
+    ]
+
+    with override_settings(DATABASE_ROUTERS=[_GenresLiveElsewhere()]):
+        copies = unshared_lookups(kept, "default")
+
+    def aliases(lookups: Iterable[object]) -> list[str | None]:
+        return [
+            queryset_db(require(read_attr(lookup, "queryset"), is_queryset)) for lookup in lookups
+        ]
+
+    assert aliases(copies) == ["default", None, "replica"]
+    own_shelves = require(copies[0].queryset, is_queryset)
+    assert aliases(queryset_prefetch_lookups(own_shelves)) == ["default"]
+    assert aliases(kept) == [None, None, "replica"]
 
 
 class _RealVenueIterable(django_query.ModelIterable[Venue]):

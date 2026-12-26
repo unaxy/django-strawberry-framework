@@ -897,7 +897,9 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_visible_relation_keys_api.py  # Native HTTP visible target keys and fully undeclared relation paths.
 ├── test_visible_to_field_filters_api.py  # Native nullable to_field visibility, with raw PK and stored-name carriers distinguished.
 ├── test_window_visibility_api.py # Live GraphQL HTTP tests for a ``get_queryset`` hook that keeps rows by a window or ``DISTINCT ON``.
-└── test_write_id_exact_value_api.py  # A write id and a relation id name their row by the key column's value, as ``node(id:)`` does.
+├── test_write_id_exact_value_api.py  # A write id and a relation id name their row by the key column's value, as ``node(id:)`` does.
+├── test_write_payload_routing_api.py  # Live GraphQL HTTP tests for the database a mutation's payload is read from.
+└── test_write_payload_routing_sharded_api.py  # Live GraphQL HTTP tests for a mutation's payload under a primary/replica router.
 ```
 
 
