@@ -3096,6 +3096,38 @@ def test_products_category_name_async_gate_is_refused_whatever_it_would_return(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("slot", "expected"),
+    [(10**5000, "an unprintable int"), ([10**5000], "an unprintable list")],
+    ids=["int", "list"],
+)
+def test_products_category_name_non_callable_gate_slot_is_refused_with_unprintable_value(
+    monkeypatch: pytest.MonkeyPatch,
+    slot: object,
+    expected: str,
+) -> None:
+    """A non-callable gate slot holding an unprintable value refuses as ``ConfigurationError``.
+
+    The refusal spells the offending slot; a bare ``repr`` of a >4300-digit int (direct
+    or inside a builtin container) raises ``ValueError`` from CPython's digit limit, so
+    the promised ``ConfigurationError`` never lands. Reading the refusal needs the
+    pass-through policy (``ConfigurationError`` is not a ``GraphQLError``).
+    """
+    seed_data(1)
+    category = models.Category.objects.filter(is_private=False).earliest("id")
+    monkeypatch.setattr(CategoryFilter, "check_name_permission", slot)
+    with override_settings(**_ERROR_POLICY_PASS_THROUGH):
+        payload = response_json(_post_graphql(_category_name_filter(category)))
+    assert payload["data"] is None, payload
+    message = (
+        "The CategoryFilter permission gate 'check_name_permission' must be callable; "
+        f"got {expected}. Define check_<field>_permission as a method "
+        "(def, not async def) or remove the attribute."
+    )
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [message]
+
+
+@pytest.mark.django_db
 def test_products_items_flat_category_name_as_staff() -> None:
     """A staff user clears the flat-twin gate too - the gate denies, it does not over-block.
 

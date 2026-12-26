@@ -474,6 +474,30 @@ def test_invoke_permission_method_rejects_a_non_callable_gate_slot() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("slot", "expected"),
+    [(10**5000, "an unprintable int"), ([10**5000], "an unprintable list")],
+    ids=["int", "list"],
+)
+def test_invoke_permission_method_non_callable_slot_refusal_survives_unprintable_values(
+    slot: object,
+    expected: str,
+) -> None:
+    """A non-callable slot holding an unprintable value still refuses as ``ConfigurationError``.
+
+    The refusal spells the offending slot; a bare ``repr`` of a >4300-digit int (direct
+    or inside a builtin container) raises ``ValueError`` from CPython's digit limit, so
+    the promised ``ConfigurationError`` never lands.
+    """
+    bare_cls = type("_Bare", (), {"check_name_permission": slot})
+    fired: set[str] = set()
+    with pytest.raises(ConfigurationError) as excinfo:
+        invoke_permission_method(bare_cls(), "name", HttpRequest(), fired=fired)
+    assert "must be callable" in str(excinfo.value)
+    assert f"got {expected}." in str(excinfo.value)
+    assert fired == set()
+
+
 def test_invoke_permission_method_propagates_a_gate_descriptor_error() -> None:
     """The gate slot is the consumer class's own attribute: its exception propagates."""
 
