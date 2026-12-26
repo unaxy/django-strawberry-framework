@@ -1491,6 +1491,19 @@ def resolve_serializer_field(
                 if choice is None
                 else _serializer_choice_annotation(field, choice, type_name)
             )
+            if choice is None and annotation is None:
+                # ``annotation=None`` defers to the backing column on the
+                # model-backed branch; a column-less field has no column to
+                # defer to, so the converter must supply the annotation.
+                # Publishing ``None`` here would emit the field in the
+                # ``Void`` placeholder type.
+                raise ConfigurationError(
+                    f"Serializer field {field_name!r} converts to a scalar conversion "
+                    "with no annotation, but it has no backing model column to defer "
+                    "to. Register a converter returning an annotation for "
+                    f"{type(field).__name__!r}, or drop the field via "
+                    "Meta.fields / Meta.exclude.",
+                )
             python_attr = serializer_field_input_attr(field_name, kind)
 
     spec = InputFieldSpec(

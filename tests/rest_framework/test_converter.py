@@ -3140,6 +3140,28 @@ def test_lazy_proxy_parent_keeps_consumer_declared_classification() -> None:
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")
+def test_serializer_only_scalar_without_an_annotation_is_configuration_error() -> None:
+    """A column-less scalar conversion with no annotation is refused, never published as ``Void``.
+
+    ``annotation=None`` defers to the backing column on the model-backed
+    branch; a serializer-only field has no column to defer to, so the
+    converter must supply the annotation.
+    """
+
+    class CodeSer(serializers.Serializer[object]):
+        code = _CustomHexField()
+
+    register_serializer_field_converter(
+        _CustomHexField,
+        lambda field: SerializerFieldConversion(annotation=None, required=field.required),
+    )
+    field = bound_fields(CodeSer())["code"]
+
+    with pytest.raises(ConfigurationError, match="with no annotation"):
+        resolve_serializer_field(field, product_models.Item, "X")
+
+
+@pytest.mark.usefixtures("_restore_converter_registry")
 def test_declared_model_backed_scalar_without_an_annotation_takes_the_column_type() -> None:
     """A registered scalar converter returning no annotation defers to the column's scalar.
 
