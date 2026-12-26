@@ -11,8 +11,8 @@ namespace-clear trio (``materialize_input_class`` / ``_materialized_names`` /
 ``Meta.fields = "__all__"`` helper (``_get_concrete_field_names_for_order``),
 and the per-(orderset, attr) provenance ledger (``_field_specs``).
 
-``clear_order_input_namespace`` registers into ``registry.clear()`` via
-``register_subsystem_clear`` (owner ``orders.input_namespace``,
+``utils/inputs.py::make_set_input_namespace`` registers ``clear_order_input_namespace``
+into ``registry.clear()`` (owner ``orders.input_namespace``,
 ``before_bind=True``). The separate ``_helper_referenced_ordersets`` ledger
 in ``orders/__init__.py`` clears through its own registration (owner
 ``orders.helper_references``) per spec-028 Decision 9 -- not via a
@@ -28,7 +28,6 @@ import strawberry
 from django.db.models import F
 
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.utils.input_values import RELATED, ActiveField, iter_active_fields
@@ -52,7 +51,7 @@ if TYPE_CHECKING:
     from django.db.models.expressions import BaseExpression, OrderBy
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
-    from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
+    from django_strawberry_framework.utils.inputs import MaterializeFn
 
     from .sets import OrderSet
 
@@ -126,9 +125,8 @@ _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec]
 materialize_input_class: MaterializeFn
 clear_order_input_namespace: Callable[[], None]
-_namespace: SetInputNamespace = make_set_input_namespace(INPUTS_MODULE_PATH, "OrderSet")
 _materialized_names, _field_specs, materialize_input_class, clear_order_input_namespace = (
-    _namespace
+    make_set_input_namespace(INPUTS_MODULE_PATH, "OrderSet", owner="orders.input_namespace")
 )
 
 
@@ -285,10 +283,3 @@ def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> li
     if callable(getattr(orderset_cls, "get_fields", None)):
         _ = _build_input_fields(orderset_cls)
     return iter_active_fields(orderset_cls, input_value, traversal) or []
-
-
-register_subsystem_clear(
-    clear_order_input_namespace,
-    owner="orders.input_namespace",
-    before_bind=True,
-)

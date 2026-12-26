@@ -649,7 +649,12 @@ def make_input_namespace(
     return ledger, materialize_fn, ledger.clear
 
 
-def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNamespace:
+def make_set_input_namespace(
+    module_path: str,
+    family_label: str,
+    *,
+    owner: str | None = None,
+) -> SetInputNamespace:
     """Return the set-family ``(ledger, field_specs, materialize_fn, clear_fn)`` quartet.
 
     The heavy spec-027 / spec-028 Decision 9 sibling of ``make_input_namespace``.
@@ -672,7 +677,7 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
       (its ``_collision_registry``) and the ``family_label`` set base;
       each lookup is best-effort (``utils/imports.py::import_attr_if_importable``)
       and independent, so an unreachable module never prevents the reachable
-      resets. Materialized class objects stay PARKED.
+      resets. Materialized class objects stay PARKED. ``owner`` registers it, as there.
 
     Write flavors keep using ``make_input_namespace`` (light ``ledger.clear()``
     only): they have neither a BFS factory cache nor per-set lifecycle state.
@@ -724,6 +729,8 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
                         if attr in class_namespace(subclass):
                             delattr(subclass, attr)
 
+    if owner is not None:
+        register_subsystem_clear(clear_fn, owner=owner, before_bind=True)
     return ledger, field_specs, materialize_fn, clear_fn
 
 

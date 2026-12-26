@@ -58,7 +58,7 @@ from django_strawberry_framework.conf import hide_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form_field_scalar
 from django_strawberry_framework.optimizer.predicates import row_among, row_among_any
-from django_strawberry_framework.registry import register_subsystem_clear, registry
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.relay import _node_id_slot
 from django_strawberry_framework.scalars import BigInt
 from django_strawberry_framework.types.converters import (
@@ -161,7 +161,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
-    from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
+    from django_strawberry_framework.utils.inputs import MaterializeFn
     from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
     from .sets import ChildProjection, FilterSet, _LeafDeclaration
@@ -316,9 +316,8 @@ _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], FieldSpec]
 materialize_input_class: MaterializeFn
 clear_filter_input_namespace: Callable[[], None]
-_namespace: SetInputNamespace = make_set_input_namespace(INPUTS_MODULE_PATH, "FilterSet")
 _materialized_names, _field_specs, materialize_input_class, clear_filter_input_namespace = (
-    _namespace
+    make_set_input_namespace(INPUTS_MODULE_PATH, "FilterSet", owner="filters.input_namespace")
 )
 
 
@@ -3169,15 +3168,3 @@ def _build_input_fields(
         field_specs=_field_specs,
     )
     return _relation_test_fields(filterset_cls, triples)
-
-
-# ---------------------------------------------------------------------------
-# Module-global materialization (spec-027 Decision 9)
-# ---------------------------------------------------------------------------
-
-
-register_subsystem_clear(
-    clear_filter_input_namespace,
-    owner="filters.input_namespace",
-    before_bind=True,
-)

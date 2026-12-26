@@ -369,15 +369,17 @@ def test_make_input_namespace_returns_ledger_materialize_clear_trio() -> None:
     delattr(module, "ProbeNamespaceInputType")
 
 
-def test_make_input_namespace_registers_its_clear_as_a_pre_bind_row_under_its_owner() -> None:
-    """Each write flavor's ledger clear is the callback both reset passes replay."""
+def test_an_input_namespace_registers_its_clear_as_a_pre_bind_row_under_its_owner() -> None:
+    """Each family's clear, the ledger's or the heavy one, is a callback both reset passes replay."""
     before_bind = iter_subsystem_clears(before_bind=True)
     clears = (
         mutation_inputs.clear_mutation_input_namespace,
         form_inputs.clear_form_input_namespace,
         auth_queries.clear_current_user_alias_namespace,
+        filter_inputs.clear_filter_input_namespace,
+        order_inputs.clear_order_input_namespace,
     )
-    assert [before_bind.count(clear) for clear in clears] == [1, 1, 1]
+    assert [before_bind.count(clear) for clear in clears] == [1] * len(clears)
 
 
 def test_make_set_input_namespace_returns_heavy_ledger_field_specs_materialize_clear() -> None:
