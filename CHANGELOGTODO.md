@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 298 to do.
+Progress: 0 done, 299 to do.
 
 ## From dry-0_0_15_3
 
@@ -1568,6 +1568,8 @@ Progress: 0 done, 298 to do.
   send. An omitted field whose stored value the form refuses still blocks the update, with the same field and code, but
   the message reads "The current value" in place of the value ("Select a valid choice. The current value is not one of
   the available choices."), or "Enter a valid value." where it stated the value's length
+- [ ] 1217. CHANGELOG entry: a filter over a relation onto the second parent of a multi-table child compares that
+  parent's key. It compared the child's own key and kept the wrong rows
 
 <!-- LINK DEFINITIONS -->
 

@@ -101,12 +101,14 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import queryset_db
 from django_strawberry_framework.utils.querysets import VisibleRowExists
 from django_strawberry_framework.utils.relations import (
+    holds_row_primary_key,
     is_model_class,
     m2m_through_link_fields,
     non_pk_forward_link,
     relation_bool,
     relation_kind,
     relation_name,
+    root_key_column,
 )
 from django_strawberry_framework.utils.typing import object_result
 
@@ -454,7 +456,7 @@ def _read_tables(expression: object) -> set[str]:
 class _CorrelationStep:
     """One link of a relation path: rows of ``model`` whose ``pairs`` columns equal the outer row's.
 
-    ``pairs`` are ``(inner column, outer column)`` pairs, index for index;
+    ``pairs`` are ``(inner column, outer column's lookup name)`` pairs, index for index;
     ``restriction`` is the constant filter the link carries on the inner rows
     (a ``GenericRelation``'s content type), empty for every other link.
     ``outer_restriction`` is the content-type test the reverse ``GenericRel`` of
@@ -471,7 +473,7 @@ class _CorrelationStep:
     """
 
     model: type[models.Model]
-    pairs: tuple[tuple[ConcreteField, ConcreteField], ...]
+    pairs: tuple[tuple[ConcreteField, str], ...]
     restriction: tuple[tuple[str, object], ...] = ()
     segment: int | None = None
     referenced: bool = False
@@ -489,14 +491,15 @@ def _enforces_reference(field: ModelField | ForeignKeyField | None) -> bool:
     return isinstance(field, ForeignKey) and read_attr(field, "db_constraint", None) is True
 
 
-def _column_ref(field: ConcreteField) -> str:
-    """Name ``field`` for a lookup: ``pk`` for a primary key, its attname otherwise.
+def _column_ref(field: ConcreteField, model: type[models.Model]) -> str:
+    """Name ``field`` for a lookup on ``model``: ``pk`` for its rows' key, the attname otherwise.
 
     ``pk`` resolves on every model of the key's inheritance chain (a
     multi-table-inheritance child, a proxy) without the join to the parent
-    table the parent's own attname would add.
+    table the parent's own attname would add. The key of a parent the rows do
+    not share (a second concrete parent's) is another value than theirs.
     """
-    return "pk" if field.primary_key else field.attname
+    return "pk" if holds_row_primary_key(field, model) else field.attname
 
 
 def _correlation_steps(
@@ -549,7 +552,10 @@ def _correlation_steps(
         for info in hops:
             joins = list_of(call_method(info.join_field, "get_joining_fields"))
             pairs = tuple(
-                (require(inner, is_concrete_field), require(outer, is_concrete_field))
+                (
+                    require(inner, is_concrete_field),
+                    _column_ref(require(outer, is_concrete_field), current),
+                )
                 for outer, inner in (require(pair, is_tuple) for pair in joins)
             )
             last = info is hops[-1]
@@ -621,7 +627,7 @@ def _correlated(rows: QuerySet[models.Model], step: _CorrelationStep) -> QuerySe
     ``EXISTS`` on the content-type table (``OuterRef(OuterRef(...))`` is the outer row).
     """
     lookups: dict[str, object] = {
-        _column_ref(inner): OuterRef(_column_ref(outer)) for inner, outer in step.pairs
+        _column_ref(inner, step.model): OuterRef(outer) for inner, outer in step.pairs
     }
     lookups.update(step.restriction)
     if step.outer_restriction is None:
@@ -690,7 +696,7 @@ def correlates_related_rows(
       row), which proves the target row exists; on a reverse link its own row
       would match itself, and an unconstrained key may name a missing target row.
     - each column name means the same stored column on ``rows_model``: ``pk``
-      the column the target's key is stored in (``_stored_column``, following
+      the column the target's key is stored in (``root_key_column``, following
       parent links, so a descendant keyed on a column of its own fails), any
       other name the very field the target carries (an ancestor lacks one the
       target declares below it).
@@ -701,22 +707,11 @@ def correlates_related_rows(
     if not issubclass(rows, target) and not (last.referenced and issubclass(target, rows)):
         return False
     return all(
-        _stored_column(rows_model._meta.pk) is _stored_column(inner)
+        root_key_column(rows_model._meta.pk) is root_key_column(inner)
         if inner.primary_key
         else carries_field(rows_model, inner)
         for inner, _outer in last.pairs
     )
-
-
-def _stored_column(field: ConcreteField | None) -> ConcreteField | None:
-    """Return the field whose column stores ``field``'s value, following parent links upward."""
-    while (
-        field is not None
-        and isinstance(field, ForeignKey)
-        and relation_bool(field.remote_field, "parent_link")
-    ):
-        field = field.target_field
-    return field
 
 
 def carries_field(rows_model: type[models.Model], field: ModelField) -> bool:
@@ -803,7 +798,7 @@ def correlates_joined_rows(
     - ``rows_model`` shares its rows with ``joined_model``: one concrete model, a
       proxy, or a multi-table-inheritance ancestor or descendant. A sibling
       descendant, or an unrelated model, numbers different rows.
-    - both keys are stored in one column (``_stored_column``, following parent
+    - both keys are stored in one column (``root_key_column``, following parent
       links), so the equality compares one row's key with itself; a descendant
       keyed on a column of its own does not.
     """
@@ -811,7 +806,7 @@ def correlates_joined_rows(
     joined = require(joined_model._meta.concrete_model, is_model_class)
     if not (issubclass(rows, joined) or issubclass(joined, rows)):
         return False
-    return _stored_column(rows_model._meta.pk) is _stored_column(joined_model._meta.pk)
+    return root_key_column(rows_model._meta.pk) is root_key_column(joined_model._meta.pk)
 
 
 def visible_value(field_path: str, tests: Sequence[VisibleRowExists]) -> Case:

@@ -104,7 +104,10 @@ from tests._relation_fixtures import (
     RpGenericTag,
 )
 from tests.optimizer._link_models import (
+    LnkBooth,
     LnkColumnChild,
+    LnkGrand,
+    LnkOwnKeyChild,
     LnkPairChild,
     LnkParent,
     LnkSlugChild,
@@ -1191,6 +1194,9 @@ def test_holds_row_primary_key_reads_only_the_keys_a_row_inherits(
         pytest.param(PatronProfile, ("patron",), id="one-to-one-key"),
         pytest.param(LendingDesk, ("id", "venue_ptr"), id="child"),
         pytest.param(SelfServeDesk, ("id", "venue_ptr", "lendingdesk_ptr"), id="grandchild"),
+        pytest.param(LnkGrand, ("id", "lnkleft_ptr", "lnkboth_ptr"), id="two-parent-grandchild"),
+        pytest.param(LnkOwnKeyChild, ("code", "lnkownkey_ptr"), id="own-key-grandchild"),
+        pytest.param(LnkBooth, ("id", "site"), id="parent-link-off-an-abstract-base"),
         pytest.param(RpCompositeParent, ("pk",), id="composite-key"),
     ],
 )
@@ -1198,7 +1204,11 @@ def test_row_key_names_lists_every_name_a_row_holds_its_key_under(
     model: type[Model],
     expected: tuple[str, ...],
 ) -> None:
-    """A multi-table child holds its key under each parent link and the root's key name."""
+    """A multi-table child holds its key under each parent link and the root's key name.
+
+    A parent whose key a link on the way does not store, a second parent's or one beside a
+    key of its own, is left out.
+    """
     assert row_key_names(model) == expected
 
 

@@ -14,6 +14,9 @@ too. A two-column link has no single partition expression and resolves per paren
 A forward hop loads its own carriers and, on the Prefetch path, every target column
 of the link.
 
+A filter over a relation onto a second parent, on the child or on a child of that child, compares
+that parent's key, never the row's own.
+
 A multi-table child can hold a one-to-one onto a model it shares inherited columns with.
 Django's JOIN reads those columns off the source row, or not at all, for every such link but
 the parent link, so the optimizer prefetches the related row and keeps the parent link's JOIN.
@@ -69,7 +72,7 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.filters import FilterSet
+from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import is_dict, is_list, is_str, require
@@ -78,6 +81,7 @@ from tests.optimizer._link_models import (
     LnkAnnex,
     LnkBoth,
     LnkColumnChild,
+    LnkGrand,
     LnkHall,
     LnkKiosk,
     LnkOptionalPairChild,
@@ -89,7 +93,9 @@ from tests.optimizer._link_models import (
     LnkSite,
     LnkSlugChild,
     LnkTag,
+    add_grandchildren,
     add_linked_sites,
+    grandchild_tables,
     link_fixture_tables,
     second_link_tables,
     second_parent_tables,
@@ -928,6 +934,89 @@ def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
     assert statement_counts(statements) == {"products_lnkboth": 1, _SECOND_PARENT_BATCH[row]: 1}, (
         statements
     )
+
+
+def _second_parent_filter_schema(model: type[LnkBoth]) -> DjangoSchema:
+    """Mount a connection over ``model`` filtered across both relations onto its second parent."""
+    registry.clear()
+
+    class NoteFilter(FilterSet):
+        class Meta:
+            model = LnkRightNote
+            fields = {"name": ["exact"]}
+
+    class TagFilter(FilterSet):
+        class Meta:
+            model = LnkRightTag
+            fields = {"name": ["exact"]}
+
+    row_model = model
+
+    class RowFilter(FilterSet):
+        notes = RelatedFilter(NoteFilter, field_name="notes")
+        tags = RelatedFilter(TagFilter, field_name="tags")
+
+        class Meta:
+            model = row_model
+            fields = {"notes__name": ["exact"]}
+
+    make_django_type("LnkRightNoteType", LnkRightNote, ("name",), node=False)
+    make_django_type("LnkRightTagType", LnkRightTag, ("name",), node=False)
+    row_type = make_django_type(
+        "LnkRowType",
+        model,
+        ("name",),
+        meta_extra={"filterset_class": RowFilter},
+    )
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"rows": DjangoConnection[row_type]},
+                "rows": DjangoConnectionField(row_type),
+            },
+        ),
+    )
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=query_cls,
+        config=strawberry_config(),
+        extensions=[lambda: extension],
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("model", [LnkBoth, LnkGrand], ids=["child", "grandchild"])
+@pytest.mark.parametrize(
+    ("where", "names"),
+    [
+        ('{ notesName: { exact: "note 1" } }', ["grand 1"]),
+        ('{ notes: { some: { name: { exact: "note 1" } } } }', ["grand 1"]),
+        ('{ notes: { none: { name: { exact: "note 1" } } } }', ["grand 0", "grand 2"]),
+        ('{ notes: { every: { name: { exact: "note 1" } } } }', ["grand 1"]),
+        ('{ tags: { some: { name: { exact: "tag 1" } } } }', ["grand 1"]),
+    ],
+    ids=[
+        "flat",
+        "some",
+        "none",
+        "every",
+        "many_to_many",
+    ],
+)
+def test_a_filter_over_a_second_parents_relation_compares_that_parents_key(
+    model: type[LnkBoth],
+    where: str,
+    names: list[str],
+) -> None:
+    """The rows kept are those whose own relatives match, never the ones numbered like them."""
+    document = "{ rows(filter: " + where + ") { edges { node { name } } } }"
+    with grandchild_tables(connection):
+        add_grandchildren(range(3))
+        data = _post(_second_parent_filter_schema(model), document)
+    assert _edge_names([data], "rows") == [names]
 
 
 @pytest.mark.django_db(transaction=True)

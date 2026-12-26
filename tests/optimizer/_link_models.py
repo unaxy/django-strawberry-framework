@@ -10,7 +10,9 @@ three ways, the two-column child link is both required and nullable, and the
 M2M through table joins both sides on non-pk unique columns. A multi-table child
 of two parents reaches its second parent's key only through a parent link that
 is not its own key, and a reverse FK and a reverse M2M onto that parent read it;
-``second_parent_tables`` creates and seeds those tables. A multi-table family whose members
+``second_parent_tables`` creates and seeds those tables. A child of such a child, and a child
+of a model with a key of its own beside its parent link, have links behind their first parent
+link that are no keys; ``grandchild_tables`` creates their tables. A multi-table family whose members
 also hold one-to-ones onto their own parent model, a grandparent and a sibling has the
 columns two relatives share in one table, read for two rows; ``second_link_tables`` creates
 those tables.
@@ -273,6 +275,50 @@ class LnkRightTag(_LnkUnmanaged):
     name: _Text = models.TextField()
 
 
+class LnkGrand(LnkBoth):
+    """A child of the two-parent child; its key is ``LnkLeft``'s, through ``lnkboth_ptr``.
+
+    ``lnkboth_ptr`` is the first link towards ``LnkRight`` as well, and says nothing about
+    ``right_key``: ``lnkright_ptr``, the link behind it, is no key.
+    """
+
+
+class LnkOwnKeyChild(LnkOwnKey):
+    """A child of the model with a key of its own, so ``LnkLeft``'s ``id`` is not its key."""
+
+
+class LnkLeftNote(_LnkUnmanaged):
+    """A reverse ``ForeignKey`` onto the first parent (``LnkLeft.left_notes``)."""
+
+    left: _FK[LnkLeft] = models.ForeignKey(
+        LnkLeft,
+        on_delete=models.CASCADE,
+        related_name="left_notes",
+    )
+    name: _Text = models.TextField()
+
+
+class LnkRightBadge(_LnkUnmanaged):
+    """A reverse one-to-one onto the second parent, from a model unrelated to the family."""
+
+    right: models.OneToOneField[LnkRight, LnkRight] = models.OneToOneField(
+        LnkRight,
+        on_delete=models.CASCADE,
+        related_name="badge",
+    )
+    name: _Text = models.TextField()
+
+
+class LnkLeftKin(LnkLeft):
+    """A reverse one-to-one onto the second parent, from a child of the first (``LnkRight.kin``)."""
+
+    right: models.OneToOneField[LnkRight, LnkRight] = models.OneToOneField(
+        LnkRight,
+        on_delete=models.CASCADE,
+        related_name="kin",
+    )
+
+
 class LnkSite(_LnkUnmanaged):
     """The root of a multi-table family whose members also link to one another."""
 
@@ -422,6 +468,57 @@ def second_parent_tables(connection: BaseDatabaseWrapper) -> Generator[None, Non
         with connection.schema_editor() as editor:
             for model in reversed(created):
                 editor.delete_model(model)
+
+
+@contextlib.contextmanager
+def grandchild_tables(connection: BaseDatabaseWrapper) -> Generator[None, None, None]:
+    """Create the tables of the grandchildren and of the models linked to their parents.
+
+    ``add_grandchildren`` adds the rows. One ``LnkRight`` of no child comes first, so each
+    grandchild's own key is the ``right_key`` of the one before it, for the first grandchildren
+    added: a read of the wrong key finds another row's relatives. Callers run under
+    ``@pytest.mark.django_db(transaction=True)``, as ``link_fixture_tables`` callers do.
+    """
+    family = (
+        LnkLeft,
+        LnkRight,
+        LnkBoth,
+        LnkGrand,
+        LnkOwnKey,
+        LnkOwnKeyChild,
+        LnkLeftNote,
+        LnkRightNote,
+        LnkRightTag,
+        LnkRightBadge,
+        LnkLeftKin,
+    )
+    with connection.schema_editor() as editor:
+        for model in family:
+            editor.create_model(model)
+    try:
+        _ = LnkRight.objects.create()
+        yield
+    finally:
+        with connection.schema_editor() as editor:
+            for model in reversed(family):
+                editor.delete_model(model)
+
+
+def add_grandchildren(numbers: range) -> None:
+    """Add, for each number, a grandchild, an own-key grandchild and one row linked to each.
+
+    The tag is added to the ``LnkRight`` row itself: Django's ``add()`` stores a grandchild's
+    own key.
+    """
+    grands = [(number, LnkGrand.objects.create(name=f"grand {number}")) for number in numbers]
+    for number, grand in grands:
+        _ = LnkRightNote.objects.create(right=grand, name=f"note {number}")
+        right = LnkRight.objects.get(pk=grand.right_key)
+        LnkRightTag.objects.create(name=f"tag {number}").rights.add(right)
+        _ = LnkRightBadge.objects.create(right=grand, name=f"badge {number}")
+        _ = LnkLeftKin.objects.create(right=grand, name=f"kin {number}")
+        own = LnkOwnKeyChild.objects.create(name=f"own {number}")
+        _ = LnkLeftNote.objects.create(left=own, name=f"left note {number}")
 
 
 @contextlib.contextmanager

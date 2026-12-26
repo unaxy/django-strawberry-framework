@@ -1177,19 +1177,30 @@ def is_row_key_column(column: ConcreteField) -> bool:
     return column.primary_key or column in column.model._meta.pk_fields
 
 
+def root_key_column(field: ConcreteField | None) -> ConcreteField | None:
+    """Return the field whose column stores ``field``'s value, following parent links upward."""
+    while (
+        field is not None
+        and isinstance(field, models.ForeignKey)
+        and relation_bool(field.remote_field, "parent_link")
+    ):
+        field = field.target_field
+    return field
+
+
 def holds_row_primary_key(field: ModelField, model: type[models.Model]) -> bool:
     """Return whether ``field`` stores the primary-key value of every ``model`` row.
 
-    ``model``'s own primary key does, and so does an ancestor's primary key when every parent
-    link on the path to that ancestor (``Options.get_path_to_parent``) is the primary key of
-    the model holding it: each such link stores the next model's key. Any other ancestor key
-    (a second concrete parent's, or one behind a link that is not its model's key) does not,
-    nor does the key of a model ``model`` does not derive from.
+    ``model``'s own primary key does, and so does an ancestor's primary key when the parent
+    links of both lead to one column (``root_key_column``): each such link stores the next
+    model's key. Any other ancestor key (a second concrete parent's, or one behind a link
+    that is not its model's key) does not, nor does the key of a model ``model`` does not
+    derive from.
     """
     if isinstance(field, ForeignObjectRel) or not field.primary_key:
         return False
-    return issubclass(model, field.model) and all(
-        hop.join_field.primary_key for hop in model._meta.get_path_to_parent(field.model)
+    return issubclass(model, field.model) and (
+        root_key_column(field) is root_key_column(model._meta.pk)
     )
 
 

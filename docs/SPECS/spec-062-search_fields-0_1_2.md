@@ -245,7 +245,9 @@ viewer cannot see.
   directly, with no annotation and no `.distinct()`. Beside it,
   `optimizer/predicates.py::related_rows_exist` is the target-side
   sibling: a correlated `EXISTS` built from a given related queryset and
-  correlated on each link's own columns (one nested `EXISTS` per link),
+  correlated on each link's own columns (one nested `EXISTS` per
+  link; an ancestor's key is read as `pk` only where it is the outer
+  row's own key, `utils/relations.py::holds_row_primary_key`),
   through which every declared `RelatedFilter` branch restricts its
   parent. Search's relational arms compile through it, not through the
   outer-rooted primitive

@@ -118,17 +118,6 @@ class RelationJoinDescriptor:
         return (*self.parent_join_columns, self.content_type_column)
 
 
-def _partition_expr(field: object) -> str | None:
-    """Return the ORM path for the parent's M2M window partition.
-
-    A reverse M2M uses the child's forward M2M field name. A forward M2M uses
-    the target's reverse query name, which can differ from its accessor
-    (spec-033 Decision 4).
-    """
-    remote_field = read_attr(field, "remote_field", None)
-    return optional_instance(read_attr(remote_field, "name", None), str)
-
-
 def _generic_child_attname(field: object, name_attr: str) -> str:
     """Resolve a GenericRelation's named child field to its ORM attname.
 
@@ -169,7 +158,11 @@ def classify_relation_join(field: ModelField) -> RelationJoinDescriptor:
         content_type_column = _generic_child_attname(field, "content_type_field_name")
         lateral_shape = LateralJoinShape.DIRECT_FK
     elif kind == "many":
-        partition = _partition_expr(field)
+        # A reverse M2M partitions by the child's forward M2M field name, a forward M2M
+        # by the target's reverse query name, which can differ from its accessor
+        # (spec-033 Decision 4).
+        remote_field = read_attr(field, "remote_field", None)
+        partition = optional_instance(read_attr(remote_field, "name", None), str)
         # Django keys the attach on the through table's source columns
         # (``ManyRelatedManager.get_prefetch_querysets``); the related row adds only its pk.
         pk = read_attr(read_attr(read_attr(field, "related_model"), "_meta"), "pk")
