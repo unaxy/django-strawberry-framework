@@ -342,7 +342,7 @@ def _sync_card_order_after_insert(card: models.Card, using: str | None) -> None:
     ``save()``). Every shift is a per-row ``.update()``, so neighbour rows keep
     their ``updated_date`` and no ``Card`` signals fire for the shifts.
     """
-    requested_number = getattr(card, CARD_ORDER_REQUESTED_NUMBER_ATTR, None)
+    requested_number: int | None = getattr(card, CARD_ORDER_REQUESTED_NUMBER_ATTR, None)
     if requested_number is None:
         return
 

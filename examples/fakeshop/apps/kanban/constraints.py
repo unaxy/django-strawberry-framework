@@ -15,14 +15,9 @@ instead of the tower. The nesting becomes a runtime implementation detail.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from django.db import models
 from django.utils.deconstruct import deconstructible
 from typing_extensions import override
-
-if TYPE_CHECKING:
-    from django.db.models.sql.query import Query
 
 
 @deconstructible(path="apps.kanban.constraints.OneHotLinkCount")
@@ -44,7 +39,7 @@ class OneHotLinkCount(models.Expression):
     @override
     def resolve_expression(
         self,
-        query: Query | None = None,
+        query: object | None = None,
         allow_joins: bool = True,
         reuse: set[str] | None = None,
         summarize: bool = False,

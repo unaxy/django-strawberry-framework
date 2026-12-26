@@ -1616,7 +1616,7 @@ def _shelf_id_form(handed: _Handed) -> type[forms.BaseForm]:
 
         def clean_shelf(self) -> models.Shelf:
             handed.append((self.data.get("shelf"), dict_of(self.cleaned_data)["shelf"]))
-            return models.Shelf.objects.get(pk=self.cleaned_data["shelf"])
+            return models.Shelf.objects.get(pk=dict_of(self.cleaned_data)["shelf"])
 
     return ShelfIdForm
 
@@ -1634,7 +1634,7 @@ def _genre_name_form(handed: _Handed) -> type[forms.BaseForm]:
         def clean_favorite_genre(self) -> models.Genre:
             name = dict_of(self.cleaned_data)["favorite_genre"]
             handed.append((self.data.get("favorite_genre"), name))
-            return models.Genre.objects.get(name=self.cleaned_data["favorite_genre"])
+            return models.Genre.objects.get(name=name)
 
     return GenreNameForm
 
@@ -1653,7 +1653,7 @@ def _genre_choices_form(handed: _Handed) -> type[forms.BaseForm]:
 
         def clean_genres(self) -> QuerySet[models.Genre]:
             handed.append((self.data.get("genres"), dict_of(self.cleaned_data)["genres"]))
-            return models.Genre.objects.filter(pk__in=self.cleaned_data["genres"])
+            return models.Genre.objects.filter(pk__in=dict_of(self.cleaned_data)["genres"])
 
     return GenreChoicesForm
 

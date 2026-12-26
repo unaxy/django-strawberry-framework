@@ -1292,7 +1292,9 @@ def test_register_over_a_client_keyed_user_model_never_overwrites_an_account(
             [ClientKeyedUser(username="bob", password="kept-hash")],
         )
         res, updates = _register_alice(schema)
-        accounts = dict(ClientKeyedUser._base_manager.values_list("username", "password"))
+        accounts: dict[str, str] = dict(
+            ClientKeyedUser._base_manager.values_list("username", "password"),
+        )
 
     assert res.errors is None, res.errors
     assert updates == []

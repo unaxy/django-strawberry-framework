@@ -1736,9 +1736,7 @@ def _request_scoped_choice(
     django-filter calls it with the request when it builds the form field, so the schema
     build reads no rows of it.
     """
-    # basedpyright: types-django-filter types ``queryset`` as a ``QuerySet``;
-    # ``QuerySetRequestMixin.get_queryset`` calls a callable one with the request
-    return filter_class(field_name, queryset=queryset, method=method, to_field_name=to_field_name)  # pyright: ignore[reportArgumentType]
+    return filter_class(field_name, queryset=queryset, method=method, to_field_name=to_field_name)
 
 
 def test_a_model_choice_filter_with_a_request_scoped_queryset_builds_without_calling_it() -> None:

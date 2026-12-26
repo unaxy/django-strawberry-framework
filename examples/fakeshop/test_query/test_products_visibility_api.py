@@ -1224,7 +1224,9 @@ def _hide_one_parents_items() -> tuple[str, list[str]]:
     parents and their items are pinned public first and the hidden rows are the
     only ones this helper hides.
     """
-    parent_pks = list(Category.objects.order_by("pk").values_list("pk", flat=True)[:3])
+    parent_pks: list[int] = list(
+        Category.objects.order_by("pk").values_list("pk", flat=True)[:3],
+    )
     assert len(parent_pks) == 3
     Category.objects.filter(pk__in=parent_pks).update(is_private=False)
     Item.objects.filter(category_id__in=parent_pks).update(is_private=False)

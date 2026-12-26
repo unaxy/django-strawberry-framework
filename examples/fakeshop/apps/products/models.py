@@ -166,7 +166,7 @@ class Item(models.Model):
     @override
     def delete(
         self,
-        using: str | None = None,
+        using: object | None = None,
         keep_parents: bool = False,
     ) -> tuple[int, dict[str, int]]:
         """Delete the row unless it is named ``SAVE_REJECTED_ITEM_NAME``."""

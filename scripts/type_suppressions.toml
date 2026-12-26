@@ -48,7 +48,6 @@
 "django_strawberry_framework/filters/sets.py::FilterSet._upstream_filter_for_field" = { reportArgumentType = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSet._upstream_filter_for_lookup" = { reportArgumentType = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSet.filter_for_field" = { reportIncompatibleMethodOverride = 1 }
-"django_strawberry_framework/filters/sets.py::FilterSet.filter_for_lookup" = { reportIncompatibleMethodOverride = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSet.filters" = { reportIncompatibleVariableOverride = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSet.get_fields" = { cast = 3, reportIncompatibleMethodOverride = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSetMetaclass.__new__" = { cast = 1 }
@@ -209,7 +208,6 @@
 "tests/filters/test_inputs.py::_OTHER_KEY_WIDGET_DECLARATIONS" = { reportArgumentType = 1 }
 "tests/filters/test_inputs.py::_filter_input_call_form" = { reportArgumentType = 1 }
 "tests/filters/test_inputs.py::_filter_input_subscript_form" = { reportInvalidTypeArguments = 1 }
-"tests/filters/test_inputs.py::_request_scoped_choice" = { reportArgumentType = 1 }
 "tests/filters/test_inputs.py::test_filter_input_subscript_rejects_non_filterset_naming_the_subscript" = { reportArgumentType = 1, reportInvalidTypeArguments = 1 }
 "tests/filters/test_inputs.py::test_filter_input_type_rejects_non_filterset" = { reportArgumentType = 3 }
 "tests/filters/test_inputs.py::test_logic_operator_descriptors_and_mappings" = { reportIndexIssue = 2 }

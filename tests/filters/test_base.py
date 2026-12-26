@@ -450,7 +450,7 @@ class _DecimalAsTextFilterSet(django_filters.FilterSet):
         cls,
         field: db_models.Field[object, object],
         lookup_type: str,
-    ) -> tuple[type[Filter], dict[str, object]]:
+    ) -> tuple[type[Filter] | None, dict[str, object]]:
         """Answer ``CharFilter`` for a decimal column, django-filter's pair otherwise."""
         if isinstance(field, db_models.DecimalField):
             return CharFilter, {}

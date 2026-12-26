@@ -325,6 +325,7 @@ if TYPE_CHECKING:
 
     from django.db.models.fields.mixins import FieldCacheMixin
     from django.forms import Field as FormField
+    from django.forms.utils import ErrorDict
     from django.http import HttpRequest
     from typing_extensions import Self
 
@@ -4138,7 +4139,7 @@ class FilterSet(
 
     @property
     @override
-    def errors(self) -> dict[str, list[str]]:
+    def errors(self) -> ErrorDict:
         """django-filter's ``errors``, a refusal the queryset ``filter_queryset`` receives included.
 
         See ``_settle_late_comparisons``. A consumer override reads ``super().errors`` to keep
@@ -5629,12 +5630,9 @@ class FilterSet(
             return field
         return column
 
-    # basedpyright: typeshed types ``filter_for_lookup``'s class as never ``None``; upstream
-    # returns ``(None, {})`` for a field with no ``FILTER_DEFAULTS`` entry. It rejects the ``None``
-    # class arm against ``type[Filter]``
     @classmethod
     @override
-    def filter_for_lookup(  # pyright: ignore[reportIncompatibleMethodOverride]
+    def filter_for_lookup(
         cls,
         field: ModelField,
         lookup_type: str,

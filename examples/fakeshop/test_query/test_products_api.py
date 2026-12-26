@@ -1427,7 +1427,7 @@ def test_update_item_partial_collision_on_unique_constraint_changing_only_name()
     )
     item_a.refresh_from_db()
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[1],
+        pk=models.Item.objects.order_by("pk")[1].pk,
     ).update(description="", is_private=False, attachment="", name="B", category=category)
     client = _login_with_perm("staff_1", "change_item")
 
@@ -3511,7 +3511,7 @@ def test_products_categories_generated_reverse_fk_leaf_collapses_duplicate_paren
     seed_data(1)
     category = models.Category.objects.filter(is_private=False).earliest("pk")
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[0],
+        pk=models.Item.objects.order_by("pk")[0].pk,
     ).update(
         description="",
         is_private=False,
@@ -3520,7 +3520,7 @@ def test_products_categories_generated_reverse_fk_leaf_collapses_duplicate_paren
         category=category,
     )
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[1],
+        pk=models.Item.objects.order_by("pk")[1].pk,
     ).update(
         description="",
         is_private=False,
@@ -3553,7 +3553,7 @@ def test_products_categories_items_name_leaf_never_matches_through_a_private_ite
     seed_data(1)
     category = models.Category.objects.filter(is_private=False).earliest("pk")
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[0],
+        pk=models.Item.objects.order_by("pk")[0].pk,
     ).update(
         description="",
         is_private=True,
@@ -5235,7 +5235,7 @@ def test_update_item_via_form_partial_collision_fires_unique_constraint_on_name_
     )
     item_a.refresh_from_db()
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[1],
+        pk=models.Item.objects.order_by("pk")[1].pk,
     ).update(description="", is_private=False, attachment="", name="FormB", category=category)
     client = _login_with_perm("staff_1", "change_item")
 
@@ -6915,7 +6915,7 @@ def test_create_item_via_serializer_unique_together_error_uses_all_sentinel() ->
     seed_data(1)
     category = models.Category.objects.earliest("pk")
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[0],
+        pk=models.Item.objects.order_by("pk")[0].pk,
     ).update(description="", is_private=False, attachment="", name="SerDup", category=category)
     client = _login_with_perm("view_item_1", "add_item")
 
@@ -6975,7 +6975,7 @@ def test_update_item_via_serializer_partial_unique_together_fires_on_name_only_c
     seed_data(1)
     category = models.Category.objects.earliest("pk")
     models.Item.objects.filter(
-        pk=models.Item.objects.order_by("pk").values_list("pk", flat=True)[0],
+        pk=models.Item.objects.order_by("pk")[0].pk,
     ).update(
         description="",
         is_private=False,
