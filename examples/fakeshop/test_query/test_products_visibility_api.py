@@ -40,7 +40,7 @@ from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.db.models import QuerySet
+from django.db.models import Prefetch, QuerySet
 from django.test import AsyncClient, Client
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
@@ -77,6 +77,7 @@ from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils._narrowing import instance_state
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse
@@ -238,6 +239,42 @@ def test_unplanned_relation_sync_http_rejects_an_async_get_queryset(
         "schema.execute_sync(), which cannot await an async get_queryset hook; run the "
         "operation with await schema.execute() (or the async view), or redefine "
         "get_queryset as a sync method."
+    )
+
+
+@pytest.mark.django_db
+def test_hook_prefetch_child_that_is_a_manager_is_refused_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hook whose ``Prefetch`` child is a Manager fails closed over HTTP, naming the child.
+
+    The visibility seal refuses the child with the typed ``prefetch`` defect
+    (a Manager is coerced with ``.all()``) rather than leaking a raw
+    ``AttributeError`` from its own child walk.
+    """
+    services.seed_data(1)
+
+    def _hook(
+        _cls: type[DjangoType],
+        queryset: QuerySet[Category],
+        _info: strawberry.Info[object, object],
+    ) -> QuerySet[Category]:
+        prefetch = Prefetch("items", queryset=Item.objects.all())
+        instance_state(prefetch)["queryset"] = Item.objects
+        return queryset.prefetch_related(prefetch)
+
+    monkeypatch.setattr(
+        products_schema.CategoryType,
+        "get_queryset",
+        classmethod(_hook),
+    )
+    payload = _post_visibility_query(_relation_root_schema(), "{ categories { items { name } } }")
+
+    assert payload["data"] is None
+    message = json_str(payload, "errors", 0, "message")
+    assert (
+        "was refused: its Category prefetch 'items' queryset is Manager, not a QuerySet; "
+        "pass a QuerySet (coerce a Manager with .all())" in message
     )
 
 

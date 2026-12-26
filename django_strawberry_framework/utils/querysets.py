@@ -31,7 +31,8 @@ that is not a ``QuerySet``, a queryset over another table, a sliced query a
 surface would recompose onto, a projection where model rows are required, a
 queryset routed off the resolution's alias, a query that filters by a window
 function's value, and a ``Prefetch`` child, at any depth, over a model its
-relation does not target, routed off that alias or filtering by a window. A hook's
+relation does not target, routed off that alias or filtering by a window (a
+``GenericPrefetch``'s per-model querysets included). A hook's
 result is also refused for a ``DISTINCT ON`` its source did not carry. A
 ``union()`` / ``intersection()`` / ``difference()`` is served as the set of
 primary keys it selects, rewritten as a ``pk__in`` membership test the
@@ -1964,7 +1965,11 @@ def _with_prefetch_children_served(
     combined hook result is, however deep it sits. A child over another model's table
     is the ``table`` defect and a shape the rewrite would change is ``combined``; an
     uncombined child that filters by a window function's value is ``prefetch`` too.
-    ``queryset`` is returned as it is when no child below it changed.
+    A ``GenericPrefetch`` carries one
+    queryset per model instead of a single ``queryset``: each of its querysets is a
+    child the same way (its generic relation has no one target model, so only the
+    model check falls away). ``queryset`` is returned as it is when no child below
+    it changed.
 
     The pages the optimizer planned below a relation are left out: Django's prefetch
     cache keeps them on the relation's queryset (``patron.loans.all()``), and a read
@@ -1974,8 +1979,14 @@ def _with_prefetch_children_served(
     changed = False
     parent = queryset.model
     for lookup in queryset_prefetch_lookups(queryset):
-        child = None if is_str(lookup) else lookup.queryset
-        if is_str(lookup) or child is None:
+        if is_str(lookup):
+            rewritten.append(lookup)
+            continue
+        # A ``GenericPrefetch`` holds one queryset per model where a plain
+        # ``Prefetch`` holds its single ``queryset`` (``None`` with no custom
+        # child, which Django builds from the relation itself).
+        generic = read_attr(lookup, "querysets", None)
+        if generic is None and lookup.queryset is None:
             rewritten.append(lookup)
             continue
         if (lookup.to_attr or "").startswith(WINDOW_ATTR_PREFIX):
@@ -1984,49 +1995,67 @@ def _with_prefetch_children_served(
         path = lookup.prefetch_through
         target = _prefetch_relation_target_or_none(parent, path)
         target_concrete = _concrete_or_none(target)
-        child_concrete = _concrete_or_none(child.model)
-        if (
-            target_concrete is not None
-            and child_concrete is not None
-            and not issubclass(child_concrete, target_concrete)
-        ):
-            return None, (
-                "prefetch",
-                (
-                    f"{introspection.name(parent)} prefetch {path!r} queryset is over "
-                    f"{introspection.name(child.model)} rows, but the {path!r} relation targets "
-                    f"{introspection.name(target)} rows; a prefetch child over an unrelated table "
-                    "would populate the relation with rows the related type's visibility "
-                    "hook never saw"
-                ),
-            )
-        child_db = queryset_db(child)
-        if child_db is not None and child_db != alias:
-            return None, (
-                "prefetch",
-                (
-                    f"{introspection.name(parent)} prefetch {path!r} queryset is routed to alias "
-                    f"{child_db!r}, but this resolution reads alias {alias!r}; one "
-                    "resolution never spans two database connections"
-                ),
-            )
-        if not child.query.combinator and child.query.where.contains_over_clause:
-            return None, (
-                "prefetch",
-                f"{introspection.name(parent)} prefetch {path!r} queryset "
-                + _WINDOWED_WHAT.format(
-                    model=introspection.name(child.model),
-                    detail=_window_filter_detail(child.query),
-                ).removesuffix("."),
-            )
-        served = _served_prefetch_child(child, alias)
-        if served[1] is not None:
-            return None, served[1]
-        if served[0] is child:
+        entries: list[object] = list_of(generic) if generic is not None else [lookup.queryset]
+        served_entries: list[models.QuerySet[models.Model, object]] = []
+        entry_changed = False
+        for entry in entries:
+            if not is_queryset(entry):
+                return None, (
+                    "prefetch",
+                    (
+                        f"{introspection.name(parent)} prefetch {path!r} queryset is "
+                        f"{introspection.kind(entry)}, not a QuerySet; pass a QuerySet "
+                        "(coerce a Manager with .all())"
+                    ),
+                )
+            child_concrete = _concrete_or_none(entry.model)
+            if (
+                target_concrete is not None
+                and child_concrete is not None
+                and not issubclass(child_concrete, target_concrete)
+            ):
+                return None, (
+                    "prefetch",
+                    (
+                        f"{introspection.name(parent)} prefetch {path!r} queryset is over "
+                        f"{introspection.name(entry.model)} rows, but the {path!r} relation targets "
+                        f"{introspection.name(target)} rows; a prefetch child over an unrelated table "
+                        "would populate the relation with rows the related type's visibility "
+                        "hook never saw"
+                    ),
+                )
+            child_db = queryset_db(entry)
+            if child_db is not None and child_db != alias:
+                return None, (
+                    "prefetch",
+                    (
+                        f"{introspection.name(parent)} prefetch {path!r} queryset is routed to alias "
+                        f"{child_db!r}, but this resolution reads alias {alias!r}; one "
+                        "resolution never spans two database connections"
+                    ),
+                )
+            if not entry.query.combinator and entry.query.where.contains_over_clause:
+                return None, (
+                    "prefetch",
+                    f"{introspection.name(parent)} prefetch {path!r} queryset "
+                    + _WINDOWED_WHAT.format(
+                        model=introspection.name(entry.model),
+                        detail=_window_filter_detail(entry.query),
+                    ).removesuffix("."),
+                )
+            served = _served_prefetch_child(entry, alias)
+            if served[1] is not None:
+                return None, served[1]
+            served_entries.append(served[0])
+            entry_changed = entry_changed or served[0] is not entry
+        if not entry_changed:
             rewritten.append(lookup)
             continue
         replaced = copy.copy(lookup)
-        replaced.queryset = served[0]
+        if generic is not None:
+            instance_state(replaced)["querysets"] = served_entries
+        else:
+            instance_state(replaced)["queryset"] = served_entries[0]
         rewritten.append(replaced)
         changed = True
     if not changed:
@@ -2140,9 +2169,10 @@ def _seal_or_defect(
       unrouted parent forces an unrouted child, so one resolution never spans two
       connections.
     - ``prefetch`` -- a ``Prefetch`` child, at any depth, over a model that is not
-      its relation's target, or explicitly routed off the effective alias
-      (``_with_prefetch_children_served``). A combined child is served like a
-      combined candidate.
+      its relation's target, explicitly routed off the effective alias, or
+      filtering by a window function's value; a ``GenericPrefetch``'s per-model
+      querysets are children the same way (``_with_prefetch_children_served``). A
+      combined child is served like a combined candidate.
     """
     if not is_queryset(candidate):
         return None, ("type", introspection.kind(candidate))
