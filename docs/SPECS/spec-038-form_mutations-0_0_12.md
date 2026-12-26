@@ -1650,8 +1650,10 @@ whose own docstring pins it and which every write flavor rides.
    side's `multi_widget_keys` lives in). A list longer than a `SplitArrayWidget`'s `size`
    (sent, or an omitted field's initial), whose tail
    the widget would drop, is refused before `is_valid()` as that field's error with
-   Django's own `ArrayMaxLengthValidator` message and code `max_length`, keyed like every
-   field error, nothing written. Only those field names move; any other key (a CSRF token,
+   Django's own `ArrayMaxLengthValidator` message (for an omitted field "Enter a valid
+   value.", since a refusal reads nothing off a value the request did not send) and code
+   `max_length`, keyed like every field error, nothing written. Only those field names
+   move; any other key (a CSRF token,
    an extra value a consumer `clean()` reads) stays as bound, as a prefixed Django form
    leaves it. The bound mapping is never mutated: a re-keyed copy replaces it (a
    `MultiValueDict`, an immutable `QueryDict` included, as a copy of its own type, each
@@ -1891,6 +1893,28 @@ whose own docstring pins it and which every write flavor rides.
        sends is the complete membership, whatever the save's own code linked. A create has
        no stored membership: it saves as Django does, and an omitted many-to-many is written
        as the empty list its field cleans.
+     - **A refusal never quotes a value the request did not send.** The update is refused,
+       as Django's form refuses it, and the error keeps its field, its code and its own
+       words. The value is withheld
+       (`django_strawberry_framework/forms/resolvers.py::_withhold_value`): the client did
+       not send it, and the mutation's type may not publish the column. The parameters
+       Django's messages read the refused value under (`value`, `pk`, `extension`,
+       `datetime`) read "The current value". A message that reads the number a limit compares
+       (`show_value`, a text's length), one that lists `keys` (a `KeysValidator`'s, unknown or
+       missing), and an array item's, which Django hands on with the item's own text already
+       rendered, is Django's generic "Enter a valid value.". A message stating only the rule
+       ("Ensure this value is less than or equal to 5.") is unchanged. The rule covers every
+       field of an update's form the request sent no value for, whatever a hook binds for it,
+       one the form's `__init__` adds included, and every `disabled` one, sent or omitted, over
+       the refusals of the form field's own `clean()` (its validators and `error_messages`
+       included), of a widget that cannot present the value, and of the instance's
+       `clean_fields()`. A value the request sent may be quoted back. What a `clean_<field>`,
+       a form `clean()` or a model `clean()` raises is the consumer's text and is sent as
+       worded, on a field none of those refusals named. So is a validator's message its author
+       already put the value into, with no parameter to withhold, and a `ValidationError`
+       save-time code raises on any flavor, one from a model `save()` that calls
+       `full_clean()` included. The model and serializer flavors validate only what the
+       request sent, so they refuse no stored value.
      - **Required extra (non-model) form fields.** An omitted model-backed field cleans
        its stored value, but a `ModelForm`'s extra declared field with no model
        column (a `confirm`, a captcha, an action flag) has **no stored value**. The
@@ -2552,7 +2576,7 @@ Rationale companion: [Decision 14][rationale-d14].
   A partial update validates an omitted narrowed field's stored value against the form's
   choices, as Django's form does: a row holding a value the form does not admit (a
   `checked_out` book through `BookRepairDeskForm`) is refused field-keyed with nothing
-  written unless the request sends an admitted value.
+  written unless the request sends an admitted value, and the error does not quote it.
 - **A `MultipleChoiceField` over a single-value column without choices.** A
   `MultipleChoiceField` (or `TypedMultipleChoiceField`) over `Branch.city`, a `TextField`
   listing no choices, joined in `clean_city`: the input types it `[String!]!` on create and
@@ -2630,8 +2654,8 @@ Rationale companion: [Decision 14][rationale-d14].
   `<field>_<index>` key, padded to `size` with `None`, so `[]` is a value (the column
   default fills only a create omitting the field) and an update omitting it keeps the
   stored list. A list longer than `size`, sent or the stored list of an omitted field, is
-  the field's `max_length` error with `ArrayMaxLengthValidator`'s message, nothing
-  written; a shorter one keeps Django's own semantics (`remove_trailing_nulls` drops the
+  the field's `max_length` error, with `ArrayMaxLengthValidator`'s message for a list sent
+  and "Enter a valid value." for a stored one, nothing written; a shorter one keeps Django's own semantics (`remove_trailing_nulls` drops the
   padding, otherwise each padded `None` is cleaned by the base field). A
   `SplitDateTimeField` over a `DateTimeField` and a consumer `MultiValueField` over a
   `MultiWidget` write the value sent, split by the widget's `decompress` into its
@@ -2965,7 +2989,7 @@ behavior reachable through `/graphql/`, package tests own internals.
   publishes only the two `circulationStatus` members `BookRepairDeskForm` admits, `repair`
   writes, and `checked_out` is an enum-coercion error with no write; an input omitting
   `circulationStatus` on a stored `checked_out` book is the form's field-keyed
-  `invalid_choice` error with no `UPDATE`, and on a stored `available` book it saves. **Omitted
+  `invalid_choice` error, the stored value unquoted, with no `UPDATE`, and on a stored `available` book it saves. **Omitted
   relation over a `to_field` key** — an `updatePatronProfileViaForm` that omits
   `favoriteGenreId` keeps the stored genre name, including when that name is another
   genre's id; an unset genre stays unset, a genre replaces it and `null` clears it. A
@@ -3422,6 +3446,17 @@ behavior reachable through `/graphql/`, package tests own internals.
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_empty_column_a_model_clean_fills_takes_the_models_value`,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_empty_json_value_is_kept_in_a_not_null_column`,
     `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_column_a_hooks_own_row_holds_takes_that_rows_value`);
+    an omitted value a form or model field refuses is never quoted, sync and async, under a
+    prefix, a hook's binding or initial, a `disabled` field and one the form's `__init__` adds,
+    while a value sent and a consumer's own text are, and the model and serializer flavors
+    update the same rows
+    (`examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_value_the_form_refuses_is_never_quoted`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_refused_choice_the_request_did_not_send_is_never_quoted`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_refused_related_key_the_request_did_not_send_is_never_quoted`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_field_the_forms_init_adds_never_quotes_what_a_hook_binds`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_an_omitted_value_consumer_code_quotes_is_sent_as_worded`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_a_refused_value_the_client_sent_is_quoted`,
+    `examples/fakeshop/test_query/test_form_omitted_values_api.py::test_the_model_and_serializer_flavors_keep_an_omitted_value_unvalidated`);
     a text column whose form field cleans `null` to a value other than `""` stores `NULL`
     (`examples/fakeshop/test_query/test_form_empty_values_api.py::test_a_null_a_text_field_reads_as_other_text_is_stored_as_null`),
     a `clean_<field>` value written over it unless it equals the checkbox's own `False`

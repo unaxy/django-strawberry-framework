@@ -69,8 +69,9 @@ and the form-specific invariants this module owns:
   validates in one pass. A ``forms.JSONField`` sent a JSON value binds its
   ``prepare_value`` of it, the JSON text an HTML form posts
   (``_bind_provided_presentations``). An omitted value that no longer satisfies the
-  current form blocks the mutation; the framework never silently excludes an untouched
-  field from validation.
+  current form blocks the mutation, and its error never quotes that value
+  (``_withhold_value``); the framework never silently excludes an untouched field from
+  validation.
 
 - **The form is constructed once via the overridable ``get_form`` /
   ``get_form_kwargs`` hooks** (spec-038 Decision 8 / Decision 6); ``form.is_valid()``
@@ -202,13 +203,14 @@ fields its input omitted.
 from __future__ import annotations
 
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 from operator import attrgetter
 from typing import TYPE_CHECKING, Literal
 
 from django import forms
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.validators import RegexValidator
 from django.db import DataError, IntegrityError, models
 from django.utils.datastructures import MultiValueDict
 
@@ -608,9 +610,45 @@ def _decode_form_data(
     )
 
 
+#: The ``ValidationError.params`` keys Django's messages read the refused value, or a part of
+#: it, under. Every other key states the rule (``limit_value``, ``max``).
+_VALUE_PARAMS = frozenset(
+    {
+        "value",
+        "show_value",
+        "pk",
+        "extension",
+        "keys",
+        "datetime",
+    },
+)
+
+
+def _withhold_value(error: ValidationError) -> None:
+    """Reword an error over a value the request did not send, so its message never quotes it.
+
+    The message keeps its own words and reads "The current value" for each of
+    ``_VALUE_PARAMS``. One reading the number a limit compares (``show_value``, a text's
+    length), one listing ``keys`` (unknown or missing), and an array's, which Django hands on
+    with its item's value already in the text, becomes Django's own generic refusal. One
+    handed no such parameter stays as raised, a text its author put the value into included.
+    """
+    params: dict[str, object] = error.params or {}
+    quoted = _VALUE_PARAMS.intersection(params)
+    if quoted:
+        message = RegexValidator.message
+        shown = {**params, **dict.fromkeys(quoted, "The current value")}
+        _ = shown.pop("show_value", None)
+        if "nth" not in params and "keys" not in params:
+            with suppress(KeyError, TypeError):
+                message = error.message % shown
+        error.message, error.params = message, None
+
+
 def _form_errors_to_field_errors(
     errors: dict[str, list[ValidationError]],
     specs: Sequence[InputFieldSpec],
+    withheld: Iterable[str] = (),
 ) -> list[FieldError]:
     """Map form-field-keyed errors onto the ``FieldError`` envelope.
 
@@ -620,8 +658,12 @@ def _form_errors_to_field_errors(
     as it does for ``full_clean()`` (spec-038 Decision 8). Each exposed form field maps
     to its schema-published GraphQL input name, whether or not the request supplied
     the field. The map uses published ``specs`` through ``build_error_key_map``. A field
-    outside the input keeps its form name.
+    outside the input keeps its form name. ``withheld`` names the fields whose errors never
+    quote the value they refuse (``_withhold_value``).
     """
+    for name in withheld:
+        for error in errors.get(name, ()):
+            _withhold_value(error)
     return validation_error_to_field_errors(ValidationError(errors), build_error_key_map(specs))
 
 
@@ -1131,8 +1173,12 @@ def _bound_form_or_field_errors(
         unbindable |= _disable_omitted(form, name)
     _bind_provided_presentations(form, provided_json)
     _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
+    # Every field of an update's form the request sent no value for, whatever a hook binds
+    # there, and a ``disabled`` one, whose initial Django cleans in place of a value sent.
+    read = {name for name in sent_names if name in form.fields and not form.fields[name].disabled}
+    unsent = set[str]() if instance is None else form.fields.keys() - read
     if unbindable:
-        return None, _form_errors_to_field_errors(unbindable, specs)
+        return None, _form_errors_to_field_errors(unbindable, specs, unsent)
     stored = _disabled_column_values(
         form,
         updating=instance is not None,
@@ -1147,14 +1193,17 @@ def _bound_form_or_field_errors(
     if model_form:
         row_form = require_instance(form, _ModelFormAny)
         checks = _unstorable_values_kept_from_checks(row_form, kept, stored, observed)
-        with checks, _observe_field_cleaning(form, observed):
+        with checks, _observe_field_cleaning(form, observed, unsent):
             valid = form.is_valid()
         if valid:
             _keep_disabled_columns(row_form, stored, observed)
     else:
         valid = form.is_valid()
     if not valid:
-        return None, _form_errors_to_field_errors(form.errors.as_data(), specs)
+        # A name still in ``observed`` passed both fields' own validation: its error is the
+        # consumer's (a ``clean_<field>``, a form or model ``clean()``) and stays as worded.
+        refused = unsent - observed.keys()
+        return None, _form_errors_to_field_errors(form.errors.as_data(), specs, refused)
     return form, None
 
 
@@ -1342,7 +1391,8 @@ def _unstorable_values_kept_from_checks(
     ``unique_for_year`` date check runs under ``utils/query_bind.py::date_checks_guarded``:
     a year the current time zone cannot bound is added as the date field's ``invalid``
     error (the validated field's, when the input omits the date field), never the query's
-    ``OverflowError``. The instance's own attributes are put back after ``is_valid()``.
+    ``OverflowError``. A column ``clean_fields()`` refuses leaves ``observed``, as one its form
+    field refused never joins it. The instance's own attributes are put back after ``is_valid()``.
     """
     instance = form.instance
     namespace = instance_state(instance)
@@ -1380,6 +1430,10 @@ def _unstorable_values_kept_from_checks(
             for attname in blanks:
                 setattr(instance, attname, None)
             _ = check(exclude=excluded | refused)
+        except ValidationError as error:
+            for name in () if binds else error.update_error_dict({}):
+                _ = observed.pop(name, None)
+            raise
         finally:
             for attname in blanks:
                 if read_attr(instance, attname) is None:
@@ -1453,19 +1507,23 @@ def _form_value_snapshot(value: object) -> object:
 
 
 @contextmanager
-def _observe_field_cleaning(form: forms.BaseForm, observed: _FieldCleaning) -> Generator[None]:
+def _observe_field_cleaning(
+    form: forms.BaseForm,
+    observed: _FieldCleaning,
+    unsent: Container[str],
+) -> Generator[None]:
     """Observe the public ``Field.clean()`` calls Django makes during this form's validation.
 
-    Only values whose origin matters later are observed: a ``disabled`` field's, whose column
-    or relation an update may keep, and those of columns
-    whose omitted or null input may need a null correction. Capture the input before a
-    cleaner mutates it and the result before the form's own ``clean_<field>()`` or
-    ``clean()`` can change it. The per-form field hooks are restored on every exit.
+    Only values whose origin matters later are observed: those an update's request did not send
+    (``unsent``), whose column or relation it may keep, and those of columns whose omitted or
+    null input may need a null correction. Capture the input before a cleaner mutates it and the
+    result before the form's own ``clean_<field>()`` or ``clean()`` can change it. The per-form
+    field hooks are restored on every exit.
     """
     names = [
         name
-        for name, field in form.fields.items()
-        if field.disabled or (value := _bound_form_value(form, name)) is None or value is _UNBOUND
+        for name in form.fields
+        if name in unsent or (value := _bound_form_value(form, name)) is None or value is _UNBOUND
     ]
 
     def observe(

@@ -4,7 +4,7 @@ Covers ``django_strawberry_framework/forms/converter.py``:
 
 - ``convert_form_field`` scalar mappings + required-ness for every supported
   ``forms.Field`` class (text-like -> ``str``, the numeric / temporal / uuid /
-  multi-choice cases, ``NullBooleanField`` -> ``bool | None``);
+  multi-choice cases, ``NullBooleanField`` -> an optional ``bool``);
 - the fail-loud dispatch: a bare ``forms.Field`` -> ``str``, a known subclass
   (``EmailField``) mapping via the MRO walk, and a custom ``forms.Field``
   subclass with no supported ancestor raising ``ConfigurationError`` (the
@@ -46,7 +46,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import (
     _SCALAR_FORM_FIELDS,
     FORM_FIELD_SCALARS,
-    _null_boolean_converter,
     convert_form_field,
     form_field_kind,
     form_field_reads_list,
@@ -101,12 +100,13 @@ def test_scalar_field_annotations(field: forms.Field, expected: object) -> None:
 
 
 def test_null_boolean_field_is_optional_bool() -> None:
-    """An exact column-less ``NullBooleanField`` publishes optional ``bool | None``.
+    """An exact column-less ``NullBooleanField`` converts to an optional ``bool``.
 
-    Optionality holds regardless of the field's declared required flag.
+    Optionality holds regardless of the field's declared required flag; the input build
+    widens it to ``bool | None``.
     """
     conversion = convert_form_field(forms.NullBooleanField())
-    assert conversion.annotation == (bool | None)
+    assert conversion.annotation is bool
     assert conversion.kind == SCALAR
     assert conversion.required is False
     assert convert_form_field(forms.NullBooleanField(required=True)).required is False
@@ -145,21 +145,13 @@ def test_the_form_converter_registry_is_derived_from_the_one_form_field_table() 
 
     The filter side reads the same table (``filters/inputs.py::_scalar_from_form_field``),
     so a form field publishes one scalar in a form mutation and in a filter input. Each row
-    converts to its table scalar; ``NullBooleanField`` keeps its requiredness-matched
-    converter (``bool | None`` for the exact built-in field).
+    converts to its table scalar.
     """
-    assert list(_SCALAR_FORM_FIELDS) == list(FORM_FIELD_SCALARS)
-    assert _SCALAR_FORM_FIELDS[forms.NullBooleanField] is _null_boolean_converter
     converted = {
-        cls: converter(cls()).annotation
-        for cls, converter in _SCALAR_FORM_FIELDS.items()
-        if cls is not forms.NullBooleanField
+        cls: converter(cls()).annotation for cls, converter in _SCALAR_FORM_FIELDS.items()
     }
-    assert converted == {
-        cls: scalar
-        for cls, scalar in FORM_FIELD_SCALARS.items()
-        if cls is not forms.NullBooleanField
-    }
+    assert converted == dict(FORM_FIELD_SCALARS)
+    assert list(converted) == list(FORM_FIELD_SCALARS)
 
 
 class _EvenIntegerField(forms.IntegerField):

@@ -1,4 +1,9 @@
-"""Live HTTP form updates over omitted columns and JSON form fields: what each stores."""
+"""Live HTTP form updates over omitted columns and JSON form fields: what each stores.
+
+An omitted value the form refuses blocks the update, and the error never quotes it: the client
+did not send it and may have no other way to read it. The model and serializer flavors never
+validate it.
+"""
 
 from __future__ import annotations
 
@@ -8,14 +13,39 @@ from collections.abc import Callable, Mapping
 
 import pytest
 import strawberry
+from apps.library import models as library_models
 from django import forms
+from django.contrib.postgres.utils import prefix_validation_error
+from django.contrib.postgres.validators import KeysValidator
+from django.core.exceptions import ValidationError
+from django.core.validators import (
+    FileExtensionValidator,
+    MaxLengthValidator,
+    MaxValueValidator,
+    RegexValidator,
+)
 from django.db import models
 from django.test import override_settings
-from form_rows import WRITTEN, FormRowMount, row_form, row_model, stored_rows
+from form_rows import (
+    WRITTEN,
+    FormRowMount,
+    mutation_schema,
+    row_form,
+    row_model,
+    stored_rows,
+)
 from graphql_client import JSONObject
+from rest_framework import serializers
 from typing_extensions import Never, override
 
-from django_strawberry_framework import DjangoModelFormMutation
+from django_strawberry_framework import (
+    DjangoModelFormMutation,
+    DjangoMutation,
+    DjangoMutationField,
+    DjangoType,
+    finalize_django_types,
+)
+from django_strawberry_framework.rest_framework.sets import SerializerMutation
 from django_strawberry_framework.utils._narrowing import dict_of, pk_of, read_attr
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._idioms import STORED_JSON, model_tables
@@ -798,3 +828,479 @@ def test_a_json_field_over_a_text_column_parses_the_text_sent() -> None:
         )
         assert payload == WRITTEN
         assert stored_rows(model_class, "title") == [("New",)]
+
+
+# ---------------------------------------------------------------------------
+# An omitted value the form refuses
+# ---------------------------------------------------------------------------
+
+#: A stored value no declaration below admits.
+_LEGACY = "legacy-internal"
+_CHOICES = [("open", "Open"), ("done", "Done")]
+_NOT_A_CHOICE = "Select a valid choice. The current value is not one of the available choices."
+_CODE_SHAPE = RegexValidator(r"^[a-z]+$", "%(value)s is no code.", "shape")
+
+
+def _error(field: str, message: str, code: str) -> dict[str, object]:
+    """One ``FieldError`` of ``field``."""
+    return {
+        "field": field,
+        "messages": [message],
+        "codes": [code],
+        "path": [field],
+    }
+
+
+def _refused(*errors: dict[str, object]) -> dict[str, object]:
+    """The payload of an update refused with ``errors``."""
+    return {"data": {"write": {"result": None, "errors": list(errors)}}}
+
+
+class _ItemsField(forms.JSONField):
+    """A list field refusing an item as Django's ``SimpleArrayField`` does."""
+
+    @override
+    def clean(self, value: object) -> object:
+        try:
+            _CODE_SHAPE(_LEGACY)
+        except ValidationError as error:
+            raise prefix_validation_error(
+                error,
+                "Item %(nth)s did not validate:",
+                "item_invalid",
+                {"nth": 1},
+            ) from error
+        return value
+
+
+#: Each refusal of a stored ``extra``: the column, the form field declared over it, if any, the
+#: value stored, and the message and code answered.
+_REFUSALS = [
+    pytest.param(
+        models.TextField(choices=_CHOICES),
+        None,
+        _LEGACY,
+        _NOT_A_CHOICE,
+        "invalid_choice",
+        id="choice",
+    ),
+    pytest.param(
+        models.IntegerField(choices=[(1, "One")]),
+        None,
+        7707,
+        _NOT_A_CHOICE,
+        "invalid_choice",
+        id="typed-choice",
+    ),
+    pytest.param(
+        models.JSONField(),
+        forms.MultipleChoiceField(choices=_CHOICES),
+        ["open", _LEGACY],
+        _NOT_A_CHOICE,
+        "invalid_choice",
+        id="multiple-choice",
+    ),
+    pytest.param(
+        models.TextField(choices=_CHOICES),
+        forms.CharField(),
+        _LEGACY,
+        "Value 'The current value' is not a valid choice.",
+        "invalid_choice",
+        id="model-choice",
+    ),
+    pytest.param(
+        models.TextField(validators=[_CODE_SHAPE]),
+        None,
+        _LEGACY,
+        "The current value is no code.",
+        "shape",
+        id="model-validator",
+    ),
+    pytest.param(
+        models.TextField(),
+        forms.CharField(validators=[_CODE_SHAPE]),
+        _LEGACY,
+        "The current value is no code.",
+        "shape",
+        id="form-validator",
+    ),
+    pytest.param(
+        models.TextField(),
+        forms.CharField(max_length=5),
+        _LEGACY,
+        "Enter a valid value.",
+        "max_length",
+        id="form-length",
+    ),
+    pytest.param(
+        models.TextField(validators=[MaxLengthValidator(5)]),
+        None,
+        _LEGACY,
+        "Enter a valid value.",
+        "max_length",
+        id="model-length",
+    ),
+    pytest.param(
+        models.IntegerField(validators=[RegexValidator("^1$", "%(value)d is no code.", "shape")]),
+        None,
+        7707,
+        "Enter a valid value.",
+        "shape",
+        id="value-as-a-number",
+    ),
+    pytest.param(
+        models.IntegerField(validators=[MaxValueValidator(5)]),
+        None,
+        7707,
+        "Ensure this value is less than or equal to 5.",
+        "max_value",
+        id="limit-without-the-value",
+    ),
+    pytest.param(
+        models.FileField(validators=[FileExtensionValidator(["txt"])]),
+        None,
+        f"a.{_LEGACY}",
+        "File extension \u201cThe current value\u201d is not allowed. Allowed extensions are: txt.",
+        "invalid_extension",
+        id="file-extension",
+    ),
+    pytest.param(
+        models.JSONField(validators=[KeysValidator(["a"], strict=True)]),
+        None,
+        {"a": 1, _LEGACY: 2},
+        "Enter a valid value.",
+        "extra_keys",
+        id="unknown-keys",
+    ),
+    pytest.param(
+        models.JSONField(validators=[KeysValidator(["a"])]),
+        None,
+        {_LEGACY: 2},
+        "Enter a valid value.",
+        "missing_keys",
+        id="missing-keys",
+    ),
+    pytest.param(
+        models.JSONField(),
+        _ItemsField(),
+        [_LEGACY],
+        "Enter a valid value.",
+        "item_invalid",
+        id="array-item",
+    ),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    (
+        "column",
+        "form_field",
+        "stored",
+        "message",
+        "code",
+    ),
+    _REFUSALS,
+)
+def test_an_omitted_value_the_form_refuses_is_never_quoted(
+    transport: str,
+    column: models.Field[Never, object],
+    form_field: forms.Field | None,
+    stored: object,
+    message: str,
+    code: str,
+) -> None:
+    """The error names the omitted field, keeps its code and quotes nothing off the row.
+
+    A message that takes the value reads "The current value" in its place, one that reads a
+    number off it, lists keys or holds an array item's text is Django's generic refusal, and
+    one that states only the rule is unchanged. Nothing is written.
+    """
+    model_class = row_model(extra=column)
+    form_class = row_form(model_class, **({"extra": form_field} if form_field else {}))
+    with model_tables(model_class):
+        payload = _MOUNT.update_row(
+            model_class,
+            form_class,
+            transport,
+            {"title": "New"},
+            {"extra": stored},
+        )
+        assert payload == _refused(_error("extra", message, code))
+        assert stored_rows(model_class, "title", "extra") == [("Old", stored)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("flavor", ["model", "serializer"])
+@pytest.mark.parametrize(
+    (
+        "column",
+        "form_field",
+        "stored",
+        "message",
+        "code",
+    ),
+    _REFUSALS,
+)
+def test_the_model_and_serializer_flavors_keep_an_omitted_value_unvalidated(
+    flavor: str,
+    column: models.Field[Never, object],
+    form_field: forms.Field | None,
+    stored: object,
+    message: str,
+    code: str,
+) -> None:
+    """The same rows update through the other two flavors, which validate only what is sent."""
+    del form_field, message, code
+    model_class = row_model(extra=column)
+
+    class RowType(DjangoType):
+        class Meta:
+            model = model_class
+            fields = ("title",)
+
+    _ = RowType
+
+    serializer_meta = type("Meta", (), {"model": model_class, "fields": ("title", "extra")})
+    row_serializer = type(
+        "RowSerializer",
+        (serializers.ModelSerializer,),
+        {"Meta": serializer_meta},
+    )
+
+    class ByModel(DjangoMutation):
+        class Meta:
+            model = model_class
+            operation = "update"
+            permission_classes = []
+
+    class BySerializer(SerializerMutation):
+        class Meta:
+            serializer_class = row_serializer
+            operation = "update"
+            permission_classes = []
+
+    flavors: dict[str, type] = {"model": ByModel, "serializer": BySerializer}
+
+    @strawberry.type
+    class Mutation:
+        write = DjangoMutationField(flavors[flavor])
+
+    finalize_django_types()
+    with model_tables(model_class):
+        row = model_class._base_manager.create(title="Old", extra=stored)
+        payload = _MOUNT.payload(
+            mutation_schema(Mutation),
+            'mutation($id: ID!) { write(id: $id, data: {title: "New"}) '
+            "{ result { title } errors { field messages codes path } } }",
+            {"id": str(pk_of(row))},
+        )
+        assert payload == WRITTEN
+        assert stored_rows(model_class, "title", "extra") == [("New", stored)]
+
+
+def _copying_the_row(data: dict[str, object], row: models.Model) -> Mapping[str, object]:
+    """A hook's keywords binding the row's own ``extra`` beside the data sent."""
+    return {"data": {"extra": read_attr(row, "extra"), **data}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "form_attrs",
+        "hooks",
+        "sent",
+        "message",
+    ),
+    [
+        pytest.param({"prefix": "row"}, {}, {}, _NOT_A_CHOICE, id="form-prefix"),
+        pytest.param({}, _form_kwargs_hook(_copying_the_row), {}, _NOT_A_CHOICE, id="hook-data"),
+        pytest.param(
+            {},
+            _form_kwargs_hook(lambda _data, row: {"initial": {"extra": read_attr(row, "extra")}}),
+            {},
+            _NOT_A_CHOICE,
+            id="hook-initial",
+        ),
+        pytest.param(
+            {"extra": forms.ChoiceField(choices=_CHOICES, disabled=True)},
+            {},
+            {"extra": "open"},
+            _NOT_A_CHOICE,
+            id="disabled-and-sent",
+        ),
+        pytest.param(
+            {
+                "extra": forms.ChoiceField(
+                    choices=_CHOICES,
+                    error_messages={"invalid_choice": "%(value)s was retired."},
+                ),
+            },
+            {},
+            {},
+            "The current value was retired.",
+            id="consumer-template",
+        ),
+        pytest.param(
+            {
+                "extra": forms.CharField(
+                    error_messages={"invalid_choice": "%(value)s was retired."},
+                ),
+            },
+            {},
+            {},
+            "The current value was retired.",
+            id="consumer-template-for-the-column",
+        ),
+        pytest.param(
+            {
+                "extra": forms.ChoiceField(
+                    choices=_CHOICES,
+                    error_messages={"invalid_choice": "Pick a new status."},
+                ),
+            },
+            {},
+            {},
+            "Pick a new status.",
+            id="consumer-words",
+        ),
+    ],
+)
+def test_a_refused_choice_the_request_did_not_send_is_never_quoted(
+    form_attrs: Mapping[str, object],
+    hooks: _Hooks,
+    sent: Mapping[str, object],
+    message: str,
+) -> None:
+    """A prefix, a hook copying the row and a ``disabled`` field quote the stored choice nowhere.
+
+    A message the form words itself keeps its words, the value it asks for aside.
+    """
+    model_class = row_model(extra=models.TextField(choices=_CHOICES))
+    form_class = row_form(model_class, **form_attrs)
+    with model_tables(model_class):
+        payload = _update(
+            model_class,
+            form_class,
+            {"extra": _LEGACY},
+            sent=sent,
+            hooks=hooks,
+        )
+        assert payload == _refused(_error("extra", message, "invalid_choice"))
+        assert stored_rows(model_class, "title", "extra") == [("Old", _LEGACY)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_refused_related_key_the_request_did_not_send_is_never_quoted() -> None:
+    """An omitted many-to-many field quotes no key of its initial it cannot read."""
+    model_class = row_model()
+    genres: forms.ModelMultipleChoiceField[library_models.Genre] = forms.ModelMultipleChoiceField(
+        queryset=library_models.Genre.objects.all(),
+        required=False,
+    )
+    form_class = row_form(model_class, genres=genres)
+    with model_tables(model_class):
+        payload = _update(
+            model_class,
+            form_class,
+            {},
+            hooks=_passing_initial({"genres": [_LEGACY]}),
+        )
+        message = "\u201cThe current value\u201d is not a valid value."
+        assert payload == _refused(_error("genres", message, "invalid_pk_value"))
+
+
+def _init_adding_late(form: forms.BaseForm, *args: object, **kwargs: object) -> None:
+    """A form ``__init__`` adding a choice field ``late`` the mutation's input does not carry."""
+    _ = call_forwarded(forms.ModelForm[models.Model].__init__, (form, *args), kwargs)
+    form.fields["late"] = forms.ChoiceField(choices=_CHOICES)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_field_the_forms_init_adds_never_quotes_what_a_hook_binds() -> None:
+    """A field outside the input, bound from the row by a hook, quotes no value either."""
+    model_class = row_model(extra=models.TextField())
+    form_class = row_form(model_class, __init__=_init_adding_late)
+    with model_tables(model_class):
+        payload = _update(
+            model_class,
+            form_class,
+            {"extra": _LEGACY},
+            hooks=_form_kwargs_hook(
+                lambda data, row: {"data": {**data, "late": read_attr(row, "extra")}},
+            ),
+        )
+        assert payload == _refused(_error("late", _NOT_A_CHOICE, "invalid_choice"))
+
+
+def _closed(value: object) -> ValidationError:
+    """A consumer's own refusal, quoting ``value`` the way Django's documentation shows."""
+    return ValidationError("%(value)s is closed.", "closed", {"value": value})
+
+
+def _clean_extra_closed(form: forms.BaseForm) -> object:
+    """A ``clean_extra`` refusing the stored value."""
+    raise _closed(dict_of(form.cleaned_data)["extra"])
+
+
+def _clean_form_closed(form: forms.BaseForm) -> None:
+    """A form ``clean()`` refusing the stored value."""
+    form.add_error("extra", _closed(dict_of(form.cleaned_data)["extra"]))
+
+
+def _clean_row_closed(row: models.Model) -> None:
+    """A model ``clean()`` refusing the stored value."""
+    raise ValidationError({"extra": _closed(read_attr(row, "extra"))})
+
+
+def _refuse_in_words(value: object) -> None:
+    """A validator whose message already holds the value, handing no parameter over."""
+    raise ValidationError(f"{value} is closed.", "closed")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("model_attrs", "form_attrs"),
+    [
+        pytest.param(
+            {"extra": models.TextField(validators=[_refuse_in_words])},
+            {},
+            id="validator-in-words",
+        ),
+        pytest.param({}, {"clean_extra": _clean_extra_closed}, id="clean-field"),
+        pytest.param({}, {"clean": _clean_form_closed}, id="form-clean"),
+        pytest.param({"clean": _clean_row_closed}, {}, id="model-clean"),
+    ],
+)
+def test_an_omitted_value_consumer_code_quotes_is_sent_as_worded(
+    model_attrs: Mapping[str, object],
+    form_attrs: Mapping[str, object],
+) -> None:
+    """A refusal the form's or the model's own code words reaches the client as worded.
+
+    A ``clean`` method's, whatever parameters it hands over, and a validator's that already
+    holds the value in its text.
+    """
+    model_class = row_model((), **{"extra": models.TextField(), **model_attrs})
+    form_class = row_form(model_class, **form_attrs)
+    with model_tables(model_class):
+        payload = _update(model_class, form_class, {"extra": _LEGACY})
+        assert payload == _refused(_error("extra", f"{_LEGACY} is closed.", "closed"))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_a_refused_value_the_client_sent_is_quoted(operation: str) -> None:
+    """A message quoting the value the request sent is unchanged, on a create and an update."""
+    model_class = row_model(extra=models.TextField(validators=[_CODE_SHAPE]))
+    with model_tables(model_class):
+        payload = _MOUNT.write_row(
+            operation,
+            model_class,
+            row_form(model_class),
+            "sync",
+            {"title": "New", "extra": "sent-7"},
+            {"extra": _LEGACY},
+        )
+        assert payload == _refused(_error("extra", "sent-7 is no code.", "shape"))

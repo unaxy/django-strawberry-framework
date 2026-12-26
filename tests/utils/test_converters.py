@@ -269,5 +269,5 @@ def test_form_and_serializer_scalar_tables_ride_make_kind_converter() -> None:
 def test_form_and_serializer_file_prechecks_ride_make_kind_converter() -> None:
     """File-kind prechecks on both flavors are ``make_kind_converter`` closures."""
     shared = make_kind_converter(FieldConversionBase, FILE).__code__
-    assert form_converter._CONVERT_FILE.__code__ is shared
+    assert form_converter._CONVERT_KIND[FILE].__code__ is shared
     assert ser_converter._CONVERT_FILE.__code__ is shared

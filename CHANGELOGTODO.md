@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 297 to do.
+Progress: 0 done, 298 to do.
 
 ## From dry-0_0_15_3
 
@@ -1564,6 +1564,10 @@ Progress: 0 done, 297 to do.
   mutation whose payload selected a planned relation of a type with no `get_queryset` (a list, a nested connection)
   failed with a `ConfigurationError` and was rolled back. The payload's planned relations are read from the database
   the write runs on, in every write flavor and a delete. A hinted `GenericPrefetch` is read there too
+- [ ] 1216. CHANGELOG entry: a `DjangoModelFormMutation` update no longer quotes a stored value the client did not
+  send. An omitted field whose stored value the form refuses still blocks the update, with the same field and code, but
+  the message reads "The current value" in place of the value ("Select a valid choice. The current value is not one of
+  the available choices."), or "Enter a valid value." where it stated the value's length
 
 <!-- LINK DEFINITIONS -->
 

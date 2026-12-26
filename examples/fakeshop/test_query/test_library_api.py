@@ -17944,7 +17944,8 @@ def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_htt
 
     The omitted ``circulationStatus`` is rebuilt from the stored row and the bound form
     validates it, as Django's form does: a stored ``checked_out`` (outside the two values
-    ``BookRepairDeskForm`` admits) refuses the update field-keyed with no ``UPDATE`` run.
+    ``BookRepairDeskForm`` admits) refuses the update field-keyed with no ``UPDATE`` run, and
+    the error does not quote the stored value, which the request did not send.
     """
     stored = models.Book.CirculationStatus.CHECKED_OUT
     book = models.Book.objects.create(
@@ -17952,7 +17953,7 @@ def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_htt
         shelf=_seed_shelf(),
         circulation_status=stored,
     )
-    invalid = "Select a valid choice. checked_out is not one of the available choices."
+    invalid = "Select a valid choice. The current value is not one of the available choices."
 
     with CaptureQueriesContext(connection) as captured:
         _assert_graphql_data(

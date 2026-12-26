@@ -94,13 +94,23 @@ _PREFIXED_MULTIVALUE = pytest.param(
 )
 
 
-def _too_long_refusal(items: int, limit: int) -> dict[str, object]:
-    """The payload refusing ``tags`` ``items`` elements with Django's own ``max_length`` message."""
+#: What refuses a list the request did not send: Django's generic message, which counts nothing.
+_TOO_LONG_UNSENT = "Enter a valid value."
+
+
+def _too_long(items: int, limit: int) -> str:
+    """Django's own ``max_length`` message for ``items`` elements over ``limit``."""
     with pytest.raises(ValidationError) as refused:
         ArrayMaxLengthValidator(limit)(list(range(items)))
+    [message] = refused.value.messages
+    return message
+
+
+def _too_long_refusal(message: str) -> dict[str, object]:
+    """The payload refusing ``tags`` for its length with ``message``."""
     error = {
         "field": "tags",
-        "messages": refused.value.messages,
+        "messages": [message],
         "codes": ["max_length"],
         "path": ["tags"],
     }
@@ -333,14 +343,16 @@ def test_a_create_omitting_a_split_array_field_writes_the_column_default(
         "sent",
         "stored",
         "kept",
+        "message",
     ),
     [
-        pytest.param("create", {"tags": list("abcd")}, None, [], id="create"),
+        pytest.param("create", {"tags": list("abcd")}, None, [], _too_long(4, 3), id="create"),
         pytest.param(
             "update",
             {"tags": list("abcd")},
             ["x"],
             [("Old", ["x"])],
+            _too_long(4, 3),
             id="update-sent",
         ),
         pytest.param(
@@ -348,6 +360,7 @@ def test_a_create_omitting_a_split_array_field_writes_the_column_default(
             {},
             list("wxyz"),
             [("Old", list("wxyz"))],
+            _TOO_LONG_UNSENT,
             id="update-omitted",
         ),
     ],
@@ -357,13 +370,15 @@ def test_a_split_array_field_list_longer_than_size_is_refused(
     sent: dict[str, object],
     stored: list[str] | None,
     kept: list[tuple[object, ...]],
+    message: str,
     transport: str,
 ) -> None:
     """A list longer than ``size`` is the field's ``max_length`` error; nothing is written.
 
     The widget reads no key past ``size``, so binding the list would drop its tail and
-    write a shorter one. It is refused with Django's own ``ArrayMaxLengthValidator``
-    message and code, whether the client sent it or an update cleaned it from the row.
+    write a shorter one. It is refused with the code of Django's own
+    ``ArrayMaxLengthValidator``, whether the client sent it or an update cleaned it from the
+    row, and with its message, which counts the list, only where the client sent it.
     """
     column, form_field = _SHAPES["text-optional-drop-nulls"]()
     model_class = row_model(tags=column)
@@ -376,7 +391,7 @@ def test_a_split_array_field_list_longer_than_size_is_refused(
             {"title": "New", **sent},
             {"tags": stored},
         )
-        assert payload == _too_long_refusal(4, 3)
+        assert payload == _too_long_refusal(message)
         assert stored_rows(model_class, "title", "tags") == kept
 
 
@@ -494,7 +509,7 @@ def test_a_split_array_field_refuses_a_hook_bound_list_longer_than_size(
             {"title": "New", "tags": list("abcd")},
             hooks,
         )
-        assert payload == _too_long_refusal(4, 3)
+        assert payload == _too_long_refusal(_too_long(4, 3))
         assert stored_rows(model_class, "title", "tags") == []
 
 
@@ -725,11 +740,26 @@ def test_a_split_widget_reads_each_element_padded_to_size(
         "sent",
         "stored",
         "kept",
+        "message",
     ),
     [
-        pytest.param("create", {"tags": [1, 2, 3]}, None, [], id="create"),
-        pytest.param("update", {"tags": [1, 2, 3]}, [9], [("Old", [9])], id="update-sent"),
-        pytest.param("update", {}, [7, 8, 9], [("Old", [7, 8, 9])], id="update-omitted"),
+        pytest.param("create", {"tags": [1, 2, 3]}, None, [], _too_long(3, 2), id="create"),
+        pytest.param(
+            "update",
+            {"tags": [1, 2, 3]},
+            [9],
+            [("Old", [9])],
+            _too_long(3, 2),
+            id="update-sent",
+        ),
+        pytest.param(
+            "update",
+            {},
+            [7, 8, 9],
+            [("Old", [7, 8, 9])],
+            _TOO_LONG_UNSENT,
+            id="update-omitted",
+        ),
     ],
 )
 def test_a_list_longer_than_the_split_widgets_size_is_refused(
@@ -737,14 +767,16 @@ def test_a_list_longer_than_the_split_widgets_size_is_refused(
     sent: dict[str, object],
     stored: list[int] | None,
     kept: list[tuple[object, ...]],
+    message: str,
     prefix: str | None,
     hooks: Mapping[str, object],
 ) -> None:
     """A list longer than the widget's ``size`` is the field's ``max_length`` error, nothing written.
 
-    Sent or cleaned from the row, from the package's mapping, a ``MultiValueDict`` or a
-    ``QueryDict`` of repeated keys a ``get_form_kwargs`` override binds (the whole list read,
-    never its last element), or a hook's own prefixed copy.
+    Django's message counts a list sent, never one cleaned from the row. The refusal holds
+    from the package's mapping, a ``MultiValueDict`` or a ``QueryDict`` of repeated keys a
+    ``get_form_kwargs`` override binds (the whole list read, never its last element), and a
+    hook's own prefixed copy.
     """
     model_class = row_model(tags=models.JSONField())
     with model_tables(model_class):
@@ -757,7 +789,7 @@ def test_a_list_longer_than_the_split_widgets_size_is_refused(
             {"tags": stored},
             hooks,
         )
-        assert payload == _too_long_refusal(3, 2)
+        assert payload == _too_long_refusal(message)
         assert stored_rows(model_class, "title", "tags") == kept
 
 
@@ -853,5 +885,5 @@ def test_an_omitted_split_widget_fields_own_initial_longer_than_size_is_refused(
             {"title": "New"},
             {"tags": "a,b"},
         )
-        assert payload == _too_long_refusal(2, 1)
+        assert payload == _too_long_refusal(_TOO_LONG_UNSENT)
         assert stored_rows(model_class, "title", "tags") == [("Old", "a,b")]

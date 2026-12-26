@@ -122,16 +122,8 @@ if TYPE_CHECKING:
 # The ``ModelForm`` flavor uses ``MODEL_BACKED_WRITE_META_KEYS`` (keeping
 # ``operation`` and ``select_for_update``); the plain flavor uses
 # ``COMMON_WRITE_META_KEYS`` (a model-less mutation has no model operation - Decision 10).
-_ALLOWED_MODELFORM_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | frozenset(
-    {
-        "form_class",
-    },
-)
-_ALLOWED_PLAIN_FORM_META_KEYS: frozenset[str] = COMMON_WRITE_META_KEYS | frozenset(
-    {
-        "form_class",
-    },
-)
+_ALLOWED_MODELFORM_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | {"form_class"}
+_ALLOWED_PLAIN_FORM_META_KEYS: frozenset[str] = COMMON_WRITE_META_KEYS | {"form_class"}
 
 # Presence sentinel for a ``Meta`` key read through ``introspection.mro_attr``.
 _ABSENT = object()
@@ -200,19 +192,6 @@ register_subsystem_clear(
 def _is_form_class(value: object) -> TypeIs[FormClass]:
     """Whether ``value`` is a ``Form`` or ``ModelForm`` subclass, asked of its real MRO."""
     return is_class(value) and issubclass(value, (forms.Form, forms.ModelForm))
-
-
-def _mutation_form_fields(
-    mutation_cls: type[DjangoModelFormMutation | DjangoFormMutation],
-    form_class: FormClass,
-) -> dict[str, forms.Field]:
-    """Resolve and normalize a mutation's form-field hook.
-
-    The same hook runs for class validation, input-name derivation and input building.
-    Hook exceptions propagate unchanged. ``normalize_form_field_basis`` validates and
-    copies the returned mapping.
-    """
-    return normalize_form_field_basis(form_class, mutation_cls.get_form_fields())
 
 
 def _cached_build_form_input(
@@ -372,7 +351,7 @@ def _build_and_stash_form_input(
     touches one place.
     """
     form_class = require(meta.form_class, _is_form_class)
-    form_fields = _mutation_form_fields(cls, form_class)
+    form_fields = normalize_form_field_basis(form_class, cls.get_form_fields())
     # The ``get_form_kwargs`` / ``get_form`` waiver (spec-038 Decision 7): an override of
     # either construction hook may inject fields the generated input does not carry, so the
     # create-required guard trusts it. The waiver is coarse by design: an override taken for
@@ -414,7 +393,7 @@ def _form_input_type_name_for(
     choice and the field-factory's ``data:`` ref derive the name identically.
     """
     form_class = require(meta.form_class, _is_form_class)
-    form_fields = _mutation_form_fields(mutation_cls, form_class)
+    form_fields = normalize_form_field_basis(form_class, mutation_cls.get_form_fields())
     effective = tuple(
         resolve_effective_form_fields(
             form_class,
@@ -659,7 +638,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
         fields, exclude = _normalized_form_field_selection(
             meta,
             form_class,
-            form_fields=_mutation_form_fields(cls, form_class),
+            form_fields=normalize_form_field_basis(form_class, cls.get_form_fields()),
             operation_kind=NON_DELETE_OPERATION_INPUT_KIND[operation],
         )
 
@@ -888,7 +867,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         fields, exclude = _normalized_form_field_selection(
             meta,
             form_class,
-            form_fields=_mutation_form_fields(cls, form_class),
+            form_fields=normalize_form_field_basis(form_class, cls.get_form_fields()),
         )
 
         # The plain flavor has no model, so it CANNOT inherit the

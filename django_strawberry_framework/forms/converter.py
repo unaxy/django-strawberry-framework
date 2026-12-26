@@ -103,23 +103,8 @@ def form_field_required(field: forms.Field, *, column: object = None) -> bool:
     field discovery use the resolved column. Discovery can inspect excluded or
     unsupported fields without invoking scalar conversion.
     """
-    if type(field) is not forms.NullBooleanField:
-        return field.required
-    if column is not None and not getattr(column, "null", True):
-        return field.required
-    return False
-
-
-def _null_boolean_converter(field: forms.Field) -> FormFieldConversion:
-    """Convert an off-column nullable Boolean field according to its requiredness.
-
-    The exact built-in and optional subclasses keep ``bool | None``. A required
-    subclass gets ``bool`` so GraphQL can reject omission and null before form
-    construction.
-    """
-    required = form_field_required(field)
-    annotation = bool if required else bool | None
-    return FormFieldConversion(annotation=annotation, kind=SCALAR, required=required)
+    nullable = column is None or getattr(column, "null", True)
+    return field.required and not (type(field) is forms.NullBooleanField and nullable)
 
 
 def _kind_converter(kind: str, annotation: object = None) -> FormFieldConverter:
@@ -185,13 +170,10 @@ def form_field_scalar(field: object) -> object | None:
 
 
 # ``FORM_FIELD_SCALARS`` as ``convert_form_field``'s scalar registry: each class -> a
-# ``SCALAR`` ``make_kind_converter`` callable, except ``NullBooleanField``, whose
-# ``_null_boolean_converter`` matches its annotation to ``form_field_required``.
+# ``SCALAR`` ``make_kind_converter`` callable. The input build widens an optional field's
+# annotation with ``None``, so a required ``NullBooleanField`` subclass publishes ``Boolean!``.
 _SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
-    cls: _null_boolean_converter
-    if cls is forms.NullBooleanField
-    else _kind_converter(SCALAR, scalar)
-    for cls, scalar in FORM_FIELD_SCALARS.items()
+    cls: _kind_converter(SCALAR, scalar) for cls, scalar in FORM_FIELD_SCALARS.items()
 }
 
 
@@ -201,7 +183,6 @@ _SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
 _CONVERT_KIND: dict[str, FormFieldConverter] = {
     kind: _kind_converter(kind) for kind in (RELATION_MULTI, RELATION_SINGLE, FILE)
 }
-_CONVERT_FILE = _CONVERT_KIND[FILE]
 
 
 def convert_form_field(field: forms.Field) -> FormFieldConversion:

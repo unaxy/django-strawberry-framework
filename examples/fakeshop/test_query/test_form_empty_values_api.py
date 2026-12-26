@@ -1547,12 +1547,12 @@ def test_an_update_omitting_a_single_value_field_over_an_array_is_refused_withou
         assert payload == _refused(
             _error(
                 "tags",
-                "Select a valid choice. ['x'] is not one of the available choices.",
+                "Select a valid choice. The current value is not one of the available choices.",
                 "invalid_choice",
             ),
             _error(
                 "labels",
-                "Select a valid choice. ['y'] is not one of the available choices.",
+                "Select a valid choice. The current value is not one of the available choices.",
                 "invalid_choice",
             ),
         )

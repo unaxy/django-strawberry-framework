@@ -785,7 +785,9 @@ in the [rationale][rationale].*
 [`FieldError` envelopes][glossary-fielderror-envelope] need no rule at all: a validation
 failure from a form or serializer mutation is returned in `data` as a structured payload,
 not raised as an error. They are untouched **by construction**, and this is stated so a
-future reader does not add a redundant carve-out for them.
+future reader does not add a redundant carve-out for them. What a message in one may quote
+is the write flavor's rule: an update's form error never quotes a stored value the request did
+not send (spec-038 Decision 8).
 
 *Alternatives rejected: see the [rationale][rationale] (a curated `extensions.code`
 allowlist, a module-prefix check on the spoofable `__module__`, an opt-in exception base

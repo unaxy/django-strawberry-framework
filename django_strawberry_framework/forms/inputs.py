@@ -124,7 +124,7 @@ from .converter import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Mapping
     from typing import TypeAlias
 
     from django_strawberry_framework.utils.typing import ConcreteField
@@ -248,7 +248,11 @@ def normalize_form_field_basis(
     form_class: FormClass,
     form_fields: object,
 ) -> dict[str, forms.Field]:
-    """Normalize a mutation hook's returned field basis with typed diagnostics."""
+    """Normalize a mutation hook's returned field basis with typed diagnostics.
+
+    The same hook runs for class validation, input-name derivation and input building, each
+    through here. A hook's own exceptions propagate unchanged.
+    """
     if form_fields is None:
         raise ConfigurationError(
             f"DjangoFormMutation for {form_class.__name__} get_form_fields() must return "
@@ -284,32 +288,25 @@ def _form_basis_content_identity(
     ``get_form_fields``. A malformed basis raises ``ConfigurationError``.
     """
     basis = _form_field_basis(form_class, form_fields)
+    # The backing column is resolved once per field and shared by the requiredness decision and
+    # the choice-narrowing projection, the same resolution ``_field_triple_and_spec`` receives.
     return tuple(
-        _basis_field_identity(form_class, name, field, emitted=name in effective_field_names)
+        (
+            name,
+            type(field),
+            form_field_kind(field),
+            form_field_required(field, column=column),
+            related_model_of_queryset(getattr(field, "queryset", None)),
+            _choice_narrowing_identity(
+                name,
+                field,
+                column,
+                form_class,
+                emitted=name in effective_field_names,
+            ),
+        )
         for name, field in basis.items()
-    )
-
-
-def _basis_field_identity(
-    form_class: FormClass,
-    name: str,
-    field: forms.Field,
-    *,
-    emitted: bool,
-) -> tuple[str, type[forms.Field], str, bool, object, object]:
-    """Return one basis field's ``_form_basis_content_identity`` entry.
-
-    The backing column is resolved once and shared by the requiredness decision and the
-    choice-narrowing projection, the same resolution ``_field_triple_and_spec`` receives.
-    """
-    column = _model_column_for(form_class, name)
-    return (
-        name,
-        type(field),
-        form_field_kind(field),
-        form_field_required(field, column=column),
-        related_model_of_queryset(getattr(field, "queryset", None)),
-        _choice_narrowing_identity(name, field, column, form_class, emitted=emitted),
+        for column in (_model_column_for(form_class, name),)
     )
 
 
@@ -1256,35 +1253,19 @@ def build_form_input_class(
     return input_cls, field_specs
 
 
-def _required_form_field_names(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-) -> set[str]:
-    """Return the names of every declared form field that must appear in a create input.
-
-    Uses the shared ``converter.form_field_required`` with each field's backing
-    column, matching the build site: an exact ``NullBooleanField`` is optional
-    unless a non-null model column makes omission invalid. This never calls
-    ``convert_form_field``, so discovery over the FULL declared set cannot raise
-    on an unsupported field later excluded via ``Meta.fields`` / ``Meta.exclude``.
-    """
-    return {
-        name
-        for name, field in _form_field_basis(form_class, form_fields).items()
-        if form_field_required(field, column=_model_column_for(form_class, name))
-    }
-
-
 def guard_required_fields(
     form_class: FormClass,
-    effective_field_names: Iterable[str],
+    effective_field_names: Collection[str],
     form_fields: Mapping[str, forms.Field] | None = None,
     *,
     partial: bool = False,
 ) -> None:
     """Raise if a narrowing drops a required form field a bound form cannot validate without.
 
-    A create checks every name ``_required_form_field_names`` classifies as required. A
+    A create checks every declared name the shared ``converter.form_field_required`` makes
+    required with its backing column, matching the build site: an exact ``NullBooleanField``
+    is optional unless a non-null model column makes omission invalid. The check never calls
+    ``convert_form_field``, so it cannot raise on an unsupported field the narrowing drops. A
     ``partial`` (update) checks only the column-less ones: an omitted model-backed field is
     cleaned from the located row (``forms/resolvers.py::_disable_omitted``), while a
     declarative extra such as ``confirm = forms.CharField(required=True)`` has no stored
@@ -1303,9 +1284,10 @@ def guard_required_fields(
     """
     dropped = sorted(
         name
-        for name in _required_form_field_names(form_class, form_fields)
-        - set(effective_field_names)
-        if not partial or _model_column_for(form_class, name) is None
+        for name, field in _form_field_basis(form_class, form_fields).items()
+        if name not in effective_field_names
+        and form_field_required(field, column=(column := _model_column_for(form_class, name)))
+        and (column is None or not partial)
     )
     if dropped:
         flavor, column_less, row = (
