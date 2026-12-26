@@ -508,9 +508,8 @@ def _execute_queryset_pipeline_sync(
     source: models.QuerySet[models.Model, object],
     info: Info[object, object],
     args_record: _ListArguments,
-    max_rows: int | None,
     *,
-    trusted_max_rows: bool,
+    window: Callable[[object, Info[object, object], _ListArguments], object],
     model: type[models.Model],
     orderset_class: type[OrderSet] | None,
 ) -> object:
@@ -532,14 +531,7 @@ def _execute_queryset_pipeline_sync(
 
     _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
 
-    return _windowed_rows(
-        queryset,
-        info,
-        max_rows,
-        trusted=trusted_max_rows,
-        offset=args_record.offset,
-        requested_limit=args_record.limit,
-    )
+    return window(queryset, info, args_record)
 
 
 async def _execute_queryset_pipeline_async(
@@ -547,9 +539,8 @@ async def _execute_queryset_pipeline_async(
     source: models.QuerySet[models.Model, object],
     info: Info[object, object],
     args_record: _ListArguments,
-    max_rows: int | None,
     *,
-    trusted_max_rows: bool,
+    window: Callable[[object, Info[object, object], _ListArguments], object],
     model: type[models.Model],
     orderset_class: type[OrderSet] | None,
 ) -> object:
@@ -576,14 +567,7 @@ async def _execute_queryset_pipeline_async(
             # Django can open a cursor to check backend features while compiling the order.
             await sync_to_async(_check_nonzero_offset_guard)(*guard_arguments)
 
-    return _windowed_rows(
-        queryset,
-        info,
-        max_rows,
-        trusted=trusted_max_rows,
-        offset=args_record.offset,
-        requested_limit=args_record.limit,
-    )
+    return window(queryset, info, args_record)
 
 
 def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
@@ -707,19 +691,27 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
             **arguments,
         )
 
+    def window(rows: object, info: Info[object, object], args_record: _ListArguments) -> object:
+        return _windowed_rows(
+            rows,
+            info,
+            max_rows,
+            trusted=trusted_max_rows,
+            offset=args_record.offset,
+            requested_limit=args_record.limit,
+        )
+
     pipeline_async = functools.partial(
         _execute_queryset_pipeline_async,
         node_type,
-        max_rows=max_rows,
-        trusted_max_rows=trusted_max_rows,
+        window=window,
         model=target_model,
         orderset_class=orderset_class,
     )
     pipeline_sync = functools.partial(
         _execute_queryset_pipeline_sync,
         node_type,
-        max_rows=max_rows,
-        trusted_max_rows=trusted_max_rows,
+        window=window,
         model=target_model,
         orderset_class=orderset_class,
     )
@@ -835,14 +827,7 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 )
                 if rejection is not None:
                     raise rejection
-                return _windowed_rows(
-                    prepared[0],
-                    info,
-                    max_rows,
-                    trusted=trusted_max_rows,
-                    offset=args_record.offset,
-                    requested_limit=args_record.limit,
-                )
+                return window(prepared[0], info, args_record)
 
             return _wrap
 

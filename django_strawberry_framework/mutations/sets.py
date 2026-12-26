@@ -255,13 +255,10 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     # lazy references before bind through the declaration's naming hooks.
     if TYPE_CHECKING:
         _primary_type: ClassVar[type[DjangoType]]
-    else:
-        _primary_type = None
-    _input_class: ClassVar[type[object] | None] = None
-    if TYPE_CHECKING:
         _payload_type_name: ClassVar[str]
     else:
-        _payload_type_name = None
+        _primary_type = _payload_type_name = None
+    _input_class: ClassVar[type[object] | None] = None
     # Bind-stashed reverse map the model decode rides
     # (``utils/write_values.py::decode_provided_fields``). Empty until bind (and
     # stays empty for ``delete``, which has no input). Form / serializer

@@ -1201,8 +1201,13 @@ def test_list_field_deadline_check_position(
         Item.objects.all(),
         info,
         args_record,
-        max_rows=10,
-        trusted_max_rows=False,
+        window=lambda rows, info, record: _windowed_rows(
+            rows,
+            info,
+            10,
+            offset=record.offset,
+            requested_limit=record.limit,
+        ),
         model=Item,
         orderset_class=None,
     )
