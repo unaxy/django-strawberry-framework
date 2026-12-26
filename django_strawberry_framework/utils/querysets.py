@@ -63,6 +63,7 @@ import math
 from collections.abc import AsyncIterable, Iterable, Mapping
 from decimal import Context as DecimalContext
 from decimal import Decimal, InvalidOperation
+from itertools import count
 from typing import (
     TYPE_CHECKING,
     Generic,
@@ -80,6 +81,7 @@ from django.db.models import sql
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import (
     BaseExpression,
+    Col,
     Combinable,
     Exists,
     Expression,
@@ -110,7 +112,6 @@ from ._narrowing import (
     pk_of,
     read_attr,
     require,
-    require_instance,
 )
 from ._queryset_private import (
     WINDOW_ATTR_PREFIX,
@@ -2161,6 +2162,10 @@ class _HeldJoin(Join):
     """
 
 
+class _RelationJoin(_HeldJoin):
+    """The join a parent's rows are read by, held while their type's hook runs."""
+
+
 def _reclass_joins(query: sql.Query, aliases: Iterable[str], join_class: type[Join]) -> None:
     """Make the to-many joins ``query``, the caller's own clone, holds in ``aliases`` ``join_class``."""
     for alias in aliases:
@@ -2180,30 +2185,36 @@ def _hold_hook_joins(
     source: sql.Query,
     link_table: str | None,
 ) -> None:
-    """Keep the to-many joins a hook added to its source apart from the ones its relation is read by.
+    """Keep the to-many joins of a hook's rows apart from the one its relation is read by.
 
     ``rows``, the caller's own clone, is the hook's result, and ``source`` the query the hook was
-    given, its to-many joins ``_HeldJoin`` while the hook ran: a related manager's rows arrive joined
-    to their parent. ``link_table`` names the many-to-many link a ``Prefetch`` will read ``rows``
-    through instead. Django narrows it to the parents through any equal join it holds
-    (``_filter_prefetch_queryset``), so ``filter(genres__name="public")`` would leave only that
-    genre its rows, and reads each row's parent under the table's bare name, which the hook's join
-    may hold for another path. The joins of a hook on either link therefore take aliases of their
-    own and are shared with nothing. An order reading through them is bound to them first, since
-    Django resolves an order only when it compiles the statement; any other, one the surface
-    writes out included, reads through the relation's join, planned or per parent.
+    given, which per parent holds the relation's ``_RelationJoin`` (``related_manager_rows``).
+    ``link_table`` names the many-to-many link a ``Prefetch`` will read ``rows`` through instead.
+    Django narrows it to the parents through any equal join it holds (``_filter_prefetch_queryset``),
+    so ``filter(genres__name="public")`` would leave only that genre its rows, and reads each row's
+    parent under the table's bare name, which the hook's join may hold for another path. The joins
+    of a hook on either link, and on a ``Prefetch``'s the default manager's and an earlier run's,
+    therefore take unused aliases and are shared with nothing; a consumer's ``Prefetch`` queryset
+    keeps its own. An order reading through the hook's joins is bound to them first, since Django
+    resolves it only when it compiles; any other reads through the relation's join, on both reads.
     """
     query = rows.query
-    _reclass_joins(query, query.alias_map.keys() & source.alias_map, Join)
-    links = {join.table_name for join in source.alias_map.values() if isinstance(join, _HeldJoin)}
-    added = [
+    held = [alias for alias, join in source.alias_map.items() if isinstance(join, _RelationJoin)]
+    _reclass_joins(query, query.alias_map.keys() & held, Join)
+    links = {link_table, *(source.alias_map[alias].table_name for alias in held)}
+    kept: Collection[str] = held or source.alias_map
+    linked = source.table_map.get(link_table or "")  # An earlier run leaves an empty list.
+    if linked == [] or (linked and link_table in base_queryset(rows.model).query.table_map):
+        kept = ()
+    moved = [
         alias
         for alias, join in query.alias_map.items()
-        if isinstance(join, Join) and alias not in source.alias_map
+        if isinstance(join, Join) and alias not in kept
     ]
-    if all(query.alias_map[alias].table_name not in (link_table, *links) for alias in added):
+    if links.isdisjoint(query.alias_map[alias].table_name for alias in moved):
         return
-    names: dict[str | None, str] = {alias: f"dst_hook_{n}" for n, alias in enumerate(added)}
+    fresh = (name for n in count() if (name := f"dst_hook_{n}") not in query.alias_map)
+    names: dict[str | None, str] = dict(zip(moved, fresh, strict=False))
     # A clone shares its lists of aliases with the query it was cloned from.
     query.table_map = {table: [*aliases] for table, aliases in query.table_map.items()}
     query.change_aliases(names)
@@ -2212,11 +2223,11 @@ def _hold_hook_joins(
             _bound_order_term(term, query, names.values())
             for term in expand_relation_order(selected_order(query, rows.model)[1], query)
         )
-    # Last, the joins the order added among them: a table with no alias listed gives the next
-    # join on it, the relation's own, the bare name.
+    # Last, the joins the order added among them: a table whose list is empty gives the next
+    # join on it, the relation's own, the bare name, and a relabel still finds the list.
     if link_table in query.table_map.keys() - query.alias_map:
-        del query.table_map[link_table]
-    _reclass_joins(query, query.alias_map.keys() - source.alias_map, _HeldJoin)
+        query.table_map[link_table] = []
+    _reclass_joins(query, query.alias_map.keys() - kept, _HeldJoin)
 
 
 def _bound_order_term(
@@ -2246,6 +2257,8 @@ def related_manager_rows(
     instance: object,
     accessor_name: str,
     read_as: type | None = None,
+    *,
+    hooked: bool = False,
 ) -> models.QuerySet[models.Model]:
     """Return the related manager ``instance`` holds under ``accessor_name``, and its ``all()``.
 
@@ -2260,19 +2273,31 @@ def related_manager_rows(
     (the consumer's or a hint's ``Prefetch`` queryset, or the relation's rows) for
     ``instance``, as Django's ``prefetch_one_level`` builds the cache entry. The source is
     sealed as it was for the hook, which serves a combined one as its primary-key set. The
-    entry itself stays, for the fields published as that type.
+    entry itself stays, for the fields published as that type. Rows not loaded yet start from
+    a clone, so no ``filter()`` the default manager ends in shares the parent's join.
 
     Rows loaded as ``read_as``, the type the list field publishes, are returned as cached:
     its hook admits them again, and their queryset carries what the plan nested below them.
+    ``hooked`` rows are a clone whose join to ``instance``, and no other, is kept from a hook:
+    the one their last test reads, where ``_apply_rel_filters`` puts the parent's key.
     """
     manager = require(read_attr(instance, accessor_name), is_manager)
     rows = manager.all()
     source = scoped_source(rows)
-    if source is None or (read_as is not None and is_scoped_for(rows, read_as)):
-        return rows
-    served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
-    filtered = call_method(manager, "_apply_rel_filters", served)
-    return require_instance(filtered, type(source))
+    served = None
+    if source is None and rows._result_cache is None:
+        served = base_queryset(rows.model).all()
+    elif source is not None and (read_as is None or not is_scoped_for(rows, read_as)):
+        served = _seal_or_defect(source, source.model, None, _LIST_RELATION_CHILD_POLICY)[0]
+    if served is not None:
+        filtered: object = call_method(manager, "_apply_rel_filters", served)
+        rows = require(filtered, _yields_model_rows)
+    if hooked:
+        rows = rows.all()
+        key = read_attr([None, *rows.query.where.leaves()][-1], "lhs", None)
+        if isinstance(key, Col):
+            _reclass_joins(rows.query, (key.alias,), _RelationJoin)
+    return rows
 
 
 # one (``{model}`` is the model whose primary keys the rewrite selects, ``{detail}`` the
@@ -2570,6 +2595,9 @@ def _prepared_visibility_source(
             ),
         )
     sealed = candidate[0]
+    # Rows a plan loaded hold the joins of the hook that ran for it; this run shares them.
+    spent = [a for a, join in sealed.query.alias_map.items() if type(join) is _HeldJoin]
+    _reclass_joins(sealed.query, spent, Join)
     pipeline = current_write_pipeline()
     if pipeline is not None:
         sealed = pin_write_queryset(
@@ -2614,8 +2642,8 @@ def _normalized_visibility_result(
     alias the hook's own ``_db`` is preserved. Normalization composes lazy query
     state only and executes zero SQL.
 
-    ``source`` is the query the hook was given, copied before it ran: the result shares
-    none of its to-many joins (``_hold_hook_joins``). A sealed result with other
+    ``source`` is the query the hook was given, copied before it ran: the result does not
+    share the join its relation is read by (``_hold_hook_joins``). A sealed result with other
     ``distinct_fields`` is the
     ``distinct_on`` defect: ``DISTINCT ON`` picks its rows after every ``WHERE``, so a
     filter the surface adds would pick rows the hook hides. The rows it picks also
@@ -2727,7 +2755,6 @@ def apply_type_visibility_sync(
         model=model,
         policy=policy,
     )
-    _reclass_joins(queryset.query, queryset.query.alias_map, _HeldJoin)
     source = queryset.query.clone()
     result = type_cls.get_queryset(queryset, info)
     result = reject_async_in_sync_context(
@@ -3069,7 +3096,6 @@ async def apply_type_visibility_async(
     one of the two colorings.
     """
     queryset, required_alias = _prepared_visibility_source(type_cls, queryset, model=model)
-    _reclass_joins(queryset.query, queryset.query.alias_map, _HeldJoin)
     source = queryset.query.clone()
     hook = type_cls.get_queryset
     # ``_is_default_get_queryset`` is stamped at class creation

@@ -147,24 +147,41 @@ taken for the plain-iterable bypass. The cascade
 through the same source seal and narrows the clone with its own class's `filter`.
 This is the [sealed execution queryset][glossary-sealed-execution-queryset].
 
-What a surface adds to a hook's rows never shares a to-many join with the hook. Django
-reuses a join a query already holds, so the genre a `BookType` hook joins and the genre
-the books are read under would otherwise be the same one:
+The to-many join a generated relation field is read through is never shared with the hook.
+Django reuses a join a query already holds, so the genre a `BookType` hook joins and the
+genre the books are read under would otherwise be the same one:
 `filter(genres__name="public")` would empty every genre but one, `Count("genres")` would
 count one, and a row could answer for a parent it is not linked to. The two reads differ
-in which side joins first. A related manager's rows arrive joined to their one parent,
-so the runners hold the source's to-many joins apart while the hook runs. A planned
-`Prefetch` is narrowed to its parents after the hook, so the walker names the relation's
-link table in the seal policy. On either read, a hook that joined the link table has its
-joins given aliases of their own, an order reading through them bound to them, and all
-of them held apart from whatever is joined next. An order that reads through no join of
-the hook's, a default order a connection writes out beside an aggregate included, reads
-through the relation's join, planned or per parent, so it never splits the rows the hook
-grouped. Nothing is left unplanned and no statement is added; a hook that joins no link
-table keeps its statement. A reverse foreign key, a reverse one-to-one and a
-`GenericRelation` narrow by a column of the row itself and make no join. The joins a
-consumer's `Prefetch` queryset brings are its own, narrowed as Django narrows them.
+in which side joins first. A related manager's rows arrive joined to their one parent, and
+Django adds the parent's test after everything the default manager made, so the
+relation's list and connection hold the join that last test reads while the hook runs.
+They take the default manager's rows as a clone, so a manager ending in a `filter()`
+over the same link keeps a join of its own, as it has at the root; Django 6.1 alone
+shares that join with the parent's test in `team.members.all()`, and drops the rows the
+two do not both name. A planned `Prefetch` is narrowed to its parents after the hook, so
+the walker names the relation's link table in the seal policy. Every other join of the
+source belongs to the rows the hook is given and is shared as Django shares it: a
+default manager and a hook that both annotate `Count("genres")` count each genre once.
+On either read, a hook that joined the link table has its joins given aliases the query
+does not use, an order reading through them bound to them, and all of them held apart
+from whatever is joined next. An order that reads through no join of the hook's, a
+default order a connection writes out beside an aggregate included, reads through the
+relation's join, planned or per parent, so it never splits the rows the hook grouped. A
+default manager that joined the link table of a planned relation has its joins kept
+apart from the relation's in the same way when the target type declares a
+`get_queryset`. A type without one is planned as Django's own prefetch, which on every
+supported Django narrows the manager's join itself: a manager filtering that link then
+loses rows on the planned read and shows them on the unplanned one. Nothing is left
+unplanned and no statement is added; a hook that joins no link table keeps its
+statement. A reverse foreign key, a reverse one-to-one and a `GenericRelation` narrow by
+a column of the row itself and make no join. The joins a consumer's `Prefetch` queryset
+brings are its own, narrowed as Django narrows them. Rows a consumer's `resolver=`
+returns are its own too: a hook runs over them as it does in Django and shares each join
+they hold, so over `root.books.all()` a `Count("genres")` counts the one genre the
+resolver read the books by, and a hook over rows it already narrowed shares the joins of
+its first run.
 [`utils/querysets.py::_HeldJoin`][querysets];
+[`utils/querysets.py::related_manager_rows`][querysets];
 [`utils/querysets.py::_hold_hook_joins`][querysets];
 [`utils/querysets.py::apply_type_visibility_sync`][querysets] and
 [`utils/querysets.py::apply_type_visibility_async`][querysets];
@@ -175,9 +192,16 @@ consumer's `Prefetch` queryset brings are its own, narrowed as Django narrows th
 `test_related_manager_queryset_seals_and_scopes_to_its_parent`,
 `test_held_joins_keep_the_rows_and_order_of_a_hook`,
 `test_a_hook_that_joins_no_link_keeps_its_statement`,
-`test_a_visibility_hook_never_shares_the_joins_of_its_source`;
+`test_a_visibility_hook_never_shares_the_join_its_relation_is_read_by`,
+`test_a_visibility_hook_shares_every_other_join_of_its_source`,
+`test_a_hook_run_twice_takes_unused_aliases`,
+`test_a_planned_hook_keeps_the_counts_of_its_default_manager`;
 [`examples/fakeshop/test_query/test_hook_link_joins_api.py`][hook-link-joins-tests]
 `test_a_relation_shows_the_rows_of_a_hook_joining_its_link` (and its async twin),
+`test_a_hook_runs_again_over_rows_it_already_narrowed`,
+`test_a_hook_reads_the_link_a_resolver_narrowed_last`,
+`test_a_hook_orders_by_the_link_its_default_manager_joined`,
+`test_a_relation_the_root_prefetched_shows_the_rows_of_its_hook`,
 `test_a_default_order_over_the_link_keeps_a_counting_hooks_rows`;
 [`tests/test_permissions.py`][permissions-tests]
 `test_cascade_returns_the_sources_queryset_class`.

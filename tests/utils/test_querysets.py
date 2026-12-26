@@ -92,6 +92,7 @@ from django.db.models.functions import (
     Upper,
 )
 from django.db.models.lookups import In
+from django.db.models.manager import BaseManager
 from django.db.models.sql import Query as SqlQuery
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.models.sql.datastructures import BaseTable, Join
@@ -5150,7 +5151,7 @@ _LINK_TABLE = "library_book_genres"
 
 def _held_books(
     hook: Callable[[models.QuerySet[Book]], models.QuerySet[Book]],
-    source: models.QuerySet[Book] | None = None,
+    source: models.QuerySet[models.Model] | None = None,
 ) -> models.QuerySet[models.Model]:
     """``hook``'s books as the optimizer plans them for a genre, over ``source`` or every book."""
     return apply_type_visibility_sync(
@@ -5249,6 +5250,21 @@ def test_an_order_reading_no_held_join_reads_through_the_relation() -> None:
     }
 
 
+@pytest.mark.django_db
+def test_held_rows_nest_and_combine_as_any_queryset_does() -> None:
+    """Django relabels a subquery's joins and those of either side of ``|`` and ``&``, held ones too."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public")]
+    for title, held in (("a", genres), ("b", genres[:1])):
+        Book.objects.create(title=title, shelf=shelf).genres.set(held)
+    rows = _held_books(lambda books: books.filter(genres__name="public"))
+    nested = Book.objects.filter(pk__in=rows.values("pk"))
+
+    shown = [[vars(row)["title"] for row in found] for found in (nested, rows | rows, rows & rows)]
+
+    assert shown == [["a"], ["a"], ["a"]]
+
+
 def test_a_random_order_stays_random_beside_held_joins() -> None:
     """``"?"`` names no path to bind."""
     rows = _held_books(lambda books: books.filter(genres__name="public").order_by("?"))
@@ -5267,7 +5283,33 @@ def test_the_joins_of_a_source_are_left_to_the_relation() -> None:
 
 
 @pytest.mark.django_db
-def test_a_visibility_hook_never_shares_the_joins_of_its_source() -> None:
+def test_a_hook_run_twice_takes_unused_aliases() -> None:
+    """Rows an earlier run planned, seeded into another, keep the joins that run named."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public")]
+    for title, held in (("a", genres), ("b", genres[:1])):
+        Book.objects.create(title=title, shelf=shelf).genres.set(held)
+
+    def hook(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+        return books.filter(genres__name="public")
+
+    once = _held_books(hook)
+    twice = _held_books(hook, once)
+
+    assert list(once.query.alias_map) == ["library_book", "dst_hook_0", "dst_hook_1"]
+    assert list(twice.query.alias_map) == [
+        "library_book",
+        "dst_hook_2",
+        "dst_hook_3",
+        "dst_hook_4",
+        "dst_hook_5",
+    ]
+    planned = Genre.objects.prefetch_related(Prefetch("books", twice))
+    assert [[row.title for row in genre.books.all()] for genre in planned] == [["a"], ["a"]]
+
+
+@pytest.mark.django_db
+def test_a_visibility_hook_never_shares_the_join_its_relation_is_read_by() -> None:
     """A hook's ``Count`` over the relation a manager reads through counts every linked row."""
     shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
     genres = [Genre.objects.create(name=name) for name in ("k", "public")]
@@ -5278,10 +5320,54 @@ def test_a_visibility_hook_never_shares_the_joins_of_its_source() -> None:
 
     rows = apply_type_visibility_sync(
         _stub_type(Book, count),
-        genres[0].books.all(),
+        related_manager_rows(genres[0], "books", hooked=True),
         info=None,
         async_recourse=TEST_ASYNC_RECOURSE,
     )
 
     assert [vars(row)["told"] for row in rows] == [2]
     assert type(rows.query.alias_map[_LINK_TABLE]) is Join
+
+
+@pytest.mark.parametrize("link", ["genres", "loans"])
+def test_a_visibility_hook_shares_every_other_join_of_its_source(link: str) -> None:
+    """Rows already counting ``link`` give a hook's own ``Count`` their join, as in Django."""
+
+    def count(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+        return books.annotate(told=models.Count(link))
+
+    rows = apply_type_visibility_sync(
+        _stub_type(Book, lambda _cls, books, _info: count(books)),
+        count(Book.objects.all()),
+        info=None,
+        async_recourse=TEST_ASYNC_RECOURSE,
+    )
+
+    assert str(rows.query) == str(count(count(Book.objects.all())).query)
+
+
+def _books_by_genre_count(books: models.QuerySet[Book]) -> models.QuerySet[Book]:
+    return books.annotate(told=models.Count("genres"))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hook", [_shelved_books, _books_by_genre_count])
+def test_a_planned_hook_keeps_the_counts_of_its_default_manager(
+    monkeypatch: pytest.MonkeyPatch,
+    hook: Callable[[models.QuerySet[Book]], models.QuerySet[Book]],
+) -> None:
+    """A manager counting the relation's own link counts every linked row under each parent."""
+    shelf = Shelf.objects.create(code="S", branch=Branch.objects.create(name="B"))
+    genres = [Genre.objects.create(name=name) for name in ("k", "public")]
+    Book.objects.create(title="b", shelf=shelf).genres.set(genres)
+    plain = models.Manager[Book].get_queryset
+
+    def counted(self: models.Manager[Book]) -> models.QuerySet[Book]:
+        rows = plain(self)
+        return _books_by_genre_count(rows) if self.model is Book else rows
+
+    monkeypatch.setattr(BaseManager, "get_queryset", counted)
+
+    planned = Genre.objects.prefetch_related(Prefetch("books", _held_books(hook)))
+
+    assert [vars(row)["told"] for genre in planned for row in genre.books.all()] == [2, 2]

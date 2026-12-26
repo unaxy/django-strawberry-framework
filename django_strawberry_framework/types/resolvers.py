@@ -294,8 +294,7 @@ def _visible_related_object(
     alias = read_attr(read_attr(related, "_state", None), "db", None)
     if isinstance(alias, str):
         source = source.using(alias)
-    pk = getattr(related, "pk", None)
-    source = source.filter(pk=pk)
+    source = source.filter(pk=getattr(related, "pk", None))
     run = (relation or RelationRead(info, "")).run
     if async_execution():
 
@@ -537,9 +536,9 @@ def _make_relation_resolver(
                 cached,
                 hook_type,
             ):
-                read_source = partial(related_manager_rows, root, accessor_name, hook_type)
+                source = partial(related_manager_rows, root, accessor_name, hook_type, hooked=True)
                 relation = RelationRead(info, field_name, held=cached is not None)
-                return _visible_many_rows(read_source, hook_type, info, relation)
+                return _visible_many_rows(source, hook_type, info, relation)
             # Without a hook the cache is served too, unless another type's hook narrowed it.
             if cached is not None and (hook_type is not None or scoped_source(cached) is None):
                 # The cache entry is a queryset holding the rows Django

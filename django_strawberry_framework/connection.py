@@ -2109,7 +2109,7 @@ def _build_relation_connection_resolver(
         planned = planned_window(
             resolver_key(declaring_type, relation_field_name, runtime_path_from_info(info)),
         )
-        read_source = functools.partial(related_manager_rows, root, accessor_name)
+        read_source = functools.partial(related_manager_rows, root, accessor_name, hooked=True)
         window_rows: object = next(
             (
                 read_attr(root, to_attr)
