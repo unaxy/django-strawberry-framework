@@ -79,6 +79,7 @@ import decimal
 import keyword
 import re
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum, EnumMeta
 from types import GenericAlias
@@ -946,25 +947,17 @@ def _unpack_choice_entry(entry: object, *, source_label: str) -> tuple[object, o
     """
     unwrapped = unwrap_lazy_object(entry)
     malformed = is_text_atom(unwrapped) or is_mapping(unwrapped) or is_set_or_frozenset(unwrapped)
-    value: object = None
-    label: object = None
-    if not malformed:
-        if is_iterable(entry):
-            # Two-name unpacking documents exactly these two failures: an
-            # iterable whose ``__iter__`` yields no iterator (``TypeError``) and
-            # a wrong-length entry (``ValueError``).
-            try:
-                value, label = entry
-            except (TypeError, ValueError):
-                malformed = True
-        else:
-            malformed = True
-    if malformed:
-        raise ConfigurationError(
-            f"{source_label} declares a malformed choice {entry!r}; "
-            "choices must be a flat sequence of (value, label) pairs.",
-        )
-    return value, label
+    if not malformed and is_iterable(entry):
+        # Two-name unpacking documents exactly these two failures: an
+        # iterable whose ``__iter__`` yields no iterator (``TypeError``) and
+        # a wrong-length entry (``ValueError``).
+        with suppress(TypeError, ValueError):
+            value, label = entry
+            return value, label
+    raise ConfigurationError(
+        f"{source_label} declares a malformed choice {entry!r}; "
+        "choices must be a flat sequence of (value, label) pairs.",
+    )
 
 
 def _normalize_choice_pairs(

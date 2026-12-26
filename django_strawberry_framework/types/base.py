@@ -62,6 +62,7 @@ from strawberry.relay.types import NodeIDPrivate
 from strawberry.types.auto import StrawberryAuto
 from strawberry.types.base import get_object_definition
 from strawberry.types.field import StrawberryField
+from strawberry.utils.typing import type_has_annotation
 from typing_extensions import Format, get_annotations, override
 
 from django_strawberry_framework.conf import RELAY_GLOBALID_STRATEGY_KEY
@@ -524,10 +525,7 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
     text = _annotation_string(raw)
     if text is not None:
         return bool(_NODEID_STRING_RE.search(text))
-    if typing.get_origin(raw) is not Annotated:
-        return False
-    args: tuple[object, ...] = typing.get_args(raw)
-    return any(isinstance(arg, NodeIDPrivate) for arg in args)
+    return type_has_annotation(raw, NodeIDPrivate)
 
 
 def _is_relay_shaped(cls: "type[DjangoType]", interfaces: tuple[type[object], ...]) -> bool:
@@ -704,6 +702,17 @@ class DjangoType:
                 "strawberry.field(...)` for a typed resolver override, or drop the "
                 "assignment to keep the inferred type.",
             )
+        # An assigned relation field with a declared type and no resolver of its own is an
+        # annotation override that keeps its options: the generated resolver serves it.
+        relation_options = {
+            name: field
+            for name in consumer_assigned_relation_fields
+            if isinstance(field := class_namespace(cls)[name], StrawberryField)
+            and not resolves_itself(field)
+            and (name in consumer_annotated_relation_fields or field.type_annotation is not None)
+        }
+        consumer_annotated_relation_fields |= frozenset(relation_options)
+        consumer_assigned_relation_fields -= frozenset(relation_options)
         # Annotation-only ``auto`` fields defer to synthesis: drop their ``auto``
         # sentinel so ``{**synthesized, **consumer_annotations}`` below resolves them to
         # the model-inferred annotation rather than ``Any``.
@@ -825,6 +834,7 @@ class DjangoType:
             consumer_annotated_scalar_fields=consumer_annotated_scalar_fields,
             consumer_assigned_relation_fields=consumer_assigned_relation_fields,
             consumer_assigned_scalar_fields=consumer_assigned_scalar_fields,
+            relation_options=relation_options,
             interfaces=validated.interfaces,
             filterset_class=validated.filterset_class,
             orderset_class=validated.orderset_class,
@@ -1003,7 +1013,8 @@ def _consumer_assigned_fields(
     - **relation x assigned** - ``consumer_assigned_relation_fields``,
       this function's first return value. Honours a consumer-written
       ``items = strawberry.field(resolver=...)`` assignment on a relation
-      column.
+      column. ``__init_subclass__`` moves one with a type and no resolver of
+      its own to the annotation corner, its options in ``relation_options``.
     - **scalar x annotation** - ``consumer_annotated_scalar_fields``,
       collected in the same ``__init_subclass__`` walk. Honours a
       consumer-written ``description: int``-style annotation override on
@@ -1041,6 +1052,10 @@ def _consumer_assigned_fields(
     return _partition_by_relation(fields, namespace.keys())
 
 
+# The extensions ``relay.connection()`` and ``relay.node()`` resolve their field with.
+_RESOLVING_EXTENSIONS = (ConnectionExtension, NodeExtension)
+
+
 def inherited_field(cls: type[object], name: str) -> tuple[type[object], StrawberryField] | None:
     """Return the base class Python reads ``name`` from and the Strawberry field it assigns.
 
@@ -1062,9 +1077,13 @@ def has_guards(field: StrawberryField) -> bool:
     Strawberry adds an extension for ``permission_classes``. The ones ``relay.connection()``
     and ``relay.node()`` add resolve the field and guard nothing.
     """
-    return any(
-        type(extension) not in (ConnectionExtension, NodeExtension)
-        for extension in field.extensions
+    return any(type(extension) not in _RESOLVING_EXTENSIONS for extension in field.extensions)
+
+
+def resolves_itself(field: StrawberryField) -> bool:
+    """Whether ``field`` has a resolver of its own: a function, or Strawberry's Relay lookup."""
+    return read_attr(field, "base_resolver") is not None or any(
+        type(extension) in _RESOLVING_EXTENSIONS for extension in field.extensions
     )
 
 
@@ -1570,7 +1589,8 @@ def _selected_meta_targets(
     selected_fields: "tuple[ModelField, ...]",
     attr: str,
     targets: AbstractSet[str],
-    excluded_error: Callable[[list[str]], str],
+    named: str,
+    entry: str,
 ) -> "tuple[dict[str, ModelField], list[str]]":
     """Run the shared unknown/excluded Meta-target guards; return ``(selected_by_name, sorted)``.
 
@@ -1579,8 +1599,8 @@ def _selected_meta_targets(
     spec-048 Decision 2): reject names unknown to the model (via the shared
     ``_refuse_unknown_fields`` keyed on ``attr`` so the consumer-visible
     shape matches the ``Meta.fields`` / ``Meta.exclude`` typo guards), then
-    reject names not in the selected set (via the caller's family-specific
-    ``excluded_error``, which receives the sorted excluded names). Returns the
+    reject names not in the selected set (``named`` is the key and its verb as
+    the message spells them, ``entry`` what the consumer drops). Returns the
     ``{name: field}`` selected map and the sorted target names; the
     domain-specific per-name checks (consumer-authored, non-relation, Relay-pk,
     file/image column, many-side) stay in the caller, which iterates the
@@ -1602,7 +1622,12 @@ def _selected_meta_targets(
     selected_by_name = {f.name: f for f in selected_fields}
     excluded = sorted(targets - set(selected_by_name))
     if excluded:
-        raise ConfigurationError(excluded_error(excluded))
+        raise ConfigurationError(
+            f"{model.__name__}.{named} fields not in the selected set: {excluded}. "
+            f"The {entry} targets a field that will not appear in the GraphQL type "
+            "(excluded via Meta.exclude or absent from a subset Meta.fields); "
+            f"select the field or drop the {entry}.",
+        )
     return selected_by_name, sorted(targets)
 
 
@@ -1669,13 +1694,8 @@ def _validate_nullability_override_targets(
         selected_fields=selected_fields,
         attr="nullable_overrides/required_overrides",
         targets=targets,
-        excluded_error=lambda excluded: (
-            f"{model.__name__}.Meta nullable_overrides/required_overrides name fields not in "
-            f"the selected set: {excluded}. "
-            "The override targets a field that will not appear "
-            "in the GraphQL type (excluded via Meta.exclude or absent from a subset Meta.fields); "
-            "select the field or drop the override."
-        ),
+        named="Meta nullable_overrides/required_overrides name",
+        entry="override",
     )
     for name in sorted_targets:
         if name in consumer_authored_fields:
@@ -1746,13 +1766,8 @@ def _validate_filesystem_path_targets(
         selected_fields=selected_fields,
         attr="filesystem_path_fields",
         targets=set(filesystem_path_fields),
-        excluded_error=lambda excluded: (
-            f"{model.__name__}.Meta filesystem_path_fields names fields not in the selected "
-            f"set: {excluded}. "
-            "The opt-in targets a field that will not appear in the GraphQL "
-            "type (excluded via Meta.exclude or absent from a subset Meta.fields); select the "
-            "field or drop the opt-in."
-        ),
+        named="Meta filesystem_path_fields names",
+        entry="opt-in",
     )
     for name in sorted_targets:
         if name in consumer_authored_fields:
@@ -1811,13 +1826,8 @@ def _validate_relation_shape_targets(
         selected_fields=selected_fields,
         attr="relation_shapes",
         targets=set(relation_shapes),
-        excluded_error=lambda excluded: (
-            f"{model.__name__}.Meta.relation_shapes names fields not in the selected set: "
-            f"{excluded}. "
-            "The entry targets a field that will not appear in the GraphQL type "
-            "(excluded via Meta.exclude or absent from a subset Meta.fields); select the field "
-            "or drop the entry."
-        ),
+        named="Meta.relation_shapes names",
+        entry="entry",
     )
     for name in sorted_targets:
         if not selected_by_name[name].is_relation:

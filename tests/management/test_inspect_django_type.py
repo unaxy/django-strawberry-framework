@@ -28,12 +28,22 @@ from typing import ClassVar, NewType
 
 import pytest
 import strawberry
-from apps.library.models import Edition, LendingDesk, Patron, PatronProfile, Publisher, Venue
+from apps.library.models import (
+    Branch,
+    Edition,
+    LendingDesk,
+    Patron,
+    PatronProfile,
+    Publisher,
+    Shelf,
+    Venue,
+)
 from apps.products.models import Category, Item
 from apps.scalars.models import MediaSpecimen
 from django.core.management import CommandError, call_command
 from django.db import models
 from django.utils.module_loading import import_string
+from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types.base import StrawberryList, StrawberryObjectDefinition, StrawberryOptional
@@ -51,6 +61,7 @@ from django_strawberry_framework.management.commands.inspect_django_type import 
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types import converters
 from django_strawberry_framework.types.base import _is_suppressed_relay_pk
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import declare_lazy_category_type, stub_module
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 from tests.optimizer import _link_models
@@ -725,6 +736,28 @@ def test_inspect_suppressed_pk_mirror_matches_synthesis() -> None:
     finalize_django_types()
     _mirror_check(MirrorRelayProfile, "patron", expected=False)
     _mirror_check(MirrorPlainProfile, "patron", expected=False)
+
+
+def test_inspect_relation_field_with_options_reports_both_sources() -> None:
+    """A relation annotated and assigned a field with no resolver names both in its row."""
+    branch_type = make_django_type("InspOptionsBranchType", Branch, ("id", "name"), node=False)
+    _ = make_django_type(
+        "InspOptionsShelfType",
+        Shelf,
+        ("id", "branch"),
+        node=False,
+        namespace_extra={
+            "__annotations__": {"branch": branch_type},
+            "branch": object_result(strawberry.field, description="Where the shelf stands."),
+        },
+    )
+    finalize_django_types()
+    out = StringIO()
+    call_command("inspect_django_type", "InspOptionsShelfType", stdout=out)
+
+    row = _connection_row(out.getvalue(), "branch")
+    assert "InspOptionsBranchType!" in row
+    assert row.endswith("consumer annotation + strawberry.field (relation)")
 
 
 def test_inspect_consumer_authored_pk_on_relay_type_reports_consumer_row() -> None:

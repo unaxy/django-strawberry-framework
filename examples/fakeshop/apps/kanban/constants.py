@@ -263,6 +263,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "examples/fakeshop/test_query/test_relation_key_writes_api.py",
     "examples/fakeshop/test_query/test_relation_leaf_sql_api.py",
     "examples/fakeshop/test_query/test_relation_link_api.py",
+    "examples/fakeshop/test_query/test_relation_options_api.py",
     "examples/fakeshop/test_query/test_relation_quantifier_sets_api.py",
     "examples/fakeshop/test_query/test_relation_quantifiers_api.py",
     "examples/fakeshop/test_query/test_relation_reentry_api.py",

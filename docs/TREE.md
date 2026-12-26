@@ -867,6 +867,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_relation_key_writes_api.py  # Live HTTP tests for writes that set a relation through the columns and key values it stores.
 ├── test_relation_leaf_sql_api.py # Walked relation predicates preserve null extension, orphan-safe negation and independent SQL.
 ├── test_relation_link_api.py     # Live HTTP execution over relation links beyond a plain pk ``ForeignKey`` onto the row's own model.
+├── test_relation_options_api.py  # A relation redeclared with ``strawberry.field(...)`` options is read by the generated resolver.
 ├── test_relation_quantifier_sets_api.py  # A consumer set's quantified and flagged branches: paths, child forms, gates, hooks and refusals.
 ├── test_relation_quantifiers_api.py  # ``some`` / ``none`` / ``every`` and ``<relation>IsNull`` keep the rows their words say, over HTTP.
 ├── test_relation_reentry_api.py  # Live HTTP relation filters and orders read their bound or registered target type.

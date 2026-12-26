@@ -10,7 +10,7 @@ section's numbers. The entries from the 2026-12-03 audit of main continue from 1
 and those from the 2026-12-25 spec sweep from 1201. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 295 to do.
+Progress: 0 done, 296 to do.
 
 ## From dry-0_0_15_3
 
@@ -1556,6 +1556,10 @@ Progress: 0 done, 295 to do.
 - [ ] 1213. CHANGELOG entry: a relation with its own resolver and `OptimizerHint.select_related()` lost its join when a
   query selected only the related `id`, so the resolver loaded the relation once per row and failed under async. The
   hint's join now always runs
+- [ ] 1214. CHANGELOG entry: a relation declared again with `strawberry.field(...)` options and no resolver (a
+  description, permission classes, extensions) skipped the target type's `get_queryset` and the optimizer, failed under
+  async, and never answered for a to-many relation. It is now served by the generated resolver with its options kept.
+  Such a field may no longer have a `default`
 
 <!-- LINK DEFINITIONS -->
 

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
     from django.db import models
     from django.utils.functional import Promise
+    from strawberry.types.field import StrawberryField
 
     from django_strawberry_framework.filters.sets import FilterSet
     from django_strawberry_framework.optimizer.field_meta import FieldMeta
@@ -181,6 +182,8 @@ class DjangoTypeDefinition:
     consumer_annotated_scalar_fields: frozenset[str] = frozenset()
     consumer_assigned_relation_fields: frozenset[str] = frozenset()
     consumer_assigned_scalar_fields: frozenset[str] = frozenset()
+    # The field assigned to each relation the generated resolver serves with its options.
+    relation_options: dict[str, StrawberryField] = field(default_factory=dict)
     interfaces: tuple[type[object], ...] = ()
     filterset_class: type[FilterSet] | None = None
     orderset_class: type[OrderSet] | None = None
@@ -258,10 +261,9 @@ class DjangoTypeDefinition:
         if model_field is not None and model_field.is_relation:
             target_model = model_field.related_model
             target_type = registry.get(target_model) if target_model is not None else None
-            if target_type is not None:
-                target_definition = registry.get_definition(target_type)
-                if target_definition is not None:
-                    result = (target_definition, model_field)
+            target_definition = registry.get_definition(target_type)
+            if target_definition is not None:
+                result = (target_definition, model_field)
 
         if cache_ok:
             self._related_target_cache[field_name] = result

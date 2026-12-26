@@ -167,7 +167,12 @@ class Command(BaseCommand):
         render_type = partial(_graphql_type, converter)
 
         type_name = str(options["type"])
-        target = self._resolve_type(type_name, name_converter)
+        # Dispatch by shape: a dotted path is imported, a bare name is a registered type's.
+        target = (
+            import_string_or_command_error(type_name)
+            if "." in type_name
+            else self._resolve_bare_name(type_name, name_converter)
+        )
         if not (is_class(target) and issubclass(target, DjangoType)):
             raise CommandError(f"{type_name} is not a DjangoType subclass")
 
@@ -182,12 +187,6 @@ class Command(BaseCommand):
 
         self._print_table(definition, render_type, name_converter)
 
-    def _resolve_type(self, arg: str, name_converter: NameConverter) -> object:
-        """Resolve the ``type`` argument by shape - dotted path vs bare registered name."""
-        if "." in arg:
-            return import_string_or_command_error(arg)
-        return self._resolve_bare_name(arg, name_converter)
-
     @staticmethod
     def _resolve_bare_name(name: str, name_converter: NameConverter) -> type[DjangoType]:
         """Resolve a bare type name via a unique SDL-name or Python-class-name match.
@@ -199,29 +198,29 @@ class Command(BaseCommand):
         so a single type matching on several surfaces still appends once; distinct
         types that collide on either surface raise the ambiguity ``CommandError``.
         """
-        matches: list[type[DjangoType]] = []
+        matches: list[DjangoTypeDefinition] = []
         for type_cls, definition in registry.iter_definitions():
             surfaces = (_sdl_type_name(type_cls, definition, name_converter), type_cls.__name__)
             if name in surfaces:
-                matches.append(type_cls)
+                matches.append(definition)
         if not matches:
             raise CommandError(
                 f"{name} is not a registered DjangoType. Import the project schema first "
                 "(pass --schema <your project schema dotted path>) or use a fully-dotted path.",
             )
         if len(matches) > 1:
-            labels = {
-                type_cls: f"{type_cls.__module__}.{type_cls.__qualname__}" for type_cls in matches
-            }
             candidates = "\n".join(
-                f"  - {labels[type_cls]} (model {_model_name(registry.model_for_type(type_cls))})"
-                for type_cls in sorted(matches, key=labels.__getitem__)
+                f"  - {path} (model {model})"
+                for path, model in sorted(
+                    (f"{d.origin.__module__}.{d.origin.__qualname__}", d.model.__name__)
+                    for d in matches
+                )
             )
             raise CommandError(
                 f"{name} is ambiguous - {len(matches)} registered types share this name.\n"
                 f"Pass one of these fully-dotted object paths to disambiguate:\n{candidates}",
             )
-        return matches[0]
+        return matches[0].origin
 
     def _print_table(
         self,
@@ -480,20 +479,11 @@ def _consumer_converter_label(definition: "DjangoTypeDefinition", name: str) -> 
     annotated = name in (
         definition.consumer_annotated_scalar_fields | definition.consumer_annotated_relation_fields
     )
-    assigned = name in (
+    assigned = name in definition.relation_options or name in (
         definition.consumer_assigned_scalar_fields | definition.consumer_assigned_relation_fields
     )
-    is_relation = name in (
-        definition.consumer_annotated_relation_fields
-        | definition.consumer_assigned_relation_fields
-    )
-    if annotated and assigned:
-        source = "annotation + strawberry.field"
-    elif annotated:
-        source = "annotation"
-    else:
-        source = "strawberry.field"
-    kind = "relation" if is_relation else "scalar"
+    source = " + ".join(["annotation"] * annotated + ["strawberry.field"] * assigned)
+    kind = "relation" if definition.field_map[name].is_relation else "scalar"
     return f"consumer {source} ({kind})"
 
 
@@ -542,11 +532,6 @@ def _sdl_type_name(
     if strawberry_definition is None:
         return definition.graphql_type_name
     return _converter_type_name(name_converter, strawberry_definition)
-
-
-def _model_name(model: object) -> str:
-    """Return the registered model's class name for the ambiguity listing, or ``?`` if none."""
-    return model.__name__ if is_class(model) else "?"
 
 
 def _scalar_converter(schema: Schema | None) -> GraphQLCoreConverter:

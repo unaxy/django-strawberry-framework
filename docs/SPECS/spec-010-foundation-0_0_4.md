@@ -47,11 +47,12 @@ The following are the invariants every reviewer should test the design against. 
 For relation fields, the foundation slice pins this contract:
 - **Annotation override**: if the consumer has supplied an annotation other than `auto` on the same Python name as a Django relation field (`items: list["ItemType"]`, `items: list[Annotated["ItemType", strawberry.lazy("module.path")]]`, etc.), the collection phase **skips** placeholder synthesis for that field, so it is never pending. The user's annotation is left untouched and flows through Strawberry's normal annotation handling at finalization time.
 - **`strawberry.lazy` marker placement is load-bearing**: the marker must annotate the **target type itself**, inside the collection parameter — `list[Annotated["ItemType", strawberry.lazy("module.path")]]` for a to-many relation, `Annotated["ItemType", strawberry.lazy("module.path")] | None` for a nullable FK. Wrapping the collection instead (`Annotated[list["ItemType"], strawberry.lazy("module.path")]`) does not defer anything: Strawberry converts a lazy reference into a `LazyType` only when the annotated type is itself a `ForwardRef`, so in that position the marker is discarded and `"ItemType"` degrades to a plain string forward reference resolved against the declaring module's namespace. It therefore fails with `UnresolvedFieldTypeError` at `strawberry.Schema(...)` construction in exactly the cross-module case the escape hatch exists for, and appears to work only when the target was importable at module scope anyway.
-- **Field / resolver override**: if the consumer assigns a Strawberry field or resolver to the same Python name (`items: list["ItemType"] = strawberry.field(resolver=custom_items)`, `@strawberry.field def items(...) -> list["ItemType"]`), the collection phase records the field name on `DjangoTypeDefinition.consumer_assigned_relation_fields` and the **finalizer's resolver-attachment phase skips that field**. `_attach_generated_resolvers` consults this set and `setattr(cls, field.name, ...)` only for relation fields the consumer did not assign. The consumer-assigned field/resolver wins; the finalizer never clobbers it.
+- **Field / resolver override**: if the consumer assigns a Strawberry field with a resolver to the same Python name (`items: list["ItemType"] = strawberry.field(resolver=custom_items)`, `@strawberry.field def items(...) -> list["ItemType"]`), the collection phase records the field name on `DjangoTypeDefinition.consumer_assigned_relation_fields` and the **finalizer's resolver-attachment phase skips that field**. `_attach_generated_resolvers` consults this set and `setattr(cls, field.name, ...)` only for the other relation fields. The consumer's resolver wins; the finalizer never clobbers it.
+- **Options override**: a relation field is the consumer's own to resolve exactly when the assigned field has a resolver of its own (`django_strawberry_framework/types/base.py::resolves_itself`: a function, or the lookup `relay.node()` / `relay.connection()` adds). An assigned field with a declared type (an annotation, or `graphql_type=`) and no resolver (`items: list["ItemType"] = strawberry.field(description=...)`, `permission_classes=`, `extensions=`, `name=`, `directives=`, `deprecation_reason=`) is an annotation override that keeps its options. Collection records it in `consumer_annotated_relation_fields` and in `DjangoTypeDefinition.relation_options`, and `_attach_generated_resolvers` gives the generated resolver to a copy of that field. So the target type's `get_queryset`, the optimizer plan and `Meta.optimizer_hints` apply as they do to the generated field, and the declared permission classes and extensions wrap the read. Strawberry's own rules for a field with a resolver apply: a `default=` or `default_factory=` is refused at finalization, an async-only extension beside a sync-only one is refused at schema construction, and a field without `extensions=` over an interface's or a parent type's field that has them is refused at finalization (Strawberry 0.342 and later). The permission classes and extensions are read off the decorated type (`django_strawberry_framework/types/resolvers.py::_await_under_async_extensions`), so a permission class the field inherits, `async def has_permission` included, guards the generated read as a declared one does. An extension's sync `resolve` runs under both executors, as on any sync resolver: under an async one, its `next_` returns an awaitable for a relation that is not loaded yet.
 - **Detection rule**: a relation field is treated as consumer-authored if either (a) `field.name` appears in the consumer's pre-collection `__annotations__` with any annotation other than the `auto` marker, or (b) `field.name` is present in `cls.__dict__` **and the value is a `StrawberryField`**. Any other class-attribute shadow of a selected Django field name is a `ConfigurationError` at class creation, naming the field and pointing at the two supported override forms — an annotation for a type override, `strawberry.field(resolver=...)` / `@strawberry.field` for a resolver override. The detection is positive rather than exclusionary on purpose: an "anything that is not Django's own descriptor" test admits every accidental shadow as a silent override and defers the failure to schema build, where it no longer names the field that caused it. Only the class's own body overrides: a `StrawberryField` a Python base class (a mixin, a `Meta`-less `DjangoType` or a concrete parent type) assigns to a selected name is not consumer-authored. Finalization refuses the type (`django_strawberry_framework/types/finalizer.py::_audit_base_class_fields`) when that field has permission classes or extensions and the generated field replaces it: a relation or file column on every base, any column when a concrete parent publishes the name. Any other column publishes the base's own field, guards included, when that field has a default, and is refused when it has none. The nearest base storing the name decides. The two sets are unioned into `consumer_authored_fields`, while `consumer_annotated_relation_fields` and `consumer_assigned_relation_fields` preserve the split for finalization.
-- The finalizer **never** rewrites a relation annotation that was consumer-supplied and **never** attaches a resolver to a consumer-assigned relation field. Annotation-only overrides still receive generated relation resolvers.
+- The finalizer **never** rewrites a relation annotation that was consumer-supplied and **never** attaches a resolver to a relation field that has its own. Annotation-only and options overrides receive generated relation resolvers.
 - No validation checks that a consumer-supplied annotation matches the Django relation cardinality (`many_to_many` → `list[T]`, nullable FK → `T | None`, etc.). The contract is "trust the user's annotation; do not silently overwrite."
-- Tests cover all four shapes:
+- Tests cover these four shapes:
   - annotation-only override (`items: list["ItemType"]`)
   - `list[Annotated["ItemType", strawberry.lazy("module.path")]]` cross-module override
   - explicit `strawberry.field(resolver=...)` assignment on a relation field
@@ -92,8 +93,10 @@ class DjangoTypeDefinition:
     # supplied by the consumer (see "Manual annotation contract for
     # relation fields"). The union and all four split views are stored:
     # annotation-only overrides suppress placeholder synthesis (so the
-    # finalizer never rewrites them), while assigned Strawberry fields/resolvers
-    # also suppress generated resolver attachment. The union is the single
+    # finalizer never rewrites them), while an assigned relation field with a
+    # resolver of its own also suppresses generated resolver attachment. One
+    # with a type and no resolver sits in the annotated view, its field in
+    # `relation_options`. The union is the single
     # short-circuit `_build_annotations` reads on both its relation and its
     # scalar branch.
     consumer_authored_fields: frozenset[str] = frozenset()
@@ -101,6 +104,7 @@ class DjangoTypeDefinition:
     consumer_annotated_scalar_fields: frozenset[str] = frozenset()
     consumer_assigned_relation_fields: frozenset[str] = frozenset()
     consumer_assigned_scalar_fields: frozenset[str] = frozenset()
+    relation_options: dict[str, StrawberryField] = field(default_factory=dict)
     # Forward-reserved slot: declared so its subsystem plugs in without
     # reshaping the dataclass, while `_validate_meta` still rejects the
     # matching Meta key, so consumers cannot set it.
@@ -227,6 +231,9 @@ def __init_subclass__(cls, **kwargs):
     consumer_assigned_relation_fields, consumer_assigned_scalar_fields = (
         _consumer_assigned_fields(cls, fields)
     )
+    # An assigned relation field with a type and no resolver of its own moves
+    # to the annotated set, its options kept.
+    relation_options = ...
     consumer_authored_fields = frozenset({...})  # union of the four
     # 7. Build annotations. Scalars convert immediately. Every
     #    auto-synthesized relation defers UNCONDITIONALLY — the target's
@@ -358,7 +365,8 @@ def finalize_django_types() -> None:
     # freezes the class. The relation pass skips
     # consumer-ASSIGNED Strawberry fields/resolvers so generated resolvers
     # never clobber them; annotation-only overrides still get generated
-    # resolvers. The file/image branch of the same walk takes the
+    # resolvers, and an options override gets one on a copy of its field.
+    # The file/image branch of the same walk takes the
     # BROADER consumer_authored_fields skip set — the two skip sets differ
     # on purpose and neither is a typo for the other.
     for type_cls, definition in registry.iter_definitions():

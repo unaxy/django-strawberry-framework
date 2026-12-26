@@ -40,9 +40,12 @@ from apps.library.models import (
 )
 from apps.products.models import Category, Entry, Item, Property
 from django.db import models
+from strategy_schemas import make_django_type
 from strawberry import relay
+from strawberry.exceptions import FieldWithResolverAndDefaultValueError
 from strawberry.schema.config import StrawberryConfig
 from strawberry.schema.name_converter import NameConverter
+from strawberry.schema_directive import Location
 from strawberry.types import get_object_definition
 from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.types.field import StrawberryField
@@ -62,7 +65,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types.base import _build_annotations
+from django_strawberry_framework.types.base import _build_annotations, resolves_itself
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     dict_of,
@@ -71,6 +74,7 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
+from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
     LAZY_TARGET_MODULE,
     declare_lazy_category_type,
@@ -494,6 +498,108 @@ def test_assigned_relation_field_resolver_kwarg_override_keeps_consumer_resolver
 
     schema = strawberry.Schema(query=Query)
     assert "items: [ItemType!]!" in schema.as_str()
+
+
+def test_relation_field_without_a_resolver_keeps_its_options_on_a_copy() -> None:
+    """One field object on two types is copied for each: no resolver reaches it or the other type.
+
+    The options no response carries (``directives``, ``metadata``) are read off the published
+    fields. ``graphql_type=`` types the field on one type as the annotation does on the other.
+    """
+
+    @strawberry.schema_directive(locations=[Location.FIELD_DEFINITION])
+    class Audited:
+        by: str
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+
+    owner = object_result(
+        strawberry.field,
+        name="owner",
+        description="The owning category.",
+        directives=[Audited(by="ops")],
+        metadata={"tier": 1},
+        graphql_type=CategoryType,
+    )
+    assert isinstance(owner, StrawberryField)
+    fields = ("id", "category")
+    item_type = make_django_type(
+        "ItemType",
+        Item,
+        fields,
+        node=False,
+        namespace_extra={"category": owner},
+    )
+    property_type = make_django_type(
+        "PropertyType",
+        Property,
+        fields,
+        node=False,
+        namespace_extra={"__annotations__": {"category": CategoryType}, "category": owner},
+    )
+    definitions = [registry.get_definition(cls) for cls in (item_type, property_type)]
+    assert [
+        (
+            d.relation_options,
+            d.consumer_annotated_relation_fields,
+            d.consumer_assigned_relation_fields,
+        )
+        for d in definitions
+        if d is not None
+    ] == [({"category": owner}, frozenset({"category"}), frozenset())] * 2
+
+    finalize_django_types()
+
+    assert not resolves_itself(owner)
+    published = [_strawberry_field(cls, "category") for cls in (item_type, property_type)]
+    resolvers = [resolver_function(field) for field in published]
+    assert [resolver.__name__ for resolver in resolvers] == ["forward_resolver"] * 2
+    assert resolvers[0] is not resolvers[1]
+    assert [
+        (
+            f.graphql_name,
+            f.description,
+            f.directives,
+            f.metadata,
+        )
+        for f in published
+    ] == [
+        (
+            "owner",
+            "The owning category.",
+            [Audited(by="ops")],
+            {"tier": 1},
+        ),
+    ] * 2
+
+
+def test_relation_field_with_a_default_and_no_resolver_is_refused_by_strawberry() -> None:
+    """Strawberry lets no field have both a default and a resolver, the generated one included."""
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+
+    _ = make_django_type(
+        "ItemType",
+        Item,
+        ("id", "category"),
+        node=False,
+        namespace_extra={
+            "category": object_result(
+                strawberry.field,
+                default=None,
+                graphql_type=CategoryType,
+            ),
+        },
+    )
+
+    with pytest.raises(FieldWithResolverAndDefaultValueError, match="category"):
+        finalize_django_types()
 
 
 def test_cross_module_lazy_relation_override_types_the_field_as_the_referenced_class() -> None:

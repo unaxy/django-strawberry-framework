@@ -174,7 +174,7 @@ consumer_assigned_relation_fields: frozenset[str] = frozenset()
 consumer_assigned_scalar_fields: frozenset[str] = frozenset()
 ```
 
-The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the four sets (`django_strawberry_framework/management/commands/inspect_django_type.py::_consumer_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment and the optimizer walker, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
+The field is read by the Slice 1 tests and by the `inspect_django_type` management command, which labels a consumer-authored field's row from the four sets and `relation_options` (`django_strawberry_framework/management/commands/inspect_django_type.py::_consumer_converter_label`). Annotation synthesis routes through the unified `consumer_authored_fields`. Two relation sets are also read on their own: `consumer_assigned_relation_fields` by resolver attachment and the optimizer walker, and `consumer_annotated_relation_fields` by `django_strawberry_framework/types/definition.py::DjangoTypeDefinition.published_relation_target`. The four-corner sets are the introspection surface and a tested contract that the package will not silently change the bucketing.
 
 ### Decision 4 — `_build_annotations` body stays unchanged
 
@@ -214,7 +214,7 @@ The four-corner override matrix lives in `tests/types/test_definition_order.py` 
 
 `_consumer_assigned_fields` (`django_strawberry_framework/types/base.py::_consumer_assigned_fields`) takes the class and the selected fields, looks each field name up in the class's own namespace, and buckets the assigned `StrawberryField` instances into a (relation, scalar) tuple; any other class attribute shadowing a selected field raises `ConfigurationError`. The function does NOT walk `consumer_annotations` — that is the parallel job of the annotation-collection lines in `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__`. Symmetric responsibility split:
 
-- `_consumer_assigned_fields` reads `cls.__dict__` → produces `(consumer_assigned_relation_fields, consumer_assigned_scalar_fields)`.
+- `_consumer_assigned_fields` reads `cls.__dict__` → produces `(consumer_assigned_relation_fields, consumer_assigned_scalar_fields)`. `__init_subclass__` then moves a relation assigned with a declared type and no resolver of its own to the annotated set (`spec-010-foundation-0_0_4.md`'s options override).
 - The annotation-collection lines read `cls.__annotations__` → produce `(consumer_annotated_relation_fields, consumer_annotated_scalar_fields)`.
 
 The two sources are independent: a consumer can write `description: int` annotation-only, OR `description = strawberry.field(...)` assigned, OR both — the four-corner matrix treats them as separate input channels, and the annotation collection is the parallel of `_consumer_assigned_fields`, not an extension of it.

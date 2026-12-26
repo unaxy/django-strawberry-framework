@@ -20,6 +20,7 @@ walks the definition's ``selected_fields``, which
 ``base._select_fields(model, fields_spec, exclude_spec)`` pre-computed).
 """
 
+from copy import copy
 from enum import Enum
 from functools import partial
 from typing import TYPE_CHECKING, Final, Literal
@@ -29,7 +30,7 @@ from asgiref.sync import sync_to_async
 from django.db import models, router
 from django.db.models.query import EmptyQuerySet
 from strawberry.types import Info
-from strawberry.utils.await_maybe import AwaitableOrValue
+from strawberry.utils.await_maybe import AwaitableOrValue, await_maybe
 
 from django_strawberry_framework.exceptions import OptimizerError
 
@@ -56,7 +57,6 @@ from django_strawberry_framework.resource_policy import (
     check_deadline,
 )
 from django_strawberry_framework.utils._narrowing import (
-    is_awaitable,
     is_queryset,
     read_attr,
     require,
@@ -85,6 +85,8 @@ from .definition import DjangoTypeDefinition
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from collections.abc import Set as AbstractSet
+
+    from strawberry.types.field import StrawberryField
 
     from django_strawberry_framework.optimizer.field_meta import FieldMeta
     from django_strawberry_framework.utils.typing import ModelField
@@ -280,11 +282,7 @@ def _check_n1(
     # both, and this reads the sentinel and computes the key itself.
     if planned is _PLAN_UNREAD:
         planned = planned_resolver_keys(context)
-    key = (
-        precomputed_key
-        if precomputed_key is not None
-        else resolver_key(parent_type, field_name, runtime_path_from_info(info))
-    )
+    key = precomputed_key or resolver_key(parent_type, field_name, runtime_path_from_info(info))
     if not force_unplanned and (
         (planned is not None and key in planned) or relation_is_optimizer_scoped(key)
     ):
@@ -354,23 +352,6 @@ def _visible_related_object(
     return apply_type_visibility_sync(target_type, source, info, _RELATION_ASYNC_RECOURSE).first()
 
 
-async def _bounded_list(
-    source: models.QuerySet[models.Model],
-    info: Info[object, object],
-) -> list[object]:
-    """Bound an unevaluated many-side ``QuerySet`` and materialize it with ``async for``.
-
-    ``source`` is never the evaluated-cache list: a manager's ``all()`` reaches here
-    unevaluated, and the visibility boundary returns a fresh, unsliced clone of a
-    ``QuerySet`` (``querysets.py::_normalized_visibility_result``; its seal is a
-    clone, which drops ``_result_cache``). Slicing one keeps it a ``QuerySet``, and
-    every ``QuerySet`` is ``AsyncIterable``, so iterating it never runs the query on
-    the event-loop thread.
-    """
-    bounded = require(await bounded_rows_async(source, info), is_queryset)
-    return [row async for row in bounded]
-
-
 def _visible_many_rows(
     read_source: "Callable[[], models.QuerySet[models.Model]]",
     target_type: "type[DjangoType]",
@@ -384,17 +365,20 @@ def _visible_many_rows(
     hook, which ``apply_type_visibility_async`` runs in a worker of its own when it is
     synchronous and awaits on the loop when it is ``async def``.
 
-    The async branch hands the visible queryset to ``_bounded_list``
-    unconditionally: the visibility boundary normalizes every hook return to a
-    fresh clone of a ``QuerySet`` (``querysets.py::_normalized_visibility_result``
-    fails closed on a list), so a sync-iterable fallback here would be unreachable.
+    The async branch materializes with ``async for`` unconditionally: the visibility
+    boundary normalizes every hook return to a fresh, unsliced clone of a ``QuerySet``
+    (``querysets.py::_normalized_visibility_result`` fails closed on a list, and its seal
+    is a clone, which drops ``_result_cache``), so a sync-iterable fallback here would be
+    unreachable. Slicing one keeps it a ``QuerySet``, and every ``QuerySet`` is
+    ``AsyncIterable``, so iterating it never runs the query on the event-loop thread.
     """
     if async_execution():
 
         async def _resolve() -> list[object]:
             source = await sync_to_async(read_source)()
             visible = await apply_type_visibility_async(target_type, source, info)
-            return await _bounded_list(visible, info)
+            bounded = require(await bounded_rows_async(visible, info), is_queryset)
+            return [row async for row in bounded]
 
         return _resolve()
     visible = apply_type_visibility_sync(
@@ -456,11 +440,7 @@ def _optimizer_scoped_relation(
     """
     if not is_scoped_for(loaded, hook_type):
         return False
-    key = (
-        precomputed_key
-        if precomputed_key is not None
-        else resolver_key(parent_type, field_name, runtime_path_from_info(info))
-    )
+    key = precomputed_key or resolver_key(parent_type, field_name, runtime_path_from_info(info))
     return relation_is_optimizer_scoped(key)
 
 
@@ -730,8 +710,7 @@ def _make_relation_resolver(
                     related: object = await sync_to_async(read_attr)(root, attr)
                 except does_not_exist:
                     return None
-                res = visible(related, info, key)
-                return await res if is_awaitable(res) else res
+                return await await_maybe(visible(related, info, key))
 
             return _resolve_async()
 
@@ -856,13 +835,30 @@ def _make_file_resolver(field: "ModelField") -> "Callable[[object], object]":
     return file_resolver
 
 
+def _await_under_async_extensions(field: "StrawberryField") -> None:
+    """Make the resolver of ``field`` a coroutine function if an extension is async-only.
+
+    Strawberry awaits a sync resolver under one (an ``async def has_permission`` makes one) for
+    the extension's sake only, so an awaitable the resolver itself returned would be the value.
+    Asked of a decorated type's field, which then has the permission classes it inherits.
+    """
+    resolver = require(read_attr(field, "base_resolver"), callable)
+    if any(e.has_resolver and not e.supports_sync for e in field.extensions):
+
+        async def awaiting_resolver(root: object, info: Info[object, object]) -> object:
+            return await await_maybe(resolver(root, info))
+
+        _ = field(awaiting_resolver)
+
+
 def _attach_generated_resolvers(cls: "type[DjangoType]", definition: DjangoTypeDefinition) -> None:
     """Attach the generated resolver of every selected relation and file / image column.
 
     ``finalize_django_types()`` calls this in Phase 2, after pending relation
     annotations are resolved. A relation skips
     ``consumer_assigned_relation_fields``, so a ``strawberry.field(resolver=...)`` /
-    ``@strawberry.field`` override is never clobbered. A column skips the BROADER
+    ``@strawberry.field`` override is never clobbered; a relation in ``relation_options``
+    gets the resolver on a copy of the consumer's field, options kept. A column skips the BROADER
     ``consumer_authored_fields``: an annotation-only override such as
     ``attachment: str`` keeps its ``str`` shape (already honored by
     ``_build_annotations``) and gets no generated file resolver either (spec-037
@@ -873,7 +869,9 @@ def _attach_generated_resolvers(cls: "type[DjangoType]", definition: DjangoTypeD
         if field.is_relation:
             if field.name not in definition.consumer_assigned_relation_fields:
                 resolver = _make_relation_resolver(field, parent_type=cls)
-                setattr(cls, field.name, strawberry.field(resolver=resolver))
+                options = definition.relation_options.get(field.name)
+                generated = strawberry.field() if options is None else copy(options)
+                setattr(cls, field.name, generated(resolver))
         elif (
             field.name not in definition.consumer_authored_fields
             and _field_output_type_for(field) is not None

@@ -33,6 +33,7 @@ from django_strawberry_framework.orders import inputs as order_inputs
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils.permissions import set_bound_definition
 from django_strawberry_framework.utils.typing import object_result
+from tests._idioms import resolver_function
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -40,6 +41,12 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 class _Denied(BasePermission):
     @override
     def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
+        return False
+
+
+class _AsyncDenied(BasePermission):
+    @override
+    async def has_permission(self, source: object, info: object, **kwargs: object) -> bool:
         return False
 
 
@@ -193,6 +200,67 @@ def test_a_type_annotation_alone_does_not_take_over_a_guarded_relation() -> None
 
     with pytest.raises(ConfigurationError, match="'genres', which Guarded declares"):
         finalize_django_types()
+
+
+def test_a_field_with_options_on_the_type_takes_over_a_guarded_relation() -> None:
+    """The type's own field replaces the base's: its options wrap the generated resolver."""
+    own = object_result(strawberry.field, permission_classes=[_Denied])
+    book_type = _book_type(
+        _base(_guarded()),
+        __annotations__={"genres": list[str]},
+        genres=own,
+    )
+
+    finalize_django_types()
+
+    assert has_object_definition(book_type)
+    (published,) = [
+        field
+        for field in book_type.__strawberry_definition__.fields
+        if field.python_name == "genres"
+    ]
+    assert published.permission_classes == [_Denied]
+    assert resolver_function(published).__name__ == "many_resolver"
+
+
+@pytest.mark.parametrize(
+    ("own", "inherited"),
+    [
+        ([_AsyncDenied], None),
+        (None, [_AsyncDenied]),
+        ([_Denied], None),
+        (None, [_Denied]),
+    ],
+    ids=[
+        "own-async",
+        "inherited-async",
+        "own-sync",
+        "inherited-sync",
+    ],
+)
+def test_only_an_async_guard_makes_the_generated_resolver_a_coroutine_function(
+    own: list[type[BasePermission]] | None,
+    inherited: list[type[BasePermission]] | None,
+) -> None:
+    """The guard may be the field's own or the one Strawberry copies from the interface's field.
+
+    Strawberry copies it from 0.342 on; an older release publishes the type's field without it.
+    """
+    guarded = _base(object_result(strawberry.field, permission_classes=inherited))
+    guarded.__annotations__ = {"genres": list[str]}
+    book_type = _book_type(
+        strawberry.interface(guarded),
+        __annotations__={"genres": list[str]},
+        genres=object_result(strawberry.field, description="Kinds", permission_classes=own),
+    )
+
+    finalize_django_types()
+
+    assert has_object_definition(book_type)
+    published = book_type.__strawberry_definition__.get_field("genres")
+    assert published is not None
+    assert own is None or published.permission_classes == own
+    assert published.is_async is (_AsyncDenied in published.permission_classes)
 
 
 def test_an_unguarded_base_class_column_without_a_default_raises() -> None:

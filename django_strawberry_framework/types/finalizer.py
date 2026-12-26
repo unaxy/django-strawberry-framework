@@ -85,7 +85,7 @@ from .relay import (
     install_relay_node_resolvers,
     route_is_type_of,
 )
-from .resolvers import _attach_generated_resolvers
+from .resolvers import _attach_generated_resolvers, _await_under_async_extensions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -286,7 +286,7 @@ def _audit_base_class_fields(type_cls: type[DjangoType], definition: DjangoTypeD
         name = field.name
         inherited = inherited_field(type_cls, name)
         if inherited is None or name in (
-            definition.consumer_assigned_relation_fields
+            definition.consumer_assigned_relation_fields | definition.relation_options.keys()
             if field.is_relation
             else definition.consumer_authored_fields
         ):
@@ -962,7 +962,11 @@ def finalize_django_types() -> None:
         # GraphQL schema descriptions are plain strings.
         description = None if definition.description is None else str(definition.description)
         _ = strawberry.type(type_cls, name=definition.name, description=description)
-        route_is_type_of(type_cls, get_object_definition(type_cls, strict=True))
+        published = get_object_definition(type_cls, strict=True)
+        route_is_type_of(type_cls, published)
+        for field in published.fields:
+            if field.python_name in definition.relation_options:
+                _await_under_async_extensions(field)
         definition.finalized = True
 
     registry.mark_finalized()
