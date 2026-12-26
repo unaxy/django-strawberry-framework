@@ -177,10 +177,7 @@ def _is_classvar_annotation(annotation: object) -> bool:
             else annotation.__forward_arg__.strip()
         )
         text = text.removeprefix("typing.")
-        if text.startswith("Annotated["):
-            text = text[len("Annotated[") :].lstrip()
-        text = text.removeprefix("typing.")
-        return text == "ClassVar" or text.startswith(("ClassVar[", "ClassVar,"))
+        return text == "ClassVar" or text.startswith("ClassVar[")
     return annotation is ClassVar or get_origin(annotation) is ClassVar
 
 
