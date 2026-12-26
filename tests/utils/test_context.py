@@ -43,6 +43,37 @@ class SlotsMapping:
         del self.values[key]
 
 
+class DelegatingContext:
+    """A dict-backed context forwarding attribute access to an internal dict.
+
+    An absent key surfaces as the mapping's ``KeyError`` from
+    ``__getattr__`` / ``__delattr__``: the shape a hand-rolled consumer
+    context class commonly has.
+    """
+
+    _data: dict[str, object]
+
+    def __init__(self) -> None:
+        """Start with an empty item store."""
+        object.__setattr__(self, "_data", {})
+
+    def __getattr__(self, name: str) -> object:
+        """Read ``name`` from the item store."""
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self._data[name]
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        """Store ``value`` under ``name``."""
+        self._data[name] = value
+
+    @override
+    def __delattr__(self, name: str) -> None:
+        """Remove ``name`` from the item store."""
+        del self._data[name]
+
+
 @pytest.mark.parametrize(
     "make",
     [SimpleNamespace, dict, SlotsMapping],
@@ -167,3 +198,32 @@ def test_stash_does_not_swallow_unexpected_exceptions_from_setitem() -> None:
     ctx = GuardedMapping()
     with pytest.raises(RuntimeError, match="guarded write rejected"):
         stash_on_context(ctx, "dst_optimizer_plan", object())
+
+
+def test_delegating_context_reads_an_absent_key_as_the_default() -> None:
+    """A delegating context's ``KeyError`` for an absent key reads as missing."""
+    context = DelegatingContext()
+    assert get_context_value(context, "dst_context_test", "missing") == "missing"
+    assert get_context_value(context, "dst_context_test", MISSING) is MISSING
+    marker = object()
+    stash_on_context(context, "dst_context_test", marker)
+    assert get_context_value(context, "dst_context_test") is marker
+
+
+def test_delegating_context_clear_of_an_absent_key_is_silent() -> None:
+    """Clearing an absent key on a delegating context does not raise."""
+    context = DelegatingContext()
+    clear_context_key(context, "dst_context_test")
+    stash_on_context(context, "dst_context_test", 42)
+    clear_context_key(context, "dst_context_test")
+    assert context._data == {}
+
+
+def test_delegating_context_stash_read_clear_round_trip() -> None:
+    """The delegating shape round-trips like the object, dict and slots shapes."""
+    context = DelegatingContext()
+    marker = object()
+    stash_on_context(context, "dst_context_test", marker)
+    assert get_context_value(context, "dst_context_test") is marker
+    clear_context_key(context, "dst_context_test")
+    assert get_context_value(context, "dst_context_test", "missing") == "missing"

@@ -81,15 +81,22 @@ def get_context_value(context: object, key: str, default: object = None) -> obje
       (bridged-``AttributeError`` shape) - a future refactor that
       removes this fallback must trip those pins.
     - A missing key is an unavailable key and returns ``default``: the
-      ``KeyError`` / ``TypeError`` / ``AttributeError`` an item read documents
-      for an absent key or a non-subscriptable context. Anything else a
-      consumer context's own descriptor or mapping method raises is its
-      behaviour and propagates.
+      ``KeyError`` / ``TypeError`` / ``AttributeError`` a read documents for
+      an absent key or a non-subscriptable context, from the attribute read
+      as well as the item read. Anything else a consumer context's own
+      descriptor or mapping method raises is its behaviour and propagates.
     """
     if context is None:
         return default
     if not is_dict(context):
-        val: object = getattr(context, key, MISSING)
+        try:
+            val: object = getattr(context, key, MISSING)
+        except KeyError:
+            # A dict-backed delegating context raises its mapping's KeyError
+            # for an absent key; getattr's default absorbs only
+            # AttributeError. It is the unavailable key the item read below
+            # documents, so it falls through to that read like MISSING.
+            val = MISSING
         if val is not MISSING:
             return val
     try:
@@ -195,14 +202,21 @@ def clear_context_key(context: object, key: str) -> None:
     through the guarded ``del context[key]`` tail keeps the same
     defensive-coerce posture as the write helper. Missing keys and read-only
     contexts are silently skipped, including an attribute delete refused with
-    ``ValueError`` (a frozen ``pydantic`` model can refuse one that way).
+    ``ValueError`` (a frozen ``pydantic`` model can refuse one that way) or
+    with ``KeyError`` (a dict-backed delegating context refuses an absent key
+    that way, chaining into the mapping-delete tail that absorbs it).
     """
     if context is None:
         return
     if not is_dict(context):
         try:
             delattr(context, key)
-        except (AttributeError, TypeError, ValueError):
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
             # Chain into the mapping-delete path for ``__slots__`` / bridged
             # contexts where the stash landed via ``__setitem__`` (counterpart
             # to ``stash_on_context``'s setattr-fail -> dict-write chain).

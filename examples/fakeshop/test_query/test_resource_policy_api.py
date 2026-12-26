@@ -73,7 +73,9 @@ Row groups, in the order a request meets them:
   budget armed and the outer budget standing (``/rp-setup-failure/`` mounts);
 - a request context refusing the write of every published key with ``ValueError``
   (as a ``pydantic`` model refuses an undeclared field), plain and frozen, served
-  under its armed budget (``/rp-declared-context/`` and its frozen twin); and
+  under its armed budget (``/rp-declared-context/`` and its frozen twin), and a
+  dict-backed delegating context whose absent keys surface as ``KeyError``
+  (``/rp-delegating-context/``), served under its armed budget too; and
 - the cross-cutting proofs: zero ORM work after a rejection, and one typed error
   code shared by the sync and async transports.
 
@@ -1253,6 +1255,35 @@ class _DeclaredFieldsContext:
         object.__delattr__(self, name)
 
 
+class _DelegatingContext:
+    """A dict-backed request context forwarding attribute access to its store.
+
+    Every attribute read, write and delete after construction forwards to
+    an internal dict, so an absent key surfaces as the mapping's
+    ``KeyError``: the shape a hand-rolled consumer context class has.
+    """
+
+    _data: dict[str, object]
+
+    def __init__(self, request: HttpRequest, response: HttpResponse) -> None:
+        object.__setattr__(self, "request", request)
+        object.__setattr__(self, "response", response)
+        object.__setattr__(self, "_data", {})
+
+    def __getattr__(self, name: str) -> object:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self._data[name]
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        self._data[name] = value
+
+    @override
+    def __delattr__(self, name: str) -> None:
+        del self._data[name]
+
+
 def _declared_fields_view(*, frozen: bool) -> Callable[..., HttpResponseBase]:
     """Mount the optimizer-mounted token probe behind a ``_DeclaredFieldsContext`` context."""
 
@@ -1273,6 +1304,22 @@ def _declared_fields_view(*, frozen: bool) -> Callable[..., HttpResponseBase]:
     return view
 
 
+def _delegating_view() -> Callable[..., HttpResponseBase]:
+    """Mount the optimizer-mounted token probe behind a ``_DelegatingContext`` context."""
+
+    class _View(DjangoGraphQLView[_DelegatingContext, None]):
+        @override
+        def get_context(self, request: HttpRequest, response: HttpResponse) -> _DelegatingContext:
+            return _DelegatingContext(request, response)
+
+    @wraps(_View.as_view())
+    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
+        schema = _optimized_probe_schema((("max_document_tokens", MAX_TOKENS),))
+        return _View.as_view(schema=schema)(request, *args, **kwargs)
+
+    return view
+
+
 urlpatterns = [
     path("", include("config.urls")),
     path("rp-nested/", _nested_view),
@@ -1283,6 +1330,7 @@ urlpatterns = [
     path("rp-authority/", _authority_view),
     path("rp-declared-context/", _declared_fields_view(frozen=False)),
     path("rp-declared-context-frozen/", _declared_fields_view(frozen=True)),
+    path("rp-delegating-context/", _delegating_view()),
     # Mounted from ``ENTRY_MOUNTS`` rather than spelled out, so the mounts and the
     # parametrized rows cannot disagree about which spellings exist.
     *(
@@ -4180,6 +4228,26 @@ def test_a_context_refusing_undeclared_attributes_still_serves_under_its_armed_b
     ]
     fields = " ".join(f"a{index}: __typename" for index in range(MAX_TOKENS))
     extensions = _rejection(_post(mount, "{ %s }" % fields))
+    assert extensions["bound"] == "max_document_tokens"
+
+
+@pytest.mark.django_db
+def test_a_delegating_context_still_serves_under_its_armed_budget() -> None:
+    """A dict-backed delegating context serves under its armed budget.
+
+    The absent mirror keys read as missing (not the store's ``KeyError``),
+    the request is served, and the budget armed for it still rejects a
+    document over its token bound.
+    """
+    _seed_relation_deadline_rows()
+    payload = _post("/rp-delegating-context/", _BOOK_SHELVES)
+    assert "errors" not in payload, payload
+    assert json_list(payload, "data", "allLibraryBooks") == [
+        {"title": "deadline-book-0", "shelf": {"code": "deadline-shelf-0"}},
+        {"title": "deadline-book-1", "shelf": {"code": "deadline-shelf-1"}},
+    ]
+    fields = " ".join(f"a{index}: __typename" for index in range(MAX_TOKENS))
+    extensions = _rejection(_post("/rp-delegating-context/", "{ %s }" % fields))
     assert extensions["bound"] == "max_document_tokens"
 
 
