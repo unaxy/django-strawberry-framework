@@ -147,13 +147,34 @@ def kind(value: object) -> str:
     return type(value).__name__ or "object"
 
 
+def _renders_through_a_builtin_container(value: object) -> bool:
+    """Whether ``value`` renders through a builtin container repr slot, inherited included.
+
+    The first class in the real MRO storing ``__repr__`` is the slot ``repr``
+    dispatches: builtin only when that class itself is a builtin container; a
+    consumer class storing it first is a consumer slot whose ``ValueError``
+    must propagate - only the interpreter's own rendering is absorbed.
+    """
+    defining = next(entry for entry in type(value).__mro__ if "__repr__" in class_namespace(entry))
+    return (
+        defining is list
+        or defining is tuple
+        or defining is dict
+        or defining is set
+        or defining is frozenset
+    )
+
+
 def describe(value: object) -> str:
     """Return an error message's ``got`` tail for ``value``: its ``kind``, then its ``repr``.
 
     An ``int`` or ``str`` subclass other than ``bool`` renders through the builtin's own
     ``__repr__`` slot, so no subclass ``__repr__`` runs, and an int too long for CPython to
     print reads ``an unprintable`` and its ``kind`` (``an unprintable int`` for an exact
-    ``int``) instead of raising.
+    ``int``) instead of raising. A builtin container still rendering through its own slot
+    (``list``/``tuple``/``dict``/``set``/``frozenset`` repr, inherited included) holding
+    such an int reads the same way instead of raising; a consumer ``__repr__`` raising
+    ``ValueError`` still propagates, as does any other exception it raises.
     """
     if is_real_instance(value, int) and type(value) is not bool:
         try:
@@ -162,7 +183,12 @@ def describe(value: object) -> str:
             return f"an unprintable {kind(value)}"
     if is_str(value):
         return f"{kind(value)} {str.__repr__(value)}"
-    return f"{kind(value)} {value!r}"
+    try:
+        return f"{kind(value)} {value!r}"
+    except ValueError:
+        if _renders_through_a_builtin_container(value):
+            return f"an unprintable {kind(value)}"
+        raise
 
 
 def safe_repr(value: object) -> str:
@@ -174,7 +200,7 @@ def safe_repr(value: object) -> str:
     the same way), so the typed refusal the message was built for never
     lands. On ``ValueError`` the value falls back to ``describe`` - the same
     base-slot rendering, ``an unprintable`` included - and, when even that
-    rendering raises ``ValueError`` (a container of unprintable members),
+    rendering raises ``ValueError`` (a consumer ``__repr__`` raising it),
     to ``an unprintable`` and the value's ``kind``. Any other exception a
     consumer ``__repr__`` raises propagates: that code is trusted project
     Python, never contained here.

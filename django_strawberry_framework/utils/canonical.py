@@ -106,6 +106,8 @@ def canonical_sort_key(value: object) -> tuple[str, int, int]:
     texts therefore key distinctly - a constant ``__repr__`` on a ``str``
     subclass cannot collapse two field names onto one key part and leave
     their order to identity, which differs between processes. Any other
-    type renders through its own ``__repr__``, whose exceptions propagate.
+    type renders through its own ``__repr__``, whose exceptions propagate -
+    except a builtin container slot rendering an int too long to print,
+    which reads ``an unprintable`` instead of escaping the gate sorting it.
     """
     return (introspection.describe(value), id(type(value)), id(value))

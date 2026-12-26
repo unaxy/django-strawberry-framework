@@ -121,6 +121,12 @@ class _RaisingRepr:
         raise RuntimeError("__repr__ detonated")
 
 
+class _RaisingValueRepr:
+    @override
+    def __repr__(self) -> str:
+        raise ValueError("__repr__ value error")
+
+
 def test_base_container_values_reads_a_plain_dicts_items() -> None:
     assert base_container_values({"a": 1, "b": 2}) == (("a", 1), ("b", 2))
 
@@ -297,3 +303,25 @@ def test_canonical_sort_key_renders_an_unprintable_int_without_raising() -> None
 
     assert canonical_sort_key(huge)[0] == "an unprintable int"
     assert canonical_sort_key(huge) != canonical_sort_key(other)
+
+
+def test_canonical_sort_key_reads_a_container_holding_an_unprintable_int() -> None:
+    """A container member keys unprintable instead of escaping the gate sorting it.
+
+    Declaration members reach the key before the field-name gate refuses them, so a
+    tuple holding an unprintable int must key here and refuse typed there.
+    """
+    huge = 10**5000
+
+    assert canonical_sort_key((huge,))[0] == "an unprintable tuple"
+    assert canonical_sort_key([huge])[0] == "an unprintable list"
+
+
+def test_canonical_sort_key_value_repr_error_propagates() -> None:
+    """A consumer ``__repr__`` raising ``ValueError`` still propagates.
+
+    Only a builtin container slot rendering an unprintable member is absorbed by
+    ``describe``; a consumer repr's own ``ValueError`` is not the int-print limit.
+    """
+    with pytest.raises(ValueError, match="value error"):
+        canonical_sort_key(_RaisingValueRepr())

@@ -406,6 +406,22 @@ class _LoudStr(str):
         raise RuntimeError("repr boom")
 
 
+class _ReprValueError:
+    @override
+    def __repr__(self) -> str:
+        raise ValueError("__repr__ value error")
+
+
+class _IntBag(list[int]):
+    """A ``list`` subclass still rendering through the builtin ``list`` slot."""
+
+
+class _LoudBag(list[int]):
+    @override
+    def __repr__(self) -> str:
+        raise ValueError("loud bag __repr__")
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -456,3 +472,43 @@ def test_describe_never_evaluates_a_lazy_proxy() -> None:
 def test_safe_repr_is_repr_until_builtin_rendering_raises(value: object, expected: str) -> None:
     """A bare ``repr`` spells the value; an unprintable builtin falls back to ``describe``."""
     assert safe_repr(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ([10**5000], "an unprintable list"),
+        ((10**5000,), "an unprintable tuple"),
+        ({10**5000}, "an unprintable set"),
+        (frozenset({10**5000}), "an unprintable frozenset"),
+        ({"a": 10**5000}, "an unprintable dict"),
+        (_IntBag([10**5000]), "an unprintable _IntBag"),
+    ],
+    ids=[
+        "list-holding-unprintable-int",
+        "tuple-holding-unprintable-int",
+        "set-holding-unprintable-int",
+        "frozenset-holding-unprintable-int",
+        "dict-holding-unprintable-int",
+        "list-subclass-holding-unprintable-int",
+    ],
+)
+def test_describe_reads_a_container_holding_an_unprintable_int_as_unprintable(
+    value: object,
+    expected: str,
+) -> None:
+    """A builtin container slot rendering an unprintable member reads unprintable."""
+    assert describe(value) == expected
+
+
+def test_describe_propagates_a_consumer_repr_value_error() -> None:
+    """Only builtin container slots absorb ``ValueError``; a consumer ``__repr__`` propagates."""
+    with pytest.raises(ValueError, match="value error"):
+        describe(_ReprValueError())
+    with pytest.raises(ValueError, match="loud bag"):
+        describe(_LoudBag([1]))
+
+
+def test_safe_repr_absorbs_a_consumer_repr_value_error() -> None:
+    """``safe_repr`` falls back past ``describe`` when even its rendering raises."""
+    assert safe_repr(_ReprValueError()) == "an unprintable _ReprValueError"

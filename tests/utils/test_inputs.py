@@ -555,6 +555,7 @@ def test_normalize_field_name_sequence_sorts_an_unordered_name_key(
     ("value", "ordered"),
     [
         pytest.param({10**5000}, False, id="set-unprintable-int"),
+        pytest.param({(10**5000,)}, False, id="set-tuple-unprintable-int"),
         pytest.param({10**5000}, True, id="ordered-set-unprintable-int"),
         pytest.param(["name", 10**5000], True, id="list-unprintable-int"),
     ],
