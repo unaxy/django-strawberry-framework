@@ -1143,7 +1143,8 @@ def _site_family_schema(
 #: One document per link between relatives: the tables its statements read from, in order, and
 #: the row it answers for one number. ``second_link`` and ``grandparent`` read a subclass of
 #: the row's model over a link that is not its parent link, ``sibling`` a model that is no
-#: subclass of it, ``below_a_join`` and ``below_a_prefetch`` the same links one level down.
+#: subclass of it, ``below_a_join`` and ``below_a_prefetch`` the same links one level down, and
+#: ``way_back`` the site again, whose name is loaded with it.
 _FAMILY_LINKS: dict[str, tuple[str, list[str], Callable[[int], JSONObject]]] = {
     "second_link": (
         "{ rows: sites { name twinHall { name note } } }",
@@ -1176,6 +1177,11 @@ _FAMILY_LINKS: dict[str, tuple[str, list[str], Callable[[int], JSONObject]]] = {
         "{ rows: sites { twinHall { name kiosk { name } } } }",
         ["products_lnksite", "products_lnkhall", "products_lnkkiosk"],
         lambda n: {"twinHall": {"name": f"hall {n}", "kiosk": {"name": f"kiosk {n}"}}},
+    ),
+    "way_back": (
+        "{ rows: sites { twinHall { note twin { name } } } }",
+        ["products_lnksite", "products_lnkhall"],
+        lambda n: {"twinHall": {"note": f"note {n}", "twin": {"name": f"site {n}"}}},
     ),
     "parent_link": (
         "{ rows: hallSites { name lnkhall { name note } } }",

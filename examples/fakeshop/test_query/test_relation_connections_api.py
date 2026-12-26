@@ -3,8 +3,9 @@
 The holder graph omits the target visibility hook that fakeshop's BookType carries
 unless a case names one: the cases compare a consumer's planned window with its
 per-parent pipeline under the same published field names. A row one query reaches
-twice serves each connection its own page, the way back planned as a JOIN or, behind a
-type's ``get_queryset``, as a ``Prefetch``. One optimizer
+twice serves each connection its own page, both planned on that row unless they pass
+arguments: the way back is then a JOIN or, behind a type's ``get_queryset``, a ``Prefetch``
+that Django skips. One optimizer
 instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
 under one response path cache one plan each; a target hook that leaves the connection
@@ -23,7 +24,9 @@ import strawberry
 from apps.library.models import (
     Book,
     Branch,
+    CirculationDesk,
     Genre,
+    LendingDesk,
     Loan,
     MembershipCard,
     Patron,
@@ -31,6 +34,7 @@ from apps.library.models import (
     RepairTicket,
     SelfServeDesk,
     Shelf,
+    ShelfLabel,
     Venue,
     VenueBadge,
 )
@@ -47,6 +51,7 @@ from graphql import GraphQLInputObjectType, GraphQLObjectType, GraphQLSchema, ge
 from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
+    completed_selects,
     json_str,
     middleware_without_debug_toolbar,
 )
@@ -355,12 +360,15 @@ def _returning_patrons_schema(
     strategy: str | None = "windowed",
     hooked: bool = False,
     keyset: bool = False,
+    strictness: str = "raise",
+    lends: bool = True,
 ) -> DjangoSchema:
     """``patrons { loansConnection card { patron { loansConnection } } }``, a one-to-one back to the row.
 
     Django points a card's ``patron`` at the very patron it was reached from. ``hooked``
-    gives the patron type a ``get_queryset``, so the way back is planned as a ``Prefetch``
-    that Django skips instead of a JOIN. ``strategy=None`` installs no optimizer.
+    gives the patron type a ``get_queryset``, whose mark the patrons then carry. Without
+    ``lends`` the loan type has one that returns ``none()``.
+    ``strategy=None`` installs no optimizer.
     """
 
     def get_queryset(
@@ -370,10 +378,23 @@ def _returning_patrons_schema(
     ) -> djmodels.QuerySet[Patron]:
         return queryset.exclude(name="")
 
+    def no_loans(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[Loan],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[Loan]:
+        return queryset.none()
+
     loan_meta: dict[str, object] = {"connection": {"total_count": True}}
     if keyset:
         loan_meta["cursor_field"] = ("id",)
-    _ = _make_type("LoanType", Loan, ("id", "note", "book"), meta_extra=loan_meta)
+    _ = _make_type(
+        "LoanType",
+        Loan,
+        ("id", "note", "book"),
+        namespace_extra=None if lends else {"get_queryset": classmethod(no_loans)},
+        meta_extra=loan_meta,
+    )
     _ = _make_type("BookType", Book, ("id", "loans"))
     _ = _make_type("CardType", MembershipCard, ("id", "patron"))
     patron_type = _make_type(
@@ -387,7 +408,7 @@ def _returning_patrons_schema(
         ),
         namespace_extra={"get_queryset": classmethod(get_queryset)} if hooked else None,
     )
-    return _strict_list_schema("patrons", patron_type, strategy)
+    return _strict_list_schema("patrons", patron_type, strategy, strictness=strictness)
 
 
 def _strict_list_schema(
@@ -503,24 +524,27 @@ def _two_windows(
     expected = _exec(unplanned, query)
     registry.clear()
 
-    planned = _returning_patrons_schema(strategy=strategy, hooked=hooked)
+    planned = _returning_patrons_schema(
+        strategy=strategy,
+        hooked=hooked,
+        strictness="warn" if hooked else "raise",
+    )
     with CaptureQueriesContext(db_connection) as captured:
         result = _exec(planned, query)
 
     return (result.data, expected.data, _table_selects(captured, "library_loan"))
 
 
-#: The loan batches each ``_TWO_WINDOWS`` pair takes over a JOIN, read row-first and
-#: back-first: one per window. Of one window's two columns, the read planned first covers
-#: the other when it loads a column beside the primary key.
+#: The loan batches each ``_TWO_WINDOWS`` pair takes over a JOIN: one per window, which
+#: carries what both reads of it select.
 _JOINED_LOAN_BATCHES = {
-    "first-first": (2, 2),
-    "first-last": (2, 2),
-    "first-after": (2, 2),
-    "none-zero": (2, 2),
-    "edges-then-page-info": (2, 2),
-    "one-window-two-columns": (2, 1),
-    "aliases": (3, 3),
+    "first-first": 2,
+    "first-last": 2,
+    "first-after": 2,
+    "none-zero": 2,
+    "edges-then-page-info": 1,
+    "one-window-two-columns": 1,
+    "aliases": 3,
 }
 
 
@@ -536,7 +560,7 @@ def test_a_row_reached_twice_over_a_join_batches_each_connections_own_page(
 ) -> None:
     """Two windows of one relation on one row answer as the per-parent pipeline does.
 
-    Each window is one batch, which connections of one window share where its columns cover both.
+    Each window is one batch, which connections of one window share.
     """
     planned, expected, loans = _two_windows(
         pages,
@@ -546,21 +570,21 @@ def test_a_row_reached_twice_over_a_join_batches_each_connections_own_page(
     )
 
     assert planned == expected
-    assert len(loans) == _JOINED_LOAN_BATCHES[pages][back_first], loans
+    assert len(loans) == _JOINED_LOAN_BATCHES[pages], loans
 
 
-#: The loan reads each ``_TWO_WINDOWS`` pair takes behind a hooked patron, read row-first and
-#: back-first: a batch for each window on the row itself, and a read for each of the four
+#: The loan reads each ``_TWO_WINDOWS`` pair takes behind a hooked patron, and the patrons
+#: strictness names: a batch for each window on the row itself, and a read for each of the four
 #: patrons on the way back (two where the page counts too, or asks ``last``), or none where
-#: the row's own batch covers it.
+#: both reads are one window.
 _HOOKED_LOAN_READS = {
-    "first-first": (5, 5),
-    "first-last": (9, 9),
-    "first-after": (5, 5),
-    "none-zero": (9, 9),
-    "edges-then-page-info": (5, 5),
-    "one-window-two-columns": (5, 1),
-    "aliases": (6, 6),
+    "first-first": (5, 4),
+    "first-last": (9, 4),
+    "first-after": (5, 4),
+    "none-zero": (9, 4),
+    "edges-then-page-info": (1, 0),
+    "one-window-two-columns": (1, 0),
+    "aliases": (6, 4),
 }
 
 
@@ -569,6 +593,7 @@ _HOOKED_LOAN_READS = {
 @pytest.mark.parametrize("back_first", [False, True], ids=["row-first", "back-first"])
 @pytest.mark.parametrize("pages", list(_TWO_WINDOWS))
 def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
+    caplog: pytest.LogCaptureFixture,
     *,
     pages: str,
     back_first: bool,
@@ -578,6 +603,7 @@ def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
 
     With a hook on the patron, Django skips the ``Prefetch`` leading back, the second
     window with it, and that page reads per row unless the row's own batch covers it.
+    Strictness names each row that reads its own page.
     """
     planned, expected, loans = _two_windows(
         pages,
@@ -587,7 +613,494 @@ def test_a_row_reached_twice_through_a_hook_serves_each_connection_its_own_page(
     )
 
     assert planned == expected
-    assert len(loans) == _HOOKED_LOAN_READS[pages][back_first], loans
+    reads, reported = _HOOKED_LOAN_READS[pages]
+    assert len(loans) == reads, loans
+    assert [message for message in caplog.messages if "N+1" in message] == [
+        "Potential N+1 on loans (planned window not loaded on this row; resolving per-parent)",
+    ] * reported
+
+
+@pytest.mark.django_db
+def test_a_dropped_page_known_to_be_empty_is_answered_in_silence() -> None:
+    """The page Django drops on the way back runs no statement for the rows of a ``none()``."""
+    _seed_patrons_with_cards()
+
+    result = _exec(
+        _returning_patrons_schema(hooked=True, lends=False),
+        f"{{ patrons {{ loansConnection(first: 1) {{ {_LOAN_EDGES} }} "
+        f"card {{ patron {{ loansConnection(first: 2) {{ {_LOAN_EDGES} }} }} }} }} }}",
+    )
+
+    empty: dict[str, object] = {"loansConnection": {"edges": []}}
+    assert json_at(result.data, "patrons") == [{**empty, "card": {"patron": empty}}] * 4
+
+
+#: A genre both paths to a profile select, with another page of its books beneath each.
+_UNLIKE_PAGES = (
+    "{ profiles { favoriteGenre { booksConnection(first: 1) { edges { node { title } } } } "
+    "patron { profile { favoriteGenre { booksConnection(first: 2) "
+    "{ edges { node { title } } } } } } } }"
+)
+
+
+def _profiles_schema(*, strategy: str | None = "windowed") -> DjangoSchema:
+    """``profiles { patron { profile } }``, a one-to-one back to the row, and a genre's books."""
+    _ = _make_type("BookType", Book, ("id", "title"))
+    _ = _make_type("GenreType", Genre, ("id", "name", "books"))
+    _ = _make_type("PatronType", Patron, ("id", "name", "profile"))
+    profile_type = _make_type("ProfileType", PatronProfile, ("patron", "favorite_genre"))
+    return _strict_list_schema("profiles", profile_type, strategy)
+
+
+def _seed_profiles_with_genres() -> None:
+    """Three profiles, each with a favorite genre of its own that three books hold."""
+    _seed_patrons_with_cards()
+    for patron in Patron.objects.exclude(name="p0"):
+        genre = Genre.objects.create(name=f"g-{patron.name}")
+        genre.books.set(Book.objects.all())
+        _ = PatronProfile.objects.create(patron=patron, favorite_genre=genre)
+
+
+@pytest.mark.django_db
+def test_unlike_pages_beneath_a_relation_two_paths_select_are_each_one_batch() -> None:
+    """Each path loads genres of its own, whose page of books one statement fetches."""
+    _seed_profiles_with_genres()
+    expected = _exec(_profiles_schema(strategy=None), _UNLIKE_PAGES)
+    registry.clear()
+
+    planned = _profiles_schema()
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, _UNLIKE_PAGES)
+
+    assert result.data == expected.data
+    books = [query["sql"] for query in captured if "library_book" in query["sql"]]
+    assert len(books) == 2, books
+
+
+@pytest.mark.django_db
+def test_unlike_pages_below_a_connection_two_paths_select_are_each_one_batch() -> None:
+    """Two paths to one connection keep apart, so each has a window for the page beneath it."""
+    _seed_patrons_with_cards()
+    first, second = (
+        f"loansConnection {{ edges {{ node {{ book {{ loansConnection(first: {size}) "
+        f"{{ {_LOAN_EDGES} }} }} }} }} }}"
+        for size in (1, 2)
+    )
+    query = f"{{ patrons {{ name {first} card {{ patron {{ {second} }} }} }} }}"
+    expected = _exec(_returning_patrons_schema(strategy=None), query)
+    registry.clear()
+
+    result = _exec(_returning_patrons_schema(), query)
+
+    assert result.data == expected.data
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("page", ["loansConnection", "loansConnection(first: 2)"])
+def test_the_same_page_on_two_paths_leaves_what_the_way_back_selects_beside_it_one_plan(
+    page: str,
+) -> None:
+    """Both paths ask for one page of loans, so the profile behind the way back is joined."""
+    _seed_patrons_with_cards()
+    for patron in Patron.objects.all():
+        _ = PatronProfile.objects.create(patron=patron, postal_code=f"z-{patron.name}")
+
+    def build(*, strategy: str | None = "windowed") -> DjangoSchema:
+        _ = _make_type("LoanType", Loan, ("id", "note"))
+        _ = _make_type("ProfileType", PatronProfile, ("postal_code",))
+        _ = _make_type("CardType", MembershipCard, ("id", "patron"))
+        patron_type = _make_type(
+            "PatronType",
+            Patron,
+            (
+                "name",
+                "card",
+                "profile",
+                "loans",
+            ),
+        )
+        return _strict_list_schema("patrons", patron_type, strategy)
+
+    page = f"{page} {{ {_LOAN_EDGES} }}"
+    query = (
+        f"{{ patrons {{ name {page} card {{ patron {{ {page} profile {{ postalCode }} }} }} }} }}"
+    )
+    expected = _exec(build(strategy=None), query)
+    registry.clear()
+
+    planned = build()
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, query)
+
+    assert result.data == expected.data
+    assert len(captured) == 2, captured.captured_queries
+
+
+#: The tickets of a venue on two paths: below one, the badge leads back to the venue, below
+#: the other, a desk extends it.
+_TICKETS_ON_TWO_PATHS = (
+    "{ venues { id repairticket { venue { venuebadge { venue { name } } } } "
+    "venuebadge { venue { repairticket { venue { openedOn lendingdesk { windowCount } } } } } } }"
+)
+
+
+def _ticketed_venues_schema(
+    *,
+    strategy: str | None = "windowed",
+    hooked: bool = True,
+    strictness: str = "raise",
+) -> DjangoSchema:
+    """``venues`` with their tickets, their desk and a badge, whose type is ``hooked`` or not."""
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[VenueBadge],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[VenueBadge]:
+        return queryset.exclude(code="")
+
+    _ = _make_type("TicketType", RepairTicket, ("code", "venue"))
+    _ = _make_type("DeskType", LendingDesk, ("window_count",))
+    _ = _make_type(
+        "BadgeType",
+        VenueBadge,
+        ("code", "venue"),
+        namespace_extra={"get_queryset": classmethod(get_queryset)} if hooked else None,
+    )
+    fields = (
+        "id",
+        "name",
+        "opened_on",
+        "lendingdesk",
+        "venuebadge",
+        "repairticket",
+    )
+    venue_type = _make_type(
+        "VenueType",
+        Venue,
+        fields,
+        meta_extra={"relation_shapes": {"repairticket": "list"}},
+    )
+    return _strict_list_schema("venues", venue_type, strategy, strictness=strictness)
+
+
+def _seed_ticketed_venues() -> None:
+    """Three venues, each with a badge and two tickets, the last of them a desk."""
+    venues = [Venue.objects.create(name=f"v{number}") for number in range(2)]
+    venues.append(LendingDesk.objects.create(name="d", window_count=2))
+    for venue in venues:
+        _ = VenueBadge.objects.create(code=f"b-{venue.name}", venue_id=venue.pk)
+        for number in range(2):
+            _ = RepairTicket.objects.create(code=f"t-{venue.name}-{number}", venue_id=venue.pk)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_relation_two_paths_select_is_shared_only_where_the_level_below_is(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A desk below one path has the venues of the tickets keep apart, so the tickets do too.
+
+    Django hands the last venue of each ticket back as the badge's, without the desk planned
+    for it: each of the six tickets loads one, and strictness names each.
+    """
+    await sync_to_async(_seed_ticketed_venues)()
+    expected = await sync_to_async(_exec)(
+        _ticketed_venues_schema(strategy=None),
+        _TICKETS_ON_TWO_PATHS,
+    )
+    registry.clear()
+
+    result = await _exec_async(
+        _ticketed_venues_schema(strictness="warn"),
+        _TICKETS_ON_TWO_PATHS,
+    )
+
+    assert result.errors is None, result.errors
+    assert result.data == expected.data
+    reported = [message for message in caplog.messages if "N+1" in message]
+    assert reported == ["Potential N+1 on lendingdesk"] * 6
+
+
+@pytest.mark.django_db
+def test_a_desk_no_path_comes_back_from_leaves_the_tickets_of_two_paths_one_batch() -> None:
+    """A venue of a ticket is no way back, so its desk parts neither the tickets nor the venues."""
+    query = (
+        "{ venues { id repairticket { venue { lendingdesk { windowCount } } } "
+        "venuebadge { venue { repairticket { venue { repairticket { code } } } } } } }"
+    )
+    _seed_ticketed_venues()
+    expected = _exec(_ticketed_venues_schema(strategy=None, hooked=False), query)
+    registry.clear()
+
+    planned = _ticketed_venues_schema(hooked=False)
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, query)
+
+    assert result.data == expected.data
+    tickets = [entry["sql"] for entry in captured if "library_repairticket" in entry["sql"]]
+    assert len(tickets) == 2, tickets
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_venue_beside_its_desk_holds_the_columns_its_badge_leads_back_to() -> None:
+    """The desk has each path to the venue planned by itself; the venue still loads the name."""
+    query = "{ venues { openedOn lendingdesk { windowCount } venuebadge { venue { name } } } }"
+    await sync_to_async(_seed_ticketed_venues)()
+
+    result = await _exec_async(_ticketed_venues_schema(hooked=False), query)
+
+    assert result.errors is None, result.errors
+    names = [
+        json_at(venue, "venuebadge", "venue", "name") for venue in json_list(result.data, "venues")
+    ]
+    assert names == ["v0", "v1", "d"]
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_desk_its_badge_leads_back_to_as_a_venue_holds_the_columns_of_the_venue() -> None:
+    """The badge's venue is the desk itself, which loads the inherited name with its own row."""
+
+    def build(strategy: str | None = "windowed") -> DjangoSchema:
+        _ = _make_type("VenueType", Venue, ("name",))
+        _ = _make_type("BadgeType", VenueBadge, ("venue",))
+        desk_type = _make_type("DeskType", LendingDesk, ("window_count", "venuebadge"))
+        return _strict_list_schema("desks", desk_type, strategy)
+
+    query = "{ desks { windowCount venuebadge { venue { name } } } }"
+    await sync_to_async(_seed_ticketed_venues)()
+    expected = await sync_to_async(_exec)(build(strategy=None), query)
+    registry.clear()
+
+    result = await _exec_async(build(), query)
+
+    assert result.errors is None, result.errors
+    assert result.data == expected.data
+    assert json_at(result.data, "desks", 0, "venuebadge", "venue", "name") == "d"
+
+
+@pytest.mark.django_db
+def test_one_page_two_paths_ask_for_with_a_page_beneath_it_is_planned_on_the_row() -> None:
+    """Each path has a window of its own, so arguments beneath a connection part no paths."""
+    _seed_patrons_with_cards()
+    page = (
+        "loansConnection(first: 2) { edges { node { book { "
+        "loansConnection(first: 1) { edges { node { note } } } } } } }"
+    )
+    query = f"{{ patrons {{ {page} card {{ patron {{ name {page} }} }} }} }}"
+    expected = _exec(_returning_patrons_schema(strategy=None), query)
+    registry.clear()
+
+    planned = _returning_patrons_schema()
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, query)
+
+    assert result.data == expected.data
+    patrons = [entry["sql"] for entry in captured if 'FROM "library_patron"' in entry["sql"]]
+    assert len(patrons) == 1, patrons
+
+
+@pytest.mark.django_db
+def test_a_row_whose_paths_keep_apart_leaves_the_rows_beside_it_one_plan() -> None:
+    """The card hook's lookup has the patron plan each path by itself; the shelf does not."""
+    _seed_patrons_with_cards()
+    shelf = Shelf.objects.get()
+    _ = CirculationDesk.objects.create(name="d", branch=shelf.branch, shelf=shelf)
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[MembershipCard],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[MembershipCard]:
+        return queryset.prefetch_related("patron")
+
+    _ = _make_type("BranchType", Branch, ("name",))
+    _ = _make_type("DeskType", CirculationDesk, ("shelf",))
+    _ = _make_type("ShelfType", Shelf, ("code", "branch", "circulation_desk"))
+    _ = _make_type("BookType", Book, ("shelf",))
+    _ = _make_type("PatronType", Patron, ("name", "card"))
+    _ = _make_type(
+        "CardType",
+        MembershipCard,
+        ("patron",),
+        namespace_extra={"get_queryset": classmethod(get_queryset)},
+    )
+    loan_type = _make_type("LoanType", Loan, ("patron", "book"))
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(
+            _strict_list_schema("loans", loan_type, "windowed"),
+            "{ loans { patron { card { patron { name } } } "
+            "book { shelf { code circulationDesk { shelf { branch { name } } } } } } }",
+        )
+
+    assert json_at(
+        result.data,
+        "loans",
+        0,
+        "book",
+        "shelf",
+        "circulationDesk",
+        "shelf",
+        "branch",
+    ) == {"name": "central"}
+    statements = [entry["sql"] for entry in captured if "library_" in entry["sql"]]
+    assert len(statements) == 2, statements
+
+
+@pytest.mark.django_db
+def test_unlike_pages_below_a_link_to_a_parent_are_reported() -> None:
+    """The levels below the link plan each path by itself, so its badge loads for its own row."""
+    desk = LendingDesk.objects.create(name="d")
+    _ = VenueBadge.objects.create(code="b", venue=desk)
+    _ = RepairTicket.objects.create(code="t", venue=desk)
+    _ = _make_type("TicketType", RepairTicket, ("id", "code"))
+    venue_type = _make_type("VenueType", Venue, ("lendingdesk", "venuebadge", "repairticket"))
+    _ = _make_type("BadgeType", VenueBadge, ("venue",))
+    _ = _make_type("DeskType", LendingDesk, ("venue_ptr",))
+    first, last = (
+        f"venuebadge {{ venue {{ repairticketConnection({page}: 1) {{ edges {{ node {{ code }} }} }} }} }}"
+        for page in ("first", "last")
+    )
+
+    result = _exec(
+        _strict_list_schema("venues", venue_type, "windowed"),
+        f"{{ venues {{ lendingdesk {{ venuePtr {{ {first} other: {last} }} }} }} }}",
+        expect_errors=True,
+    )
+
+    messages = [str(error.get("message")) for error in result.errors or []]
+    assert messages, result.data
+    assert all(message == "Unplanned N+1: venuebadge" for message in messages), messages
+
+
+def _looking_back_schema(root: str, *, strategy: str | None = "windowed") -> DjangoSchema:
+    """``cards`` or ``patrons``, one of whose one-to-ones has a hook looking over its patron.
+
+    The hook of a listed card prefetches its patron's profile, that of a patron's profile
+    the patron's card.
+    """
+
+    def hook(root_of_hook: str, lookup: str) -> dict[str, object] | None:
+        def get_queryset(
+            _cls: type[DjangoType],
+            queryset: djmodels.QuerySet[djmodels.Model],
+            _info: strawberry.Info[object, object],
+        ) -> djmodels.QuerySet[djmodels.Model]:
+            return queryset.prefetch_related(lookup)
+
+        return {"get_queryset": classmethod(get_queryset)} if root == root_of_hook else None
+
+    patron_fields = (
+        "name",
+        "card",
+        "profile",
+        "loans",
+    )
+    _ = _make_type("LoanType", Loan, ("id", "note"))
+    _ = _make_type("GenreType", Genre, ("name",))
+    _ = _make_type(
+        "ProfileType",
+        PatronProfile,
+        ("patron", "favorite_genre"),
+        namespace_extra=hook("patrons", "patron__card"),
+    )
+    types = {
+        "patrons": _make_type("PatronType", Patron, patron_fields),
+        "cards": _make_type(
+            "CardType",
+            MembershipCard,
+            ("barcode", "patron"),
+            namespace_extra=hook("cards", "patron__profile"),
+        ),
+    }
+    return _strict_list_schema(root, types[root], strategy)
+
+
+@pytest.mark.django_db
+def test_a_profile_whose_hook_looks_over_its_patron_loads_what_a_way_back_selects() -> None:
+    """Only the way back over the card selects the profile, whose genres load in one batch."""
+    _seed_profiles_with_genres()
+    query = "{ patrons { card { patron { profile { favoriteGenre { name } } } } } }"
+    expected = _exec(_looking_back_schema("patrons", strategy=None), query)
+    registry.clear()
+
+    planned = _looking_back_schema("patrons")
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, query)
+
+    assert result.data == expected.data
+    profiles = [entry["sql"] for entry in captured if "library_patronprofile" in entry["sql"]]
+    assert len(profiles) == 1, profiles
+
+
+@pytest.mark.django_db
+def test_a_shelf_loaded_whole_stays_whole_beside_labels_a_way_back_selects() -> None:
+    """The labels name the shelf by two of its columns; a resolver reads a third off its row."""
+    branch = Branch.objects.create(name="central")
+    for number in range(3):
+        shelf = Shelf.objects.create(code=f"A{number}", topic=f"t{number}", branch=branch)
+        _ = CirculationDesk.objects.create(name=f"d{number}", branch=branch, shelf=shelf)
+        _ = ShelfLabel.objects.create(text=f"l{number}", branch=branch, shelf_code=shelf.code)
+
+    def about(root: Shelf) -> str:
+        return root.topic
+
+    def get_queryset(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[CirculationDesk],
+        _info: strawberry.Info[object, object],
+    ) -> djmodels.QuerySet[CirculationDesk]:
+        return queryset.exclude(name="")
+
+    _ = _make_type("LabelType", ShelfLabel, ("id", "text"))
+    shelf_type = _make_type(
+        "ShelfType",
+        Shelf,
+        ("circulation_desk", "shelf_labels"),
+        namespace_extra={"about": strawberry.field(resolver=about)},
+    )
+    _ = _make_type(
+        "DeskType",
+        CirculationDesk,
+        ("name", "shelf"),
+        namespace_extra={"get_queryset": classmethod(get_queryset)},
+    )
+    schema = _strict_list_schema("shelves", shelf_type, "windowed", strictness="off")
+
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(
+            schema,
+            "{ shelves { about circulationDesk { shelf { "
+            "shelfLabelsConnection { edges { node { text } } } } } } }",
+        )
+
+    labels = [
+        json_at(shelf, "circulationDesk", "shelf", "shelfLabelsConnection", "edges", 0, "node")
+        for shelf in json_list(result.data, "shelves")
+    ]
+    assert labels == [{"text": "l0"}, {"text": "l1"}, {"text": "l2"}]
+    shelves = [entry["sql"] for entry in captured if 'FROM "library_shelf"' in entry["sql"]]
+    assert len(shelves) == 1, shelves
+
+
+@pytest.mark.django_db
+def test_unlike_pages_two_ways_back_ask_for_are_reported_where_each_keeps_its_plan() -> None:
+    """The hook's lookup keeps the ways back apart, so one window serves neither page."""
+    _seed_patrons_with_cards()
+    first, last = (
+        f"patron {{ loansConnection({page}: 1) {{ {_LOAN_EDGES} }} }}"
+        for page in ("first", "last")
+    )
+
+    result = _exec(
+        _looking_back_schema("cards"),
+        f"{{ cards {{ {first} other: {last} }} }}",
+        expect_errors=True,
+    )
+
+    messages = [str(error.get("message")) for error in result.errors or []]
+    assert messages, result.data
+    assert all("Unplanned N+1: loans" in message for message in messages), messages
 
 
 @pytest.mark.django_db
@@ -610,7 +1123,10 @@ def test_a_row_reached_twice_serves_each_keyset_cursor_its_own_page(*, hooked: b
     expected = _exec(unplanned, query)
     registry.clear()
 
-    result = _exec(_returning_patrons_schema(hooked=hooked, keyset=True), query)
+    result = _exec(
+        _returning_patrons_schema(hooked=hooked, keyset=True, strictness="off"),
+        query,
+    )
 
     assert result.data == expected.data
     row = json_at(result.data, "patrons", 1)
@@ -706,26 +1222,25 @@ def test_a_page_reached_on_another_path_runs_no_batch_of_a_larger_page() -> None
 
 @pytest.mark.django_db
 def test_a_page_without_page_info_is_served_by_the_window_fetched_to_answer_it() -> None:
-    """The way back, planned first and skipped by Django, reads the probed window the row holds."""
+    """The way back over a hooked patron reads the probed window the row's own page fetches."""
     _assert_one_loan_batch(_LOAN_PAGE, _LOAN_EDGES, hooked=True, back_first=True)
 
 
 _ONE_LOAN_COUNT = "loansConnection(first: 1) { totalCount }"
 
 #: Two reads of one patron's loans that agree on a window and observe or select it apart:
-#: the outer read, the read after ``card { patron }``, and the loan queries they take read
-#: row-first and back-first. A bare page planned after the read that covers it is fetched as
-#: that read is. ``%s`` is a cursor past the first loan-holding patron's last loan.
+#: the outer read, the read after ``card { patron }``, and the loan queries they take, one per
+#: window. ``%s`` is a cursor past the first loan-holding patron's last loan.
 _ONE_WINDOW_TWICE = {
     "count-behind-aliases": (
         f"loansConnection(first: 2) {{ {_LOAN_PAGE} }}",
         f"a: loansConnection(first: 2) {{ totalCount }} b: {_ONE_LOAN_COUNT}",
-        (3, 3),
+        3,
     ),
     "count-past-the-end": (
         f'loansConnection(first: 3, after: "%s") {{ {_LOAN_PAGE} }}',
         'loansConnection(first: 3, after: "%s") { totalCount }',
-        (2, 2),
+        1,
     ),
     "count-past-the-end-beside-an-alias": (
         (
@@ -733,27 +1248,27 @@ _ONE_WINDOW_TWICE = {
             f"b: loansConnection(first: 1) {{ {_LOAN_EDGES} }}"
         ),
         'loansConnection(first: 3, after: "%s") { totalCount }',
-        (3, 3),
+        3,
     ),
     "columns": (
         f"a: loansConnection(first: 2) {{ totalCount }} b: {_ONE_LOAN_COUNT}",
         f"loansConnection(first: 2) {{ {_LOAN_EDGES} }}",
-        (3, 3),
+        3,
     ),
     "pages-below": (
         f"a: loansConnection(first: 2) {{ {_LOAN_EDGES} }} b: {_ONE_LOAN_COUNT}",
         f"loansConnection(first: 2) {{ edges {{ node {{ book {{ {_ONE_LOAN_COUNT} }} }} }} }}",
-        (4, 4),
+        4,
     ),
     "count-and-columns-beside-page-info": (
         "loansConnection(first: 2) { pageInfo { hasNextPage } }",
         f"loansConnection(first: 2) {{ {_LOAN_EDGES} totalCount }}",
-        (2, 1),
+        1,
     ),
     "count-beside-keys": (
         "loansConnection(first: 2) { edges { node { id } } }",
         "loansConnection(first: 2) { totalCount }",
-        (2, 1),
+        1,
     ),
 }
 
@@ -768,7 +1283,7 @@ def test_a_window_read_twice_answers_each_page_with_what_it_selects(
     back_first: bool,
     keyset: bool,
 ) -> None:
-    """A page shares a batch only when its rows carry and count all the page asks for.
+    """Two pages of one window share a batch whose rows carry and count all both ask for.
 
     Rows fetched for less leave a count unanswered, which an empty page does not show, or
     load the missing column or page once per row. Strictness has nothing to report.
@@ -789,12 +1304,29 @@ def test_a_window_read_twice_answers_each_page_with_what_it_selects(
 
     assert result.data == expected.data
     loans = _table_selects(captured, "library_loan")
-    assert len(loans) == batches[back_first], loans
+    assert len(loans) == batches, loans
+
+
+@pytest.mark.django_db
+def test_a_page_only_the_way_back_over_a_hooked_patron_asks_for_is_one_batch() -> None:
+    """Arguments part two paths to a relation, not the only one, whose page the row then holds."""
+    _seed_patrons_with_cards()
+    query = f"{{ patrons {{ card {{ patron {{ loansConnection(first: 1) {{ {_LOAN_EDGES} }} }} }} }} }}"
+    expected = _exec(_returning_patrons_schema(strategy=None, hooked=True), query)
+    registry.clear()
+
+    planned = _returning_patrons_schema(hooked=True)
+    with CaptureQueriesContext(db_connection) as captured:
+        result = _exec(planned, query)
+
+    assert result.data == expected.data
+    loans = _table_selects(captured, "library_loan")
+    assert len(loans) == 1, loans
 
 
 @pytest.mark.django_db
 def test_an_absent_window_is_served_by_a_covering_window_under_another_alias() -> None:
-    """Behind a hooked patron the way back, which Django skips, reads the row's own page.
+    """Behind a hooked patron the way back reads the row's own page.
 
     Alias ``a`` fetched the same window with its columns and more observers, so the row
     holds all the way back asks for, and no patron is read again.
@@ -841,7 +1373,7 @@ async def test_a_row_reached_twice_serves_each_connection_its_own_page_async(
     expected = await _exec_async(unplanned, query)
     await sync_to_async(registry.clear)()
 
-    planned = await sync_to_async(_returning_patrons_schema)(hooked=hooked)
+    planned = await sync_to_async(_returning_patrons_schema)(hooked=hooked, strictness="off")
     result = await _exec_async(planned, query)
 
     assert (expected.errors, result.errors) == (None, None)
@@ -907,7 +1439,7 @@ def _reread_loans_schema(*, strategy: str | None, fetched: bool) -> DjangoSchema
 
     ``fetched`` gives the book type a ``get_queryset``, so a loan's book is planned as a
     ``Prefetch`` holding the pages below it, not as a JOIN beside them. The patron type's
-    own hook makes the way back over the card a ``Prefetch`` Django skips.
+    own hook leaves the page of the way back over the card to the row's own.
     """
 
     def get_queryset(
@@ -945,7 +1477,7 @@ def _reread_loans_schema(*, strategy: str | None, fetched: bool) -> DjangoSchema
 #: Fields that read a patron's loans from the relation itself, beside the planned list.
 _RELATION_READS = {
     "ordered-connection": f"loansConnection(orderBy: [{{ note: DESC }}]) {{ {_LOAN_PAGE} }}",
-    "skipped-window": f"card {{ patron {{ loansConnection(first: 2) {{ {_LOAN_PAGE} }} }} }}",
+    "window-on-the-way-back": f"card {{ patron {{ loansConnection(first: 2) {{ {_LOAN_PAGE} }} }} }}",
     "consumer-list": "newest { note }",
     "consumer-connection": f"own(first: 2) {{ {_LOAN_PAGE} }}",
     "own-pages-below": (
@@ -3312,7 +3844,7 @@ def test_strictness_silent_when_window_served(caplog: pytest.LogCaptureFixture) 
     """``"raise"`` + a WINDOW-PLANNED nested connection -> no raise, no warn.
 
     The fast path serves the rows under ``_dst_books_connection``, and the resolver
-    calls ``_check_n1`` only where it does not. Wire result correct.
+    reports only where it does not. Wire result correct.
     """
     _seed_window_books(["apple", "banana", "avocado"])
     caplog.set_level("WARNING", logger="django_strawberry_framework")
@@ -3339,11 +3871,9 @@ def test_strictness_silent_when_window_served(caplog: pytest.LogCaptureFixture) 
 def test_strictness_silent_when_off(caplog: pytest.LogCaptureFixture) -> None:
     """``"off"`` (optimizer installed) -> neither raise nor warn on a fallback.
 
-    ``strictness == "off"`` is the resolver's no-op: the extension arms that
-    value on the per-execution strictness ``ContextVar`` at ``on_execute``
-    entry, so ``types/resolvers.py::_check_n1`` reads ``"off"`` and its
-    prelude returns immediately - before any sentinel or
-    ``to_attr`` probe - even on the unplanned sidecar fallback.
+    The extension arms that value on the per-execution strictness ``ContextVar`` at
+    ``on_execute`` entry, so ``types/resolvers.py::RelationRead`` says nothing even of
+    the unplanned sidecar fallback.
     """
     _seed_library_books(["apple", "banana", "avocado"])
     caplog.set_level("WARNING", logger="django_strawberry_framework")
@@ -3366,13 +3896,13 @@ def test_strictness_silent_when_off(caplog: pytest.LogCaptureFixture) -> None:
 
 @pytest.mark.django_db
 def test_strictness_silent_no_optimizer(caplog: pytest.LogCaptureFixture) -> None:
-    """No optimizer installed -> strictness reads ``"off"`` -> ``_check_n1`` is a no-op.
+    """No optimizer installed -> strictness reads ``"off"`` -> nothing is reported.
 
     The root-shaped no-op: with no extension nothing arms the per-execution
     strictness ``ContextVar`` and nothing stashes ``DST_OPTIMIZER_STRICTNESS``,
-    so ``types/resolvers.py::_check_n1`` reads the stash's ``"off"`` default
-    and the prelude returns before any probe - the per-parent pipeline
-    runs byte-identically to a tree with no optimizer installed, no flag.
+    so ``types/resolvers.py::RelationRead`` reads the stash's ``"off"`` default
+    - the per-parent pipeline runs byte-identically to a tree with no optimizer
+    installed, no flag.
     """
     _seed_library_books(["apple", "banana", "avocado"])
     # No-optimizer variant: the plain list schema installs no extension at all,
@@ -3478,11 +4008,10 @@ def test_consumer_assigned_relation_subtree_n1_visible_under_strictness() -> Non
     """The N+1 under a consumer-owned relation FIRES under strictness ``"raise"``.
 
     The consumer-assigned relation (strawberry-django #697): the walker records
-    no ``planned_resolver_keys`` for the consumer-owned relation's walked
-    subtree, so the nested ``loans`` accesses on the consumer resolver's FRESH
-    instances do not short-circuit ``_check_n1``. With the selection left fully
-    unplanned, strictness sees the real per-book lazy loads - the consumer's
-    documented recourse is an explicit ``OptimizerHint`` (the sibling test).
+    nothing for the consumer-owned relation's walked subtree, so the nested
+    ``loans`` of the consumer resolver's FRESH instances load per book, which
+    strictness refuses - the consumer's documented recourse is an explicit
+    ``OptimizerHint`` (the sibling test).
     """
     branch = Branch.objects.create(name="central")
     shelf = Shelf.objects.create(code="A1", branch=branch)
@@ -3492,7 +4021,7 @@ def test_consumer_assigned_relation_subtree_n1_visible_under_strictness() -> Non
         Loan.objects.create(book=book, patron=patron, note=f"loan-{title}")
 
     schema = _shelves_with_consumer_books_schema(strictness="raise")
-    with CaptureQueriesContext(db_connection) as captured:
+    with completed_selects() as selects:
         result = _exec(
             schema,
             "{ objs { code books { title loans { note } } } }",
@@ -3510,9 +4039,8 @@ def test_consumer_assigned_relation_subtree_n1_visible_under_strictness() -> Non
     ]
     assert result.data is None
 
-    assert len(_table_selects(captured, "library_shelf")) == 1
-    assert len(_table_selects(captured, "library_book")) == 1
-    assert _table_selects(captured, "library_loan") == []
+    read = [re.findall(r'FROM "(library_\w+)"', sql) for sql in selects]
+    assert read == [["library_shelf"], ["library_book"]]
 
 
 @pytest.mark.django_db

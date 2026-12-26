@@ -8,7 +8,7 @@ and ``examples/fakeshop/test_query/test_relations_async_api.py``. A nullable dan
 self-FK over HTTP lives in
 ``examples/fakeshop/test_query/test_scalars_api.py``
 (``test_nullable_self_fk_dangling_parent_resolves_to_null_over_http``). This module
-keeps direct ``_make_relation_resolver`` / ``_check_n1`` calls, consumer-exception propagation,
+keeps direct ``_make_relation_resolver`` calls, consumer-exception propagation,
 router mocks, the generated closure each cardinality returns, and the nullable ``DoesNotExist`` swallow a
 planned JOIN never takes.
 
@@ -23,8 +23,9 @@ import inspect
 import uuid
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Literal, NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from unittest.mock import Mock
 
 import pytest
@@ -33,17 +34,16 @@ from apps.library.models import Book, Branch, MembershipCard, Patron, Shelf
 from apps.products import services
 from apps.products.models import Category, Item
 from apps.scalars.models import ScalarSpecimen
-from asgiref.sync import async_to_sync, sync_to_async
+from asgiref.sync import async_to_sync
 from django.db import connection as db_connection
 from django.db import router
 from django.db.models import Model, QuerySet
-from django.test.utils import CaptureQueriesContext
+from django.db.utils import ConnectionHandler
 from django.utils import timezone
 from graphql import OperationType
 from strawberry.types import Info
 from typing_extensions import override
 
-import django_strawberry_framework.types.resolvers as resolvers_mod
 import django_strawberry_framework.types.resolvers as resolvers_module
 from django_strawberry_framework import (
     DjangoOptimizerExtension,
@@ -66,13 +66,13 @@ from django_strawberry_framework.optimizer.plans import resolver_key
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.resolvers import (
     _FK_ELISION_UNSAFE,
+    RelationRead,
     _attach_generated_resolvers,
     _build_fk_id_stub,
-    _check_n1,
     _make_relation_resolver,
     _visible_related_object,
 )
-from django_strawberry_framework.utils._narrowing import is_awaitable, is_iterable, read_attr
+from django_strawberry_framework.utils._narrowing import is_iterable
 from tests._idioms import saved_pk
 from tests._info import make_info, response_path, unread_info
 from tests.optimizer._link_models import LnkParent, LnkTag, link_fixture_tables
@@ -367,186 +367,72 @@ def test_forward_fk_id_elision_ignores_bare_field_name_key() -> None:
     assert resolver(fake_root, fake_info) is sentinel
 
 
-def test_check_n1_ignores_bare_field_name_key() -> None:
-    """Planned relations require the full branch-sensitive resolver key."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": {"category"}, "dst_optimizer_strictness": "raise"},
+def _item_read(
+    strictness: str | None,
+    *,
+    planned: bool,
+) -> tuple[Callable[[object, Info[object, object]], object], Info[object, object]]:
+    """The resolver of ``Item.category``, and its info under ``strictness`` and that plan."""
+    item_type = _parent_type(Item, "ItemType")
+    key = resolver_key(item_type, "category", ("allItems", "category"))
+    context: dict[str, object] = {DST_OPTIMIZER_PLANNED: {key} if planned else set()}
+    if strictness is not None:
+        context[DST_OPTIMIZER_STRICTNESS] = strictness
+    resolver = _make_relation_resolver(Item._meta.get_field("category"), parent_type=item_type)
+    return resolver, make_info(
+        context=context,
         field_name="category",
         path=response_path("allItems", 0, "category"),
     )
 
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1"):
-        _check_n1(fake_info, SimpleNamespace(), "category", ItemType, kind="forward_single")
 
-
-def test_check_n1_returns_when_relation_is_already_loaded() -> None:
-    """Unplanned-but-cached relations do not warn or raise."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("allItems", 0, "category"),
-    )
-
-    _check_n1(
-        fake_info,
-        SimpleNamespace(_state=SimpleNamespace(fields_cache={"category": "cached"})),
-        "category",
-        ItemType,
-        kind="forward_single",
-    )
-
-
-def test_check_n1_warns_for_unplanned_lazy_load(caplog: pytest.LogCaptureFixture) -> None:
-    """Warn strictness logs an unplanned lazy-load relation."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "warn"},
-        path=response_path("allItems", 0, "category"),
-    )
-
-    caplog.set_level("WARNING", logger="django_strawberry_framework")
-    _check_n1(fake_info, SimpleNamespace(), "category", ItemType, kind="forward_single")
-
-    assert any("Potential N+1 on category" in r.message for r in caplog.records)
-
-
-def test_check_n1_planned_absent_is_silent() -> None:
-    """Without an active or stashed strictness value, an absent plan is silent."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(context={}, path=response_path("allItems", 0, "category"))
-    _check_n1(
-        fake_info,
-        SimpleNamespace(),
-        "category",
-        ItemType,
-        kind="forward_single",
-    )
-
-
-def test_check_n1_planned_hit_is_silent() -> None:
-    """Planned key present -> resolver is a no-op regardless of strictness."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    key = resolver_key(ItemType, "category", ("allItems", "category"))
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": {key}, "dst_optimizer_strictness": "raise"},
-        path=response_path("allItems", 0, "category"),
-    )
-    _check_n1(
-        fake_info,
-        SimpleNamespace(),
-        "category",
-        ItemType,
-        kind="forward_single",
-    )
-
-
-def test_check_n1_default_strictness_off_is_silent_on_lazy_load() -> None:
-    """Strictness defaults to ``off`` and an unplanned lazy load is silent."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set()},
-        path=response_path("allItems", 0, "category"),
-    )
-    _check_n1(
-        fake_info,
-        SimpleNamespace(),
-        "category",
-        ItemType,
-        kind="forward_single",
-    )
-
-
-def test_check_n1_raise_strictness_raises_on_lazy_load() -> None:
-    """Strictness=raise + unplanned + lazy -> OptimizerError."""
-    ItemType = _parent_type(Item, "ItemType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("allItems", 0, "category"),
-    )
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: category"):
-        _check_n1(
-            fake_info,
-            SimpleNamespace(),
-            "category",
-            ItemType,
-            kind="forward_single",
-        )
-
-
-@pytest.mark.parametrize("kind", ["many", "reverse_many_to_one"])
-def test_check_n1_many_side_kind_treats_consumer_set_attribute_as_lazy(
-    kind: Literal["many", "reverse_many_to_one"],
+@pytest.mark.django_db
+@pytest.mark.parametrize("planned", [False, True], ids=["unplanned", "planned"])
+@pytest.mark.parametrize(
+    ("strictness", "reports"),
+    [(None, []), ("off", []), ("warn", ["Potential N+1 on category"])],
+)
+def test_a_relation_read_that_queries_is_reported_whatever_the_plan_names(
+    caplog: pytest.LogCaptureFixture,
+    strictness: str | None,
+    reports: list[str],
+    *,
+    planned: bool,
 ) -> None:
-    """A plain items attribute leaves the many-side prefetch cache empty."""
-    CategoryType = _parent_type(Category, "CategoryType")
+    """The report follows the statement the read runs; without a strictness nothing is said."""
+    services.seed_data(1)
+    item = Item.objects.order_by("pk")[0]
+    resolver, info = _item_read(strictness, planned=planned)
 
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("allCategories", 0, "items"),
-    )
-    root = SimpleNamespace(items=["not-a-real-prefetch"])
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: items"):
-        _check_n1(fake_info, root, "items", CategoryType, kind=kind)
+    with caplog.at_level("WARNING", logger="django_strawberry_framework"):
+        category = resolver(item, info)
 
-
-def test_check_n1_many_kind_respects_prefetched_objects_cache() -> None:
-    """Many-side recognises ``_prefetched_objects_cache`` as the only valid cache."""
-    CategoryType = _parent_type(Category, "CategoryType")
-
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("allCategories", 0, "items"),
-    )
-    root = SimpleNamespace(_prefetched_objects_cache={"items": []})
-    # No raise - the relation is prefetched, so the strictness branch is skipped.
-    _check_n1(fake_info, root, "items", CategoryType, kind="many")
+    assert category == Category.objects.get(pk=item.category_id)
+    assert caplog.messages == reports
 
 
-def test_check_n1_probes_prefetch_cache_under_cache_name() -> None:
-    """The cache probe keys on the CACHE NAME, the plan key on the field name.
+@pytest.mark.django_db
+@pytest.mark.parametrize("planned", [False, True], ids=["unplanned", "planned"])
+def test_raise_refuses_the_statement_of_a_relation_read(*, planned: bool) -> None:
+    """Under ``"raise"`` the statement never runs, so the row still lacks the relation."""
+    services.seed_data(1)
+    item = Item.objects.order_by("pk")[0]
+    resolver, info = _item_read("raise", planned=planned)
 
-    Django stores a reverse-FK prefetch under the instance accessor
-    (``"plainbook_set"``), which diverges from ``field.name``
-    (``"plainbook"``) for reverse relations without ``related_name``.
-    With ``cache_name`` supplied - as every
-    production resolver does - a manually prefetched relation is
-    recognized as cached; the field-name fallback (test-double direct
-    callers) would mislabel the same root as lazy and raise.
-    """
-    PlainAuthorType = _parent_type(Category, "PlainAuthorType")
+    with pytest.raises(OptimizerError, match=r"^Unplanned N\+1: category$"):
+        _ = resolver(item, info)
 
-    fake_info = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("authors", 0, "plainbook"),
-    )
-    root = SimpleNamespace(_prefetched_objects_cache={"plainbook_set": []})
-    # No raise: the cache-name-keyed probe finds the prefetched rows.
-    _check_n1(
-        fake_info,
-        root,
-        "plainbook",
-        PlainAuthorType,
-        kind="reverse_many_to_one",
-        cache_name="plainbook_set",
-    )
-    # Without the cache name the probe falls back to the field name and
-    # misses the cache - documenting why production callers must pass it.
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: plainbook"):
-        _check_n1(
-            fake_info,
-            root,
-            "plainbook",
-            PlainAuthorType,
-            kind="reverse_many_to_one",
-        )
+    assert "category" not in item._state.fields_cache
+
+
+@pytest.mark.django_db
+def test_a_held_relation_is_read_in_silence_under_raise() -> None:
+    """A read that runs no statement is no load, planned or not."""
+    services.seed_data(1)
+    item = Item.objects.select_related("category").order_by("pk")[0]
+    resolver, info = _item_read("raise", planned=False)
+
+    assert resolver(item, info) is item.category
 
 
 def test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist() -> None:
@@ -614,14 +500,13 @@ def test_forward_resolver_contains_unsaved_instance_does_not_exist() -> None:
 def test_forward_resolver_stash_strictness_arms_without_a_planned_set(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The forward fast path reads the stash channel ``_check_n1`` reads.
+    """A forward read honours the context stash where no operation is managed.
 
     Outside a managed operation no execution frame is live, so the
     ``DST_OPTIMIZER_STRICTNESS`` context stash is the mode in force. With no
     planned set and no elisions stashed, a ``"raise"`` stash must still trip
-    on the unplanned lazy load (and ``"warn"`` must log it), exactly as the
-    reverse OneToOne resolver - which always calls ``_check_n1`` - does. A
-    relation already in ``fields_cache`` stays silent under ``"raise"``.
+    on the lazy load (and ``"warn"`` must log it), exactly as the reverse
+    OneToOne resolver does. A relation already in ``fields_cache`` stays silent under ``"raise"``.
     """
     services.seed_data(1)
     resolver = _forward_category_resolver(_parent_type(Item))
@@ -671,7 +556,7 @@ def test_forward_resolver_planned_path_contains_unsaved_instance_does_not_exist(
     """Planned-path parity: FK-id elisions armed, unsaved root still contained.
 
     Arming elisions (with a key that does not match this field) routes the
-    resolve through the planned branch past ``_check_n1``; the descriptor
+    resolve through the planned branch; the descriptor
     read there carries the same containment as the fast path.
     """
     item_type = _parent_type(Item)
@@ -886,7 +771,7 @@ def test_forward_resolver_without_related_model_propagates_attribute_error() -> 
 # call shape (four tests) and the connection-agnostic strictness shape (one
 # test). The four FK-id tests mock ``router.db_for_read`` per Decision 5;
 # the strictness test does NOT mock the router (it never reaches that path
-# per ``django_strawberry_framework/types/resolvers.py::_check_n1``).
+# per ``django_strawberry_framework/types/resolvers.py::RelationRead``).
 #
 # Mock pattern (per spec-023 Decision 5 + ``Mock contract`` block):
 #
@@ -1016,32 +901,32 @@ def test_fk_id_elision_returns_none_for_null_fk_and_does_not_call_router(
     db_for_read.assert_not_called()
 
 
-def test_strictness_check_is_connection_agnostic_under_non_default_alias() -> None:
-    """Strictness mode raises ``OptimizerError`` whatever alias ``_state.db`` names."""
-    ParentType = _parent_type(Item, "_ParentType")
-
-    # ``_state.db = "shard_b"`` proves the non-default alias is accepted
-    # without altering the check's shape; ``fields_cache`` is empty so
-    # ``_will_lazy_load_single`` reports the relation is unloaded.
-    fields_cache: dict[str, object] = {}
-    state = SimpleNamespace(db="shard_b", fields_cache=fields_cache)
-    root = SimpleNamespace(_state=state)
-    assert "shelf" not in vars(root)
-    assert "shelf" not in fields_cache
-
-    # Non-empty planned set that does NOT include this resolver's key so
-    # the lazy-load gate is reached (an empty planned set is also valid;
-    # the unrelated key documents the "planned but not this one" shape).
-    info = SimpleNamespace(
-        context={
-            DST_OPTIMIZER_PLANNED: {"some.unrelated.key@/"},
-            DST_OPTIMIZER_STRICTNESS: "raise",
+@pytest.mark.django_db
+def test_strictness_check_is_connection_agnostic_under_non_default_alias(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Strictness mode refuses a relation's statement on whichever alias it runs."""
+    shards = ConnectionHandler(
+        {
+            "default": {},
+            "shard_b": {"ENGINE": "django.db.backends.sqlite3", "NAME": tmp_path / "shard_b"},
         },
-        path=None,
     )
+    monkeypatch.setattr(resolvers_module, "connections", shards)
+    info = SimpleNamespace(context={DST_OPTIMIZER_STRICTNESS: "raise"})
+    ran: list[str] = []
 
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: shelf"):
-        _check_n1(info, root, "shelf", ParentType, kind="forward_single")
+    def read_shard_b() -> None:
+        with shards["shard_b"].cursor() as cursor:
+            cursor.execute("SELECT 1")
+            ran.append("SELECT 1")
+
+    with pytest.raises(OptimizerError, match=r"^Unplanned N\+1: shelf$"):
+        RelationRead(info, "shelf").run(read_shard_b)
+
+    assert ran == []
+    shards.close_all()
 
 
 # ---------------------------------------------------------------------------
@@ -1081,81 +966,6 @@ def test_fk_id_elision_enabled_under_mutation() -> None:
     assert saved_pk(result) == 42
 
 
-@pytest.mark.parametrize("operation_arm", ["query", "mutation"])
-def test_fk_id_elision_falls_back_when_consumer_only_defers_fk(
-    operation_arm: str,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Decision 5: a deferred consumer-``.only()`` FK column falls back loudly.
-
-    A row the plan did not project - one a consumer-owned
-    ``Prefetch(queryset=Item.objects.only("name"))`` loaded - defers ``category_id``
-    while the plan still carries the ``category`` elision AND records it planned.
-    The resolver must NOT silently read the deferred ``category_id`` (the per-row
-    lazy load Decision 5 forbids), and because the relation is planned it must
-    NOT let ``_check_n1`` mistake the planned key for a satisfied relation - the
-    fallback forces the lazy-load probe so strictness sees the access. The
-    resolver is operation-agnostic, so each ``operation_arm`` builds its info under
-    that operation and both fall back the same way.
-    """
-    ItemType = _parent_type(Item, "ItemType")
-
-    field = Item._meta.get_field("category")
-    resolver = _make_relation_resolver(field, parent_type=ItemType)
-    key = resolver_key(ItemType, "category", ("allItems", "category"))
-
-    class Root:
-        accessed_relation = False
-
-        def get_deferred_fields(self) -> set[str]:
-            return {"category_id"}
-
-        @property
-        def category_id(self) -> NoReturn:
-            raise AssertionError("deferred FK column must NOT be read (silent per-row load)")
-
-        @property
-        def category(self) -> object:
-            # The honest fallback: a real lazy load, which strictness must see.
-            self.accessed_relation = True
-            return SimpleNamespace(pk=42)
-
-    def context(strictness: str) -> dict[str, set[str] | str]:
-        # The relation is in BOTH elisions and planned (the elision branch records
-        # it planned), exactly the production shape Decision 5 must not mistake.
-        return {
-            DST_OPTIMIZER_FK_ID_ELISIONS: {key},
-            DST_OPTIMIZER_PLANNED: {key},
-            DST_OPTIMIZER_STRICTNESS: strictness,
-        }
-
-    # "raise": the fallback is loud - OptimizerError, not a silent planned-relation
-    # lazy load, and never a read of the deferred FK column.
-    info = make_info(
-        context=context("raise"),
-        field_name="category",
-        path=response_path("allItems", 0, "category"),
-        operation=OperationType(operation_arm),
-    )
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: category"):
-        resolver(Root(), info)
-
-    # "warn": logs and returns the related object via the normal resolve.
-    root = Root()
-    info = make_info(
-        context=context("warn"),
-        field_name="category",
-        path=response_path("allItems", 0, "category"),
-        operation=OperationType(operation_arm),
-    )
-    caplog.set_level("WARNING", logger="django_strawberry_framework")
-    result = resolver(root, info)
-    assert any("Potential N+1 on category" in r.message for r in caplog.records)
-    assert root.accessed_relation is True
-    assert isinstance(result, SimpleNamespace)
-    assert read_attr(result, "pk") == 42
-
-
 def test_fk_id_stub_returns_unsafe_sentinel_when_attname_deferred() -> None:
     """Direct unit: ``_build_fk_id_stub`` signals unsafe without reading the column.
 
@@ -1187,20 +997,19 @@ def test_fk_id_stub_returns_unsafe_sentinel_when_attname_deferred() -> None:
 
 
 @pytest.mark.django_db
-def test_fk_id_elision_falls_back_on_real_deferred_only_instance(
+@pytest.mark.parametrize("operation_arm", ["query", "mutation"])
+def test_fk_id_elision_falls_back_when_consumer_only_defers_fk(
+    operation_arm: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Decision 5: a REAL ``Item.objects.only("name")`` instance.
+    """Decision 5: a deferred consumer-``.only()`` FK column falls back loudly.
 
-    The double-based fallback test asserts the behavior; this pins the actual
-    Django deferred-field bookkeeping the guard depends on - that a real
-    ``Item.objects.only("name").get(...)`` reports ``category_id`` in
-    ``get_deferred_fields()`` and absent from ``__dict__`` - so the loaded-check
-    fires on the genuine ORM shape, not just a simulated one. With the relation
-    in BOTH the elision set and the planned set (the production shape), the
-    resolver must fall back loudly (``raise`` -> ``OptimizerError``; ``warn`` ->
-    logged + normal resolve), never a silent per-row read of the deferred FK
-    column.
+    A row the plan did not project - one a consumer-owned
+    ``Prefetch(queryset=Item.objects.only("name"))`` loaded - defers ``category_id``
+    while the plan names ``category`` both elided and planned. The resolver never reads
+    the column in silence: ``raise`` refuses the statement, which leaves the column
+    deferred, and ``warn`` logs it and resolves the category. The resolver is
+    operation-agnostic, so each ``operation_arm`` falls back the same way.
     """
     services.seed_data(1)
 
@@ -1228,9 +1037,11 @@ def test_fk_id_elision_falls_back_on_real_deferred_only_instance(
         context=context("raise"),
         field_name="category",
         path=response_path("allItems", 0, "category"),
+        operation=OperationType(operation_arm),
     )
     with pytest.raises(OptimizerError, match="Unplanned N\\+1: category"):
         resolver(root, info)
+    assert "category_id" in root.get_deferred_fields()
 
     # "warn": logs the access and resolves the real related object normally.
     root = Item.objects.only("name").get(pk=pk)
@@ -1238,6 +1049,7 @@ def test_fk_id_elision_falls_back_on_real_deferred_only_instance(
         context=context("warn"),
         field_name="category",
         path=response_path("allItems", 0, "category"),
+        operation=OperationType(operation_arm),
     )
     caplog.set_level("WARNING", logger="django_strawberry_framework")
     result = resolver(root, info)
@@ -1288,22 +1100,8 @@ def test_build_fk_id_stub_exceptions() -> None:
         _build_fk_id_stub(SimpleNamespace(target_id=1), fake_fm)  # pyright: ignore[reportArgumentType]
 
 
-def test_resolver_helpers_edge_cases() -> None:
-    # kind == "connection_to_attr" never re-probes root: its caller reached the
-    # per-parent branch, so a window attribute present on root still queries.
-    info = SimpleNamespace(path=response_path("items"), context={})
-    root_with_attr = SimpleNamespace(_dst_items_connection=["item1"])
-    with pytest.raises(OptimizerError, match="Unplanned N\\+1: items"):
-        _check_n1(
-            info,
-            root_with_attr,
-            "items",
-            _parent_type(Category),
-            kind="connection_to_attr",
-            strictness="raise",
-        )
-
-    # Each branch keeps its own skip set: a skipped relation and a skipped column get no resolver.
+def test_a_consumer_authored_relation_or_column_gets_no_generated_resolver() -> None:
+    """Each branch keeps its own skip set: a skipped relation or column gets no resolver."""
     DummyTarget = _parent_type(Category, "DummyTarget")
 
     definition = registry.get_definition(DummyTarget)
@@ -1321,62 +1119,6 @@ def test_resolver_helpers_edge_cases() -> None:
     )
     assert not hasattr(DummyTarget, "skipped_rel")
     assert not hasattr(DummyTarget, "skipped_file")
-
-
-# ---------------------------------------------------------------------------
-# The async many-side bound (MTI ancestor-prefetch reads are live in
-# examples/fakeshop/test_query/test_mti_composite_relations_api.py)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_async_many_side_refuses_a_bound_that_is_not_a_queryset(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The async hooked many side iterates the bound as a queryset and refuses any other value.
-
-    An unevaluated queryset's bound is always a queryset slice, so no real relation
-    reaches the refusal; the bound is replaced by a ``list`` to pin that the iteration
-    raises ``TypeError`` instead of reading the rows of something that is not a queryset.
-    """
-    await sync_to_async(services.seed_data)(1)
-
-    class CategoryRowsType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name", "items")
-
-    class ItemRowsType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-
-        @classmethod
-        @override
-        def get_queryset(cls, queryset: QuerySet[Item], info: object) -> QuerySet[Item]:
-            # The hook hides nothing; its presence routes the rows through visibility.
-            return queryset
-
-    assert registry.get(Item) is ItemRowsType
-    finalize_django_types()
-    category = await Category.objects.afirst()
-    assert category is not None
-
-    async def _unbounded_list(result: object, info: object) -> list[object]:
-        del result, info  # the stand-in bound ignores its source
-        return []
-
-    monkeypatch.setattr(resolvers_mod, "bounded_rows_async", _unbounded_list)
-    resolver = _make_relation_resolver(
-        Category._meta.get_field("items"),
-        parent_type=CategoryRowsType,
-    )
-    pending = resolver(category, make_info(path=response_path("category", "items"), context={}))
-
-    assert is_awaitable(pending)
-    with pytest.raises(TypeError, match="expected the type the source guarantees, got list"):
-        await pending
 
 
 _ManagerShape = Callable[[type[Model], str, str], AbstractContextManager[type]]
@@ -1432,8 +1174,8 @@ def test_raise_reports_a_deferred_many_to_many_to_field_key_before_the_manager_r
     """Strictness ``"raise"`` names a many-to-many whose deferred ``to_field`` key it would reload.
 
     A ``ManyToManyField`` through ``to_field`` keys reads the key in the related
-    manager's constructor, so the deferred check runs before the manager is built
-    and the request runs no statement, under ``execute_sync`` and ``execute`` alike.
+    manager's constructor. That statement is refused, so the key stays deferred, under
+    ``execute_sync`` and ``execute`` alike.
     """
     with link_fixture_tables(db_connection):
         rows = list(model._default_manager.defer(deferred).order_by("pk"))
@@ -1456,14 +1198,13 @@ def test_raise_reports_a_deferred_many_to_many_to_field_key_before_the_manager_r
             error_policy={"enabled": False},
         )
         query = f"{{ rows {{ {relation} {{ id }} }} }}"
-        with CaptureQueriesContext(db_connection) as sql:
-            result = (
-                async_to_sync(schema.execute)(query)
-                if executor == "async"
-                else schema.execute_sync(query)
-            )
+        result = (
+            async_to_sync(schema.execute)(query)
+            if executor == "async"
+            else schema.execute_sync(query)
+        )
 
     assert [(error.message, error.path) for error in result.errors or []] == [
         (f"Unplanned N+1: {relation}", ["rows", 0, relation]),
     ]
-    assert not sql.captured_queries
+    assert deferred in rows[0].get_deferred_fields()

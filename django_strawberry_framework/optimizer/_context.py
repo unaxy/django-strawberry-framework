@@ -74,6 +74,7 @@ if TYPE_CHECKING:
         type[DjangoType] | None,
         int,
         object,
+        bool,
     ]
     #: A converted-selection memo key: one field node's id, or a group's ids.
     ConvertedMemoKey: TypeAlias = int | tuple[int, ...]

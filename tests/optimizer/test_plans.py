@@ -284,7 +284,7 @@ class TestOptimizationPlanMerge:
             "finalized_planned_resolver_keys",
             "finalized_lookup_paths",
         }
-        construction = {"introduce_projection", "window_fetches"}
+        construction = {"introduce_projection", "rows_apart", "window_fetches"}
         assert {item.name for item in fields(OptimizationPlan)} == (
             full | metadata | derived | construction
         )

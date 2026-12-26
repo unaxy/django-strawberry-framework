@@ -103,6 +103,24 @@ def json_at(value: object, *path: str | int) -> object:
     return value
 
 
+def order_free(value: object) -> object:
+    """``value`` with every list sorted, for comparing payloads whose rows are unordered.
+
+    ``Genre`` and ``Book`` declare no ``Meta.ordering``, so a surface with no
+    ``orderBy`` serves its rows in whatever order the backend returns them: SQLite
+    happens to return primary-key order, Postgres a hash join's. The served SET is
+    the contract; a test whose surface is ordered asserts that order itself.
+    """
+    if is_json_object(value):
+        return {key: order_free(item) for key, item in value.items()}
+    if is_json_list(value):
+        return sorted(
+            (order_free(item) for item in value),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+    return value
+
+
 def json_object(value: object, *path: str | int) -> JSONObject:
     """Return the JSON object ``json_at(value, *path)`` reaches, failing on any other kind."""
     found = json_at(value, *path)
@@ -229,6 +247,24 @@ _STATEMENT_TABLE_TOKEN = re.compile(
 def captured_sql(captured: CaptureQueriesContext) -> list[str]:
     """Return the SQL of every statement a ``CaptureQueriesContext`` captured, in order."""
     return [entry["sql"] for entry in captured.captured_queries]
+
+
+@contextmanager
+def completed_selects() -> Generator[list[str]]:
+    """Record every SELECT the default connection completes inside the block.
+
+    A statement strictness refuses never runs, yet ``CaptureQueriesContext`` lists it.
+    """
+    statements: list[str] = []
+
+    def record(execute: Callable[..., object], sql: str, *args: object) -> object:
+        result = execute(sql, *args)
+        if sql.lstrip().upper().startswith("SELECT "):
+            statements.append(sql)
+        return result
+
+    with connection.execute_wrapper(record):
+        yield statements
 
 
 def statement_table(sql: str) -> str:

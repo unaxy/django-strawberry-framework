@@ -77,6 +77,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils._queryset_private import (
     clone_without_known_related_objects,
+    is_scoped_for,
     mark_scoped,
     unshared_lookups,
 )
@@ -124,6 +125,7 @@ from .hints import hint_is_skip
 from .nested_fetch import NestedConnectionStrategy, StrategySelection, resolve_strategy
 from .plans import (
     diff_plan_for_queryset,
+    lookups_fill_rows,
     runtime_path_from_info,
     seals_consumer_prefetch,
 )
@@ -1087,7 +1089,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         """
         if not info.field_nodes or queryset.query.combinator:
             return False
-        cache_key = self._build_cache_key(info, target_model, origin)
+        cache_key = self._build_cache_key(info, target_model, origin, queryset)
         reused = self._plan_cache.get(cache_key)
         exec_memo = execution_plan_memo()
         if reused is None and exec_memo is not None:
@@ -1139,8 +1141,8 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         or when the plan is empty. Django refuses ``only`` / ``select_related`` /
         ``prefetch_related`` on a combined queryset with ``NotSupportedError``, so
         a combined root runs unplanned and publishes no plan: a relation it
-        selects resolves per row and reaches ``_check_n1``, so
-        ``strictness="raise"`` raises ``OptimizerError`` for it.
+        selects resolves per row, so ``strictness="raise"`` raises
+        ``OptimizerError`` for it.
         """
         if not info.field_nodes:
             return queryset
@@ -1172,6 +1174,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             target_model,
             info,
             target_type,
+            queryset,
         )
         # Before the diffing, which can move an entry into a consumer ``Prefetch``.
         plan = replace(plan, prefetch_related=unshared_lookups(plan.prefetch_related))
@@ -1182,7 +1185,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # before ``_publish_plan_to_context``:
         # a published key reads as optimizer-scoped, so the resolver would skip
         # the target type's ``get_queryset`` on rows the consumer's own
-        # ``Prefetch`` loaded and ``_check_n1`` would stay silent for them.
+        # ``Prefetch`` loaded.
         # Reconciliation may return both inputs unchanged. An adjusted plan
         # is a finalized replacement, and an absorbed consumer prefetch can
         # also rewrite the queryset. The cached plan stays read-only.
@@ -1204,6 +1207,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         target_model: type[models.Model],
         info: "GraphQLResolveInfo[object]",
         origin: "type[DjangoType] | None",
+        queryset: "models.QuerySet[models.Model, object] | None" = None,
     ) -> "OptimizationPlan":
         """Return the cached plan for ``(info, target_model, origin)`` or build a new one.
 
@@ -1237,7 +1241,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         production; ``None`` is reserved for direct/test-only callers
         that deliberately build a plan without an origin.
         """
-        cache_key = self._build_cache_key(info, target_model, origin)
+        cache_key = self._build_cache_key(info, target_model, origin, queryset)
         cached_plan = self._plan_cache.get(cache_key)
         if cached_plan is not None:
             # ``move_to_end`` is the LRU promotion. Guard the rare race where a
@@ -1262,7 +1266,13 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # Both caches missed: resolve the selections now (calling the thunk if the
         # caller deferred conversion) and run the walker.
         resolved_selections = selections() if callable(selections) else selections
-        plan = plan_optimizations(resolved_selections, target_model, info=info, source_type=origin)
+        plan = plan_optimizations(
+            resolved_selections,
+            target_model,
+            info=info,
+            source_type=origin,
+            rows_apart=cache_key[-1],
+        )
         if plan.cacheable and len(self._plan_cache) >= _MAX_PLAN_CACHE_SIZE:
             # LRU eviction: drop the least-recently-used quarter at once to
             # amortise eviction cost across many subsequent inserts. Cache hits
@@ -1388,6 +1398,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         info: "GraphQLResolveInfo[object]",
         target_model: type[models.Model],
         origin: "type[DjangoType] | None" = None,
+        queryset: "models.QuerySet[models.Model, object] | None" = None,
     ) -> "PlanCacheKey":
         """Build the plan-cache key from resolver info, target model, and origin type.
 
@@ -1437,6 +1448,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            plans apart: a plan reads the schema's published names and type
            map as well as its caps. Two schemas with identical settings do not
            share a plan either; a second operation on the same schema does.
+        8. Whether each path to a row is planned by itself (``_plans_rows_apart``).
         """
         operation = info.operation
         fragments = info.fragments or {}
@@ -1499,6 +1511,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             origin,
             connection_cap,
             schema_token,
+            queryset is not None and _plans_rows_apart(origin, queryset),
         )
 
 
@@ -1517,6 +1530,22 @@ def _typed_response_path(info: "GraphQLResolveInfo[object]") -> tuple[tuple[str,
             segments.append((path.key, path.typename))
         path = path.prev
     return tuple(reversed(segments))
+
+
+def _plans_rows_apart(
+    target_type: "type[DjangoType] | None",
+    queryset: "models.QuerySet[models.Model, object]",
+) -> bool:
+    """Whether each path to a row of ``queryset`` is planned by itself.
+
+    So it is for rows their type's ``get_queryset`` has not met: a relation prefetched for
+    a longer way back would lead to such a row, which its own reload through a hook hides.
+    """
+    return lookups_fill_rows(queryset) or (
+        target_type is not None
+        and target_type.has_custom_get_queryset()
+        and not is_scoped_for(queryset, target_type)
+    )
 
 
 def apply_connection_optimization(

@@ -25,8 +25,8 @@ both are load-bearing:
   covering the intended line while still passing.
 * **No optimizer.** Each lazy-load schema below is built WITHOUT
   ``DjangoOptimizerExtension`` on purpose. An installed optimizer plans the
-  relation, the row arrives already fetched, ``_will_lazy_load_single`` is
-  False, and the async arms never execute.
+  relation, the row arrives already fetched, and the async arms never
+  execute.
 
 The prefetched cases invert both constraints on purpose. Their many-side rows
 arrive already in Django's prefetch cache - planned by the composed schema's
@@ -86,8 +86,7 @@ clone holding no related manager's parent: no loan reloads the ``lender_id`` a p
 type's ``get_queryset``, which hides it, never served from the cached branch.
 """
 
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 
 import pytest
 import strawberry
@@ -96,7 +95,6 @@ from apps.library import schema as library_schema
 from asgiref.sync import async_to_sync, sync_to_async
 from config import schema as config_schema
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection
 from django.db.models import Model, Prefetch, QuerySet
 from django.db.models.manager import BaseManager
 from django.utils.functional import SimpleLazyObject
@@ -105,6 +103,7 @@ from graphql_client import (
     RecordCompiledSql,
     SchemaMount,
     app_tables,
+    completed_selects,
     json_at,
     json_list,
     json_str,
@@ -558,21 +557,6 @@ async def test_async_withdrawn_badges_and_sponsors_are_absent_over_http(
     }
 
 
-@contextmanager
-def _completed_selects() -> Generator[list[str]]:
-    """Record every SELECT the default connection completes inside the block."""
-    statements: list[str] = []
-
-    def record(execute: Callable[..., object], sql: str, *args: object) -> object:
-        result = execute(sql, *args)
-        if sql.lstrip().upper().startswith("SELECT "):
-            statements.append(sql)
-        return result
-
-    with connection.execute_wrapper(record):
-        yield statements
-
-
 def _nullable_fk_venue_schema(*, mode: str, deferred: bool, served: str) -> DjangoSchema:
     """A ``rows`` root serving one venue with no lead ticket, its key loaded or ``deferred``.
 
@@ -649,7 +633,7 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
     schema = _nullable_fk_venue_schema(mode=mode, deferred=deferred, served=served)
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = _MOUNT.payload(schema, "{ rows { leadTicket { code } } }")
 
@@ -677,7 +661,7 @@ def test_strictness_raise_refuses_a_deferred_nullable_fk_before_its_read_over_ht
     schema = _nullable_fk_venue_schema(mode="raise", deferred=True, served=served)
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = _MOUNT.payload(schema, "{ rows { leadTicket { code } } }")
 
@@ -989,7 +973,7 @@ def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
     schema = _deferred_key_lending_schema(row, target, node=node)
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     selection = _relation_selection("loansLent", "title", node=node)
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
     assert payload.get("errors") is None, payload
@@ -1037,7 +1021,7 @@ def test_the_sync_executor_refuses_an_async_hook_after_a_deferred_to_field_key_r
     node = shape == "connection"
     schema = _deferred_key_lending_schema(row, "async-hook", node=node)
     selection = _relation_selection("loansLent", "title", node=node)
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = _MOUNT.payload(schema, f"{{ branches {{ {selection} }} }}")
 
     assert payload == {
@@ -1101,7 +1085,7 @@ def test_hooked_generic_relation_on_a_cold_content_type_cache_reads_over_http(
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     selection = _relation_selection("tags", "tag", node=node)
     ContentType.objects.clear_cache()
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
     assert payload.get("errors") is None, payload
@@ -1317,7 +1301,7 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = post(schema, "{ branches { loansLent { title } } }")
 
@@ -1364,7 +1348,7 @@ def test_strictness_raise_refuses_a_reverse_fk_read_that_would_query_over_http(
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = post(schema, "{ branches { loansLent { title } } }")
 
@@ -1470,7 +1454,7 @@ def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager
     selection = _relation_selection("loansLent", "title", node=True)
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
@@ -1515,7 +1499,7 @@ def test_strictness_raise_refuses_a_reverse_fk_connection_before_it_builds_the_m
     selection = _relation_selection("loansLent", "title", node=True)
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
-        _completed_selects() as sql,
+        completed_selects() as sql,
     ):
         payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
@@ -1740,7 +1724,7 @@ def test_consumer_resolver_returning_a_related_manager_over_a_deferred_key_reads
     )
     schema, prefix = _lending_schema(branch, route, lent, annotation)
     selection = "lent { edges { node { title } } }" if connection_field else "lent { title }"
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = _post(executor, schema, prefix, selection)
 
     assert payload.get("errors") is None, payload
@@ -1812,7 +1796,7 @@ def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
     )
     lent = DjangoConnectionField(loan_type, resolver=_loans_lent_resolver("def"))
     schema, prefix = _lending_schema(branch, "defer", lent, DjangoConnection[loan_type])
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = _post(
             executor,
             schema,
@@ -1935,7 +1919,7 @@ def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_ov
         error_policy={"enabled": False},
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = post(schema, document)
 
     assert payload == {"data": {"lent": answer}}
@@ -1979,7 +1963,7 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
         error_policy={"enabled": False},
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = post(schema, "{ lent { title lender { name } } }")
 
     assert payload == {"data": {"lent": [{"title": t, "lender": None} for t in _LENT_TITLES]}}
@@ -2139,7 +2123,7 @@ def test_get_queryset_returning_a_related_manager_over_a_deferred_key_reads_over
     )
     schema = DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
-    with _completed_selects() as sql:
+    with completed_selects() as sql:
         payload = post(schema, "{ lent { title } }")
 
     assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}

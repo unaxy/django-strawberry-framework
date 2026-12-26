@@ -148,6 +148,25 @@ CASES = [
         ),
         id="hint-read-as-another-type",
     ),
+    pytest.param(
+        Case(
+            "circulationDesk { shelf { books { title genres { name } } } }",
+            Genre,
+            1,
+            variant="way-back",
+        ),
+        id="way-back",
+    ),
+    pytest.param(
+        Case(
+            "circulationDesk { shelf { booksConnection(first: 2) "
+            "{ edges { node { title genres { name } } } } } }",
+            Genre,
+            1,
+            variant="way-back",
+        ),
+        id="window-on-the-way-back",
+    ),
 ]
 
 
@@ -160,8 +179,9 @@ def prefetch_schema(variant: str | None, strategy: str | None) -> strawberry.Sch
     that nests another on ``books``, whose type has a visibility hook, and leads back to the
     shelf as a second type, which reads the hint's rows without that hook. Under
     ``"consumer-prefetch"`` the resolver brings a new ``Prefetch`` of the desk with each
-    request, and the optimizer puts the plan's ``genres`` inside it. ``strategy=None`` leaves
-    the optimizer out.
+    request, and the optimizer puts the plan's ``genres`` inside it. Under ``"way-back"`` a
+    desk leads back to the shelf as the type its root lists, so what is selected there is
+    planned on the listed shelf. ``strategy=None`` leaves the optimizer out.
     """
     genres = Prefetch("genres", Genre.objects.all())
     leaf, hooked = variant == "hint", variant == "hooked-hint"
@@ -205,7 +225,9 @@ def prefetch_schema(variant: str | None, strategy: str | None) -> strawberry.Sch
         CirculationDesk,
         ("id", "shelf", "genres"),
         node=False,
-        namespace_extra={"__annotations__": {"shelf": open_shelf}},
+        namespace_extra=(
+            None if variant == "way-back" else {"__annotations__": {"shelf": open_shelf}}
+        ),
     )
     shelf_node = make_django_type(
         "ShelfNode",

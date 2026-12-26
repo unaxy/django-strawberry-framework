@@ -8,7 +8,7 @@ private fallback callbacks and original exception types that wire JSON cannot sh
 
 import copy
 import inspect
-from types import SimpleNamespace, new_class
+from types import new_class
 from typing import cast, get_args
 
 import pytest
@@ -63,7 +63,6 @@ from django_strawberry_framework.types.finalizer import (
     _synthesize_relation_connections,
 )
 from django_strawberry_framework.types.relay import apply_interfaces
-from django_strawberry_framework.types.resolvers import _check_n1
 from django_strawberry_framework.utils._narrowing import read_attr, require_class
 from django_strawberry_framework.utils.connections import (
     PaginationArgumentError,
@@ -72,7 +71,7 @@ from django_strawberry_framework.utils.connections import (
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._definition import make_definition
 from tests._idioms import as_django_type, json_at, json_list
-from tests._info import make_info, raw_info_of, response_path
+from tests._info import make_info, raw_info_of
 from tests._relation_connection_schemas import (
     _genres_filterable_book_schema,
     _genres_list_schema,
@@ -870,8 +869,7 @@ def _consume_a_window_planned_for_three(
             Book.objects.order_by("title").all,
             info,
             definition,
-            relation_field_name="books",
-            declaring_type=book_type,
+            "books",
         ),
         planned=make_window(limit=3),
     )
@@ -914,7 +912,7 @@ def test_fast_path_fallback_for_a_window_planned_under_other_bounds_is_refused_u
 
     The relation is planned (its key sits in the published planned keys), so the
     per-parent query of ``test_fast_path_refuses_a_window_planned_under_other_bounds``
-    reaches strictness only through the fallback's ``force_unplanned`` report.
+    is reported for the read it is, not for a key the plan lacks.
     """
     _seed_library_books(["a", "b", "c"])
 
@@ -931,12 +929,9 @@ def test_fast_path_fallback_for_a_window_planned_under_other_bounds_is_refused_u
 # =============================================================================
 # Strictness wiring for connection paths (spec-033 Decision 8).
 #
-# The synthesized relation-connection resolver consults the union-published
-# optimizer sentinels via the PARAMETERIZED ``types/resolvers.py::_check_n1``
-# (kind="connection_to_attr") before the per-parent fallback pipeline. An
-# unplanned, unserved nested-connection access fires the N+1 strictness check -
-# ``OptimizerError`` under ``"raise"``, a logged warning under ``"warn"`` -
-# through the SAME machinery list relations use. The messages, paths and
+# The synthesized relation-connection resolver reports its per-parent pipeline through
+# ``types/resolvers.py::RelationRead`` - ``OptimizerError`` under ``"raise"``, a logged
+# warning under ``"warn"`` - the SAME machinery list relations use. The messages, paths and
 # warnings are pinned over HTTP on strictness-armed holder mounts in
 # ``examples/fakeshop/test_query/test_relation_connections_api.py``; these rows
 # keep the exception classes and the private planned-key stash.
@@ -1016,66 +1011,6 @@ def test_strictness_warn_nested_fallback_keeps_the_list_siblings_key_in_the_plan
     planned = read_attr(request, "dst_optimizer_planned")
     assert isinstance(planned, frozenset)
     assert resolver_key(genre_type, "books", ("objs", "books")) in planned
-
-
-def test_strictness_silent_when_planned() -> None:
-    """``_check_n1`` is silent for a connection whose key is planned.
-
-    Only a refused handoff is reported all the same (``force_unplanned``).
-
-    The load-bearing resolver-key parity: the resolver-side ``_check_n1`` builds
-    ``resolver_key(declaring_type, relation_field_name, runtime_path)`` - the
-    IDENTICAL shape the walker emits for a nested connection
-    (``nested_planner.py::_resolver_identities_for #"resolver_key(type_cls, field_name"``,
-    called with the relation field name). When that exact key is in
-    ``DST_OPTIMIZER_PLANNED`` the check is silent whatever ``root`` holds (it probes
-    no instance for a connection). A divergent key
-    (generated ``books_connection`` name, or the target type) would miss the
-    planned set and spuriously fire - this asserts the match directly.
-    """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
-    # The walker keys a planned connection under (declaring type, RELATION FIELD
-    # NAME, runtime path) - matched here at resolve time off ``info.path``.
-    info = SimpleNamespace(
-        context={
-            "dst_optimizer_planned": {
-                resolver_key(GenreType, "books", ("objs", "booksConnection")),
-            },
-            "dst_optimizer_strictness": "raise",
-        },
-        path=response_path("objs", 0, "booksConnection"),
-    )
-    # No window served, yet planned -> silent. The call mirrors the
-    # connection.py consultation exactly.
-    _check_n1(
-        info,
-        SimpleNamespace(),
-        "books",
-        GenreType,
-        kind="connection_to_attr",
-        reason="not window-planned; resolving per-parent",
-    )
-
-    # Sanity counter-proof: the SAME shape with the key absent DOES fire, so the
-    # silence above is the planned-key match, not an inert no-op.
-    info_unplanned = SimpleNamespace(
-        context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
-        path=response_path("objs", 0, "booksConnection"),
-    )
-    with pytest.raises(OptimizerError, match=r"Unplanned N\+1: books \("):
-        _check_n1(
-            info_unplanned,
-            SimpleNamespace(),
-            "books",
-            GenreType,
-            kind="connection_to_attr",
-            reason="not window-planned; resolving per-parent",
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -1257,8 +1192,7 @@ async def test_consume_window_recovery_runs_the_async_pipeline_under_async_execu
             Book.objects.all,
             info,
             definition,
-            relation_field_name="books",
-            declaring_type=book_type,
+            "books",
         ),
         planned=_FIRST_TWO_WINDOW,
     )

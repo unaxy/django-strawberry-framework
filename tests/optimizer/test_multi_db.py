@@ -26,7 +26,7 @@ both reach the line.
 
 The five resolver-level tests (FK-id elision branches + strictness
 connection-agnostic shape) live in ``tests/types/test_resolvers.py``: both
-``_build_fk_id_stub`` and ``_check_n1`` live in
+``_build_fk_id_stub`` and ``RelationRead`` live in
 ``django_strawberry_framework/types/resolvers.py``, so the source-mirror
 partner is the resolver-tests module.
 

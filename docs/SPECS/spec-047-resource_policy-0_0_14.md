@@ -667,7 +667,7 @@ settings flag restoring the old default, relying on the row bound alone), are in
 One seam bounds every non-Relay list of rows, in two execution colors:
 `resource_policy.py::bounded_rows` on the sync paths and
 `resource_policy.py::bounded_rows_async` on the async ones. The generated many-side relation
-resolver calls that exported pair; the root [`DjangoListField`][glossary-djangolistfield]
+resolver calls the first, in a worker thread under async; the root [`DjangoListField`][glossary-djangolistfield]
 enters the same seam one level down, at the package-private windowed body the exported pair
 itself runs (below). So every spelling of "a list of rows with no cursor" carries the same
 ceiling and a future spelling has an obvious home.

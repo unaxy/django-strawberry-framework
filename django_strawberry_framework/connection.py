@@ -65,6 +65,7 @@ from typing import (
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import models
+from django.db.models.query import EmptyQuerySet
 from graphql import GraphQLError, GraphQLObjectType, get_named_type
 from strawberry import relay
 from strawberry.relay.types import NodeIterableType
@@ -117,7 +118,7 @@ from .optimizer.selections import (
 from .registry import register_subsystem_clear, registry
 from .resource_policy import check_deadline
 from .types.relay import published_node_type_name
-from .types.resolvers import _check_n1
+from .types.resolvers import RelationRead, relation_is_planned
 from .utils._narrowing import (
     is_awaitable,
     is_class,
@@ -278,67 +279,63 @@ def _relation_pipeline(
     read_source: Callable[[], object],
     info: Info[object, object],
     definition: DjangoTypeDefinition,
+    relation: RelationRead,
     *,
-    relation_field_name: str,
-    declaring_type: type[DjangoType],
-    reason: str,
-    force_unplanned: bool = False,
     filter_input: object = None,
     order_by_input: object = None,
 ) -> AwaitableOrValue[object]:
-    """Report a relation connection's per-parent read to strictness, then run its pipeline.
+    """Run a relation connection's per-parent pipeline, and report its read to strictness.
 
     Both per-parent entries of the synthesized relation connection run here: the
     resolver's own branch and the windowed fallback (``_build_windowed_fallback``).
-    The report goes first, through ``types/resolvers.py::_check_n1`` with
-    ``kind="connection_to_attr"``, which probes no instance (so no root is handed
-    in): under strictness ``"raise"`` the read is refused before anything queries.
-    ``read_source`` then builds the parent's related manager and its ``all()``
-    (``utils/querysets.py::related_manager_rows``), which can query, so under the
-    asynchronous executor it runs in one ``sync_to_async`` hop and the call returns
+    ``read_source`` builds the parent's related manager and its ``all()``
+    (``utils/querysets.py::related_manager_rows``), which can query, so under
+    the asynchronous executor it runs in one ``sync_to_async`` hop and the call returns
     the coroutine ``DjangoConnection.resolve_connection`` awaits, which then awaits
     ``_pipeline_async``. Under the synchronous executor it runs ``_pipeline_sync``.
+
+    The rows are read once ``resolve_connection`` has the page, so a read not reported yet is
+    reported here, before it: ``"raise"`` refuses the read. Rows known to be none (a ``NULL``
+    key, a hook's ``none()``) are never read.
     """
-    _check_n1(
-        info,
-        None,
-        relation_field_name,
-        declaring_type,
-        kind="connection_to_attr",
-        reason=reason,
-        force_unplanned=force_unplanned,
-    )
+
+    def reported(rows: object) -> object:
+        if not isinstance(rows, EmptyQuerySet):
+            relation.report()
+        return rows
+
     if async_execution():
 
         async def _resolve() -> object:
-            return await _pipeline_async(
+            rows = await _pipeline_async(
                 target_type,
-                await sync_to_async(read_source)(),
+                await sync_to_async(relation.run)(read_source),
                 info,
                 definition=definition,
                 filter_input=filter_input,
                 order_by_input=order_by_input,
             )
+            return reported(rows)
 
         return _resolve()
-    return _pipeline_sync(
-        target_type,
-        read_source(),
-        info,
-        definition=definition,
-        filter_input=filter_input,
-        order_by_input=order_by_input,
+    return reported(
+        _pipeline_sync(
+            target_type,
+            relation.run(read_source),
+            info,
+            definition=definition,
+            filter_input=filter_input,
+            order_by_input=order_by_input,
+        ),
     )
 
 
 def _build_windowed_fallback(
     target_type: type[DjangoType],
-    source_factory: Callable[[], object],
+    read_source: Callable[[], object],
     info: Info[object, object],
     definition: DjangoTypeDefinition,
-    *,
-    relation_field_name: str,
-    declaring_type: type[DjangoType],
+    field_name: str,
 ) -> Callable[[], object]:
     """Return a zero-arg callable re-running the per-parent pipeline.
 
@@ -346,26 +343,18 @@ def _build_windowed_fallback(
     the shipped per-parent queryset when a handed-off wrapper cannot be served
     safely, without the walker's slice helper or the live relation manager
     (which the resolver, not ``resolve_connection``, holds). Normal marker-only
-    empty pages do not call it. ``source_factory`` is the resolver's own zero-arg
-    reader of the relation's rows; it runs only when the fallback runs, so a
-    served window constructs no queryset. An active sidecar value or a required
-    own filter leaves the selection on the per-parent path, so this callback runs
-    ``_relation_pipeline`` with empty sidecars.
-
-    The relation is planned, so its resolver key sits in the published planned
-    keys, which would silence strictness: ``force_unplanned`` reports the failed
-    handoff all the same.
+    empty pages do not call it. ``read_source`` is the resolver's own reader of the
+    relation's rows; it runs only when the fallback runs, so a served window constructs
+    no queryset. An active sidecar value or a required own filter leaves the selection on
+    the per-parent path, so this callback runs ``_relation_pipeline`` with empty sidecars.
     """
     return functools.partial(
         _relation_pipeline,
         target_type,
-        source_factory,
+        read_source,
         info,
         definition,
-        relation_field_name=relation_field_name,
-        declaring_type=declaring_type,
-        reason="planned window unservable; resolving per-parent",
-        force_unplanned=True,
+        RelationRead(info, field_name, "planned window unservable; resolving per-parent"),
     )
 
 
@@ -2091,18 +2080,13 @@ def _build_relation_connection_resolver(
     (``_relation_pipeline``): under ``await execute`` it comes back as a coroutine
     ``DjangoConnection.resolve_connection`` awaits, which builds the related manager
     off the event loop before ``_pipeline_async`` runs. Strictness (spec-033
-    Decision 8): before building the related manager, the resolver consults the
-    union-published optimizer sentinels via the parameterized
-    ``types/resolvers.py::_check_n1`` (``kind="connection_to_attr"``) - an
-    unplanned, unserved nested-connection access fires ``OptimizerError`` under
-    ``"raise"`` / a logged warning under ``"warn"`` through the SAME machinery
-    list relations use, never a second checker. ``declaring_type`` is the
-    ``DjangoType`` whose ``Meta`` declared this relation; it is the
-    ``parent_type`` the walker keyed the planned connection under
-    (``resolver_key(type_cls, relation_field_name, runtime_path)``), so passing
-    it - paired with ``relation_field_name`` (NOT the generated connection name)
-    and the resolve-time runtime path - is what makes the resolver-side key
-    MATCH the walker's emission, the load-bearing parity for "planned -> silent".
+    Decision 8): the per-parent read is reported through the SAME ``RelationRead`` list
+    relations use, whether or not the plan names the relation: a page planned for a row
+    Django served from elsewhere reads per parent like an unplanned one. The one
+    exception is a relation planned without a window, whose malformed pagination arguments
+    the field answers with its own error. ``declaring_type`` is the ``DjangoType`` whose
+    ``Meta`` declared this relation, the ``parent_type`` the walker keyed the planned
+    connection under (``resolver_key(type_cls, relation_field_name, runtime_path)``).
 
     ``definition`` is the TARGET's definition, resolved once by the finalizer
     from the registry and handed in. The connection class the generated field
@@ -2156,31 +2140,33 @@ def _build_relation_connection_resolver(
                     read_source,
                     info,
                     definition,
-                    relation_field_name=relation_field_name,
-                    declaring_type=declaring_type,
+                    relation_field_name,
                 ),
                 planned=planned,
             )
-        # Strictness checks the union-published sentinels before running the
-        # per-parent pipeline (spec-033 Decision 8). Whether the fallback reads
-        # page rows or counts depends on the requested fields. An active sidecar
-        # and a required own filter each get a distinct fallback reason.
+        # Whether the per-parent pipeline reads page rows or counts depends on the
+        # requested fields; strictness hears why it runs (spec-033 Decision 8).
         if sidecar_input:
             reason = "not window-planned: selection carries filter/orderBy; resolving per-parent"
         elif steps:
             reason = (
                 "not window-planned: target filter set has a required filter; resolving per-parent"
             )
+        elif planned is not None:
+            reason = "planned window not loaded on this row; resolving per-parent"
         else:
             reason = "not window-planned; resolving per-parent"
+        relation = RelationRead(info, relation_field_name, reason)
+        if planned is None:
+            if relation_is_planned(info, declaring_type, relation_field_name):
+                relation.reported = True
+            relation.report()
         return _relation_pipeline(
             target_type,
             read_source,
             info,
             definition,
-            relation_field_name=relation_field_name,
-            declaring_type=declaring_type,
-            reason=reason,
+            relation,
             filter_input=filter_input,
             order_by_input=order_by_input,
         )

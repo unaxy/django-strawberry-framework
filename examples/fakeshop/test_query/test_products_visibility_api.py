@@ -48,6 +48,7 @@ from graphql_client import (
     SchemaMount,
     assert_graphql_success,
     captured_sql,
+    completed_selects,
     graphql_payload,
     json_at,
     json_list,
@@ -794,7 +795,7 @@ def test_strictness_raise_flags_a_relation_under_a_list_root_the_walker_cannot_p
     """
     services.seed_data(1)
 
-    with CaptureQueriesContext(connection) as captured:
+    with completed_selects() as selects:
         payload = _post_visibility_query(_list_root_items_schema("raise"), _LIST_ROOT_ITEMS_QUERY)
 
     assert payload["data"] is None, payload
@@ -802,7 +803,7 @@ def test_strictness_raise_flags_a_relation_under_a_list_root_the_walker_cannot_p
         (json_at(error, "message"), json_at(error, "path"))
         for error in json_list(payload, "errors")
     ] == [("Unplanned N+1: items", ["categories", 0, "items"])]
-    assert [q for q in captured.captured_queries if 'FROM "products_item"' in q["sql"]] == []
+    assert [sql for sql in selects if 'FROM "products_item"' in sql] == []
 
 
 @pytest.mark.django_db

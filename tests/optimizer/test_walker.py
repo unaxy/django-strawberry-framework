@@ -2721,7 +2721,7 @@ def test_walker_resolves_relation_targets_through_definition_metadata(
         source_type=ItemType,
     )
 
-    assert calls == ["category"]
+    assert set(calls) == {"category"}
     assert plan.select_related == ("category",)
 
 

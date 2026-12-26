@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -69,6 +69,7 @@ from .plans import (
     append_unique,
     append_unique_many,
     diff_plan_for_queryset,
+    lookups_fill_rows,
     record_path_resolver_keys,
     runtime_path_from_info,
 )
@@ -81,10 +82,12 @@ from .selections import (
     RUNTIME_PREFIXES_ATTR,
     ast_to_converted_selections,
     included_field_selections,
+    node_children_with_runtime_prefix,
     python_arguments,
     response_key,
     selection_python_name,
     sidecar_variable_text,
+    with_runtime_prefix,
 )
 
 if TYPE_CHECKING:
@@ -109,6 +112,7 @@ def plan_optimizations(
     info: GraphQLResolveInfo[object] | None = None,
     *,
     source_type: type[DjangoType] | None = None,
+    rows_apart: bool = False,
 ) -> OptimizationPlan:
     """Walk the selection tree and produce an ``OptimizationPlan``.
 
@@ -118,6 +122,7 @@ def plan_optimizations(
     ``optimizer_hints`` instead of ``registry.get(model)`` (which
     returns the primary). Each nested level is planned against the type its
     parent publishes the relation as (``nested_planner.py::_resolve_relation_target``).
+    ``rows_apart`` is the plan's own (``plans.py::OptimizationPlan``).
     """
     # The operation decides once, here, whether the plan may introduce a
     # projection: only a ``QUERY`` (or a walk with no resolve info) turns a
@@ -129,7 +134,7 @@ def plan_optimizations(
     # key that already names the operation), and every ``Prefetch`` child plan and
     # scalar-only connection window reads it from its parent plan.
     introduce = info is None or info.operation.operation is OperationType.QUERY
-    plan = OptimizationPlan(introduce_projection=introduce)
+    plan = OptimizationPlan(introduce_projection=introduce, rows_apart=rows_apart)
     _walk_selections(
         selected_fields,
         model,
@@ -377,6 +382,200 @@ def _relay_id_field(node_type: type[_RelayDjangoType]) -> ConcreteField | None:
     return None
 
 
+@dataclass(eq=False)
+class _Row:
+    """One of the rows that one-to-ones join, with all a query selects of it.
+
+    Django points the row a one-to-one loads back at the row it was reached from, so the
+    same one-to-one taken back (``back``) leads to that very row, ``source``. ``reads``
+    holds the selections of every path to the row, under their own runtime prefixes,
+    ``columns`` what they read of the row itself, and ``beyond`` the rows it leads to. A path
+    to a ``whole`` row names no column of it, so all are loaded. A row ``fetched`` by a
+    ``Prefetch`` has a ``base`` queryset; one a multi-table link leads to is ``linked``.
+
+    ``others`` holds the rows each other relation leads to, with the ``ways`` that select it,
+    each with what it asks for (``_asked``) if it passes arguments; ``behind`` tells that one
+    came back to a row, and ``trail`` holds the one-to-ones they took.
+
+    The first row tells whether any path comes back to a row (``taken_back``), whether the
+    paths are planned ``apart``, and whether they meet a hint's queryset (``hinted``) or a
+    ``SKIP`` (``skips``). ``hooks`` and ``hints`` name the one-to-ones beyond which a path
+    meets a type's ``get_queryset``, or a hint's queryset.
+    """
+
+    model: type[models.Model]
+    type_cls: type[DjangoType] | None
+    source: _Row | None = None
+    back: object = None
+    fetched: tuple[FieldMeta, DjangoTypeDefinition | None] | None = None
+    base: QuerySet[models.Model] | None = None
+    reads: list[SimpleNamespace] = field(default_factory=list)
+    columns: list[str] = field(default_factory=list)
+    beyond: dict[str, _Row] = field(default_factory=dict)
+    others: dict[str, _Row] = field(default_factory=dict)
+    trail: list[tuple[_Row, str]] = field(default_factory=list)
+    hooks: set[str] = field(default_factory=set)
+    hints: set[str] = field(default_factory=set)
+    ways: list[tuple[object, object]] = field(default_factory=list)
+    behind: bool = False
+    whole: bool = False
+    taken_back: bool = False
+    linked: bool = False
+    hinted: bool = False
+    skips: bool = False
+    apart: bool = False
+
+
+def _joined_rows(
+    first: _Row,
+    selections: Sequence[ConvertedSelection],
+    runtime_prefixes: tuple[tuple[str, ...], ...],
+    info: GraphQLResolveInfo[object] | None,
+) -> _Row | None:
+    """Return ``first``, the row a level selects, joined to those its one-to-ones lead to.
+
+    ``None`` where no one-to-one is taken back: each path then has rows of its own. A hint's
+    queryset picks no row behind a way back, nor one read again as a deferred column loads,
+    and a relation skipped behind one loads per row, as strictness reports.
+    """
+    _read_row(first, first, first.model, first.type_cls, selections, runtime_prefixes)
+    if not (first.taken_back or first.ways):
+        return None
+    rows = [first]
+    for row in rows:
+        rows.extend(beyond for beyond in row.beyond.values() if beyond is not row.source)
+        for name, level in row.others.items():
+            _ = _joined_rows(level, tuple(level.reads), runtime_prefixes, info)
+            (way, asked), *others = level.ways
+            if any(other != way for other, _ in others):
+                # One merged selection cannot ask for two pages, nor hold paths planned apart.
+                first.apart |= level.apart or any(wanted != asked for _, wanted in others)
+            first.apart |= level.behind and (level.hinted or level.skips)
+            first.hinted |= level.hinted
+            first.skips |= level.skips
+            for passed, hop_name in level.trail if level.hinted else ():
+                passed.hints.add(hop_name)
+            row.beyond[name] = level
+        if first.taken_back:
+            first.apart |= row.linked
+            if row.fetched is not None and not first.apart:
+                relation, target = row.fetched
+                row.base = _build_child_queryset(relation, info, target_definition=target)
+                first.apart = lookups_fill_rows(row.base)
+    first.apart |= any(key.name in row.hints for row in rows for key in row.model._meta.pk_fields)
+    return first
+
+
+def _read_row(
+    first: _Row,
+    row: _Row,
+    model: type[models.Model],
+    source_type: type[DjangoType] | None,
+    selections: Sequence[ConvertedSelection],
+    runtime_prefixes: tuple[tuple[str, ...], ...],
+    *,
+    behind: bool = False,
+    trail: tuple[tuple[_Row, str], ...] = (),
+) -> None:
+    """Collect what one path, which reads ``row`` as ``source_type``, selects of it and beyond.
+
+    ``behind`` says that the path came back to a row on its way here, by the one-to-ones of
+    its ``trail``.
+    """
+    type_cls, definition, field_map = _resolve_field_map(model, source_type=source_type)
+    connections: Mapping[str, str] = getattr(definition, "relation_connections", None) or {}
+    hints_map = {} if definition is None else definition.optimizer_hints
+    assigned = () if definition is None else definition.consumer_assigned_relation_fields
+    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
+    for passed, hop_name in trail if _target_has_custom_get_queryset(definition) else ():
+        passed.hooks.add(hop_name)
+    named = False
+    for sel in included_field_selections(selections):
+        prefixes = tuple(_selection_runtime_prefixes(sel) or runtime_prefixes)
+        row.reads.append(with_runtime_prefix(sel, prefixes))
+        python_name = selection_python_name(sel)
+        if python_name is None:
+            continue
+        name = connections.get(python_name, python_name)
+        django_field = field_map.get(name)
+        links = _selected_columns(python_name, django_field, relay_type)
+        row.columns.extend(links)
+        named |= bool(links)
+        if django_field is None or django_field.related_model is None:
+            continue
+        related = django_field.related_model
+        target = _resolve_relation_target(definition, name, django_field)
+        origin = None if target is None else target.origin
+        hint = hints_map.get(name)
+        fetched = (django_field, target) if _takes_prefetch(hint, target, django_field) else None
+        paths = tuple((*prefix, response_key(sel)) for prefix in prefixes)
+        if hint is None:
+            if name in assigned:
+                continue
+        else:
+            first.hinted |= hint.prefetch_obj is not None
+            for passed, hop_name in trail if hint.prefetch_obj is not None else ():
+                passed.hints.add(hop_name)
+            first.skips |= hint.skip
+            first.apart |= hint.skip or hint.prefetch_obj is not None or name in assigned
+        if not django_field.one_to_one:
+            level = row.others.setdefault(python_name, _Row(related, origin, fetched=fetched))
+            level.behind |= behind
+            level.trail.extend(trail)
+            level.ways.append((prefixes, python_arguments(sel) and _asked(sel)))
+            # Of a connection this is its ``edges``, no field of the rows: it plans its own page.
+            level.reads.extend(node_children_with_runtime_prefix(sel, runtime_prefixes=paths))
+        else:
+            hop = model._meta.get_field(name)
+            beyond = row.source if hop == row.back else row.beyond.get(name)
+            if beyond is None:
+                beyond = _Row(related, origin, row, read_attr(hop, "remote_field"), fetched)
+                beyond.linked = issubclass(related, model) != issubclass(model, related)
+            row.beyond[name] = beyond
+            returns = beyond is row.source
+            first.taken_back |= returns
+            first.apart |= beyond.type_cls is not origin
+            on = behind or returns
+            hops = (*trail, (row, name))
+            below = sel.selections
+            _read_row(first, beyond, related, origin, below, paths, behind=on, trail=hops)
+    row.whole |= not named
+
+
+def _selected_columns(
+    python_name: str,
+    django_field: FieldMeta | None,
+    relay_type: type[_RelayDjangoType] | None,
+) -> Sequence[str]:
+    """Return the columns of its own row a selected field reads (a relation's: its link)."""
+    if django_field is not None:
+        return django_field.source_link_attnames if django_field.is_relation else (python_name,)
+    if relay_type is None or python_name != _RELAY_ID_PYTHON_NAME:
+        return ()
+    column = _relay_id_field(relay_type)
+    return () if column is None else (column.attname,)
+
+
+def _asked(selection: FieldSelection) -> tuple[object, ...]:
+    """Return the arguments a field passes, with those passed anywhere beneath it."""
+    below = [_asked(sel) for sel in included_field_selections(selection.selections)]
+    return selection.name, python_arguments(selection), [ask for ask in below if ask[1] or ask[2]]
+
+
+def _takes_prefetch(
+    hint: OptimizerHint | None,
+    target_definition: DjangoTypeDefinition | None,
+    django_field: FieldMeta,
+) -> bool:
+    """Whether a relation is planned as a ``Prefetch`` of its own rather than joined."""
+    return (
+        (hint is not None and hint.force_prefetch)
+        or _target_has_custom_get_queryset(target_definition)
+        or django_field.is_many_side
+        or not django_field.joinable
+    )
+
+
 def _walk_selections(
     selections: Sequence[ConvertedSelection],
     model: type[models.Model],
@@ -387,6 +586,7 @@ def _walk_selections(
     runtime_prefixes: tuple[tuple[str, ...], ...],
     lookup_prefix: str = "",
     source_type: type[DjangoType] | None = None,
+    row: _Row | None = None,
 ) -> None:
     """Recursive workhorse: descend one normalized level of the selection tree.
 
@@ -408,6 +608,11 @@ def _walk_selections(
     below) pass the relation target the parent level resolved, so a relation an
     annotation override publishes as a secondary type plans that type's level.
 
+    ``row`` is the row this level selects when an enclosing level joined it to its own
+    (``_joined_rows``). The level is planned once for every path to the row, and a one-to-one
+    that leads back to a planned row plans nothing. Under ``plan.rows_apart`` it is planned
+    for its own path alone, and shares only the columns the others read of the row.
+
     Every writer records its columns whatever the operation; whether the plan
     may introduce a projection is ``plan.introduce_projection``, read where the
     plan is applied.
@@ -425,7 +630,13 @@ def _walk_selections(
     # fragments-only for unknown composite/union names; never accept the model
     # primary type merely because the Django model matches. The classifier must
     # not call into graphql-core schema introspection.
-    merged = _merge_aliased_selections(included_field_selections(selections))
+    around = plan.rows_apart
+    if row is None and any(meta.one_to_one for meta in field_map.values()):
+        row = _joined_rows(_Row(model, type_cls), selections, runtime_prefixes, info)
+    plan.rows_apart = around or (row is not None and row.apart)
+    merged = _merge_aliased_selections(
+        included_field_selections(selections) if row is None or plan.rows_apart else row.reads,
+    )
     relation_connections: Mapping[str, str] = (
         getattr(definition, "relation_connections", None) or {}
     )
@@ -512,12 +723,13 @@ def _walk_selections(
         ):
             continue
 
-        if (
-            (hint is not None and hint.force_prefetch)
-            or _target_has_custom_get_queryset(target_definition)
-            or django_field.is_many_side
-            or not django_field.joinable
-        ):
+        beyond = None if row is None else row.beyond.get(django_name)
+        if row and beyond and beyond is row.source and not plan.rows_apart:
+            # The way back: ``row.source`` is planned with what is selected here. Its mark
+            # (``utils/_queryset_private.py::mark_scoped``) serves it as a hooked type.
+            _record_relation_carriers(plan, django_field, prefix)
+            append_unique_many(plan.planned_resolver_keys, resolver_identities)
+        elif _takes_prefetch(hint, target_definition, django_field):
             _plan_prefetch_relation(
                 sel,
                 django_field,
@@ -529,6 +741,7 @@ def _walk_selections(
                 resolver_identities,
                 lookup_prefix=lookup_prefix,
                 model=model,
+                row=beyond,
             )
         else:
             _plan_select_relation(
@@ -543,7 +756,22 @@ def _walk_selections(
                 resolver_identities,
                 consumer_assigned=consumer_assigned,
                 lookup_prefix=lookup_prefix,
+                row=beyond,
             )
+    if row is not None:
+        # Loading a deferred column, Django drops the row a primary key leads to, and the one
+        # read in its place is picked anew: such a row stays as its path selects it. So does one
+        # a multi-table child is joined from, since the child takes its columns, if the plan came
+        # with ``rows_apart``: its rows may be ones no hook let through.
+        dropped = {key.name for key in model._meta.pk_fields}
+        if around:
+            children = (name for name, beyond in row.beyond.items() if beyond.linked)
+            dropped.update(name for name in children if f"{prefix}{name}" in plan.select_related)
+        if model is row.model and dropped.isdisjoint(row.hooks | row.hints):
+            every = [column.attname for column in model._meta.concrete_fields]
+            columns = every if row.whole else row.columns
+            append_unique_many(plan.only_fields, [f"{prefix}{name}" for name in columns])
+    plan.rows_apart = around
 
 
 def _plan_select_relation(
@@ -559,6 +787,7 @@ def _plan_select_relation(
     *,
     consumer_assigned: bool,
     lookup_prefix: str,
+    row: _Row | None = None,
 ) -> None:
     """Plan a same-query single-valued relation traversal.
 
@@ -601,6 +830,7 @@ def _plan_select_relation(
             runtime_prefixes=runtime_paths,
             lookup_prefix=f"{lookup_prefix}{instance_accessor(django_field)}__",
             source_type=None if target_definition is None else target_definition.origin,
+            row=row,
         )
         # A reverse one-to-one JOIN (an MTI parent link included) has no column
         # on this row, so a selection that reads no column of the related row
@@ -630,6 +860,7 @@ def _plan_prefetch_relation(
     *,
     lookup_prefix: str,
     model: type[models.Model],
+    row: _Row | None = None,
 ) -> None:
     """Plan a queryset-boundary relation traversal with optional child optimization.
 
@@ -681,9 +912,12 @@ def _plan_prefetch_relation(
             django_field,
             info,
             target_definition=target_definition,
-        ),
+        )
+        if row is None or row.base is None
+        else row.base,
         target_definition=target_definition,
         lookup_path=lookup_path if relation_field.one_to_one else None,
+        row=row,
     )
     nested_keys = tuple(k for k in plan.planned_resolver_keys if k not in prior_planned)
     record_path_resolver_keys(
@@ -765,6 +999,7 @@ def _build_prefetch_child_queryset_from_base(
     base_queryset: QuerySet[models.Model],
     target_definition: DjangoTypeDefinition | None,
     lookup_path: str | None = None,
+    row: _Row | None = None,
 ) -> QuerySet[models.Model]:
     """Apply the child optimization plan to an already-built base queryset.
 
@@ -782,6 +1017,7 @@ def _build_prefetch_child_queryset_from_base(
     child_plan = OptimizationPlan(
         introduce_projection=parent_plan.introduce_projection,
         window_fetches=parent_plan.window_fetches,
+        rows_apart=parent_plan.rows_apart or lookups_fill_rows(base_queryset),
     )
     _walk_selections(
         sel.selections,
@@ -791,6 +1027,7 @@ def _build_prefetch_child_queryset_from_base(
         info=info,
         runtime_prefixes=runtime_paths,
         source_type=None if target_definition is None else target_definition.origin,
+        row=row,
     )
     _ensure_connector_only_fields(child_plan, relation_field, base_queryset=base_queryset)
     # The base is a consumer queryset too (the target type's hook, its default
@@ -1145,12 +1382,46 @@ def field_node_is_key_only(
     its own field nodes would elide, by the rule the plan elided on
     (``_selects_only_target_key``). A relation in a validated document always
     carries a selection set; a resolver called directly, with none, keeps the stub.
+    So does a node whose every selection a directive leaves out: it reads nothing of
+    the row, while another path that shares its plan (``_joined_rows``) reads the key.
     """
     if info is None or all(node.selection_set is None for node in info.field_nodes):
         return True
     relation = ast_to_converted_selections(info, info.field_nodes)
-    children = [child for node in relation for child in node.selections]
-    return _selects_only_target_key(children, django_field)
+    children = included_field_selections([child for node in relation for child in node.selections])
+    return not children or _selects_only_target_key(children, django_field)
+
+
+def field_node_reads_deferred_column(
+    info: GraphQLResolveInfo[object] | None,
+    row: models.Model,
+    target: DjangoTypeDefinition | None,
+) -> bool:
+    """Return whether the relation ``info`` resolves selects a column ``row`` has deferred.
+
+    Each one loads for ``row`` alone as its field resolves. ``target`` is the type the
+    relation is published as: a field whose resolver the consumer assigned reads what it
+    likes, and a relation below answers for its own read.
+    """
+    deferred = row.get_deferred_fields()
+    if info is None or not deferred:
+        return False
+    type_cls, definition, field_map = _resolve_field_map(
+        type(row),
+        source_type=None if target is None else target.origin,
+    )
+    relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
+    assigned = () if definition is None else definition.consumer_assigned_scalar_fields
+    relation = ast_to_converted_selections(info, info.field_nodes)
+    children = included_field_selections([child for node in relation for child in node.selections])
+    for sel in children:
+        name = selection_python_name(sel)
+        django_field = None if name is None else field_map.get(name)
+        if name is None or name in assigned or (django_field and django_field.is_relation):
+            continue
+        if not deferred.isdisjoint(_selected_columns(name, django_field, relay_type)):
+            return True
+    return False
 
 
 def _has_custom_id_resolver(

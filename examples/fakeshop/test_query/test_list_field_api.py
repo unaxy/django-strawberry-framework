@@ -4079,9 +4079,7 @@ def test_cascaded_item_list_stays_silent_under_strictness_raise() -> None:
     This holder keeps the same cascading types and a queryset-backed list field.
     The captured statement count is the claim: the cascade plans the FK into the
     root fetch, so each of the two tables is read exactly once no matter how many
-    rows come back. Strictness alone cannot carry it: a planned FK never
-    reaches the refusal, because of the short-circuit in
-    ``django_strawberry_framework/types/resolvers.py::_check_n1``.
+    rows come back.
     """
     seed_data(1)
 
@@ -4122,13 +4120,12 @@ def test_consumer_prefetched_many_side_stays_silent_under_strictness_raise() -> 
     """A consumer-prefetched M2M (both sides) and reverse FK are recognized as loaded.
 
     The holders return LISTS, so the optimizer plans no relation and
-    ``strictness="raise"`` reaches the cache probe in
-    ``django_strawberry_framework/types/resolvers.py::_check_n1``. Django keys the
+    ``strictness="raise"`` has to find each cache where Django keeps it. Django keys the
     reverse side of ``VenueSponsor.venues`` (declared without ``related_name``)
     under the query name ``venuesponsor``, not the ``venuesponsor_set`` accessor,
-    so a probe on the accessor reports the prefetched rows as an unplanned N+1.
+    so a look under the accessor reports the prefetched rows as an unplanned N+1.
     The reverse FK ``RepairTicket.venue``, also without ``related_name``, is keyed
-    the other way, under its ``repairticket_set`` accessor, so a probe on the
+    the other way, under its ``repairticket_set`` accessor, so a look under the
     query name ``repairticket`` reports its rows. Every target (``VenueType``,
     ``VenueSponsorType``, ``RepairTicketType``) declares ``get_queryset``, so each
     unplanned cache is re-read through the visibility boundary per row:

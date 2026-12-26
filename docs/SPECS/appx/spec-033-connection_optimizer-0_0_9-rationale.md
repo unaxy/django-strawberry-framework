@@ -130,7 +130,7 @@ Spec: [Decision 8 — Strictness-mode wiring for connection paths][spec-033-d8].
 ### Justification
 
 - **The synthesized connection resolver is the only place the access happens**, so without this wiring a per-parent nested-connection access goes unflagged while the same query shaped as a list relation fails under `"raise"`.
-- **The three conditions reproduce list-relation semantics**: planned is silent, window-served is silent (no query happens), unplanned-and-will-query is flagged. Unlike for a list relation, `_check_n1` probes no instance cache for a connection: its caller has already decided that the window is not served, so a loaded NULL key whose manager would read nothing is still reported.
+- **The conditions reproduce list-relation semantics**: window-served is silent (no query happens), a per-parent read is flagged, planned or not. An unplanned connection is flagged before its manager is built, so a loaded NULL key whose manager would read nothing is still reported; a planned one is not, until its rows are known.
 - **Strictness is read from the per-execution `ContextVar` first.** The `DST_OPTIMIZER_STRICTNESS` stash is written only when a plan publishes, so an operation whose root the walker cannot plan never writes it; reading only the stash would leave a configured guard silently disarmed. "Planned" likewise accepts the stash or the per-execution scoped-relations set that every execution publishes.
 - **The key uses the relation field name and the declaring type.** The resolve-time `resolver_key(declaring_type, relation_field_name, runtime_path)` must match the walker's emission, and the message names the `books` relation a consumer can act on, byte-uniform with the list-relation message. The finalizer passes the iterated type, not the model's primary, because the walker plans a secondary type's connection under that type ([Decision 3](#decision-3--walker-recognition-is-definition-metadata-driven-not-name-pattern-guessing)).
 - **Union publication preserves the parent's sentinels.** Nested fallback pipelines are real optimizer runs; overwriting `DST_OPTIMIZER_PLANNED` or `DST_OPTIMIZER_FK_ID_ELISIONS` would break the parent's strictness and FK-id elision after the nested connection returns, which matters most under `"warn"`, where execution continues.
@@ -139,7 +139,7 @@ Spec: [Decision 8 — Strictness-mode wiring for connection paths][spec-033-d8].
 ### Alternatives considered (and rejected)
 
 - **Strictness in `_pipeline_sync` for every connection, root included.** Rejected: the root check could never fire, so it would be dead code with per-request cost.
-- **A separate `connection.py`-local checker.** Rejected: two implementations of one contract drift; `types/resolvers.py::_check_n1` already carries the probe, flag, and raise shape, and the parameterization is mechanical.
+- **A separate `connection.py`-local checker.** Rejected: two implementations of one contract drift; `types/resolvers.py::RelationRead` already carries the report and raise shape.
 
 ## Decision 9 — The `edges { node }` selection helpers consolidate into one module both consumers import
 

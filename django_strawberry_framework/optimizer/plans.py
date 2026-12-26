@@ -52,7 +52,18 @@ from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
 from django.core.exceptions import EmptyResultSet, FieldDoesNotExist, FieldError
-from django.db.models import Count, F, OrderBy, Prefetch, Q, QuerySet, Value, Window, sql
+from django.db.models import (
+    Count,
+    F,
+    ManyToOneRel,
+    OrderBy,
+    Prefetch,
+    Q,
+    QuerySet,
+    Value,
+    Window,
+    sql,
+)
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression, RowRange
 from django.db.models.functions import Random, RowNumber
@@ -101,7 +112,8 @@ from .field_meta import FieldMeta
 from .predicates import visible_value_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Set as AbstractSet
     from typing import TypeAlias
 
     from django.db import models
@@ -435,6 +447,10 @@ class OptimizationPlan:
     consumer's ``.only()`` / ``.defer()`` to the columns the selection reads, so
     a hook, manager or resolver projection never leaves a selected column to
     lazy-load per row, whatever the operation.
+    """
+    rows_apart: bool = False
+    """Whether each path to a row is planned by itself (``walker.py::_joined_rows``), as
+    where a queryset's lookups or rows forbid one plan for all of them.
     """
     cacheable: bool = True
     """Whether this plan can be reused from the extension's plan cache.
@@ -1899,6 +1915,12 @@ def diff_plan_for_queryset(
             dropped_keys.update(k for k in new_prefetch_path_keys.get(path, ()) if k not in own)
             new_prefetch_path_keys[path] = own
 
+    only_fields = [name for name in plan.only_fields if not name.startswith(released_prefixes)]
+    # A row neither side projects loads whole already.
+    if only_fields or _consumer_projection(queryset) is not None:
+        given_up = dropped_prefetch_paths | sealed_paths
+        columns = _columns_read_on_the_way_back(plan, queryset.model, given_up)
+        only_fields = list(dict.fromkeys((*only_fields, *columns)))
     if (
         len(new_select) == len(plan.select_related)
         and len(new_prefetch) == len(plan.prefetch_related)
@@ -1911,13 +1933,60 @@ def diff_plan_for_queryset(
             plan,
             select_related=new_select,
             prefetch_related=new_prefetch,
-            only_fields=[f for f in plan.only_fields if not f.startswith(released_prefixes)],
+            only_fields=only_fields,
             fk_id_elisions=[k for k in plan.fk_id_elisions if k not in dropped_keys],
             planned_resolver_keys=[k for k in plan.planned_resolver_keys if k not in dropped_keys],
             prefetch_path_resolver_keys=new_prefetch_path_keys,
         ).finalize(),
         new_queryset,
     )
+
+
+def _columns_read_on_the_way_back(
+    plan: OptimizationPlan,
+    model: type[models.Model],
+    given_up: AbstractSet[str],
+) -> Iterator[str]:
+    """Yield the columns a parent row is read for through the rows a consumer's lookup loads.
+
+    A planned child queryset of a reverse foreign key reads the key back to the parent on a
+    row of its own. The consumer's rows, which replace it on a ``given_up`` path, carry none,
+    and Django points their key at the very parent they were loaded for, so that row loads
+    what the planned child read there.
+    """
+
+    def read(child: QuerySet[models.Model, object], key: ManyToOneRel) -> Iterator[str]:
+        back, again = key.remote_field.name, instance_accessor(key)
+        parents = [(child, f"{back}{LOOKUP_SEP}")]
+        if back not in _flatten_select_related(child.query.select_related):
+            parents = [
+                (lookup.queryset, "")
+                for lookup in queryset_prefetch_lookups(child)
+                if not isinstance(lookup, str)
+                and lookup.queryset is not None
+                and _lookup_path(lookup) == back
+            ]
+        for rows, below in parents:
+            names, whole = rows.query.deferred_loading
+            named = [name.removeprefix(below) for name in sorted(names) if name.startswith(below)]
+            if whole or not named:
+                named = [column.attname for column in key.model._meta.concrete_fields]
+            yield from (name for name in named if LOOKUP_SEP not in name)
+            for lookup in queryset_prefetch_lookups(rows):
+                if not isinstance(lookup, str) and _lookup_path(lookup) == f"{below}{again}":
+                    yield from () if lookup.queryset is None else read(lookup.queryset, key)
+
+    for entry in plan.prefetch_related:
+        path = _lookup_path(entry)
+        if isinstance(entry, str) or entry.queryset is None or path not in given_up:
+            continue
+        hops = relation_path_fields(model, path, source="accessor")
+        if hops and isinstance(hops[-1], ManyToOneRel):
+            parent = _query_spelled(model, path).rpartition(LOOKUP_SEP)[0]
+            prefix = f"{parent}{LOOKUP_SEP}" if parent else ""
+            # A joined parent no column is named of loads whole already.
+            if not parent or any(name.startswith(prefix) for name in plan.only_fields):
+                yield from (f"{prefix}{column}" for column in read(entry.queryset, hops[-1]))
 
 
 def seals_consumer_prefetch(
@@ -2271,6 +2340,22 @@ def _sealed_consumer_prefetch(
     ):
         return None
     return Prefetch(path, queryset=seal.seal(seed, info))
+
+
+def lookups_fill_rows(queryset: QuerySet[models.Model, object]) -> bool:
+    """Whether a lookup of ``queryset`` decides what a row a one-to-one leads back to holds.
+
+    A ``Prefetch`` may narrow the rows of its relation or name an attribute for them, and
+    a lookup over a one-to-one may come back to the row it started from. Any other string
+    loads what the plan would.
+    """
+    for entry in queryset_prefetch_lookups(queryset):
+        if not isinstance(entry, str):
+            return True
+        hops = relation_path_fields(queryset.model, entry, source="accessor")
+        if not hops or any(relation_bool(hop, "one_to_one") for hop in hops):
+            return True
+    return False
 
 
 def _prefetch_lookup_paths(entries: Iterable[PrefetchLookup], prefix: str = "") -> set[str]:

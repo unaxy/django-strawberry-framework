@@ -41,8 +41,12 @@ from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection, transaction
 from django.db.models import (
+    CASCADE,
+    CompositePrimaryKey,
+    IntegerField,
     Manager,
     Model,
+    OneToOneField,
     Prefetch,
     QuerySet,
     TextChoices,
@@ -81,6 +85,7 @@ from graphql_client import (
     async_schema_view,
     batched_pk_lookup,
     captured_sql,
+    completed_selects,
     drain_sse_stream,
     is_json_list,
     is_json_object,
@@ -91,6 +96,7 @@ from graphql_client import (
     json_optional_str,
     json_str,
     middleware_without_debug_toolbar,
+    order_free,
     post_lock_reread_shapes,
     post_lock_rereads,
     response_json,
@@ -157,7 +163,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
-from tests._idioms import STR_ENUM, RenameRelayId, UpperCaseNames
+from tests._idioms import FETCH_MODES, STR_ENUM, RenameRelayId, UpperCaseNames, model_tables
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -24091,21 +24097,20 @@ def _post_hooked_holder_payload(
 ) -> tuple[JSONObject, list[str]]:
     """``_post_hooked_holder`` for a row whose subject is the error: no error assertion.
 
-    The error policy passes messages through, so a strictness refusal reads as itself.
+    The error policy passes messages through, so a strictness refusal reads as itself,
+    and the SQL is the statements that ran.
     """
     registry.clear()
     try:
         schema = build()
         with (
             override_settings(**_ERROR_POLICY_PASS_THROUGH),
-            CaptureQueriesContext(
-                connection,
-            ) as captured,
+            completed_selects() as selects,
         ):
             response = _post_holder(schema, document)
     finally:
         registry.clear()
-    return response_json(response), [entry["sql"] for entry in captured.captured_queries]
+    return response_json(response), selects
 
 
 @pytest.mark.django_db
@@ -24490,6 +24495,7 @@ def _owned_prefetch_schema(
     editions: Callable[[QuerySet[models.Edition]], QuerySet[models.Edition]] | None = None,
     patron_hints: Mapping[str, OptimizerHint] | None = None,
     card_hints: Mapping[str, OptimizerHint] | None = None,
+    profile_hints: Mapping[str, OptimizerHint] | None = None,
     loan_hints: Mapping[str, OptimizerHint] | None = None,
     book_hints: Mapping[str, OptimizerHint] | None = None,
     roots: Mapping[str, Callable[[], QuerySet[Model]]] | None = None,
@@ -24503,11 +24509,12 @@ def _owned_prefetch_schema(
     hooked target (a relation onto it is a ``Prefetch`` through the hook) and, at
     a root list or a planned prefetch child, the hook shapes the queryset the
     optimizer receives, so a ``Prefetch`` it adds is the consumer's own.
-    ``patron_hints``, ``card_hints``, ``loan_hints`` and ``book_hints`` are those types'
-    ``Meta.optimizer_hints`` when passed. ``roots`` are the querysets the resolvers of
+    ``patron_hints``, ``card_hints``, ``profile_hints``, ``loan_hints`` and ``book_hints`` are
+    those types' ``Meta.optimizer_hints`` when passed. ``roots`` are the querysets the resolvers of
     the ``patrons``, ``loans`` and ``books`` root lists return; a root list without one
     returns every row by primary key.
-    ``shout`` reads an annotation a consumer queryset may carry. ``optimizer=False``
+    ``shout`` reads an annotation a consumer queryset may carry, and ``contact`` a column
+    no selection names. ``optimizer=False``
     builds the same schema with no optimizer: the reference every answer below is
     held to.
     """
@@ -24533,12 +24540,18 @@ def _owned_prefetch_schema(
         def shout(self) -> str | None:
             return _shout(self)
 
+        @strawberry.field
+        def contact(self) -> str:
+            assert isinstance(self, models.Patron)
+            return self.email
+
         class Meta:
             model = models.Patron
             fields = (
                 "id",
                 "name",
                 "card",
+                "profile",
                 "loans",
             )
             name = "OwnedPatronType"
@@ -24564,6 +24577,16 @@ def _owned_prefetch_schema(
             name = "OwnedCardType"
             if card_hints is not None:
                 optimizer_hints = card_hints
+
+    class OwnedProfileType(DjangoType):
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code", "patron")
+            name = "OwnedProfileType"
+            if profile_hints is not None:
+                optimizer_hints = profile_hints
+
+    assert registry.get(models.PatronProfile) is OwnedProfileType
 
     class OwnedLoanType(DjangoType):
         if loans is not None:
@@ -24722,6 +24745,10 @@ def _owned_prefetch_schema(
         all_cards: list[OwnedCardType] = DjangoListField(
             OwnedCardType,
             resolver=_in_key_order(models.MembershipCard),
+        )
+        all_profiles: list[OwnedProfileType] = DjangoListField(
+            OwnedProfileType,
+            resolver=_in_key_order(models.PatronProfile),
         )
         all_loans: list[OwnedLoanType] = DjangoListField(
             OwnedLoanType,
@@ -27225,7 +27252,12 @@ def test_library_loan_hooks_own_patrons_leave_the_root_patrons_batch_trusted() -
     assert _table_reads(sql, "library_membershipcard") == 2, sql
 
 
-def _beneath_a_fill_schema(shape: str, *, optimizer: bool) -> strawberry.Schema:
+def _beneath_a_fill_schema(
+    shape: str,
+    *,
+    optimizer: bool,
+    strictness: str = "raise",
+) -> strawberry.Schema:
     """Books below loans that a consumer lookup fills, or that it fills on other patrons.
 
     ``filled``: a way back fills the root patrons' loans. ``beside``: the way back carries a
@@ -27249,7 +27281,7 @@ def _beneath_a_fill_schema(shape: str, *, optimizer: bool) -> strawberry.Schema:
         loans=None if shape == "plain" else _without_hidden("note"),
         books=_without_hidden("title"),
         optimizer=optimizer,
-        strictness="raise",
+        strictness=strictness,
     )
 
 
@@ -27268,6 +27300,7 @@ def _seed_beneath_a_fill(shape: str) -> None:
         "shape",
         "document",
         "reads",
+        "named",
         "path",
     ),
     [
@@ -27275,6 +27308,7 @@ def _seed_beneath_a_fill(shape: str) -> None:
             "filled",
             "{ allPatrons { name loans { note book { title } } } }",
             {"library_loan": 3, "library_book": 4},
+            2,
             [
                 "allPatrons",
                 1,
@@ -27287,6 +27321,7 @@ def _seed_beneath_a_fill(shape: str) -> None:
             "beside",
             "{ allPatrons { name loans { note book { title } } } }",
             {"library_loan": 1, "library_book": 1},
+            0,
             [
                 "allPatrons",
                 1,
@@ -27299,6 +27334,7 @@ def _seed_beneath_a_fill(shape: str) -> None:
             "plain",
             "{ allCards { patron { loans { note book { title } } } } }",
             {"library_loan": 1, "library_book": 4},
+            2,
             [
                 "allCards",
                 1,
@@ -27315,15 +27351,21 @@ def test_library_books_beneath_loans_a_lookup_loads_meet_the_book_hook(
     shape: str,
     document: str,
     reads: dict[str, int],
+    named: int,
     path: list[str | int],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A book loaded one at a time beneath the consumer's loans is read through its hook.
 
-    Where the plan loaded the loans and their books, both keep their one batch.
+    Where the plan loaded the loans and their books, both keep their one batch; strictness
+    names each book it did not load.
     """
     _seed_beneath_a_fill(shape)
 
-    payload, sql = _post_owned(document, lambda: _beneath_a_fill_schema(shape, optimizer=True))
+    payload, sql = _post_owned(
+        document,
+        lambda: _beneath_a_fill_schema(shape, optimizer=True, strictness="warn"),
+    )
     reference, _reference_sql = _post_owned(
         document,
         lambda: _beneath_a_fill_schema(shape, optimizer=False),
@@ -27332,14 +27374,15 @@ def test_library_books_beneath_loans_a_lookup_loads_meet_the_book_hook(
     assert payload == reference, (payload, reference)
     assert _refusals(payload) == [_refusal_at(*path)]
     assert table_reads(sql, *reads) == reads, sql
+    assert caplog.messages.count("Potential N+1 on book") == named, caplog.messages
 
 
 @pytest.mark.django_db
 def test_library_hook_with_its_own_prefetch_runs_once_over_the_rows_it_scoped() -> None:
     """The loan hook's ``Prefetch`` onto ``book`` is not laid twice over one loan queryset.
 
-    The patron hook's ``loans`` fill the patrons Django then replaces by the root cards' own,
-    whose loans the plan loads.
+    The loans a card's patron selects are planned on that patron, in place of the ``loans``
+    its hook prefetches.
     """
     _seed_filled_first()
     document = (
@@ -27362,7 +27405,7 @@ def test_library_hook_with_its_own_prefetch_runs_once_over_the_rows_it_scoped() 
 
     assert payload == reference, (payload, reference)
     assert payload.get("errors") is None, payload
-    assert _table_reads(sql, "library_loan") == 2, sql
+    assert _table_reads(sql, "library_loan") == 1, sql
 
 
 @pytest.mark.django_db
@@ -28118,7 +28161,12 @@ def test_library_consumer_fill_of_a_target_with_its_own_row_iterable_meets_its_h
     assert _table_reads(sql, "library_book") == 2, sql
 
 
-def _profile_schema(*, hidden: str, optimizer: bool) -> strawberry.Schema:
+def _profile_schema(
+    *,
+    hidden: str,
+    optimizer: bool,
+    strictness: str = "raise",
+) -> strawberry.Schema:
     """Patrons, profiles and cards, each behind a hook; the card hook leaves out ``hidden``."""
 
     class ProfilePatronType(DjangoType):
@@ -28189,6 +28237,1160 @@ def _profile_schema(*, hidden: str, optimizer: bool) -> strawberry.Schema:
         )
 
     finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness=strictness)
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "root",
+        "primed",
+        "patron_reads",
+        "cards_named",
+    ),
+    [
+        pytest.param("allPatrons", "", 1, 0, id="hooked-lazy"),
+        pytest.param("allPatrons", "primed", 1, 0, id="hooked-prefetched-by-a-field"),
+        pytest.param("listedPatrons", "", 2, 2, id="listed-lazy"),
+        pytest.param("listedPatrons", "primed", 2, 0, id="listed-prefetched-by-a-field"),
+    ],
+)
+def test_library_way_back_reads_a_relation_of_the_row_through_its_hook(
+    root: str,
+    primed: str,
+    patron_reads: int,
+    cards_named: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``profile { patron }`` is the root patron, whose card the way back alone selects.
+
+    The rows of a root list that ran the hook hold the cards the plan loads. The rows of a
+    hand-written root are served without a read too, and their cards, loaded one at a time or
+    by the consumer's own ``prefetch_related_objects``, meet the card hook. Strictness names
+    the cards loaded one at a time.
+    """
+    _seed_filled_first()
+    for patron in models.Patron.objects.all():
+        _ = models.PatronProfile.objects.create(patron=patron)
+    document = (
+        f"{{ {root} {{ name profile {{ patron {{ name {primed} card {{ barcode }} }} }} }} }}"
+    )
+
+    payload, sql = _post_owned(
+        document,
+        lambda: _profile_schema(hidden="hidden", optimizer=True, strictness="warn"),
+    )
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _profile_schema(hidden="hidden", optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert '"barcode": "c0"' in json.dumps(payload), payload
+    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
+    assert _table_reads(sql, "library_patron") == patron_reads, sql
+    assert caplog.messages.count("Potential N+1 on card") == cards_named, caplog.messages
+
+
+class _Returning(NamedTuple):
+    """A selection of a row by way of its own one-to-one, and the statements it takes.
+
+    ``hooks`` names the types whose hook leaves out the ``hidden`` row.
+    """
+
+    document: str
+    reads: dict[str, int]
+    hooks: frozenset[str] = frozenset()
+    patron_hints: Mapping[str, OptimizerHint] | None = None
+    card_hints: Mapping[str, OptimizerHint] | None = None
+    profile_hints: Mapping[str, OptimizerHint] | None = None
+    book_hints: Mapping[str, OptimizerHint] | None = None
+
+
+_COLUMNS_BACK = "{ allPatrons { id card { patron { name } } } }"
+_LISTS_BACK = "{ allPatrons { loans { id } card { patron { loans { note book { title } } } } } }"
+
+#: ``card { patron }`` below a patron is that patron: each column it selects is read off
+#: the statement that loads the patron, and each relation is loaded once for both paths.
+_RETURNING = {
+    "column": _Returning(_COLUMNS_BACK, {"library_patron": 1, "library_membershipcard": 0}),
+    "column-behind-a-hooked-card": _Returning(
+        _COLUMNS_BACK,
+        {"library_patron": 1, "library_membershipcard": 1},
+        frozenset({"cards"}),
+    ),
+    "column-of-a-hooked-patron": _Returning(
+        _COLUMNS_BACK,
+        {"library_patron": 1, "library_membershipcard": 0},
+        frozenset({"patrons"}),
+    ),
+    "column-behind-two-hooks": _Returning(
+        _COLUMNS_BACK,
+        {"library_patron": 1, "library_membershipcard": 1},
+        frozenset({"patrons", "cards"}),
+    ),
+    "column-beside-a-joined-card-alone": _Returning(
+        "{ allPatrons { card { patron { name } } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "column-behind-a-hinted-prefetch-of-a-row-loaded-whole": _Returning(
+        "{ allPatrons { contact card { patron { name } } } }",
+        {"library_patron": 1, "library_membershipcard": 1},
+        patron_hints={"card": OptimizerHint.prefetch_related()},
+    ),
+    "column-behind-a-row-loaded-whole": _Returning(
+        "{ allPatrons { contact card { patron { name } } } }",
+        {"library_patron": 1, "library_membershipcard": 1},
+        frozenset({"cards"}),
+    ),
+    "column-behind-a-joined-row-loaded-whole": _Returning(
+        "{ allLoans { patron { contact card { patron { name } } } } }",
+        {"library_loan": 1, "library_patron": 0, "library_membershipcard": 1},
+        frozenset({"cards"}),
+    ),
+    "unknown-columns-on-the-way-back": _Returning(
+        "{ allPatrons { name card { patron { contact } } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "column-from-the-card": _Returning(
+        "{ allCards { id patron { id card { barcode } } } }",
+        {"library_membershipcard": 1, "library_patron": 0},
+    ),
+    "column-from-the-card-behind-a-hook": _Returning(
+        "{ allCards { id patron { id card { barcode } } } }",
+        {"library_membershipcard": 1, "library_patron": 1},
+        frozenset({"patrons"}),
+    ),
+    "column-twice-back": _Returning(
+        "{ allPatrons { id card { patron { id card { patron { name card { barcode } } } } } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "column-below-a-foreign-key": _Returning(
+        "{ allLoans { id patron { id card { patron { name } } } } }",
+        {"library_loan": 1, "library_patron": 0, "library_membershipcard": 0},
+    ),
+    "column-below-a-list": _Returning(
+        "{ allBooks { loans { id patron { id card { patron { name } } } } } }",
+        {"library_book": 1, "library_loan": 1, "library_patron": 0},
+    ),
+    "column-under-aliases-and-fragments": _Returning(
+        "{ allPatrons { id a: card { patron { ... on OwnedPatronType { name } } } "
+        "b: card { ... @include(if: true) { patron { again: name } } barcode } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "column-behind-a-hinted-prefetch": _Returning(
+        _COLUMNS_BACK,
+        {"library_patron": 1, "library_membershipcard": 1},
+        patron_hints={
+            "card": OptimizerHint.prefetch(
+                Prefetch("card", queryset=models.MembershipCard.objects.all()),
+            ),
+        },
+    ),
+    "column-over-a-skipped-hint": _Returning(
+        _COLUMNS_BACK,
+        {"library_patron": 1, "library_membershipcard": 0},
+        card_hints={"patron": OptimizerHint.SKIP},
+    ),
+    "column-back-over-two-one-to-ones": _Returning(
+        "{ allCards { id patron { profile { patron { card { barcode } } } } } }",
+        {"library_membershipcard": 1, "library_patron": 0, "library_patronprofile": 0},
+    ),
+    "unknown-columns-over-a-skipped-hint-of-a-row-loaded-whole": _Returning(
+        "{ allLoans { note patron { card { patron { name } } profile { patron { contact } } } } }",
+        {"library_loan": 1, "library_patron": 0, "library_membershipcard": 1},
+        frozenset({"cards"}),
+        profile_hints={"patron": OptimizerHint.SKIP},
+    ),
+    # The hint has each path planned by itself; Django reads one list of loans on both.
+    "columns-of-a-list-and-its-books-over-a-skipped-hint": _Returning(
+        "{ allPatrons { loans { book { shelf { id } } } "
+        "card { patron { loans { note book { title } } } } } }",
+        {"library_patron": 1, "library_loan": 1, "library_book": 0},
+        card_hints={"patron": OptimizerHint.SKIP},
+    ),
+    "column-of-a-key-over-a-hinted-prefetch-of-the-row": _Returning(
+        "{ allPatrons { id profile { patron { id profile { postalCode } } } } }",
+        {"library_patron": 1, "library_patronprofile": 0},
+        profile_hints={
+            "patron": OptimizerHint.prefetch(
+                Prefetch("patron", queryset=models.Patron.objects.all()),
+            ),
+        },
+    ),
+    "one-to-one-beside-a-hint-below-another-path": _Returning(
+        "{ allPatrons { loans { book { genres { name } } } card { patron { profile { postalCode } } } } }",
+        {"library_patron": 1, "library_patronprofile": 0, "library_loan": 1},
+        frozenset({"patrons"}),
+        book_hints={
+            "genres": OptimizerHint.prefetch(
+                Prefetch("genres", queryset=models.Genre.objects.all()),
+            ),
+        },
+    ),
+    "list": _Returning(
+        "{ allPatrons { id card { patron { loans { note } } } } }",
+        {"library_patron": 1, "library_loan": 1},
+    ),
+    "list-on-both-paths": _Returning(
+        _LISTS_BACK,
+        {"library_patron": 1, "library_loan": 1, "library_book": 0},
+    ),
+    "list-on-both-paths-behind-hooks": _Returning(
+        _LISTS_BACK,
+        {
+            "library_patron": 1,
+            "library_loan": 1,
+            "library_book": 0,
+            "library_membershipcard": 1,
+        },
+        frozenset({"cards", "loans"}),
+    ),
+    "key-beside-a-node-that-selects-nothing": _Returning(
+        "{ allPatrons { loans { book { id @skip(if: true) } } "
+        "card { patron { loans { book { id } } } } } }",
+        {"library_patron": 1, "library_loan": 1, "library_book": 0},
+    ),
+    "hooked-relation-on-both-paths": _Returning(
+        "{ allBooks { shelf { id } loans { patron { card { id patron { card { barcode } } } } } } }",
+        {"library_book": 1, "library_loan": 1, "library_membershipcard": 1},
+        frozenset({"cards"}),
+    ),
+}
+
+#: Selections that take no way back, or read nothing of the row there but its key.
+_NOT_RETURNING = {
+    "key": _Returning(
+        "{ allPatrons { name card { patron { id } } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "typename": _Returning(
+        "{ allPatrons { name card { patron { __typename } } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "one-to-one": _Returning(
+        "{ allPatrons { name card { barcode } } }",
+        {"library_patron": 1, "library_membershipcard": 0},
+    ),
+    "foreign-key": _Returning(
+        "{ allPatrons { name loans { note patron { name } } } }",
+        {"library_patron": 1, "library_loan": 1},
+    ),
+}
+
+_returning_rows = pytest.mark.parametrize(
+    "case",
+    [pytest.param(case, id=name) for name, case in (_RETURNING | _NOT_RETURNING).items()],
+)
+
+
+def _returning_schema(case: _Returning, *, optimizer: bool = True) -> strawberry.Schema:
+    """The schema of ``case``, under which an unplanned load raises."""
+    return _owned_prefetch_schema(
+        patrons=_without_hidden("name") if "patrons" in case.hooks else None,
+        cards=_without_hidden("barcode") if "cards" in case.hooks else None,
+        loans=_without_hidden("note") if "loans" in case.hooks else None,
+        patron_hints=case.patron_hints,
+        card_hints=case.card_hints,
+        profile_hints=case.profile_hints,
+        book_hints=case.book_hints,
+        optimizer=optimizer,
+        strictness="raise",
+    )
+
+
+def _seed_returning() -> None:
+    """``_seed_back_to_parent``, a third carded patron and one without a card."""
+    _seed_back_to_parent()
+    book = models.Book.objects.get(title="b0")
+    for name in ("Cy", "Dee"):
+        patron = models.Patron.objects.create(name=name)
+        _ = models.Loan.objects.create(book=book, patron=patron, note=f"n-{name}")
+        if name == "Cy":
+            _ = models.MembershipCard.objects.create(patron=patron, barcode="c2")
+    for patron in models.Patron.objects.all():
+        _ = models.PatronProfile.objects.create(patron=patron, postal_code=f"z-{patron.name}")
+
+
+@pytest.mark.django_db
+@_returning_rows
+def test_library_row_reached_over_its_own_one_to_one_is_read_with_the_row(
+    case: _Returning,
+) -> None:
+    """What a way back selects of a row is loaded with it, and a hidden row stays hidden."""
+    _seed_returning()
+
+    payload, sql = _post_owned(case.document, lambda: _returning_schema(case))
+    reference, _reference_sql = _post_owned(
+        case.document,
+        lambda: _returning_schema(case, optimizer=False),
+    )
+
+    assert order_free(payload) == order_free(reference), (payload, reference)
+    assert payload.get("errors") is None, payload
+    answer = json.dumps(payload)
+    assert not [name for name in case.hooks - {"patrons"} if _HIDDEN_ROW[name] in answer], payload
+    assert table_reads(sql, *case.reads) == case.reads, sql
+
+
+@pytest.mark.django_db
+def test_library_way_back_to_a_hooked_patron_reads_the_row_on_a_cached_plan() -> None:
+    """The patron hook runs for each request, and its mark, not the plan, serves the way back."""
+    _seed_returning()
+    registry.clear()
+
+    class MarkedPatronType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Patron],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Patron]:
+            return queryset.exclude(name="Bob").order_by("pk")
+
+        class Meta:
+            model = models.Patron
+            fields = ("id", "name", "card")
+
+    class MarkedCardType(DjangoType):
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+
+    assert registry.get(models.MembershipCard) is MarkedCardType
+
+    @strawberry.type
+    class Query:
+        all_patrons: list[MarkedPatronType] = DjangoListField(MarkedPatronType)
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+    with CaptureQueriesContext(connection) as planned:
+        first = response_json(_post_holder(schema, _COLUMNS_BACK))
+    with CaptureQueriesContext(connection) as cached:
+        second = response_json(_post_holder(schema, _COLUMNS_BACK))
+
+    assert optimizer.cache_info() == (1, 1, 1)
+    assert first == second
+    names = [
+        json_at(row, "card", "patron", "name")
+        for row in json_list(second, "data", "allPatrons")
+        if json_at(row, "card") is not None
+    ]
+    assert names == ["Ada", "Cy"]
+    statements = [
+        [entry["sql"] for entry in run if "library_" in entry["sql"]] for run in (planned, cached)
+    ]
+    assert statements[0] == statements[1]
+    assert len(statements[1]) == 1, statements
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(_RETURNING[name], id=name)
+        for name in (
+            "column-behind-two-hooks",
+            "column-over-a-skipped-hint",
+            "list-on-both-paths-behind-hooks",
+        )
+    ],
+)
+async def test_library_row_reached_over_its_own_one_to_one_is_read_with_the_row_on_async(
+    case: _Returning,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view, which can load no deferred column, answers in the same statements."""
+    await sync_to_async(_seed_returning)()
+
+    payload, sql = await _post_owned_async(
+        case.document,
+        lambda: _returning_schema(case),
+        record_compiled_sql,
+    )
+    reference, _reference_sql = await sync_to_async(_post_owned)(
+        case.document,
+        lambda: _returning_schema(case, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, *case.reads) == case.reads, sql
+
+
+@pytest.mark.django_db
+def test_library_way_back_leaves_out_the_card_its_hook_hides() -> None:
+    """Loans whose patron's card is hidden read ``None`` there on every pass over the patron."""
+    _seed_returning()
+    document = "{ allLoans { note patron { card { barcode patron { name card { barcode } } } } } }"
+    case = _Returning(document, {}, frozenset({"cards"}))
+
+    payload, sql = _post_owned(document, lambda: _returning_schema(case))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _returning_schema(case, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert '"card": null' in json.dumps(payload), payload
+    assert '"barcode": "hidden"' not in json.dumps(payload), payload
+    assert _table_reads(sql, "library_membershipcard") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_relation_a_hint_skips_is_not_loaded_for_a_selection_beyond_it() -> None:
+    """``SKIP`` leaves the card out of the plan, the lookups of the way back over it included."""
+    _seed_returning()
+    document = _RETURNING["list"].document
+
+    def _build(*, strictness: str, optimizer: bool = True) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            patron_hints={"card": OptimizerHint.SKIP},
+            optimizer=optimizer,
+            strictness=strictness,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(strictness="off"))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _build(strictness="off", optimizer=False),
+    )
+    strict, _strict_sql = _post_owned(document, lambda: _build(strictness="raise"))
+
+    assert payload == reference, (payload, reference)
+    assert json_str(strict, "errors", 0, "path", 2) == "card", strict
+
+
+@pytest.mark.django_db
+def test_library_relation_beyond_a_skipped_patron_with_a_hook_is_reported_per_row() -> None:
+    """``SKIP`` has each card's patron read again through its hook, so its card is too."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allPatrons { card { patron { card { id } } } } }",
+        lambda: _owned_prefetch_schema(
+            patrons=lambda queryset: queryset.order_by("pk"),
+            cards=lambda queryset: queryset.order_by("pk"),
+            card_hints={"patron": OptimizerHint.SKIP},
+            strictness="raise",
+        ),
+    )
+
+    path = [
+        "allPatrons",
+        0,
+        "card",
+        "patron",
+        "card",
+    ]
+    assert json_list(payload, "errors", 0, "path") == path, payload
+
+
+@pytest.mark.django_db
+def test_library_relation_a_hint_skips_behind_a_way_back_is_reported_per_row() -> None:
+    """The hint keeps the loans off the listed patrons, so each patron loads its own."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allPatrons { id card { patron { loans { patron { name } } } } } }",
+        lambda: _owned_prefetch_schema(
+            patrons=lambda queryset: queryset.order_by("pk"),
+            loans=lambda queryset: queryset.exclude(note="hidden"),
+            loan_hints={"patron": OptimizerHint.SKIP},
+            strictness="raise",
+        ),
+    )
+
+    path = [
+        "allPatrons",
+        0,
+        "card",
+        "patron",
+        "loans",
+    ]
+    assert json_list(payload, "errors", 0, "path") == path, payload
+
+
+@pytest.mark.django_db
+def test_library_relation_a_hint_skips_lists_below_a_way_back_is_reported_per_row() -> None:
+    """The skipped book, three lists below the desk its shelf leads back to, keeps them off the row."""
+    _seed_returning()
+    shelf = models.Shelf.objects.get()
+    genre = models.Genre.objects.create(name="Poetry")
+    genre.books.set(models.Book.objects.all())
+    desk = models.CirculationDesk.objects.create(name="Front", branch=shelf.branch, shelf=shelf)
+    desk.genres.add(genre)
+    registry.clear()
+
+    class SkippingShelfType(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("code", "circulation_desk")
+
+    assert registry.get(models.Shelf) is SkippingShelfType
+
+    class SkippingDeskType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.CirculationDesk],
+            info: strawberry.Info,
+        ) -> QuerySet[models.CirculationDesk]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.CirculationDesk
+            fields = ("name", "shelf", "genres")
+
+    class SkippingGenreType(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("name", "books")
+
+    assert registry.get(models.Genre) is SkippingGenreType
+
+    class SkippingBookType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Book],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Book]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.Book
+            fields = ("title", "loans")
+
+    assert registry.get(models.Book) is SkippingBookType
+
+    class SkippingLoanType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Loan],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Loan]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.Loan
+            fields = ("note", "book")
+            optimizer_hints = {"book": OptimizerHint.SKIP}
+
+    assert registry.get(models.Loan) is SkippingLoanType
+
+    @strawberry.type
+    class Query:
+        all_desks: list[SkippingDeskType] = DjangoListField(SkippingDeskType)
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+    payload = response_json(
+        _post_holder(
+            schema,
+            "{ allDesks { name shelf { circulationDesk { "
+            "genres { books { loans { book { title } } } } } } } }",
+        ),
+    )
+
+    path = [
+        "allDesks",
+        0,
+        "shelf",
+        "circulationDesk",
+        "genres",
+    ]
+    assert json_list(payload, "errors", 0, "path") == path, payload
+
+
+@pytest.mark.django_db
+def test_library_way_back_to_a_hand_written_root_without_a_hook_loads_its_lists_once() -> None:
+    """No ``get_queryset`` picks the listed patrons, so one plan serves both paths to them."""
+    _seed_returning()
+    registry.clear()
+
+    def _listed_patrons() -> QuerySet[models.Patron]:
+        return models.Patron.objects.order_by("pk")
+
+    class PlainBookType(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+
+    assert registry.get(models.Book) is PlainBookType
+
+    class PlainLoanType(DjangoType):
+        class Meta:
+            model = models.Loan
+            fields = ("note", "book")
+
+    assert registry.get(models.Loan) is PlainLoanType
+
+    class PlainCardType(DjangoType):
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+
+    assert registry.get(models.MembershipCard) is PlainCardType
+
+    class PlainPatronType(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = ("name", "card", "loans")
+
+    @strawberry.type
+    class Query:
+        listed_patrons: QuerySet[models.Patron] = strawberry.field(
+            resolver=_listed_patrons,
+            graphql_type=list[PlainPatronType],
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+    with CaptureQueriesContext(connection) as captured:
+        payload = response_json(
+            _post_holder(
+                schema,
+                "{ listedPatrons { loans { note } card { patron { loans { book { title } } } } } }",
+            ),
+        )
+
+    sql = [entry["sql"] for entry in captured.captured_queries]
+    assert payload.get("errors") is None, payload
+    assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
+    assert _table_reads(sql, "library_loan") == 1, sql
+    assert _table_reads(sql, "library_book") == 0, sql
+
+
+@pytest.mark.django_db
+def test_library_way_back_to_a_row_of_a_hand_written_root_is_served_by_that_row() -> None:
+    """The patrons a resolver lists itself answer ``card { patron }``, each without a read."""
+    _seed_returning()
+    document = "{ listedPatrons { id card { patron { name } } } }"
+
+    def _listed_patrons() -> QuerySet[models.Patron]:
+        return models.Patron.objects.order_by("pk")
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        class HandCardType(DjangoType):
+            class Meta:
+                model = models.MembershipCard
+                fields = ("barcode", "patron")
+                name = "HandCardType"
+
+        assert registry.get(models.MembershipCard) is HandCardType
+
+        class HandPatronType(DjangoType):
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Patron],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Patron]:
+                return queryset.order_by("pk")
+
+            class Meta:
+                model = models.Patron
+                fields = ("id", "name", "card")
+                name = "HandPatronType"
+
+        @strawberry.type
+        class Query:
+            listed_patrons: QuerySet[models.Patron] = strawberry.field(
+                resolver=_listed_patrons,
+                graphql_type=list[HandPatronType],
+            )
+
+        finalize_django_types()
+        extension = DjangoOptimizerExtension(strictness="raise")
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension] if optimizer else [],
+        )
+
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert table_reads(sql, "library_patron", "library_membershipcard") == {
+        "library_patron": 1,
+        "library_membershipcard": 0,
+    }, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hinted", "document"),
+    [
+        pytest.param(
+            "genres",
+            "{ allPatrons { name card { patron { loans { book { genres { name } } } } } } }",
+            id="below-a-list-of-the-row",
+        ),
+        pytest.param(
+            "genres",
+            "{ allCards { id patron { card { patron { loans { book { genres { name } } } } } } } }",
+            id="below-a-list-beyond-the-row",
+        ),
+        pytest.param(
+            "loans",
+            "{ allPatrons { name card { patron { loans { note } } } } }",
+            id="on-the-row",
+        ),
+    ],
+)
+def test_library_rows_a_hint_leaves_out_are_kept_behind_a_way_back(
+    hinted: str,
+    document: str,
+) -> None:
+    """A relation behind the way back loads per row, as without the hint on it or on one below."""
+    _seed_returning()
+    book = models.Book.objects.get(title="b0")
+    book.genres.set([models.Genre.objects.create(name=name) for name in ("hidden", "g1")])
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        genres = Prefetch("genres", queryset=models.Genre.objects.exclude(name="hidden"))
+        loans = Prefetch("loans", queryset=models.Loan.objects.exclude(note="hidden"))
+        return _owned_prefetch_schema(
+            patrons=_by_key,
+            book_hints={"genres": OptimizerHint.prefetch(genres)} if hinted == "genres" else None,
+            patron_hints={"loans": OptimizerHint.prefetch(loans)} if hinted == "loans" else None,
+            optimizer=optimizer,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert _HIDDEN_ROW[hinted] in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+def test_library_hook_behind_which_a_one_to_one_is_taken_back_runs_once() -> None:
+    """The cards the hook returns while the paths are collected are the ones prefetched."""
+    _seed_returning()
+    calls: list[str] = []
+
+    def _cards(queryset: QuerySet[models.MembershipCard]) -> QuerySet[models.MembershipCard]:
+        calls.append("cards")
+        return queryset.order_by("pk")
+
+    payload, _sql = _post_owned(_COLUMNS_BACK, lambda: _owned_prefetch_schema(cards=_cards))
+
+    assert payload.get("errors") is None, payload
+    assert calls == ["cards"]
+
+
+def _resolving_patron_schema(*, optimizer: bool = True) -> strawberry.Schema:
+    """Patrons whose loans the consumer's own resolver returns, by a column no selection names."""
+
+    class PickedLoanType(DjangoType):
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+            name = "PickedLoanType"
+
+    class PickedCardType(DjangoType):
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+            name = "PickedCardType"
+
+    assert registry.get(models.MembershipCard) is PickedCardType
+
+    def _picked_loans(root: models.Patron) -> list[models.Loan]:
+        return [models.Loan(note=f"for-{root.email}")]
+
+    class PickingPatronType(DjangoType):
+        loans: list[models.Loan] = strawberry.field(
+            resolver=_picked_loans,
+            graphql_type=list[PickedLoanType],
+        )
+
+        class Meta:
+            model = models.Patron
+            fields = ("name", "card", "loans")
+            name = "PickingPatronType"
+
+    @strawberry.type
+    class Query:
+        all_patrons: list[PickingPatronType] = DjangoListField(PickingPatronType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+_PICKED_LOANS = "{ allPatrons { name card { patron { loans { note } } } } }"
+
+
+@pytest.mark.django_db
+def test_library_columns_a_resolver_reads_on_the_way_back_come_with_the_row() -> None:
+    """What the consumer's resolver reads is unknown, so the patron is loaded whole."""
+    _seed_returning()
+
+    payload, sql = _post_owned(_PICKED_LOANS, _resolving_patron_schema)
+    reference, _reference_sql = _post_owned(
+        _PICKED_LOANS,
+        lambda: _resolving_patron_schema(optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hint", "card_reads"),
+    [
+        pytest.param(OptimizerHint.select_related(), 0, id="joined"),
+        pytest.param(OptimizerHint.prefetch_related(), 1, id="prefetched"),
+    ],
+)
+def test_library_card_hinted_for_a_resolver_is_loaded_beside_a_way_back(
+    hint: OptimizerHint,
+    card_reads: int,
+) -> None:
+    """The resolver returns the card the hint loads, though the profile leads back to the patron."""
+    _seed_returning()
+
+    def _own_card(root: models.Patron) -> models.MembershipCard | None:
+        card = read_attr(root, "card", None)
+        return card if isinstance(card, models.MembershipCard) else None
+
+    def _build() -> strawberry.Schema:
+        class HintedCardType(DjangoType):
+            class Meta:
+                model = models.MembershipCard
+                fields = ("barcode",)
+                name = "HintedCardType"
+
+        class HintedProfileType(DjangoType):
+            class Meta:
+                model = models.PatronProfile
+                fields = ("patron",)
+                name = "HintedProfileType"
+
+        assert registry.get(models.PatronProfile) is HintedProfileType
+
+        class HintedPatronType(DjangoType):
+            card: models.MembershipCard | None = strawberry.field(
+                resolver=_own_card,
+                graphql_type=HintedCardType | None,
+            )
+
+            class Meta:
+                model = models.Patron
+                fields = ("name", "card", "profile")
+                name = "HintedPatronType"
+                optimizer_hints = {"card": hint}
+
+        @strawberry.type
+        class Query:
+            all_patrons: list[HintedPatronType] = DjangoListField(HintedPatronType)
+
+        finalize_django_types()
+        extension = DjangoOptimizerExtension(strictness="raise")
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension],
+        )
+
+    payload, sql = _post_owned(
+        "{ allPatrons { card { barcode } profile { patron { name } } } }",
+        _build,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert '"card": {"barcode": "c2"}' in json.dumps(payload), payload
+    assert table_reads(sql, "library_patron", "library_membershipcard") == {
+        "library_patron": 1,
+        "library_membershipcard": card_reads,
+    }, sql
+
+
+def _node_patron_schema(node_id: str) -> strawberry.Schema:
+    """Relay patrons whose GlobalID reads the key, the e-mail column or a method of their type."""
+
+    class NodeCardType(DjangoType):
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+            name = "NodeCardType"
+
+    assert registry.get(models.MembershipCard) is NodeCardType
+
+    class NodePatronType(DjangoType):
+        if node_id == "column":
+            email: strawberry.relay.NodeID[str]
+        elif node_id == "method":
+
+            @classmethod
+            def resolve_id(cls, root: models.Patron, *, info: object) -> str:
+                del cls, info
+                return f"mail-{root.email}"
+
+        class Meta:
+            model = models.Patron
+            fields = ("name", "email", "card")
+            interfaces = (strawberry.relay.Node,)
+            name = "NodePatronType"
+
+    @strawberry.type
+    class Query:
+        all_patrons: list[NodePatronType] = DjangoListField(NodePatronType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness="raise")
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension],
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("node_id", "columns"),
+    [
+        ("key", {"id", "name"}),
+        ("column", {"id", "name", "email"}),
+        ("method", {field.attname for field in models.Patron._meta.concrete_fields}),
+    ],
+)
+def test_library_global_id_on_the_way_back_loads_the_columns_it_reads(
+    node_id: str,
+    columns: set[str],
+) -> None:
+    """A column the GlobalID reads comes with the patron, all of them where none is known."""
+    _seed_returning()
+
+    payload, sql = _post_owned(
+        "{ allPatrons { name card { patron { id } } } }",
+        lambda: _node_patron_schema(node_id),
+    )
+
+    assert payload.get("errors") is None, payload
+    (patrons,) = [statement for statement in sql if 'FROM "library_patron"' in statement]
+    selected = patrons.partition(" FROM ")[0]
+    assert set(re.findall(r'"library_patron"."(\w+)"', selected)) == columns, patrons
+
+
+def _two_patron_types_schema(
+    *,
+    optimizer: bool,
+    hooked: bool,
+    strictness: str = "raise",
+) -> strawberry.Schema:
+    """Listed patrons whose cards publish their patron as a second type, ``hooked`` or not.
+
+    The listed patrons, the cards and the loans have a hook.
+    """
+
+    class HeldLoanType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Loan],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Loan]:
+            return queryset.exclude(note="hidden")
+
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+            name = "HeldLoanType"
+
+    assert registry.get(models.Loan) is HeldLoanType
+
+    class HolderType(DjangoType):
+        if hooked:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Patron],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Patron]:
+                return queryset.order_by("pk")
+
+        class Meta:
+            model = models.Patron
+            fields = ("name", "loans", "card")
+            name = "HolderType"
+
+    class HeldCardType(DjangoType):
+        patron: HolderType
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.MembershipCard],
+            info: strawberry.Info,
+        ) -> QuerySet[models.MembershipCard]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+            name = "HeldCardType"
+
+    assert registry.get(models.MembershipCard) is HeldCardType
+
+    class ListedPatronType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Patron],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Patron]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.Patron
+            fields = (
+                "id",
+                "name",
+                "card",
+                "loans",
+            )
+            name = "ListedPatronType"
+            primary = True
+
+    @strawberry.type
+    class Query:
+        all_patrons: list[ListedPatronType] = DjangoListField(ListedPatronType)
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension(strictness=strictness)
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+@pytest.mark.django_db
+def test_library_way_back_published_as_a_hooked_type_loads_nothing_on_the_row() -> None:
+    """A second type with a hook reads its own patrons, whose loans no listed patron holds."""
+    _seed_returning()
+    document = "{ allPatrons { id card { patron { card { patron { loans { note } } } } } } }"
+
+    payload, sql = _post_owned(
+        document,
+        lambda: _two_patron_types_schema(optimizer=True, hooked=True, strictness="off"),
+    )
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _two_patron_types_schema(optimizer=False, hooked=True),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    # The batch planned below the cards, then one read for each patron the hook reads again.
+    loans = 1 + models.MembershipCard.objects.count()
+    assert _table_reads(sql, "library_loan") == loans, sql
+
+
+#: One patron read as both types, whose loans each type selects for itself.
+_TWO_TYPES_DOCUMENT = (
+    "{ allPatrons { name loans { note } card { patron { name loans { note } } } } }"
+)
+
+
+@pytest.mark.django_db
+def test_library_row_read_as_two_types_loads_the_relations_of_each() -> None:
+    """The loans a card's patron selects under a second type are loaded for that patron."""
+    _seed_returning()
+
+    payload, sql = _post_owned(
+        _TWO_TYPES_DOCUMENT,
+        lambda: _two_patron_types_schema(optimizer=True, hooked=False),
+    )
+    reference, _reference_sql = _post_owned(
+        _TWO_TYPES_DOCUMENT,
+        lambda: _two_patron_types_schema(optimizer=False, hooked=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _HIDDEN_ROW["loans"] not in json.dumps(payload), payload
+    assert _table_reads(sql, "library_loan") == 2, sql
+
+
+def _inheritance_schema(*, optimizer: bool = True) -> strawberry.Schema:
+    """Lending desks behind a hook, each beside the venue it extends."""
+
+    class VenueParentType(DjangoType):
+        class Meta:
+            model = models.Venue
+            fields = ("name", "lendingdesk")
+            name = "VenueParentType"
+
+    class DeskChildType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.LendingDesk],
+            info: strawberry.Info,
+        ) -> QuerySet[models.LendingDesk]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.LendingDesk
+            fields = ("window_count", "venue_ptr")
+            name = "DeskChildType"
+
+    assert registry.get(models.Venue) is VenueParentType
+
+    @strawberry.type
+    class Query:
+        all_desks: list[DeskChildType] = DjangoListField(DeskChildType)
+
+    finalize_django_types()
     extension = DjangoOptimizerExtension(strictness="raise")
     return DjangoSchema(
         query=Query,
@@ -28198,36 +29400,1103 @@ def _profile_schema(*, hidden: str, optimizer: bool) -> strawberry.Schema:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("root", ["allPatrons", "listedPatrons"])
-@pytest.mark.parametrize("primed", ["", "primed"], ids=["lazy", "prefetched-by-a-field"])
-def test_library_way_back_reads_a_relation_it_never_loaded_through_its_hook(
-    root: str,
-    primed: str,
-) -> None:
-    """``profile { patron }`` is the root patron, which holds no card the plan loaded.
+def test_library_link_between_a_child_and_its_parent_is_no_way_back_to_the_child() -> None:
+    """Django reads the desk of a desk's venue again, so the venue and that desk are prefetched."""
+    for number in range(3):
+        _ = models.LendingDesk.objects.create(name=f"d{number}", window_count=number)
+    document = "{ allDesks { windowCount venuePtr { name lendingdesk { windowCount } } } }"
 
-    The planned patrons, with their cards nested, give way to the root's own rows. Those
-    rows are served without a read, and their cards, loaded one at a time or by the
-    consumer's own ``prefetch_related_objects``, meet the card hook.
-    """
-    _seed_filled_first()
-    for patron in models.Patron.objects.all():
-        _ = models.PatronProfile.objects.create(patron=patron)
-    document = (
-        f"{{ {root} {{ name profile {{ patron {{ name {primed} card {{ barcode }} }} }} }} }}"
-    )
-
-    payload, sql = _post_owned(document, lambda: _profile_schema(hidden="hidden", optimizer=True))
+    payload, sql = _post_owned(document, _inheritance_schema)
     reference, _reference_sql = _post_owned(
         document,
-        lambda: _profile_schema(hidden="hidden", optimizer=False),
+        lambda: _inheritance_schema(optimizer=False),
     )
 
     assert payload == reference, (payload, reference)
-    assert '"barcode": "c0"' in json.dumps(payload), payload
-    assert _HIDDEN_ROW["cards"] not in json.dumps(payload), payload
-    # The root rows and the planned patrons Django replaces by them.
-    assert _table_reads(sql, "library_patron") == 2, sql
+    assert payload.get("errors") is None, payload
+    assert len(sql) == 2, sql
+
+
+@pytest.mark.django_db
+def test_library_venue_no_hook_scoped_stays_hidden_over_the_link_of_its_desk() -> None:
+    """A venue its root lists unscoped is read through its hook where its desk leads to it."""
+    for name in ("open", "hidden"):
+        desk = models.LendingDesk.objects.create(name=name, window_count=1)
+        _ = models.VenueBadge.objects.create(venue=desk, code=f"b-{name}")
+    registry.clear()
+
+    class HookedVenueType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Venue],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Venue]:
+            return queryset.exclude(name="hidden")
+
+        class Meta:
+            model = models.Venue
+            fields = (
+                "id",
+                "name",
+                "lendingdesk",
+                "venuebadge",
+            )
+
+    class LinkedDeskType(DjangoType):
+        class Meta:
+            model = models.LendingDesk
+            fields = ("name", "venue_ptr")
+
+    class LinkedBadgeType(DjangoType):
+        class Meta:
+            model = models.VenueBadge
+            fields = ("code", "venue")
+
+    assert registry.get(models.LendingDesk) is LinkedDeskType
+    assert registry.get(models.VenueBadge) is LinkedBadgeType
+
+    @strawberry.type
+    class Query:
+        listed_venues: QuerySet[models.Venue] = strawberry.field(
+            resolver=lambda: models.Venue.objects.order_by("pk"),
+            graphql_type=list[HookedVenueType],
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+    payload = response_json(
+        _post_holder(
+            schema,
+            "{ listedVenues { id venuebadge { venue { name } } lendingdesk { venuePtr { "
+            "lendingdesk { back: venuePtr { lendingdesk { name } } venuePtr { name } } } } } }",
+        ),
+    )
+
+    assert '"venuePtr": {"name": "open"}' in json.dumps(payload), payload
+    assert '"venuePtr": {"name": "hidden"}' not in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+def test_library_column_read_over_the_link_of_a_desk_comes_with_its_scoped_venue() -> None:
+    """A venue listed through its hook is read with the column its desk leads back to."""
+    for number in range(3):
+        _ = models.LendingDesk.objects.create(name=f"d{number}", window_count=number)
+
+    def _schema() -> strawberry.Schema:
+        class ScopedVenueType(DjangoType):
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Venue],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Venue]:
+                return queryset.exclude(name="d0").order_by("pk")
+
+            class Meta:
+                model = models.Venue
+                fields = ("id", "name", "lendingdesk")
+
+        class ScopedDeskType(DjangoType):
+            class Meta:
+                model = models.LendingDesk
+                fields = ("window_count", "venue_ptr")
+
+        assert registry.get(models.LendingDesk) is ScopedDeskType
+
+        @strawberry.type
+        class Query:
+            all_venues: list[ScopedVenueType] = DjangoListField(ScopedVenueType)
+
+        finalize_django_types()
+        extension = DjangoOptimizerExtension(strictness="raise")
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension],
+        )
+
+    payload, sql = _post_owned("{ allVenues { lendingdesk { venuePtr { name } } } }", _schema)
+
+    assert payload == {
+        "data": {
+            "allVenues": [{"lendingdesk": {"venuePtr": {"name": f"d{n}"}}} for n in (1, 2)],
+        },
+    }
+    assert len(sql) == 1, sql
+
+
+#: What the card a consumer's resolver returns leads to, under each hint on the relation: a
+#: hint that plans the relation has the patron's key read off the card, as on any card.
+_LENT_CARDS: dict[str, tuple[dict[str, OptimizerHint], str]] = {
+    "no-hint": ({}, "loans { note }"),
+    "skip": ({"card": OptimizerHint.SKIP}, "loans { note }"),
+    "joined": ({"card": OptimizerHint.select_related()}, "id"),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("hints", "selected"), _LENT_CARDS.values(), ids=_LENT_CARDS)
+def test_library_way_back_over_a_resolver_of_the_consumers_own_plans_nothing_on_the_row(
+    hints: dict[str, OptimizerHint],
+    selected: str,
+) -> None:
+    """The card a consumer's resolver returns is a row of its own, and so is its patron."""
+    _seed_returning()
+    document = f"{{ allPatrons {{ id card {{ patron {{ {selected} }} }} }} }}"
+
+    def _first_card() -> models.MembershipCard | None:
+        return models.MembershipCard.objects.order_by("pk").first()
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        class LentLoanType(DjangoType):
+            class Meta:
+                model = models.Loan
+                fields = ("note",)
+                name = "LentLoanType"
+
+        class LentCardType(DjangoType):
+            class Meta:
+                model = models.MembershipCard
+                fields = ("barcode", "patron")
+                name = "LentCardType"
+
+        class LentPatronType(DjangoType):
+            card: models.MembershipCard | None = strawberry.field(
+                resolver=_first_card,
+                graphql_type=LentCardType | None,
+            )
+
+            class Meta:
+                model = models.Patron
+                fields = ("id", "card", "loans")
+                name = "LentPatronType"
+                optimizer_hints = hints
+
+        assert registry.get(models.Loan) is LentLoanType
+
+        @strawberry.type
+        class Query:
+            all_patrons: list[LentPatronType] = DjangoListField(LentPatronType)
+
+        finalize_django_types()
+        extension = DjangoOptimizerExtension()
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: extension] if optimizer else [],
+        )
+
+    payload, sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    loans = models.Patron.objects.count() if "loans" in selected else 0
+    assert _table_reads(reference_sql, "library_loan") == loans, reference_sql
+    reads = table_reads(sql, "library_loan", "library_patron")
+    assert reads["library_loan"] == loans, sql
+    assert loans or reads["library_patron"] == 1, sql
+
+
+def _unscoped_root_schema(
+    *,
+    lookup: bool = False,
+    second_type: bool = False,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Patrons a hand-written root lists without their hook, which leaves out ``hidden``.
+
+    ``lookup`` has the root prefetch the loans over the card of each patron. ``second_type``
+    has the cards publish their patron as a type without a hook.
+    """
+
+    class ShelteredLoanType(DjangoType):
+        class Meta:
+            model = models.Loan
+            fields = ("note",)
+            name = "ShelteredLoanType"
+
+    assert registry.get(models.Loan) is ShelteredLoanType
+
+    class ShelteredPatronType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Patron],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Patron]:
+            return queryset.exclude(name="hidden")
+
+        class Meta:
+            model = models.Patron
+            fields = (
+                "id",
+                "name",
+                "card",
+                "profile",
+                "loans",
+            )
+            name = "ShelteredPatronType"
+            primary = True
+
+    class OpenPatronType(DjangoType):
+        class Meta:
+            model = models.Patron
+            fields = (
+                "id",
+                "name",
+                "profile",
+                "loans",
+            )
+            name = "OpenPatronType"
+
+    class ShelteredProfileType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.PatronProfile],
+            info: strawberry.Info,
+        ) -> QuerySet[models.PatronProfile]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.PatronProfile
+            fields = ("postal_code", "patron")
+            name = "ShelteredProfileType"
+
+    assert registry.get(models.PatronProfile) is ShelteredProfileType
+
+    class ShelteredCardType(DjangoType):
+        if second_type:
+            patron: OpenPatronType
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.MembershipCard],
+            info: strawberry.Info,
+        ) -> QuerySet[models.MembershipCard]:
+            return queryset.order_by("pk")
+
+        class Meta:
+            model = models.MembershipCard
+            fields = ("barcode", "patron")
+            name = "ShelteredCardType"
+
+    assert registry.get(models.MembershipCard) is ShelteredCardType
+
+    def _listed_patrons() -> QuerySet[models.Patron]:
+        rows = models.Patron.objects.order_by("pk")
+        loans = Prefetch("card__patron__loans", queryset=models.Loan.objects.order_by("pk"))
+        return rows.prefetch_related(loans) if lookup else rows
+
+    @strawberry.type
+    class Query:
+        listed_patrons: QuerySet[models.Patron] = strawberry.field(
+            resolver=_listed_patrons,
+            graphql_type=list[ShelteredPatronType],
+        )
+
+    finalize_django_types()
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: extension] if optimizer else [],
+    )
+
+
+def _seed_unscoped_root() -> None:
+    """A visible and a hidden patron, each with a card, a profile and a loan."""
+    shelf = models.Shelf.objects.create(
+        code="A-1",
+        topic="t",
+        branch=models.Branch.objects.create(name="Central", city="Boston"),
+    )
+    book = models.Book.objects.create(title="b0", shelf=shelf)
+    for name in ("Ada", "hidden"):
+        patron = models.Patron.objects.create(name=name)
+        _ = models.MembershipCard.objects.create(patron=patron, barcode=f"c-{name}")
+        _ = models.PatronProfile.objects.create(patron=patron, postal_code=f"z-{name}")
+        _ = models.Loan.objects.create(book=book, patron=patron, note=f"n-{name}")
+
+
+#: The patrons list no name of their own: one in the answer is read beyond the way back.
+_BEYOND_THE_WAY_BACK = (
+    "{ listedPatrons { id card { patron { loans { note } "
+    "profile { postalCode patron { name } } } } } }"
+)
+_unscoped_root_shapes = pytest.mark.parametrize(
+    ("lookup", "second_type"),
+    [
+        pytest.param(False, False, id="plain"),
+        pytest.param(True, False, id="lookup"),
+        pytest.param(True, True, id="lookup-and-second-type"),
+    ],
+)
+
+
+@pytest.mark.django_db
+@_unscoped_root_shapes
+def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back(
+    *,
+    lookup: bool,
+    second_type: bool,
+) -> None:
+    """The patron of a profile selected on the way back meets the patron hook, which its root did not run."""
+    _seed_unscoped_root()
+
+    payload, _sql = _post_owned(
+        _BEYOND_THE_WAY_BACK,
+        lambda: _unscoped_root_schema(lookup=lookup, second_type=second_type),
+    )
+
+    assert '"patron": {"name": "Ada"}' in json.dumps(payload), payload
+    assert '"name": "hidden"' not in json.dumps(payload), payload
+
+
+@pytest.mark.django_db(transaction=True)
+@_unscoped_root_shapes
+async def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_way_back_on_async(
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    lookup: bool,
+    second_type: bool,
+) -> None:
+    """The async view shows no patron its hook leaves out."""
+    await sync_to_async(_seed_unscoped_root)()
+
+    payload, _sql = await _post_owned_async(
+        _BEYOND_THE_WAY_BACK,
+        lambda: _unscoped_root_schema(lookup=lookup, second_type=second_type),
+        record_compiled_sql,
+    )
+
+    assert '"patron": {"name": "Ada"}' in json.dumps(payload), payload
+    assert '"name": "hidden"' not in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_key_that_is_a_relation() -> None:
+    """A profile's key is its patron: loading its postal code later has the patron read again."""
+    _seed_unscoped_root()
+
+    payload, _sql = _post_owned(
+        "{ listedPatrons { id profile { patron { id profile { postalCode patron { name } } } } } }",
+        _unscoped_root_schema,
+    )
+
+    assert '"patron": {"name": "Ada"}' in json.dumps(payload), payload
+    assert '"name": "hidden"' not in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hinted", "document"),
+    [
+        pytest.param(
+            "patron_hints",
+            "{ allPatrons { profile { first: patron { profile { postalCode } } "
+            "patron { loans { note } } } } }",
+            id="on-the-row",
+        ),
+        pytest.param(
+            "book_hints",
+            "{ allPatrons { profile { first: patron { profile { postalCode } } "
+            "patron { loans { book { loans { note } } } } } } }",
+            id="below-a-list-of-the-row",
+        ),
+        pytest.param(
+            "book_hints",
+            "{ allProfiles { first: patron { profile { postalCode } } "
+            "patron { loans { book { loans { note } } } } } }",
+            id="below-a-list-of-the-key",
+        ),
+    ],
+)
+def test_library_rows_a_hint_leaves_out_are_kept_beyond_a_key_that_is_a_relation(
+    hinted: str,
+    document: str,
+) -> None:
+    """The patron read again as its profile loads the postal code holds all of its loans."""
+    _seed_returning()
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        loans = models.Loan.objects.exclude(note="hidden")
+        hints = {"loans": OptimizerHint.prefetch(Prefetch("loans", queryset=loans))}
+        return _owned_prefetch_schema(
+            patron_hints=hints if hinted == "patron_hints" else None,
+            book_hints=hints if hinted == "book_hints" else None,
+            optimizer=optimizer,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
+
+
+@pytest.mark.django_db(transaction=True)
+def test_library_patron_no_hook_scoped_stays_hidden_beyond_a_composite_key_holding_it() -> None:
+    """A key of two columns, one of them the patron's, has the patron read again as any does."""
+    clearance: type[Model] = type(
+        "LiveClearance",
+        (Model,),
+        {
+            "__module__": __name__,
+            "Meta": type("Meta", (), {"app_label": "library", "managed": False}),
+            "pk": CompositePrimaryKey("patron", "level"),
+            "patron": OneToOneField(models.Patron, CASCADE, related_name="clearance"),
+            "level": IntegerField(),
+            "note": TextField(),
+        },
+    )
+
+    def _schema() -> strawberry.Schema:
+        class ClearedPatronType(DjangoType):
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.Patron],
+                info: strawberry.Info,
+            ) -> QuerySet[models.Patron]:
+                return queryset.exclude(name="hidden")
+
+            class Meta:
+                model = models.Patron
+                fields = ("id", "name", "clearance")
+
+        class ClearanceType(DjangoType):
+            class Meta:
+                model = clearance
+                fields = ("note", "patron")
+
+        assert registry.get(clearance) is ClearanceType
+
+        @strawberry.type
+        class Query:
+            listed_patrons: QuerySet[models.Patron] = strawberry.field(
+                resolver=lambda: models.Patron.objects.order_by("pk"),
+                graphql_type=list[ClearedPatronType],
+            )
+
+        finalize_django_types()
+        optimizer = DjangoOptimizerExtension()
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: optimizer],
+        )
+
+    with model_tables(clearance):
+        for name in ("Ada", "hidden"):
+            patron = models.Patron.objects.create(name=name)
+            clearance(patron=patron, level=1, note=f"n-{name}").save()
+        payload, _sql = _post_owned(
+            "{ listedPatrons { clearance { first: patron { clearance { note } } patron { name } } } }",
+            _schema,
+        )
+
+    shown = {"clearance": {"first": {"clearance": {"note": "n-Ada"}}, "patron": {"name": "Ada"}}}
+    assert payload["data"] == {"listedPatrons": [shown, {"clearance": None}]}, payload
+
+
+#: A patron read as the listed type and as the type the cards publish, a column of each.
+_COLUMNS_OF_TWO_TYPES = "{ allPatrons { id card { patron { name } } } }"
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_library_column_a_second_type_selects_on_the_way_back_comes_with_the_row(
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view, which can load no deferred column, reads the name off the listed patron."""
+    await sync_to_async(_seed_returning)()
+
+    payload, sql = await _post_owned_async(
+        _COLUMNS_OF_TWO_TYPES,
+        lambda: _two_patron_types_schema(optimizer=True, hooked=False),
+        record_compiled_sql,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert '"name": "Ada"' in json.dumps(payload), payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+#: Root lookups that load the cards the patrons hold, each beside a document reading over them.
+_LOOKUPS_OVER_A_CARD: dict[str, tuple[Prefetch[str, QuerySet[Model], str], ...]] = {
+    "the-relation": (Prefetch("card", queryset=models.MembershipCard.objects.all()),),
+    "to-an-attribute": (
+        Prefetch("card__patron__loans", queryset=models.Loan.objects.all(), to_attr="kept"),
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("lookups", _LOOKUPS_OVER_A_CARD.values(), ids=_LOOKUPS_OVER_A_CARD)
+def test_library_relation_a_consumer_lookup_leaves_per_row_is_reported_on_the_way_back(
+    lookups: tuple[Prefetch[str, QuerySet[Model], str], ...],
+) -> None:
+    """The cards a consumer prefetches carry patrons of their own, whose loans load per row."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allPatrons { name loans { note } card { patron { name loans { note } } } } }",
+        lambda: _owned_prefetch_schema(
+            patrons=lambda queryset: queryset.order_by("pk"),
+            cards=lambda queryset: queryset.order_by("pk"),
+            roots={"patrons": lambda: models.Patron.objects.prefetch_related(*lookups)},
+            strictness="raise",
+        ),
+    )
+
+    path = [
+        "allPatrons",
+        0,
+        "card",
+        "patron",
+        "loans",
+    ]
+    assert json_list(payload, "errors", 0, "path") == path, payload
+
+
+@pytest.mark.django_db
+def test_library_patron_whose_hook_looks_back_over_its_card_is_reported_per_row() -> None:
+    """The hook prefetches a patron of its own for each card, whose loans load per row."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allLoans { patron { card { patron { loans { note } } } } } }",
+        lambda: _owned_prefetch_schema(
+            patrons=lambda queryset: queryset.prefetch_related(
+                Prefetch("card__patron", queryset=models.Patron.objects.all()),
+            ),
+            strictness="raise",
+        ),
+    )
+
+    path = [
+        "allLoans",
+        0,
+        "patron",
+        "card",
+        "patron",
+        "loans",
+    ]
+    assert json_list(payload, "errors", 0, "path") == path, payload
+
+
+@pytest.mark.django_db
+def test_library_loans_a_card_hook_looks_up_stay_off_a_patron_its_profile_reads_again() -> None:
+    """Loading the postal code drops the patron whose loans the card's hook narrows."""
+    _seed_returning()
+    document = (
+        "{ allPatrons { profile { patron { "
+        "profile { postalCode patron { loans { note } } } card { id } } } } }"
+    )
+
+    def _build(*, optimizer: bool) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            cards=lambda queryset: queryset.prefetch_related(
+                Prefetch("patron__loans", queryset=models.Loan.objects.exclude(note="hidden")),
+            ),
+            optimizer=optimizer,
+        )
+
+    payload, _sql = _post_owned(document, lambda: _build(optimizer=True))
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert _HIDDEN_ROW["loans"] in json.dumps(payload), payload
+
+
+@pytest.mark.django_db
+def test_library_loans_a_card_hook_looks_up_over_the_patron_are_reported_per_row() -> None:
+    """The hook's loans take the place of the patron's own, whose books then load per row."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allPatrons { id card { patron { loans { note book { title } } } } } }",
+        lambda: _owned_prefetch_schema(
+            cards=lambda queryset: queryset.prefetch_related(
+                Prefetch("patron__loans", queryset=models.Loan.objects.order_by("pk")),
+            ),
+            strictness="raise",
+        ),
+    )
+
+    path = [
+        "allPatrons",
+        0,
+        "card",
+        "patron",
+        "loans",
+    ]
+    assert json_list(payload, "errors", 0, "path")[:5] == path, payload
+
+
+@pytest.mark.django_db
+def test_library_lookups_a_card_hook_brings_are_run_where_the_hook_puts_them() -> None:
+    """The hook prefetches each card's patron by its last lookup, which Django refuses after a plan's own."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        "{ allPatrons { name card { patron { card { barcode } } } } }",
+        lambda: _owned_prefetch_schema(
+            cards=lambda queryset: queryset.order_by("pk").prefetch_related(
+                "patron__card__patron",
+                Prefetch("patron", queryset=models.Patron.objects.all()),
+            ),
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert [
+        json_at(patron, "card", "patron", "card", "barcode")
+        for patron in json_list(payload, "data", "allPatrons")
+        if json_object(patron)["name"] != "Dee"
+    ] == ["c0", "hidden", "c2"]
+
+
+@pytest.mark.django_db
+def test_library_way_back_leaves_whole_the_rows_a_consumer_lookup_leaves_whole() -> None:
+    """The consumer's cards take the place of the planned JOIN, all the patrons' plan holds.
+
+    Each patron then has every column, and a loan's patron, which is that row, reads its name.
+    """
+    _seed_returning()
+    document = "{ allPatrons { card { patron { id loans { patron { name } } } } } }"
+
+    def _build(*, optimizer: bool = True) -> strawberry.Schema:
+        return _owned_prefetch_schema(
+            patrons=lambda queryset: queryset.order_by("pk"),
+            roots={
+                "patrons": lambda: models.Patron.objects.prefetch_related(
+                    Prefetch("card", queryset=models.MembershipCard.objects.all()),
+                ),
+            },
+            optimizer=optimizer,
+        )
+
+    payload, sql = _post_owned(document, _build)
+    reference, _reference_sql = _post_owned(document, lambda: _build(optimizer=False))
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+_COLUMN_BEHIND_A_LOOKUP = "{ allPatrons { id card { patron { name loans { note } } } } }"
+_COLUMN_BEHIND_A_LOOKUP_READS = {"library_patron": 1, "library_loan": 1}
+
+
+def _lookup_back_schema(*, optimizer: bool = True) -> strawberry.Schema:
+    """Patrons whose root prefetches their loans over the card of each."""
+    return _owned_prefetch_schema(
+        roots={
+            "patrons": lambda: models.Patron.objects.order_by("pk").prefetch_related(
+                Prefetch("card__patron__loans", queryset=models.Loan.objects.order_by("pk")),
+            ),
+        },
+        optimizer=optimizer,
+        strictness="raise",
+    )
+
+
+@pytest.mark.django_db
+def test_library_column_behind_a_consumer_lookup_is_read_with_the_row() -> None:
+    """A lookup leading back supplies the loans; the patron's name comes with the patron."""
+    _seed_returning()
+
+    payload, sql = _post_owned(_COLUMN_BEHIND_A_LOOKUP, _lookup_back_schema)
+    reference, _reference_sql = _post_owned(
+        _COLUMN_BEHIND_A_LOOKUP,
+        lambda: _lookup_back_schema(optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    reads = _COLUMN_BEHIND_A_LOOKUP_READS
+    assert table_reads(sql, *reads) == reads, sql
+
+
+#: A consumer's own loans of the listed patrons.
+_CONSUMER_LOANS: dict[str, tuple[Callable[[], QuerySet[models.Patron]], tuple[int, int]]] = {
+    "the-way-back": (lambda: models.Patron.objects.prefetch_related("loans__patron"), (1, 1)),
+    "loans-of-its-own": (
+        lambda: models.Patron.objects.prefetch_related(
+            Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),
+        ),
+        (1, 1),
+    ),
+    "projected-loans": (
+        lambda: models.Patron.objects.prefetch_related(
+            Prefetch("loans", queryset=models.Loan.objects.only("patron", "note").order_by("pk")),
+        ),
+        (1, 1),
+    ),
+    "the-way-back-in-a-queryset": (
+        lambda: models.Patron.objects.prefetch_related(
+            Prefetch("loans__patron", queryset=models.Patron.objects.order_by("pk")),
+        ),
+        (1, 1),
+    ),
+    "a-projected-root": (
+        lambda: models.Patron.objects.only("email").prefetch_related(
+            Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),
+        ),
+        (1, 1),
+    ),
+}
+_each_consumers_loans = pytest.mark.parametrize(
+    ("rows", "reads"),
+    _CONSUMER_LOANS.values(),
+    ids=_CONSUMER_LOANS,
+)
+
+#: Loans leading back to the listed patron, once and once more behind it.
+_LOANS_BACK = "{ allPatrons { id loans { note patron { name } } } }"
+_LOANS_BACK_TWICE = "{ allPatrons { id loans { patron { id loans { patron { name } } } } } }"
+
+
+def _consumer_loans_schema(
+    rows: Callable[[], QuerySet[models.Patron]],
+    *,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Patrons listed from ``rows``, without a hook on any type."""
+    return _owned_prefetch_schema(
+        roots={"patrons": lambda: rows().order_by("pk")},
+        optimizer=optimizer,
+        strictness="raise",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("twice", [False, True], ids=["once", "twice"])
+@_each_consumers_loans
+def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron(
+    rows: Callable[[], QuerySet[models.Patron]],
+    reads: tuple[int, int],
+    *,
+    twice: bool,
+) -> None:
+    """Django points each loan at the patron that holds it, who carries the name for them."""
+    document = _LOANS_BACK_TWICE if twice else _LOANS_BACK
+    _seed_returning()
+
+    payload, sql = _post_owned(document, lambda: _consumer_loans_schema(rows))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _consumer_loans_schema(rows, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+    assert _table_reads(sql, "library_loan") == reads[twice], sql
+
+
+@pytest.mark.django_db(transaction=True)
+@_each_consumers_loans
+async def test_library_column_a_consumers_loans_lead_back_to_is_read_with_the_patron_on_async(
+    rows: Callable[[], QuerySet[models.Patron]],
+    reads: tuple[int, int],
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The async view, which can load no deferred column, answers in the same statements."""
+    await sync_to_async(_seed_returning)()
+
+    payload, sql = await _post_owned_async(
+        _LOANS_BACK,
+        lambda: _consumer_loans_schema(rows),
+        record_compiled_sql,
+    )
+
+    assert payload.get("errors") is None, payload
+    assert '"name": "Dee"' in json.dumps(payload), payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+    assert _table_reads(sql, "library_loan") == reads[0], sql
+
+
+@pytest.mark.django_db
+def test_library_patron_a_consumers_loans_lead_back_to_whole_is_read_whole() -> None:
+    """``contact`` names no column, so the listed patron carries every one for its loans."""
+    _seed_returning()
+    document = "{ allPatrons { id loans { patron { contact } } } }"
+    rows = _CONSUMER_LOANS["loans-of-its-own"][0]
+
+    payload, sql = _post_owned(document, lambda: _consumer_loans_schema(rows))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _consumer_loans_schema(rows, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_patron_joined_whole_stays_whole_beside_a_consumers_loans() -> None:
+    """The join brings ``contact`` its column, and naming one for the way back would drop it."""
+    _seed_returning()
+
+    payload, sql = _post_owned(
+        "{ allLoans { patron { contact loans { patron { name } } } } }",
+        lambda: _owned_prefetch_schema(
+            roots={
+                "loans": lambda: models.Loan.objects.order_by("pk").prefetch_related(
+                    Prefetch("patron__loans", queryset=models.Loan.objects.order_by("pk")),
+                ),
+            },
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 0, sql
+
+
+@pytest.mark.django_db
+def test_library_patrons_read_whole_stay_whole_beside_a_consumers_loans() -> None:
+    """No projection is planned for the patrons, so the way back adds none."""
+    _seed_returning()
+
+    payload, sql = _post_owned(
+        "{ allPatrons { contact loans { patron { name } } } }",
+        lambda: _consumer_loans_schema(_CONSUMER_LOANS["loans-of-its-own"][0]),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+@pytest.mark.django_db
+def test_library_column_a_skipped_patron_lacks_is_reported(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``SKIP`` leaves a loan's patron to Django, who has the listed one, loaded by key alone."""
+    _seed_returning()
+
+    payload, _sql = _post_owned(
+        _LOANS_BACK,
+        lambda: _owned_prefetch_schema(
+            loan_hints={"patron": OptimizerHint.SKIP},
+            strictness="warn",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    # One read loads the name onto the patron; the patron's other loans find it there.
+    assert (
+        caplog.messages
+        == [
+            "Potential N+1 on patron (its row deferred a selected column)",
+        ]
+        * models.Patron.objects.count()
+    )
+
+
+@pytest.mark.django_db
+def test_library_skipped_patron_whose_columns_the_row_holds_is_read_in_silence() -> None:
+    """The listed patron has the name a loan reads of it, so the read loads nothing."""
+    _seed_returning()
+
+    payload, sql = _post_owned(
+        "{ allPatrons { name loans { patron { id name } } } }",
+        lambda: _owned_prefetch_schema(
+            loan_hints={"patron": OptimizerHint.SKIP},
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert _table_reads(sql, "library_patron") == 1, sql
+
+
+@_REQUIRES_FETCH_MODES
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("document", "loan_hints"),
+    [
+        pytest.param(
+            "{ allPatrons { id loans { patron { name } } } }",
+            {"patron": OptimizerHint.SKIP},
+            id="column",
+        ),
+        pytest.param(
+            "{ allPatrons { id card { patron { profile { postalCode } } } } }",
+            None,
+            id="relation",
+        ),
+    ],
+)
+def test_library_what_django_loads_for_all_rows_at_once_is_read_in_silence(
+    document: str,
+    loan_hints: Mapping[str, OptimizerHint] | None,
+) -> None:
+    """Under ``FETCH_PEERS`` one statement loads what every listed patron lacks: no load per row."""
+    _seed_returning()
+    payload, sql = _post_owned(
+        document,
+        lambda: _owned_prefetch_schema(
+            roots={
+                "patrons": lambda: (
+                    models.Patron.objects.prefetch_related(
+                        Prefetch("loans", queryset=models.Loan.objects.order_by("pk")),
+                    )
+                    .order_by("pk")
+                    .fetch_mode(FETCH_MODES["FETCH_PEERS"])
+                ),
+            },
+            loan_hints=loan_hints,
+            strictness="raise",
+        ),
+    )
+
+    assert payload.get("errors") is None, payload
+    assert "Cy" in json.dumps(payload), payload
+    # The patrons, their loans, and one statement more for what the patrons lack.
+    assert len(sql) == 3, sql
+
+
+@pytest.mark.django_db
+def test_library_relation_django_answers_from_the_row_is_read_in_silence() -> None:
+    """A read that runs no statement is no load, though no plan names the relation.
+
+    The desks come as a list, which nothing plans. Django builds the venue of a desk from
+    the desk's own columns, and finds the lead ticket of a desk on the venue already loaded.
+    """
+    for number in range(2):
+        desk = models.LendingDesk.objects.create(name=f"d{number}", window_count=number)
+        desk.lead_ticket = models.RepairTicket.objects.create(venue=desk, code=f"t{number}")
+        desk.save()
+    registry.clear()
+
+    class LinkedVenueType(DjangoType):
+        class Meta:
+            model = models.Venue
+            fields = ("name",)
+
+    class LeadTicketType(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+
+    class LinkedDeskType(DjangoType):
+        class Meta:
+            model = models.LendingDesk
+            fields = ("window_count", "venue_ptr", "lead_ticket")
+
+    assert registry.get(models.Venue) is LinkedVenueType
+    assert registry.get(models.RepairTicket) is LeadTicketType
+
+    @strawberry.type
+    class Query:
+        desks: list[models.LendingDesk] = strawberry.field(
+            resolver=lambda: list(
+                models.LendingDesk.objects.prefetch_related("venue_ptr__lead_ticket").order_by(
+                    "pk",
+                ),
+            ),
+            graphql_type=list[LinkedDeskType],
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+    with CaptureQueriesContext(connection) as captured:
+        response = _post_holder(
+            schema,
+            "{ desks { windowCount venuePtr { name } leadTicket { code } } }",
+        )
+
+    assert response_json(response) == {
+        "data": {
+            "desks": [
+                {
+                    "windowCount": number,
+                    "venuePtr": {"name": f"d{number}"},
+                    "leadTicket": {"code": f"t{number}"},
+                }
+                for number in range(2)
+            ],
+        },
+    }
+    # The desks, then what the root itself prefetched: their venues and the venues' tickets.
+    assert len(captured.captured_queries) == 3, captured_sql(captured)
+
+
+@pytest.mark.django_db
+def test_library_card_a_root_lists_unscoped_stays_hidden_where_its_lookup_leads_back() -> None:
+    """The lookup of the root loads the card behind the way back, which its hook then leaves out."""
+    _seed_back_to_parent()
+
+    def _schema() -> strawberry.Schema:
+        class ListedPatronType(DjangoType):
+            class Meta:
+                model = models.Patron
+                fields = ("name", "card")
+
+        class ListedCardType(DjangoType):
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.MembershipCard],
+                info: strawberry.Info,
+            ) -> QuerySet[models.MembershipCard]:
+                return queryset.exclude(barcode="hidden")
+
+            class Meta:
+                model = models.MembershipCard
+                fields = ("barcode", "patron")
+
+        assert registry.get(models.Patron) is ListedPatronType
+        cards = models.MembershipCard.objects.prefetch_related("patron__card__patron")
+
+        @strawberry.type
+        class Query:
+            listed_cards: QuerySet[models.MembershipCard] = strawberry.field(
+                resolver=lambda: cards.order_by("pk"),
+                graphql_type=list[ListedCardType],
+            )
+
+        finalize_django_types()
+        optimizer = DjangoOptimizerExtension()
+        return DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: optimizer],
+        )
+
+    payload, _sql = _post_owned(
+        "{ listedCards { patron { card { patron { card { barcode } } } } } }",
+        _schema,
+    )
+
+    assert '"card": {"barcode": "c0"}' in json.dumps(payload), payload
+    assert '"barcode": "hidden"' not in json.dumps(payload), payload
 
 
 def _second_patron_type_schema(*, hidden: str, optimizer: bool) -> strawberry.Schema:

@@ -475,7 +475,7 @@ Under `examples/fakeshop/test_query/test_library_api.py`:
 - Consumer-shaped queryset cooperation, [`OptimizerHint`][glossary-optimizerhint]`.prefetch_related()`, `OptimizerHint.SKIP`, and consumer-authored relation overrides are observable through the HTTP layer.
 ### Optimizer regression tests
 Under `tests/optimizer/test_definition_order.py`:
-- The walker (`optimizer/walker.py::_walk_selections`) makes the same relation decisions for cyclic graphs after finalization: `select_related` for a forward or one-to-one relation, a `Prefetch` for a many-side relation. The downgrade to `Prefetch` for a target with a custom `get_queryset` is asserted over HTTP by `examples/fakeshop/test_query/test_scalars_api.py::test_scalars_optimizer_downgrade_to_prefetch_for_custom_get_queryset_in_http_query`.
+- The walker (`optimizer/walker.py::_walk_selections`) makes the same relation decisions for cyclic graphs after finalization: `select_related` for a forward or one-to-one relation, a `Prefetch` for a many-side relation, and nothing for a one-to-one taken back to a planned row (`docs/SPECS/spec-003-optimizer_nested_prefetch_chains-0_0_2.md`). The downgrade to `Prefetch` for a target with a custom `get_queryset` is asserted over HTTP by `examples/fakeshop/test_query/test_scalars_api.py::test_scalars_optimizer_downgrade_to_prefetch_for_custom_get_queryset_in_http_query`.
 - `DjangoOptimizerExtension.check_schema(schema)` returns no warnings for reachable types whose relation targets are registered.
 - The registered `DjangoTypeDefinition.field_map` carries an entry for every selected field, relation and scalar alike — the optimizer's canonical source, asserted directly rather than through any class-attribute proxy.
 ### Idempotency / isolation tests

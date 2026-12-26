@@ -153,6 +153,7 @@ class _Capture(NamedTuple):
     model: type[models.Model]
     info: GraphQLResolveInfo[object] | None
     source_type: type[DjangoType] | None
+    rows_apart: bool
 
 
 def _capture_walk_inputs(
@@ -188,14 +189,16 @@ def _capture_walk_inputs(
         info: GraphQLResolveInfo[object] | None = None,
         *,
         source_type: type[DjangoType] | None = None,
+        rows_apart: bool = False,
     ) -> OptimizationPlan:
         if not captured:
-            captured.append(_Capture(selected_fields, model, info, source_type))
+            captured.append(_Capture(selected_fields, model, info, source_type, rows_apart))
         return real_plan_optimizations(
             selected_fields,
             model,
             info,
             source_type=source_type,
+            rows_apart=rows_apart,
         )
 
     if optimizer is not None:
@@ -224,6 +227,7 @@ def _bench_capture(capture: _Capture, iterations: int, warmup: int) -> list[int]
             capture.model,
             info=capture.info,
             source_type=capture.source_type,
+            rows_apart=capture.rows_apart,
         )
         elapsed = time.perf_counter_ns() - start
         if i >= warmup:
@@ -238,6 +242,7 @@ def _plan_shape(capture: _Capture) -> str:
         capture.model,
         info=capture.info,
         source_type=capture.source_type,
+        rows_apart=capture.rows_apart,
     )
     return (
         f"sr={len(plan.select_related)} pf={len(plan.prefetch_related)} "

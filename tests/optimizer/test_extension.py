@@ -137,7 +137,6 @@ from django_strawberry_framework.permissions import apply_cascade_permissions
 from django_strawberry_framework.registry import iter_subsystem_clears, registry
 from django_strawberry_framework.resource_policy import _active_budget
 from django_strawberry_framework.types.resolvers import (
-    _will_lazy_load_many,
     _will_lazy_load_single,
 )
 from django_strawberry_framework.utils._narrowing import (
@@ -781,6 +780,7 @@ def test_builds_plan_is_true_only_when_apply_to_would_run_the_walker(
         if memo is not None and state == "memoized":
             memo[key] = OptimizationPlan()
         elif memo is not None and state.startswith("memoized-sealed"):
+            key = DjangoOptimizerExtension._build_cache_key(info, Category, None, queryset)
             memo[key] = OptimizationPlan(
                 prefetch_path_seals={
                     "items": PrefetchSeal(own_keys=(), model=Item, seal=_seal_items),
@@ -2668,15 +2668,6 @@ def test_will_lazy_load_true_when_not_cached() -> None:
     """_will_lazy_load_single returns True when the relation is not cached."""
     root = SimpleNamespace()
     assert _will_lazy_load_single(root, "category") is True
-
-
-def test_will_lazy_load_false_when_prefetched() -> None:
-    """_will_lazy_load_many returns False when relation is in _prefetched_objects_cache."""
-    root = SimpleNamespace()
-    root._prefetched_objects_cache = {
-        "items": [1, 2, 3],
-    }
-    assert _will_lazy_load_many(root, "items") is False
 
 
 @pytest.mark.django_db
@@ -4894,8 +4885,8 @@ def test_consumer_prefetch_preserves_nested_fk_id_elision() -> None:
     assert all(cid for cid in ids)
 
 
-# Strictness reachability: ``_check_n1`` consults the in-force strictness
-# BEFORE it decides to stay silent. Gating on the ``DST_OPTIMIZER_PLANNED`` stash
+# Strictness reachability: ``RelationRead`` reads the in-force strictness from the
+# execution, not from what a plan published. Gating on the ``DST_OPTIMIZER_PLANNED`` stash
 # alone would leave an armed guard silently disarmed for three shapes - an
 # execution with no stashable context (pinned below), an operation whose root the
 # walker cannot plan, and an async execution where Django's sync gate fires first.

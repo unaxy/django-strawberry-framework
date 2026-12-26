@@ -44,7 +44,7 @@ Spec text: [Decision 3][spec-023-d3].
 ### Alternatives considered (and rejected)
 
 - **"`Prefetch` chains respect routing" as a general axis.** Rejected: false of the code. [`optimizer/walker.py::_build_child_queryset`][walker] seeds a generated child from the related model's unpinned rows (the default manager's for a many-side relation, every row in that class for a single-valued one) and seals a custom `get_queryset` result to stay unrouted; it never threads the root alias. Only a consumer-provided `Prefetch(queryset=…)` keeps an alias of its own. When the relation's target type declares a custom `get_queryset`, an explicit alias on a queryset hinted for the relation itself is refused with `ConfigurationError`, while one on a hinted lookup below the relation is kept.
-- **"Strictness tracks the originating connection."** Rejected: false of the code. [`types/resolvers.py::_check_n1`][resolvers] reads the relation caches, the planned-resolver set and the strictness mode, never `root._state.db`, `queryset._db`, or the router. Strictness is connection-agnostic by design.
+- **"Strictness tracks the originating connection."** Rejected: false of the code. [`types/resolvers.py::RelationRead`][resolvers] watches the read on every configured connection, never asking `root._state.db`, `queryset._db`, or the router. Strictness is connection-agnostic by design.
 - **"The optimizer sets `_db` on the queryset before plan application."** Rejected: an implicit-router queryset keeps `_db is None` until evaluation, and the optimizer leaves it so; only an explicit `.using()` alias is preserved.
 - **A fifth axis for alias-late routing and the single-related-object visibility re-pin.** Rejected: both are how the existing axes are kept, not separate promises, and the shipped [`docs/GLOSSARY.md`][glossary] entry and [`CHANGELOG.md`][changelog] bullet both state four axes.
 
@@ -71,7 +71,7 @@ Spec text: [Decision 5][spec-023-d5].
 - Package-internal tests must run without any fakeshop-side env var. A real second SQLite would need materializing before the test and teardown to avoid polluting the dev `db.sqlite3`, and would test nothing the targeted assertion misses.
 - The router-call contract is "we call `router.db_for_read` with this signature and this `instance` argument" — a call-shape assertion, not a routing-outcome assertion. The router's answer is consumer-shaped; the package's contribution is the call. Mock the router and assert on the call.
 - The queryset-`_db` and `Prefetch`-`_db` contracts are direct queryset-attribute assertions; they don't go through the router and need no mock.
-- The tests split across two files by the [`docs/TREE.md`][tree] mirror rule: `_build_fk_id_stub` and `_check_n1` live in `types/resolvers.py`, so their unit tests live in `tests/types/test_resolvers.py`; the optimizer-plan round-trip lives in `tests/optimizer/`.
+- The tests split across two files by the [`docs/TREE.md`][tree] mirror rule: `_build_fk_id_stub` and `RelationRead` live in `types/resolvers.py`, so their unit tests live in `tests/types/test_resolvers.py`; the optimizer-plan round-trip lives in `tests/optimizer/`.
 - Axis 2 is verified through the live `/graphql/` test rather than a package-internal `OptimizationPlan.apply` assertion because [`AGENTS.md`][agents] #"Test through real usage, prefer the example project" makes a real query the home for any line one can reach.
 
 ### Alternatives considered (and rejected)

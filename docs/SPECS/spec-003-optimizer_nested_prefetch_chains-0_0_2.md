@@ -93,6 +93,36 @@ Reverse FK, M2M, O6-downgraded single-valued relations and the reverse OneToOnes
 
 For a default branch with no child plan and no child `only()` projection, a plain string lookup is still acceptable — but the simplest implementation always emits a `Prefetch`, which is semantically equivalent. Prefer `Prefetch` for uniformity with B8 diffing (which inspects `prefetch_to`).
 
+### One-to-ones taken back
+Django points the row a one-to-one loads back at the row it was reached from, whether a JOIN or a `Prefetch` loads it. So `card { patron { ... } }` below a patron is that patron, and anything planned for a second copy of it is never read. Before a level is planned, `optimizer/walker.py::_joined_rows` collects the rows that one-to-ones join to the one it selects. Where a path comes back to one of them, the level is planned once for all paths to it:
+
+- Each row is planned with what every path selects of it, so a column read behind the way back is projected on the row, and a relation selected on two paths is one lookup.
+- The way back records its link columns and its resolver identities, and plans no JOIN, no elision and no `Prefetch`.
+- A row that a path reaches without naming a column of it loads every column. A one-to-one the other table holds the key of names none. A column that only the consumer's own code reads is left out beside a named one, as it is on any planned row.
+
+One plan cannot serve all paths in the cases below. Each path is then planned by itself, on that level and on those below it down to the first connection, and a relation selected behind the way back is resolved per row unless the row holds it. Strictness reports each such load, planned or not (`docs/SPECS/spec-004-optimizer_beyond-0_0_3.md` B3).
+
+- The root queryset's type has a `get_queryset` the queryset did not run (`optimizer/extension.py::_plans_rows_apart`). A longer way back would lead to a row that hook never met.
+- The queryset that loads one of the rows carries a `Prefetch` object, or a lookup string over a one-to-one (`optimizer/plans.py::lookups_fill_rows`). It decides which rows and columns a way back leads to.
+- A relation of the rows has a `SKIP` or a `Prefetch` hint, or a hint beside a consumer resolver.
+- A relation selected behind the way back, at any depth, has a `SKIP` hint. It loads per row.
+- A relation selected further below has a `Prefetch` hint, and either it is selected behind the way back or a path follows a relation that is the primary key of one of the rows, or a member of it, to that hint. The row Django reads again for that key holds the rows that hint leaves out.
+- The way back publishes the row as another type, whose hook and fields are its own.
+- A multi-table link is among the rows. Django copies the parent's loaded columns to the child it joins, and reads the rest again.
+- Two paths select one relation with unlike arguments, their own or those of a field beneath a connection, or the level below has to be planned apart.
+
+Paths planned apart still share the columns of each row they read, so a column read behind the way back is no deferred load. That holds for the rows of a foreign key or a list that several paths select, and for a row published as another type. A row that a path reads without naming a column of it loads whole there too. Two rows are left as their own path selects them where a path over the relation named here meets a `get_queryset` or a `Prefetch` hint:
+
+- One whose primary key is a relation, or has one for a member. Django forgets the row that key leads to as it loads a deferred column, and the one read in its place is picked anew.
+- One a multi-table child is joined from in the same query, since the child takes its columns and is such a row, where the plan is apart from the start: by the first or the second case above, or below a level planned apart. The rows of any other plan met their type's hook as they were loaded.
+
+The root's case is part of the plan-cache key. The base queryset of a one-to-one whose target has a `get_queryset` is built while the rows are collected, and the `Prefetch` planned for it uses that one, so the hook runs once. Every other relation is collected with the rows beneath it, and its level is planned from them. A connection is not looked into: its own resolver plans a page that no window holds, with the hints and hooks the window would have.
+
+### Foreign keys taken back
+Django also points each row of a reverse foreign key at the row holding it, unless the query that loaded it joined that key. So `loans { patron { name } }` below a patron is planned as any other relation where the optimizer's own `Prefetch` loads the loans: a JOIN brings each loan a patron with the columns read there. Where a consumer's lookup supplies the loans in its place, they come without that JOIN, and the loan's patron is the listed one. `optimizer/plans.py::diff_plan_for_queryset` then adds to the patrons' projection the columns the planned loans read of a patron, through every further list of loans behind it (`optimizer/plans.py::_columns_read_on_the_way_back`). Patrons that neither the plan nor the consumer projects have every column and get none added, nor do patrons joined without a column named. A lookup string that goes on over a relation the planned `Prefetch` joins (`loans__patron`) is such a consumer's lookup: B8 absorbs a string into prefetches alone, so its loans come whole, as they do without the optimizer.
+
+A relation selected behind that key is one the consumer's rows take over: it loads per row, and strictness reports it. So does a column behind a `SKIP` hint on the key, which asks for a load per row.
+
 ### Hints are leaf operations
 [`OptimizerHint`][glossary-optimizerhint]`.prefetch(obj)` lets the consumer hand in their own `Prefetch` instance. O4 must not recurse into that relation's child selections: the consumer's queryset supplies the starting rows of the lookup it is given for and any `only()` and nested prefetches it carries, and the selection widens none of them. When the target type overrides `get_queryset`, the hook still narrows the relation's own rows: the hinted queryset when the lookup names the relation, the generated base rows when the lookup continues below it (`docs/SPECS/spec-004-optimizer_beyond-0_0_3.md` B4). A hint-supplied `Prefetch` is a leaf.
 
