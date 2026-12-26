@@ -125,7 +125,7 @@ from django.db.models import Q
 from .exceptions import ConfigurationError
 from .optimizer.predicates import link_among
 from .utils import introspection
-from .utils._narrowing import is_str, is_text_atom
+from .utils._narrowing import is_str, is_text_atom, iter_of
 from .utils._queryset_private import queryset_db
 from .utils.lazy import unwrap_lazy_object
 
@@ -280,9 +280,9 @@ def _validate_fields(model: type[models.Model], fields: Iterable[str] | None) ->
     target lacks a registered type validates clean here and is skipped by the
     walk's per-edge gate (spec-034 Decision 9).
     """
-    if fields is None:
-        return None
     unwrapped = unwrap_lazy_object(fields)
+    if unwrapped is None:
+        return None
     if is_text_atom(unwrapped):
         raise ConfigurationError(
             f"apply_cascade_permissions fields= must be a non-string iterable of "
@@ -294,11 +294,11 @@ def _validate_fields(model: type[models.Model], fields: Iterable[str] | None) ->
         # while an iterable with unhashable entries (``fields=[["item"]]``) iterates
         # fine and is caught by the string check below -- so a malformed shape never
         # escapes as a raw ``TypeError`` from ``set(...)``.
-        iterator = iter(fields)
+        iterator = iter_of(unwrapped)
     except TypeError as exc:
         raise ConfigurationError(
             f"apply_cascade_permissions fields= must be a non-string iterable of "
-            f"field names; got {fields!r}.",
+            f"field names; got {unwrapped!r}.",
         ) from exc
     # The consumer's iterator runs outside the arm, so what it raises propagates.
     entries = list(iterator)
@@ -310,7 +310,7 @@ def _validate_fields(model: type[models.Model], fields: Iterable[str] | None) ->
             f"apply_cascade_permissions fields= entries must be field-name strings; "
             f"got non-string entries {non_strings!r}.",
         )
-    requested: set[str] = set(entries)
+    requested: set[str] = {entry for entry in entries if is_str(entry)}
     plan = _edge_plan(model)
     unsupported = requested.intersection(plan.unsupported)
     if unsupported:

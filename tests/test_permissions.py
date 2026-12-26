@@ -2275,6 +2275,46 @@ def test_fields_empty_list_cascades_nothing() -> None:
     assert "IN (SELECT" in str(cascaded.query)
 
 
+def test_fields_lazy_none_walks_all_edges() -> None:
+    """A ``SimpleLazyObject`` over ``None`` for ``fields=`` walks every edge, like plain ``None``.
+
+    The validator judges a proxy as the object it stands for, and ``None`` is
+    the walk-all sentinel (distinct from ``[]`` above): a deferred or
+    settings-derived scoping value arriving wrapped in a proxy must read as
+    unset, not be refused as a non-iterable. A proxy over a list is that list.
+    """
+    _make_type(
+        "LazyNoneItemType",
+        Item,
+        get_queryset=lambda _cls, qs, _info: qs.filter(is_private=False),
+    )
+    entry_type = _make_type("LazyNoneEntryType", Entry, primary=False)
+    finalize_django_types()
+
+    proxied_none = apply_cascade_permissions(
+        entry_type,
+        Entry.objects.all(),
+        _INFO,
+        fields=SimpleLazyObject(lambda: None),
+    )
+    plain_none = apply_cascade_permissions(
+        entry_type,
+        Entry.objects.all(),
+        _INFO,
+        fields=None,
+    )
+    assert "IN (SELECT" in str(proxied_none.query)
+    assert str(proxied_none.query) == str(plain_none.query)
+
+    proxied_list = apply_cascade_permissions(
+        entry_type,
+        Entry.objects.all(),
+        _INFO,
+        fields=SimpleLazyObject(lambda: ["item"]),
+    )
+    assert "IN (SELECT" in str(proxied_list.query)
+
+
 @pytest.mark.django_db
 def test_sync_helper_raises_syncmisuseerror_on_async_target_hook() -> None:
     """A target ``async def get_queryset`` reached from the sync walk raises SyncMisuseError.
