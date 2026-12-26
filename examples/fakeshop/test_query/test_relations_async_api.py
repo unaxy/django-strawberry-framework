@@ -104,8 +104,10 @@ from graphql_client import (
     SchemaMount,
     app_tables,
     completed_selects,
+    is_json_list,
     json_at,
     json_list,
+    json_object,
     json_str,
     response_json,
     statement_table,
@@ -360,6 +362,20 @@ _SPONSOR_GRAPH_DATA: dict[str, object] = {
 }
 
 
+def _sponsor_graph(payload: JSONObject) -> JSONObject:
+    """Return ``payload``'s sponsor graph, each row's related rows sorted: they carry no order."""
+    return {
+        root: [
+            {
+                name: sorted(value, key=str) if is_json_list(value) else value
+                for name, value in json_object(row).items()
+            }
+            for row in json_list(payload, "data", root)
+        ]
+        for root in json_object(payload, "data")
+    }
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_async_planned_many_side_prefetches_resolve_over_http(
     record_compiled_sql: RecordCompiledSql,
@@ -397,7 +413,7 @@ async def test_async_planned_many_side_prefetches_resolve_over_http(
     )
 
     assert payload.get("errors") is None, payload
-    assert payload["data"] == _SPONSOR_GRAPH_DATA
+    assert _sponsor_graph(payload) == _SPONSOR_GRAPH_DATA
     assert table_reads(
         selects,
         "library_venue",
@@ -476,7 +492,7 @@ async def test_async_consumer_prefetched_many_side_resolves_over_http(strictness
     )
 
     assert payload.get("errors") is None, payload
-    assert payload["data"] == _SPONSOR_GRAPH_DATA
+    assert _sponsor_graph(payload) == _SPONSOR_GRAPH_DATA
 
 
 def _seed_withdrawn_badge_and_sponsor() -> bool:

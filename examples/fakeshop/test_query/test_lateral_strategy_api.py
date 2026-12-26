@@ -1527,9 +1527,9 @@ def test_single_parent_fast_path_pages_identically_to_lateral() -> None:
 def test_a_lateral_shelf_answers_the_way_back_to_it_without_its_hook_running_again() -> None:
     """A lateral row serves a reverse one-to-one's way back to it, marked for its hooked type.
 
-    Django puts the lateral row itself on each desk's ``shelf``, over the row the planned
-    lookup loaded. ``ShelfType`` declares a hook, so an unmarked row would be read again
-    through that hook, one statement per desk. The desks' own hook makes them a prefetch: a
+    Django puts the lateral row itself on each desk's ``shelf``, so the plan loads no shelf
+    for it. ``ShelfType`` declares a hook, so an unmarked row would be read again through
+    that hook, one statement per desk. The desks' own hook makes them a prefetch: a
     JOIN would take the window off the lateral path.
     """
     for city in ("a", "b"):
@@ -1607,6 +1607,4 @@ def test_a_lateral_shelf_answers_the_way_back_to_it_without_its_hook_running_aga
         "library_branch",
         "library_shelf",
         "library_circulationdesk",
-        # The desks' planned lookup, one batch for every desk.
-        "library_shelf",
     ]
