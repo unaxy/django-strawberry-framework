@@ -50,7 +50,6 @@ from typing import (
     ClassVar,
     Literal,
     NamedTuple,
-    NoReturn,
     TypeAlias,
 )
 
@@ -1133,19 +1132,21 @@ def _refuse_unknown_fields(
     *,
     model: type[models.Model],
     attr: str,
-    unknown: Sequence[str],
-    available: set[str],
-) -> NoReturn:
-    """Raise the standard "unknown fields ... Available: ..." ``ConfigurationError``.
+    names: AbstractSet[str],
+    available: AbstractSet[str],
+) -> None:
+    """Raise the standard "unknown fields ... Available: ..." error for ``names`` not ``available``.
 
     Used by every validator that points at a typo in a ``Meta`` key naming
     model fields; ``attr`` names the offending key.  Centralizing the message
     keeps the consumer-visible error shape consistent across typo-guard sites.
     """
-    raise ConfigurationError(
-        f"{model.__name__}.Meta.{attr} names unknown fields: {unknown}. "
-        f"Available: {sorted(available)}.",
-    )
+    unknown = sorted(names - available)
+    if unknown:
+        raise ConfigurationError(
+            f"{model.__name__}.Meta.{attr} names unknown fields: {unknown}. "
+            f"Available: {sorted(available)}.",
+        )
 
 
 def _validate_interfaces(meta: object, model: type[models.Model]) -> tuple[type[object], ...]:
@@ -1518,21 +1519,12 @@ def _validate_optimizer_hints(
     valid_field_names = {f.name for f in model._meta.get_fields()}
     selected_relation_names = {f.name for f in fields if f.is_relation}
 
-    unknown_hint_fields = sorted(set(hints) - valid_field_names)
-    if unknown_hint_fields:
+    for available in (valid_field_names, selected_relation_names):
         _refuse_unknown_fields(
             model=model,
             attr="optimizer_hints",
-            unknown=unknown_hint_fields,
-            available=valid_field_names,
-        )
-    excluded_hint_fields = sorted(set(hints) - selected_relation_names)
-    if excluded_hint_fields:
-        _refuse_unknown_fields(
-            model=model,
-            attr="optimizer_hints",
-            unknown=excluded_hint_fields,
-            available=selected_relation_names,
+            names=hints.keys(),
+            available=available,
         )
     validated = {key: value for key, value in hints.items() if isinstance(value, OptimizerHint)}
     if len(validated) != len(hints):
@@ -1611,14 +1603,7 @@ def _selected_meta_targets(
     selected name sets.
     """
     model_field_names = {f.name for f in model._meta.get_fields()}
-    unknown = sorted(targets - model_field_names)
-    if unknown:
-        _refuse_unknown_fields(
-            model=model,
-            attr=attr,
-            unknown=unknown,
-            available=model_field_names,
-        )
+    _refuse_unknown_fields(model=model, attr=attr, names=targets, available=model_field_names)
     selected_by_name = {f.name: f for f in selected_fields}
     excluded = sorted(targets - set(selected_by_name))
     if excluded:
@@ -1905,9 +1890,7 @@ def _select_fields(
         attr, names = "exclude", set(exclude_spec)
     else:
         return all_fields
-    unknown = sorted(names - valid_names)
-    if unknown:
-        _refuse_unknown_fields(model=model, attr=attr, unknown=unknown, available=valid_names)
+    _refuse_unknown_fields(model=model, attr=attr, names=names, available=valid_names)
     selected_names = names if attr == "fields" else valid_names - names
     return tuple(f for f in all_fields if f.name in selected_names)
 
